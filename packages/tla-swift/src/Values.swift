@@ -58,6 +58,7 @@ final class CheckSession: @unchecked Sendable {
   fileprivate let lock = NSLock()
   let strings: StringTable
   fileprivate var modelValues: [ModelValue] = []
+  private var modelValueNames: Set<String> = []
   var registers: [Int32: Value] = [:]
   var namedRegisters: [String: Value] = [:]
   var properties: [String: String] = [:]
@@ -147,7 +148,7 @@ extension CheckSession {
   fileprivate func register(_ model: ModelValue) {
     lock.lock()
     defer { lock.unlock() }
-    if !modelValues.contains(where: { $0.name.text == model.name.text }) { modelValues.append(model) }
+    if modelValueNames.insert(model.name.text).inserted { modelValues.append(model) }
   }
 
   var registeredModelValues: [ModelValue] {
