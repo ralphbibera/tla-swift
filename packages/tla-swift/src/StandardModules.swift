@@ -481,22 +481,22 @@ enum StandardModules {
       return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
     case "stats":
       return recorded([
-        ("worker", .integer(0)),
-        ("duration", .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))),
-        ("generated", .integer(Int32(session.generated))),
-        ("diameter", .integer(Int32(session.diameter))),
+        ("queue", .integer(Int32(session.queue))),
         ("distinct", .integer(Int32(session.distinct))),
         ("initial", .integer(Int32(session.initial))),
-        ("queue", .integer(Int32(session.queue))),
+        ("generated", .integer(Int32(session.generated))),
+        ("diameter", .integer(Int32(session.diameter))),
+        ("duration", .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))),
+        ("worker", .integer(0)),
       ])
     case "config":
       return recorded([
-        ("install", .string("unknown")),
         ("mode", .string("bfs")),
         ("deadlock", .bool(session.checkDeadlock)),
+        ("worker", .integer(1)),
         ("seed", .string("4")),
         ("fingerprint", .string("-7992595565342442794")),
-        ("worker", .integer(1)),
+        ("install", .string("unknown")),
       ])
     case "all":
       let keys = session.registers.keys.sorted()
