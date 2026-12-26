@@ -38,6 +38,19 @@ struct TlaProverError: Error, CustomStringConvertible {
   var description: String { message }
 }
 
+
+struct TlaMethodError: Error, CustomStringConvertible {
+  let message: String
+  let locus: Locus?
+
+  init(_ message: String, _ locus: Locus? = nil) {
+    self.message = message
+    self.locus = locus
+  }
+
+  var description: String { message }
+}
+
 struct TlaUnsupportedError: Error, CustomStringConvertible {
   let message: String
 
