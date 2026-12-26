@@ -112,10 +112,13 @@ Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
 count = 0
 
-State 2: Stuttering
+State 2: <increment line 8, col 14 to line 8, col 52 of module ReachesTwo>
+count = 1
+
+State 3: Stuttering
 ```
 
-`Stuttering` means the run stays in `count = 0` forever. Nothing in the file says `increment` must be called. Fairness is that requirement. The `@fair` tag makes TLA-swift ignore runs that could call the action forever but never do:
+`Stuttering` means the run stays in `count = 1` forever. Nothing in the file says `increment` must be called again. Fairness is that requirement. The `@fair` tag makes TLA-swift ignore runs that could call the action forever but never do:
 
 ```swift
 /// @fair

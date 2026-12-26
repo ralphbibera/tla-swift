@@ -4,23 +4,23 @@ Doc comment tags state rules about steps, state-space reduction, and the future,
 
 ## The tags
 
-Write a tag in a `///` doc comment above a function.
+Write a tag in a `///` doc comment above a function (or above an `enum` for `@symmetric`).
 
 | Tag | Description |
 | --- | --- |
-| `@always` | An invariant: the function returns `true` in every state |
+| `@always` | An invariant: the function returns `true` in every state, or, with one parameter naming the state before the step, every step |
 | `@eventually` | The function returns `true` at some point |
 | `@alwaysEventually` | The function returns `true` again and again, forever |
 | `@eventuallyAlways` | From some point on, the function returns `true` forever |
 | `@leadsTo other` | After the function returns `true`, `other` returns `true` too |
 | `@fair`, `@strongFair` | TLA-swift ignores runs that could call the action forever but never do |
-| `@constraint` | Not supported yet (`unsupported doc tag @constraint`) |
-| `@actionConstraint` | Not supported yet (`unsupported doc tag @actionConstraint`) |
-| `@view` | Not supported yet (`unsupported doc tag @view`) |
-| `@symmetric` | Not supported yet (`unsupported doc tag @symmetric`) |
-| `@refines path [Spec]` | Not supported yet (`unsupported doc tag @refines`) |
+| `@constraint` | TLA-swift doesn't search past states where the function returns `false` |
+| `@actionConstraint` | TLA-swift prunes transitions where the function returns `false` |
+| `@view` | Projects concrete state down to the abstract state used to deduplicate explored states |
+| `@symmetric` | Marks an enum on a `type` declaration as interchangeable (reduces states by N!) |
+| `@refines path [Spec]` | Checks that the model refines an abstract `.tla` contract via the refinement mapping |
 
-A function carries one property tag, and fairness tags apply only to actions. The sections below use the supported tags.
+A function carries one property tag, and fairness tags apply only to actions.
 
 ## A liveness property fails when the model can stall
 
@@ -58,13 +58,16 @@ Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
 stage = 0
 
-State 2: Stuttering
+State 2: <start line 8, col 10 to line 8, col 38 of module Stall>
+stage = 1
+
+State 3: Stuttering
 Finished checking temporal properties in 0ms at 2026-12-26 21:28:42
 3 states generated, 3 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 3.
 ```
 
-`Stuttering` means the state stays the same forever. Nothing in the file says that `start` or `finish` is ever called. A job that never starts is a legal run of this model. The command exits with status 13.
+`Stuttering` means the state stays the same forever. Nothing in the file says that `finish` is ever called once `start` has run. A job that starts and then stalls is a legal run of this model. The command exits with status 13.
 
 ## Fairness rules out the stalled runs
 
@@ -207,49 +210,189 @@ The run passes with 3 distinct states. Every state where the job is running is f
 
 ## A rule about each step
 
-Not supported yet. A function tagged `@always` that takes the state before the step is rejected. Saved as `alwaysp.swift`:
+An `@always` function takes one parameter, the state before the step. It reads the state after the step from the variables. The parameter is a labeled tuple or a struct whose fields name state variables. Save this as `Order.swift`:
 
 ```swift
 var count: Int = 0
 
 func step() {
-  if count < 4 { count += 1 }
+  if count < 3 { count += 1 }
 }
 
 func reset() {
-  if count == 5 { count = 0 }
+  if count == 3 { count = 0 }
 }
 
 /// @always
-func neverDecreases(before: Int) -> Bool { return count >= before }
+func neverDecreases(before: (count: Int)) -> Bool { return count >= before.count }
 ```
 
-Running `.build/debug/tla alwaysp.swift` gives:
+Running `.build/debug/tla Order.swift` gives:
 
 ```text
-Error: alwaysp.swift:12:6: function parameters are not supported for properties yet
+Error: Action property neverDecreases is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <step line 8, col 9 to line 8, col 69 of module Order>
+count = 1
+
+State 3: <step line 8, col 9 to line 8, col 69 of module Order>
+count = 2
+
+State 4: <step line 8, col 9 to line 8, col 69 of module Order>
+count = 3
+
+State 5: <reset line 10, col 10 to line 10, col 60 of module Order>
+count = 0
+
+9 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
 ```
 
-Invariants over one state and the temporal tags above work today.
+The last step is the one that broke the rule. The command exits with status 13.
 
 ## Cut the search with a constraint
 
-Not supported yet. A `@constraint` function is rejected with `unsupported doc tag @constraint`; guards inside actions are how you bound the search today. A bug outside the guarded states is outside the search.
+`@constraint` limits the search instead of checking a rule. This counter has no upper bound. Save this as `Constraint.swift`:
+
+```swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+}
+
+/// @constraint
+func small() -> Bool { return count < 3 }
+
+func notNegative() -> Bool { return count >= 0 }
+```
+
+Running `.build/debug/tla Constraint.swift` passes with 3 distinct states, where `count` is 0, 1 or 2:
+
+```text
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.6E-19
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+```
+
+A bug that needs `count = 3` is outside the search.
 
 ## Prune transitions with `@actionConstraint`
 
-Not supported yet. A `@actionConstraint` function is rejected with `unsupported doc tag @actionConstraint`; guards inside an action are what prune transitions today.
+`@actionConstraint` prunes individual transitions instead of whole states. Some syntax keeps the constraint true only for the next state. Save this as `Jump.swift`:
+
+```swift
+var count: Int = 0
+
+func jump() {
+  if count < 2 { count += 2 }
+}
+
+/// @actionConstraint
+func oneStep() -> Bool { return count < 2 }
+
+func notNegative() -> Bool { return count >= 0 }
+```
+
+Running `.build/debug/tla Jump.swift` keeps the search to 1 distinct state:
+
+```text
+Model checking completed. No error has been found.
+2 states generated, 1 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+```
 
 ## Collapse irrelevant fields with `@view`
 
-Not supported yet. A `@view` function is rejected with `unsupported doc tag @view`; TLA-swift deduplicates states by the full generated state today.
+Real code often carries telemetry counters, timestamps or random nonces that multiply the state space without affecting correctness. `@view` projects the concrete state down to the abstract state TLA-swift uses to deduplicate visited states, while invariants and actions still run against the real values. Save this as `View.swift`:
+
+```swift
+var count: Int = 0
+var nonce: Bool = false
+
+func step() {
+  nonce = !nonce
+  if count < 2 { count += 1 }
+}
+
+/// @view
+func view() -> Int { return count }
+
+/// @always
+func notNegative() -> Bool { return count >= 0 }
+```
+
+Running `.build/debug/tla View.swift` reports 3 distinct states even though `nonce` flips on every step:
+
+```text
+Model checking completed. No error has been found.
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+```
 
 ## Collapse interchangeable values with `@symmetric`
 
-Not supported yet. A `@symmetric` tag is rejected with `unsupported doc tag @symmetric`; there is no symmetry reduction today.
+Tag an enum with `@symmetric` to tell TLA-swift that its cases are interchangeable (such as user IDs, node IDs, or keys). TLA-swift checks one representative per permutation orbit, cutting the state space by up to _N_!. Save this as `Color.swift`:
+
+```swift
+/// @symmetric
+enum Color {
+  case red, green
+}
+
+var color: Color = "red"
+
+func toggle() {
+  color = color == "red" ? "green" : "red"
+}
+
+/// @always
+func known() -> Bool { return color == "red" || color == "green" }
+```
+
+Running `.build/debug/tla Color.swift` passes with 1 distinct state:
+
+```text
+Model checking completed. No error has been found.
+2 states generated, 1 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+```
+
+The tag is your promise that no code singles out one member. TLA-swift trusts it, as TLC trusts `SYMMETRY`, so a check that names a member may miss a violation.
 
 ## Prove refinement against an abstract contract with `@refines`
 
-Not supported yet. A `@refines` tag is rejected with `unsupported doc tag @refines`; TLA+ modules and Swift models are checked on their own today.
+`@refines` checks that a concrete Swift model refines an abstract `.tla` specification. The tagged function defines the refinement mapping from concrete state to the abstract state's variables; concrete steps that leave the mapped abstract state unchanged are allowed as stuttering steps. Save this abstract module as `AbstractCounter.tla`:
+
+```tla
+---- MODULE AbstractCounter ----
+EXTENDS Integers
+VARIABLES count
+Init == count = 0
+Next == count' = IF count < 2 THEN count + 1 ELSE count
+====
+```
+
+Save the model as `Concrete.swift` and run `.build/debug/tla Concrete.swift`:
+
+```swift
+var count: Int = 0
+
+func step() {
+  if count < 2 { count += 1 }
+}
+
+/// @refines ./AbstractCounter.tla
+func refinesCounter() -> (count: Int) { return (count: count) }
+```
+
+The run passes with 3 distinct states and exits with status 0. The abstract file is read from the path after the tag; a `@refines ./AbstractCounter.tla Spec` form can name a `Spec` operator in it.
 
 Next, read [Reading a failure](/reading-a-failure) for the parts of these outputs line by line.

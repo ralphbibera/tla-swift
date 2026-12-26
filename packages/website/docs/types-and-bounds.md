@@ -110,7 +110,7 @@ A transfer of -3 takes 3 from bob instead of giving to him. The guard doesn't st
 
 ## Narrow a type with a union of literals
 
-Not supported yet. Swift has no literal-union parameter type in the translator, so there is no `amount: 1 | 2` form; a `Bool` choice or a guard is what narrows the values today.
+Swift has no literal-union parameter type like tla-ts's `1 | 2`. An enum takes one value per case, so an enum with two cases is the narrow type today, and a `Bool` choice or a guard narrows a wider one. The guard below is what fixes the example.
 
 If a caller can pass any number, keep `Int` and fix the guard. Save this as `WideFix.swift`:
 
