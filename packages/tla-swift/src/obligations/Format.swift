@@ -8,10 +8,16 @@ private enum FormatToken {
   case newline
 }
 
-private struct FormatQueueElement {
+private final class FormatQueueElement {
   var size: Int
   let token: FormatToken
   let length: Int
+
+  init(size: Int, token: FormatToken, length: Int) {
+    self.size = size
+    self.token = token
+    self.length = length
+  }
 }
 
 private struct FormatScanElement {
