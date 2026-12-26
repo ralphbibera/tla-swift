@@ -618,7 +618,7 @@ final class Evaluator {
       for index in stride(from: 0, to: arguments.count, by: 2) {
         let isChosen = try boolean(index) {
           EvaluationError(
-            "A non-boolean expression (\($0.kindDescription)) was used as a condition of a CASE. \(arguments[index].location)"
+            "A non-boolean expression (\($0.kindDescription)) was used as a condition of a CASE. \($0.printed)"
           )
         }
         if isChosen { return try value(index + 1) }
@@ -634,7 +634,7 @@ final class Evaluator {
       for index in arguments.indices {
         let isTrue = try boolean(index) {
           EvaluationError(
-            "A non-boolean expression (\($0.kindDescription)) was used as a formula in a \(isConjunction ? "conjunction" : "disjunction").\n\(arguments[index].location)"
+            "A non-boolean expression (\($0.kindDescription)) was used as a formula in a \(isConjunction ? "conjunction" : "disjunction").\n\($0.printed)"
           )
         }
         if isTrue != isConjunction { return .bool(isTrue) }
@@ -683,7 +683,7 @@ final class Evaluator {
     case .ifThenElse:
       let isTrue = try boolean(0) {
         EvaluationError(
-          "A non-boolean expression (\($0.kindDescription)) was used as the condition of an IF.\n\(location)"
+          "A non-boolean expression (\($0.kindDescription)) was used as the condition of an IF.\n\($0.printed)"
         )
       }
       return try value(isTrue ? 1 : 2)
