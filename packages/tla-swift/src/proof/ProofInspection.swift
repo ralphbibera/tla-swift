@@ -70,6 +70,113 @@ private final class ProofSource {
   }
 
 
+
+
+
+  func definitionSegments(_ list: [Token]) -> [[Token]] {
+    var starts: [Int] = []
+    var depth = 0
+    for (index, token) in list.enumerated() {
+      if ["(", "[", "{"].contains(token.text) { depth += 1 }
+      if [")", "]", "}"].contains(token.text) { depth = max(0, depth - 1) }
+      if depth == 0 && token.text == "==" {
+        var start = index - 1
+        if start >= 0 && list[start].text == ")" {
+          var nesting = 0
+          while start >= 0 {
+            if list[start].text == ")" { nesting += 1 }
+            if list[start].text == "(" { nesting -= 1 }
+            if nesting == 0 { break }
+            start -= 1
+          }
+          start -= 1
+        }
+        if start >= 0 && !starts.contains(start) { starts.append(start) }
+      }
+    }
+    guard !starts.isEmpty else { return [list] }
+    return starts.enumerated().map { index, start in
+      let end = index + 1 < starts.count ? starts[index + 1] : list.count
+      return Array(list[start..<end])
+    }
+  }
+
+  func splitTokenList(_ list: [Token], separator: String = ",") -> [[Token]] {
+    var parts: [[Token]] = []
+    var current: [Token] = []
+    var depth = 0
+    for token in list {
+      if ["(", "[", "{"].contains(token.text) { depth += 1 }
+      if [")", "]", "}"].contains(token.text) { depth = max(0, depth - 1) }
+      if token.text == separator && depth == 0 {
+        if !current.isEmpty { parts.append(current); current = [] }
+        continue
+      }
+      current.append(token)
+    }
+    if !current.isEmpty { parts.append(current) }
+    return parts
+  }
+
+  func stripOuterParentheses(_ text: String) -> String {
+    var value = text.trimmingCharacters(in: .whitespaces)
+    while value.hasPrefix("("), value.hasSuffix(")") {
+      var depth = 0
+      var wraps = true
+      let characters = Array(value)
+      for (index, character) in characters.enumerated() {
+        if character == "(" { depth += 1 }
+        if character == ")" { depth -= 1 }
+        if depth == 0 && index < characters.count - 1 { wraps = false; break }
+      }
+      guard wraps else { break }
+      value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+    }
+    return value
+  }
+
+  func implicationConsequent(_ goal: String) -> String? {
+    let text = stripOuterParentheses(goal)
+    let characters = Array(text)
+    var depth = 0
+    var quote = false
+    var index = 0
+    while index + 1 < characters.count {
+      let character = characters[index]
+      if character == "\"" { quote.toggle() }
+      if quote { index += 1; continue }
+      if "([{".contains(character) { depth += 1 }
+      if ")]}".contains(character) { depth = max(0, depth - 1) }
+      if depth == 0 && character == "=" && characters[index + 1] == ">" {
+        let consequent = String(characters[(index + 2)...])
+        return stripOuterParentheses(consequent)
+      }
+      index += 1
+    }
+    return nil
+  }
+
+
+  func existentialBody(_ goal: String) -> (variable: String, body: String)? {
+    let text = stripOuterParentheses(goal)
+    guard text.hasPrefix("\\E ") || text.hasPrefix("\\exists ") else { return nil }
+    let characters = Array(text)
+    var depth = 0
+    var colon: Int?
+    for (index, character) in characters.enumerated() {
+      if "([{".contains(character) { depth += 1 }
+      if ")]}".contains(character) { depth = max(0, depth - 1) }
+      if depth == 0 && character == ":" { colon = index; break }
+    }
+    guard let colon else { return nil }
+    let quantifierEnd = text.hasPrefix("\\exists ") ? 8 : 3
+    let header = String(characters[quantifierEnd..<colon])
+      .trimmingCharacters(in: .whitespaces)
+    guard !header.contains("\\in") else { return nil }
+    let body = String(characters[(colon + 1)...]).trimmingCharacters(in: .whitespaces)
+    return (header, body)
+  }
+
   func topLevelSplit(_ range: Range<Int>, separator: String = ",") -> [[Token]] {
     var parts: [[Token]] = []
     var current: [Token] = []
@@ -189,6 +296,49 @@ private final class ProofSource {
     var definitions = definitions
     var declarations = declarations
     var qedLabels: Set<String> = []
+    var moduleEvents: [(Int, String)] = []
+    for eventIndex in 0..<tokens.count where tokens[eventIndex].kind == .identifier
+      && ["USE", "HIDE"].contains(tokens[eventIndex].text)
+    {
+      if eventIndex > 0 && tokens[eventIndex - 1].line == tokens[eventIndex].line { continue }
+      if eventIndex < first || eventIndex > last { continue }
+      moduleEvents.append((eventIndex, tokens[eventIndex].text))
+    }
+    var eventCursor = 0
+    func processModuleEvents(before line: Int) {
+      while eventCursor < moduleEvents.count && tokens[moduleEvents[eventCursor].0].line < line {
+        let (eventIndex, keyword) = moduleEvents[eventCursor]
+        eventCursor += 1
+        let keywordToken = tokens[eventIndex]
+        var stop = eventIndex + 1
+        while stop < tokens.count && tokens[stop].line == keywordToken.line { stop += 1 }
+        let rest = Array(tokens[(eventIndex + 1)..<stop])
+        let defIndex = rest.firstIndex { ["DEF", "DEFS"].contains($0.text) }
+        let factTokens = Array(rest[..<(defIndex ?? rest.count)])
+        let defTokens = defIndex.map { Array(rest[($0 + 1)...]) } ?? []
+        if keyword == "USE" {
+          for fact in splitTokenList(factTokens) {
+            guard let first = fact.first, let lastToken = fact.last else { continue }
+            let claim = text(first, lastToken)
+            report.goals.append(
+              ProofGoal(span: ProofSpan(keywordToken), context: context, claim: claim))
+            context.append(claim + " ")
+          }
+          for name in defTokens where name.kind == .identifier {
+            if let definition = definitions[name.text] { context.append(definition) }
+          }
+        } else {
+          for fact in splitTokenList(factTokens) {
+            guard let first = fact.first, let lastToken = fact.last else { continue }
+            let claim = text(first, lastToken)
+            context.removeAll { $0.trimmingCharacters(in: .whitespaces) == claim }
+          }
+          for name in defTokens where name.kind == .identifier {
+            context.removeAll { $0.hasPrefix(name.text + " == ") }
+          }
+        }
+      }
+    }
     for (unitIndex, unit) in module.units.enumerated() {
       switch unit {
       case .constants(let names):
@@ -212,6 +362,7 @@ private final class ProofSource {
         }
         children += nested
       case .theorem(let name, let body, let location):
+        processModuleEvents(before: location.beginLine)
         let start = index(line: location.beginLine, column: location.beginColumn)
         let end = index(line: location.endLine, column: location.endColumn + 1)
         let parsedStatement = statement(start, end)
@@ -278,6 +429,106 @@ private final class ProofSource {
             var sufficesAssumptions: [String] = []
             var pickAssumptions: [String] = []
             var isSuffices = false
+            var isCase = false
+            if body.first?.text == "USE" || body.first?.text == "HIDE" {
+              let isUse = body.first?.text == "USE"
+              let rest = Array(tokens[(cursor + 2)..<stop])
+              var position = 0
+              var only = false
+              if position < rest.count && rest[position].text == "ONLY" {
+                only = true
+                position += 1
+              }
+              let defIndex = rest[position...].firstIndex { ["DEF", "DEFS"].contains($0.text) }
+              let factTokens = Array(rest[position..<(defIndex ?? rest.count)])
+              let defTokens = defIndex.map { Array(rest[($0 + 1)...]) } ?? []
+              if isUse && only {
+                assumptions = assumptions.filter { $0.hasPrefix("NEW ") }
+              }
+              if isUse {
+                for fact in splitTokenList(factTokens) {
+                  guard let first = fact.first, let last = fact.last else { continue }
+                  let claim = text(first, last)
+                  if token.line >= options.start && token.line <= options.end {
+                    steps.append((step, claim, assumptions, [first, last]))
+                  }
+                  assumptions.append(claim + " ")
+                }
+              } else {
+                for fact in splitTokenList(factTokens) {
+                  guard let first = fact.first, let last = fact.last else { continue }
+                  let claim = text(first, last)
+                  assumptions.removeAll {
+                    $0.trimmingCharacters(in: .whitespaces) == claim
+                  }
+                }
+              }
+              for name in defTokens where name.kind == .identifier {
+                if isUse {
+                  if let definition = definitions[name.text] { assumptions.append(definition) }
+                } else {
+                  assumptions.removeAll { $0.hasPrefix(name.text + " == ") }
+                }
+              }
+              cursor = stop
+              continue
+            }
+            if body.first?.text == "DEFINE"
+              || body.contains(where: { $0.text == "==" })
+            {
+              var definitionTokens = Array(body)
+              if definitionTokens.first?.text == "DEFINE" { definitionTokens.removeFirst() }
+              for segment in definitionSegments(definitionTokens) {
+                guard let first = segment.first, let last = segment.last else { continue }
+                assumptions.append(text(first, last))
+              }
+              cursor = stop
+              continue
+            }
+            if body.first?.text == "WITNESS", let parsed = existentialBody(active) {
+              let witness = text(tokens[cursor + 2], tokens[stop - 1])
+              let substituted = parsed.body.replacingOccurrences(
+                of: "\\b" + NSRegularExpression.escapedPattern(for: parsed.variable) + "\\b",
+                with: witness, options: .regularExpression)
+              let normalized = String(token.text.reversed().drop { $0 == "." }.reversed())
+              let level = normalized.prefix { $0 != ">" } + ">"
+              let isAnonymous = normalized == level
+              let label = isAnonymous ? "\(level)_a\(unitIndex + 2)" : normalized
+              let cited = assumptions + [label + " "]
+              if token.line >= options.start && token.line <= options.end {
+                steps.append((step, active, cited, [token]))
+              }
+              active = substituted
+              cursor = stop
+              continue
+            }
+            if body.first?.text == "CASE" {
+              let expression = text(tokens[cursor + 2], tokens[stop - 1])
+              let normalized = String(token.text.reversed().drop { $0 == "." }.reversed())
+              let level = normalized.prefix { $0 != ">" } + ">"
+              let isAnonymous = normalized == level
+              if isAnonymous { stepAssumptions.append(expression + " ") }
+              goal = active
+              isCase = true
+            }
+            if body.first?.text == "HAVE" {
+              let expression = text(tokens[cursor + 2], tokens[stop - 1])
+              if let consequent = implicationConsequent(active) {
+                let normalized = String(token.text.reversed().drop { $0 == "." }.reversed())
+                let level = normalized.prefix { $0 != ">" } + ">"
+                let isAnonymous = normalized == level
+                let label = isAnonymous ? "\(level)_a\(unitIndex + 2)" : normalized
+                let cited = assumptions + [label + " "]
+                if token.line >= options.start && token.line <= options.end {
+                  steps.append((step, label, cited, [token]))
+                  steps.append((step, active, cited, [token]))
+                }
+                if isAnonymous { assumptions.append(expression + " ") }
+                active = consequent
+                cursor = stop
+                continue
+              }
+            }
             if body.first?.text == "PICK" {
               let rest = text(tokens[cursor + 2], tokens[stop - 1])
               goal = "\\E " + rest
@@ -311,6 +562,8 @@ private final class ProofSource {
               let parsed = statement(cursor + 1, stop)
               goal = parsed.claim
               stepAssumptions += parsed.assumptions
+            } else if isCase {
+              goal = active
             } else {
               goal = isQedStep ? active : text(tokens[cursor + 1], tokens[stop - 1])
             }
@@ -334,6 +587,10 @@ private final class ProofSource {
               assumptions += sufficesAssumptions
             } else if !pickAssumptions.isEmpty {
               assumptions += pickAssumptions
+            } else if isCase {
+              let normalized = String(token.text.reversed().drop { $0 == "." }.reversed())
+              let level = normalized.prefix { $0 != ">" } + ">"
+              if normalized == level { assumptions.append("\(level)_a\(unitIndex + 2) ") }
             } else if !isQedStep {
               let normalized = String(token.text.reversed().drop { $0 == "." }.reversed())
               let level = normalized.prefix { $0 != ">" } + ">"
@@ -360,7 +617,18 @@ private final class ProofSource {
         }
         if steps.isEmpty { steps.append((step, claim, context, [])) }
         for (step, goal, assumptions, proof) in steps.reversed() {
-          let locus = proof.first.map { $0.kind == .step ? step : ProofSpan($0) } ?? step
+          let locus: ProofSpan
+          if let firstProof = proof.first {
+            if firstProof.kind == .step {
+              locus = step
+            } else if ["BY", "OBVIOUS", "OMITTED"].contains(firstProof.text) {
+              locus = ProofSpan(firstProof)
+            } else {
+              locus = ProofSpan(firstProof, proof.last)
+            }
+          } else {
+            locus = step
+          }
           guard locus.first.line >= options.start && locus.last.endLine <= options.end else {
             continue
           }
@@ -368,6 +636,12 @@ private final class ProofSource {
             report.gaps.append(
               ProofGap(theorem: tokens[start], span: locus, omitted: !proof.isEmpty))
             report.goals.append(nil)
+            continue
+          }
+          let isPlainSupport = proof.first?.kind != .step
+            && !["BY", "OBVIOUS", "OMITTED"].contains(proof.first?.text ?? "")
+          if isPlainSupport {
+            report.goals.append(ProofGoal(span: locus, context: assumptions, claim: goal))
             continue
           }
           var visible = assumptions
@@ -417,6 +691,7 @@ private final class ProofSource {
       default: break
       }
     }
+    processModuleEvents(before: Int.max)
     return [report] + children
   }
 }
@@ -633,6 +908,8 @@ private func validateHide(
   for index in 0..<tokens.count where tokens[index].text == "HIDE" {
     let line = tokens[index].line
     if theoremRanges.contains(where: { $0.contains(line) }) { continue }
+    if index > 0 && tokens[index - 1].line == line { continue }
+    if index + 1 < tokens.count && ["DEF", "DEFS"].contains(tokens[index + 1].text) { continue }
     var stop = index + 1
     while stop < tokens.count && tokens[stop].line == line && tokens[stop].kind != .separator
       && tokens[stop].kind != .moduleEnd
