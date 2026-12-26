@@ -21,7 +21,7 @@ Every page of the docs as Markdown.
 - [Proving](https://ralphbibera.github.io/tla-swift/proving.md): Not written yet.
 - [TLC compatibility](https://ralphbibera.github.io/tla-swift/tlc-compatibility.md): Not written yet.
 - [Coding agents](https://ralphbibera.github.io/tla-swift/coding-agents.md): Not written yet.
-- [Finding a race](https://ralphbibera.github.io/tla-swift/finding-a-race.md): Not written yet.
+- [Finding a race](https://ralphbibera.github.io/tla-swift/finding-a-race.md): This guide models a check-then-act race, where two clients read a balance and then write it back. You run TLA-swift to get the interleaving that loses a deposit, then fix the write and run it again.
 - [Continuous integration](https://ralphbibera.github.io/tla-swift/continuous-integration.md): Not written yet.
 - [CLI reference](https://ralphbibera.github.io/tla-swift/cli.md): The command is `tla`. It checks a TLA+ module or a Swift source file. Everything in this page was run against the current `main` build.
 - [API](https://ralphbibera.github.io/tla-swift/api.md): Not written yet.
