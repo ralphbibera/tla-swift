@@ -1017,7 +1017,9 @@ final class Checker {
         path.append(LiveStep(stateIndex, nil))
       } else {
         let previous = full[offset - 1]
-        let action = transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })?.action
+        let action = offset == full.count - 1 && previous == stateIndex
+          ? nil
+          : transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })?.action
         path.append(LiveStep(stateIndex, action))
       }
     }
