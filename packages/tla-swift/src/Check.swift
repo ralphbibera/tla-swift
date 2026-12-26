@@ -1453,7 +1453,8 @@ final class Checker {
     let traceSteps = steps.map { TraceExportStep(state: $0.0, action: $0.1) }
     for request in options.traceExports {
       let format = request.format.lowercased()
-      guard ["json", "dot", "tlc", "tla", "tlcplain", "tlctespec", "tlcaction"].contains(format)
+      guard ["json", "dot", "tlc", "tla", "tlcplain", "tlctespec", "tlcaction", "cbor"].contains(
+        format)
       else { continue }
       do {
         let export = TraceExport(
@@ -1474,6 +1475,9 @@ final class Checker {
                 "TLC has found a state in which the value of a variable contains \($0.printed)")
             })
           let data = Data(try ValueStream.gzip(raw))
+          try data.write(to: url, options: .atomic)
+        } else if format == "cbor" {
+          let data = Data(try CBORValueEncoder.encode(try export.tlcValue()))
           try data.write(to: url, options: .atomic)
         } else {
           let text: String
