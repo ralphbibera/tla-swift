@@ -446,6 +446,7 @@ final class Simulator {
     guard let live else { return nil }
     var states: [State] = []
     var fingerprints: [UInt64] = []
+    var levels: [Int] = []
     var indices: [UInt64: Int] = [:]
     var transitions: [[LiveStep]] = []
     var previous: Int?
@@ -459,6 +460,7 @@ final class Simulator {
         indices[fingerprint] = index
         states.append(node.state)
         fingerprints.append(fingerprint)
+        levels.append(node.level)
         transitions.append([])
       }
       if let previous {
@@ -477,7 +479,8 @@ final class Simulator {
     let lasso: LiveLasso?
     do {
       lasso = try live.findViolation(
-        states: states, fingerprints: fingerprints, transitions: transitions, initial: [0])
+        states: states, fingerprints: fingerprints, levels: levels, transitions: transitions,
+        initial: [0])
     } catch {
       let evaluation = error as? EvaluationError
       let failure = SimulationFailure(

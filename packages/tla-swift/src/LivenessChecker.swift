@@ -47,6 +47,7 @@ private func liveDebugExpr(_ e: LiveExpr) -> String {
 
 private final class LiveBehavior {
   let solution: LiveSolution
+  let writer: LivenessWriter?
   var nodeStates: [Int] = []
   var nodeTableaux: [Int] = []
   var edgeStarts: [Int] = []
@@ -64,8 +65,9 @@ private final class LiveBehavior {
   var stateCount = 0
   var errorNode: Int?
 
-  init(_ solution: LiveSolution) {
+  init(_ solution: LiveSolution, writer: LivenessWriter?) {
     self.solution = solution
+    self.writer = writer
     if let tableau = solution.tableau {
       fulfillments = tableau.nodes.map { node in
         solution.promises.map { solution.isFulfilling(node.particle, $0) }
@@ -114,6 +116,10 @@ private final class LiveBehavior {
 
   func isWritten(_ node: Int) -> Bool {
     edgeStarts[node] != liveUnwritten
+  }
+
+  func isWrittenIfRecorded(_ node: Int) -> Bool {
+    node >= 0 && node < edgeStarts.count && edgeStarts[node] != liveUnwritten
   }
 
   func nodeSuccessors(_ node: Int) -> ArraySlice<Int> {
@@ -171,16 +177,28 @@ private final class LiveGraphBuilder {
   let spec: Specification
   let states: [State]
   let fingerprints: [UInt64]
+  let levels: [Int]
   let transitions: [[LiveStep]]
   let successorSet: [[Int]]
+  let getGraphState: ((State, Int, UInt64) -> GraphState)?
   var behaviors: [LiveBehavior]
 
-  init(solutions: [LiveSolution], spec: Specification, states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) {
+  init(
+    solutions: [LiveSolution], spec: Specification, states: [State], fingerprints: [UInt64],
+    levels: [Int], transitions: [[LiveStep]],
+    createWriter: ((Bool) throws -> LivenessWriter)?,
+    getGraphState: ((State, Int, UInt64) -> GraphState)?
+  ) throws {
     self.spec = spec
     self.states = states
     self.fingerprints = fingerprints
+    self.levels = levels
     self.transitions = transitions
-    self.behaviors = solutions.map(LiveBehavior.init)
+    self.getGraphState = getGraphState
+    self.behaviors = try solutions.map { solution in
+      try LiveBehavior(
+        solution, writer: try createWriter?(solution.tableau != nil))
+    }
     var sets: [[Int]] = []
     for index in states.indices {
       var raw: [Int] = []
@@ -190,6 +208,31 @@ private final class LiveGraphBuilder {
       sets.append(LiveGraphBuilder.hashOrderedSuccessors(index, raw, fingerprints))
     }
     self.successorSet = sets
+  }
+
+  private func writeInitialState(
+    _ behavior: LiveBehavior, _ index: Int, _ state: State, _ tableauNode: Int
+  ) throws {
+    guard let writer = behavior.writer, let getGraphState else { return }
+    try writer.writeInitialState(
+      getGraphState(state, 1, fingerprints[index]), tableauNode: tableauNode)
+  }
+
+  private func writeSuccessor(
+    _ behavior: LiveBehavior, _ sourceIndex: Int, _ sourceLevel: Int, _ tableauNode: Int,
+    _ successorIndex: Int, _ successorNode: Int, _ actionResults: [Int], _ isSeen: Bool,
+    _ isDotted: Bool
+  ) throws {
+    guard let writer = behavior.writer, let getGraphState else { return }
+    let actionCount = behavior.solution.actionChecks.count
+    let actionChecks = actionCount == 0 ? "" : "[" + (0..<actionCount).reversed().map {
+      actionResults.contains($0) ? "t" : "f"
+    }.joined() + "]"
+    let successorLevel = successorIndex == sourceIndex ? sourceLevel : sourceLevel + 1
+    try writer.writeSuccessor(
+      getGraphState(states[sourceIndex], sourceLevel, fingerprints[sourceIndex]), tableauNode,
+      getGraphState(states[successorIndex], successorLevel, fingerprints[successorIndex]),
+      successorNode, actionChecks, isSeen, isDotted)
   }
 
   private static func hashOrderedSuccessors(_ index: Int, _ successors: [Int], _ fingerprints: [UInt64]) -> [Int] {
@@ -241,19 +284,21 @@ private final class LiveGraphBuilder {
     for behavior in behaviors {
       guard let tableau = behavior.solution.tableau else {
         behavior.initial.append(index)
+        try writeInitialState(behavior, index, states[index], -1)
         continue
       }
       for node in 0..<tableau.initialCount {
         if try !liveHoldsNode(behavior, node, states[index], spec) { continue }
         let id = behavior.getNodeId(index, node) ?? behavior.recordNode(index, node)
         behavior.initial.append(id)
+        try writeInitialState(behavior, index, states[index], node)
       }
     }
   }
 
   private func expandLate(
-    _ behavior: LiveBehavior, _ tableau: LiveTableau, _ sourceIndex: Int, _ node: Int,
-    _ depth: Int = 0
+    _ behavior: LiveBehavior, _ tableau: LiveTableau, _ sourceIndex: Int, _ sourceLevel: Int,
+    _ node: Int, _ depth: Int = 0
   ) throws {
     guard depth < 256 else { return }
     let state = states[sourceIndex]
@@ -284,7 +329,7 @@ private final class LiveGraphBuilder {
       let target = existing ?? behavior.recordNode(sourceIndex, next)
       pushSuccessor(target, 0)
       if existing == nil {
-        try expandLate(behavior, tableau, sourceIndex, target, depth + 1)
+        try expandLate(behavior, tableau, sourceIndex, sourceLevel, target, depth + 1)
       }
     }
     var batches: [[Int]] = [selfResults]
@@ -299,8 +344,12 @@ private final class LiveGraphBuilder {
         if let existing, hasSuccessor(existing) { continue }
         let target = existing ?? behavior.recordNode(nextIndex, next)
         pushSuccessor(target, actionIndex)
+        try writeSuccessor(
+          behavior, sourceIndex, sourceLevel, behavior.nodeTableaux[node], nextIndex, next,
+          results, true, true)
         if existing == nil && behavior.isDone[nextIndex] == true {
-          try expandLate(behavior, tableau, nextIndex, target, depth + 1)
+          try expandLate(
+            behavior, tableau, nextIndex, sourceLevel + 1, target, depth + 1)
         }
       }
     }
@@ -329,7 +378,11 @@ private final class LiveGraphBuilder {
           if target == index && selfPosition == -1 { selfPosition = targets.count }
           targets.append(target)
           actions.append(position)
-          results.append(try liveActionResults(behavior, state, states[target], spec))
+          let targetResults = try liveActionResults(behavior, state, states[target], spec)
+          results.append(targetResults)
+          try writeSuccessor(
+            behavior, index, levels[index], -1, target, -1, targetResults,
+            behavior.isWrittenIfRecorded(target), false)
         }
         liveWriteNode(behavior, index, targets, actions, results, selfPosition)
         continue
@@ -358,8 +411,13 @@ private final class LiveGraphBuilder {
             successors.append(target)
             actions.append(position)
             seen.insert(target)
+            try writeSuccessor(
+              behavior, index, levels[index], behavior.nodeTableaux[node], successorIndex, next,
+              actionResults[position], false, false)
             if existing == nil && behavior.isDone[successorIndex] == true {
-              try expandLate(behavior, tableau, successorIndex, target)
+              try expandLate(
+                behavior, tableau, successorIndex,
+                successorIndex == index ? levels[index] : levels[index] + 1, target)
             }
           }
         }
@@ -830,19 +888,29 @@ final class LiveLivenessChecker {
   let spec: Specification
   let solutions: [LiveSolution]
   let properties: [LiveTemporalProperty]
+  let createWriter: ((Bool) throws -> LivenessWriter)?
+  let getGraphState: ((State, Int, UInt64) -> GraphState)?
 
-  init(properties: [LiveTemporalProperty], temporals: [LiveTemporalProperty], spec: Specification) throws {
+  init(
+    properties: [LiveTemporalProperty], temporals: [LiveTemporalProperty], spec: Specification,
+    createWriter: ((Bool) throws -> LivenessWriter)? = nil,
+    getGraphState: ((State, Int, UInt64) -> GraphState)? = nil
+  ) throws {
     self.spec = spec
     self.properties = properties
+    self.createWriter = createWriter
+    self.getGraphState = getGraphState
     let formula = try liveFormula(properties: properties, temporals: temporals, spec: spec)
     self.solutions = try getLiveSolutions(formula)
   }
 
   func findViolation(
-    states: [State], fingerprints: [UInt64], transitions: [[LiveStep]], initial: [Int]
+    states: [State], fingerprints: [UInt64], levels: [Int], transitions: [[LiveStep]],
+    initial: [Int]
   ) throws -> LiveLasso? {
-    let builder = LiveGraphBuilder(
-      solutions: solutions, spec: spec, states: states, fingerprints: fingerprints, transitions: transitions)
+    let builder = try LiveGraphBuilder(
+      solutions: solutions, spec: spec, states: states, fingerprints: fingerprints, levels: levels,
+      transitions: transitions, createWriter: createWriter, getGraphState: getGraphState)
     for index in initial { try builder.addInitialState(index) }
     for index in states.indices {
       try builder.addState(index)

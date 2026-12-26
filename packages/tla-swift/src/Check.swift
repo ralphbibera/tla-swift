@@ -85,6 +85,7 @@ final class Checker {
   @exclusivity(unchecked) private var level = 1
   private var initialCount = 0
   private var stateWriter: StateWriter?
+  private var livenessDump: LivenessDump?
   private var lastTrace: [(State, Action?)] = []
   private let coverage: Coverage?
   private var checkSession: CheckSession
@@ -313,12 +314,18 @@ final class Checker {
       dump.stuttering = options.dumpDotStuttering
       dump.strict = options.dumpDotStrict
       dump.isDiffTrace = options.diffTrace
+      let writeFile: WriteFile = { path, data in
+        try data.write(to: URL(fileURLWithPath: path))
+      }
       stateWriter = try? createStateWriter(
-        dump: dump,
-        writeFile: { path, data in try data.write(to: URL(fileURLWithPath: path)) },
-        version: .master)
+        dump: dump, writeFile: writeFile, version: .master)
+      if dump.dot {
+        livenessDump = createLivenessDump(
+          dump: dump, writeFile: writeFile, version: .master)
+      }
     }
     defer { try? stateWriter?.close() }
+    defer { try? livenessDump?.close() }
     let session = checkSession
     session.variableNames = specification.module.variables.map(\.name)
     session.registers = [:]
@@ -351,7 +358,7 @@ final class Checker {
           LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
         }
         newLiveChecker = try withoutCoverage {
-          try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
+          try makeLiveChecker(properties: properties, temporals: temporals)
         }
       }
       if let live {
@@ -425,6 +432,12 @@ final class Checker {
           let seenBefore = seen.count
           do {
             try expand(index)
+            if live != nil {
+              try stateWriter?.writeStuttering(
+                graphState(
+                  entries[index].state, fingerprint: entries[index].fingerprint,
+                  level: entries[index].level))
+            }
             outDegrees[entries.count - before, default: 0] += 1
           } catch {
             outDegrees[seen.count - seenBefore, default: 0] += 1
@@ -1562,6 +1575,19 @@ final class Checker {
     return Code.general
   }
 
+  private func makeLiveChecker(
+    properties: [LiveTemporalProperty], temporals: [LiveTemporalProperty]
+  ) throws -> LiveLivenessChecker {
+    try LiveLivenessChecker(
+      properties: properties, temporals: temporals, spec: specification,
+      createWriter: livenessDump.map { dump in
+        { isTableau in try dump.createWriter(isTableau: isTableau) }
+      },
+      getGraphState: { state, level, fingerprint in
+        self.graphState(state, fingerprint: fingerprint, level: level)
+      })
+  }
+
   private func checkLiveness(_ live: Liveness) throws -> Int {
     let branches = newLiveChecker?.solutions.count ?? live.branches
     let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.hasSafety
@@ -1582,11 +1608,13 @@ final class Checker {
     let temporals = specification.temporals.map {
       LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
     }
-    let liveChecker = try newLiveChecker ?? LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
+    let liveChecker = try newLiveChecker
+      ?? makeLiveChecker(properties: properties, temporals: temporals)
     let fingerprints = try entries.map { try specification.fingerprint(of: $0.state, polynomialIndex: options.fingerprintPolynomial) }
     guard let lasso = try withoutCoverage({
       try liveChecker.findViolation(
-        states: entries.map(\.state), fingerprints: fingerprints, transitions: transitions, initial: initial)
+        states: entries.map(\.state), fingerprints: fingerprints,
+        levels: entries.map(\.level), transitions: transitions, initial: initial)
     }) else { return 0 }
     let sequence = lasso.prefix + lasso.cycle
     let names = try liveChecker.getViolatedProperties(
