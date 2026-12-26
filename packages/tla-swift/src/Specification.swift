@@ -461,13 +461,22 @@ final class Specification {
   }
 
   func fingerprint(of state: State) throws -> UInt64 {
-    if let symmetry { return try symmetry.canonicalFingerprint(state) }
     if let view {
-      let value = try evaluator.evaluate(view.body, nil, state, nil, [])
+      var target = state
+      if let symmetry {
+        let values = try symmetry.canonicalValues(state.values)
+        target = State(count: state.values.count)
+        for (index, variable) in module.variables.enumerated() {
+          target.assign(index < values.count ? values[index] : nil, to: variable)
+        }
+      }
+      let value = try evaluator.evaluate(view.body, nil, target, nil, [])
+      try value.normalizeDeeply()
       var fingerprint = Fingerprint()
       try fingerprint.add(value)
       return fingerprint.value
     }
+    if let symmetry { return try symmetry.canonicalFingerprint(state) }
     return try state.getFingerprint()
   }
 

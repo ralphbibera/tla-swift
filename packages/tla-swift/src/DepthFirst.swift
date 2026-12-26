@@ -246,7 +246,7 @@ final class DepthFirstChecker {
     }
     let isInModel = try satisfiesConstraints(state)
     if isInModel {
-      let fingerprint = try state.getFingerprint()
+      let fingerprint = try specification.fingerprint(of: state)
       let status = setStatus(fingerprint, 0)
       if status == 0 {
         initialEntries.append(Entry(state: state, fingerprint: fingerprint, level: 1))
@@ -431,7 +431,7 @@ final class DepthFirstChecker {
         if isInModel {
           let fingerprint: UInt64
           do {
-            fingerprint = try successor.getFingerprint()
+            fingerprint = try specification.fingerprint(of: successor)
           } catch {
             throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
           }
