@@ -150,28 +150,21 @@ final class ParallelSearch: @unchecked Sendable {
       }
     }
     let outputs = (0..<count).map { _ in Output() }
-    let semaphore = DispatchSemaphore(value: 0)
-    for workerIndex in 0..<count {
+    DispatchQueue.concurrentPerform(iterations: count) { workerIndex in
       let worker = workers[workerIndex]
       let output = outputs[workerIndex]
-      let thread = Thread {
-        CheckSession.$current.withValue(worker.session) {
-          for position in stride(from: workerIndex, to: indices.count, by: count) {
-            let index = indices[position]
-            do {
-              let plan = try Self.expandState(states[position], worker.specification)
-              output.record(index, plan)
-            } catch {
-              output.fail()
-            }
+      runWithLargeStack(session: worker.session) {
+        for position in stride(from: workerIndex, to: indices.count, by: count) {
+          let index = indices[position]
+          do {
+            let plan = try Self.expandState(states[position], worker.specification)
+            output.record(index, plan)
+          } catch {
+            output.fail()
           }
         }
-        semaphore.signal()
       }
-      thread.stackSize = 16 << 20
-      thread.start()
     }
-    for _ in 0..<count { semaphore.wait() }
     if table.unorderedString != nil { throw ParallelAbort() }
     if workers.contains(where: { $0.printed.isSet }) { throw ParallelAbort() }
     var plans: [[[State]]] = []

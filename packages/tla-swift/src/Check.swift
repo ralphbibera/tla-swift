@@ -950,7 +950,8 @@ final class Checker {
   var parallelSearchEligible: Bool {
     options.workers > 1 && makeWorkerSpecification != nil && specification.impliedTemporals.isEmpty
       && specification.temporals.isEmpty && specification.postconditions.isEmpty
-      && specification.possibleChecks.isEmpty
+      && specification.possibleChecks.isEmpty && options.coverage == nil && options.dumpPath == nil
+      && !options.isSimulation && options.traceExports.isEmpty
   }
 
   // MARK: Successors
