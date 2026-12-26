@@ -535,7 +535,9 @@ private func liveFindFirstModel(_ behavior: LiveBehavior) throws -> LiveErrorMod
 }
 
 
-private func liveFindLassoInModel(_ behavior: LiveBehavior, _ model: LiveErrorModel) -> LiveLasso? {
+private func liveFindLassoInModel(
+  _ behavior: LiveBehavior, _ model: LiveErrorModel, _ states: [State], _ spec: Specification
+) -> LiveLasso? {
   let solution = behavior.solution
   let allowed = Set(model.eventuallyAlways)
   let nodeCount = behavior.nodeStates.count
@@ -550,7 +552,14 @@ private func liveFindLassoInModel(_ behavior: LiveBehavior, _ model: LiveErrorMo
     return edge != liveNoNode && edgeHasAllowed(edge)
   }
   func isFulfilled(_ node: Int, _ promise: Int) -> Bool {
-    behavior.fulfillments[behavior.nodeTableaux[node]][promise]
+    if behavior.fulfillments[behavior.nodeTableaux[node]][promise] { return true }
+    let stateIndex = behavior.nodeStates[node]
+    guard stateIndex >= 0, stateIndex < states.count else { return false }
+    let expression = solution.promises[promise]
+    if case .eventually(let body) = expression.kind, liveLevel(body) <= .state {
+      return (try? liveHoldsState(body, state: states[stateIndex], spec: spec)) ?? false
+    }
+    return false
   }
   func getPath(_ target: Int) -> [Int] {
     if behavior.initial.contains(target) { return [target] }
@@ -899,7 +908,7 @@ final class LiveLivenessChecker {
       let model = behavior.solution.models.count == 1
         ? behavior.solution.models[0] : try liveFindFirstModel(behavior)
       guard let model else { continue }
-      if let lasso = liveFindLassoInModel(behavior, model) { return lasso }
+      if let lasso = liveFindLassoInModel(behavior, model, states, spec) { return lasso }
     }
     return nil
   }
