@@ -26,6 +26,22 @@ final class CheckSession: @unchecked Sendable {
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
   fileprivate var modelValues: [ModelValue] = []
+  var registers: [Int32: Value] = [:]
+  var namedRegisters: [String: Value] = [:]
+  var properties: [String: String] = [:]
+  var level = 0
+  var generated = 0
+  var distinct = 0
+  var queue = 0
+  var diameter = 0
+  var initial = 0
+  var startedAt = Date()
+  var shouldStop = false
+  var checkerStarted = false
+  var trace: [[(String, Value)]] = []
+  var stateFields: [(String, Value)] = []
+  var tlcCache: [String: Value] = [:]
+  var counterexampleRecord: RecordValue?
 
   var expandValues = true
   var userFile: String?

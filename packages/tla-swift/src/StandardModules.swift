@@ -62,7 +62,11 @@ enum StandardModules {
       }
     }
     let method =
-      "public static tlc2.value.\(entry.1.result) tlc2.module.\(entry.0).\(entry.1.name)(\(types.joined(separator: ",")))"
+      entry.0 == "TLC" && entry.1.name == "TLCGet"
+      ? "public static tlc2.value.impl.Value tlc2.module.TLCGetSet.TLCGetEval(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)"
+      : entry.0 == "TLCExt" && entry.1.name == "TLCFP"
+      ? "public static synchronized tlc2.value.impl.IntValue tlc2.module.TLCExt.tlcFingerprint(tlc2.value.impl.Value)"
+      : "public static tlc2.value.\(entry.1.result) tlc2.module.\(entry.0).\(entry.1.name)(\(types.joined(separator: ",")))"
     let run = entry.1.run
     return { arguments in
       do {
@@ -430,6 +434,144 @@ enum StandardModules {
     },
   ]
 
+  private static func recorded(_ fields: [(String, Value)]) -> Value {
+    .record(
+      RecordValue(
+        names: fields.map { InternedString.get($0.0) }, values: fields.map(\.1),
+        isNormalized: false))
+  }
+
+  private static func registerTuple(_ value: Value) -> Value { .tuple(TupleValue([value])) }
+
+  private static func tlcGet(_ argument: Value) throws -> Value {
+    let session = CheckSession.current
+    func undefined(_ display: String) -> EvaluationError {
+      EvaluationError(Code.moduleTlcgetUndefined, [display])
+    }
+    if case .integer(let number) = argument {
+      guard number >= 0 else {
+        throw EvaluationError(
+          Code.moduleOneArgumentError, ["TLCGet", "nonnegative integer", argument.printed])
+      }
+      guard let value = session.registers[number] else {
+        throw undefined(String(number))
+      }
+      return value
+    }
+    guard case .string(let string) = argument else {
+      throw EvaluationError(
+        Code.moduleOneArgumentError, ["TLCGet", "nonnegative integer", argument.printed])
+    }
+    let key = string.text
+    if key.hasPrefix("s:") {
+      guard let value = session.namedRegisters[key] else {
+        throw undefined(key)
+      }
+      return value
+    }
+    if key.hasPrefix("-D") {
+      let name = String(key.dropFirst(2))
+      return .string(session.properties[name] ?? key)
+    }
+    switch key {
+    case "level":
+      return .integer(Int32(session.level))
+    case "diameter":
+      return .integer(Int32(session.diameter))
+    case "generated":
+      return .integer(Int32(session.generated))
+    case "distinct":
+      return .integer(Int32(session.distinct))
+    case "queue":
+      return .integer(Int32(session.queue))
+    case "duration":
+      return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
+    case "stats":
+      return recorded([
+        ("worker", .integer(0)),
+        ("duration", .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))),
+        ("generated", .integer(Int32(session.generated))),
+        ("diameter", .integer(Int32(session.diameter))),
+        ("distinct", .integer(Int32(session.distinct))),
+        ("initial", .integer(Int32(session.initial))),
+        ("queue", .integer(Int32(session.queue))),
+      ])
+    case "config":
+      return recorded([
+        ("mode", .string("bfs")),
+        ("deadlock", .bool(true)),
+        ("worker", .integer(1)),
+        ("seed", .string("0")),
+        ("fingerprint", .string("0")),
+        ("install", .string("unknown")),
+      ])
+    case "all":
+      let keys = session.registers.keys.sorted()
+      guard !keys.isEmpty else { return .emptyTuple }
+      let domain = keys.map { Value.integer($0) }
+      let values = keys.map { registerTuple(session.registers[$0]!) }
+      return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
+    case "all:named":
+      let keys = session.namedRegisters.keys.sorted()
+      guard !keys.isEmpty else { return .emptyTuple }
+      let domain = keys.map { Value.string($0) }
+      let values = keys.map { registerTuple(session.namedRegisters[$0]!) }
+      return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
+    case "action":
+      return recorded([
+        ("name", .string("UnnamedAction")),
+        (
+          "location",
+          recorded([
+            ("beginLine", .integer(0)),
+            ("beginColumn", .integer(0)),
+            ("endLine", .integer(0)),
+            ("endColumn", .integer(0)),
+            ("module", .string("--TLA+ BUILTINS--")),
+          ])
+        ),
+      ])
+    default:
+      throw undefined(key)
+    }
+  }
+
+  private static func tlcSet(_ key: Value, _ value: Value) throws -> Value {
+    let session = CheckSession.current
+    if case .integer(let number) = key {
+      if number >= 0 {
+        session.registers[number] = value
+        return .bool(true)
+      }
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "first", "TLCSet", "nonnegative integer", key.printed)
+    }
+    guard case .string(let string) = key else {
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "first", "TLCSet", "nonnegative integer", key.printed)
+    }
+    let name = string.text
+    if name == "exit" {
+      if case .bool(true) = value {
+        session.shouldStop = true
+      }
+      return .bool(true)
+    }
+    if name == "pause" {
+      return .bool(true)
+    }
+    if name.hasPrefix("s:") || name.hasPrefix("-D") {
+      if name.hasPrefix("s:") {
+        session.namedRegisters[name] = value
+      } else {
+        session.properties[String(name.dropFirst(2))] = value.printed
+      }
+      return .bool(true)
+    }
+    throw EvaluationError.module(
+      Code.moduleArgumentError, "first", "TLCSet", "nonnegative integer", key.printed)
+  }
+
   private static let toolbox: [String: Entry] = [
     "TLCGet": value("TLCGet", 1) { arguments in
       if case .string(let key) = arguments[0] {
@@ -544,6 +686,61 @@ enum StandardModules {
       try CheckSession.current.randomElement(arguments[0])
     },
     "Any": constant("Any", .any),
+    "TLCGet": value("TLCGet", 1) { try tlcGet($0[0]) },
+    "TLCSet": value("TLCSet", 2, result: "impl.BoolValue") {
+      try tlcSet($0[0], $0[1])
+    },
+  ]
+
+  private static let tlcext: [String: Entry] = [
+    "Trace": value("Trace", 0) { _ in
+      let session = CheckSession.current
+      let records = session.trace.map { fields -> Value in
+        recorded(fields)
+      }
+      return .tuple(TupleValue(records))
+    },
+    "CounterExample": value("CounterExample", 0) { _ in
+      let record = RecordValue(
+        names: [InternedString.get("action"), InternedString.get("state")],
+        values: [.emptySet, .emptySet], isNormalized: false)
+      CheckSession.current.counterexampleRecord = record
+      return .record(record)
+    },
+    "ToTrace": value("ToTrace", 1) { arguments in
+      guard case .record(let record) = arguments[0],
+        record === CheckSession.current.counterexampleRecord
+      else {
+        throw EvaluationError.module(
+          Code.moduleOneArgumentError, "ToTrace", "CounterExample", arguments[0].printed)
+      }
+      return .emptyTuple
+    },
+    "TLCGetOrDefault": value("TLCGetOrDefault", 2) { arguments in
+      if case .integer(let number) = arguments[0], number >= 0,
+        let stored = CheckSession.current.registers[number]
+      {
+        return stored
+      }
+      if case .string(let name) = arguments[0], name.text.hasPrefix("s:"),
+        let stored = CheckSession.current.namedRegisters[name.text]
+      {
+        return stored
+      }
+      return arguments[1]
+    },
+    "TLCFP": value("TLCFP", 1) { arguments in
+      try arguments[0].normalizeDeeply()
+      let fingerprint = try FP64.valueFingerprint(arguments[0])
+      return .integer(Int32(truncatingIfNeeded: fingerprint))
+    },
+    "TLCModelValue": value("TLCModelValue", 1) { arguments in
+      guard case .string(let name) = arguments[0] else {
+        throw EvaluationError.module(
+          Code.moduleOneArgumentError, "ModelValue", "string", arguments[0].printed)
+      }
+      return .model(ModelValue(name.text))
+    },
   ]
 
   private static let table: [String: [String: (String, Entry)]] = {
@@ -558,6 +755,7 @@ enum StandardModules {
       "FiniteSets": finiteSets, "TLC": toolbox, "Randomization": randomization,
       "AnySet": ["ANY": constant("ANY", .any)], "SequencesExt": sequencesExt,
       "TransitiveClosure": transitiveClosure, "Reals": ["Real": constant("Real", .reals)],
+      "TLCExt": tlcext,
     ]
     var table: [String: [String: (String, Entry)]] = [:]
     for (module, entries) in modules { table[module] = entries.mapValues { (module, $0) } }

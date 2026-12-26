@@ -34,6 +34,7 @@ final class Evaluator {
   var traceLevel: Int?
   var tracePrefix: [State]?
   var traceVariables: [Symbol]?
+  var module: Module?
 
   func lookup(_ symbol: Symbol, _ context: Context?, stopsAtBranch: Bool = false) -> Binding? {
     if let found = context?.lookup(
@@ -245,6 +246,15 @@ final class Evaluator {
       return try lazy.evaluate(self, state, next, control)
     case .symbol(let found):
       guard let definition = found.definition else { break }
+      if definition.module == "TLCExt" && definition.name == "AssertError" {
+        return try evaluateAssertError(expression, context, state, next, control)
+      }
+      if definition.module == "TLCExt" && definition.name == "TLCCache" {
+        return try evaluateTlcCache(expression, context, state, next, control)
+      }
+      if definition.module == "TLCExt" && definition.name == "TLCEvalDefinition" {
+        return try evaluateTlcDefinition(expression, context, state, next, control)
+      }
       if let builtin = definition.builtin {
         return try builtin(builtinArguments(expression, context, state, next, control))
       }
@@ -290,6 +300,115 @@ final class Evaluator {
       return BuiltinArguments(values)
     }
   }
+
+  private func rawErrorMessage(_ error: EvaluationError) -> String {
+    if let parameters = error.parameters {
+      return EvaluationError.reporter.format(error.code, parameters)
+    }
+    return error.message
+  }
+
+
+  private func overriddenError(_ method: String, _ error: EvaluationError) -> EvaluationError {
+    EvaluationError(Code.moduleValueJavaMethodOverride, [method, error.message])
+  }
+
+  private func tlcExtMethod(_ name: String) -> String {
+    "public static tlc2.value.impl.Value tlc2.module.TLCExt.\(name)(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)"
+  }
+
+  private func evaluateTlcCache(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    guard expression.arguments.count == 2 else {
+      throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
+    }
+    let closure = try evaluate(expression.arguments[1], context, state, next, control)
+    let key = expression.location.description + "\u{1F}" + closure.printed
+    if let cached = CheckSession.current.tlcCache[key] { return cached }
+    let value = try evaluate(expression.arguments[0], context, state, next, control)
+    CheckSession.current.tlcCache[key] = value
+    return value
+  }
+
+  private func evaluateTlcDefinition(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    let method = tlcExtMethod("tlcDefByName")
+    guard expression.arguments.count == 1 else {
+      throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
+    }
+    let argument = try evaluate(expression.arguments[0], context, state, next, control)
+    guard case .string(let name) = argument else {
+      let inner = EvaluationError(
+        Code.moduleOneArgumentError,
+        ["TLCEvalDefinition", "string", argument.printed])
+      throw overriddenError(method, inner)
+    }
+    let symbol = module?.symbols.first { $0.name == name.text }
+    guard let symbol, let definition = symbol.definition else {
+      let inner = EvaluationError(
+        Code.moduleOneArgumentError,
+        [
+          "TLCEvalDefinition", "name of a definition reachable from the root module",
+          argument.printed,
+        ])
+      throw overriddenError(method, inner)
+    }
+    if !definition.parameters.isEmpty {
+      let parameters = definition.parameters.map { parameter -> String in
+        parameter.arity == 0
+          ? parameter.name
+          : "\(parameter.name)(\(Array(repeating: "_", count: parameter.arity).joined(separator: ",")))"
+      }
+      let shown = "\(name.text)(\(parameters.joined(separator: ", ")))"
+      let inner = EvaluationError(
+        Code.moduleOneArgumentError,
+        ["TLCEvalDefinition", "a zero-arity definition", shown])
+      throw overriddenError(method, inner)
+    }
+    return try evaluate(definition.body, context, state, next, control)
+  }
+
+  private func evaluateAssertError(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    guard expression.arguments.count == 2 else {
+      throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
+    }
+    let messageExpression = expression.arguments[0]
+    let described: String
+    switch messageExpression.operation {
+    case .numeral: described = messageExpression.text
+    case .string: described = messageExpression.location.description
+    default: described = messageExpression.location.description
+    }
+    if messageExpression.operation != .string {
+      let inner =
+        "In computing AssertError, a non-string expression (\(described)) was used as the err of an AssertError(err, exp)."
+      throw EvaluationError(
+        Code.moduleValueJavaMethodOverride,
+        [
+          "public static synchronized tlc2.value.impl.Value tlc2.module.TLCExt.assertError(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)",
+          inner,
+        ])
+    }
+    let expected = try evaluate(messageExpression, context, state, next, control)
+    guard case .string(let message) = expected else {
+      throw EvaluationError(
+        "In computing AssertError, a non-string expression was used as the err of an AssertError(err, exp).")
+    }
+    do {
+      _ = try evaluate(expression.arguments[1], context, state, next, control)
+    } catch let error as EvaluationError {
+      return .bool(rawErrorMessage(error) == message.text)
+    } catch {
+      return .bool(false)
+    }
+    return .bool(false)  }
 
   private func evaluateArgument(
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
@@ -625,7 +744,12 @@ final class Evaluator {
     case .difference: return try value(0).subtract(value(1))
     case .intersection: return try value(0).intersect(value(1))
     case .union: return try value(0).unite(value(1))
-    case .prime: return try evaluate(arguments[0], context, next, nil, control.priming)
+    case .prime:
+      let session = CheckSession.current
+      let savedLevel = session.level
+      session.level = savedLevel + 1
+      defer { session.level = savedLevel }
+      return try evaluate(arguments[0], context, next, nil, control.priming)
     case .unchanged: return .bool(try isUnchanged(0))
     case .squareAction, .angleAction:
       let isSquare = expression.operation == .squareAction

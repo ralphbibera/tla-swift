@@ -192,6 +192,31 @@ final class Checker {
     return try body()
   }
 
+  private func fields(_ state: State) -> [(String, Value)] {
+    specification.module.variables.compactMap { variable in
+      state[variable].map { (variable.name, $0) }
+    }
+  }
+
+  private func traceFields(to index: Int) -> [[(String, Value)]] {
+    var path: [Int] = []
+    var current: Int? = index
+    while let step = current {
+      path.append(step)
+      current = entries[step].predecessor
+    }
+    return path.reversed().map { fields(entries[$0].state) }
+  }
+
+  private func syncSession() {
+    let session = CheckSession.current
+    session.generated = generatedCount
+    session.distinct = seen.count
+    session.queue = max(0, entries.count - position)
+    session.diameter = generatedCount == 0 ? 0 : level
+    session.initial = entries.filter { $0.predecessor == nil }.count
+  }
+
   /// Returns the code of the error found, or 0.
   func run() -> Int {
     if let path = options.dumpPath {
@@ -210,6 +235,22 @@ final class Checker {
         version: .master)
     }
     defer { try? stateWriter?.close() }
+    let session = CheckSession.current
+    session.registers = [:]
+    session.namedRegisters = [:]
+    session.properties = [:]
+    session.level = 0
+    session.generated = 0
+    session.distinct = 0
+    session.queue = 0
+    session.diameter = 0
+    session.initial = 0
+    session.shouldStop = false
+    session.checkerStarted = false
+    session.startedAt = Date()
+    session.trace = []
+    session.stateFields = []
+    session.tlcCache = [:]
     let live: Liveness?
     do {
       live = specification.impliedTemporals.isEmpty
@@ -234,6 +275,7 @@ final class Checker {
     self.liveChecker = live
     let checking = live != nil && (options.lnCheck.lowercased() != "off" || live!.allSafety)
     if let code = checkAssumptions() { return code }
+    session.checkerStarted = true
     reporter.report(Code.computingInit)
     do {
       try findInitialStates()
@@ -323,6 +365,8 @@ final class Checker {
             throw Stop(code: Code.invariantViolatedBehavior)
           }
         }
+        syncSession()
+        if CheckSession.current.shouldStop { break }
       }
       if let live, checking {
         result = try checkLiveness(live)
@@ -415,6 +459,9 @@ final class Checker {
         "Could not find operator: \(missing.operator) in module: \(missing.module)")
       return 255
     }
+    let session = CheckSession.current
+    session.level = max(session.level, level)
+    syncSession()
     for condition in specification.postconditions {
       let location = condition.body.location.description
       do {
@@ -655,6 +702,9 @@ final class Checker {
   }
 
   private func addInitialState(_ state: State, forcesChecks: Bool) throws {
+    CheckSession.current.level = 1
+    CheckSession.current.trace = [fields(state)]
+    CheckSession.current.stateFields = fields(state)
     guard state.isComplete else {
       reporter.error(
         Code.initialState, ["current state is not a legal state", describe(state)])
@@ -680,6 +730,7 @@ final class Checker {
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
       }
     }
+    syncSession()
     guard !isSeen || forcesChecks else { return }
     if let liveChecker {
       do {
@@ -777,6 +828,10 @@ final class Checker {
     _ index: Int, isRepeat: Bool, _ track: @escaping ((State, Action)?) -> Void
   ) throws {
     let current = entries[index]
+    CheckSession.current.level = current.level
+    CheckSession.current.trace = traceFields(to: index)
+    CheckSession.current.stateFields = fields(current.state)
+    syncSession()
     var hasSuccessor = false
     for action in specification.actions {
       try evaluator.forEachSuccessor(of: current.state, action) { state in
@@ -809,6 +864,7 @@ final class Checker {
   }
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
+    CheckSession.current.level = current.level
     var isUnseen = true
     var excludedConstraints: [String] = []
     let inModel = try evaluator.withOwnTrace {
@@ -883,13 +939,20 @@ final class Checker {
         coverage.tree.add(secondary: 1, to: node)
       }
     }
+    syncSession()
     if isUnseen {
       let previousLevel = CheckSession.current.tlcLevel
       CheckSession.current.tlcLevel = Int32(current.level + 1)
       defer { CheckSession.current.tlcLevel = previousLevel }
+      CheckSession.current.level = current.level + 1
+      CheckSession.current.trace = traceFields(to: index) + [fields(state)]
+      CheckSession.current.stateFields = fields(state)
       try check(
         specification.invariants, state, nil, action, from: index,
         violation: Code.invariantViolatedBehavior, failure: Code.invariantEvaluationFailed)
+      CheckSession.current.level = current.level
+      CheckSession.current.trace = traceFields(to: index)
+      CheckSession.current.stateFields = fields(current.state)
     }
     try check(
       specification.impliedActions, current.state, state, action, from: index,

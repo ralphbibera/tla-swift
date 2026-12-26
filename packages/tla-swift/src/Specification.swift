@@ -52,6 +52,7 @@ final class Specification {
     self.config = config
     self.runtimeInvariants = runtimeInvariants
     self.postconditionOperators = postconditionOperators
+    evaluator.module = module
     for symbol in module.symbols { symbols[symbol.name] = symbol }
     try applyConstants()
     evaluateConstants()
@@ -165,7 +166,8 @@ final class Specification {
     }
     for constant in module.constants where constant.arity == 0 {
       guard case .symbol(let target) = constant.replacement, let definition = target.definition,
-        definition.builtin == nil, getLevel(definition.body, nil) > .constant
+        definition.builtin == nil, getLevel(definition.body, nil) > .constant,
+        !callsDynamicBuiltin(definition.body)
       else { continue }
       do {
         constant.replacement = .value(try evaluator.evaluate(definition.body))
@@ -174,6 +176,29 @@ final class Specification {
         throw ConfigError(Code.configSubstitutionNonConstant, constant.name, target.name, detail)
       }
     }
+  }
+
+  private func callsDynamicBuiltin(_ expression: Expression) -> Bool {
+    var visited = Set<Symbol>()
+    return callsDynamicBuiltin(expression, &visited)
+  }
+
+  private func callsDynamicBuiltin(
+    _ expression: Expression, _ visited: inout Set<Symbol>
+  ) -> Bool {
+    if let symbol = expression.symbol, let definition = symbol.definition {
+      if definition.module == "TLC" || definition.module == "TLCExt" {
+        if definition.builtin != nil { return true }
+      }
+      if !visited.contains(symbol) {
+        visited.insert(symbol)
+        if callsDynamicBuiltin(definition.body, &visited) { return true }
+      }
+    }
+    for argument in expression.arguments
+    where callsDynamicBuiltin(argument, &visited) { return true }
+    if let other = expression.other, callsDynamicBuiltin(other, &visited) { return true }
+    return false
   }
 
   /// Computes constant definitions once. One that fails is left to fail where it is used.
@@ -190,10 +215,8 @@ final class Specification {
   private func evaluateConstants() {
     for symbol in module.definitions where symbol.arity == 0 && symbol.replacement == nil {
       guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant,
-        !usesCheckerRuntime(definition.body)
-      else {
-        continue
-      }
+        !usesCheckerRuntime(definition.body), !callsDynamicBuiltin(definition.body)
+      else { continue }
       let value =
         definition.builtin != nil
         ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
