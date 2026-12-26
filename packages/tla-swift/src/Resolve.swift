@@ -384,6 +384,11 @@ final class Resolver {
       if origin(existing) === origin(symbol) {
         return true
       }
+      if let left = existing.definition?.module, let right = symbol.definition?.module,
+        left == right
+      {
+        return true
+      }
       if existing.location == symbol.location && existing.location != .unknown {
         return true
       }
