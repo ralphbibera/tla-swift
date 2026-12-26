@@ -11,6 +11,9 @@ enum CommunityModules {
 
   static func addBuiltins(to module: Module) -> Bool {
     switch module.name {
+    case "CSV":
+      CSV.attach(to: module)
+      return true
     default:
       return false
     }
