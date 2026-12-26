@@ -1175,9 +1175,9 @@ final class Resolver {
         return nil
       }
     }
-    let wrapped = Expression(.substitution, [current], at: definition.location)
-    wrapped.substitutions = substitutions
-    return wrapped
+    let substitution = Expression(.substitution, [current], at: definition.location)
+    substitution.substitutions = substitutions
+    return Expression(.label, [substitution], at: definition.location)
   }
 
   private func adopt(_ source: Expression, into target: Expression) throws {
