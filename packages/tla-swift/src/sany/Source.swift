@@ -1,10 +1,4 @@
-struct SanyLocation {
-  let file: String
-  let beginLine: Int
-  let beginColumn: Int
-  let endLine: Int
-  let endColumn: Int
-
+extension SanyLocation {
   static let zero = SanyLocation(
     file: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
 }
