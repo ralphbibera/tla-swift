@@ -93,11 +93,13 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   let pipe = Pipe()
   process.standardOutput = pipe
   try process.run()
-  let timeout = DispatchWorkItem {
-    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-  }
+  let timer = ProcessTimeout(pid: process.processIdentifier)
+  let timeout = DispatchWorkItem { timer.fire() }
   DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(options.timeout), execute: timeout)
-  defer { timeout.cancel() }
+  defer {
+    timeout.cancel()
+    timer.finished()
+  }
   let data = pipe.fileHandleForReading.readDataToEndOfFile()
   process.waitUntilExit()
   guard process.terminationReason == .exit else {
@@ -141,6 +143,31 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   }
 }
 
+final class ProcessTimeout: @unchecked Sendable {
+  private let lock = NSLock()
+  private var pid: pid_t?
+  private var isFinished = false
+
+  init(pid: pid_t) {
+    self.pid = pid
+  }
+
+  func fire() {
+    lock.lock()
+    defer { lock.unlock() }
+    if let pid, !isFinished {
+      kill(pid, SIGKILL)
+    }
+  }
+
+  func finished() {
+    lock.lock()
+    isFinished = true
+    pid = nil
+    lock.unlock()
+  }
+}
+
 struct ReplayJob: @unchecked Sendable {
   let file: URL
   let replay: Replay?
@@ -150,22 +177,31 @@ struct ReplayJob: @unchecked Sendable {
 
 final class OutcomeStore: @unchecked Sendable {
   private let lock = NSLock()
-  private var outcomes: [String] = []
+  private var outcomes: [String]
+  private var next = 0
+  private var passed = 0
+  private var failed = 0
 
   init(count: Int) {
     outcomes = Array(repeating: "", count: count)
   }
 
-  func set(_ outcome: String, at index: Int) {
-    lock.lock()
-    outcomes[index] = outcome
-    lock.unlock()
-  }
-
-  func all() -> [String] {
+  func record(_ outcome: String, at index: Int) {
     lock.lock()
     defer { lock.unlock() }
-    return outcomes
+    outcomes[index] = outcome
+    while next < outcomes.count, !outcomes[next].isEmpty {
+      let line = outcomes[next]
+      FileHandle.standardOutput.write(Data((line + "\n").utf8))
+      if line.hasPrefix("PASS ") { passed += 1 } else { failed += 1 }
+      next += 1
+    }
+  }
+
+  func counts() -> (Int, Int) {
+    lock.lock()
+    defer { lock.unlock() }
+    return (passed, failed)
   }
 }
 
@@ -200,7 +236,7 @@ do {
   let outcomes = OutcomeStore(count: jobs.count)
   if options.jobs == 1 {
     for (index, job) in jobs.enumerated() {
-      outcomes.set(outcome(for: job, options: options), at: index)
+      outcomes.record(outcome(for: job, options: options), at: index)
     }
   } else {
     let queue = DispatchQueue(label: "conformance", attributes: .concurrent)
@@ -211,19 +247,14 @@ do {
       group.enter()
       queue.async {
         let result = outcome(for: job, options: options)
-        outcomes.set(result, at: index)
+        outcomes.record(result, at: index)
         semaphore.signal()
         group.leave()
       }
     }
     group.wait()
   }
-  var passed = 0
-  var failed = 0
-  for line in outcomes.all() {
-    print(line)
-    if line.hasPrefix("PASS ") { passed += 1 } else { failed += 1 }
-  }
+  let (passed, failed) = outcomes.counts()
   print("\(passed) passed, \(failed) failed")
   exit(failed == 0 ? 0 : 1)
 } catch {

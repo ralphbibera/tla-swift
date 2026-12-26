@@ -4,6 +4,7 @@ private let volatile = [2185, 2186, 2187, 2188, 2189, 2200, 2219, 2220, 2262, 22
 private let statistics = [2190, 2192, 2193, 2194, 2199, 2267, 2268]
 private let marker = try! NSRegularExpression(
   pattern: #"@!@!@(?:STARTMSG (\d+):(\d+)|ENDMSG (\d+)) @!@!@"#)
+private let normalizationLock = NSLock()
 
 private struct Message {
   let code: Int
@@ -13,6 +14,8 @@ private struct Message {
 }
 
 func normalize(_ output: String, directory: URL, model: Bool) throws -> String {
+  normalizationLock.lock()
+  defer { normalizationLock.unlock() }
   var entries: [String?] = []
   var stack: [Message] = []
   func append(_ text: String) {
@@ -83,6 +86,8 @@ func normalize(_ output: String, directory: URL, model: Bool) throws -> String {
 
 
 func normalizeFile(_ text: String, directory: URL) -> String {
+  normalizationLock.lock()
+  defer { normalizationLock.unlock() }
   let directories = [directory.path, directory.path.replacingOccurrences(of: "^/private", with: "", options: .regularExpression)]
   return text.components(separatedBy: "\n").map { line in
     var cleaned = line
