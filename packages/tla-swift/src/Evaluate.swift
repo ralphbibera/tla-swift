@@ -18,18 +18,19 @@ extension Expression {
 final class Evaluator {
   private static let maximumDepth = 60_000
 #if os(macOS)
-  private static let stackLimit = UInt(
-    bitPattern: pthread_get_stackaddr_np(pthread_self()))
+  private let stackLimit = UInt(bitPattern: pthread_get_stackaddr_np(pthread_self()))
     - UInt(pthread_get_stacksize_np(pthread_self()))
-#else
-  private static let stackLimit: UInt = 0
 #endif
 
   private func hasStackRoom() -> Bool {
+#if os(macOS)
     var marker = 0
     let address = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
-    guard Self.stackLimit > 0, address > Self.stackLimit else { return true }
-    return address - Self.stackLimit > 131_072
+    guard stackLimit > 0, address > stackLimit else { return true }
+    return address - stackLimit > 131_072
+#else
+    return true
+#endif
   }
 
   /// The expressions around the first error, from the outermost, while tracing.
