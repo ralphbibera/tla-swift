@@ -296,7 +296,7 @@ enum SyntaxSymbolLevel: String {
 }
 
 struct SyntaxDefEntryError {
-  var location: SanyLocation
+  var location: SyntaxSourceLocation
   var message: String
 }
 

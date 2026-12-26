@@ -1789,8 +1789,11 @@ final class SyntaxParser {
       if !isName {
         if case .moduleFact = fact { return fact }
         if case .expression(let expression) = fact {
-          let errors = getDefEntryErrors(
-            self.source, self.openModules.first?.name ?? "", expression)
+          let name = self.openModules.first?.name ?? ""
+          let errors =
+            (try? createSourceFile(name: name, source: self.source)).map {
+              getDefEntryErrors($0, expression)
+            } ?? []
           if !errors.isEmpty { defErrors[count] = errors }
         }
       }
