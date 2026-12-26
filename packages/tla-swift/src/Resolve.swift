@@ -1143,9 +1143,13 @@ final class Resolver {
         expression.parts.count == 1 && !(expression.parts.first?.arguments.isEmpty ?? true)
         ? (expression.parts.first?.location ?? expression.location)
         : expression.location
+      let errorLocation = Location(
+        module: unknownLocation.module, beginLine: unknownLocation.beginLine,
+        beginColumn: unknownLocation.beginColumn, endLine: unknownLocation.beginLine,
+        endColumn: unknownLocation.beginColumn + max(name.count, 1) - 1)
       try emit(
         SemanticError(
-          message: "Unknown operator: `\(name)'.", location: unknownLocation))
+          message: "Unknown operator: `\(name)'.", location: errorLocation))
       return
     }
     for argument in arguments { try attempt { try resolve(argument) } }

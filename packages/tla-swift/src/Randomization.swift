@@ -216,6 +216,10 @@ final class Randomization: @unchecked Sendable {
     try withRandom { try Self.randomSetOfSubsets(picks, count, set, &$0) }
   }
 
+  func randomSubsetSet(_ picks: Value, _ probability: Value, _ set: Value) throws -> Value {
+    try withRandom { try Self.randomSubsetSet(picks, probability, set, &$0) }
+  }
+
   func randomElement(_ set: Value) throws -> Value {
     try withRandom { try Self.randomElement(set, &$0) }
   }
@@ -311,6 +315,172 @@ final class Randomization: @unchecked Sendable {
       result.append(elements[Int(index)])
     }
     return .set(EnumeratedSet(result, isNormalized: false))
+  }
+
+  private static func isDecimalDigit(_ byte: UInt8) -> Bool {
+    byte >= 0x30 && byte <= 0x39
+  }
+
+  private static func isHexDigit(_ byte: UInt8) -> Bool {
+    isDecimalDigit(byte) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66)
+  }
+
+  private static func hexValue(_ byte: UInt8) -> Int {
+    if isDecimalDigit(byte) { return Int(byte - 0x30) }
+    if byte >= 0x41 && byte <= 0x46 { return Int(byte - 0x41 + 10) }
+    return Int(byte - 0x61 + 10)
+  }
+
+  private static func trimJava(_ text: String) -> [UInt8] {
+    var bytes = Array(text.utf8)
+    var start = 0
+    var end = bytes.count
+    while start < end && bytes[start] <= 0x20 { start += 1 }
+    while start < end && bytes[end - 1] <= 0x20 { end -= 1 }
+    return Array(bytes[start..<end])
+  }
+
+  static func parseJavaDouble(_ text: String) -> Double? {
+    let bytes = trimJava(text)
+    guard !bytes.isEmpty else { return nil }
+    var index = 0
+    var negative = false
+    if bytes[index] == 0x2B || bytes[index] == 0x2D {
+      negative = bytes[index] == 0x2D
+      index += 1
+      if index == bytes.count { return nil }
+    }
+    let rest = Array(bytes[index...])
+    if rest == Array("NaN".utf8) { return .nan }
+    if rest == Array("Infinity".utf8) { return negative ? -.infinity : .infinity }
+    if rest.count >= 2, rest[0] == 0x30, rest[1] == 0x78 || rest[1] == 0x58 {
+      var cursor = 2
+      var digits = ""
+      while cursor < rest.count, isHexDigit(rest[cursor]) {
+        digits.append(Character(UnicodeScalar(rest[cursor])))
+        cursor += 1
+      }
+      var fraction = ""
+      if cursor < rest.count, rest[cursor] == 0x2E {
+        cursor += 1
+        while cursor < rest.count, isHexDigit(rest[cursor]) {
+          fraction.append(Character(UnicodeScalar(rest[cursor])))
+          cursor += 1
+        }
+      }
+      guard cursor < rest.count, rest[cursor] == 0x70 || rest[cursor] == 0x50 else { return nil }
+      cursor += 1
+      var exponentNegative = false
+      if cursor < rest.count, rest[cursor] == 0x2B || rest[cursor] == 0x2D {
+        exponentNegative = rest[cursor] == 0x2D
+        cursor += 1
+      }
+      let exponentStart = cursor
+      while cursor < rest.count, isDecimalDigit(rest[cursor]) { cursor += 1 }
+      guard cursor > exponentStart else { return nil }
+      if cursor < rest.count {
+        guard cursor == rest.count - 1,
+          rest[cursor] == 0x66 || rest[cursor] == 0x46 || rest[cursor] == 0x64 || rest[cursor] == 0x44
+        else { return nil }
+        cursor += 1
+      }
+      let allDigits = digits + fraction
+      guard !allDigits.isEmpty else { return nil }
+      var magnitude = 0.0
+      for byte in allDigits.utf8 {
+        magnitude = magnitude * 16 + Double(hexValue(byte))
+      }
+      var exponentText = String(decoding: rest[exponentStart..<(cursor > exponentStart ? cursor : exponentStart)], as: UTF8.self)
+      if exponentText.hasSuffix("f") || exponentText.hasSuffix("F") || exponentText.hasSuffix("d")
+        || exponentText.hasSuffix("D")
+      {
+        exponentText.removeLast()
+      }
+      guard let exponentValue = Int(exponentText) else { return nil }
+      let exponent = Double(exponentNegative ? -exponentValue : exponentValue) - 4.0 * Double(fraction.count)
+      let value = magnitude * pow(2.0, exponent)
+      return negative ? -value : value
+    }
+
+    var cursor = 0
+    var integerDigits = 0
+    while cursor < rest.count, isDecimalDigit(rest[cursor]) {
+      cursor += 1
+      integerDigits += 1
+    }
+    var fractionDigits = 0
+    if cursor < rest.count, rest[cursor] == 0x2E {
+      cursor += 1
+      while cursor < rest.count, isDecimalDigit(rest[cursor]) {
+        cursor += 1
+        fractionDigits += 1
+      }
+    }
+    guard integerDigits > 0 || fractionDigits > 0 else { return nil }
+    if cursor < rest.count, rest[cursor] == 0x65 || rest[cursor] == 0x45 {
+      cursor += 1
+      if cursor < rest.count, rest[cursor] == 0x2B || rest[cursor] == 0x2D { cursor += 1 }
+      let exponentStart = cursor
+      while cursor < rest.count, isDecimalDigit(rest[cursor]) { cursor += 1 }
+      guard cursor > exponentStart else { return nil }
+    }
+    let numericEnd: Int
+    if cursor < rest.count {
+      guard cursor == rest.count - 1,
+        rest[cursor] == 0x66 || rest[cursor] == 0x46 || rest[cursor] == 0x64 || rest[cursor] == 0x44
+      else { return nil }
+      numericEnd = cursor
+    } else {
+      numericEnd = cursor
+    }
+    let numeric = String(decoding: rest[0..<numericEnd], as: UTF8.self)
+    return Double((negative ? "-" : "") + numeric)
+  }
+
+  private static func randomSubsetSet(
+    _ picksValue: Value, _ probabilityValue: Value, _ set: Value, _ random: inout JavaRandom
+  ) throws -> Value {
+    let name = "RandomSubsetSetProbability"
+    let picks = try countArgument(picksValue, "first", name)
+    guard case .string(let text) = probabilityValue else {
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "second", name,
+        "string literal representing a probability", probabilityValue.printed)
+    }
+    guard let probability = Self.parseJavaDouble(text.text),
+      !(probability < 0 || probability > 1)
+    else {
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "second", name,
+        "string literal does not represent a parsable probability", probabilityValue.printed)
+    }
+    try requireFiniteEnumerable(set, "third", name, "finite set")
+    let size = try set.size()
+    let bitLength = picks == 0 ? 0 : Int.bitWidth - picks.leadingZeroBitCount
+    if bitLength > size, size < 31, picks > (1 << size) {
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "first", name,
+        "nonnegative integer that is smaller than the subset's size of 2^\(size)",
+        String(picks))
+    }
+    guard let enumerated = try set.toEnumeratedSet() else {
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "third", name, "finite set", set.printed)
+    }
+    try enumerated.normalize()
+    let elements = enumerated.elements
+    var subsets: [Value] = []
+    for _ in 0..<picks {
+      var chosen: [Value] = []
+      for element in elements where random.nextDouble() < probability {
+        chosen.append(element)
+      }
+      let subset = Value.set(EnumeratedSet(chosen, isNormalized: true))
+      if try !subsets.contains(where: { try $0.isEqual(to: subset) }) {
+        subsets.append(subset)
+      }
+    }
+    return .set(EnumeratedSet(subsets, isNormalized: false))
   }
 
   private static func randomSetOfSubsets(

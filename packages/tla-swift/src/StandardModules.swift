@@ -427,6 +427,10 @@ enum StandardModules {
       return try CheckSession.current.randomization.randomSetOfSubsets(
         arguments[0], arguments[1], arguments[2])
     },
+    "RandomSubsetSet": value("RandomSubsetSet", 3) { arguments in
+      try CheckSession.current.randomization.randomSubsetSet(
+        arguments[0], arguments[1], arguments[2])
+    },
   ]
 
   private static func recorded(_ fields: [(String, Value)]) -> Value {
