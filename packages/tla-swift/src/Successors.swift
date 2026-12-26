@@ -220,8 +220,8 @@ private final class Solver {
     case .numeral, .decimal, .string, .at, .operatorArgument:
       throw EvaluationError(
         mode == .enabled
-          ? "Attempted to compute ENABLED on a non-boolean expression.\n\(location)"
-          : "The \(mode == .initial ? "init" : "next") state relation is not a boolean expression.\n\(location)"
+          ? "Attempted to compute ENABLED on a non-boolean expression.\n\(formula.booleanErrorMessageDescription)"
+          : "The \(mode == .initial ? "init" : "next") state relation is not a boolean expression.\n\(formula.booleanErrorMessageDescription)"
       )
     default: break
     }

@@ -691,11 +691,7 @@ final class Resolver {
       }
       return
     case .decimal:
-      try emit(
-        SemanticError(
-          message: "TLC does not handle the decimal \(expression.text)",
-          location: expression.location))
-      return
+      throw ConfigError(Code.cantHandleRealNumbers, expression.text)
     case .string:
       expression.value = .string(expression.text)
       return
@@ -775,9 +771,7 @@ final class Resolver {
       number = Int32(text)
     }
     guard let number else {
-      throw SemanticError(
-        message: "TLC does not handle the numeral \(expression.text)",
-        location: expression.location)
+      throw ConfigError(Code.integerTooBig, expression.text)
     }
     return .integer(number)
   }

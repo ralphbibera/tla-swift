@@ -1,7 +1,7 @@
 import XCTest
 @testable import TLA
 
-final class ArithmeticErrorParityTests: XCTestCase {
+final class ArithmeticErrorReportingTests: XCTestCase {
   private func check(
     _ extends: String, _ body: String, config: String, status: Int32, tool: Bool = false
   ) -> String {
@@ -91,5 +91,46 @@ final class ArithmeticErrorParityTests: XCTestCase {
       config: "INIT Init\nNEXT Next", status: 255, tool: true)
     XCTAssertTrue(output.contains("2266:1"), output)
     XCTAssertFalse(output.contains("TLC threw an unexpected exception."), output)
+  }
+
+  func testNumeralAndDecimalAreRejectedAtStartup() {
+    let big = check("Integers", "Test == 2147483648 = 0", config: "", status: 255)
+    XCTAssertTrue(big.contains("TLC can't handle a number this big."), big)
+    XCTAssertTrue(big.contains("2147483648"), big)
+    let hex = check("Integers", #"Test == \hFFFFFFFF = 0"#, config: "", status: 255)
+    XCTAssertTrue(hex.contains("TLC can't handle a number this big."), hex)
+    XCTAssertTrue(hex.contains(#"\hFFFFFFFF"#), hex)
+    let real = check("Integers", "Test == IF FALSE THEN 1.5 = 0 ELSE TRUE", config: "", status: 151)
+    XCTAssertTrue(real.contains("TLC can't handle real numbers."), real)
+    XCTAssertTrue(real.contains("1.5"), real)
+  }
+
+  func testCompareErrorDuringNextStateReplayExits75() {
+    let output = check(
+      "Integers, FiniteSets",
+      """
+      VARIABLE x
+      Init == x = 0
+      Test == Cardinality({Nat, STRING}) = 2
+      Next == x' = 1 /\\ Test
+      """,
+      config: "INIT Init\nNEXT Next", status: 75)
+    XCTAssertTrue(output.contains("Attempted to compare STRING with the value"), output)
+  }
+
+  func testNonBooleanConstantAsInvariantFailsAtInitialState() {
+    let output = check(
+      "Integers",
+      """
+      VARIABLE x
+      Init == x = 0
+      Next == x' = 1
+      I == 3
+      """,
+      config: "INIT Init\nNEXT Next\nINVARIANT I", status: 75)
+    XCTAssertTrue(output.contains("While working on the initial state:"), output)
+    XCTAssertTrue(
+      output.contains("TLC expected a boolean value, but did not find one. 3"), output)
+    XCTAssertFalse(output.contains("is equal to 3"), output)
   }
 }

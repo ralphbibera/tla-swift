@@ -1,3 +1,12 @@
+extension Expression {
+  var booleanErrorMessageDescription: String {
+    switch operation {
+    case .numeral, .decimal: return text
+    default: return location.description
+    }
+  }
+}
+
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
   private static let maximumDepth = 60_000

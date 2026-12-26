@@ -131,7 +131,8 @@ final class Checker {
       let location = assumption.expression.location.description
       do {
         let isTrue = try evaluator.evaluateBoolean(assumption.expression, nil, nil, nil) { _ in
-          EvaluationError(Code.expectedValue, ["boolean", location])
+          EvaluationError(
+            Code.expectedValue, ["boolean", assumption.expression.booleanErrorMessageDescription])
         }
         guard isTrue else {
           reporter.error(Code.assumptionFalse, [location])
@@ -150,7 +151,8 @@ final class Checker {
       let location = condition.body.location.description
       do {
         let isTrue = try evaluator.evaluateBoolean(condition.body, nil, nil, nil) { _ in
-          EvaluationError(Code.expectedValue, ["boolean", location])
+          EvaluationError(
+            Code.expectedValue, ["boolean", condition.body.booleanErrorMessageDescription])
         }
         guard !isTrue else { continue }
         reporter.error(Code.postconditionFalse, [condition.name, location])
@@ -181,7 +183,7 @@ final class Checker {
     try evaluator.evaluateBoolean(
       action.expression, action.context, state, next ?? State(count: state.values.count)
     ) { _ in
-      EvaluationError(Code.expectedValue, ["boolean", action.expression.location.description])
+      EvaluationError(Code.expectedValue, ["boolean", action.expression.booleanErrorMessageDescription])
     }
   }
 
@@ -399,7 +401,9 @@ final class Checker {
       try expand(index, isRepeat: true) { _ in }
     } catch let error as EvaluationError {
       reportTrace()
-      throw Stop(code: error.isFromModule ? error.code : Code.nestedExpression)
+      throw Stop(
+        code: error.isFromModule && error.code != Code.moduleCompareValue
+          ? error.code : Code.nestedExpression)
     }
     throw Stop(code: fallback)
   }
