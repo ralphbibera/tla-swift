@@ -226,7 +226,7 @@ final class ModelCheckerTests: XCTestCase {
     var options = CheckOptions()
     options.checksDeadlock = false
     check(model, options: options)
-    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", status: 11, options: options)
+    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", options: options)
   }
 
   func testIncompleteSuccessorIncludesMissingVariablesAndPartialState() {

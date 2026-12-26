@@ -13,6 +13,8 @@ public final class Reporter {
   public var isToolMode = false
   public var showsWarnings = true
   public var suppressedCodes: Set<Int> = []
+  public var errorCodes: Set<Int> = []
+  public var onWarningAsError: ((Int) -> Void)?
   private let write: (String) -> Void
   private var warningHistory: Set<String> = []
 
@@ -35,7 +37,16 @@ public final class Reporter {
     line(wrap(Code.wrongCommandlineParamsTLC, .error, format(Code.wrongCommandlineParamsTLC, [message])))
   }
 
+  public static func exitStatus(for code: Int) -> Int32 {
+    ExitStatus.get(for: code)
+  }
+
   func warn(_ code: Int, _ parameters: [String] = []) {
+    if errorCodes.contains(code) {
+      line(wrap(code, .error, format(code, parameters)))
+      onWarningAsError?(code)
+      return
+    }
     guard showsWarnings else { return }
     let text = format(code, parameters)
       + (!isToolMode && warningHistory.isEmpty
@@ -183,6 +194,44 @@ public final class Reporter {
       result = result.replacingOccurrences(of: "%\(index + 1)%", with: parameter)
     }
     return result
+  }
+}
+
+extension Reporter {
+  static func successParameters(distinct: Int, generated: Int, fingerprints: [UInt64]) -> [String] {
+    let optimistic = Double(distinct) * (Double(generated) - Double(distinct)) / 18_446_744_073_709_551_616
+    var parameters = ["val = " + formatProbability(optimistic)]
+    if optimistic >= 1e-10, let distance = fingerprintDistance(fingerprints), distance > 0 {
+      let actual = 1.0 / Double(distance)
+      parameters.append("val = " + formatProbability(actual))
+    }
+    return parameters
+  }
+
+  static func fingerprintDistance(_ fingerprints: [UInt64]) -> UInt64? {
+    guard fingerprints.count > 1 else { return nil }
+    let sorted = fingerprints.map { Int64(bitPattern: $0) }.sorted()
+    var narrowest: UInt64?
+    for index in 1..<sorted.count {
+      let left = sorted[index - 1]
+      let right = sorted[index]
+      guard (left < 0) == (right < 0) else { continue }
+      let gap = UInt64(bitPattern: right &- left)
+      if gap > 0, narrowest == nil || gap < narrowest! { narrowest = gap }
+    }
+    if let narrowest { return narrowest }
+    let left = sorted[sorted.count - 1]
+    let right = sorted[0]
+    return UInt64(bitPattern: right &- left)
+  }
+
+  static func formatProbability(_ value: Double) -> String {
+    if value == 0 { return "0.0" }
+    var text = String(format: "%.2g", value)
+    text = text.replacingOccurrences(of: "e", with: "E")
+    text = text.replacingOccurrences(of: "E+", with: "E")
+    if !text.contains(".") && !text.contains("E") { text += ".0" }
+    return text
   }
 }
 

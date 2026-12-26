@@ -25,6 +25,17 @@ final class ReporterTests: XCTestCase {
       "@!@!@STARTMSG 2141:3 @!@!@\nTuple field name 1 is not an integer.\n@!@!@ENDMSG 2141 @!@!@\n")
   }
 
+  func testWarningAsErrorUsesErrorSeverityAndCallback() {
+    var output = ""
+    var fatal: Int?
+    let reporter = Reporter { output += $0 }
+    reporter.errorCodes = [Code.invariantConstantLevel]
+    reporter.onWarningAsError = { fatal = $0 }
+    reporter.warn(Code.invariantConstantLevel, ["K", "TRUE"])
+    XCTAssertEqual(fatal, Code.invariantConstantLevel)
+    XCTAssertTrue(output.hasPrefix("Error: The invariant K is a constant-level formula"))
+  }
+
   func testBugSeverityPrefixAndMarker() {
     var output = ""
     let reporter = Reporter { output += $0 }

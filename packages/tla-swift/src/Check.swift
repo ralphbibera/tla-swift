@@ -482,10 +482,10 @@ final class Checker {
   }
 
   private func reportSuccess() {
-    let distinct = Double(entries.count)
-    let probability = distinct * (Double(generatedCount) - distinct) / 18_446_744_073_709_551_616
-    let text = probability == 0 ? "0.0" : String(format: "%.1E", probability)
-    reporter.report(Code.success, .none, ["val = " + text])
+    reporter.report(
+      Code.success, .none,
+      Reporter.successParameters(
+        distinct: entries.count, generated: generatedCount, fingerprints: Array(seen.keys)))
     reportSummary()
     let degrees = outDegrees.keys.sorted()
     guard let minimum = degrees.first, let maximum = degrees.last else { return }
@@ -533,7 +533,7 @@ public enum ModelChecker {
     var options = options
     do {
       let config = try Config.parse(config)
-      if let checksDeadlock = config.checksDeadlock { options.checksDeadlock = checksDeadlock }
+      if let checksDeadlock = config.checksDeadlock { options.checksDeadlock = options.checksDeadlock && checksDeadlock }
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(
         readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
