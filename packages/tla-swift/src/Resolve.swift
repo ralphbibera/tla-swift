@@ -362,6 +362,16 @@ final class Resolver {
 
   private func declareInstance(_ symbol: Symbol) throws -> Bool {
     if let existing = scope.find(symbol.name), existing !== symbol {
+      func origin(_ symbol: Symbol) -> Symbol {
+        var current = symbol
+        while let source = current.instanceSource, source !== current {
+          current = source
+        }
+        return current
+      }
+      if origin(existing) === origin(symbol) {
+        return true
+      }
       if existing.location == symbol.location && existing.location != .unknown {
         return true
       }
@@ -1032,6 +1042,17 @@ final class Resolver {
             location: location))
         return
       }
+      if Operators.table[name]?.fixity == .infix {
+        try emit(
+          SemanticError(
+            message: "Could not find declaration or definition of symbol '\(name)'.",
+            location: expression.parts.first?.location ?? expression.location))
+        try emit(
+          SemanticError(
+            message: "Couldn't resolve infix operator symbol `\(name)'.",
+            location: expression.location))
+        return
+      }
       try emit(
         SemanticError(
           message: "Unknown operator: `\(name)'.", location: expression.location))
@@ -1152,7 +1173,7 @@ final class Resolver {
     var prefixCount = 0
     for count in stride(from: parts.count - 1, through: 1, by: -1) {
       let name = parts.prefix(count).map(\.name).joined(separator: "!")
-      if scope.find(name) != nil {
+      if let symbol = scope.find(name), symbol.definition?.isInstance != true {
         prefixCount = count
         break
       }

@@ -830,6 +830,11 @@ struct Parser {
     while !isAt("IN") {
       if takeIf("RECURSIVE") {
         expression.units.append(.recursive(try parseCommaList { try $0.parseDeclaration() }))
+      } else if isAt("LOCAL") {
+        let localStart = token
+        index += 1
+        expression.units.append(
+          .definition(try parseDefinition(isLocal: true, start: localStart)))
       } else {
         guard !isBlocked else { return try fail("IN") }
         expression.units.append(.definition(try parseDefinition(isLocal: false, start: token)))
