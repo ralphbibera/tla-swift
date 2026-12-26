@@ -784,7 +784,7 @@ final class Evaluator {
     case .ifThenElse:
       let isTrue = try boolean(0) {
         EvaluationError(
-          "A non-boolean expression (\($0.kindDescription)) was used as the condition of an IF.\n\($0.printed)"
+          "A non-boolean expression (\($0.kindDescription)) was used as the condition of an IF.\n\(location)"
         )
       }
       return try value(isTrue ? 1 : 2)
