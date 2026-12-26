@@ -38,7 +38,7 @@ These options change how the check runs:
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |
 
-The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet; for example, the checker still runs in one process when `-workers` is passed.
+The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
 
 ## Examples
 

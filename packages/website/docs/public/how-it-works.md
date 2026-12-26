@@ -106,7 +106,7 @@ The depth of the complete state graph search is 4.
 
 The exit code for this run is 12. The line and column in the `State` headers point into the generated TLA+ module, not into the Swift file.
 
-The checker runs one search in one process. `-workers` is accepted for compatibility but does not start worker threads yet.
+The checker runs one search in one process. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
 
 ## Proving a module
 

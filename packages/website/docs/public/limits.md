@@ -141,6 +141,21 @@ Running `.build/debug/tla Empty.swift` gives:
 Error: Empty.swift:1:1: the Swift source declares no action functions
 ```
 
+## Integer overflow and truncating division
+
+Swift's `Int` is 32 bits wide, so an expression that leaves the `Int32` range fails the check instead of wrapping:
+
+```swift
+var count: Int = 0
+func overflow() {
+  count = 2147483647 + 1
+}
+```
+
+Running `.build/debug/tla Overflow.swift` reports `Error: Overflow when computing 2147483647+1` and exits with status 255.
+
+Division truncates toward zero as in Swift. The generated helpers make `-3 / 2` equal to `-1` and `-3 % 2` equal to `-1`, rather than using TLA+'s floor division. Division by zero fails the check.
+
 ## The run is only as good as your invariants
 
 TLA-swift checks the actions and invariants you wrote and nothing else. This transfer loses money, because it never credits `bob`:

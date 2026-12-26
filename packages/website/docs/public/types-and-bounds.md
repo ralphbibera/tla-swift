@@ -56,20 +56,47 @@ The run finishes with `112 states generated, 37 distinct states found, 0 states 
 
 ## Print the values for your file
 
-Not supported yet. There is no `-frame` flag that prints the generated TLA+ frame; the values show up when a state variable has no initial value, because the run reports every one of them as an initial state. Save this as `xs.swift`:
+Pass `-frame` to print the generated TLA+ module and its configuration before the check. The `Next` definition shows the set each action parameter ranges over:
 
 ```swift
-var flags: [Bool]
-func noop() {}
+var seen: Int = 0
+
+func takeBoolean(value: Bool) {
+  seen = 1
+}
+
+func takeInt(value: Int) {
+  seen = 2
+}
 ```
 
-Running `.build/debug/tla xs.swift` gives:
+Running `.build/debug/tla DomainsFrame.swift -frame` prints:
 
 ```text
-Finished computing initial states: 15 distinct states generated at 2026-12-26 21:38:42.
+---- MODULE DomainsFrame ----
+EXTENDS Integers, Sequences, FiniteSets
+
+VARIABLES seen
+
+Init == seen = 0
+
+takeBoolean(value) == TRUE /\ seen' = 1
+
+takeInt(value) == TRUE /\ seen' = 2
+
+Next == (\E value \in BOOLEAN : takeBoolean(value)) \/ (\E value_2 \in -3..3 : takeInt(value_2))
+
+ModuleTypes == (seen \in -3..3)
+
+====
+
+INIT Init
+NEXT Next
+INVARIANT ModuleTypes
+CHECK_DEADLOCK FALSE
 ```
 
-The 15 initial states are every `Bool` array up to length 3.  A `var slot: Int` without a value gives 7 initial states, one per integer from -3 to 3.
+The `BOOLEAN` and `-3..3` bounds are the values listed in the table above. A `var flags: [Bool]` without a value gives 15 initial states, one for each `Bool` array up to length 3, and a `var slot: Int` without a value gives 7.
 
 ## A wide type finds cases you didn't plan for
 
