@@ -9,11 +9,11 @@ final class ConfigValueTests: XCTestCase {
     }
   }
 
-  func testOversizedIntegerIsUnexpectedException() {
+  func testOversizedIntegerReportsTlcLimit() {
     XCTAssertThrowsError(try Config.parse("CONSTANT c = 2147483648")) {
       let error = $0 as? ConfigError
-      XCTAssertEqual(error?.code, Code.general)
-      XCTAssertTrue(error?.parameters.first?.contains("java.lang.NumberFormatException") == true)
+      XCTAssertEqual(error?.code, Code.integerTooBig)
+      XCTAssertEqual(error?.parameters.first, "2147483648")
     }
   }
 

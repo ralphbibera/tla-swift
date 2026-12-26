@@ -18,11 +18,15 @@ extension Value {
       }
       return false
     case (.infinite(let set), _):
-      if case .any = set.kind, case .infinite = other {} else if case .any = set.kind {
-        throw EvaluationError(
-          "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+      if case .infinite = other {
+        if case .any = set.kind {
+          throw EvaluationError(
+            "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+        }
+        return try set.compare(other) == 0
       }
-      return try set.compare(other) == 0
+      throw EvaluationError(
+        "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
       if isFunctionLike || isEnumerable { _ = try normalizedForComparison() }
@@ -207,11 +211,15 @@ extension Value {
       }
       return -1
     case (.infinite(let set), _):
-      if case .any = set.kind, case .infinite = other {} else if case .any = set.kind {
-        throw EvaluationError(
-          "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+      if case .infinite = other {
+        if case .any = set.kind {
+          throw EvaluationError(
+            "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+        }
+        return try set.compare(other)
       }
-      return try set.compare(other)
+      throw EvaluationError(
+        "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
       _ = try normalizedForComparison()

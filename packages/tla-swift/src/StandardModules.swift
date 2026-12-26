@@ -458,11 +458,7 @@ enum StandardModules {
       return arguments[1]
     },
     "PrintT": value("PrintT", 1) { arguments in
-      if arguments[0].isEnumerable, !arguments[0].isReducible {
-        EvaluationError.reporter.line(arguments[0].printed)
-        return .bool(true)
-      }
-      try arguments[0].normalizeDeeply()
+      try arguments[0].forceForFormatting()
       EvaluationError.reporter.line(arguments[0].printed)
       return .bool(true)
     },
@@ -567,6 +563,30 @@ enum StandardModules {
 }
 
 extension Value {
+  func forceForFormatting() throws {
+    switch self {
+    case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet, .recordSet,
+      .tupleSet, .powerset:
+      let set = try convertToCachedSet()
+      for element in set.elements { try element.forceForFormatting() }
+    case .set(let set):
+      for element in set.elements { try element.forceForFormatting() }
+      try set.normalize()
+    case .tuple(let tuple):
+      for element in tuple.elements { try element.forceForFormatting() }
+    case .record(let record):
+      for value in record.values { try value.forceForFormatting() }
+      record.normalize()
+    case .function(let function):
+      for value in function.values { try value.forceForFormatting() }
+      try function.normalize()
+    case .lambda(let lambda):
+      let function = try lambda.convert()
+      try Value.function(function).forceForFormatting()
+    default: break
+    }
+  }
+
   func normalizeDeeply() throws {
     switch self {
     case .set(let set):
