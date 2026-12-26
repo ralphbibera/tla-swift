@@ -18,12 +18,17 @@ public final class Reporter {
   private let write: (String) -> Void
   private var warningHistory: Set<String> = []
   private var pendingEvaluationWarning: String?
+  private let lock = NSRecursiveLock()
 
   public init(write: @escaping (String) -> Void) {
     self.write = write
   }
 
-  func line(_ text: String) { write(text + "\n") }
+  func line(_ text: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    write(text + "\n")
+  }
 
   func report(_ code: Int, _ severity: Severity = .none, _ parameters: [String] = []) {
     guard !suppressedCodes.contains(code) else { return }
@@ -107,6 +112,8 @@ public final class Reporter {
       return
     }
     guard showsWarnings else { return }
+    lock.lock()
+    defer { lock.unlock() }
     let text = format(code, parameters)
       + (!isToolMode && warningHistory.isEmpty
         ? "\n(Use the -nowarning option to disable this warning.)" : "")

@@ -8,6 +8,38 @@ struct TLCStats {
   var queue = 0
 }
 
+/// The shared string ranks of one check. Several threads may intern strings at once.
+final class StringTable: @unchecked Sendable {
+  private let lock = NSLock()
+  private var strings: [String: InternedString] = [:]
+  private var isFrozen = false
+  private var unordered: String?
+
+  func intern(_ text: String) -> InternedString {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = strings[text] { return existing }
+    if isFrozen { unordered = text }
+    let created = InternedString(text, rank: strings.count)
+    strings[text] = created
+    return created
+  }
+
+  /// Stops new strings from changing the order, as a parallel check needs.
+  func freeze() {
+    lock.lock()
+    defer { lock.unlock() }
+    isFrozen = true
+    unordered = nil
+  }
+
+  var unorderedString: String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return unordered
+  }
+}
+
 final class CheckSession: @unchecked Sendable {
   @TaskLocal static var current = CheckSession(reporter: Reporter { _ in })
   let reporter: Reporter
@@ -24,7 +56,7 @@ final class CheckSession: @unchecked Sendable {
   var tlcQueue: Int32 = 0
   var tlcDiameter: Int32 = 0
   fileprivate let lock = NSLock()
-  fileprivate var strings: [String: InternedString] = [:]
+  let strings: StringTable
   fileprivate var modelValues: [ModelValue] = []
   var registers: [Int32: Value] = [:]
   var namedRegisters: [String: Value] = [:]
@@ -48,10 +80,14 @@ final class CheckSession: @unchecked Sendable {
   var expandValues = true
   var userFile: String?
 
-  init(reporter: Reporter, seed: Int64 = 0, expandValues: Bool = true) {
+  init(
+    reporter: Reporter, seed: Int64 = 0, expandValues: Bool = true,
+    strings: StringTable = StringTable()
+  ) {
     self.reporter = reporter
     randomization = Randomization(seed: seed)
     self.expandValues = expandValues
+    self.strings = strings
   }
 
   func line(_ text: String) {
@@ -75,6 +111,10 @@ final class CheckSession: @unchecked Sendable {
     }
     return try randomization.randomElement(set)
   }
+
+  func freezeStringOrder() { strings.freeze() }
+
+  var unorderedString: String? { strings.unorderedString }
 }
 
 /// A string that compares by when it was first seen, as in TLC, not alphabetically.
@@ -82,20 +122,14 @@ final class InternedString: Hashable, @unchecked Sendable {
   let text: String
   private let rank: Int
 
-  private init(_ text: String, rank: Int) {
+  fileprivate init(_ text: String, rank: Int) {
     self.text = text
     self.rank = rank
   }
 
   @discardableResult
   static func get(_ text: String) -> InternedString {
-    let session = CheckSession.current
-    session.lock.lock()
-    defer { session.lock.unlock() }
-    if let existing = session.strings[text] { return existing }
-    let created = InternedString(text, rank: session.strings.count)
-    session.strings[text] = created
-    return created
+    CheckSession.current.strings.intern(text)
   }
 
   static func == (left: InternedString, right: InternedString) -> Bool { left === right }

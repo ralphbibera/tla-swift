@@ -1,3 +1,5 @@
+import Foundation
+
 final class TupleValue {
   let elements: [Value]
 
@@ -8,6 +10,7 @@ final class RecordValue {
   private(set) var names: [InternedString]
   private(set) var values: [Value]
   private(set) var isNormalized: Bool
+  private let lock = NSRecursiveLock()
 
   init(names: [InternedString], values: [Value], isNormalized: Bool) {
     self.names = names
@@ -16,6 +19,8 @@ final class RecordValue {
   }
 
   func normalize() {
+    lock.lock()
+    defer { lock.unlock() }
     guard !isNormalized else { return }
     let order = names.indices.sorted { names[$0].compare(names[$1]) < 0 }
     names = order.map { names[$0] }
@@ -34,6 +39,7 @@ final class FunctionValue {
   private(set) var domain: [Value]
   private(set) var values: [Value]
   private(set) var isNormalized: Bool
+  private let lock = NSRecursiveLock()
 
   init(interval: Interval, values: [Value]) {
     self.interval = interval
@@ -60,6 +66,8 @@ final class FunctionValue {
   }
 
   func normalize() throws {
+    lock.lock()
+    defer { lock.unlock() }
     guard !isNormalized else { return }
     var keys: [Value] = []
     var items: [Value] = []
@@ -126,7 +134,16 @@ final class LambdaFunction {
   let closure: Closure
   let location: Location?
   private(set) var updates: [Update] = []
-  private(set) var converted: FunctionValue?
+  private let convertedLock: NSRecursiveLock = {
+    let lock = NSRecursiveLock()
+    return lock
+  }()
+  private var storedConverted: FunctionValue?
+  var converted: FunctionValue? {
+    convertedLock.lock()
+    defer { convertedLock.unlock() }
+    return storedConverted
+  }
   /// The context of the body, which for a recursive function also binds its own name.
   private(set) var context: Context?
 
@@ -288,7 +305,7 @@ final class LambdaFunction {
     var updated = Value.function(result)
     for update in updates { updated = try updated.updating(update) }
     guard case .function(let function) = updated else { return result }
-    converted = function
+    storedConverted = function
     return function
   }
 

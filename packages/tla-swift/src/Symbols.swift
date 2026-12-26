@@ -1,3 +1,5 @@
+import Foundation
+
 enum Level: Int, Comparable {
   case constant, state, action, temporal
 
@@ -170,6 +172,7 @@ final class LazyValue {
   let context: Context?
   private let isCachable: Bool
   private var cache: Cache?
+  private let lock = NSLock()
 
   init(_ expression: Expression, _ context: Context?, isCachable: Bool = true) {
     self.expression = expression
@@ -178,6 +181,9 @@ final class LazyValue {
   }
 
   func cachedValue(_ state: State?, _ next: State?, _ control: Control) -> Value? {
+    lock.lock()
+    let cache = self.cache
+    lock.unlock()
     guard let cache, cache.state === state, cache.next === next, cache.control == control,
       cache.stateVersion == state?.version ?? 0, cache.nextVersion == next?.version ?? 0
     else { return nil }
@@ -190,9 +196,11 @@ final class LazyValue {
     if let value = cachedValue(state, next, control) { return value }
     let value = try evaluator.evaluate(expression, context, state, next, control)
     if isCachable {
+      lock.lock()
       cache = Cache(
         value: value, state: state, next: next, stateVersion: state?.version ?? 0,
         nextVersion: next?.version ?? 0, control: control)
+      lock.unlock()
     }
     return value
   }

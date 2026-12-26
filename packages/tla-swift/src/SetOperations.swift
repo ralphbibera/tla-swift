@@ -1,6 +1,9 @@
+import Foundation
+
 final class EnumeratedSet {
   private(set) var elements: [Value]
   private(set) var isNormalized: Bool
+  private let lock = NSRecursiveLock()
 
   init(_ elements: [Value], isNormalized: Bool) {
     self.elements = elements
@@ -8,6 +11,8 @@ final class EnumeratedSet {
   }
 
   func normalize() throws {
+    lock.lock()
+    defer { lock.unlock() }
     guard !isNormalized else { return }
     elements = try Self.sort(elements)
     isNormalized = true
@@ -98,7 +103,20 @@ final class Interval {
 final class FunctionSet {
   let domain: Value
   let range: Value
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(domain: Value, range: Value) {
     self.domain = domain
@@ -109,7 +127,20 @@ final class FunctionSet {
 final class RecordSet {
   let names: [InternedString]
   let values: [Value]
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(names: [InternedString], values: [Value]) {
     let order = names.indices.sorted { names[$0].compare(names[$1]) < 0 }
@@ -120,14 +151,40 @@ final class RecordSet {
 
 final class TupleSet {
   let sets: [Value]
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(_ sets: [Value]) { self.sets = sets }
 }
 
 final class Powerset {
   let base: Value
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(_ base: Value) { self.base = base }
 }
@@ -218,7 +275,20 @@ final class FilteredSet {
   let base: Value
   let closure: Closure
   let expression: Expression?
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(bound: Bound, base: Value, closure: Closure, expression: Expression? = nil) {
     self.bound = bound
@@ -255,7 +325,20 @@ final class FilteredSet {
 final class PairSet {
   let left: Value
   let right: Value
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(_ left: Value, _ right: Value) {
     self.left = left
@@ -265,7 +348,20 @@ final class PairSet {
 
 final class BigUnion {
   let base: Value
-  fileprivate(set) var cache: EnumeratedSet?
+  private let cacheLock = NSLock()
+  private var storedCache: EnumeratedSet?
+  var cache: EnumeratedSet? {
+    get {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      return storedCache
+    }
+    set {
+      cacheLock.lock()
+      defer { cacheLock.unlock() }
+      storedCache = newValue
+    }
+  }
 
   init(_ base: Value) { self.base = base }
 }
