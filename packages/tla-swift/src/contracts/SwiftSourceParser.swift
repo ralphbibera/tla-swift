@@ -525,7 +525,8 @@ struct SwiftSourceParser {
   ) throws -> SwiftSourceTag? {
     guard let tag else { return nil }
     switch tag.name {
-    case "always", "eventually", "alwaysEventually", "eventuallyAlways", "leadsTo":
+    case "always", "eventually", "alwaysEventually", "eventuallyAlways", "leadsTo", "constraint",
+      "actionConstraint":
       guard isPredicate else {
         throw SwiftSourceError(
           "@\(tag.name) requires a function returning Bool", line: tag.line, column: tag.column)

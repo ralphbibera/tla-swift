@@ -260,6 +260,8 @@ public struct Contract {
   public let initialDomains: [String: String]
   public let actions: [ContractAction]
   public let invariants: [String: ContractExpression]
+  public let constraints: [String: ContractExpression]
+  public let actionConstraints: [String: ContractExpression]
   public let properties: [ContractProperty]
   public let fairness: [ContractFairness]
   public let modelValues: [String]
@@ -268,6 +270,8 @@ public struct Contract {
   public init(
     name: String, initial: [String: ContractExpression], initialDomains: [String: String] = [:],
     actions: [ContractAction], invariants: [String: ContractExpression] = [:],
+    constraints: [String: ContractExpression] = [:],
+    actionConstraints: [String: ContractExpression] = [:],
     properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
     modelValues: [String] = [], checksDeadlock: Bool = true
   ) {
@@ -276,6 +280,8 @@ public struct Contract {
     self.initialDomains = initialDomains
     self.actions = actions
     self.invariants = invariants
+    self.constraints = constraints
+    self.actionConstraints = actionConstraints
     self.properties = properties
     self.fairness = fairness
     self.modelValues = modelValues
@@ -301,12 +307,18 @@ public struct Contract {
     guard !actions.isEmpty else { throw ContractError.missingActions }
     let variables = Set(initial.keys).union(initialDomains.keys).sorted()
     let checks = invariants.keys.sorted()
+    let constraintNames = constraints.keys.sorted()
+    let actionConstraintNames = actionConstraints.keys.sorted()
     let actionNames = Set(actions.map(\.name))
     var declared = Set<String>()
-    for id in
-      [name] + variables + actions.map(\.name) + checks + properties.map(\.name)
-      + modelValues
-    {
+    var identifiers = [name] + variables
+    identifiers += actions.map(\.name)
+    identifiers += checks
+    identifiers += constraintNames
+    identifiers += actionConstraintNames
+    identifiers += properties.map(\.name)
+    identifiers += modelValues
+    for id in identifiers {
       guard id.first?.isLetter == true,
         id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
         !Self.reserved.contains(id)
@@ -438,6 +450,14 @@ public struct Contract {
     for key in checks {
       sections.append("\(key) == \(try render(invariants[key]!))")
       config.append("INVARIANT \(key)")
+    }
+    for key in constraintNames {
+      sections.append("\(key) == \(try render(constraints[key]!))")
+      config.append("CONSTRAINT \(key)")
+    }
+    for key in actionConstraintNames {
+      sections.append("\(key) == \(try render(actionConstraints[key]!))")
+      config.append("ACTION_CONSTRAINT \(key)")
     }
     config.append("CHECK_DEADLOCK " + (checksDeadlock ? "TRUE" : "FALSE"))
     sections.append("====")

@@ -357,6 +357,63 @@ final class SwiftSourceTests: XCTestCase {
       line: 1, column: 20, message: "enum cases with associated values are not supported")
   }
 
+  func testConstraintAndActionConstraint() throws {
+    let constrained = """
+      var count: Int = 0
+      func increment() {
+        count += 1
+      }
+      /// @constraint
+      func small() -> Bool { return count < 3 }
+      func notNegative() -> Bool { return count >= 0 }
+      """
+    let (contract, status, transcript, moduleText) = try check(constrained, module: "Constraint")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("small == (count < 3)"), moduleText)
+    XCTAssertTrue(transcript.contains("3 distinct states found"), transcript)
+    let config = try contract.translate().config
+    XCTAssertTrue(config.contains("CONSTRAINT small"), config)
+
+    let constraintFails = """
+      var count: Int = 0
+      func increment() {
+        count += 1
+      }
+      /// @constraint
+      func small() -> Bool { return count < 3 }
+      func notTwo() -> Bool { return count != 2 }
+      """
+    XCTAssertEqual(try check(constraintFails, module: "ConstraintFails").1, 12)
+
+    let actionConstrained = """
+      var count: Int = 0
+      func jump() {
+        if count < 2 { count += 2 }
+      }
+      /// @actionConstraint
+      func oneStep() -> Bool { return count < 2 }
+      func notNegative() -> Bool { return count >= 0 }
+      """
+    let (actionContract, actionStatus, actionTranscript, actionModule) = try check(
+      actionConstrained, module: "ActionConstraint")
+    XCTAssertEqual(actionStatus, 0, actionTranscript)
+    XCTAssertTrue(actionModule.contains("oneStep == (count' < 2)"), actionModule)
+    XCTAssertTrue(actionTranscript.contains("1 distinct states found"), actionTranscript)
+    let actionConfig = try actionContract.translate().config
+    XCTAssertTrue(actionConfig.contains("ACTION_CONSTRAINT oneStep"), actionConfig)
+
+    let actionConstraintFails = """
+      var count: Int = 0
+      func step() {
+        if count < 3 { count += 1 }
+      }
+      /// @actionConstraint
+      func oneStep() -> Bool { return count < 3 }
+      func notTwo() -> Bool { return count != 2 }
+      """
+    XCTAssertEqual(try check(actionConstraintFails, module: "ActionConstraintFails").1, 12)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module

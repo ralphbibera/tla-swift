@@ -143,6 +143,8 @@ public enum SwiftSourceCompiler {
 
     var actions: [ContractAction] = []
     var invariants: [String: ContractExpression] = [:]
+    var constraints: [String: ContractExpression] = [:]
+    var actionConstraints: [String: ContractExpression] = [:]
     var properties: [ContractProperty] = []
     var fairness: [ContractFairness] = []
     let exportedFunctions = Dictionary(
@@ -163,7 +165,8 @@ public enum SwiftSourceCompiler {
       let tagName = function.tag?.name
       let isPropertyTag =
         tagName == "eventually" || tagName == "alwaysEventually"
-        || tagName == "eventuallyAlways"
+        || tagName == "eventuallyAlways" || tagName == "constraint"
+        || tagName == "actionConstraint"
       if function.returnType == .bool || isPropertyTag {
         if containsStateMutation(function.body) {
           throw SwiftSourceError(
@@ -181,9 +184,16 @@ public enum SwiftSourceCompiler {
             line: function.line, column: function.column)
         }
         var environment = initialEnvironment
+        if tagName == "actionConstraint" { environment = primedEnvironment(initialEnvironment) }
         let resolved = try resolve(
           expression, in: &environment, line: function.line, column: function.column)
         switch tagName {
+        case "constraint":
+          constraints[function.name] = resolved.contract()
+          continue
+        case "actionConstraint":
+          actionConstraints[function.name] = resolved.contract()
+          continue
         case "eventually":
           properties.append(
             .temporal(name: function.name, temporal: .eventually, condition: resolved.contract()))
@@ -233,7 +243,9 @@ public enum SwiftSourceCompiler {
     }
 
     let domainName = freshName(
-      "ModuleTypes", avoiding: usedNames.union(invariants.keys).union(properties.map(\.name)))
+      "ModuleTypes",
+      avoiding: usedNames.union(invariants.keys).union(constraints.keys)
+        .union(actionConstraints.keys).union(properties.map(\.name)))
     invariants[domainName] = domainInvariant(stateDomains)
 
     let usesNull =
@@ -242,8 +254,9 @@ public enum SwiftSourceCompiler {
     let modelValues = usesNull ? ["Null"] : []
     return Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
-      invariants: invariants, properties: properties, fairness: fairness,
-      modelValues: modelValues, checksDeadlock: false)
+      invariants: invariants, constraints: constraints, actionConstraints: actionConstraints,
+      properties: properties, fairness: fairness, modelValues: modelValues,
+      checksDeadlock: false)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
@@ -268,6 +281,14 @@ public enum SwiftSourceCompiler {
       }
     }
     return false
+  }
+
+  private static func primedEnvironment(_ environment: Environment) -> Environment {
+    var primed = environment
+    for (name, value) in environment.state {
+      if case .variable = value { primed.state[name] = .variable("\(name)'") }
+    }
+    return primed
   }
 
   private static func predicateExpression(_ function: SwiftSourceFunction) throws -> SwiftSourceExpr {
