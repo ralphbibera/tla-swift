@@ -129,12 +129,13 @@ final class DepthFirstChecker {
     if levelCode == 0 {
       if let code = checkPostconditions() { postconditionCode = code }
     }
-    if isSucceeded && postconditionCode == 0 {
+    if isSucceeded && postconditionCode == 0 && continuedCode == 0 {
       reportSuccess()
     }
     reportSummary()
     if levelCode != 0 { return levelCode }
-    return postconditionCode
+    if postconditionCode != 0 { return postconditionCode }
+    return continuedCode
   }
 
   private func emit(_ code: Int, _ severity: Severity, _ body: String) {
@@ -315,7 +316,7 @@ final class DepthFirstChecker {
           "While working on the initial state:\n" + describe(state))
         reporter.line(Self.describe(error))
         reportSummary()
-        throw Stop(code: 0)
+        throw Stop(code: Code.nestedExpression)
       }
       guard violated else { continue }
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
