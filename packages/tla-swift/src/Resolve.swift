@@ -33,6 +33,7 @@ final class ModuleLoader {
   private var modules: [String: Module] = [:]
   private var loading: Set<String> = []
   private(set) var warnings: [SemanticWarning] = []
+  var onSource: ((String, String) -> Void)?
 
   init(readModule: @escaping (String) -> String?, diagnostics: Diagnostics? = nil) {
     self.readModule = readModule
@@ -92,6 +93,7 @@ final class ModuleLoader {
         location: importer.map { "In module \($0)" }, message: message)
     }
     try checkExtends(source: source, moduleName: name)
+    onSource?(name, source)
     guard let syntax = try Parser.parseFile(source).first else {
       throw SemanticError(message: "Module \(name) is empty", location: location)
     }

@@ -537,7 +537,10 @@ public enum ModelChecker {
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(
         readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
+      let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
+      loader.onSource = { pluscal.validate(moduleName: $0, source: $1) }
       let module = try loader.load(name)
+      pluscal.report()
       let diagnosticWarnings = diagnostics.items.filter(\.isWarning)
       if !loader.warnings.isEmpty || !diagnosticWarnings.isEmpty {
         reporter.line("*** Warnings: \(loader.warnings.count + diagnosticWarnings.count)")

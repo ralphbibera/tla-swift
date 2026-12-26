@@ -477,4 +477,31 @@ final class PcalTests: XCTestCase {
     XCTAssertEqual(getPcalVersionNumber("1.9999"), -1)
     XCTAssertEqual(getPcalVersionNumber("abc"), -1)
   }
+
+  func testModuleValidatorReportsBothChecksumWarnings() {
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let validator = PcalModuleValidator(reporter: reporter, rootName: "W")
+    let source = #"""
+      ---- MODULE W ----
+      (* --algorithm W
+      variables x = 0;
+      begin
+        a: x := x + 1;
+      end algorithm; *)
+      \* BEGIN TRANSLATION (chksum(pcal) = "00000000" /\ chksum(tla) = "00000000")
+      VARIABLE x
+      \* END TRANSLATION
+      ====
+      """#
+    validator.validate(moduleName: "W", source: source)
+    validator.report()
+    XCTAssertTrue(
+      output.contains("Warnings (1) during syntax parsing of W:"), output)
+    XCTAssertTrue(output.contains("In module W"), output)
+    XCTAssertTrue(
+      output.contains(
+        "Both the PlusCal algorithm and its TLA+ translation in module W have changed since the last translation."),
+      output)
+  }
 }
