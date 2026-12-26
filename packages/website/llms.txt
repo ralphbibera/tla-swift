@@ -13,7 +13,7 @@ Every page of the docs as Markdown.
 - [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions.md): A `.swift` file passed to `tla` is translated to a TLA+ module and checked in memory. This page describes the Swift subset the translator accepts today and how its pieces map to a model.
 - [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants.md): TLA-swift evaluates an invariant in every state. An invariant must return `true`, and a function that changes state cannot be an invariant.
 - [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds.md): Not written yet.
-- [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties.md): A Boolean function with no parameters can be an invariant or a temporal property. Use a doc tag to say which one:
+- [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties.md): Doc comment tags state rules about steps, state-space reduction, and the future, such as `@always`, `@eventually`, `@fair`, `@view`, `@symmetric`, and `@refines`.
 - [Reading a failure](https://ralphbibera.github.io/tla-swift/reading-a-failure.md): This page reads a failing run from top to bottom. The input is `examples/swift-source/Race.swift` from the repository:
 - [Separate models](https://ralphbibera.github.io/tla-swift/separate-models.md): Not written yet.
 - [Limits](https://ralphbibera.github.io/tla-swift/limits.md): This project is a Swift port of [tla-ts](https://github.com/aidenybai/tla-ts) in progress. It implements a real model checker and a real Swift-to-TLA translator, but it does not match tla-ts or TLC in

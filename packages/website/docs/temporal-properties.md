@@ -1,116 +1,234 @@
-# Temporal properties and fairness
+# Temporal properties
 
-A Boolean function with no parameters can be an invariant or a temporal property. Use a doc tag to say which one:
+Doc comment tags state rules about steps, state-space reduction, and the future, such as `@always`, `@eventually`, `@fair`, `@view`, `@symmetric`, and `@refines`.
 
-| Doc tag | Meaning in the generated module |
+## The tags
+
+Write a tag in a `///` doc comment above a function.
+
+| Tag | Description |
 | --- | --- |
-| `/// @always` | An invariant, checked in every state |
-| `/// @eventually` | `<> p`: the condition is true at some point in every behavior |
-| `/// @alwaysEventually` | `[]<> p`: from every point, the condition is true again at some later point |
-| `/// @eventuallyAlways` | `<>[] p`: the condition becomes permanently true |
-| `/// @fair` on an action | Weak fairness for that action |
-| `/// @strongFair` on an action | Strong fairness for that action |
+| `@always` | An invariant: the function returns `true` in every state |
+| `@eventually` | The function returns `true` at some point |
+| `@alwaysEventually` | The function returns `true` again and again, forever |
+| `@eventuallyAlways` | From some point on, the function returns `true` forever |
+| `@leadsTo other` | After the function returns `true`, `other` returns `true` too |
+| `@fair`, `@strongFair` | TLA-swift ignores runs that could call the action forever but never do |
+| `@constraint` | Not supported yet (`unsupported doc tag @constraint`) |
+| `@actionConstraint` | Not supported yet (`unsupported doc tag @actionConstraint`) |
+| `@view` | Not supported yet (`unsupported doc tag @view`) |
+| `@symmetric` | Not supported yet (`unsupported doc tag @symmetric`) |
+| `@refines path [Spec]` | Not supported yet (`unsupported doc tag @refines`) |
 
-Each function takes one property tag, and the predicate must return `Bool`. A function tagged with a temporal property becomes a `PROPERTY` entry in the generated configuration instead of an `INVARIANT`. A passing temporal check exits 0; a violated temporal property prints a counterexample and exits 13.
+A function carries one property tag, and fairness tags apply only to actions. The sections below use the supported tags.
 
-Liveness properties range over complete behaviors. Without a fairness assumption, the checker can choose a behavior that simply stops taking steps, so a property such as `@eventually` can fail even though the state has an enabled action. Marking the action with `@fair` or `@strongFair` adds the assumption that the action eventually runs. The examples below use `@fair`.
+## A liveness property fails when the model can stall
 
-## A property that holds
-
-Save this as `EventuallyPass.swift`:
+An invariant says a bad state is never reached. A liveness property says a good state is reached at some point. `@eventually` states one:
 
 ```swift
-var count: Int = 0
+var stage: Int = 0
 
-/// @fair
-func increment() {
-  if count >= 3 { return }
-  count += 1
+func start() {
+  if stage != 0 { return }
+  stage = 1
+}
+
+func finish() {
+  if stage != 1 { return }
+  stage = 2
 }
 
 /// @eventually
-func reachesThree() -> Bool { return count == 3 }
+func finishes() -> Bool { return stage == 2 }
 ```
 
-Check it:
-
-```sh
-.build/debug/tla EventuallyPass.swift
-```
+Every path through `start` and `finish` ends in stage 2. The run still fails:
 
 ```text
-Starting... (2026-12-26 21:03:51)
+Starting... (2026-12-26 21:28:42)
 Implied-temporal checking--satisfiability problem has 1 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 21:03:51.
-Checking temporal properties for the complete state space with 4 total distinct states at (2026-12-26 21:03:51)
-Finished checking temporal properties in 0ms at (2026-12-26 21:03:51)
-Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 0.0
-4 states generated, 4 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 4.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
-```
-
-The checker first explores the reachable states, then checks the temporal property over that state space. `@fair` on `increment` means the action cannot be ignored forever while it is enabled. Starting from `count = 0`, `count` reaches 3 and `reachesThree` holds.
-
-## A property that fails
-
-Change the guard so the action stops at 2:
-
-```swift
-var count: Int = 0
-
-/// @fair
-func increment() {
-  if count >= 2 { return }
-  count += 1
-}
-
-/// @eventually
-func reachesThree() -> Bool { return count == 3 }
-```
-
-Save it as `EventuallyFail.swift` and check it:
-
-```sh
-.build/debug/tla EventuallyFail.swift
-```
-
-```text
-Starting... (2026-12-26 21:03:51)
-Implied-temporal checking--satisfiability problem has 1 branches.
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 21:03:51.
-Checking temporal properties for the complete state space with 3 total distinct states at (2026-12-26 21:03:51)
-Error: Temporal property reachesThree was violated.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 21:28:42.
+Checking temporal properties for the complete state space with 3 total distinct states at (2026-12-26 21:28:42)
+Error: Temporal property finishes was violated.
 
 Error: The following behavior constitutes a counter-example:
 
 State 1: <Initial predicate>
-count = 0
+stage = 0
 
-State 2: <increment line 8, col 14 to line 8, col 52 of module EventuallyFail>
-count = 1
-
-State 3: <increment line 8, col 14 to line 8, col 52 of module EventuallyFail>
-count = 2
-
-State 4: Stuttering
-Finished checking temporal properties in 0ms at (2026-12-26 21:03:51)
+State 2: Stuttering
+Finished checking temporal properties in 0ms at 2026-12-26 21:28:42
 3 states generated, 3 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 3.
 ```
 
-The command exits with status 13. The counterexample reaches `count = 2`, where `increment` returns early and `reachesThree` never becomes true. The final `Stuttering` state means the behavior stays in `count = 2` forever. `@fair` does not force `increment` to change state here because it is not enabled to change state at 2.
+`Stuttering` means the state stays the same forever. Nothing in the file says that `start` or `finish` is ever called. A job that never starts is a legal run of this model. The command exits with status 13.
 
-## Combining tags
+## Fairness rules out the stalled runs
 
-- Fairness tags go on actions, not on predicates; putting `@fair` on a Boolean function is rejected.
-- Temporal tags go on Boolean functions, not on actions.
-- A function can carry only one property tag. `@always` combined with a temporal tag or a second temporal tag is rejected.
-- Guaranteed progress usually needs both sides: fairness on the action that moves the system, and a temporal property on the condition that must eventually hold.
+Fairness is the requirement that an action that can run does run. Tag both actions with `@fair`:
 
-The full set of CLI options is in [CLI reference](cli.md); see [Limits](limits.md) for what is not supported yet.
+```swift
+var stage: Int = 0
+
+/// @fair
+func start() {
+  if stage != 0 { return }
+  stage = 1
+}
+
+/// @fair
+func finish() {
+  if stage != 1 { return }
+  stage = 2
+}
+
+/// @eventually
+func finishes() -> Bool { return stage == 2 }
+```
+
+The run passes with 3 distinct states:
+
+```text
+Finished checking temporal properties in 0ms at (2026-12-26 21:28:42)
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+3 states generated, 3 distinct states found, 0 states left on queue.
+```
+
+Tag only `finish` and the run fails with `State 2: Stuttering` after the initial state, because `start` may never be called.
+
+Add `@fair` only where the real system gives that guarantee. A scheduler that retries gives it. A user who may never click doesn't.
+
+## Strong fairness for an action that can't always run
+
+`@fair` covers an action that can run from some point on without a break. It doesn't cover an action that other steps keep switching off:
+
+```swift
+var serverUp: Bool = true
+var isSent: Bool = false
+
+/// @fair
+func flap() {
+  serverUp = !serverUp
+}
+
+/// @fair
+func send() {
+  if !serverUp || isSent { return }
+  isSent = true
+}
+
+/// @eventually
+func delivers() -> Bool { return isSent }
+```
+
+```text
+Error: Temporal property delivers was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ isSent = FALSE
+/\ serverUp = TRUE
+
+State 2: <flap line 8, col 9 to line 8, col 59 of module weak>
+/\ isSent = FALSE
+/\ serverUp = FALSE
+
+Back to state 1: <flap line 8, col 9 to line 8, col 59 of module weak>
+```
+
+`Back to state 1` means the run loops. The server flaps forever and `send` is never called. Change the tag on `send` to `@strongFair` and the run passes with 4 distinct states. Strong fairness requires the call when the action can run again and again, even with breaks.
+
+## Repeating and settling
+
+`@alwaysEventually` and `@eventuallyAlways` differ on a loop:
+
+```swift
+var green: Bool = false
+
+/// @fair
+func toggle() {
+  green = !green
+}
+
+/// @alwaysEventually
+func turnsGreen() -> Bool { return green }
+
+/// @eventuallyAlways
+func staysGreen() -> Bool { return green }
+```
+
+```text
+Error: Temporal property staysGreen was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+green = FALSE
+
+State 2: <toggle line 8, col 11 to line 8, col 35 of module light>
+green = TRUE
+
+Back to state 1: <toggle line 8, col 11 to line 8, col 35 of module light>
+```
+
+`turnsGreen` holds, because green comes back again and again. A run with only that property passes. `staysGreen` fails, because the light never settles on green.
+
+## One state leads to another
+
+`@leadsTo` names a second function. The second function can be a helper that you don't tag as a property:
+
+```swift
+var stage: Int = 0
+
+/// @fair
+func start() { if stage == 0 { stage = 1 } }
+
+/// @fair
+func finish() { if stage == 1 { stage = 2 } }
+
+func isDone() -> Bool { return stage == 2 }
+
+/// @leadsTo isDone
+func isRunning() -> Bool { return stage == 1 }
+```
+
+The run passes with 3 distinct states. Every state where the job is running is followed by a state where it is done.
+
+## A rule about each step
+
+Not supported yet. A function tagged `@always` that takes the state before the step is rejected:
+
+```text
+Error: alwaysp.swift:12:6: function parameters are not supported for properties yet
+```
+
+Invariants over one state and the temporal tags above work today.
+
+## Cut the search with a constraint
+
+Not supported yet. A `@constraint` function is rejected with `unsupported doc tag @constraint`; guards inside actions are how you bound the search today. A bug outside the guarded states is outside the search.
+
+## Prune transitions with `@actionConstraint`
+
+Not supported yet. A `@actionConstraint` function is rejected with `unsupported doc tag @actionConstraint`; guards inside an action are what prune transitions today.
+
+## Collapse irrelevant fields with `@view`
+
+Not supported yet. A `@view` function is rejected with `unsupported doc tag @view`; TLA-swift deduplicates states by the full generated state today.
+
+## Collapse interchangeable values with `@symmetric`
+
+Not supported yet. A `@symmetric` tag is rejected with `unsupported doc tag @symmetric`; there is no symmetry reduction today.
+
+## Prove refinement against an abstract contract with `@refines`
+
+Not supported yet. A `@refines` tag is rejected with `unsupported doc tag @refines`; TLA+ modules and Swift models are checked on their own today.
+
+Next, read [Reading a failure](/reading-a-failure) for the parts of these outputs line by line.
