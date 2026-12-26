@@ -7,7 +7,7 @@
 Every page of the docs as Markdown.
 
 - [Introduction](https://ralphbibera.github.io/tla-swift/introduction.md): TLA-swift formally verifies Swift by translating it to TLA+ and model checking it. This page covers what it checks, what it doesn't, who it's for, and what's in these docs.
-- [Installation](https://ralphbibera.github.io/tla-swift/installation.md): Not written yet.
+- [Installation](https://ralphbibera.github.io/tla-swift/installation.md): TLA-swift ships as a Swift package, which provides the `tla` command and a library. This page shows how to build it, add it to a project, and confirm what you are running.
 - [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart.md): This page builds the package from source, checks a Swift file, reads the failure, and fixes the file. It assumes a Swift 6 toolchain is installed. The commands below use `.build/debug/tla`; run them f
 - [Concepts](https://ralphbibera.github.io/tla-swift/concepts.md): Not written yet.
 - [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions.md): A `.swift` file passed to `tla` is translated to a TLA+ module and checked in memory. This page describes the Swift subset the translator accepts today and how its pieces map to a model.
