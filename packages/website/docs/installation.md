@@ -4,13 +4,7 @@ TLA-swift ships as a Swift package, which provides the `tla` command and a libra
 
 ## Run it without installing
 
-You need a Swift 6 toolchain and zlib development headers. macOS ships zlib with the system SDK; on Debian or Ubuntu install `zlib1g-dev`:
-
-```shell
-sudo apt-get install zlib1g-dev
-```
-
-Clone the repository and build:
+You need a Swift 6 toolchain. Clone the repository and build:
 
 ```shell
 git clone https://github.com/ralphbibera/tla-swift
@@ -48,7 +42,7 @@ import TLA
 
 ## Which Swift version you need
 
-The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It has no Swift package dependencies, but links the system zlib library. It was built and tested here with Swift 6.0.3 on Ubuntu 24.04.
+The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It has no external dependencies. It was built and tested here with Swift 6.0.3 on Ubuntu 24.04.
 
 ## Confirm the version
 

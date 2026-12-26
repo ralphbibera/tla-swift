@@ -9,9 +9,8 @@ let package = Package(
     .executable(name: "tla", targets: ["tla"])
   ],
   targets: [
-    .systemLibrary(name: "CZlib", path: "packages/CZlib"),
     .target(
-      name: "TLA", dependencies: ["CZlib"], path: "packages/tla-swift",
+      name: "TLA", path: "packages/tla-swift",
       exclude: ["src/cli", "tests"], sources: ["src"],
       resources: [.copy("modules")],
       swiftSettings: [.swiftLanguageMode(.v5)]),

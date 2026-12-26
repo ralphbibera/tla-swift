@@ -1,5 +1,4 @@
 import Foundation
-import CZlib
 
 /// Reads and writes TLC's binary value stream and gzip-wrapped trace files.
 enum ValueStream {
@@ -249,180 +248,19 @@ enum ValueStream {
     }
   }
 
-  private static func readUShort(_ bytes: [UInt8], _ position: Int) -> Int {
-    Int(bytes[position]) | (Int(bytes[position + 1]) << 8)
-  }
-
-  private static func readUInt(_ bytes: [UInt8], _ position: Int) -> UInt32 {
-    UInt32(readUShort(bytes, position)) | (UInt32(readUShort(bytes, position + 2)) << 16)
-  }
-
-  private enum GzipHeader {
-    case header(Int)
-    case malformed(String)
-    case cutShort
-  }
-
-  private static func crc32(_ bytes: [UInt8]) -> UInt32 {
-    var copy = bytes
-    return copy.withUnsafeMutableBufferPointer { buffer in
-      UInt32(CZlib.crc32(0, buffer.baseAddress, uInt(buffer.count)))
-    }
-  }
-
-  private static func readGzipHeader(_ bytes: [UInt8], _ start: Int) -> GzipHeader {
-    guard start + 2 <= bytes.count else { return .cutShort }
-    guard readUShort(bytes, start) == 0x8b1f else { return .malformed("Not in GZIP format") }
-    guard start + 3 <= bytes.count else { return .cutShort }
-    guard bytes[start + 2] == 8 else { return .malformed("Unsupported compression method") }
-    guard start + 10 <= bytes.count else { return .cutShort }
-    let flags = bytes[start + 3]
-    var end = start + 10
-    if flags & 4 != 0 {
-      guard end + 2 <= bytes.count else { return .cutShort }
-      end += 2 + readUShort(bytes, end)
-      guard end <= bytes.count else { return .cutShort }
-    }
-    for flag in [UInt8(8), UInt8(16)] where flags & flag != 0 {
-      guard let terminator = bytes[end...].firstIndex(of: 0) else { return .cutShort }
-      end = terminator + 1
-    }
-    if flags & 2 != 0 {
-      guard end + 2 <= bytes.count else { return .cutShort }
-      let actual = readUShort(bytes, end)
-      let expected = Int(crc32(Array(bytes[start..<end])) & 0xffff)
-      if actual != expected { return .malformed("Corrupt GZIP header") }
-      end += 2
-    }
-    return .header(end)
-  }
-
-  private struct RawMember {
-    let output: [UInt8]
-    let consumed: Int
-    let failure: String?
-  }
-
-  private static func inflateRaw(_ bytes: [UInt8], start: Int) -> RawMember {
-    var stream = z_stream()
-    let status = inflateInit2_(
-      &stream, -15, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-    guard status == Z_OK else {
-      return RawMember(output: [], consumed: 0, failure: "Corrupt GZIP trailer")
-    }
-    defer { inflateEnd(&stream) }
-    var input = Array(bytes[start...])
-    var output: [UInt8] = []
-    var failure: String?
-    var consumed = 0
-    input.withUnsafeMutableBufferPointer { inputBuffer in
-      stream.next_in = inputBuffer.baseAddress
-      stream.avail_in = uInt(inputBuffer.count)
-      while true {
-        var chunk = [UInt8](repeating: 0, count: 65536)
-        var done = false
-        chunk.withUnsafeMutableBufferPointer { outputBuffer in
-          stream.next_out = outputBuffer.baseAddress
-          stream.avail_out = uInt(outputBuffer.count)
-          let result = inflate(&stream, Z_NO_FLUSH)
-          let produced = outputBuffer.count - Int(stream.avail_out)
-          if produced > 0 { output.append(contentsOf: outputBuffer[0..<produced]) }
-          switch result {
-          case Z_STREAM_END:
-            done = true
-          case Z_OK:
-            break
-          case Z_BUF_ERROR:
-            if produced == 0 {
-              failure = "Unexpected end of ZLIB input stream"
-              done = true
-            }
-          default:
-            if let message = stream.msg {
-              failure = String(cString: message)
-            } else {
-              failure = "Corrupt GZIP trailer"
-            }
-            done = true
-          }
-        }
-        if done { break }
-      }
-      consumed = inputBuffer.count - Int(stream.avail_in)
-    }
-    return RawMember(output: output, consumed: consumed, failure: failure)
-  }
-
   /// Decompresses gzip bytes the way Java's GZIPInputStream does, including its
   /// treatment of concatenated members and trailing bytes.
   static func gunzipLikeJava(_ bytes: [UInt8], source: String) throws -> InflatedStream {
-    let header = readGzipHeader(bytes, 0)
-    switch header {
-    case .cutShort: throw EvaluationError("The \(source) is cut short.")
-    case .malformed(let message): throw EvaluationError(message)
-    case .header(let end):
-      var output: [UInt8] = []
-      var start = end
-      while true {
-        let member = inflateRaw(bytes, start: start)
-        output.append(contentsOf: member.output)
-        if let failure = member.failure {
-          return InflatedStream(data: output, failure: EvaluationError(failure))
-        }
-        let trailer = start + member.consumed
-        guard trailer + 4 <= bytes.count else {
-          return InflatedStream(
-            data: output, failure: EvaluationError("The \(source) is cut short."))
-        }
-        guard readUInt(bytes, trailer) == crc32(member.output) else {
-          return InflatedStream(
-            data: output, failure: EvaluationError("Corrupt GZIP trailer"))
-        }
-        guard trailer + 8 <= bytes.count else {
-          return InflatedStream(
-            data: output, failure: EvaluationError("The \(source) is cut short."))
-        }
-        guard readUInt(bytes, trailer + 4) == UInt32(member.output.count) else {
-          return InflatedStream(
-            data: output, failure: EvaluationError("Corrupt GZIP trailer"))
-        }
-        let next = readGzipHeader(bytes, trailer + 8)
-        guard case .header(let nextEnd) = next else {
-          return InflatedStream(data: output, failure: nil)
-        }
-        start = nextEnd
-      }
+    do {
+      return InflatedStream(data: try Gzip.gunzip(bytes, source: source), failure: nil)
+    } catch let error as GzipError {
+      throw EvaluationError(error.message)
     }
   }
 
   /// Compresses bytes into a standard gzip member.
   static func gzip(_ input: [UInt8]) throws -> [UInt8] {
-    var stream = z_stream()
-    let status = deflateInit2_(
-      &stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY,
-      ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-    guard status == Z_OK else {
-      throw EvaluationError("java.io.IOException: gzip initialization failed")
-    }
-    defer { deflateEnd(&stream) }
-    var inputCopy = input
-    let bound = Int(deflateBound(&stream, UInt(input.count))) + 64
-    var output = [UInt8](repeating: 0, count: max(bound, 64))
-    var written = 0
-    let result = inputCopy.withUnsafeMutableBufferPointer { inputBuffer in
-      output.withUnsafeMutableBufferPointer { outputBuffer in
-        stream.next_in = inputBuffer.baseAddress
-        stream.avail_in = uInt(inputBuffer.count)
-        stream.next_out = outputBuffer.baseAddress
-        stream.avail_out = uInt(outputBuffer.count)
-        return deflate(&stream, Z_FINISH)
-      }
-    }
-    guard result == Z_STREAM_END else {
-      throw EvaluationError("java.io.IOException: gzip compression failed")
-    }
-    written = Int(stream.total_out)
-    return Array(output.prefix(written))
+    try Gzip.compress(input)
   }
 
   /// Deserializes one value from an inflated value stream.
