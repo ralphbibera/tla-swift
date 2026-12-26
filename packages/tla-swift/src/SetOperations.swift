@@ -312,8 +312,17 @@ final class InfiniteSet {
       case (.integers, .naturals): return 1
       case (.sequences(let left), .sequences(let right)): return try left.compare(right)
       default:
-        throw EvaluationError.module(
-          Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+        if case .any = kind {
+          throw EvaluationError.module(
+            Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+        }
+        if case .any = set.kind {
+          throw EvaluationError.module(
+            Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+        }
+        throw EvaluationError(
+          Code.moduleCompareValue, [Value.infinite(self).printed, other.printed],
+          isFromModule: true, isCodedEvaluator: true)
       }
     }
     if case .model = other { return 1 }

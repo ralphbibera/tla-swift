@@ -1148,8 +1148,8 @@ final class Checker {
     } catch let error as EvaluationError {
       reportTrace()
       throw Stop(
-        code: error.isFromModule && error.code != Code.moduleCompareValue
-          ? error.code : Code.nestedExpression)
+        code: error.isCodedEvaluator
+          ? Code.nestedExpression : error.isFromModule ? error.code : Code.nestedExpression)
     }
     throw Stop(code: fallback)
   }

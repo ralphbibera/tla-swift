@@ -269,6 +269,8 @@ struct EvaluationError: Error {
   let message: String
   /// Whether TLC raises it from a built-in module instead of the evaluator.
   let isFromModule: Bool
+  /// Whether TLC reports a coded evaluator exception rather than a module error.
+  let isCodedEvaluator: Bool
 
   /// The reporter that formats messages nested in other messages.
   static var reporter: Reporter { CheckSession.current.reporter }
@@ -278,6 +280,7 @@ struct EvaluationError: Error {
     parameters = nil
     self.message = message
     isFromModule = false
+    isCodedEvaluator = false
   }
 
   init(message: String, isFromModule: Bool) {
@@ -285,13 +288,18 @@ struct EvaluationError: Error {
     parameters = nil
     self.message = message
     self.isFromModule = isFromModule
+    isCodedEvaluator = false
   }
 
-  init(_ code: Int, _ parameters: [String] = [], isFromModule: Bool = false) {
+  init(
+    _ code: Int, _ parameters: [String] = [], isFromModule: Bool = false,
+    isCodedEvaluator: Bool = false
+  ) {
     self.code = code
     self.parameters = parameters
     message = Self.reporter.wrap(code, .none, Self.reporter.format(code, parameters))
     self.isFromModule = isFromModule
+    self.isCodedEvaluator = isCodedEvaluator
   }
 
   static func module(_ code: Int, _ parameters: String...) -> EvaluationError {
