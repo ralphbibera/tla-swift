@@ -170,7 +170,6 @@ final class ModuleLoader {
         throw oldError
       }
     }
-    }
     guard syntax.name.name == name else {
       throw SanyFatalError(
         location: "Unknown location",
