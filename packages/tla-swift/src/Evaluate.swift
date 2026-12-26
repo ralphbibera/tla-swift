@@ -682,7 +682,12 @@ final class Evaluator {
           "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was \($0.kindDescription).\n\(predicate.location)"
         )
       }
-      if isIncluded { elements.append(element) }
+      if isIncluded {
+        guard elements.count < SetBound.maximum else {
+          throw EvaluationError(SetBound.message)
+        }
+        elements.append(element)
+      }
     }
     if case .set(let set) = domain, !set.isNormalized {
       return .set(EnumeratedSet(elements, isNormalized: false))

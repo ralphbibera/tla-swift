@@ -77,7 +77,7 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   process.currentDirectoryURL = directory
   process.executableURL = options.executable
   let configArgs = replay.args.contains("-config") ? [] : ["-config", config]
-  process.arguments = [file.lastPathComponent] + replay.args + configArgs + ["-tool"]
+  process.arguments = ["-tool"] + replay.args + configArgs + [file.lastPathComponent]
   let pipe = Pipe()
   process.standardOutput = pipe
   try process.run()

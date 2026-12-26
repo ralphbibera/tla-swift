@@ -430,9 +430,15 @@ enum StandardModules {
   private static let toolbox: [String: Entry] = [
     "TLCGet": value("TLCGet", 1) { arguments in
       if case .string(let key) = arguments[0] {
-        if key.text == "level" { return .integer(CheckSession.current.tlcLevel) }
-        if key.text == "stats" {
-          let stats = CheckSession.current.stats
+        let session = CheckSession.current
+        let stats = session.stats
+        switch key.text {
+        case "level": return .integer(session.tlcLevel)
+        case "distinct": return .integer(Int32(stats.distinct))
+        case "generated": return .integer(Int32(stats.generated))
+        case "queue": return .integer(Int32(stats.queue))
+        case "diameter": return .integer(Int32(stats.diameter))
+        case "stats":
           return .record(
             RecordValue(
               names: ["queue", "distinct", "initial", "generated", "diameter", "duration", "worker"]
@@ -442,6 +448,7 @@ enum StandardModules {
                 .integer(Int32(stats.initial)), .integer(Int32(stats.generated)),
                 .integer(Int32(stats.diameter)), .integer(0), .integer(0),
               ], isNormalized: false))
+        default: break
         }
       }
       throw EvaluationError.module(Code.moduleTlcgetUndefined, arguments[0].printed)

@@ -203,6 +203,17 @@ final class DepthFirstChecker {
   }
 
   private func checkPostconditions() -> Int? {
+    let session = CheckSession.current
+    session.tlcLevel = 0
+    session.tlcDistinct = Int32(statuses.count)
+    session.tlcGenerated = Int32(generatedCount)
+    session.tlcQueue = 0
+    session.tlcDiameter = 0
+    if let missing = specification.missingPostconditions.first {
+      reporter.unexpectedRuntimeError(
+        "Could not find operator: \(missing.operator) in module: \(missing.module)")
+      return 255
+    }
     for condition in specification.postconditions {
       let location = condition.body.location.description
       do {

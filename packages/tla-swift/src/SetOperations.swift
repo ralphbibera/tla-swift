@@ -788,6 +788,18 @@ extension Value {
     }
   }
 
+  private func enumerateBounded() throws -> [Value] {
+    var elements: [Value] = []
+    try forEachElement { element in
+      guard elements.count < SetBound.maximum else {
+        throw EvaluationError(SetBound.message)
+      }
+      elements.append(element)
+      return true
+    }
+    return elements
+  }
+
   /// The elements in sorted order without duplicates, as quantifiers visit them.
   func enumerateNormalized() throws -> [Value] {
     guard let set = try toEnumeratedSet() else { return [] }
@@ -820,12 +832,12 @@ extension Value {
     case .interval: return EnumeratedSet(try enumerate(), isNormalized: true)
     case .filtered(let set):
       if let cache = set.cache { return cache }
-      return EnumeratedSet(try enumerate(), isNormalized: set.base.hasNormalizedParts)
+      return EnumeratedSet(try enumerateBounded(), isNormalized: set.base.hasNormalizedParts)
     case .union(let pair), .intersection(let pair), .difference(let pair):
       if let cache = pair.cache { return cache }
-      return EnumeratedSet(try enumerate(), isNormalized: false)
+      return EnumeratedSet(try enumerateBounded(), isNormalized: false)
     case .bigUnion(let set):
-      return try set.cache ?? EnumeratedSet(enumerate(), isNormalized: false)
+      return try set.cache ?? EnumeratedSet(enumerateBounded(), isNormalized: false)
     default: return nil
     }
   }

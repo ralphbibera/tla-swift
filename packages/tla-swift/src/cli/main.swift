@@ -251,8 +251,12 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       break
     case "-difftrace":
       state.options.diffTrace = true
-    case "-frame", "-terse", "-view":
+    case "-frame":
       break
+    case "-terse":
+      state.options.terse = true
+    case "-view":
+      state.options.useView = true
     case "-deadlock":
       state.options.checksDeadlock = false
     case "-continue":
@@ -293,6 +297,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
           return reject("Error: Value in interval [0, \(maximumInteger)] for maxSetSize required. But encountered \(text)")
         }
         state.maxSetSize = value
+        state.options.maxSetSize = value
         return nil
       } { throw error }
     case "-calls":
@@ -713,6 +718,7 @@ private func run() -> Int32 {
     }
     let directory = module.deletingLastPathComponent()
     parsed.options.runtimeInvariants = parsed.invariants
+    parsed.options.postConditions = parsed.postConditions
     return ModelChecker.run(
       module: base.lastPathComponent, config: configuration, options: options,
       reporter: reporter

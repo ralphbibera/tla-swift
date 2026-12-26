@@ -33,6 +33,7 @@ final class ModuleLoader {
   private var modules: [String: Module] = [:]
   private var loading: Set<String> = []
   private(set) var warnings: [SemanticWarning] = []
+  private(set) var lintWarnings: [SemanticWarning] = []
   var onSource: ((String, String) -> Void)?
 
   init(readModule: @escaping (String) -> String?, diagnostics: Diagnostics? = nil) {
@@ -41,6 +42,54 @@ final class ModuleLoader {
   }
 
   func addWarning(_ warning: SemanticWarning) { warnings.append(warning) }
+
+  private func lintRecordFields(_ module: Module) {
+    let symbols = module.symbols
+    func visit(_ expression: Expression) {
+      if expression.operation == .record {
+        for (index, field) in expression.fields.enumerated()
+        where index < expression.fieldLocations.count {
+          guard let symbol = symbols.first(where: { $0.name == field }) else { continue }
+          let text = """
+            The field name "\(field)" in the record constructor is identical to the existing definition or declaration
+            named \(field), located at \(symbol.location).
+            The field in the record will not take the value of the \(field) definition or declaration.
+            In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
+            Therefore, DOMAIN [\(field) |-> ...] = {"\(field)"} holds true.
+            """
+          lintWarnings.append(
+            SemanticWarning(message: text, location: expression.fieldLocations[index]))
+        }
+      }
+      for argument in expression.arguments { visit(argument) }
+      for bound in expression.bounds { if let domain = bound.domain { visit(domain) } }
+      if let other = expression.other { visit(other) }
+      for update in expression.updates {
+        for key in update.path { visit(key) }
+        visit(update.value)
+      }
+      for unit in expression.units {
+        switch unit {
+        case .definition(let definition):
+          switch definition.body {
+          case .expression(let body): visit(body)
+          case .function(_, let body): visit(body)
+          case .instance: break
+          }
+        case .assumption(_, let assumption, _, _): visit(assumption)
+        case .theorem(_, let theorem, _): if let theorem { visit(theorem) }
+        default: break
+        }
+      }
+    }
+    for symbol in module.definitions {
+      if let definition = symbol.definition { visit(definition.body) }
+    }
+    for (_, expression, _) in module.assumptions { visit(expression) }
+    for (_, symbol) in module.theorems {
+      if let definition = symbol.definition { visit(definition.body) }
+    }
+  }
 
   private func checkExtends(source: String, moduleName: String) throws {
     guard let tokens = try? Lexer.tokenize(source) else { return }
@@ -108,6 +157,7 @@ final class ModuleLoader {
     }
     let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
     StandardModules.addBuiltins(to: module)
+    lintRecordFields(module)
     modules[name] = module
     return module
   }
@@ -1138,6 +1188,7 @@ final class Resolver {
     target.parts = source.parts
     target.bounds = source.bounds
     target.fields = source.fields
+    target.fieldLocations = source.fieldLocations
     target.fieldValues = source.fieldValues
     target.updates = source.updates
     target.caseLocations = source.caseLocations

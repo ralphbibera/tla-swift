@@ -17,6 +17,7 @@ public final class Reporter {
   public var onWarningAsError: ((Int) -> Void)?
   private let write: (String) -> Void
   private var warningHistory: Set<String> = []
+  private var pendingEvaluationWarning: String?
 
   public init(write: @escaping (String) -> Void) {
     self.write = write
@@ -37,6 +38,24 @@ public final class Reporter {
     line(wrap(Code.wrongCommandlineParamsTLC, .error, format(Code.wrongCommandlineParamsTLC, [message])))
   }
 
+  func unexpectedRuntimeError(_ detail: String) {
+    let header = """
+      TLC threw an unexpected exception.
+      This was probably caused by an error in the spec or model.
+      See the User Output or TLC Console for clues to what happened.
+      The exception was a java.lang.RuntimeException
+      """
+    if isToolMode {
+      line(
+        wrap(
+          Code.general, .error,
+          header + "\n:@!@!@STARTMSG \(Code.general):0 @!@!@\n" + detail
+            + "\n@!@!@ENDMSG \(Code.general) @!@!@"))
+    } else {
+      line(wrap(Code.general, .error, header + "\n: " + detail))
+    }
+  }
+
   func runtimeInvariantParseFailure(_ detail: String) {
     let lineTwo = "Parsing or semantic analysis failed." + detail
     if isToolMode {
@@ -52,6 +71,18 @@ public final class Reporter {
 
   public static func exitStatus(for code: Int) -> Int32 {
     ExitStatus.get(for: code)
+  }
+
+  func warnDuringEvaluation(_ code: Int, _ parameters: [String] = []) {
+    let message = wrap(code, .none, format(code, parameters))
+    guard warningHistory.insert(message).inserted else { return }
+    guard !suppressedCodes.contains(code) else { return }
+    pendingEvaluationWarning = message
+  }
+
+  func takePendingEvaluationWarning() -> String? {
+    defer { pendingEvaluationWarning = nil }
+    return pendingEvaluationWarning
   }
 
   func warn(_ code: Int, _ parameters: [String] = []) {
@@ -138,6 +169,11 @@ public final class Reporter {
     case Code.liveCannotHandleFormula:
       template =
         count == 1 ? "TLC cannot handle the temporal formula %1%" : count >= 2 ? "TLC cannot handle the temporal formula %1%:\n%2%" : ""
+    case Code.initialState:
+      if count >= 1, parameters[0].isEmpty {
+        return "While working on the initial state:\n\(count > 1 ? parameters[1] : "")"
+      }
+      template = "%1%\nWhile working on the initial state:\n%2%"
     case Code.starting: return "Starting... (\(Self.timestamp))"
     case Code.finished: return "Finished in \(parameters[0]) at (\(Self.timestamp))"
     case Code.modeModelChecking:

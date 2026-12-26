@@ -19,13 +19,20 @@ final class CheckSession: @unchecked Sendable {
   var defaultSeedWasChosen = false
   var isStopped = false
   var tlcLevel: Int32 = 0
+  var tlcDistinct: Int32 = 0
+  var tlcGenerated: Int32 = 0
+  var tlcQueue: Int32 = 0
+  var tlcDiameter: Int32 = 0
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
   fileprivate var modelValues: [ModelValue] = []
 
-  init(reporter: Reporter, seed: Int64 = 0) {
+  var expandValues = true
+
+  init(reporter: Reporter, seed: Int64 = 0, expandValues: Bool = true) {
     self.reporter = reporter
     randomization = Randomization(seed: seed)
+    self.expandValues = expandValues
   }
 
   func randomElement(_ set: Value) throws -> Value {
@@ -214,6 +221,12 @@ extension Value {
 
 struct FingerprintFailure: Error {
   let error: Error
+}
+
+enum SetBound {
+  static var value = 1_000_000
+  static var maximum: Int { max(value, 10) }
+  static var message: String { "Attempted to construct a set with too many elements (>\(value))." }
 }
 
 struct EvaluationError: Error {

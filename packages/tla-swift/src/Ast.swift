@@ -62,6 +62,7 @@ final class Expression {
   var parts: [NamePart] = []
   var bounds: [Bound] = []
   var fields: [String] = []
+  var fieldLocations: [Location] = []
   var fieldValues: [Value] = []
   var updates: [ExceptUpdate] = []
   var caseLocations: [Location] = []

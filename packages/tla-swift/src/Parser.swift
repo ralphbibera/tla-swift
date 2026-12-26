@@ -993,6 +993,7 @@ struct Parser {
       repeat {
         let fieldStart = token
         expression.fields.append(token.text)
+        expression.fieldLocations.append(locate(fieldStart))
         guard isFieldName(token) else { return try fail("identifier") }
         index += 1
         try take(token.text == "↦" ? "↦" : "|->")
@@ -1007,6 +1008,7 @@ struct Parser {
       repeat {
         let fieldStart = token
         expression.fields.append(token.text)
+        expression.fieldLocations.append(locate(fieldStart))
         guard isFieldName(token) else { return try fail("identifier") }
         index += 1
         try take(":")

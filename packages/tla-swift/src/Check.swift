@@ -33,6 +33,10 @@ public struct CheckOptions {
   public var loadTraceFormat: String?
   public var loadTracePath: String?
   public var runtimeInvariants: [String] = []
+  public var postConditions: [String] = []
+  public var terse = false
+  public var useView = false
+  public var maxSetSize: Int32?
 
   public init() {}
 }
@@ -326,23 +330,26 @@ final class Checker {
     } catch {
       result = reportLiveError(error)
     }
-    if result == 0 {
-      if live != nil {
-        do {
-          try specification.resolvePostconditions()
-        } catch let error as ConfigError {
-          reporter.error(error.code, error.parameters)
-          return error.code
-        } catch {
-          return reportLiveError(error)
-        }
+    if result == 0, live != nil {
+      do {
+        try specification.resolvePostconditions()
+      } catch let error as ConfigError {
+        reporter.error(error.code, error.parameters)
+        return error.code
+      } catch {
+        return reportLiveError(error)
       }
+<<<<<<< HEAD
       if let code = checkPostconditions() {
         result = code
       } else if let code = continuedViolation {
         result = code
       }
+=======
+>>>>>>> 52d7ebf (feat(cli): port postconditions, terse, view, max set size and SANY warnings)
     }
+    let postconditionCode = checkPostconditions()
+    if result == 0, let code = postconditionCode { result = code }
     if result == 0, let code = checkPossible() { result = code }
     if result == 0 {
       reportSuccess()
@@ -407,6 +414,12 @@ final class Checker {
       generated: generatedCount, distinct: seen.count,
       initial: entries.filter { $0.predecessor == nil }.count, diameter: level,
       queue: max(0, entries.count - position))
+    CheckSession.current.tlcLevel = 0
+    if let missing = specification.missingPostconditions.first {
+      reporter.unexpectedRuntimeError(
+        "Could not find operator: \(missing.operator) in module: \(missing.module)")
+      return 255
+    }
     for condition in specification.postconditions {
       let location = condition.body.location.description
       do {
@@ -473,7 +486,7 @@ final class Checker {
 
   private func describeBase(_ state: State) -> String {
     let fields = stateFields(state)
-    let prefix = fields.count == 1 ? "" : "/\\ "
+    let prefix = fields.count == 1 ? "" : "/\ "
     return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
   }
 
@@ -567,6 +580,11 @@ final class Checker {
   private func describeChecked(
     _ state: State, _ next: State? = nil, previous: [(String, Value)]? = nil
   ) throws -> (text: String, fields: [(String, Value)]?) {
+    if options.useView, let view = specification.view,
+      let value = try? evaluator.evaluate(view.body, nil, state, nil, [])
+    {
+      return (value.printed + "\n", nil)
+    }
     guard let output = try aliasOutput(state, next) else {
       return (describeBase(state), nil)
     }
@@ -633,6 +651,10 @@ final class Checker {
         let node = self.coverageNode(.initial, action.expression)
       {
         coverage.tree.add(primary: 1, to: node)
+      }
+      if self.generatedCount > 1 && self.generatedCount & (self.generatedCount - 1) == 0 {
+        self.reporter.report(
+          Code.computingInitProgress, .none, [String(self.generatedCount)])
       }
       self.failedInitialState = state
       try self.addInitialState(state, forcesChecks: forcesChecks)
@@ -723,6 +745,7 @@ final class Checker {
     } else {
       reporter.error(Code.general, [Self.describe(error)])
     }
+    if let warning = reporter.takePendingEvaluationWarning() { reporter.line(warning) }
     generatedCount = 0
     evaluator.isTracing = true
     do { try findInitialStates(forcesChecks: true) } catch { reportTrace() }
@@ -1380,7 +1403,9 @@ public enum ModelChecker {
     module name: String, config: String, options: CheckOptions, reporter: Reporter,
     readModule: @escaping (String) -> String?
   ) -> Int32 {
-    let session = CheckSession(reporter: reporter, seed: options.seed)
+    if let bound = options.maxSetSize { SetBound.value = Int(bound) }
+    let session = CheckSession(
+      reporter: reporter, seed: options.seed, expandValues: !options.terse)
     return runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
     }
@@ -1491,6 +1516,34 @@ public enum ModelChecker {
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
       loader.onSource = { pluscal.validate(moduleName: $0, source: $1) }
       let module = try loader.load(name)
+      if !loader.lintWarnings.isEmpty {
+        if reporter.errorCodes.contains(4802) {
+          if !reporter.suppressedCodes.contains(4802) {
+            for warning in loader.lintWarnings {
+              reporter.line(
+                "Warning treated as error: \(warning.location.description)\n\(warning.message)")
+            }
+          }
+          reporter.error(Code.parsingFailed)
+          return 150
+        }
+        if !reporter.suppressedCodes.contains(4802) {
+          for warning in loader.lintWarnings {
+            reporter.line("\(warning.location.description)\n\(warning.message)")
+          }
+        }
+      }
+      for target in options.postConditions {
+        let parts = target.split(separator: "!", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { continue }
+        let extended = try loader.load(parts[0], importedIn: name)
+        let existing = Set(module.symbols.map(\.name))
+        for symbol in extended.symbols
+        where symbol.kind == .definition && !existing.contains(symbol.name) {
+          module.definitions.append(symbol)
+        }
+        module.dependencies[extended.name] = extended
+      }
       pluscal.report()
       let diagnosticWarnings = diagnostics.items.filter(\.isWarning)
       if !loader.warnings.isEmpty || !diagnosticWarnings.isEmpty {
@@ -1518,8 +1571,13 @@ public enum ModelChecker {
       reporter.report(Code.starting)
       let runtimeInvariants = try runtimeInvariantDefinitions(
         module, options.runtimeInvariants, readModule)
+      let postconditionOperators = options.postConditions.compactMap { target -> (String, String)? in
+        let parts = target.split(separator: "!", maxSplits: 1).map(String.init)
+        return parts.count == 2 ? (parts[0], parts[1]) : nil
+      }
       let specification = try Specification(
-        module: module, config: config, runtimeInvariants: runtimeInvariants)
+        module: module, config: config, runtimeInvariants: runtimeInvariants,
+        postconditionOperators: postconditionOperators)
       if options.isSimulation {
         var simulation = SimulationOptions(
           seed: options.seed, traceDepth: options.simulationDepth,

@@ -25,6 +25,10 @@ extension Value: CustomStringConvertible {
   private func writeExpanded(
     isSmall: () throws -> Bool = { true }, to text: inout String, _ writeForm: (inout String) -> Void
   ) {
+    if !CheckSession.current.expandValues {
+      writeForm(&text)
+      return
+    }
     if let isSmall = try? isSmall(), isSmall, let set = try? toEnumeratedSet(),
       (try? set.normalize()) != nil
     {

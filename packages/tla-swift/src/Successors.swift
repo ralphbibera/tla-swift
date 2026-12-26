@@ -495,8 +495,13 @@ private final class Solver {
           return try assign(before, to: variable, pending)
         }
         if try before.isEqual(to: after) { return try proceed(pending) }
-        EvaluationError.reporter.warn(
-          Code.unchangedVariableChanged, [variable.name, expression.location.description])
+        let parameters = [variable.name, expression.location.description]
+        if EvaluationError.reporter.errorCodes.contains(Code.unchangedVariableChanged) {
+          EvaluationError.reporter.warnDuringEvaluation(
+            Code.unchangedVariableChanged, parameters)
+          throw EvaluationError("")
+        }
+        EvaluationError.reporter.warn(Code.unchangedVariableChanged, parameters)
         return true
       }
       if expression.operation == .tuple {

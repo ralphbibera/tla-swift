@@ -6,6 +6,8 @@ final class Specification {
   let evaluator = Evaluator()
   private let config: Config
   private let runtimeInvariants: [(name: String, definition: OperatorDefinition)]
+  private let postconditionOperators: [(module: String, operator: String)]
+  private(set) var missingPostconditions: [(module: String, operator: String)] = []
   private(set) var initial: [Action] = []
   private(set) var next: Action?
   private(set) var actions: [Action] = []
@@ -29,11 +31,13 @@ final class Specification {
 
   init(
     module: Module, config: Config,
-    runtimeInvariants: [(name: String, definition: OperatorDefinition)] = []
+    runtimeInvariants: [(name: String, definition: OperatorDefinition)] = [],
+    postconditionOperators: [(module: String, operator: String)] = []
   ) throws {
     self.module = module
     self.config = config
     self.runtimeInvariants = runtimeInvariants
+    self.postconditionOperators = postconditionOperators
     for symbol in module.symbols { symbols[symbol.name] = symbol }
     try applyConstants()
     evaluateConstants()
@@ -403,6 +407,15 @@ final class Specification {
       try find("action constraint", $0)
     }
     postconditions = []
+    for reference in postconditionOperators {
+      guard let symbol = symbols[reference.operator],
+        let definition = try? find("post condition", reference.operator), symbol.arity == 0
+      else {
+        missingPostconditions.append(reference)
+        continue
+      }
+      postconditions.append(definition)
+    }
     if let next { actions = evaluator.splitActions(next.expression, next.context, next.definition) }
     if let name = config["SYMMETRY"] { try applySymmetry(name) }
   }
@@ -536,8 +549,11 @@ final class Specification {
     }
   }
 
+  private var configPostconditionsResolved = false
+
   func resolvePostconditions() throws {
-    guard postconditions.isEmpty else { return }
+    guard !configPostconditionsResolved else { return }
+    configPostconditionsResolved = true
     for name in config.names["POSTCONDITION"] ?? [] {
       if let definition = try find("post condition", name) {
         postconditions.append(definition)
