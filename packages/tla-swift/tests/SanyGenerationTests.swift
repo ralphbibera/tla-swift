@@ -45,6 +45,16 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertTrue(messages.items.isEmpty)
   }
 
+  func testDefEntryRejectsOneHeir() throws {
+    let token = Token(
+      kind: .number, text: "1", line: 1, column: 1, endLine: 1, endColumn: 1)
+    let file = SourceFile(name: "M", source: "1", tokens: [token], lineOffsets: [0, 0])
+    let expression = SyntaxExpression(
+      kind: .number, location: SyntaxPoint(line: 1, column: 1))
+    let errors = getDefEntryErrors(file, expression)
+    XCTAssertEqual(errors.map(\.message), ["DEF clause entry should describe a defined operator."])
+  }
+
   func testDuplicateSymbolReportsConflict() {
     let (generation, messages) = generation()
     let location = SanyLocation(
