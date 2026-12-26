@@ -123,7 +123,7 @@ final class DepthFirstTests: XCTestCase {
       config: "INIT Init\nNEXT Next\nINVARIANT Inv",
       maxDepth: 4,
       continuesAfterViolation: true)
-    XCTAssertEqual(outcome.exit, 0)
+    XCTAssertEqual(outcome.exit, 12)
     XCTAssertTrue(outcome.output.contains("Invariant Inv is violated."), outcome.output)
   }
 
