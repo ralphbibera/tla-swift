@@ -1365,7 +1365,7 @@ final class Checker {
     let traceSteps = steps.map { TraceExportStep(state: $0.0, action: $0.1) }
     for request in options.traceExports {
       let format = request.format.lowercased()
-      guard format == "json" || format == "dot" || format == "tlc" else { continue }
+      guard ["json", "dot", "tlc", "tla"].contains(format) else { continue }
       do {
         let export = TraceExport(
           module: specification.module, steps: traceSteps,
@@ -1387,7 +1387,12 @@ final class Checker {
           let data = Data(try ValueStream.gzip(raw))
           try data.write(to: url, options: .atomic)
         } else {
-          let text = format == "json" ? try export.json() : try export.dot()
+          let text: String
+          switch format {
+          case "json": text = try export.json()
+          case "dot": text = try export.dot()
+          default: text = try export.tlaText(path: request.path)
+          }
           try text.write(to: url, atomically: true, encoding: .utf8)
         }
         reporter.line("\"CounterExample written: \(request.path)\"")

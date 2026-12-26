@@ -147,8 +147,8 @@ struct TraceExport {
 
   // MARK: TLC binary trace
 
-  /// The value that TLC's `_TLCTraceSerialize` writes for this counterexample.
-  func tlcValue() throws -> Value {
+  /// The `CounterExample` record that TLC writes for this trace.
+  func tlcCounterexampleValue() throws -> Value {
     try checkLoop()
     var stateTuples: [Value] = []
     var stateRecords: [Value] = []
@@ -179,12 +179,18 @@ struct TraceExport {
       ],
       isNormalized: false)
     counterexample.normalize()
+    return .record(counterexample)
+  }
+
+  /// The value that TLC's `_TLCTraceSerialize` writes for this counterexample.
+  func tlcValue() throws -> Value {
+    let counterexample = try tlcCounterexampleValue()
     let vars = EnumeratedSet(
       variables.map { Value.string($0.name) }, isNormalized: false)
     try vars.normalize()
     let root = RecordValue(
       names: [InternedString.get("counterexample"), InternedString.get("vars")],
-      values: [.record(counterexample), .set(vars)], isNormalized: false)
+      values: [counterexample, .set(vars)], isNormalized: false)
     root.normalize()
     return .record(root)
   }
@@ -213,13 +219,13 @@ struct TraceExport {
       .record(
         RecordValue(
           names: [
-            InternedString.get("beginColumn"), InternedString.get("beginLine"),
-            InternedString.get("endColumn"), InternedString.get("endLine"),
+            InternedString.get("beginLine"), InternedString.get("beginColumn"),
+            InternedString.get("endLine"), InternedString.get("endColumn"),
             InternedString.get("module"),
           ],
           values: [
-            .integer(Int32(location.beginColumn)), .integer(Int32(location.beginLine)),
-            .integer(Int32(location.endColumn)), .integer(Int32(location.endLine)),
+            .integer(Int32(location.beginLine)), .integer(Int32(location.beginColumn)),
+            .integer(Int32(location.endLine)), .integer(Int32(location.endColumn)),
             .string(location.module),
           ], isNormalized: false)),
       .string(name),
