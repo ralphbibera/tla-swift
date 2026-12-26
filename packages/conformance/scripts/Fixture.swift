@@ -1,0 +1,134 @@
+import Foundation
+
+struct ReplayError: Error, CustomStringConvertible {
+  let description: String
+  init(_ description: String) { self.description = description }
+}
+
+private struct Fields {
+  var values: [String: String] = [:]
+
+  init(_ text: String) {
+    var key = ""
+    for line in text.components(separatedBy: "\n") {
+      if line.isEmpty || line.hasPrefix(" ") {
+        values[key, default: ""] += "\n" + line.dropFirst(2)
+      } else if let colon = line.firstIndex(of: ":") {
+        key = String(line[..<colon])
+        values[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+      }
+    }
+  }
+
+  func nested(_ name: String) -> Fields? {
+    values[name].map { Fields(String($0.dropFirst())) }
+  }
+
+  func scalar(_ key: String) throws -> String {
+    let value = values[key] ?? ""
+    if value.hasPrefix("|\n") { return String(value.dropFirst(2)) + "\n" }
+    if value.hasPrefix("|-\n") { return String(value.dropFirst(3)) }
+    return try decode(value)
+  }
+
+  func list(_ key: String) throws -> [String] {
+    guard let value = values[key] else { return [] }
+    if value.hasPrefix("[") && value.hasSuffix("]") {
+      return try value.dropFirst().dropLast().split(separator: ",").map {
+        try decode($0.trimmingCharacters(in: .whitespaces))
+      }
+    }
+    return try value.split(separator: "\n").map {
+      guard $0.hasPrefix("- ") else { throw ReplayError("Invalid list: \(key)") }
+      return try decode(String($0.dropFirst(2)))
+    }
+  }
+
+  private func decode(_ value: String) throws -> String {
+    if value.hasPrefix("\"") {
+      let json = value.replacingOccurrences(of: "\\e", with: "\\u001b")
+      return try JSONDecoder().decode(String.self, from: Data(json.utf8))
+    }
+    if value.hasPrefix("'") && value.hasSuffix("'") {
+      return value.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
+    }
+    return value
+  }
+}
+
+struct Replay {
+  let context: String
+  let source: String
+  let config: String
+  let args: [String]
+  let includes: [String]
+  let exitCode: Int32
+  let transcript: String?
+}
+
+private let stateConfig = "INIT Init\nNEXT Next\nINVARIANT Inv\n"
+private let expressions = [
+  ("assume", "ASSUME Test", ""),
+  (
+    "init",
+    "Init == conformance_state = Test\nNext == UNCHANGED conformance_state\nInv == conformance_state",
+    stateConfig
+  ),
+  (
+    "next",
+    "Init == conformance_state = TRUE\nNext == conformance_state' = Test\nInv == conformance_state",
+    stateConfig
+  ),
+  (
+    "invariant",
+    "Init == conformance_state = TRUE\nNext == UNCHANGED conformance_state\nInv == conformance_state /\\ Test",
+    stateConfig
+  ),
+  (
+    "property",
+    "Spec == conformance_state = TRUE /\\ [][UNCHANGED conformance_state]_conformance_state\nProp == [](conformance_state /\\ Test)",
+    "SPECIFICATION Spec\nPROPERTY Prop\n"
+  ),
+]
+
+func replays(in file: URL) throws -> [Replay] {
+  let text = try String(contentsOf: file, encoding: .utf8)
+    .replacingOccurrences(of: "\r\n", with: "\n")
+  guard text.hasPrefix("(*---\n") else { return [] }
+  guard let header = text.range(of: "\n---*)\n"),
+    let start = text.range(of: "\n(*--- recorded\n", options: .backwards),
+    let end = text.range(of: "\n---*)", options: .backwards),
+    header.upperBound <= start.lowerBound, start.upperBound < end.lowerBound
+  else { throw ReplayError("Missing header or recording") }
+  let metadata = Fields(String(text[..<header.lowerBound].dropFirst(6)))
+  let recordings = Fields(String(text[start.upperBound..<end.lowerBound]))
+  let source =
+    text[..<start.lowerBound].replacingOccurrences(
+      of: #"\s+$"#, with: "", options: .regularExpression) + "\n"
+  let flags = try metadata.list("flags")
+  let requested = try metadata.list("contexts")
+  let contexts =
+    flags.contains("expression")
+    ? expressions.filter { requested.isEmpty || requested.contains($0.0) }
+    : [("model", "", "")]
+  guard !contexts.isEmpty else { throw ReplayError("No matching contexts") }
+  return try contexts.map { name, body, config in
+    guard let expected = recordings.nested(name) ?? recordings.nested("all"),
+      let code = Int32(try expected.scalar("exit"))
+    else { throw ReplayError("Missing recorded exit for \(name)") }
+    guard expected.values["files"] == nil else { throw ReplayError("Recorded files unsupported") }
+    var module = source
+    if name != "model" {
+      guard
+        let end = module.range(
+          of: #"(?m)^={4,}[ \t]*$"#, options: [.regularExpression, .backwards])
+      else { throw ReplayError("Missing module end") }
+      let addition = name == "assume" ? body : "VARIABLE conformance_state\n" + body
+      module.insert(contentsOf: addition + "\n", at: end.lowerBound)
+    }
+    return try Replay(
+      context: name, source: module, config: config + metadata.scalar("config"),
+      args: metadata.list("args"), includes: metadata.list("includes"), exitCode: code,
+      transcript: flags.contains("exit-only") ? nil : expected.scalar("transcript"))
+  }
+}
