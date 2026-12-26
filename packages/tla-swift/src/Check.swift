@@ -41,6 +41,7 @@ public struct CheckOptions {
   public var terse = false
   public var useView = false
   public var maxSetSize: Int32?
+  public var workers = 1
 
   public init() {}
 }
@@ -64,6 +65,8 @@ final class Checker {
   private let evaluator: Evaluator
   private let options: CheckOptions
   private let reporter: Reporter
+  private let makeWorkerSpecification: (() throws -> Specification)?
+  private(set) var isAbortedForSequential = false
   private var seen: [UInt64: Int] = [:]
   private var entries: [Entry] = []
   private var transitions: [[LiveStep]] = []
@@ -80,7 +83,10 @@ final class Checker {
   private let coverage: Coverage?
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
-  init(_ specification: Specification, _ options: CheckOptions, _ reporter: Reporter, specName: String? = nil) {
+  init(
+    _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter,
+    specName: String? = nil, makeWorkerSpecification: (() throws -> Specification)? = nil
+  ) {
     self.specName = specName
     self.specification = specification
     evaluator = specification.evaluator
@@ -89,6 +95,7 @@ final class Checker {
     CheckSession.current.fingerprintState = { state in
       try specification.fingerprint(of: state, polynomialIndex: options.fingerprintPolynomial)
     }
+    self.makeWorkerSpecification = makeWorkerSpecification
     if options.coverage != nil {
       let coverage = Coverage(module: specification.module)
       self.coverage = coverage
@@ -373,62 +380,76 @@ final class Checker {
     }
     var result = 0
     do {
-      while position < entries.count {
-        let index = position
-        position += 1
-        level = max(level, entries[index].level)
-        let before = entries.count
-        let seenBefore = seen.count
-        do {
-          try expand(index)
-          outDegrees[entries.count - before, default: 0] += 1
-        } catch {
-          outDegrees[seen.count - seenBefore, default: 0] += 1
-          throw error
+      if let parallel = createParallelSearch(), live == nil {
+        try forEachPendingLevel { range in
+          let plans = try parallel.expandLevel(range, states: range.map { entries[$0].state })
+          for (offset, index) in range.enumerated() {
+            try mergeSuccessors(index, plans[offset], live: live)
+            syncSession()
+            if CheckSession.current.shouldStop { return }
+          }
         }
-        if let live, checking, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
-          var chain: [Int] = []
-          var current: Int? = index
-          while let step = current {
-            chain.append(step)
-            current = entries[step].predecessor
+      } else {
+        while position < entries.count {
+          let index = position
+          position += 1
+          level = max(level, entries[index].level)
+          let before = entries.count
+          let seenBefore = seen.count
+          do {
+            try expand(index)
+            outDegrees[entries.count - before, default: 0] += 1
+          } catch {
+            outDegrees[seen.count - seenBefore, default: 0] += 1
+            throw error
           }
-          chain.reverse()
-          let states = entries.map(\.state)
-          func path(upTo end: Int) -> [LiveStep] {
-            var result = chain.prefix(end + 1).enumerated().map { offset, state in
-              LiveStep(state, offset == 0 ? nil : entries[state].action)
+          if let live, checking, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
+            var chain: [Int] = []
+            var current: Int? = index
+            while let step = current {
+              chain.append(step)
+              current = entries[step].predecessor
             }
-            result.append(LiveStep(chain[end], nil))
-            return result
-          }
-          if let names = try live.safetyViolations(
-            path: path(upTo: chain.count - 1), loop: chain.count, states: states)
-          {
-            var earliest = chain.count - 1
-            var earliestNames = names
-            for end in 0..<earliest {
-              if let candidate = try live.safetyViolations(
-                path: path(upTo: end), loop: end + 1, states: states)
-              {
-                earliest = end
-                earliestNames = candidate
-                break
+            chain.reverse()
+            let states = entries.map(\.state)
+            func path(upTo end: Int) -> [LiveStep] {
+              var result = chain.prefix(end + 1).enumerated().map { offset, state in
+                LiveStep(state, offset == 0 ? nil : entries[state].action)
               }
+              result.append(LiveStep(chain[end], nil))
+              return result
             }
-            let witness = Liveness.Witness(
-              names: earliestNames, path: Array(path(upTo: earliest).dropLast()),
-              loop: earliest)
-            reportTemporalWitness(witness, live, safetyLike: true)
-            throw Stop(code: Code.invariantViolatedBehavior)
+            if let names = try live.safetyViolations(
+              path: path(upTo: chain.count - 1), loop: chain.count, states: states)
+            {
+              var earliest = chain.count - 1
+              var earliestNames = names
+              for end in 0..<earliest {
+                if let candidate = try live.safetyViolations(
+                  path: path(upTo: end), loop: end + 1, states: states)
+                {
+                  earliest = end
+                  earliestNames = candidate
+                  break
+                }
+              }
+              let witness = Liveness.Witness(
+                names: earliestNames, path: Array(path(upTo: earliest).dropLast()),
+                loop: earliest)
+              reportTemporalWitness(witness, live, safetyLike: true)
+              throw Stop(code: Code.invariantViolatedBehavior)
+            }
           }
+          syncSession()
+          if CheckSession.current.shouldStop { break }
         }
-        syncSession()
-        if CheckSession.current.shouldStop { break }
       }
       if let live, checking {
         result = try checkLiveness(live)
       }
+    } catch is ParallelAbort {
+      isAbortedForSequential = true
+      return 0
     } catch let stop as Stop {
       result = stop.code
     } catch {
@@ -734,6 +755,62 @@ final class Checker {
     }.joined()
   }
 
+  // MARK: Parallel search
+
+  private func createParallelSearch() -> ParallelSearch? {
+    ParallelSearch.make(self)
+  }
+
+  private func forEachPendingLevel(_ body: (Range<Int>) throws -> Void) rethrows {
+    while position < entries.count && !CheckSession.current.shouldStop {
+      let start = position
+      let startLevel = entries[start].level
+      var end = start + 1
+      while end < entries.count && entries[end].level == startLevel { end += 1 }
+      try body(start..<end)
+    }
+  }
+
+  /// Merges one state's precomputed successors in the sequential check's order.
+  private func mergeSuccessors(_ index: Int, _ plan: [[State]], live: Liveness?) throws {
+    let current = entries[index]
+    position = index + 1
+    level = max(level, current.level)
+    let before = entries.count
+    if live != nil { transitions.append([LiveStep(index, nil)]) }
+    let seenBefore = seen.count
+    var successor: (State, Action)?
+    var hasSuccessor = false
+    do {
+      for (action, states) in zip(specification.actions, plan) {
+        for state in states {
+          hasSuccessor = true
+          generatedCount += 1
+          successor = (state, action)
+          guard state.isComplete else {
+            reportIncomplete(state, action)
+            reportBehavior(to: index, then: (state, action))
+            throw Stop(code: Code.stateNotCompletelySpecifiedNext)
+          }
+          try check(state, action, from: index, current)
+        }
+        successor = nil
+      }
+      if !hasSuccessor && options.checksDeadlock {
+        reporter.error(Code.deadlockReached)
+        reportBehavior(to: index, then: nil)
+        throw Stop(code: Code.deadlockReached)
+      }
+      outDegrees[entries.count - before, default: 0] += 1
+    } catch let stop as Stop {
+      outDegrees[seen.count - seenBefore, default: 0] += 1
+      throw stop
+    } catch {
+      try failToExpand(index, successor, error)
+      outDegrees[seen.count - seenBefore, default: 0] += 1
+    }
+  }
+
   // MARK: Initial states
 
   private var failedInitialState: State?
@@ -864,6 +941,16 @@ final class Checker {
     reporter.error(
       Code.nestedExpression,
       [lines.isEmpty ? "    The error call stack is empty.\n" : lines.joined() + "\n"])
+  }
+
+  // MARK: Parallel hooks
+
+  var parallelSearchFactory: (() throws -> Specification)? { makeWorkerSpecification }
+  var parallelSearchWorkers: Int { options.workers }
+  var parallelSearchEligible: Bool {
+    options.workers > 1 && makeWorkerSpecification != nil && specification.impliedTemporals.isEmpty
+      && specification.temporals.isEmpty && specification.postconditions.isEmpty
+      && specification.possibleChecks.isEmpty
   }
 
   // MARK: Successors
@@ -1646,6 +1733,7 @@ public enum ModelChecker {
     _ readModule: @escaping (String) -> String?
   ) -> Int32 {
     var options = options
+    let configText = config
     do {
       var config = try Config.parse(config)
       if let checksDeadlock = config.checksDeadlock {
@@ -1775,6 +1863,36 @@ public enum ModelChecker {
         }
         return ExitStatus.get(
           for: DepthFirstChecker(specification, options, reporter, maxDepth: depth).run())
+      }
+      let makeWorkerSpecification: () throws -> Specification = {
+        let diagnostics = Diagnostics()
+        let loader = ModuleLoader(
+          readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
+        let workerModule = try loader.load(name)
+        let workerConfig = try Config.parse(configText)
+        return try Specification(module: workerModule, config: workerConfig)
+      }
+      if options.workers > 1 {
+        var buffered = ""
+        let buffering = Reporter { buffered += $0 }
+        buffering.isToolMode = reporter.isToolMode
+        buffering.showsWarnings = reporter.showsWarnings
+        buffering.suppressedCodes = reporter.suppressedCodes
+        let session = CheckSession.current
+        let bufferSession = CheckSession(
+          reporter: buffering, seed: options.seed, strings: session.strings)
+        let checker = Checker(
+          specification, options, buffering, specName: config["SPECIFICATION"],
+          makeWorkerSpecification: makeWorkerSpecification)
+        let code = CheckSession.$current.withValue(bufferSession) { checker.run() }
+        if checker.isAbortedForSequential {
+          return ExitStatus.get(
+            for: Checker(
+              specification, options, reporter, specName: config["SPECIFICATION"]
+            ).run())
+        }
+        reporter.append(buffered)
+        return ExitStatus.get(for: code)
       }
       return ExitStatus.get(
         for: Checker(

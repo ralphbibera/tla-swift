@@ -76,6 +76,7 @@ final class CheckSession: @unchecked Sendable {
   var counterexampleRecord: RecordValue?
   var specificationRecord: Value?
   var checkDeadlock = true
+  let seed: Int64
 
   var expandValues = true
   var userFile: String?
@@ -88,6 +89,7 @@ final class CheckSession: @unchecked Sendable {
     randomization = Randomization(seed: seed)
     self.expandValues = expandValues
     self.strings = strings
+    self.seed = seed
   }
 
   func line(_ text: String) {

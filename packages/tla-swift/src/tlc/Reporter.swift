@@ -30,6 +30,12 @@ public final class Reporter {
     write(text + "\n")
   }
 
+  func append(_ text: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    write(text)
+  }
+
   func report(_ code: Int, _ severity: Severity = .none, _ parameters: [String] = []) {
     guard !suppressedCodes.contains(code) else { return }
     line(wrap(code, severity, format(code, parameters)))
