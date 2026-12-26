@@ -1007,6 +1007,21 @@ final class Resolver {
       if let operation = Operation.builtins[name], arguments.isEmpty {
         return try resolveBuiltinArgument(expression, name, operation)
       }
+      if Operators.table[name]?.fixity == .prefix {
+        let location = expression.location
+        try emit(
+          SemanticError(
+            message: "Could not find declaration or definition of symbol '\(name)'.",
+            location: Location(
+              module: location.module, beginLine: location.beginLine,
+              beginColumn: location.beginColumn, endLine: location.beginLine,
+              endColumn: location.beginColumn)))
+        try emit(
+          SemanticError(
+            message: "Couldn't resolve prefix operator symbol `\(name)'.",
+            location: location))
+        return
+      }
       try emit(
         SemanticError(
           message: "Unknown operator: `\(name)'.", location: expression.location))
