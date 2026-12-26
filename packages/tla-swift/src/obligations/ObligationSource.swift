@@ -1,333 +1,5 @@
 import Foundation
 
-final class SourceASTLocation {
-  var line: Int
-  var column: Int
-  var range: SourceASTRange?
-  init(line: Int, column: Int, range: SourceASTRange? = nil) {
-    self.line = line
-    self.column = column
-    self.range = range
-  }
-}
-
-final class SourceASTRange {
-  var module: String
-  var start: SourceASTLocation
-  var end: SourceASTLocation
-  init(module: String, start: SourceASTLocation, end: SourceASTLocation) {
-    self.module = module
-    self.start = start
-    self.end = end
-  }
-}
-
-final class SourceASTExpression {
-  enum Kind {
-    case number(value: Double, text: String?)
-    case decimal(text: String)
-    case string(String)
-    case identifier(String)
-    case apply(operator: String, args: [SourceASTExpression], argumentCounts: [Int]?)
-    case operatorReference(String)
-    case lambda(params: [String], body: SourceASTExpression)
-    case junction(isAnd: Bool, operands: [SourceASTExpression], isBulleted: Bool)
-    case prime(SourceASTExpression)
-    case unchanged(SourceASTExpression)
-    case enabled(SourceASTExpression)
-    case ifExpr(condition: SourceASTExpression, consequent: SourceASTExpression, alternative: SourceASTExpression)
-    case caseExpr(arms: [(condition: SourceASTExpression, body: SourceASTExpression)], other: SourceASTExpression?)
-    case letExpr(definitions: [SourceASTDefinition], instances: [SourceASTDefinition], body: SourceASTExpression)
-    case quantifier(isForall: Bool, bounds: [SourceASTBound], body: SourceASTExpression)
-    case unboundedQuantifier(
-      isForall: Bool, names: [String], isTemporal: Bool, body: SourceASTExpression)
-    case choose(pattern: SourceASTBoundPattern, set: SourceASTExpression?, body: SourceASTExpression)
-    case setEnumeration([SourceASTExpression])
-    case setFilter(bound: SourceASTBound, predicate: SourceASTExpression)
-    case setMap(expression: SourceASTExpression, bounds: [SourceASTBound])
-    case tuple([SourceASTExpression])
-    case functionConstruction(bounds: [SourceASTBound], body: SourceASTExpression)
-    case functionSet(domain: SourceASTExpression, range: SourceASTExpression)
-    case record(isSet: Bool, fields: [(name: String, value: SourceASTExpression)])
-    case except(function: SourceASTExpression, updates: [SourceASTExceptUpdate])
-    case exceptAt
-    case enabledVariable
-    case functionApplication(function: SourceASTExpression, args: [SourceASTExpression])
-    case bracket
-    case fieldAccess(record: SourceASTExpression, field: String)
-    case product([SourceASTExpression])
-    case always(SourceASTExpression)
-    case eventually(SourceASTExpression)
-    case boxAction(action: SourceASTExpression, subscript: SourceASTExpression)
-    case angleAction(action: SourceASTExpression, subscript: SourceASTExpression)
-    case fairness(isWeak: Bool, subscript: SourceASTExpression, action: SourceASTExpression)
-    case label(name: String, params: [String], head: SourceASTRange?, body: SourceASTExpression)
-    case selection(SourceASTExpression)
-    case subexpression(selectors: [SourceASTSelector])
-  }
-
-  var kind: Kind
-  var location: SourceASTLocation
-  init(_ kind: Kind, location: SourceASTLocation) {
-    self.kind = kind
-    self.location = location
-  }
-}
-
-enum SourceASTSelector {
-  case name(name: String, args: [SourceASTExpression])
-  case operand(String)
-  case bound(args: [SourceASTExpression])
-  case at
-  case colon
-}
-
-struct SourceASTBoundPattern {
-  var isTuple: Bool
-  var name: String
-  var names: [String]
-  var ranges: [SourceASTRange]?
-}
-
-struct SourceASTBound {
-  var pattern: SourceASTBoundPattern
-  var set: SourceASTExpression
-}
-
-struct SourceASTOperatorParam {
-  var name: String
-  var arity: Int
-  var location: SourceASTLocation?
-}
-
-struct SourceASTExceptUpdate {
-  var path: [SourceASTExceptPoint]
-  var value: SourceASTExpression
-}
-
-enum SourceASTExceptPoint {
-  case field(String)
-  case index(args: [SourceASTExpression])
-}
-
-final class SourceASTDefinition {
-  enum Kind {
-    case `operator`(params: [SourceASTOperatorParam], body: SourceASTExpression)
-    case function(bounds: [SourceASTBound], body: SourceASTExpression)
-    case instance(SourceASTInstance)
-  }
-
-  var name: String?
-  var kind: Kind
-  var location: SourceASTLocation
-  var isLocal: Bool
-  var params: [SourceASTOperatorParam] {
-    if case .operator(let params, _) = kind { return params }
-    return []
-  }
-  var body: SourceASTExpression {
-    switch kind {
-    case .operator(_, let body), .function(_, let body): return body
-    case .instance: return SourceASTExpression(.identifier(""), location: location)
-    }
-  }
-
-  init(
-    name: String?, kind: Kind, location: SourceASTLocation, isLocal: Bool = false
-  ) {
-    self.name = name
-    self.kind = kind
-    self.location = location
-    self.isLocal = isLocal
-  }
-}
-
-final class SourceASTInstance {
-  var name: String?
-  var module: String
-  var params: [SourceASTOperatorParam]
-  var substitutions: [(name: String, nameRange: SourceASTRange, expression: SourceASTExpression)]
-  var definitionRange: SourceASTRange?
-  var instanceRange: SourceASTRange
-  var location: SourceASTLocation
-  var isLocal: Bool
-
-  init(
-    name: String?, module: String, params: [SourceASTOperatorParam],
-    substitutions: [(name: String, nameRange: SourceASTRange, expression: SourceASTExpression)],
-    definitionRange: SourceASTRange?, instanceRange: SourceASTRange, location: SourceASTLocation,
-    isLocal: Bool
-  ) {
-    self.name = name
-    self.module = module
-    self.params = params
-    self.substitutions = substitutions
-    self.definitionRange = definitionRange
-    self.instanceRange = instanceRange
-    self.location = location
-    self.isLocal = isLocal
-  }
-}
-
-final class SourceASTNewSymbol {
-  var name: String
-  var arity: Int
-  var isVariable: Bool
-  var level: ObligationLevel
-  var set: SourceASTExpression?
-  var location: SourceASTLocation
-
-  init(
-    name: String, arity: Int, isVariable: Bool, level: ObligationLevel,
-    set: SourceASTExpression?, location: SourceASTLocation
-  ) {
-    self.name = name
-    self.arity = arity
-    self.isVariable = isVariable
-    self.level = level
-    self.set = set
-    self.location = location
-  }
-}
-
-final class SourceASTAssumeProve {
-  var label: (name: String, location: SourceASTLocation)?
-  var assumptions: [SourceASTAssumption]
-  var conclusion: SourceASTExpression
-  var location: SourceASTLocation
-
-  init(
-    label: (name: String, location: SourceASTLocation)?, assumptions: [SourceASTAssumption],
-    conclusion: SourceASTExpression, location: SourceASTLocation
-  ) {
-    self.label = label
-    self.assumptions = assumptions
-    self.conclusion = conclusion
-    self.location = location
-  }
-}
-
-enum SourceASTAssumption {
-  case newSymbol(SourceASTNewSymbol)
-  case expression(SourceASTExpression)
-  case assumeProve(SourceASTAssumeProve)
-}
-
-enum SourceASTFact {
-  case expression(SourceASTExpression)
-  case moduleFact(String)
-}
-
-final class SourceASTStepBody {
-  enum Kind {
-    case use(isOnly: Bool, use: SourceASTUseOrHide)
-    case hide(SourceASTUseOrHide)
-    case instance
-    case define([SourceASTDefinition])
-    case have(SourceASTExpression)
-    case take(names: [String], bounds: [SourceASTBound])
-    case witness([SourceASTExpression])
-    case pick(names: [String], bounds: [SourceASTBound], body: SourceASTExpression)
-    case `case`(SourceASTExpression)
-    case assert(statement: SourceASTStatement, isSuffices: Bool)
-    case qed
-  }
-  var kind: Kind
-  init(_ kind: Kind) { self.kind = kind }
-}
-
-final class SourceASTUseOrHide {
-  var isOnly: Bool
-  var facts: [SourceASTFact]
-  var defs: [SourceASTFact]
-  var keywordRange: SourceASTRange
-  var defRanges: [SourceASTRange]
-  var location: SourceASTLocation
-
-  init(
-    isOnly: Bool, facts: [SourceASTFact], defs: [SourceASTFact], keywordRange: SourceASTRange,
-    defRanges: [SourceASTRange], location: SourceASTLocation
-  ) {
-    self.isOnly = isOnly
-    self.facts = facts
-    self.defs = defs
-    self.keywordRange = keywordRange
-    self.defRanges = defRanges
-    self.location = location
-  }
-}
-
-final class SourceASTStatement {
-  enum Kind {
-    case expression(SourceASTExpression)
-    case assumeProve(SourceASTAssumeProve)
-  }
-  var kind: Kind
-  init(_ kind: Kind) { self.kind = kind }
-}
-
-final class SourceASTProofStep {
-  var token: String
-  var head: SourceASTRange
-  var body: SourceASTStepBody
-  var proof: SourceASTProof?
-  init(token: String, head: SourceASTRange, body: SourceASTStepBody, proof: SourceASTProof?) {
-    self.token = token
-    self.head = head
-    self.body = body
-    self.proof = proof
-  }
-}
-
-final class SourceASTProof {
-  enum Kind {
-    case obvious(keyword: SourceASTRange)
-    case omitted(keyword: SourceASTRange)
-    case by(use: SourceASTUseOrHide)
-    case steps([SourceASTProofStep])
-  }
-  var kind: Kind
-  init(_ kind: Kind) { self.kind = kind }
-}
-
-struct SourceASTDeclaration {
-  var name: String
-  var arity: Int
-  var location: SourceASTLocation
-}
-
-enum SourceASTModuleUnit {
-  case constants([SourceASTDeclaration], SourceASTLocation)
-  case recursives([SourceASTDeclaration], SourceASTLocation)
-  case variables([SourceASTDeclaration], SourceASTLocation)
-  case definition(SourceASTDefinition, SourceASTLocation)
-  case instance(SourceASTInstance, SourceASTLocation)
-  case assumption(name: String?, expression: SourceASTExpression, location: SourceASTLocation)
-  case theorem(
-    name: String?, statement: SourceASTStatement, proof: SourceASTProof?, location: SourceASTLocation)
-  case use(SourceASTUseOrHide)
-  case module(SourceASTModule)
-}
-
-final class SourceASTModule {
-  var name: String
-  var extendees: [String]
-  var extendeeRanges: [SourceASTRange]
-  var units: [SourceASTModuleUnit]
-  var location: SourceASTLocation
-
-  init(
-    name: String, extendees: [String], extendeeRanges: [SourceASTRange],
-    units: [SourceASTModuleUnit], location: SourceASTLocation
-  ) {
-    self.name = name
-    self.extendees = extendees
-    self.extendeeRanges = extendeeRanges
-    self.units = units
-    self.location = location
-  }
-}
-
 private let sourceBuiltins: [String: ObligationBuiltin] = [
   "=>": .implies, "<=>": .equiv, "/\\": .conj, "\\/": .disj, "~": .neg, "=": .eq, "#": .neq,
   "SUBSET": .subset, "UNION": .union, "DOMAIN": .domain, "\\subseteq": .subseteq, "\\in": .mem,
@@ -366,6 +38,11 @@ private func getOperatorDefinition(_ name: String, _ body: Expr, _ location: Loc
   return Defn(kind: .operator(name, body, false), location: location)
 }
 
+private enum SyntaxSequentStatement {
+  case expression(SyntaxExpression)
+  case assumeProve(SyntaxAssumeProve)
+}
+
 private struct SourceConverter {
   let pragmas: Pragmas
   let text: String
@@ -383,19 +60,19 @@ private struct SourceConverter {
 
   var file: String { pragmas.file }
 
-  func getRangeLocus(_ range: SourceASTRange) -> Locus {
+  func getRangeLocus(_ range: SyntaxSourceRange) -> Locus {
     Locus(
       file: file, startLine: range.start.line, startColumn: range.start.column,
       endLine: range.end.line, endColumn: range.end.column + 1)
   }
 
-  func getPointLocus(_ location: SourceASTLocation, _ length: Int) -> Locus {
+  func getPointLocus(_ location: SyntaxSourceLocation, _ length: Int) -> Locus {
     Locus(
       file: file, startLine: location.line, startColumn: location.column, endLine: location.line,
       endColumn: location.column + length)
   }
 
-  func getLocus(_ location: SourceASTLocation) -> Locus {
+  func getLocus(_ location: SyntaxSourceLocation) -> Locus {
     if let range = location.range { return getRangeLocus(range) }
     return getPointLocus(location, 1)
   }
@@ -445,41 +122,41 @@ private struct SourceConverter {
     return Expr(.bang(expression, selectors), location: location)
   }
 
-  func convertBounds(_ bounds: [SourceASTBound], _ isExcept: Bool) -> [ObligationBound] {
+  func hasSameSetAsPrevious(_ bounds: [SyntaxBound], _ index: Int) -> Bool {
+    index > 0 && bounds[index - 1].set === bounds[index].set
+  }
+
+  func convertBounds(_ bounds: [SyntaxBound], _ isExcept: Bool) -> [ObligationBound] {
     bounds.enumerated().map { index, bound in
-      if bound.pattern.isTuple {
+      if bound.pattern.kind == .tuple {
         fatalError("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
       }
       let range = bound.pattern.ranges?.first
       return ObligationBound(
-        name: bound.pattern.name, level: .constant,
+        name: bound.pattern.name ?? "", level: .constant,
         domain: hasSameSetAsPrevious(bounds, index)
           ? .ditto : .domain(convertExpression(bound.set, isExcept)),
         location: range.map(getRangeLocus))
     }
   }
 
-  func hasSameSetAsPrevious(_ bounds: [SourceASTBound], _ index: Int) -> Bool {
-    index > 0 && bounds[index - 1].set === bounds[index].set
+  func hasTuple(_ bounds: [SyntaxBound]) -> Bool {
+    bounds.contains { $0.pattern.kind == .tuple }
   }
 
-  func getTuplyBounds(_ bounds: [SourceASTBound], _ isExcept: Bool) -> [TuplyBound] {
+  func getTuplyBounds(_ bounds: [SyntaxBound], _ isExcept: Bool) -> [TuplyBound] {
     bounds.enumerated().map { index, bound in
       let domain = convertExpression(bound.set, isExcept)
-      if bound.pattern.isTuple {
+      if bound.pattern.kind == .tuple {
         return .tuple(names: bound.pattern.names, domain: domain)
       }
       return .name(
-        name: bound.pattern.name,
+        name: bound.pattern.name ?? "",
         domain: hasSameSetAsPrevious(bounds, index) ? .ditto : .domain(domain))
     }
   }
 
-  func hasTuple(_ bounds: [SourceASTBound]) -> Bool {
-    bounds.contains { $0.pattern.isTuple }
-  }
-
-  func convertStepBounds(_ names: [String], _ bounds: [SourceASTBound]) -> [ObligationBound] {
+  func convertStepBounds(_ names: [String], _ bounds: [SyntaxBound]) -> [ObligationBound] {
     if hasTuple(bounds) {
       fatalError("Unexpected tuple declaration: use instead the class `P_visit.map_concrete`")
     }
@@ -494,41 +171,52 @@ private struct SourceConverter {
     return expanded
   }
 
-  func convertExpression(_ expression: SourceASTExpression, _ isExcept: Bool) -> Expr {
+  func convertExpression(_ expression: SyntaxExpression, _ isExcept: Bool) -> Expr {
     let location = getLocus(expression.location)
-    func recurse(_ inner: SourceASTExpression) -> Expr { convertExpression(inner, isExcept) }
+    func recurse(_ inner: SyntaxExpression) -> Expr { convertExpression(inner, isExcept) }
     func applyUnary(_ builtin: ObligationBuiltin, _ operand: Expr) -> Expr {
-      Expr(
-        .apply(Expr(.internal(builtin)), [operand]), location: location)
+      Expr(.apply(Expr(.internal(builtin)), [operand]), location: location)
     }
     switch expression.kind {
-    case .number(_, let text):
-      return Expr(.num(text ?? "", ""), location: location)
-    case .decimal(let text):
+    case .number:
+      let numberText: String
+      if let text = expression.text {
+        numberText = text
+      } else if expression.value == expression.value.rounded() {
+        numberText = String(Int(expression.value))
+      } else {
+        numberText = String(expression.value)
+      }
+      return Expr(.num(numberText, ""), location: location)
+    case .decimal:
+      let text = expression.text ?? ""
       let parts = text.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-      return Expr(
-        .num(parts.first ?? "", parts.count > 1 ? parts[1] : ""), location: location)
-    case .string(let value):
-      return Expr(.string(value), location: location)
-    case .identifier(let name):
-      return convertName(name, [], location)
-    case .apply(let op, let args, let counts):
-      let converted = args.map(recurse)
+      return Expr(.num(parts.first ?? "", parts.count > 1 ? parts[1] : ""), location: location)
+    case .string:
+      return Expr(.string(expression.stringValue ?? ""), location: location)
+    case .identifier:
+      return convertName(expression.name ?? "", [], location)
+    case .apply:
+      let op = expression.operatorName ?? expression.name ?? ""
+      let converted = expression.args.map(recurse)
       let operatorForm = lookupOperator(op)
       if operatorForm.fixity != .nonfix {
         return Expr(
           .apply(convertOperator(operatorForm.name, nil), converted), location: location)
       }
-      return convertName(op, converted, location, counts)
-    case .operatorReference(let op):
-      return convertOperator(getCanonicalName(op), location)
-    case .lambda(let params, let body):
+      return convertName(op, converted, location, expression.argumentCounts)
+    case .operatorReference:
+      return convertOperator(
+        getCanonicalName(expression.operatorName ?? expression.name ?? ""), location)
+    case .lambda:
       return Expr(
-        .lambda(params.map { ObligationParam(name: $0, shape: 0, location: nil) }, recurse(body)),
-        location: location)
-    case .junction(let isAnd, let operands, let isBulleted):
-      let items = operands.map(recurse)
-      if isBulleted {
+        .lambda(
+          expression.params.map { ObligationParam(name: $0, shape: 0, location: nil) },
+          recurse(expression.body!)), location: location)
+    case .and, .or:
+      let isAnd = expression.kind == .and
+      let items = expression.operands.map(recurse)
+      if expression.isBulleted == true {
         return Expr(.list(isAnd ? .and : .or, items), location: location)
       }
       let builtin: ObligationBuiltin = isAnd ? .conj : .disj
@@ -540,132 +228,155 @@ private struct SourceConverter {
         }
       }
       return Expr(.internal(builtin), location: location)
-    case .prime(let inner):
-      return applyUnary(.prime, recurse(inner))
-    case .unchanged(let inner):
-      return applyUnary(.unchanged, recurse(inner))
-    case .enabled(let inner):
-      return applyUnary(.enabled, recurse(inner))
-    case .ifExpr(let condition, let consequent, let alternative):
+    case .prime:
+      return applyUnary(.prime, recurse(expression.expression!))
+    case .unchanged:
+      return applyUnary(.unchanged, recurse(expression.expression!))
+    case .enabled:
+      return applyUnary(.enabled, recurse(expression.expression!))
+    case .ifThenElse:
       return Expr(
-        .ifExpr(recurse(condition), recurse(consequent), recurse(alternative)),
-        location: location)
-    case .caseExpr(let arms, let other):
+        .ifExpr(
+          recurse(expression.condition!), recurse(expression.consequent!),
+          recurse(expression.alternative!)), location: location)
+    case .caseOf:
       return Expr(
         .caseExpr(
-          arms.map { (condition: recurse($0.condition), body: recurse($0.body)) },
-          other.map(recurse)),
-        location: location)
-    case .letExpr(let definitions, let instances, let body):
-      let all = (definitions + instances).sorted {
-        $0.location.line < $1.location.line
-          || ($0.location.line == $1.location.line && $0.location.column < $1.location.column)
+          expression.arms.map { (condition: recurse($0.condition), body: recurse($0.body)) },
+          expression.other.map(recurse)), location: location)
+    case .letIn:
+      var converted: [(Locus, Defn)] = []
+      for definition in expression.definitions {
+        converted.append((getLocus(definition.location), convertDefinition(definition, isExcept)))
+      }
+      for instance in expression.instances ?? [] {
+        converted.append(
+          (getLocus(instance.location), convertInstanceDefinition(instance)))
+      }
+      converted.sort {
+        $0.0.startLine < $1.0.startLine
+          || ($0.0.startLine == $1.0.startLine && $0.0.startColumn < $1.0.startColumn)
       }
       return Expr(
-        .letExpr(all.map { convertDefinition($0, isExcept) }, recurse(body)),
-        location: location)
-    case .quantifier(let isForall, let bounds, let body):
-      let quantifier: ObligationQuantifier = isForall ? .forall : .exists
-      if hasTuple(bounds) {
+        .letExpr(converted.map(\.1), recurse(expression.body!)), location: location)
+    case .forall, .exists:
+      let quantifier: ObligationQuantifier = expression.kind == .forall ? .forall : .exists
+      if hasTuple(expression.bounds) {
         let expanded = expandQuant(
-          quantifier, getTuplyBounds(bounds, isExcept), recurse(body))
+          quantifier, getTuplyBounds(expression.bounds, isExcept), recurse(expression.body!))
         return expandTuples(expanded, location)
       }
       return Expr(
-        .quant(quantifier, convertBounds(bounds, isExcept), recurse(body)),
+        .quant(quantifier, convertBounds(expression.bounds, isExcept), recurse(expression.body!)),
         location: location)
-    case .unboundedQuantifier(let isForall, let names, let isTemporal, let body):
-      let convertedBody = recurse(body)
-      let quantifier: ObligationQuantifier = isForall ? .forall : .exists
-      return isTemporal
-        ? Expr(.tquant(quantifier, names, convertedBody), location: location)
-        : Expr(.quant(quantifier, getUnbounded(names), convertedBody), location: location)
-    case .choose(let pattern, let set, let body):
-      if pattern.isTuple {
+    case .unboundedQuantifier:
+      let convertedBody = recurse(expression.body!)
+      let quantifier: ObligationQuantifier = expression.quantifier == .forall ? .forall : .exists
+      return expression.isTemporal == true
+        ? Expr(.tquant(quantifier, expression.names ?? [], convertedBody), location: location)
+        : Expr(
+          .quant(quantifier, getUnbounded(expression.names ?? []), convertedBody),
+          location: location)
+    case .choose:
+      let pattern = expression.pattern!
+      if pattern.kind == .tuple {
         let expanded = expandChoose(
-          .choose(domain: set.map(recurse)), pattern.names, recurse(body))
+          .choose(domain: expression.set.map(recurse)), pattern.names, recurse(expression.body!))
         return expandTuples(expanded, location)
       }
       return Expr(
-        .choose(pattern.name, set.map(recurse), recurse(body)), location: location)
-    case .setEnumeration(let elements):
-      return Expr(.setEnum(elements.map(recurse)), location: location)
-    case .setFilter(let bound, let predicate):
-      if bound.pattern.isTuple {
+        .choose(pattern.name ?? "", expression.set.map(recurse), recurse(expression.body!)),
+        location: location)
+    case .setEnumeration:
+      return Expr(.setEnum(expression.elements.map(recurse)), location: location)
+    case .setFilter:
+      let bound = expression.bound!
+      if bound.pattern.kind == .tuple {
         let expanded = expandChoose(
-          .setSt(domain: recurse(bound.set)), bound.pattern.names, recurse(predicate))
+          .setSt(domain: recurse(bound.set)), bound.pattern.names, recurse(expression.predicate!))
         return expandTuples(expanded, location)
       }
       return Expr(
-        .setSt(bound.pattern.name, recurse(bound.set), recurse(predicate)), location: location)
-    case .setMap(let element, let bounds):
-      if hasTuple(bounds) {
-        let expanded = expandSetOf(recurse(element), getTuplyBounds(bounds, isExcept))
+        .setSt(bound.pattern.name ?? "", recurse(bound.set), recurse(expression.predicate!)),
+        location: location)
+    case .setMap:
+      if hasTuple(expression.bounds) {
+        let expanded = expandSetOf(
+          recurse(expression.expression!), getTuplyBounds(expression.bounds, isExcept))
         return expandTuples(expanded, location)
       }
       return Expr(
-        .setOf(recurse(element), convertBounds(bounds, isExcept)), location: location)
-    case .tuple(let elements):
-      return Expr(.tuple(elements.map(recurse)), location: location)
-    case .functionConstruction(let bounds, let body):
-      if hasTuple(bounds) {
-        let expanded = expandFcn(getTuplyBounds(bounds, isExcept), recurse(body))
+        .setOf(recurse(expression.expression!), convertBounds(expression.bounds, isExcept)),
+        location: location)
+    case .tuple:
+      return Expr(.tuple(expression.elements.map(recurse)), location: location)
+    case .functionConstruction:
+      if hasTuple(expression.bounds) {
+        let expanded = expandFcn(
+          getTuplyBounds(expression.bounds, isExcept), recurse(expression.body!))
         return expandTuples(expanded, location)
       }
-      return Expr(.fcn(convertBounds(bounds, isExcept), recurse(body)), location: location)
-    case .functionSet(let domain, let range):
-      return Expr(.arrow(recurse(domain), recurse(range)), location: location)
-    case .record(let isSet, let fields):
-      let converted = fields.map {
+      return Expr(
+        .fcn(convertBounds(expression.bounds, isExcept), recurse(expression.body!)),
+        location: location)
+    case .functionSet:
+      return Expr(
+        .arrow(recurse(expression.domain!), recurse(expression.range!)), location: location)
+    case .record, .recordSet:
+      let converted = expression.fields.map {
         ObligationField(name: $0.name, value: recurse($0.value))
       }
-      return isSet
+      return expression.kind == .recordSet
         ? Expr(.rect(converted), location: location)
         : Expr(.record(converted), location: location)
-    case .except(let function, let updates):
-      let specs = updates.map { update in
+    case .except:
+      let specs = expression.updates.map { update in
         ExceptSpec(
           trail: update.path.map { point in
-            switch point {
-            case .field(let name): return .dot(name)
-            case .index(let args):
-              return .apply(
-                args.count == 1
-                  ? recurse(args[0]) : Expr(.tuple(args.map(recurse)), location: location))
+            if point.kind == .field {
+              return .dot(point.name ?? "")
             }
+            return .apply(
+              point.args.count == 1
+                ? recurse(point.args[0])
+                : Expr(.tuple(point.args.map(recurse)), location: location))
           },
           value: convertExpression(update.value, true))
       }
-      return Expr(.except(recurse(function), specs), location: location)
+      return Expr(.except(recurse(expression.function!), specs), location: location)
     case .exceptAt:
       return Expr(.at(isExcept), location: location)
     case .enabledVariable:
       fatalError("Unexpected variable of an instance inside ENABLED")
     case .bracket:
       fatalError("Unexpected [ without a function or subscript")
-    case .functionApplication(let function, let args):
-      return Expr(.fcnApp(recurse(function), args.map(recurse)), location: location)
-    case .fieldAccess(let record, let field):
-      return Expr(.dot(recurse(record), field), location: location)
-    case .product(let factors):
-      return Expr(.product(factors.map(recurse)), location: location)
-    case .always(let inner), .eventually(let inner):
-      let isAlways: Bool
-      if case .always = expression.kind { isAlways = true } else { isAlways = false }
-      if isAlways, case .boxAction(let action, let subscriptExpr) = inner.kind {
+    case .functionApplication:
+      return Expr(
+        .fcnApp(recurse(expression.function!), expression.args.map(recurse)), location: location)
+    case .fieldAccess:
+      return Expr(.dot(recurse(expression.record!), expression.field ?? ""), location: location)
+    case .product:
+      return Expr(.product(expression.factors.map(recurse)), location: location)
+    case .always, .eventually:
+      let isAlways = expression.kind == .always
+      let inner = expression.expression!
+      if isAlways, inner.kind == .boxAction {
         return Expr(
-          .tsub(.box, recurse(action), recurse(subscriptExpr)), location: location)
+          .tsub(.box, recurse(inner.action!), recurse(inner.subscript!)), location: location)
       }
-      if !isAlways, case .angleAction(let action, let subscriptExpr) = inner.kind {
+      if !isAlways, inner.kind == .angleAction {
         return Expr(
-          .tsub(.dia, recurse(action), recurse(subscriptExpr)), location: location)
+          .tsub(.dia, recurse(inner.action!), recurse(inner.subscript!)), location: location)
       }
       return applyUnary(isAlways ? .boxTrue : .diamond, recurse(inner))
-    case .boxAction(let action, let subscriptExpr):
-      return Expr(.sub(.box, recurse(action), recurse(subscriptExpr)), location: location)
-    case .angleAction(let action, let subscriptExpr):
-      return Expr(.sub(.dia, recurse(action), recurse(subscriptExpr)), location: location)
-    case .fairness(let isWeak, let subscriptExpr, let action):
+    case .boxAction:
+      return Expr(
+        .sub(.box, recurse(expression.action!), recurse(expression.subscript!)), location: location)
+    case .angleAction:
+      return Expr(
+        .sub(.dia, recurse(expression.action!), recurse(expression.subscript!)), location: location)
+    case .weakFairness, .strongFairness:
+      let isWeak = expression.kind == .weakFairness
       let index = location.startColumn + 2
       let characters = Array(lines[location.startLine - 1])
       let isGlued: Bool = {
@@ -686,33 +397,38 @@ private struct SourceConverter {
       }
       return Expr(
         .fair(
-          isWeak ? .weak : .strong, moveGluedStart(recurse(subscriptExpr)),
-          recurse(action)),
-        location: location)
-    case .label(let name, let params, let head, let body):
+          isWeak ? .weak : .strong, moveGluedStart(recurse(expression.subscript!)),
+          recurse(expression.action!)), location: location)
+    case .label:
       return Expr(
         .parens(
-          recurse(body),
-          .nlabel(name, params, head.map(getRangeLocus))),
+          recurse(expression.body!),
+          .nlabel(
+            expression.name ?? "", expression.params,
+            expression.head.map(getRangeLocus))),
         location: location)
-    case .selection(let inner):
-      return recurse(inner)
-    case .subexpression(let selectors):
-      guard let head = selectors.first, case .name(let headName, let headArgs) = head else {
+    case .selection:
+      return recurse(expression.expression!)
+    case .subexpression:
+      guard let head = expression.selectors.first, head.kind == .name else {
         fatalError("Unexpected subexpression reference")
       }
-      let op = Expr(.opaque(headName), location: location)
-      let base = headArgs.isEmpty ? op : Expr(.apply(op, headArgs.map(recurse)), location: location)
-      let converted: [ObligationSelector] = selectors.dropFirst().map { selector in
-        switch selector {
-        case .name(let name, let args):
-          return .label(getCanonicalName(name), args.map(recurse))
-        case .operand(let operand):
-          if operand == "<<" { return .left }
-          if operand == ">>" { return .right }
-          return .number(Int(operand) ?? 0)
-        case .bound(let args):
-          return .instance(args.map(recurse))
+      let op = Expr(.opaque(head.name ?? ""), location: location)
+      let base =
+        head.args.isEmpty ? op : Expr(.apply(op, head.args.map(recurse)), location: location)
+      let converted: [ObligationSelector] = expression.selectors.dropFirst().map { selector in
+        switch selector.kind {
+        case .name:
+          return .label(getCanonicalName(selector.name ?? ""), selector.args.map(recurse))
+        case .operand:
+          switch selector.operand {
+          case .openTuple: return .left
+          case .closeTuple: return .right
+          case .number(let value): return .number(value)
+          case nil: return .number(0)
+          }
+        case .bound:
+          return .instance(selector.args.map(recurse))
         case .at:
           return .at
         case .colon:
@@ -723,7 +439,7 @@ private struct SourceConverter {
     }
   }
 
-  func convertInstance(_ instance: SourceASTInstance) -> InstanceDefinition {
+  func convertInstance(_ instance: SyntaxInstance) -> InstanceDefinition {
     InstanceDefinition(
       args: instance.params.map(\.name), module: instance.module,
       substitutions: instance.substitutions.map { substitution in
@@ -736,35 +452,27 @@ private struct SourceConverter {
       instanceLocation: getRangeLocus(instance.instanceRange))
   }
 
-  func convertDefinition(_ definition: SourceASTDefinition, _ isExcept: Bool = false) -> Defn {
+  func convertInstanceDefinition(_ instance: SyntaxInstance, _ isExcept: Bool = false) -> Defn {
+    let location = getLocus(instance.location)
+    let name = instance.name ?? ""
+    return Defn(kind: .instance(name, convertInstance(instance)), location: location)
+  }
+
+  func convertDefinition(_ definition: SyntaxDefinition, _ isExcept: Bool = false) -> Defn {
     let location = getLocus(definition.location)
-    if case .instance(let instance) = definition.kind {
-      guard let name = definition.name else {
-        fatalError("Unexpected keyword INSTANCE")
-      }
-      return Defn(kind: .instance(name, convertInstance(instance)), location: location)
-    }
-    let rawName: String
-    switch definition.kind {
-    case .operator(_, _), .function(_, _):
-      rawName = definition.name ?? ""
-    case .instance:
-      rawName = ""
-    }
-    var isOperator = false
-    if case .operator = definition.kind { isOperator = true }
     let name =
-      isOperator && definition.params.count == 1 && rawName == "-"
-      ? "-." : getCanonicalName(rawName)
+      definition.kind == .operatorDef && definition.params.count == 1 && definition.name == "-"
+      ? "-." : getCanonicalName(definition.name)
     let body = convertExpression(definition.body, isExcept)
-    if case .function(let bounds, _) = definition.kind {
-      if hasTuple(bounds) {
+    if definition.kind == .function {
+      if hasTuple(definition.bounds) {
         let expanded = expandTuples(
-          expandFcn(getTuplyBounds(bounds, isExcept), body), location)
+          expandFcn(getTuplyBounds(definition.bounds, isExcept), body), location)
         return getOperatorDefinition(name, expanded, location)
       }
       return getOperatorDefinition(
-        name, Expr(.fcn(convertBounds(bounds, isExcept), body), location: location), location)
+        name, Expr(.fcn(convertBounds(definition.bounds, isExcept), body), location: location),
+        location)
     }
     let operatorBody: Expr
     if definition.params.isEmpty {
@@ -785,64 +493,70 @@ private struct SourceConverter {
     return getOperatorDefinition(name, operatorBody, location)
   }
 
-  func convertNewSymbol(_ symbol: SourceASTNewSymbol) -> Hyp {
+  func convertNewSymbol(_ symbol: SyntaxNewSymbol) -> Hyp {
     let location = getLocus(symbol.location)
-    if symbol.isVariable {
+    if symbol.level == .variable {
       return Hyp(kind: .flex(symbol.name), location: location)
+    }
+    let level: ObligationLevel
+    switch symbol.level {
+    case .constant: level = .constant
+    case .state: level = .state
+    case .action: level = .action
+    case .temporal: level = .temporal
+    case .variable: level = .constant
     }
     return Hyp(
       kind: .fresh(
-        name: symbol.name, shape: symbol.arity, level: symbol.level,
+        name: symbol.name, shape: symbol.arity, level: level,
         domain: symbol.set.map { convertExpression($0, false) },
         domainVisibility: .visible),
       location: location)
   }
 
-  func convertSequent(_ statement: SourceASTStatement) -> Sequent {
-    guard case .assumeProve(let assumeProve) = statement.kind else {
-      if case .expression(let expression) = statement.kind {
-        return Sequent(context: [], active: convertExpression(expression, false))
-      }
-      return Sequent(context: [], active: Expr(.internal(.true)))
+  func convertSequent(_ statement: SyntaxSequentStatement) -> Sequent {
+    switch statement {
+    case .expression(let expression):
+      return Sequent(context: [], active: convertExpression(expression, false))
+    case .assumeProve(let assumeProve):
+      return Sequent(
+        context: assumeProve.assumptions.map { assumption in
+          switch assumption {
+          case .newSymbol(let symbol):
+            return convertNewSymbol(symbol)
+          case .assumeProve(let nested):
+            let expression = getLabeled(
+              Expr(
+                .sequent(convertSequent(.assumeProve(nested))),
+                location: getLocus(nested.location)),
+              nested.label)
+            return getFact(expression, .visible, .now, expression.location)
+          case .expression(let expression):
+            let converted = convertFactLabel(expression)
+            return getFact(converted, .visible, .now, converted.location)
+          }
+        },
+        active: convertExpression(assumeProve.conclusion, false))
     }
-    return Sequent(
-      context: assumeProve.assumptions.map { assumption in
-        switch assumption {
-        case .newSymbol(let symbol): return convertNewSymbol(symbol)
-        case .assumeProve(let nested):
-          let expression = getLabeled(
-            Expr(
-              .sequent(convertSequent(SourceASTStatement(.assumeProve(nested)))),
-              location: getLocus(nested.location)),
-            nested.label)
-          return getFact(expression, .visible, .now, expression.location)
-        case .expression(let expression):
-          let converted = convertFactLabel(expression)
-          return getFact(converted, .visible, .now, converted.location)
-        }
-      },
-      active: convertExpression(assumeProve.conclusion, false))
   }
 
-  func getLabeled(
-    _ expression: Expr, _ label: (name: String, location: SourceASTLocation)?
-  ) -> Expr {
+  func getLabeled(_ expression: Expr, _ label: SyntaxAssumeProveLabel?) -> Expr {
     guard let label else { return expression }
     return Expr(
       .parens(expression, .xlabel(label.name, [])),
       location: getLocus(label.location))
   }
 
-  func convertFactLabel(_ expression: SourceASTExpression) -> Expr {
-    if case .label(let name, let params, _, let body) = expression.kind, params.isEmpty {
+  func convertFactLabel(_ expression: SyntaxExpression) -> Expr {
+    if expression.kind == .label, expression.params.isEmpty {
       return getLabeled(
-        convertExpression(body, false),
-        (name, expression.location))
+        convertExpression(expression.body!, false),
+        SyntaxAssumeProveLabel(name: expression.name ?? "", location: expression.location))
     }
     return convertExpression(expression, false)
   }
 
-  func convertFact(_ fact: SourceASTFact) -> Expr {
+  func convertFact(_ fact: SyntaxFact) -> Expr {
     switch fact {
     case .moduleFact:
       fatalError("MODULE facts in proof obligations are not supported")
@@ -855,28 +569,31 @@ private struct SourceConverter {
     }
   }
 
-  func convertDef(_ fact: SourceASTFact) -> UseDef {
+  func convertDef(_ fact: SyntaxFact) -> UseDef {
     switch fact {
-    case .moduleFact(let name):
+    case .moduleFact(let name, _):
       return UseDef(kind: .dvar(name), location: nil)
     case .expression(let expression):
       let location = getLocus(expression.location)
-      switch expression.kind {
-      case .identifier(let name):
-        return UseDef(kind: .dvar(getCanonicalName(name)), location: location)
-      case .operatorReference(let op):
-        return UseDef(kind: .dvar(getCanonicalName(op)), location: location)
-      default:
-        fatalError("This DEF clause in proof obligations is not supported")
+      if expression.kind == .identifier {
+        return UseDef(kind: .dvar(getCanonicalName(expression.name ?? "")), location: location)
       }
+      if expression.kind == .operatorReference {
+        return UseDef(
+          kind: .dvar(getCanonicalName(expression.operatorName ?? expression.name ?? "")),
+          location: location)
+      }
+      fatalError("This DEF clause in proof obligations is not supported")
     }
   }
 
-  func convertUsable(_ use: SourceASTUseOrHide) -> Usable {
+  func convertUsable(_ use: SyntaxUseOrHide) -> Usable {
     Usable(facts: use.facts.map(convertFact), defs: use.defs.map(convertDef))
   }
 
-  func getStepNumber(_ token: NSTextCheckingResult?, _ source: String, _ level: Int) -> StepNumber {
+  func getStepNumber(
+    _ token: NSTextCheckingResult?, _ source: String, _ level: Int
+  ) -> StepNumber {
     guard let token else { return .unnamed(level: level, id: getUnique(counter)) }
     let ns = source as NSString
     let labelRange = token.range(at: 2)
@@ -887,41 +604,47 @@ private struct SourceConverter {
     return .unnamed(level: level, id: getUnique(counter))
   }
 
-  func convertProof(
-    _ proof: SourceASTProof?, _ level: Int, _ enclosing: Locus?
-  ) -> Proof {
+  func convertProof(_ proof: SyntaxProof?, _ level: Int, _ enclosing: Locus?) -> Proof {
     guard let proof else {
       return Proof(.omitted(.implicit), props: ProofProps(location: enclosing))
     }
     switch proof.kind {
-    case .obvious(let keyword):
+    case .obvious:
+      let location = proof.keyword.map(getRangeLocus) ?? getLocus(proof.location)
       return Proof(
         .obvious,
         props: ProofProps(
-          location: getRangeLocus(keyword),
+          location: location,
           method: pragmas.methods[ObjectIdentifier(proof)],
           isSuppressed: pragmas.suppressions[ObjectIdentifier(proof)] != nil))
-    case .omitted(let keyword):
-      return Proof(.omitted(.explicit), props: ProofProps(location: getRangeLocus(keyword)))
-    case .by(let use):
+    case .omitted:
+      let location = proof.keyword.map(getRangeLocus) ?? getLocus(proof.location)
+      return Proof(.omitted(.explicit), props: ProofProps(location: location))
+    case .by:
+      let use = SyntaxUseOrHide(
+        kind: .use, isOnly: proof.isOnly, facts: proof.facts, defs: proof.defs,
+        keyword: proof.keyword!, location: proof.location)
       return Proof(
-        .by(usable: convertUsable(use), isOnly: use.isOnly),
+        .by(usable: convertUsable(use), isOnly: proof.isOnly),
         props: ProofProps(
-          location: getRangeLocus(use.keywordRange),
+          location: getRangeLocus(proof.keyword!),
           step: .unnamed(level: level, id: 0),
           method: pragmas.methods[ObjectIdentifier(proof)],
           isSuppressed: pragmas.suppressions[ObjectIdentifier(proof)] != nil))
-    case .steps(let proofSteps):
+    case .steps:
+      let proofSteps = proof.steps
       let tokens = proofSteps.map { step -> NSTextCheckingResult? in
         stepPattern.firstMatch(
           in: step.token, range: NSRange(location: 0, length: step.token.utf16.count))
       }
       var stepLevel = level
-      if let first = tokens.first, let regex = first,
-        let firstRange = Optional(proofSteps[0].token as NSString).map({ $0.substring(with: regex.range(at: 1)) }),
-        firstRange != "*" && firstRange != "+"
-      {
-        stepLevel = Int(firstRange) ?? level
+      if let first = tokens.first, let regex = first {
+        let ns = proofSteps[0].token as NSString
+        let firstText = regex.range(at: 1).location != NSNotFound
+          ? ns.substring(with: regex.range(at: 1)) : ""
+        if !firstText.isEmpty && firstText != "*" && firstText != "+" {
+          stepLevel = Int(firstText) ?? level
+        }
       }
       var steps: [Step] = []
       if proofSteps.count > 1 {
@@ -947,21 +670,27 @@ private struct SourceConverter {
     }
   }
 
-  func getUseLocus(_ use: SourceASTUseOrHide) -> Locus? {
-    mergeLoci(
-      getRangeLocus(use.keywordRange),
-      use.defRanges.last.map(getRangeLocus))
+  func getFactLocation(_ fact: SyntaxFact) -> SyntaxSourceLocation? {
+    switch fact {
+    case .expression(let expression): return expression.location
+    case .moduleFact(_, let location): return location
+    }
   }
 
-  func convertStep(_ step: SourceASTProofStep, _ number: StepNumber, _ level: Int) -> Step {
+  func getUseLocus(_ use: SyntaxUseOrHide) -> Locus? {
+    mergeLoci(
+      getRangeLocus(use.keyword),
+      use.defs.last.flatMap(getFactLocation).map(getLocus))
+  }
+
+  func convertStep(_ step: SyntaxProofStep, _ number: StepNumber, _ level: Int) -> Step {
     let head = getRangeLocus(step.head)
     let body = step.body
     func withProof(_ make: (Proof) -> StepKind) -> Step {
       let proof = convertProof(step.proof, level + 1, head)
       return Step(
         make(proof),
-        props: ProofProps(
-          location: mergeLoci(head, proof.location), step: number))
+        props: ProofProps(location: mergeLoci(head, proof.location), step: number))
     }
     func withStepMethod(_ kind: StepKind) -> Step {
       Step(
@@ -973,42 +702,55 @@ private struct SourceConverter {
           isSuppressed: pragmas.suppressions[ObjectIdentifier(body)] != nil))
     }
     switch body.kind {
-    case .use(let isOnly, let use):
-      let location = mergeLoci(getRangeLocus(use.keywordRange), getUseLocus(use))
+    case .useOrHide:
+      let use = body.useOrHide!
+      let location = mergeLoci(
+        getRangeLocus(use.keyword), getUseLocus(use))
+      if use.kind == .use {
+        return Step(
+          .use(usable: convertUsable(use), isOnly: use.isOnly),
+          props: ProofProps(
+            location: location,
+            step: number,
+            method: pragmas.methods[ObjectIdentifier(body)],
+            isSuppressed: pragmas.suppressions[ObjectIdentifier(body)] != nil))
+      }
       return Step(
-        .use(usable: convertUsable(use), isOnly: isOnly),
-        props: ProofProps(
-          location: location,
-          step: number,
-          method: pragmas.methods[ObjectIdentifier(body)],
-          isSuppressed: pragmas.suppressions[ObjectIdentifier(body)] != nil))
-    case .hide(let use):
-      let location = mergeLoci(getRangeLocus(use.keywordRange), getUseLocus(use))
-      return Step(.hide(usable: convertUsable(use)), props: ProofProps(location: location, step: number))
+        .hide(usable: convertUsable(use)), props: ProofProps(location: location, step: number))
     case .instance:
       fatalError("Unexpected keyword INSTANCE")
-    case .define(let definitions):
+    case .define:
+      let definitions: [Defn] = body.definitions.map { item in
+        switch item {
+        case .definition(let definition): return convertDefinition(definition)
+        case .instance(let instance): return convertInstanceDefinition(instance)
+        }
+      }
       return Step(
-        .define(definitions: definitions.map { convertDefinition($0) }),
-        props: ProofProps(location: head, step: number))
-    case .have(let expression):
-      return withStepMethod(.have(expression: convertExpression(expression, false)))
-    case .take(let names, let bounds):
-      return withStepMethod(.take(bounds: convertStepBounds(names, bounds)))
-    case .witness(let expressions):
+        .define(definitions: definitions), props: ProofProps(location: head, step: number))
+    case .have:
+      return withStepMethod(.have(expression: convertExpression(body.expression!, false)))
+    case .take:
+      return withStepMethod(.take(bounds: convertStepBounds(body.names, body.bounds)))
+    case .witness:
       return withStepMethod(
-        .witness(expressions: expressions.map { convertExpression($0, false) }))
-    case .pick(let names, let bounds, let bodyExpr):
-      let convertedBounds = convertStepBounds(names, bounds)
-      let expression = convertExpression(bodyExpr, false)
+        .witness(expressions: body.expressions.map { convertExpression($0, false) }))
+    case .pick:
+      let convertedBounds = convertStepBounds(body.names, body.bounds)
+      let expression = convertExpression(body.body!, false)
       return withProof { .pick(bounds: convertedBounds, expression: expression, proof: $0) }
-    case .case(let expression):
-      let converted = convertExpression(expression, false)
+    case .caseOf:
+      let converted = convertExpression(body.expression!, false)
       return withProof { .pcase(expression: converted, proof: $0) }
-    case .assert(let statement, let isSuffices):
+    case .assertion:
+      let statement: SyntaxSequentStatement
+      switch body.statement! {
+      case .expression(let expression): statement = .expression(expression)
+      case .assumeProve(let assumeProve): statement = .assumeProve(assumeProve)
+      }
       let sequent = convertSequent(statement)
       return withProof {
-        isSuffices
+        body.isSuffices
           ? .suffices(sequent: sequent, proof: $0)
           : .assert(sequent: sequent, proof: $0)
       }
@@ -1017,11 +759,11 @@ private struct SourceConverter {
     }
   }
 
-  func convertModule(_ module: SourceASTModule) -> Mule {
+  func convertModule(_ module: SyntaxModule) -> Mule {
     Mule(
       name: module.name,
-      extendees: module.extendees,
-      extendeeLocations: module.extendeeRanges.map(getRangeLocus),
+      extendees: module.extends,
+      extendeeLocations: module.extendsRanges.map(getRangeLocus),
       body: module.units.map(convertUnit),
       isImportant: false,
       isStandard: nil,
@@ -1029,91 +771,103 @@ private struct SourceConverter {
       location: getLocus(module.location))
   }
 
-  func convertUnit(_ unit: SourceASTModuleUnit) -> ModuleUnit {
-    switch unit {
-    case .constants(let declarations, let location):
+  func convertUnit(_ unit: SyntaxModuleUnit) -> ModuleUnit {
+    switch unit.kind {
+    case .constants:
+      let location =
+        unit.declarations.first?.location ?? unit.location
       return ModuleUnit(
-        kind: .constants(declarations.map { (name: getCanonicalName($0.name), shape: $0.arity) }),
+        kind: .constants(
+          unit.declarations.map { (name: getCanonicalName($0.name), shape: $0.arity) }),
         location: getLocus(location))
-    case .recursives(let declarations, let location):
+    case .recursive:
       return ModuleUnit(
-        kind: .recursives(declarations.map { (name: getCanonicalName($0.name), shape: $0.arity) }),
-        location: getLocus(location))
-    case .variables(let declarations, let location):
+        kind: .recursives(
+          unit.declarations.map { (name: getCanonicalName($0.name), shape: $0.arity) }),
+        location: getLocus(unit.location))
+    case .variables:
+      let location = unit.declarations.first?.location ?? unit.location
       return ModuleUnit(
-        kind: .variables(declarations.map(\.name)), location: getLocus(location))
-    case .definition(let definition, let location):
+        kind: .variables(unit.declarations.map(\.name)), location: getLocus(location))
+    case .definition:
+      let definition = unit.definition!
       return ModuleUnit(
         kind: .definition(
           definition: convertDefinition(definition), whereDefined: .user, visibility: .hidden,
           isLocal: definition.isLocal),
-        location: getLocus(location))
-    case .instance(let instance, let location):
-      let locus = getLocus(instance.location)
+        location: getLocus(definition.location))
+    case .instance:
+      let instance = unit.instance!
+      let location = getLocus(instance.location)
       if instance.name == nil {
         return ModuleUnit(
           kind: .anoninst(instance: convertInstance(instance), isLocal: instance.isLocal),
-          location: locus)
+          location: location)
       }
-      let definition = SourceASTDefinition(
-        name: instance.name, kind: .instance(instance), location: instance.location,
-        isLocal: instance.isLocal)
       return ModuleUnit(
         kind: .definition(
-          definition: convertDefinition(definition), whereDefined: .user, visibility: .hidden,
-          isLocal: instance.isLocal),
+          definition: convertInstanceDefinition(instance), whereDefined: .user,
+          visibility: .hidden, isLocal: instance.isLocal),
         location: getRangeLocus(instance.instanceRange))
-    case .assumption(let name, let expression, let location):
-      let converted = convertExpression(expression, false)
-      let owner = ObjectIdentifier(expression)
-      let withMethod: Expr
-      if let method = pragmas.methods[owner] {
-        withMethod = placeAt(.with(converted, method), from: converted)
-      } else {
-        withMethod = converted
+    case .assumption:
+      let assumption = unit.assumption!
+      var converted = convertExpression(assumption.expression, false)
+      if let method = pragmas.methods[ObjectIdentifier(assumption.expression)] {
+        converted = placeAt(.with(converted, method), from: converted)
       }
       return ModuleUnit(
-        kind: .axiom(name: name, expression: withMethod), location: getLocus(location))
-    case .theorem(let name, let statement, let proof, let location):
-      let locus = getLocus(location)
-      var sequent = convertSequent(statement)
-      let owner: ObjectIdentifier
-      if case .assumeProve(let ap) = statement.kind {
-        owner = ObjectIdentifier(ap)
-      } else {
-        owner = ObjectIdentifier(statement)
+        kind: .axiom(name: assumption.name, expression: converted),
+        location: getLocus(assumption.location))
+    case .theorem:
+      let theorem = unit.theorem!
+      let location = getLocus(theorem.location)
+      let statement: SyntaxSequentStatement
+      switch theorem.statement {
+      case .expression(let expression): statement = .expression(expression)
+      case .assumeProve(let assumeProve): statement = .assumeProve(assumeProve)
       }
-      if let method = pragmas.methods[owner] {
+      var sequent = convertSequent(statement)
+      if let method = pragmas.methods[ObjectIdentifier(theorem.statement.statementOwner)] {
         sequent.active = placeAt(.with(sequent.active, method), from: sequent.active)
       }
       let proofLocation = Locus(
-        file: locus.file, startLine: locus.endLine, startColumn: locus.endColumn,
-        endLine: locus.endLine, endColumn: locus.endColumn)
+        file: location.file, startLine: location.endLine, startColumn: location.endColumn,
+        endLine: location.endLine, endColumn: location.endColumn)
       return ModuleUnit(
         kind: .theorem(
-          name: name, sequent: sequent, axiomCount: 0,
-          proof: convertProof(proof, 0, proofLocation)),
-        location: locus)
-    case .use(let use):
+          name: theorem.name, sequent: sequent, axiomCount: 0,
+          proof: convertProof(theorem.proof, 0, proofLocation)),
+        location: location)
+    case .use:
+      let use = unit.use!
       let suppressPragma = pragmas.suppressions[ObjectIdentifier(use)]
       let location = mergeLoci(
         suppressPragma?.location, getUseLocus(use))
       return ModuleUnit(
         kind: .mutate(
-          mode: use.isOnly ? .use : .use,
+          mode: use.kind == .use ? .use : .hide,
           usable: convertUsable(use)),
         location: location)
-    case .module(let nested):
-      var converted = convertModule(nested)
+    case .module:
+      var converted = convertModule(unit.module!)
       converted.isImportant = true
       return ModuleUnit(kind: .submod(converted), location: nil)
     }
   }
 }
 
+private extension SyntaxTheoremStatement {
+  var statementOwner: AnyObject {
+    switch self {
+    case .expression(let expression): return expression
+    case .assumeProve(let assumeProve): return assumeProve
+    }
+  }
+}
+
 func createModuleConverter(
   _ pragmas: Pragmas, _ text: String, _ counter: Counter, _ isExpandingTuples: Bool
-) -> (SourceASTModule) -> Mule {
+) -> (SyntaxModule) -> Mule {
   let converter = SourceConverter(pragmas, text, counter, isExpandingTuples)
   return converter.convertModule
 }
