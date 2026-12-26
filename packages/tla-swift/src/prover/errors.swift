@@ -37,3 +37,19 @@ struct TlaProverError: Error, CustomStringConvertible {
 
   var description: String { message }
 }
+
+struct TlapmBugError: Error, CustomStringConvertible {
+  let message = "Oops, this seems to be a bug in TLAPM."
+
+  var description: String { message }
+}
+
+struct TlaUnsupportedError: Error, CustomStringConvertible {
+  let message: String
+
+  init(_ message: String) {
+    self.message = message
+  }
+
+  var description: String { message }
+}
