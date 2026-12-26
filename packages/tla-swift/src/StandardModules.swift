@@ -16,10 +16,6 @@ enum StandardModules {
     Bags.addBuiltins(to: module)
     JSON.addBuiltins(to: module)
     if CommunityModules.addBuiltins(to: module) { return }
-    if module.name == "Bags" {
-      BagsOperators.attach(to: module)
-      return
-    }
     guard let builtins = table[module.name] else { return }
     for symbol in module.definitions {
       guard let definition = symbol.definition,
