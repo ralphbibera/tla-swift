@@ -28,10 +28,6 @@ final class SyntaxParseError: Error, CustomStringConvertible {
   var description: String { message }
 }
 
-// Hook for the SANY generator's definition-entry checks.
-func getDefEntryErrors(
-  _ source: String, _ moduleName: String, _ expression: SyntaxExpression
-) -> [SyntaxDefEntryError] { [] }
 
 private struct SyntaxPrecedence {
   let low: Int
