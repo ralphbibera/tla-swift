@@ -1160,12 +1160,19 @@ public enum ModelChecker {
         options.checksDeadlock = options.checksDeadlock && checksDeadlock
       }
       if options.isSimulation { config.names["VIEW"] = nil }
-      if let source = readModule(name), let parseError = getSanyParseError(source) {
+      var sources: [String: String] = [:]
+      func loadSource(_ module: String) -> String? {
+        if let cached = sources[module] { return cached }
+        guard let text = readModule(module) else { return nil }
+        sources[module] = text
+        return text
+      }
+      if let source = loadSource(name), let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
       }
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(
-        readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
+        readModule: { loadSource($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
       loader.onSource = { pluscal.validate(moduleName: $0, source: $1) }
       let module = try loader.load(name)
