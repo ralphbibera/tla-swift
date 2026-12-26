@@ -907,9 +907,7 @@ struct Parser {
     if takeIf(">>_") {
       guard elements.count == 1 else { return try fail(">>") }
       let subscript_ = try parseSubscript()
-      let expression = Expression(.angleAction, [elements[0], subscript_], at: .unknown)
-      expression.location = locate(start).union(subscript_.location)
-      return Operand(expression: expression, span: expression.location)
+      return finish(Expression(.angleAction, [elements[0], subscript_], at: .unknown), from: start)
     }
     try take(">>")
     return finish(Expression(.tuple, elements, at: .unknown), from: start)
@@ -1028,9 +1026,7 @@ struct Parser {
     let first = try parseExpression()
     if takeIf("]_") {
       let subscript_ = try parseSubscript()
-      let expression = Expression(.squareAction, [first, subscript_], at: .unknown)
-      expression.location = locate(start).union(subscript_.location)
-      return Operand(expression: expression, span: expression.location)
+      return finish(Expression(.squareAction, [first, subscript_], at: .unknown), from: start)
     }
     if takeIf("->") || takeIf("→") {
       let range = try parseExpression()
