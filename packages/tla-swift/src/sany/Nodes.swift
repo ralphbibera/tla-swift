@@ -5,20 +5,12 @@ let VARIABLE_LEVEL = 1
 let ACTION_LEVEL = 2
 let TEMPORAL_LEVEL = 3
 
-extension SanyLocation: Equatable, Hashable {
-  static func == (left: SanyLocation, right: SanyLocation) -> Bool {
-    left.file == right.file && left.beginLine == right.beginLine
-      && left.beginColumn == right.beginColumn && left.endLine == right.endLine
-      && left.endColumn == right.endColumn
-  }
-
-  func hash(into hasher: inout Hasher) {
-    hasher.combine(file)
-    hasher.combine(beginLine)
-    hasher.combine(beginColumn)
-    hasher.combine(endLine)
-    hasher.combine(endColumn)
-  }
+struct SanyLocation: Equatable, Hashable {
+  let file: String
+  let beginLine: Int
+  let beginColumn: Int
+  let endLine: Int
+  let endColumn: Int
 }
 
 enum SanyMessageLocation: Equatable {
