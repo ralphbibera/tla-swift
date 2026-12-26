@@ -2,17 +2,30 @@ import Foundation
 import TLA
 
 private let usage = """
-  Usage: tla file.tla|file.swift [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue] [-nowarning]
+  Usage: tla file.tla|file.swift [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue]
+      [-nowarning] [-dfid depth]
     -config     Use this configuration instead of the module's sibling .cfg file
     -seed       Use this seed for the Randomization and RandomElement operators
     -tool       Emit TLC tool messages
     -deadlock   Disable deadlock checking
     -continue   Continue after a violation
     -nowarning  Suppress warnings
+    -dfid       Check depth first with the given maximum depth
 
   A .swift file is compiled to TLA+ and checked in memory. Swift source errors are
   reported with file, line and column.
   """
+
+private let usageLine = "Usage: java tlc2.TLC [-help] [-option] inputfile"
+
+private func commandLineError(_ message: String, _ reporter: Reporter) {
+  let text = "\(message)\n\(usageLine)"
+  if reporter.isToolMode {
+    print("@!@!@STARTMSG 1102:1 @!@!@\n\(text)\n@!@!@ENDMSG 1102 @!@!@")
+  } else {
+    print("Error: \(text)")
+  }
+}
 
 private func fail(_ message: String, status: Int32 = 255) -> Never {
   FileHandle.standardError.write(Data("Error: \(message)\n".utf8))
@@ -50,6 +63,7 @@ private func run() -> Int32 {
   }
   var options = CheckOptions()
   let reporter = Reporter { print($0, terminator: "") }
+  reporter.isToolMode = CommandLine.arguments.contains("-tool")
   var modulePath: String?
   var configPath: String?
   var iterator = arguments.makeIterator()
@@ -72,6 +86,24 @@ private func run() -> Int32 {
     case "-deadlock": options.checksDeadlock = false
     case "-continue": options.continuesAfterViolation = true
     case "-nowarning": reporter.showsWarnings = false
+    case "-dfid":
+      guard let text = iterator.next() else {
+        commandLineError(
+          "Error: expect a nonnegative integer for -dfid option.", reporter)
+        return 1
+      }
+      guard let depth = Int(text) else {
+        commandLineError(
+          "Error: expect a nonnegative integer for -dfid option. But encountered \(text)",
+          reporter)
+        return 1
+      }
+      guard depth >= 0 else {
+        commandLineError(
+          "Error: expect a nonnegative integer for -dfid option.", reporter)
+        return 1
+      }
+      options.depthFirstDepth = depth
     default:
       guard !argument.hasPrefix("-"), modulePath == nil else {
         fail("Unexpected argument \(argument).\n\(usage)")

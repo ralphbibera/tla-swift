@@ -1,0 +1,655 @@
+import Foundation
+
+/// Checks a specification with depth-first iterative deepening, following TLC's
+/// `DFIDModelChecker` and `DFIDWorker` ordering, state status bookkeeping, invariant and
+/// deadlock detection.
+final class DepthFirstChecker {
+  private struct Entry {
+    let state: State
+    let fingerprint: UInt64
+    let level: Int
+  }
+
+  private struct Stop: Error {
+    let code: Int
+  }
+
+  private enum CheckerState {
+    case searching, done, error
+  }
+
+  private static let done = 1
+  private static let leveledBit = 2
+
+  private let specification: Specification
+  private let evaluator: Evaluator
+  private let options: CheckOptions
+  private let reporter: Reporter
+  private let maxDepth: Int
+
+  /// Maps a state fingerprint to its status bits. The low two bits hold DONE and the
+  /// current level's "leveled" marker; the remaining bits hold the level where the
+  /// fingerprint was first discovered.
+  private var statuses: [UInt64: Int] = [:]
+  private var fingerprintLevel = 1
+  private var leveled = 0
+  private var generatedCount = 0
+  private var bucketCount = 1 << 16
+  private var initialEntries: [Entry] = []
+  private var stack: [Entry] = []
+  private var checkerState = CheckerState.searching
+  private var isMoreLevel = false
+  private var continuedCode = 0
+  private var failedInitialState: State?
+
+  init(
+    _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter,
+    maxDepth: Int = 1000
+  ) {
+    self.specification = specification
+    evaluator = specification.evaluator
+    self.options = options
+    self.reporter = reporter
+    self.maxDepth = maxDepth
+  }
+
+  /// Returns the TLC message code of the error found, or 0. Pass the result to
+  /// `ExitStatus.get(for:)` for TLC's exit status.
+  func run() -> Int {
+    if let code = checkAssumptions() { return code }
+    do {
+      try computeInitialStates()
+    } catch let stop as Stop {
+      return stop.code
+    } catch {
+      return reportInitialFailure(error)
+    }
+    reporter.report(
+      Code.initGenerated4, .none, [String(generatedCount), String(initialEntries.count)])
+    if specification.actions.isEmpty {
+      reportSuccess()
+      reportSummary()
+      return 0
+    }
+    var isTerminated = false
+    var isSucceeded = false
+    var levelCode = Code.general
+    var level = 2
+    while level <= maxDepth {
+      if isTerminated {
+        if levelCode == 0 { isSucceeded = true }
+        break
+      }
+      reporter.report(
+        Code.progressStartStatsDfid, .none,
+        [String(level), String(generatedCount), String(statuses.count)])
+      fingerprintLevel += 1
+      leveled = Self.leveledBit - leveled
+      do {
+        try searchLevel(upTo: level)
+        levelCode = 0
+      } catch let stop as Stop {
+        levelCode = stop.code
+        break
+      } catch {
+        levelCode = Code.general
+        reporter.error(Code.general, [Self.describe(error)])
+        break
+      }
+      isTerminated = checkerState == .error || !isMoreLevel
+      level += 1
+    }
+    var postconditionCode = 0
+    if levelCode == 0 {
+      if let code = checkPostconditions() { postconditionCode = code }
+    }
+    if isSucceeded && postconditionCode == 0 {
+      reportSuccess()
+    }
+    reportSummary()
+    if levelCode != 0 { return levelCode }
+    return postconditionCode
+  }
+
+  private func emit(_ code: Int, _ severity: Severity, _ body: String) {
+    reporter.line(reporter.wrap(code, severity, body))
+  }
+
+  private func unexpectedHeader(_ cause: String, _ error: Error) -> String {
+    "TLC threw an unexpected exception.\n"
+      + "This was probably caused by an error in the spec or model.\n"
+      + "The error occurred when TLC was computing \(cause).\n"
+      + "The exception was a tlc2.tool.EvalException\n"
+      + ":\n\(Self.describe(error))"
+  }
+
+  private func nestedExpressionsText() -> String {
+    var previous: Location?
+    var lines: [String] = []
+    for location in evaluator.trace where location != previous {
+      lines.append("\(lines.count). \(location.stackDescription)")
+      previous = location
+    }
+    return "The error occurred when TLC was evaluating the nested\n"
+      + "expressions at the following positions:\n" + lines.joined(separator: "\n")
+  }
+
+  private func failNextState(
+    _ error: Error, depth: Int, successor: State?, stopCode: Int
+  ) -> Stop {
+    emit(Code.general, .error, unexpectedHeader("the set of next states", error))
+    reportTrace(code: Code.general, depth: depth, successor: successor)
+    emit(Code.nestedExpression, .error, nestedExpressionsText())
+    return Stop(code: stopCode)
+  }
+
+  // MARK: Assumptions and postconditions
+
+  private func checkAssumptions() -> Int? {
+    for assumption in specification.module.assumptions where !assumption.isAxiom {
+      let location = assumption.expression.location.description
+      do {
+        let isTrue = try evaluator.evaluateBoolean(assumption.expression, nil, nil, nil) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", location])
+        }
+        guard isTrue else {
+          reporter.error(Code.assumptionFalse, [location])
+          return Code.assumptionFalse
+        }
+      } catch {
+        reporter.error(Code.assumptionEvaluationError, [location, Self.describe(error)])
+        return Code.assumptionEvaluationError
+      }
+    }
+    return nil
+  }
+
+  private func checkPostconditions() -> Int? {
+    for condition in specification.postconditions {
+      let location = condition.body.location.description
+      do {
+        let isTrue = try evaluator.evaluateBoolean(condition.body, nil, nil, nil) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", location])
+        }
+        guard !isTrue else { continue }
+        reporter.error(Code.postconditionFalse, [condition.name, location])
+        return Code.postconditionFalse
+      } catch {
+        reporter.error(
+          Code.postconditionEvaluationError, [condition.name, location, Self.describe(error)])
+        return Code.postconditionEvaluationError
+      }
+    }
+    return nil
+  }
+
+  private static let stackOverflowMessage = """
+    This was a Java StackOverflowError. It was probably the result
+    of an incorrect recursive function definition that caused TLC to enter
+    an infinite loop when trying to compute the function or its application
+    to an element in its putative domain.
+    """
+
+  private static func describe(_ error: Error) -> String {
+    (error as? EvaluationError)?.message ?? stackOverflowMessage
+  }
+
+  private func describe(_ state: State) -> String {
+    let variables = specification.module.variables
+    let prefix = variables.count == 1 ? "" : "/\\ "
+    return variables.map { variable in
+      "\(prefix)\(variable.name) = \(state[variable]?.printed ?? "null")\n"
+    }.joined()
+  }
+
+  private func holds(_ action: Action, _ state: State, _ next: State? = nil) throws -> Bool {
+    try evaluator.evaluateBoolean(
+      action.expression, action.context, state, next ?? State(count: state.values.count)
+    ) { _ in
+      EvaluationError(Code.expectedValue, ["boolean", action.expression.location.description])
+    }
+  }
+
+  private func satisfiesConstraints(_ state: State) throws -> Bool {
+    try specification.constraints.allSatisfy { try holds(Action($0.body, nil, $0), state) }
+  }
+
+  private func satisfiesConstraints(_ successor: State, from current: State) throws -> Bool {
+    guard try satisfiesConstraints(successor) else { return false }
+    return try specification.actionConstraints.allSatisfy {
+      try holds(Action($0.body, nil, $0), current, successor)
+    }
+  }
+
+  // MARK: Initial states
+
+  private func computeInitialStates(forcesChecks: Bool = false) throws {
+    var states: [State] = []
+    try evaluator.forEachInitialState(
+      specification.initial, variableCount: specification.module.variables.count
+    ) { state in
+      states.append(state)
+      return true
+    }
+    generatedCount = states.count
+    for state in states {
+      failedInitialState = state
+      try addInitialState(state, forcesChecks: forcesChecks)
+      failedInitialState = nil
+    }
+  }
+
+  private func addInitialState(_ state: State, forcesChecks: Bool) throws {
+    guard state.isComplete else {
+      reporter.error(Code.stateNotCompletelySpecifiedInitial, [describe(state)])
+      throw Stop(code: Code.stateNotCompletelySpecifiedInitial)
+    }
+    let isInModel = try satisfiesConstraints(state)
+    if isInModel {
+      let fingerprint = try state.getFingerprint()
+      let status = setStatus(fingerprint, 0)
+      if status == 0 {
+        initialEntries.append(Entry(state: state, fingerprint: fingerprint, level: 1))
+      } else if !forcesChecks {
+        return
+      }
+    }
+    for (name, invariant) in specification.invariants {
+      let violated: Bool
+      do {
+        violated = try !holds(invariant, state)
+      } catch {
+        emit(
+          Code.initialState, .error,
+          "While working on the initial state:\n" + describe(state))
+        reporter.line(Self.describe(error))
+        reportSummary()
+        throw Stop(code: 0)
+      }
+      guard violated else { continue }
+      reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
+      if options.continuesAfterViolation {
+        continuedCode = Code.invariantViolatedInitial
+        continue
+      }
+      throw Stop(code: Code.invariantViolatedInitial)
+    }
+    for (name, property) in specification.impliedInitials {
+      guard try !holds(property, state) else { continue }
+      reporter.error(Code.propertyViolatedInitial, [name, describe(state)])
+      throw Stop(code: Code.propertyViolatedInitial)
+    }
+  }
+
+  private func reportInitialFailure(_ error: Error) -> Int {
+    generatedCount = 0
+    initialEntries.removeAll()
+    statuses.removeAll()
+    emit(Code.general, .error, unexpectedHeader("initial states", error))
+    emit(
+      Code.nestedExpression, .error,
+      "The error occurred when TLC was evaluating the nested\n"
+        + "expressions at the following positions:\n"
+        + "tlc2.tool.impl.FastTool@10000000")
+    reportSummary()
+    return Code.nestedExpression
+  }
+
+  // MARK: Fingerprint status
+
+  private func setStatus(_ fingerprint: UInt64, _ status: Int) -> Int {
+    if let old = statuses[fingerprint] {
+      statuses[fingerprint] = old | status
+      return old
+    }
+    if statuses.count >= bucketCount * 20 { bucketCount *= 2 }
+    statuses[fingerprint] = (fingerprintLevel << 2) | leveled | status
+    return 0
+  }
+
+  private func getStatus(_ fingerprint: UInt64) -> Int {
+    statuses[fingerprint] ?? 0
+  }
+
+  private func isCompleted(_ status: Int) -> Bool {
+    (status & Self.leveledBit) == leveled || (status & Self.done) == Self.done
+  }
+
+  private func isLeafStatus(_ status: Int) -> Bool {
+    status == 0 || (status >> 2) == fingerprintLevel
+  }
+
+  // MARK: Deepening levels
+
+  private func searchLevel(upTo toLevel: Int) throws {
+    var initials = initialEntries
+    checkerState = .searching
+    isMoreLevel = false
+    var stackLevel = 0
+    while checkerState == .searching {
+      while !initials.isEmpty && isCompleted(getStatus(initials[0].fingerprint)) {
+        initials[0] = initials[initials.count - 1]
+        initials.removeLast()
+      }
+      if initials.isEmpty {
+        checkerState = .done
+        return
+      }
+      if stack.isEmpty {
+        stack = [initials[0]]
+      } else {
+        stack[0] = initials[0]
+      }
+      var initialSuccessors: [Entry] = []
+      let isInitialLeaf = toLevel < 2
+      let isInitialNoLeaf = try expandState(
+        depth: 0, entry: initials[0], isLeaf: isInitialLeaf, successors: &initialSuccessors)
+      if !isInitialNoLeaf { isMoreLevel = true }
+      stackLevel = 1
+      var successorsAtLevel = [initialSuccessors]
+      while !isInitialLeaf {
+        if stackLevel - 1 >= successorsAtLevel.count {
+          successorsAtLevel.append([])
+        }
+        if !hasNext(&successorsAtLevel[stackLevel - 1], level: stackLevel) {
+          let entry = stack[stackLevel - 1]
+          statuses[entry.fingerprint] =
+            (getStatus(entry.fingerprint) & ~Self.leveledBit) | leveled
+          if stackLevel == 1 { break }
+          stackLevel -= 1
+          continue
+        }
+        let nextEntry = successorsAtLevel[stackLevel - 1][0]
+        if stackLevel < stack.count {
+          stack[stackLevel] = nextEntry
+        } else {
+          stack.append(nextEntry)
+        }
+        while successorsAtLevel.count <= stackLevel { successorsAtLevel.append([]) }
+        successorsAtLevel[stackLevel] = []
+        let isLeaf = stackLevel >= toLevel - 1
+        var levelSuccessors: [Entry] = []
+        let isNoLeaf = try expandState(
+          depth: stackLevel, entry: stack[stackLevel], isLeaf: isLeaf,
+          successors: &levelSuccessors)
+        successorsAtLevel[stackLevel] = levelSuccessors
+        if !isNoLeaf { isMoreLevel = true }
+        stackLevel += 1
+        if isLeaf { break }
+      }
+    }
+  }
+
+  private func hasNext(_ successors: inout [Entry], level: Int) -> Bool {
+    while !successors.isEmpty {
+      let status = getStatus(successors[0].fingerprint)
+      if !isCompleted(status) && level < (status >> 2) {
+        return true
+      }
+      successors[0] = successors[successors.count - 1]
+      successors.removeLast()
+    }
+    return false
+  }
+
+  // MARK: Expanding a state
+
+  private func expandState(
+    depth: Int, entry: Entry, isLeaf: Bool, successors: inout [Entry]
+  ) throws -> Bool {
+    let state = entry.state
+    var isDeadlocked = true
+    var isAllDone = true
+    var isNoLeaf = true
+    let wasTracing = evaluator.isTracing
+    evaluator.isTracing = true
+    defer { if !wasTracing { evaluator.isTracing = false } }
+    for action in specification.actions {
+      var states: [State] = []
+      do {
+        try evaluator.forEachSuccessor(of: state, action) { next in
+          states.append(next)
+          return true
+        }
+      } catch {
+        throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
+      }
+      generatedCount += states.count
+      if !states.isEmpty { isDeadlocked = false }
+      var incomplete: State?
+      for successor in states where !successor.isComplete {
+        if incomplete == nil { incomplete = successor }
+      }
+      for successor in states where successor.isComplete {
+        var isInModel = false
+        do {
+          isInModel = try satisfiesConstraints(successor, from: state)
+        } catch {
+          throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
+        }
+        let status: Int
+        if isInModel {
+          let fingerprint: UInt64
+          do {
+            fingerprint = try successor.getFingerprint()
+          } catch {
+            throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
+          }
+          status = setStatus(fingerprint, 0)
+          if (status & Self.done) != Self.done { isAllDone = false }
+          if isLeafStatus(status) { isNoLeaf = false }
+          if !isCompleted(status) {
+            successors.append(Entry(state: successor, fingerprint: fingerprint, level: depth + 2))
+          }
+        } else {
+          status = 0
+        }
+        try checkSuccessor(
+          state, successor, isNew: isInModel ? status == 0 : true, depth: depth,
+          successorCount: states.count)
+      }
+      if let incomplete {
+        reportIncomplete(incomplete, action)
+        reportTrace(
+          code: Code.stateNotCompletelySpecifiedNext, depth: depth, successor: incomplete)
+        throw Stop(code: Code.stateNotCompletelySpecifiedNext)
+      }
+    }
+    if isDeadlocked && options.checksDeadlock {
+      reporter.error(Code.deadlockReached)
+      reportTrace(code: Code.deadlockReached, depth: depth, successor: nil)
+      throw Stop(code: Code.deadlockReached)
+    }
+    if isAllDone || (isLeaf && isNoLeaf) {
+      _ = setStatus(entry.fingerprint, Self.done)
+    }
+    return isNoLeaf
+  }
+
+  private func checkSuccessor(
+    _ state: State, _ successor: State, isNew: Bool, depth: Int, successorCount: Int
+  ) throws {
+    if isNew {
+      for (name, invariant) in specification.invariants {
+        let violated: Bool
+        do {
+          violated = try !holds(invariant, successor)
+        } catch {
+          generatedCount += successorCount
+          reporter.error(Code.invariantEvaluationFailed, [name])
+          reportTrace(code: Code.invariantEvaluationFailed, depth: depth, successor: successor)
+          throw Stop(code: Code.invariantEvaluationFailed)
+        }
+        guard violated else { continue }
+        reporter.error(Code.invariantViolatedBehavior, [name])
+        reportTrace(code: Code.invariantViolatedBehavior, depth: depth, successor: successor)
+        if options.continuesAfterViolation {
+          continuedCode = Code.invariantViolatedBehavior
+          continue
+        }
+        throw Stop(code: Code.invariantViolatedBehavior)
+      }
+    }
+    for (name, property) in specification.impliedActions {
+      let violated: Bool
+      do {
+        violated = try !holds(property, state, successor)
+      } catch {
+        generatedCount += successorCount
+        reporter.error(Code.actionPropertyEvaluationFailed, [name])
+        reportTrace(
+          code: Code.actionPropertyEvaluationFailed, depth: depth, successor: successor)
+        emit(Code.nestedExpression, .error, nestedExpressionsText())
+        throw Stop(code: Code.actionPropertyEvaluationFailed)
+      }
+      guard violated else { continue }
+      reporter.error(Code.actionPropertyViolatedBehavior, [name])
+      reportTrace(code: Code.actionPropertyViolatedBehavior, depth: depth, successor: successor)
+      if options.continuesAfterViolation {
+        continuedCode = Code.actionPropertyViolatedBehavior
+        continue
+      }
+      throw Stop(code: Code.actionPropertyViolatedBehavior)
+    }
+  }
+
+  private func reportIncomplete(_ state: State, _ action: Action) {
+    let missing = specification.module.variables.filter { state[$0] == nil }.map(\.name)
+    let verb = missing.count > 1 ? "s are" : " is"
+    var parameters = [verb, missing.joined(separator: ", ")]
+    if specification.actions.count > 1 {
+      parameters.insert(action.definition?.name ?? "Action", at: 0)
+    }
+    reporter.error(Code.stateNotCompletelySpecifiedNext, parameters)
+  }
+
+  private func reportTrace(code: Int, depth: Int, successor: State?) {
+    reporter.error(Code.behaviorUpToThisPoint)
+    var states: [State] = []
+    if depth < stack.count {
+      states.append(contentsOf: stack.prefix(depth + 1).map(\.state))
+    }
+    if let successor { states.append(successor) }
+    let isInvariant = code == Code.invariantViolatedBehavior
+    for (index, state) in states.enumerated() {
+      if isInvariant {
+        reporter.report(Code.statePrint2, .state, [String(index + 1), "", describe(state)])
+      } else {
+        reporter.report(Code.statePrint1, .state, [String(index + 1), describe(state)])
+      }
+    }
+  }
+
+  // MARK: Output
+
+  private func reportSuccess() {
+    let distinct = Double(statuses.count)
+    let optimistic = distinct * (Double(generatedCount) - distinct) / 18_446_744_073_709_551_616
+    let actual =
+      statuses.isEmpty && generatedCount == 0 ? "0.0" : actualProbability(fingerprintDistance())
+    let value =
+      "val = \(formatProbability(optimistic))"
+      + "\n  based on the actual fingerprints:  val = \(actual)"
+    reporter.report(Code.success, .none, [value])
+  }
+
+  private func reportSummary() {
+    reporter.report(
+      Code.progressStatsDepthFirst, .none,
+      [String(generatedCount), String(statuses.count)])
+    reporter.report(
+      Code.statsDfid, .none, [String(generatedCount), String(statuses.count)])
+  }
+
+  private func pow10(_ exponent: Int) -> UInt128 {
+    var result: UInt128 = 1
+    for _ in 0..<exponent { result *= 10 }
+    return result
+  }
+
+  private func formatProbability(_ value: Double) -> String {
+    if value == 0 { return "0.0" }
+    let magnitude = abs(value)
+    if magnitude >= 1e-3 && magnitude < 1e7 {
+      let text = String(value)
+      return text.contains(".") ? text : text + ".0"
+    }
+    let raw = String(format: "%.15e", value)
+    let parts = raw.split(separator: "e")
+    var digits: [Int] = []
+    for character in parts[0] where character.isNumber {
+      digits.append(Int(String(character))!)
+      if digits.count == 3 { break }
+    }
+    while digits.count < 3 { digits.append(0) }
+    var first = digits[0]
+    var second = digits[1]
+    if digits[2] >= 5 {
+      second += 1
+      if second == 10 {
+        second = 0
+        first += 1
+      }
+    }
+    let exponent = parts.count > 1 ? parts[1].replacingOccurrences(of: "+", with: "") : "0"
+    return "\(first).\(second)E\(exponent)"
+  }
+
+  private func fingerprintDistance() -> UInt64 {
+    let fingerprints = Array(statuses.keys)
+    if fingerprints.isEmpty { return 0 }
+    let longMax = UInt64(Int64.max)
+    var minimum = longMax
+    let signed = fingerprints.map { Int64(bitPattern: $0) }.sorted()
+    if signed.count > 1 {
+      for index in 1..<signed.count {
+        let gap =
+          UInt64(bitPattern: signed[index]) &- UInt64(bitPattern: signed[index - 1])
+        if gap <= longMax && gap < minimum { minimum = gap }
+      }
+    }
+    var ranges: [UInt64: (min: Int64, max: Int64)] = [:]
+    for fingerprint in fingerprints {
+      let bucket = fingerprint & UInt64(bucketCount - 1)
+      let value = Int64(bitPattern: fingerprint)
+      if var range = ranges[bucket] {
+        if value < range.min { range.min = value }
+        if value > range.max { range.max = value }
+        ranges[bucket] = range
+      } else {
+        ranges[bucket] = (value, value)
+      }
+    }
+    for range in ranges.values {
+      let difference = UInt64(bitPattern: range.max) &- UInt64(bitPattern: range.min)
+      if difference > longMax {
+        let wrap = UInt64(0) &- difference
+        if wrap < minimum { minimum = wrap }
+      }
+    }
+    return minimum
+  }
+
+  private func actualProbability(_ distance: UInt64) -> String {
+    if distance == 0 { return "0.0" }
+    let digits = String(distance).count
+    let scale = pow10(digits + 1)
+    let divisor = UInt128(distance)
+    let quotient = scale / divisor
+    let remainder = scale % divisor
+    let rounded = quotient + (remainder * 2 >= divisor ? 1 : 0)
+    let text = String(rounded)
+    let mantissa: String
+    let exponent: Int
+    if text.count == 1 {
+      mantissa = "\(text).0"
+      exponent = -(digits + 1)
+    } else {
+      let first = text[text.startIndex]
+      let second = text[text.index(after: text.startIndex)]
+      mantissa = "\(first).\(second)"
+      exponent = -(digits + 1) + (text.count - 1)
+    }
+    return "\(mantissa)E\(exponent)"
+  }
+}

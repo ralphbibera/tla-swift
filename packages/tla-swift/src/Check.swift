@@ -4,6 +4,7 @@ public struct CheckOptions {
   public var checksDeadlock = true
   public var continuesAfterViolation = false
   public var seed: Int64 = 0
+  public var depthFirstDepth: Int?
 
   public init() {}
 }
@@ -504,7 +505,24 @@ public enum ModelChecker {
       let module = try loader.load(name)
       reporter.report(Code.starting)
       let specification = try Specification(module: module, config: config)
-      return ExitStatus.get(for: Checker(specification, options, reporter, specName: config["SPECIFICATION"]).run())
+      if let depth = options.depthFirstDepth {
+        let branches = specification.temporals.count + specification.impliedTemporals.count
+        if branches > 0 {
+          reporter.report(Code.liveImplied, .none, [String(branches)])
+          reporter.error(
+            Code.general,
+            [
+              "Depth-First Iterative Deepening mode does not support checking liveness properties (https://github.com/tlaplus/tlaplus/issues/548).  Please check liveness properties in Breadth-First-Search mode."
+            ])
+          return 255
+        }
+        return ExitStatus.get(
+          for: DepthFirstChecker(specification, options, reporter, maxDepth: depth).run())
+      }
+      return ExitStatus.get(
+        for: Checker(
+          specification, options, reporter, specName: config["SPECIFICATION"]
+        ).run())
     } catch let error as ConfigError {
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)
