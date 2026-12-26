@@ -9,7 +9,7 @@ enum StandardModules {
   }
 
   static func read(_ name: String) -> String? {
-    readResource(name) ?? CommunityModules.read(name)
+    readResource(name) ?? CommunityModules.read(name) ?? getSanyStandardModuleText(name)
   }
 
   static func addBuiltins(to module: Module) {
