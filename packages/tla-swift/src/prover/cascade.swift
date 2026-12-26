@@ -57,6 +57,8 @@ func createSlots(_ count: Int) -> CascadeSlots {
 final class CascadeSignal {
   private let lock = NSLock()
   private var isAborted = false
+  private var nextObserver = 0
+  private var observers: [Int: () -> Void] = [:]
 
   var aborted: Bool {
     lock.lock()
@@ -64,10 +66,42 @@ final class CascadeSignal {
     return isAborted
   }
 
+  @discardableResult
+  func observe(_ handler: @escaping () -> Void) -> Int {
+    lock.lock()
+    if isAborted {
+      lock.unlock()
+      handler()
+      return 0
+    }
+    nextObserver += 1
+    let token = nextObserver
+    observers[token] = handler
+    lock.unlock()
+    return token
+  }
+
+  func removeObserver(_ token: Int) {
+    lock.lock()
+    observers.removeValue(forKey: token)
+    lock.unlock()
+  }
+
   func abort() {
     lock.lock()
+    guard !isAborted else {
+      lock.unlock()
+      return
+    }
     isAborted = true
+    let handlers = Array(observers.values)
+    observers.removeAll()
     lock.unlock()
+    for handler in handlers { handler() }
+  }
+
+  func throwIfAborted() throws {
+    if aborted { throw TlaProverError("This operation was aborted") }
   }
 }
 
