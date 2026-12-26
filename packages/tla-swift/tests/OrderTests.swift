@@ -65,4 +65,30 @@ final class OrderTests: XCTestCase {
       try XCTUnwrap(strings.firstIndex(of: "base")),
       try XCTUnwrap(strings.firstIndex(of: "root")))
   }
+
+  func testDeclarationOrderUsesHashtableOrder() throws {
+    let source = """
+      ---- MODULE M ----
+      VARIABLE b, a
+      ====
+      """
+    let order = createTlcOrder(source: source)
+    XCTAssertEqual(order.getDeclarationOrder("variable"), ["a", "b"])
+  }
+
+  func testDeclarationOrderIncludesExtendedModuleVariables() throws {
+    let base = """
+      ---- MODULE Base ----
+      VARIABLE b
+      ====
+      """
+    let root = """
+      ---- MODULE Root ----
+      EXTENDS Base
+      VARIABLE a
+      ====
+      """
+    let order = createTlcOrder(source: root) { $0 == "Base" ? base : nil }
+    XCTAssertEqual(order.getDeclarationOrder("variable"), ["a", "b"])
+  }
 }
