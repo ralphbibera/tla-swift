@@ -42,6 +42,7 @@ final class OperatorDefinition {
   let isLocal: Bool
   var body: Expression
   var isRecursive = false
+  var isInstance = false
   var builtin: Builtin?
 
   init(

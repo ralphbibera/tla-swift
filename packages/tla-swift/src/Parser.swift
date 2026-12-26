@@ -814,12 +814,14 @@ struct Parser {
       start.text != "\\/"
     {
       index += 1
-      try take("(")
+      let open = try take("(")
       let arguments = try parseCommaList { try $0.parseArgument() }
       try take(")")
       let span = span(from: start)
       let pending = PendingOperator(name: name, info: info, location: locate(start))
-      return Operand(expression: makeApplication(pending, arguments, span), span: span)
+      let expression = makeApplication(pending, arguments, span)
+      expression.argumentLocation = locate(open).union(previousLocation)
+      return Operand(expression: expression, span: span)
     }
     switch name {
     case "\\land", "\\lor":

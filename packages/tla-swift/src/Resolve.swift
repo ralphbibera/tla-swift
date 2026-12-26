@@ -130,6 +130,7 @@ final class Resolver {
   private var moduleName = ""
   private var dependencies: [String: Module] = [:]
   private var hasExceptBase = false
+  private var recursiveSymbols: [Symbol] = []
   private var statements: [(Expression, Location, Bool)] = []
   private var instances: [(Module, [(symbol: Symbol, expression: Expression)], Location)] = []
 
@@ -230,6 +231,12 @@ final class Resolver {
         module.instanceLimits.merge(limits, uniquingKeysWith: min)
       }
     }
+    for symbol in recursiveSymbols where symbol.definition?.body.operation == .name {
+      try emit(
+        SemanticError(
+          message: "Symbol \(symbol.name) declared in RECURSIVE statement but not defined.",
+          location: symbol.location))
+    }
     for (index, variable) in module.variables.enumerated() { variable.index = index }
     return module
   }
@@ -327,7 +334,9 @@ final class Resolver {
         if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
       }
     case .recursive(let declarations):
-      for symbol in try declareRecursive(declarations) { module.definitions.append(symbol) }
+      let symbols = try declareRecursive(declarations)
+      recursiveSymbols += symbols
+      for symbol in symbols { module.definitions.append(symbol) }
     case .definition(let definition):
       module.definitions += try define(definition)
     case .instance(let instance, let isLocal):
@@ -425,6 +434,13 @@ final class Resolver {
 
   private func define(_ syntax: DefinitionSyntax) throws -> [Symbol] {
     let name = syntax.name.name
+    if scope.find(name) == nil, syntax.parameters.contains(where: { $0.name == name }) {
+      try emit(
+        SemanticError(
+          message: "Operator \(name) already defined or declared.",
+          location: syntax.location))
+      return []
+    }
     if scope.find(name) == nil, Self.isBuiltin(name) {
       let isFunction = syntax.parameters.isEmpty && {
         if case .function = syntax.body { return true }
@@ -463,6 +479,7 @@ final class Resolver {
       let placeholder = OperatorDefinition(
         name: name, parameters: parameters, body: Expression(.name, at: syntax.location),
         location: syntax.location, module: moduleName, isLocal: syntax.isLocal)
+      placeholder.isInstance = true
       instanceSymbol.definition = placeholder
       try declare(instanceSymbol)
       let created = try withScope {
@@ -482,6 +499,14 @@ final class Resolver {
     if let existing = scope.symbols[name], let definition = existing.definition,
       definition.isRecursive, definition.body.operation == .name
     {
+      if case .function = syntax.body {
+        try emit(
+          SemanticError(
+            message:
+              "Function \(name) has operator arguments in its RECURSIVE declaration.",
+            location: syntax.location))
+        return []
+      }
       guard definition.parameters.count == syntax.parameters.count else {
         try emit(
           SemanticError(
@@ -596,7 +621,7 @@ final class Resolver {
           SemanticError(
             message:
               "Identifier '\(target.name)' is not a legal target of a substitution. \nA legal target must be a declared CONSTANT or VARIABLE in the module being instantiated. \n(Also, check for warnings about multiple declarations of this same identifier.)",
-            location: syntax.location))
+            location: target.location))
         continue
       }
       try resolve(substitution.expression)
@@ -684,6 +709,20 @@ final class Resolver {
   }
 
   private func resolve(_ expression: Expression) throws {
+    if expression.operation != .name, !expression.text.isEmpty,
+      let operation = Operation.builtins[expression.text], operation == expression.operation,
+      let info = Operators.table[expression.text]
+    {
+      let expected = info.fixity == .infix ? 2 : 1
+      if expression.arguments.count != expected {
+        let location = expression.argumentLocation ?? expression.location
+        try emit(
+          SemanticError(
+            message: "The operator \(expression.text) requires \(expected) arguments.",
+            location: location))
+        return
+      }
+    }
     switch expression.operation {
     case .name:
       try resolveName(expression)
@@ -731,7 +770,9 @@ final class Resolver {
         let definition = symbol.definition,
         definition.body.operation == .function || definition.body.operation == .recursiveFunction
       {
-        let expected = definition.body.bounds.count
+        let expected = definition.body.bounds.reduce(0) {
+          $0 + ($1.isTuple ? 1 : $1.symbols.count)
+        }
         let supplied: Int
         if expression.arguments.count > 1 {
           let argument = expression.arguments[1]
@@ -833,17 +874,23 @@ final class Resolver {
     }
     let arity = expression.operation == .operatorArgument ? (expression.symbol?.arity ?? 0) : 0
     if arity != target.arity {
-      try emit(
-        SemanticError(
-          message: "Expected arity \(target.arity) but found operator of arity \(arity).",
-          location: expression.location))
+      let isLambda = expression.symbol?.name == "LAMBDA"
+      if !isLambda {
+        try emit(
+          SemanticError(
+            message: "Expected arity \(target.arity) but found operator of arity \(arity).",
+            location: expression.location))
+      }
       try emit(
         SemanticError(
           message:
             "An operator must be substituted for symbol '\(target.name)', and it must have arity \(target.arity).",
-          location: Location(
-            module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0,
-            endColumn: 0)))
+          location:
+            isLambda
+            ? expression.location
+            : Location(
+              module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0,
+              endColumn: 0)))
     }
   }
 
@@ -862,6 +909,32 @@ final class Resolver {
       expression.value = value
       return
     }
+    if Self.constants[name] != nil {
+      let location =
+        expression.parts.last(where: { !$0.arguments.isEmpty })?.argumentLocation
+        ?? expression.location
+      try emit(
+        SemanticError(
+          message: "The operator \(name) requires 0 arguments.", location: location))
+      return
+    }
+    if let operation = Operation.builtins[name],
+      Operators.table[name] != nil
+    {
+      let info = Operators.table[name]!
+      let arity = info.fixity == .infix ? 2 : 1
+      if arguments.count != arity {
+        let location =
+          expression.argumentLocation
+          ?? expression.parts.last(where: { !$0.arguments.isEmpty })?.argumentLocation
+          ?? expression.location
+        try emit(
+          SemanticError(
+            message: "The operator \(name) requires \(arity) arguments.",
+            location: location))
+        return
+      }
+    }
     guard let symbol = scope.find(name) else {
       if let selected = try selectSubexpression(expression) {
         return try adopt(selected, into: expression)
@@ -875,6 +948,16 @@ final class Resolver {
       return
     }
     for argument in arguments { try attempt { try resolve(argument) } }
+    if symbol.definition?.isInstance == true {
+      let nameLocation = expression.parts.first?.location ?? expression.location
+      try emit(
+        SemanticError(
+          message: "Operator name \(name) is incomplete.", location: nameLocation))
+      expression.operation = .apply
+      expression.symbol = symbol
+      expression.arguments = arguments
+      return
+    }
     expression.operation = .apply
     expression.symbol = symbol
     guard symbol.arity == arguments.count else {
@@ -884,6 +967,7 @@ final class Resolver {
       }
       let location =
         expression.parts.last(where: { !$0.arguments.isEmpty })?.argumentLocation
+        ?? expression.argumentLocation
         ?? expression.location
       try emit(
         SemanticError(
@@ -909,23 +993,29 @@ final class Resolver {
           $0.arity > 0
         } ?? false
         let isMatching = converted.operation == .operatorArgument
-          && actualArity == parameter.arity && !hasHigherOrder
+          && actualArity == parameter.arity
         if !isMatching {
-          if converted.operation != .operatorArgument {
-            if argument.operation == .apply, argument.symbol != nil {
-              try emit(
-                SemanticError(
-                  message:
-                    "Expected arity \(parameter.arity) but found operator of arity 0.",
-                  location: argument.location))
-            } else {
-              try emit(
-                SemanticError(
-                  message:
-                    "An expression appears as argument number \(index + 1) (counting from 1) to operator '\(symbol.name)', in a position an operator is required.",
-                  location: argument.location))
-            }
-          } else if isLambda {
+          let isIncompleteInstance = argument.symbol?.definition?.isInstance == true
+          let isUnknownName = argument.symbol == nil
+            && argument.operation != .numeral && argument.operation != .decimal
+            && argument.operation != .string && argument.operation != .tuple
+            && argument.operation != .setEnumeration && argument.operation != .record
+          if !isIncompleteInstance && !isUnknownName {
+            if converted.operation != .operatorArgument {
+              if argument.operation == .apply, argument.symbol != nil {
+                try emit(
+                  SemanticError(
+                    message:
+                      "Expected arity \(parameter.arity) but found operator of arity 0.",
+                    location: argument.location))
+              } else {
+                try emit(
+                  SemanticError(
+                    message:
+                      "An expression appears as argument number \(index + 1) (counting from 1) to operator '\(symbol.name)', in a position an operator is required.",
+                    location: argument.location))
+              }
+            } else if isLambda {
             try emit(
               SemanticError(
                 message:
@@ -947,7 +1037,14 @@ final class Resolver {
                 message:
                   "Expected arity \(parameter.arity) but found operator of arity \(actualArity).",
                 location: argument.location))
+            }
           }
+          try emit(
+            SemanticError(
+              message:
+                "Argument number \(index + 1) to operator '\(symbol.name)' \nshould be a \(parameter.arity)-parameter operator.",
+              location: expression.location))
+        } else if hasHigherOrder {
           try emit(
             SemanticError(
               message:

@@ -56,6 +56,7 @@ final class Expression {
   var operation: Operation
   var arguments: [Expression]
   var location: Location
+  var argumentLocation: Location?
   var symbol: Symbol?
   var text = ""
   var parts: [NamePart] = []
