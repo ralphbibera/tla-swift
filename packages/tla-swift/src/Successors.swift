@@ -118,9 +118,20 @@ private final class Solver {
           let value = try evaluate(current.expression, current.context)
           adjustConditionCount(current.expression, value)
           guard case .bool(let isTrue) = value else {
+            let expression = current.expression
+            let isLiteral =
+              expression.operation == .numeral || expression.operation == .decimal
+              || expression.operation == .string
+            let found = isLiteral && current.kind == .conjunct ? expression.text : value.description
+            let description =
+              isLiteral && current.kind == .conjunct
+              ? expression.booleanErrorMessageDescription : expression.location.description
+            if isLiteral && current.kind == .conjunct {
+              evaluator.dropLastTrace(expression.location)
+            }
             throw EvaluationError(
               Code.expectedExpressionInComputing,
-              [mode.rawValue, "boolean", value.description, current.expression.location.description])
+              [mode.rawValue, "boolean", found, description])
           }
           if !isTrue { return true }
           item = current.rest
