@@ -269,18 +269,20 @@ final class Resolver {
     }
     for unit in syntax.units { try attempt { try resolve(unit, in: module) } }
     module.dependencies = dependencies
-    let levels = LevelChecker()
-    try attempt { try levels.check(module.definitions) }
-    for (expression, location, assumption) in statements {
-      try attempt {
-        try levels.check(expression, at: location, assumption: assumption)
-        if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+    if diagnostics?.hasErrors != true {
+      let levels = LevelChecker()
+      try attempt { try levels.check(module.definitions) }
+      for (expression, location, assumption) in statements {
+        try attempt {
+          try levels.check(expression, at: location, assumption: assumption)
+          if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+        }
       }
-    }
-    for (source, substitutions, location) in instances {
-      try attempt {
-        let limits = try levels.check(source, substitutions: substitutions, at: location)
-        module.instanceLimits.merge(limits, uniquingKeysWith: min)
+      for (source, substitutions, location) in instances {
+        try attempt {
+          let limits = try levels.check(source, substitutions: substitutions, at: location)
+          module.instanceLimits.merge(limits, uniquingKeysWith: min)
+        }
       }
     }
     for symbol in recursiveSymbols where symbol.definition?.body.operation == .name {
