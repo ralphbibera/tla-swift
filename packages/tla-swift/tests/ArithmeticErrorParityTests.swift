@@ -1,0 +1,95 @@
+import XCTest
+@testable import TLA
+
+final class ArithmeticErrorParityTests: XCTestCase {
+  private func check(
+    _ extends: String, _ body: String, config: String, status: Int32, tool: Bool = false
+  ) -> String {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS \(extends)
+      \(body)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    reporter.isToolMode = tool
+    let result = ModelChecker.run(module: "M", config: config, options: .init(), reporter: reporter) {
+      $0 == "M" ? source : nil
+    }
+    XCTAssertEqual(result, status, "\(body)\n\(output)")
+    return output
+  }
+
+  func testIntegersOverridesInheritedNaturalsOperators() {
+    let output = check(
+      "Integers", "ASSUME TRUE + 1 = 2", config: "", status: 10)
+    XCTAssertTrue(output.contains("tlc2.module.Integers.Plus"), output)
+    XCTAssertFalse(output.contains("tlc2.module.Naturals.Plus"), output)
+  }
+
+  func testNaturalsAndIntegersDivisionDiffer() {
+    _ = check("Naturals", "ASSUME (0 - 1) \\div 2 = 0", config: "", status: 0)
+    _ = check("Naturals", #"ASSUME (0 - 2147483647 - 1) \div (0 - 1) = 0 - 2147483647 - 1"#,
+      config: "", status: 0)
+    _ = check("Integers", #"ASSUME (0 - 1) \div 2 = -1"#, config: "", status: 0)
+  }
+
+  func testInitialInvariantModuleErrorOmitsInitialState() {
+    let output = check(
+      "Integers",
+      """
+      VARIABLE x
+      Init == x = 0
+      Next == UNCHANGED x
+      Inv == "a" >= 1
+      """,
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 75, tool: true)
+    XCTAssertTrue(output.contains("1000:1"), output)
+    XCTAssertTrue(output.contains("2266:0"), output)
+    XCTAssertFalse(output.contains("2102:1"), output)
+  }
+
+  func testInitialInvariantJavaOverrideReportsInitialState() {
+    let output = check(
+      "Integers",
+      """
+      VARIABLE x
+      Init == x = 0
+      Next == UNCHANGED x
+      Inv == TRUE + 1 = 2
+      """,
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 75, tool: true)
+    XCTAssertTrue(output.contains("2102:1"), output)
+    XCTAssertTrue(output.contains("While working on the initial state:"), output)
+    XCTAssertTrue(output.contains("2154:0"), output)
+    XCTAssertTrue(output.contains("tlc2.module.Integers.Plus"), output)
+  }
+
+  func testNextJavaOverrideWrapsUnexpectedException() {
+    let output = check(
+      "Integers",
+      """
+      VARIABLE x
+      Init == x = 0
+      Next == x' = 1 /\\ (TRUE + 1 = 2)
+      """,
+      config: "INIT Init\nNEXT Next", status: 75)
+    XCTAssertTrue(output.contains("TLC threw an unexpected exception."), output)
+    XCTAssertTrue(output.contains("The exception was a java.lang.RuntimeException"), output)
+    XCTAssertTrue(output.contains("tlc2.module.Integers.Plus"), output)
+  }
+
+  func testNextModuleArgumentErrorReportsDirectly() {
+    let output = check(
+      "Integers",
+      """
+      VARIABLE x
+      Init == x = 0
+      Next == x' = 1 /\\ ("a" >= 1)
+      """,
+      config: "INIT Init\nNEXT Next", status: 255, tool: true)
+    XCTAssertTrue(output.contains("2266:1"), output)
+    XCTAssertFalse(output.contains("TLC threw an unexpected exception."), output)
+  }
+}

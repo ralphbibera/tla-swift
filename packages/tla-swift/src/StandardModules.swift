@@ -16,7 +16,9 @@ enum StandardModules {
     if CommunityModules.addBuiltins(to: module) { return }
     guard let builtins = table[module.name] else { return }
     for symbol in module.definitions {
-      guard let definition = symbol.definition, definition.module == module.name,
+      guard let definition = symbol.definition,
+        definition.module == module.name
+          || (module.name == "Integers" && definition.module == "Naturals"),
         let builtin = builtins[symbol.name]
       else { continue }
       definition.builtin = wrap(builtin)
@@ -99,8 +101,10 @@ enum StandardModules {
       name: name, result: result, parameters: Array(repeating: "Value", count: count), run: run)
   }
 
-  private static func getNumbers(greaterOrEqual: String) -> [String: Entry] {
-    [
+  private static func getNumbers(module: String) -> [String: Entry] {
+    let isIntegers = module == "Integers"
+    let greaterOrEqual = isIntegers ? ">=" : ">"
+    return [
       "Nat": constant("Nat", .naturals),
       "+": arithmetic("Plus") { left, right in try checked(left + right, "\(left)+\(right)") },
       "-": arithmetic("Minus") { left, right in try checked(left - right, "\(left)-\(right)") },
@@ -125,10 +129,24 @@ enum StandardModules {
         return .integer(Int32(result))
       },
       "\\div": arithmetic("Divide") { left, right in
-        guard right != 0 else { throw EvaluationError.module(Code.moduleDivisionByZero) }
-        let quotient = left / right
-        let isInexact = quotient * right != left && (left < 0) != (right < 0)
-        return try checked(isInexact ? quotient - 1 : quotient, "\(left) \\div \(right)")
+        let n1 = Int32(left)
+        let n2 = Int32(right)
+        guard n2 != 0 else { throw EvaluationError.module(Code.moduleDivisionByZero) }
+        if isIntegers {
+          if n1 == Int32.min && n2 == -1 {
+            throw EvaluationError.module(Code.moduleOverflow, "-2147483648 \\div -1")
+          }
+          var quotient = n1 / n2
+          if ((n1 < 0 && n2 > 0) || (n1 > 0 && n2 < 0)) && quotient * n2 != n1 {
+            quotient -= 1
+          }
+          return .integer(quotient)
+        }
+        var quotient = n1.dividedReportingOverflow(by: n2).partialValue
+        if quotient < 0 && (quotient &* n2) != n1 {
+          quotient = quotient &- 1
+        }
+        return .integer(quotient)
       },
       "%": arithmetic("Mod") { left, right in
         guard right > 0 else {
@@ -431,14 +449,14 @@ enum StandardModules {
   ]
 
   private static let table: [String: [String: (String, Entry)]] = {
-    var integers = getNumbers(greaterOrEqual: ">=")
+    var integers = getNumbers(module: "Integers")
     integers["Int"] = constant("Int", .integers)
     integers["-."] = Entry(name: "Neg", result: "impl.IntValue", parameters: ["IntValue"]) {
       let number = integer($0[0])
       return try checked(-number, "-\(number)")
     }
     let modules: [String: [String: Entry]] = [
-      "Naturals": getNumbers(greaterOrEqual: ">"), "Integers": integers, "Sequences": sequences,
+      "Naturals": getNumbers(module: "Naturals"), "Integers": integers, "Sequences": sequences,
       "FiniteSets": finiteSets, "TLC": toolbox, "Randomization": randomization,
       "AnySet": ["ANY": constant("ANY", .any)], "SequencesExt": sequencesExt,
       "Reals": ["Real": constant("Real", .reals)],
