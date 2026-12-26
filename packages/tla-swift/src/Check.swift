@@ -34,6 +34,7 @@ public struct CheckOptions {
   public var loadTraceFormat: String?
   public var loadTracePath: String?
   public var runtimeInvariants: [String] = []
+  public var userFile: String?
   public var postConditions: [String] = []
   public var terse = false
   public var useView = false
@@ -1396,6 +1397,7 @@ public enum ModelChecker {
     if let bound = options.maxSetSize { SetBound.value = Int(bound) }
     let session = CheckSession(
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
+    session.userFile = options.userFile
     return runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
     }

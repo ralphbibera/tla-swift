@@ -34,6 +34,21 @@ public final class Reporter {
     line(wrap(code, .error, format(code, parameters)))
   }
 
+  public func generalError(_ message: String) {
+    line(wrap(Code.general, .error, message))
+  }
+
+  public func unexpectedException(_ exception: String, _ detail: String) {
+    let text = """
+      TLC threw an unexpected exception.
+      This was probably caused by an error in the spec or model.
+      See the User Output or TLC Console for clues to what happened.
+      The exception was a \(exception)
+      : \(detail)
+      """
+    line(wrap(Code.general, .error, text))
+  }
+
   public func commandLineError(_ message: String) {
     line(wrap(Code.wrongCommandlineParamsTLC, .error, format(Code.wrongCommandlineParamsTLC, [message])))
   }

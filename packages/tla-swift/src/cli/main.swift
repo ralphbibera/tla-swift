@@ -692,6 +692,14 @@ private func run() -> Int32 {
       fflush(stdout)
       exit(Reporter.exitStatus(for: code))
     }
+    if let recover = parsed.recoverDirectory {
+      let checkpoint = recover + "/vars.chkpt"
+      if !FileManager.default.fileExists(atPath: checkpoint) {
+        reporter.generalError(
+          "The directory \(recover) holds no checkpoint to recover from.")
+        return 255
+      }
+    }
     if spec.hasSuffix(".swift") {
       guard parsed.configPath == nil else {
         fail("A Swift source file is checked with its generated configuration; -config is not supported.")
@@ -725,6 +733,7 @@ private func run() -> Int32 {
     let directory = module.deletingLastPathComponent()
     options.runtimeInvariants = parsed.invariants
     options.postConditions = parsed.postConditions
+    options.userFile = parsed.userFile
     return ModelChecker.run(
       module: base.lastPathComponent, config: configuration, options: options,
       reporter: reporter

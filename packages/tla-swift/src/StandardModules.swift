@@ -457,12 +457,12 @@ enum StandardModules {
       throw EvaluationError.module(Code.moduleTlcgetUndefined, arguments[0].printed)
     },
     "Print": value("Print", 2) { arguments in
-      EvaluationError.reporter.line("\(arguments[0].printed)  \(arguments[1].printed)")
+      CheckSession.current.line("\(arguments[0].printed)  \(arguments[1].printed)")
       return arguments[1]
     },
     "PrintT": value("PrintT", 1) { arguments in
       try arguments[0].forceForFormatting()
-      EvaluationError.reporter.line(arguments[0].printed)
+      CheckSession.current.line(arguments[0].printed)
       return .bool(true)
     },
     "ToString": value("ToString", 1) { .string($0[0].description) },

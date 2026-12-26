@@ -28,11 +28,27 @@ final class CheckSession: @unchecked Sendable {
   fileprivate var modelValues: [ModelValue] = []
 
   var expandValues = true
+  var userFile: String?
 
   init(reporter: Reporter, seed: Int64 = 0, expandValues: Bool = true) {
     self.reporter = reporter
     randomization = Randomization(seed: seed)
     self.expandValues = expandValues
+  }
+
+  func line(_ text: String) {
+    guard let userFile else {
+      reporter.line(text)
+      return
+    }
+    let url = URL(fileURLWithPath: userFile)
+    if !FileManager.default.fileExists(atPath: url.path) {
+      FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+    guard let handle = try? FileHandle(forWritingTo: url) else { return }
+    handle.seekToEndOfFile()
+    handle.write(Data((text + "\n").utf8))
+    try? handle.close()
   }
 
   func randomElement(_ set: Value) throws -> Value {
