@@ -255,13 +255,14 @@ final class Checker {
         isNormalized: false))
   }
 
-  private func fields(_ state: State) -> [(String, Value)] {
-    specification.module.variables.compactMap { variable in
+  func fields(_ state: State) -> [(String, Value)] {
+    CheckSession.current.traceBuilds += 1
+    return specification.module.variables.compactMap { variable in
       state[variable].map { (variable.name, $0) }
     }
   }
 
-  private func traceFields(to index: Int) -> [[(String, Value)]] {
+  func traceFields(to index: Int) -> [[(String, Value)]] {
     var path: [Int] = []
     var current: Int? = index
     while let step = current {
@@ -312,8 +313,7 @@ final class Checker {
     session.shouldStop = false
     session.checkerStarted = false
     session.startedAt = Date()
-    session.trace = []
-    session.stateFields = []
+    session.traceView = nil
     session.tlcCache = [:]
     session.specificationRecord = specificationValue()
     session.checkDeadlock = options.checksDeadlock
@@ -839,8 +839,7 @@ final class Checker {
 
   private func addInitialState(_ state: State, forcesChecks: Bool) throws {
     CheckSession.current.level = 1
-    CheckSession.current.trace = [fields(state)]
-    CheckSession.current.stateFields = fields(state)
+    CheckSession.current.traceView = TraceView(checker: self, base: nil, pending: state)
     guard state.isComplete else {
       reporter.error(
         Code.initialState, ["current state is not a legal state", describe(state)])
@@ -976,8 +975,7 @@ final class Checker {
   ) throws {
     let current = entries[index]
     CheckSession.current.level = current.level
-    CheckSession.current.trace = traceFields(to: index)
-    CheckSession.current.stateFields = fields(current.state)
+    CheckSession.current.traceView = TraceView(checker: self, base: index, pending: nil)
     syncSession()
     var hasSuccessor = false
     for action in specification.actions {
@@ -1096,14 +1094,12 @@ final class Checker {
       CheckSession.current.tlcLevel = Int32(current.level + 1)
       defer { CheckSession.current.tlcLevel = previousLevel }
       CheckSession.current.level = current.level + 1
-      CheckSession.current.trace = traceFields(to: index) + [fields(state)]
-      CheckSession.current.stateFields = fields(state)
+      CheckSession.current.traceView = TraceView(checker: self, base: index, pending: state)
       try check(
         specification.invariants, state, nil, action, from: index,
         violation: Code.invariantViolatedBehavior, failure: Code.invariantEvaluationFailed)
       CheckSession.current.level = current.level
-      CheckSession.current.trace = traceFields(to: index)
-      CheckSession.current.stateFields = fields(current.state)
+      CheckSession.current.traceView = TraceView(checker: self, base: index, pending: nil)
     }
     try check(
       specification.impliedActions, current.state, state, action, from: index,

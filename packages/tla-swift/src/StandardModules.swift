@@ -681,7 +681,7 @@ enum StandardModules {
     "TLCNoOp": value("TLCNoOp", 1) { $0[0] },
     "Trace": value("Trace", 0) { _ in
       let session = CheckSession.current
-      let records = session.trace.map { fields -> Value in
+      let records = (session.traceView?.fields() ?? []).map { fields -> Value in
         recorded(fields)
       }
       return .tuple(TupleValue(records))

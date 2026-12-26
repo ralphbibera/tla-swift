@@ -72,8 +72,8 @@ final class CheckSession: @unchecked Sendable {
   var startedAt = Date()
   var shouldStop = false
   var checkerStarted = false
-  var trace: [[(String, Value)]] = []
-  var stateFields: [(String, Value)] = []
+  var traceView: TraceView?
+  var traceBuilds = 0
   var tlcCache: [String: Value] = [:]
   var counterexampleRecord: RecordValue?
   var specificationRecord: Value?
@@ -121,6 +121,19 @@ final class CheckSession: @unchecked Sendable {
   func freezeStringOrder() { strings.freeze() }
 
   var unorderedString: String? { strings.unorderedString }
+}
+
+struct TraceView {
+  let checker: Checker
+  let base: Int?
+  let pending: State?
+
+  func fields() -> [[(String, Value)]] {
+    var result: [[(String, Value)]] = []
+    if let base { result = checker.traceFields(to: base) }
+    if let pending { result.append(checker.fields(pending)) }
+    return result
+  }
 }
 
 /// A string that compares by when it was first seen, as in TLC, not alphabetically.

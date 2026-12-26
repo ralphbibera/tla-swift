@@ -691,4 +691,31 @@ final class ModelCheckerTests: XCTestCase {
       """#, options: options)
     assertSummary(output, generated: 2, distinct: 1, depth: 1)
   }
+
+  func testLongChainBuildsNoTraceFieldsWithoutReaders() throws {
+    let source = """
+      ---- MODULE LongChain ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = IF x < 20000 THEN x + 1 ELSE x
+      Inv == x <= 20000
+      ====
+      """
+    let loader = ModuleLoader { name in
+      name == "LongChain" ? source : StandardModules.read(name)
+    }
+    let specification = try Specification(
+      module: try loader.load("LongChain"),
+      config: try Config.parse("INIT Init\nNEXT Next\nINVARIANT Inv"))
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let session = CheckSession(reporter: reporter)
+    let code = CheckSession.$current.withValue(session) {
+      Checker(specification, CheckOptions(), reporter).run()
+    }
+    XCTAssertEqual(code, 0, output)
+    XCTAssertTrue(output.contains("20001 distinct states found"), output)
+    XCTAssertEqual(session.traceBuilds, 0)
+  }
 }
