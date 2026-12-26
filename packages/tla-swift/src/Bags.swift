@@ -17,10 +17,10 @@ enum Bags {
     "IsABag": Entry(
       member: "IsABag", result: "IBoolValue", parameters: ["Value"], run: isABag),
     "BagCardinality": Entry(
-      member: "BagCardinality", result: "IntValue", parameters: ["Value"], run: bagCardinality),
+      member: "BagCardinality", result: "impl.IntValue", parameters: ["Value"], run: bagCardinality),
     "BagIn": Entry(member: "BagIn", result: "IBoolValue", parameters: ["Value", "Value"], run: bagIn),
     "CopiesIn": Entry(
-      member: "CopiesIn", result: "IntValue", parameters: ["Value", "Value"], run: copiesIn),
+      member: "CopiesIn", result: "impl.IntValue", parameters: ["Value", "Value"], run: copiesIn),
     "\\oplus": Entry(
       member: "BagCup", result: "impl.Value", parameters: ["Value", "Value"], run: bagCup),
     "\\ominus": Entry(

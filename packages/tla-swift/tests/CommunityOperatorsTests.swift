@@ -71,6 +71,22 @@ final class CommunityOperatorsTests: XCTestCase {
     XCTAssertNil(definitions?.first { $0.name == "IOExec" }?.builtin)
   }
 
+  func testMixedSetLiteralErrorsInsideBuiltinOverrides() {
+    let (bagStatus, bagOutput) = evaluate(
+      #"BagCardinality({1, "a"})"#, extends: "Bags")
+    XCTAssertEqual(bagStatus, 10, bagOutput)
+    XCTAssertTrue(
+      bagOutput.contains(
+        "public static tlc2.value.impl.IntValue tlc2.module.Bags.BagCardinality(tlc2.value.impl.Value)")
+        && bagOutput.contains("Attempted to compare string \"a\" with non-string:"),
+      bagOutput)
+    let (appendStatus, appendOutput) = evaluate(
+      #"Append({1, "a"}, 9)"#, extends: "Sequences")
+    XCTAssertEqual(appendStatus, 10, appendOutput)
+    XCTAssertTrue(
+      appendOutput.contains("Attempted to compare string \"a\" with non-string:"), appendOutput)
+  }
+
   func testBagsOperators() {
     let (status, output) = evaluate(
       """

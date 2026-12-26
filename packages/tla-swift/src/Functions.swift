@@ -343,6 +343,9 @@ final class OperatorValue {
 extension Value {
   func toTuple() throws -> TupleValue? {
     switch self {
+    case .set(let set):
+      try set.normalize()
+      return nil
     case .tuple(let tuple): return tuple
     case .record(let record): return record.names.isEmpty ? TupleValue([]) : nil
     case .function(let function):
@@ -397,6 +400,9 @@ extension Value {
 
   func toFunction() throws -> FunctionValue? {
     switch self {
+    case .set(let set):
+      try set.normalize()
+      return nil
     case .function(let function): return function
     case .tuple(let tuple):
       return FunctionValue(
