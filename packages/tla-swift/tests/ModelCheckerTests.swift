@@ -740,4 +740,35 @@ final class ModelCheckerTests: XCTestCase {
       output.contains("public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet"),
       output)
   }
+
+  func testIoUtilsSerializeNdJsonWritesAndReadsBack() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let previous = FileManager.default.currentDirectoryPath
+    FileManager.default.changeCurrentDirectoryPath(directory.path)
+    defer {
+      FileManager.default.changeCurrentDirectoryPath(previous)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals, TLC, Json, IOUtils
+      VARIABLE x
+      Init == x = IF Serialize(<<1>>, "out.ndjson", [format |-> "NDJSON", charset |-> "UTF-8", openOptions |-> <<"WRITE", "CREATE", "TRUNCATE_EXISTING">>]) THEN 0 ELSE 1
+      Next == UNCHANGED x
+      ====
+      """
+    let included = """
+      ---- MODULE IOUtils ----
+      Serialize(value, path, options) == <<"fallback">>
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter) {
+      $0 == "M" ? source : $0 == "IOUtils" ? included : nil
+    }
+    XCTAssertEqual(result, 0, output)
+    XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("out.ndjson"), encoding: .utf8), "1\n")
+  }
 }

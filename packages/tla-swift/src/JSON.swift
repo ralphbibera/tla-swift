@@ -81,6 +81,144 @@ enum JSON {
     try fromJSONLines(try readText(path))
   }
 
+  private static let openOptions: Set<String> = [
+    "READ", "WRITE", "APPEND", "TRUNCATE_EXISTING", "CREATE", "CREATE_NEW",
+    "DELETE_ON_CLOSE", "SPARSE", "SYNC", "DSYNC",
+  ]
+
+  private static let utf8Names: Set<String> = ["utf-8", "utf8", "unicode-1-1-utf-8"]
+  private static let standardCharsets: Set<String> = [
+    "us-ascii", "iso-8859-1", "utf-16", "utf-16be", "utf-16le",
+  ]
+
+  private static let textSerializeSignature =
+    "public static synchronized tlc2.value.impl.Value tlc2.module.Json.textSerialize(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)"
+
+  private static func argumentError(
+    _ position: String, _ name: String, _ expected: String, _ value: Value
+  ) -> EvaluationError {
+    EvaluationError.module(Code.moduleArgumentError, position, name, expected, value.printed)
+  }
+
+  private static func castError(_ value: Value, _ type: String) -> EvaluationError {
+    let actual = value.javaClassName
+    let expected = "tlc2.value.impl.\(type)"
+    return EvaluationError(
+      "class \(actual) cannot be cast to class \(expected) (\(actual) and \(expected) are in unnamed module of loader 'app')")
+  }
+
+  private static func recordValue(_ options: RecordValue, _ name: String) throws -> Value {
+    guard let index = options.names.firstIndex(where: { $0.text == name }) else {
+      let printed = try Value.record(options).checkedPrinted()
+      throw EvaluationError(
+        "Attempted to access nonexistent field '\(name)' of record\n\(printed)")
+    }
+    return options.values[index]
+  }
+
+  private static func stringOption(_ options: RecordValue, _ name: String) throws -> String {
+    let value = try recordValue(options, name)
+    guard case .string(let string) = value else { throw castError(value, "StringValue") }
+    return string.text
+  }
+
+  private static func checkCharset(_ charset: String, _ name: String) throws {
+    let lower = charset.lowercased()
+    if utf8Names.contains(lower) { return }
+    if standardCharsets.contains(lower) {
+      throw EvaluationError("IOUtils!\(name) does not support the charset \(charset)")
+    }
+    let isValid = charset.first?.isLetter == true || charset.first?.isNumber == true
+    if isValid {
+      for scalar in charset.unicodeScalars {
+        if !(scalar.properties.isAlphabetic || scalar.value >= 48 && scalar.value <= 57
+          || "_:.+-".unicodeScalars.contains(scalar))
+        {
+          throw EvaluationError("java.nio.charset.IllegalCharsetNameException: \(charset)")
+        }
+      }
+      throw EvaluationError("java.nio.charset.UnsupportedCharsetException: \(charset)")
+    }
+    throw EvaluationError("java.nio.charset.IllegalCharsetNameException: \(charset)")
+  }
+
+  private static func openTextWriter(_ path: String, _ names: [String]) throws -> (Data) throws -> Void {
+    if let unknown = names.first(where: { !openOptions.contains($0) }) {
+      throw EvaluationError(
+        "java.lang.IllegalArgumentException: No enum constant java.nio.file.StandardOpenOption.\(unknown)")
+    }
+    if names.contains("READ") {
+      throw EvaluationError("java.lang.IllegalArgumentException: READ not allowed")
+    }
+    let options = Set(names.isEmpty ? ["CREATE", "TRUNCATE_EXISTING"] : names)
+    if options.contains("APPEND") && options.contains("TRUNCATE_EXISTING") {
+      throw EvaluationError(
+        "java.lang.IllegalArgumentException: APPEND + TRUNCATE_EXISTING not allowed")
+    }
+    var isDirectory: ObjCBool = false
+    let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+    let existing = exists ? FileManager.default.contents(atPath: path) : nil
+    if existing == nil && !options.contains("CREATE") && !options.contains("CREATE_NEW") {
+      throw EvaluationError("java.nio.file.NoSuchFileException: \(path)")
+    }
+    if existing != nil && options.contains("CREATE_NEW") {
+      throw EvaluationError("java.nio.file.FileAlreadyExistsException: \(path)")
+    }
+    let kept = existing == nil || options.contains("TRUNCATE_EXISTING") ? Data() : existing!
+    let offset = options.contains("APPEND") ? kept.count : 0
+    return { bytes in
+      let length = max(kept.count, offset + bytes.count)
+      var content = [UInt8](repeating: 0, count: length)
+      if !kept.isEmpty { content.replaceSubrange(0..<kept.count, with: kept) }
+      content.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+      let data = Data(content)
+      try data.write(to: URL(fileURLWithPath: path))
+    }
+  }
+
+  private static func serializeNdJson(_ arguments: [Value]) throws -> Value? {
+    let third = arguments[2]
+    guard let options = try third.toRecord() else {
+      throw argumentError("third", "ndJsonSerialize", "sequence", third)
+    }
+    let formatValue = try recordValue(options, "format")
+    guard case .string(let format) = formatValue else { throw castError(formatValue, "StringValue") }
+    if format.text != "NDJSON" { return nil }
+    let payload = arguments[0]
+    guard let elements = try sequenceElements(payload) else {
+      throw argumentError("first", "Serialize", "sequence", payload)
+    }
+    let pathValue = arguments[1]
+    guard case .string(let pathString) = pathValue else {
+      throw argumentError("second", "ndJsonSerialize", "sequence", pathValue)
+    }
+    let openValue = try recordValue(options, "openOptions")
+    guard case .tuple(let tuple) = openValue else { throw castError(openValue, "TupleValue") }
+    var names: [String] = []
+    for item in tuple.elements {
+      guard case .string(let name) = item else { throw castError(item, "StringValue") }
+      names.append(name.text)
+    }
+    let charset = try stringOption(options, "charset")
+    try checkCharset(charset, "Serialize")
+    let writer = try openTextWriter(pathString.text, names)
+    try writer(Data())
+    var text = ""
+    for element in elements { text += (try encodeNode(element)) + "\n" }
+    try writer(Data(text.utf8))
+    return .bool(true)
+  }
+
+  private static func evaluateOriginal(
+    _ definition: OperatorDefinition, _ arguments: [Value]
+  ) throws -> Value {
+    var context: Context?
+    for (parameter, argument) in zip(definition.parameters, arguments) {
+      context = Context(parameter, .value(argument), context)
+    }
+    return try Evaluator().evaluate(definition.body, context, nil, nil)
+  }
+
   // MARK: - Module overrides
 
   private struct Operator {
@@ -133,6 +271,31 @@ enum JSON {
 
   /// Installs the Java overrides of a parsed Json module, exactly as StandardModules does for TLC.
   static func addBuiltins(to module: Module) {
+    if module.name == "IOUtils" {
+      for symbol in module.definitions {
+        guard symbol.name == "Serialize", let definition = symbol.definition,
+          definition.parameters.count == 3, definition.module == module.name
+        else { continue }
+        let signature = textSerializeSignature
+        let old = definition.body
+        let parameters = definition.parameters
+        definition.builtin = { arguments in
+          let values = Array(arguments)
+          do {
+            if let result = try serializeNdJson(values) { return result }
+          } catch let error as EvaluationError
+            where error.code != Code.moduleValueJavaMethodOverride
+          {
+            throw EvaluationError(Code.moduleValueJavaMethodOverride, [signature, error.message])
+          }
+          let fallback = OperatorDefinition(
+            name: definition.name, parameters: parameters, body: old,
+            location: definition.location, module: definition.module, isLocal: true)
+          return try evaluateOriginal(fallback, values)
+        }
+      }
+      return
+    }
     guard module.name == "Json" else { return }
     for symbol in module.definitions {
       guard let definition = symbol.definition, definition.module == module.name,
