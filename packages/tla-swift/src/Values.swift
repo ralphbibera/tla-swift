@@ -1,12 +1,18 @@
 import Foundation
 
+final class CheckSession: @unchecked Sendable {
+  @TaskLocal static var current = CheckSession(reporter: Reporter { _ in })
+  let reporter: Reporter
+  fileprivate let lock = NSLock()
+  fileprivate var strings: [String: InternedString] = [:]
+
+  init(reporter: Reporter) { self.reporter = reporter }
+}
+
 /// A string that compares by when it was first seen, as in TLC, not alphabetically.
 final class InternedString: Hashable, @unchecked Sendable {
   let text: String
   private let rank: Int
-
-  private static let lock = NSLock()
-  nonisolated(unsafe) private static var table: [String: InternedString] = [:]
 
   private init(_ text: String, rank: Int) {
     self.text = text
@@ -15,19 +21,13 @@ final class InternedString: Hashable, @unchecked Sendable {
 
   @discardableResult
   static func get(_ text: String) -> InternedString {
-    lock.lock()
-    defer { lock.unlock() }
-    if let existing = table[text] { return existing }
-    let created = InternedString(text, rank: table.count)
-    table[text] = created
+    let session = CheckSession.current
+    session.lock.lock()
+    defer { session.lock.unlock() }
+    if let existing = session.strings[text] { return existing }
+    let created = InternedString(text, rank: session.strings.count)
+    session.strings[text] = created
     return created
-  }
-
-  /// Forgets the order of all strings, for a new run.
-  static func reset() {
-    lock.lock()
-    table = [:]
-    lock.unlock()
   }
 
   static func == (left: InternedString, right: InternedString) -> Bool { left === right }
@@ -174,7 +174,7 @@ struct EvaluationError: Error {
   let isFromModule: Bool
 
   /// The reporter that formats messages nested in other messages.
-  nonisolated(unsafe) static var reporter = Reporter { _ in }
+  static var reporter: Reporter { CheckSession.current.reporter }
 
   init(_ message: String) {
     code = Code.general

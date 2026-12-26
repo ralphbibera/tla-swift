@@ -398,8 +398,15 @@ public enum ModelChecker {
     module name: String, config: String, options: CheckOptions, reporter: Reporter,
     readModule: @escaping (String) -> String?
   ) -> Int32 {
-    InternedString.reset()
-    EvaluationError.reporter = reporter
+    CheckSession.$current.withValue(CheckSession(reporter: reporter)) {
+      check(name, config, options, reporter, readModule)
+    }
+  }
+
+  private static func check(
+    _ name: String, _ config: String, _ options: CheckOptions, _ reporter: Reporter,
+    _ readModule: @escaping (String) -> String?
+  ) -> Int32 {
     var options = options
     do {
       let config = try Config.parse(config)
