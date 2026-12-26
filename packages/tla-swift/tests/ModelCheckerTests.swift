@@ -792,4 +792,30 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertEqual(result, 0, output)
     XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("out.ndjson"), encoding: .utf8), "1\n")
   }
+  func testLivenessLeadsToAlwaysReportsViolationWithAndWithoutFairness() {
+    for fairness in ["", " /\\ WF_x(Next)"] {
+      let output = check(
+        """
+        Init == x = 0
+        Next == x < 2 /\\ x' = x + 1
+        Spec == Init /\\ [][Next]_x\(fairness)
+        Prop == (x = 0) ~> [](x = 1)
+        """,
+        config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE", status: 13)
+      XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+    }
+  }
+
+  func testLivenessLateExpansionWithMultipleActionSuccessors() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' \\in {0, 1, 2}
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == (x = 0) ~> [](x = 1)
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE", status: 13)
+    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+  }
+
 }
