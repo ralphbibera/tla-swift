@@ -627,16 +627,16 @@ private func getEnabledWitness(_ sequent: Sequent) -> Expr? {
 }
 
 func getFingerprint(
-  _ obligation: SelectedObligation, _ frontends: Set<String>? = nil,
-  _ isEnabledAxiomsSound: Bool? = nil
+  _ obligation: SelectedObligation, _ methods: FoundMethods? = nil
 ) throws -> ProofFingerprint {
+  let frontends = methods?.frontends
   var prefix = ""
   if let frontends, !frontends.isEmpty {
     for frontend in frontendOrder where frontends.contains(frontend) {
       prefix += "\(frontend);"
     }
     if frontends.contains("enabledaxioms") {
-      if let sound = isEnabledAxiomsSound {
+      if let sound = methods?.isEnabledAxiomsSound {
         prefix += sound ? "true" : "false"
       } else {
         prefix += "undefined"
