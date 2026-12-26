@@ -437,7 +437,7 @@ final class Checker {
     guard !isSeen || forcesChecks else { return }
     if let liveChecker {
       do {
-        try liveChecker.evaluateInitial(state)
+        try withoutCoverage { try liveChecker.evaluateInitial(state) }
       } catch let error as EvaluationError {
         reporter.line(reporter.wrap(Code.initialState, .error, "While working on the initial state:\n\(describe(state))"))
         reporter.report(error.code, .none, error.parameters ?? [])
