@@ -5,12 +5,20 @@ let VARIABLE_LEVEL = 1
 let ACTION_LEVEL = 2
 let TEMPORAL_LEVEL = 3
 
-struct SanyLocation: Equatable, Hashable {
-  var file: String
-  var beginLine: Int
-  var beginColumn: Int
-  var endLine: Int
-  var endColumn: Int
+extension SanyLocation: Equatable, Hashable {
+  static func == (left: SanyLocation, right: SanyLocation) -> Bool {
+    left.file == right.file && left.beginLine == right.beginLine
+      && left.beginColumn == right.beginColumn && left.endLine == right.endLine
+      && left.endColumn == right.endColumn
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine(file)
+    hasher.combine(beginLine)
+    hasher.combine(beginColumn)
+    hasher.combine(endLine)
+    hasher.combine(endColumn)
+  }
 }
 
 enum SanyMessageLocation: Equatable {
@@ -691,6 +699,124 @@ enum SymbolNode: Hashable {
 enum AnyDefNode {
   case opDef(OpDefNode)
   case thmOrAssumpDef(ThmOrAssumpDefNode)
+
+  var name: String {
+    switch self {
+    case .opDef(let node): return node.name
+    case .thmOrAssumpDef(let node): return node.name
+    }
+  }
+
+  var location: SanyLocation {
+    switch self {
+    case .opDef(let node): return node.location
+    case .thmOrAssumpDef(let node): return node.location
+    }
+  }
+
+  var fields: LevelFields {
+    switch self {
+    case .opDef(let node): return node
+    case .thmOrAssumpDef(let node): return node
+    }
+  }
+
+  var params: [FormalParamNode]? {
+    switch self {
+    case .opDef(let node): return node.params
+    case .thmOrAssumpDef(let node): return node.params
+    }
+  }
+
+  var isLeibniz: Bool {
+    get {
+      switch self {
+      case .opDef(let node): return node.isLeibniz
+      case .thmOrAssumpDef(let node): return node.isLeibniz
+      }
+    }
+    set {
+      switch self {
+      case .opDef(let node): node.isLeibniz = newValue
+      case .thmOrAssumpDef(let node): node.isLeibniz = newValue
+      }
+    }
+  }
+
+  var isLeibnizArg: [Bool]? {
+    get {
+      switch self {
+      case .opDef(let node): return node.isLeibnizArg
+      case .thmOrAssumpDef(let node): return node.isLeibnizArg
+      }
+    }
+    set {
+      switch self {
+      case .opDef(let node): node.isLeibnizArg = newValue
+      case .thmOrAssumpDef(let node): node.isLeibnizArg = newValue ?? []
+      }
+    }
+  }
+
+  var weights: [Int] {
+    get {
+      switch self {
+      case .opDef(let node): return node.weights
+      case .thmOrAssumpDef(let node): return node.weights
+      }
+    }
+    set {
+      switch self {
+      case .opDef(let node): node.weights = newValue
+      case .thmOrAssumpDef(let node): node.weights = newValue
+      }
+    }
+  }
+
+  var maxLevels: [Int] {
+    get {
+      switch self {
+      case .opDef(let node): return node.maxLevels
+      case .thmOrAssumpDef(let node): return node.maxLevels
+      }
+    }
+    set {
+      switch self {
+      case .opDef(let node): node.maxLevels = newValue
+      case .thmOrAssumpDef(let node): node.maxLevels = newValue
+      }
+    }
+  }
+
+  var minMaxLevel: [[Int]]? {
+    get {
+      switch self {
+      case .opDef(let node): return node.minMaxLevel
+      case .thmOrAssumpDef(let node): return node.minMaxLevel
+      }
+    }
+    set {
+      switch self {
+      case .opDef(let node): node.minMaxLevel = newValue
+      case .thmOrAssumpDef(let node): node.minMaxLevel = newValue ?? []
+      }
+    }
+  }
+
+  var opLevelCond: [[[Bool]]]? {
+    get {
+      switch self {
+      case .opDef(let node): return node.opLevelCond
+      case .thmOrAssumpDef(let node): return node.opLevelCond
+      }
+    }
+    set {
+      switch self {
+      case .opDef(let node): node.opLevelCond = newValue
+      case .thmOrAssumpDef(let node): node.opLevelCond = newValue ?? []
+      }
+    }
+  }
 }
 
 enum ExprNode {
