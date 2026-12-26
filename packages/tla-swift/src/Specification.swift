@@ -345,9 +345,7 @@ final class Specification {
     actionConstraints = try (config.names["ACTION_CONSTRAINT"] ?? []).compactMap {
       try find("action constraint", $0)
     }
-    postconditions = try (config.names["POSTCONDITION"] ?? []).compactMap {
-      try find("post condition", $0)
-    }
+    postconditions = []
     if let next { actions = evaluator.splitActions(next.expression, next.context, next.definition) }
     if let name = config["SYMMETRY"] { try applySymmetry(name) }
   }
@@ -371,8 +369,9 @@ final class Specification {
     }
     try set.normalize()
     for element in set.elements {
-      guard case .function = element else {
-        throw symmetryFailure("The symmetry values must be function records.")
+      switch element {
+      case .function, .record, .tuple: break
+      default: throw symmetryFailure("The symmetry values must be function records.")
       }
     }
     let permutedSets: [Expression]
@@ -385,11 +384,6 @@ final class Specification {
     }
     if permutedSets.count >= set.elements.count {
       warnSmallSymmetrySets(permutedSets)
-      if set.elements.isEmpty {
-        throw ConfigError(
-          Code.general,
-          "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.IllegalArgumentException\njava.lang.IllegalArgumentException")
-      }
       if !temporals.isEmpty || !impliedTemporals.isEmpty {
         EvaluationError.reporter.warn(Code.featureUnsupportedLivenessSymmetry, [])
       }
@@ -482,6 +476,17 @@ final class Specification {
       return "[" + bounds.joined(separator: ",") + "|->" + body + "]"
     default:
       return ""
+    }
+  }
+
+  func resolvePostconditions() throws {
+    guard postconditions.isEmpty else { return }
+    for name in config.names["POSTCONDITION"] ?? [] {
+      if let definition = try find("post condition", name) {
+        postconditions.append(definition)
+      } else {
+        throw ConfigError(Code.configIdMustNotBeConstant, "post condition", name)
+      }
     }
   }
 

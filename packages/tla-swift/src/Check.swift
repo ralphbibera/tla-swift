@@ -194,6 +194,16 @@ final class Checker {
       reporter.report(
         Code.initGenerated2, .none, [String(generatedCount), plural, String(entries.count)])
     }
+    if live == nil {
+      do {
+        try specification.resolvePostconditions()
+      } catch let error as ConfigError {
+        reporter.error(error.code, error.parameters)
+        return error.code
+      } catch {
+        return reportLiveError(error)
+      }
+    }
     guard !specification.actions.isEmpty else {
       guard entries.isEmpty else {
         reporter.error(Code.statesAndNoNextAction)
@@ -257,7 +267,19 @@ final class Checker {
     } catch {
       result = reportLiveError(error)
     }
-    if result == 0, let code = checkPostconditions() { result = code }
+    if result == 0 {
+      if live != nil {
+        do {
+          try specification.resolvePostconditions()
+        } catch let error as ConfigError {
+          reporter.error(error.code, error.parameters)
+          return error.code
+        } catch {
+          return reportLiveError(error)
+        }
+      }
+      if let code = checkPostconditions() { result = code }
+    }
     if result == 0, let code = checkPossible() { result = code }
     writeStateDump()
     if result == 0 {
