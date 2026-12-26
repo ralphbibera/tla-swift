@@ -189,10 +189,9 @@ final class Simulator {
         reportSummary()
       }
       reportProgress()
-      reportProgress()
-      reportSummary()
       return SimulationResult(
-        errorCode: 0, statistics: statistics, trace: visibleTrace(lastTrace))
+        errorCode: continuedFailures.first?.code ?? 0, statistics: statistics,
+        trace: visibleTrace(lastTrace))
     }
     if let failure = simulationFailure {
       _ = printFailure(failure)
@@ -332,6 +331,19 @@ final class Simulator {
             guard try self.holds(invariant, state) else {
               failure = SimulationFailure(
                 code: Code.invariantViolatedInitial,
+                trace: [
+                  SimulationNode(
+                    state: state, action: self.specification.initial.last, level: 1)
+                ],
+                parameters: [name, self.describe(state)], showsBehavior: false)
+              incomplete = state
+              return false
+            }
+          }
+          for (name, property) in self.specification.impliedInitials {
+            guard try self.holds(property, state) else {
+              failure = SimulationFailure(
+                code: Code.propertyViolatedInitial,
                 trace: [
                   SimulationNode(
                     state: state, action: self.specification.initial.last, level: 1)

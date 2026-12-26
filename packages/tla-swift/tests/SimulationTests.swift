@@ -299,7 +299,7 @@ final class SimulationTests: XCTestCase {
     XCTAssertEqual(values(result, "x", in: specification), [0, 1, 2, 3])
   }
 
-  func testContinueModeRunsAllTracesAndReturnsZero() throws {
+  func testContinueModeRunsAllTracesAndReportsTheFirstViolation() throws {
     let source = """
       ---- MODULE Sim ----
       EXTENDS Naturals
@@ -313,7 +313,7 @@ final class SimulationTests: XCTestCase {
       source, "INIT Init\nNEXT Next\nINVARIANT Inv",
       SimulationOptions(
         seed: 4, traceDepth: 5, traceLimit: 2, continuesAfterViolation: true))
-    XCTAssertEqual(result.errorCode, 0, output)
+    XCTAssertEqual(result.errorCode, 2110, output)
     XCTAssertEqual(output.components(separatedBy: "Invariant Inv is violated.").count - 1, 2)
     XCTAssertEqual(result.statistics.traces, 2)
   }
