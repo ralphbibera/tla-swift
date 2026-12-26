@@ -57,17 +57,19 @@ public final class Reporter {
     line(message)
   }
 
-  func wrap(_ code: Int, _ severity: Severity, _ text: String) -> String {
-    if isToolMode {
+  func wrap(_ code: Int, _ severity: Severity, _ text: String, tool: Bool = true) -> String {
+    if isToolMode && tool {
       return "@!@!@STARTMSG \(code):\(severity.rawValue) @!@!@\n\(text)\n@!@!@ENDMSG \(code) @!@!@"
     }
+    let prefix: String
     switch severity {
-    case .none: return text
-    case .error: return "Error: " + text
-    case .tlcBug: return "TLC Bug: " + text
-    case .warning: return "Warning: " + text
-    case .state: return "State " + text
+    case .none: prefix = ""
+    case .error: prefix = "Error: "
+    case .tlcBug: prefix = "TLC Bug: "
+    case .warning: prefix = "Warning: "
+    case .state: prefix = "State "
     }
+    return prefix + text + (severity == .error && isToolMode ? "\n--End Error." : "")
   }
 
   static var timestamp: String {

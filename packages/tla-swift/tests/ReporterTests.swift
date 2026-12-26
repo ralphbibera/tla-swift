@@ -25,6 +25,17 @@ final class ReporterTests: XCTestCase {
       "@!@!@STARTMSG 2141:3 @!@!@\nTuple field name 1 is not an integer.\n@!@!@ENDMSG 2141 @!@!@\n")
   }
 
+  func testPlainRenderingUnderToolGlobalAddsEndError() {
+    let reporter = Reporter { _ in }
+    reporter.isToolMode = true
+    XCTAssertEqual(
+      reporter.wrap(Code.invariantViolatedBehavior, .error, "broken", tool: false),
+      "Error: broken\n--End Error.")
+    XCTAssertEqual(
+      reporter.wrap(Code.invariantViolatedBehavior, .error, "broken"),
+      "@!@!@STARTMSG 2110:1 @!@!@\nbroken\n@!@!@ENDMSG 2110 @!@!@")
+  }
+
   func testWarningAsErrorUsesErrorSeverityAndCallback() {
     var output = ""
     var fatal: Int?
