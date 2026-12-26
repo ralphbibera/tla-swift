@@ -54,6 +54,35 @@ extension TraceExport {
     return record.names.map(\.text)
   }
 
+  private func actionSignature(_ action: Action?) -> String {
+    let name = action?.definition?.name ?? "UnnamedAction"
+    guard let definition = action?.definition else { return name }
+    var parameters: [String] = []
+    for parameter in definition.parameters {
+      guard case .value(let value)? = action?.context?.lookup(parameter) else { continue }
+      parameters.append(value.description)
+    }
+    return parameters.isEmpty ? name : "\(name)(\(parameters.joined(separator: ", ")))"
+  }
+
+  /// The module written by CommunityModules' `_TLCActionTrace`.
+  func tlcActionText(path: String) throws -> String {
+    let moduleName = traceModuleName(path)
+    let entries = traceActionEntries
+    let disjuncts = entries.map { entry in
+      "\\/ \(entry.sourceLevel) = _idx /\\ \(actionSignature(entry.action))\n"
+    }.joined()
+    return "---- MODULE \(moduleName) ----\n"
+      + "\(traceExtends)\n\n"
+      + "_length == \(entries.count)\n\n"
+      + "_next(_idx) ==\n"
+      + disjuncts
+      + "\n"
+      + "_actionConstraint ==\n"
+      + "_next(LET T == INSTANCE TLC IN T!TLCGet(\"level\"))\n"
+      + "\n===="
+  }
+
   /// The module written by CommunityModules' `_TLCTESpec`.
   func tlcTESpecText(path: String) throws -> String {
     let moduleName = traceModuleName(path)

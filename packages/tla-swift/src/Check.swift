@@ -1458,7 +1458,8 @@ final class Checker {
     let traceSteps = steps.map { TraceExportStep(state: $0.0, action: $0.1) }
     for request in options.traceExports {
       let format = request.format.lowercased()
-      guard ["json", "dot", "tlc", "tla", "tlcplain", "tlctespec"].contains(format) else { continue }
+      guard ["json", "dot", "tlc", "tla", "tlcplain", "tlctespec", "tlcaction"].contains(format)
+      else { continue }
       do {
         let export = TraceExport(
           module: specification.module, steps: traceSteps,
@@ -1486,7 +1487,8 @@ final class Checker {
           case "dot": text = try export.dot()
           case "tla": text = try export.tlaText(path: request.path)
           case "tlcplain": text = try export.tlcPlainText(path: request.path)
-          default: text = try export.tlcTESpecText(path: request.path)
+          case "tlctespec": text = try export.tlcTESpecText(path: request.path)
+          default: text = try export.tlcActionText(path: request.path)
           }
           try text.write(to: url, atomically: true, encoding: .utf8)
         }
