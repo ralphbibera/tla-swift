@@ -228,7 +228,11 @@ final class Resolver {
       module.assumptions.append((name?.name, expression, isAxiom))
       if let name {
         try declareNamed(name, expression, location)
-        if let symbol = scope.symbols[name.name] { module.definitions.append(symbol) }
+        if let symbol = scope.symbols[name.name],
+          !module.definitions.contains(where: { $0 === symbol })
+        {
+          module.definitions.append(symbol)
+        }
       }
     case .theorem(let name, let expression, let location):
       guard let expression else { return }
@@ -237,8 +241,12 @@ final class Resolver {
       if let name {
         try declareNamed(name, expression, location)
         if let symbol = scope.symbols[name.name] {
-          module.theorems.append((name.name, symbol))
-          module.definitions.append(symbol)
+          if !module.theorems.contains(where: { $0.symbol === symbol }) {
+            module.theorems.append((name.name, symbol))
+          }
+          if !module.definitions.contains(where: { $0 === symbol }) {
+            module.definitions.append(symbol)
+          }
         }
       }
     case .module(let syntax):
@@ -253,7 +261,15 @@ final class Resolver {
   private func declareNamed(
     _ name: Identifier, _ expression: Expression, _ location: Location
   ) throws {
-    let symbol = Symbol(name.name, .definition, at: name.location)
+    if let existing = scope.find(name.name), existing.kind == .definition {
+      loader.addWarning(
+        SemanticWarning(
+          message:
+            "Multiple declarations or definitions for symbol \(name.name).  \nThis duplicates the one at \(existing.location).",
+          location: location))
+      return
+    }
+    let symbol = Symbol(name.name, .definition, at: location)
     symbol.definition = OperatorDefinition(
       name: name.name, parameters: [], body: expression, location: location, module: moduleName,
       isLocal: false)
@@ -353,6 +369,7 @@ final class Resolver {
         let own = Symbol(syntax.name.name, .parameter, at: syntax.name.location)
         scope.symbols[own.name] = own
         try resolve(body)
+        try validateValueContexts(body)
         if uses(own, in: expression) {
           body.operation = .recursiveFunction
           body.symbol = own
@@ -364,9 +381,34 @@ final class Resolver {
         throw SemanticError(message: "Unexpected INSTANCE", location: syntax.location)
       }
       try resolve(body)
+      try validateValueContexts(body)
       return OperatorDefinition(
         name: syntax.name.name, parameters: parameters, body: body, location: syntax.location,
         module: moduleName, isLocal: syntax.isLocal)
+    }
+  }
+
+  private func validateValueContexts(_ expression: Expression) throws {
+    if expression.operation == .operatorArgument {
+      let name = expression.symbol?.name ?? ""
+      let arity = expression.symbol?.arity ?? 0
+      throw SemanticError(
+        message: "The operator \(name) requires \(arity) arguments.",
+        location: expression.location)
+    }
+    let parameters = expression.operation == .apply
+      ? (expression.symbol?.definition?.parameters ?? []) : []
+    for (index, argument) in expression.arguments.enumerated() {
+      if index < parameters.count && parameters[index].arity > 0 { continue }
+      try validateValueContexts(argument)
+    }
+    for bound in expression.bounds {
+      if let domain = bound.domain { try validateValueContexts(domain) }
+    }
+    if let other = expression.other { try validateValueContexts(other) }
+    for update in expression.updates {
+      for path in update.path { try validateValueContexts(path) }
+      try validateValueContexts(update.value)
     }
   }
 
@@ -519,6 +561,28 @@ final class Resolver {
       }
       return
     case .except: return try resolveExcept(expression)
+    case .functionApply:
+      for argument in expression.arguments { try resolve(argument) }
+      if let function = expression.arguments.first, let symbol = function.symbol,
+        let definition = symbol.definition,
+        definition.body.operation == .function || definition.body.operation == .recursiveFunction
+      {
+        let expected = definition.body.bounds.count
+        let supplied: Int
+        if expression.arguments.count > 1 {
+          let argument = expression.arguments[1]
+          supplied = argument.operation == .tuple ? argument.arguments.count : 1
+        } else {
+          supplied = 0
+        }
+        if expected != supplied {
+          throw SemanticError(
+            message:
+              "Function '\(symbol.name)' is defined with \(expected) parameters, but is applied to \(supplied) arguments.",
+            location: expression.location)
+        }
+      }
+      return
     default: break
     }
     if expression.bounds.isEmpty {
@@ -652,8 +716,35 @@ final class Resolver {
         location: expression.location)
     }
     let parameters = symbol.definition?.parameters ?? []
-    expression.arguments = arguments.enumerated().map { index, argument in
-      index < parameters.count ? asArgument(argument, for: parameters[index]) : argument
+    expression.arguments = try arguments.enumerated().map { index, argument in
+      guard index < parameters.count else { return argument }
+      let parameter = parameters[index]
+      let converted = asArgument(argument, for: parameter)
+      if parameter.arity > 0 {
+        let supplied = converted.operation == .operatorArgument
+          ? (converted.symbol?.arity ?? 0) : 0
+        if converted.operation != .operatorArgument {
+          throw SemanticError(
+            message: "Expected arity \(parameter.arity) but found operator of arity 0.",
+            location: argument.location)
+        }
+        let hasHigherOrder = converted.symbol?.definition?.parameters.contains {
+          $0.arity > 0
+        } ?? false
+        if supplied != parameter.arity || hasHigherOrder {
+          throw SemanticError(
+            message:
+              "Argument number \(index + 1) to operator '\(symbol.name)' \nshould be a \(parameter.arity)-parameter operator.",
+            location: expression.location)
+        }
+      } else if converted.operation == .operatorArgument {
+        let operatorName = converted.symbol?.name ?? ""
+        let arity = converted.symbol?.arity ?? 0
+        throw SemanticError(
+          message: "The operator \(operatorName) requires \(arity) arguments.",
+          location: argument.location)
+      }
+      return converted
     }
   }
 
