@@ -106,6 +106,14 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
   }
 
+  func testGeneratesSimpleProof() throws {
+    let source = "---- MODULE M ----\nTHEOREM TRUE\nPROOF OBVIOUS\n====\n"
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertEqual(specification.root.name, "M")
+    XCTAssertFalse(specification.root.topLevel.isEmpty)
+  }
+
   func testDuplicateSymbolReportsConflict() {
     let (generation, messages) = generation()
     let location = SanyLocation(
