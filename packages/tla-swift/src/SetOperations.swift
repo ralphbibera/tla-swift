@@ -788,7 +788,7 @@ extension Value {
   }
 
   private func reduceUnion(_ other: Value) throws -> Value {
-    let elements = try enumerate()
+    let elements = try writtenElements()
     if elements.isEmpty { return other }
     guard other.isReducible else { return .union(PairSet(self, other)) }
     var combined = elements
@@ -811,7 +811,13 @@ extension Value {
     let isNormalized: Bool
     if case .set(let set) = self { isNormalized = set.isNormalized } else { isNormalized = true }
     return .set(
-      EnumeratedSet(try enumerate().filter(isIncluded), isNormalized: isNormalized))
+      EnumeratedSet(try writtenElements().filter(isIncluded), isNormalized: isNormalized))
+  }
+
+  /// The elements as TLC's SetEnumValue.cup, cap and diff read them: written order, not normalized.
+  private func writtenElements() throws -> [Value] {
+    if case .set(let set) = self { return set.elements }
+    return try enumerate()
   }
 
   func flatten() throws -> Value {

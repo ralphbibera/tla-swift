@@ -70,4 +70,12 @@ final class SetOperationsTests: XCTestCase {
     XCTAssertNotEqual(result.code, 0)
     XCTAssertTrue(result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
   }
+
+  func testUnionReadsTheEnumeratedSideBeforeAnyIsTested() {
+    let result = run("ASSUME \"q\" \\in Any \\cup {1}")
+    XCTAssertNotEqual(result.code, 0)
+    XCTAssertTrue(
+      result.output.contains("Attempted to check equality of integer 1 with non-integer"),
+      result.output)
+  }
 }
