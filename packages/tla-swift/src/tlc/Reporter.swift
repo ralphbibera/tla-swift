@@ -31,6 +31,10 @@ public final class Reporter {
     line(wrap(code, .error, format(code, parameters)))
   }
 
+  public func commandLineError(_ message: String) {
+    line(wrap(Code.wrongCommandlineParamsTLC, .error, format(Code.wrongCommandlineParamsTLC, [message])))
+  }
+
   func warn(_ code: Int, _ parameters: [String] = []) {
     guard showsWarnings else { return }
     let text = format(code, parameters)

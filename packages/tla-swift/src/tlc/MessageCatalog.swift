@@ -180,6 +180,7 @@ enum Code {
   static let temporalPropertyViolated = 2116
   static let backToState = 2122
   static let checkParamUnrecognized = 3113
+  static let wrongCommandlineParamsTLC = 1102
   static let valueAssertFailed = 2132
   static let liveCannotHandleFormula = 2213
   static let starting = 2185
@@ -211,6 +212,7 @@ enum Code {
 
 enum MessageCatalog {
   static let templates: [Int: String] = [
+    Code.wrongCommandlineParamsTLC: "%1%\nUsage: java tlc2.TLC [-help] [-option] inputfile",
     Code.systemOutOfMemory: """
       Java ran out of memory.  Running Java with a larger memory allocation
       pool (heap) may fix this.  But it won't help if some state has an enormous
