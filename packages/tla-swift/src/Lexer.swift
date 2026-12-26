@@ -241,7 +241,7 @@ struct Lexer {
     var hasSeenModule = false
     while index < characters.count {
       if depth == 0 && tokens.last?.kind != .separator {
-        if hasSeenModule || !skipToModuleHeader() { break }
+        if !skipToModuleHeader() { break }
         hasSeenModule = true
       }
       guard let character = peek() else { break }

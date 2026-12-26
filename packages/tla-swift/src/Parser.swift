@@ -189,7 +189,11 @@ struct Parser {
 
   private mutating func parseModules() throws -> [ModuleSyntax] {
     guard token.kind == .separator else { return try fail("---- (beginning of module)") }
-    return [try parseModule()]
+    var modules = [try parseModule()]
+    while index < tokens.count, token.kind == .separator, next.text == "MODULE" {
+      modules.append(try parseModule())
+    }
+    return modules
   }
 
   private mutating func parseModule() throws -> ModuleSyntax {
