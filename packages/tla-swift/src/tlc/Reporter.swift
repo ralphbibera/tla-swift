@@ -319,7 +319,7 @@ enum ExitStatus {
     case 0: return 0
     case Code.liveFormulaTautology: return 77
     case Code.stateNotCompletelySpecifiedNext, Code.statesAndNoNextAction, Code.nestedExpression,
-      Code.fingerprintException:
+      Code.fingerprintException, Code.moduleCompareValue:
       return 75
     case Code.invariantEvaluationFailed, Code.invariantViolatedLevel: return 76
     case Code.invariantViolatedInitial, Code.invariantViolatedBehavior: return 12
