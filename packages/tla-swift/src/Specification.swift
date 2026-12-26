@@ -343,7 +343,7 @@ final class Specification {
       throw ConfigError(Code.specificationFeaturesTemporalQuantifier)
     case .always:
       let body = formula.arguments[0]
-      if getLevel(body, inner) <= .state {
+      if body.operation != .letIn, getLevel(body, inner) <= .state {
         throw ConfigError(Code.liveCannotHandleFormula, body.location.description)
       }
       guard case .formula(let action, let actionContext, _) = try unfold(body, inner, nil),

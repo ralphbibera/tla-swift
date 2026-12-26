@@ -27,12 +27,15 @@ final class Checker {
   private let reporter: Reporter
   private var seen: [UInt64: Int] = [:]
   private var entries: [Entry] = []
+  private var transitions: [[LiveStep]] = []
+  private let specName: String?
   private var position = 0
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var level = 1
 
-  init(_ specification: Specification, _ options: CheckOptions, _ reporter: Reporter) {
+  init(_ specification: Specification, _ options: CheckOptions, _ reporter: Reporter, specName: String? = nil) {
+    self.specName = specName
     self.specification = specification
     evaluator = specification.evaluator
     self.options = options
@@ -41,6 +44,18 @@ final class Checker {
 
   /// Returns the code of the error found, or 0.
   func run() -> Int {
+    let live: Liveness?
+    do {
+      live = specification.impliedTemporals.isEmpty ? nil : try Liveness(specification)
+      if let live {
+        reporter.report(Code.liveImplied, .none, [String(live.branches)])
+        if !specification.constraints.isEmpty || !specification.actionConstraints.isEmpty {
+          reporter.warn(Code.featureLivenessConstraints, [])
+        }
+      }
+    } catch {
+      return reportLiveError(error)
+    }
     if let code = checkAssumptions() { return code }
     reporter.report(Code.computingInit)
     do {
@@ -72,13 +87,15 @@ final class Checker {
         position += 1
         level = max(level, entries[index].level)
         let before = entries.count
+        if live != nil { transitions.append([LiveStep(index, nil)]) }
         try expand(index)
         outDegrees[entries.count - before, default: 0] += 1
       }
+      if let live { result = try checkLiveness(live) }
     } catch let stop as Stop {
       result = stop.code
     } catch {
-      result = Code.general
+      result = reportLiveError(error)
     }
     if result == 0, let code = checkPostconditions() { result = code }
     if result == 0 { reportSuccess() } else { reportSummary() }
@@ -278,6 +295,9 @@ final class Checker {
         newIndex = entries.count
         seen[fingerprint] = newIndex
       }
+      if !transitions.isEmpty, let target = seen[fingerprint], target != index {
+        transitions[index].append(LiveStep(target, action))
+      }
     }
     if isUnseen {
       try check(
@@ -346,6 +366,50 @@ final class Checker {
   }
 
   // MARK: Output
+
+  private func reportLiveError(_ error: Error) -> Int {
+    if let error = error as? ConfigError {
+      reporter.error(error.code, error.parameters)
+      return error.code
+    }
+    reporter.error(Code.general, [Self.describe(error)])
+    return Code.general
+  }
+
+  private func checkLiveness(_ live: Liveness) throws -> Int {
+    let prefix = live.branches > 1 ? "\(live.branches) branches of " : ""
+    reporter.report(Code.checkingTemporalProperties, .none, ["complete", String(entries.count * live.branches), prefix])
+    let start = Date()
+    defer {
+      reporter.report(Code.checkingTemporalPropertiesEnd, .none, ["\(Int(-start.timeIntervalSinceNow * 1000))ms"])
+    }
+    let initial = entries.indices.filter { entries[$0].predecessor == nil }
+    guard let witness = try live.check(entries.map(\.state), transitions, initial) else { return 0 }
+    reporter.error(Code.temporalPropertyViolated, witness.names)
+    reporter.error(Code.counterExample)
+    for (index, step) in witness.path.dropLast().enumerated() {
+      let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      reporter.report(Code.statePrint2, .state, [String(index + 1), label, describe(entries[step.state].state)])
+    }
+    if let action = witness.path.last?.action {
+      reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])
+    } else {
+      reporter.report(Code.statePrint3, .state, [String(witness.path.count)])
+      if specification.temporals.isEmpty {
+        if let specName, let definition = specification.module.definitions.first(where: { $0.name == specName })?.definition {
+          reporter.warn(Code.configNoFairnessButLiveProperty, [specName, definition.location.description])
+        } else if specName == nil {
+          reporter.warn(Code.configNoSpecButProperty, [])
+        }
+      }
+    }
+    if specification.temporals.isEmpty,
+      witness.names.allSatisfy({ live.isSafety($0) })
+    {
+      return Code.invariantViolatedBehavior
+    }
+    return Code.temporalPropertyViolated
+  }
 
   private func reportIncomplete(_ state: State, _ action: Action) {
     let missing = specification.module.variables.filter { state[$0] == nil }.map(\.name)
@@ -426,11 +490,7 @@ public enum ModelChecker {
       let module = try loader.load(name)
       reporter.report(Code.starting)
       let specification = try Specification(module: module, config: config)
-      guard specification.temporals.isEmpty, specification.impliedTemporals.isEmpty else {
-        reporter.line("tla-swift does not check temporal properties yet.")
-        return 255
-      }
-      return ExitStatus.get(for: Checker(specification, options, reporter).run())
+      return ExitStatus.get(for: Checker(specification, options, reporter, specName: config["SPECIFICATION"]).run())
     } catch let error as ConfigError {
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)

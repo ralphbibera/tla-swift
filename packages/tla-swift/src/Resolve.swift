@@ -487,6 +487,9 @@ final class Resolver {
       return
     }
     guard let symbol = scope.find(name) else {
+      if arguments.isEmpty, let selected = subexpression(expression) {
+        return try adopt(selected, into: expression)
+      }
       if let operation = Operation.builtins[name], arguments.isEmpty {
         return try resolveBuiltinArgument(expression, name, operation)
       }
@@ -509,6 +512,44 @@ final class Resolver {
     expression.arguments = arguments.enumerated().map { index, argument in
       index < parameters.count ? asArgument(argument, for: parameters[index]) : argument
     }
+  }
+
+
+  private func subexpression(_ expression: Expression) -> Expression? {
+    guard expression.parts.count > 1, let part = expression.parts.last,
+      let index = Int(part.name), index > 0
+    else { return nil }
+    let base = expression.parts.dropLast().map(\.name).joined(separator: "!")
+    guard let symbol = scope.find(base), symbol.arity == 0,
+      let body = symbol.definition?.body
+    else { return nil }
+    let elements: [Expression]
+    switch body.operation {
+    case .and, .conjunctionList, .or, .disjunctionList:
+      elements = body.arguments
+    default:
+      return nil
+    }
+    return index <= elements.count ? elements[index - 1] : nil
+  }
+
+  private func adopt(_ source: Expression, into target: Expression) throws {
+    target.operation = source.operation
+    target.arguments = source.arguments
+    target.symbol = source.symbol
+    target.text = source.text
+    target.parts = source.parts
+    target.bounds = source.bounds
+    target.fields = source.fields
+    target.fieldValues = source.fieldValues
+    target.updates = source.updates
+    target.caseLocations = source.caseLocations
+    target.other = source.other
+    target.units = source.units
+    target.definedSymbols = source.definedSymbols
+    target.substitutions = source.substitutions
+    target.value = source.value
+    target.level = source.level
   }
 
   /// Wraps a built-in operator passed by name, as in `Reduce(\cup, S)`, in a definition.

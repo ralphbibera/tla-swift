@@ -735,13 +735,13 @@ struct Parser {
     return finish(expression, from: start)
   }
 
-  private mutating func parseName(_ start: Token) throws -> Operand {
+  private mutating func parseName(_ start: Token, fair: Bool = false) throws -> Operand {
     guard !Self.reserved.contains(start.text) else { return try fail() }
     let expression = Expression(.name, at: .unknown)
     index += 1
     var part = NamePart(name: start.text, arguments: [], location: locate(start))
     while true {
-      if isAt("("), part.arguments.isEmpty {
+      if !fair, isAt("("), part.arguments.isEmpty {
         index += 1
         part.arguments = try parseCommaList { try $0.parseArgument() }
         try take(")")
@@ -817,7 +817,7 @@ struct Parser {
       return finish(expression, from: start)
     case "WF_", "SF_":
       index += 1
-      let subscript_ = try parseSubscript()
+      let subscript_ = token.kind == .identifier ? try parseName(token, fair: true).expression : try parseSubscript()
       try take("(")
       let action = try parseExpression()
       try take(")")
