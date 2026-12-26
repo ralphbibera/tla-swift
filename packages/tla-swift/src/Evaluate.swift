@@ -17,7 +17,6 @@ extension Expression {
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
   private static let maximumDepth = 60_000
-<<<<<<< HEAD
 #if os(macOS)
   private let stackLimit = UInt(bitPattern: pthread_get_stackaddr_np(pthread_self()))
     - UInt(pthread_get_stacksize_np(pthread_self()))
@@ -33,9 +32,7 @@ final class Evaluator {
     return true
 #endif
   }
-=======
   var coverage: Coverage?
->>>>>>> ea6ffce (Report TLC module coverage with -coverage)
 
   /// The expressions around the first error, from the outermost, while tracing.
   private(set) var trace: [Location] = []
