@@ -38,8 +38,6 @@ TLCGetAndSet(key, Op(_,_), val, defaultVal) ==
 
 (* HERE BE DRAGONS! The operators below are experimental! You will probably not need them! *)
 
-Trace ==
-    <<>>
 CounterExample ==
     (****************************************************************************)
     (* In the scope of POSTCONDITION, the operator CounterExample is equivalent *)
