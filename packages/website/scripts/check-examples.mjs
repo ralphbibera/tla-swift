@@ -174,6 +174,7 @@ for (const file of docs) {
           env[part] = unnamedSource.body;
           lastName = part;
           unnamedSource = null;
+          break;
         }
       }
     }
