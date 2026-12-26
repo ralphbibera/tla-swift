@@ -192,6 +192,60 @@ final class Checker {
     return try body()
   }
 
+  private func specificationValue() -> Value {
+    func locationValue(_ location: Location) -> Value {
+      .record(
+        RecordValue(
+          names: [
+            "beginLine", "beginColumn", "endLine", "endColumn", "module",
+          ].map(InternedString.get),
+          values: [
+            .integer(Int32(location.beginLine)), .integer(Int32(location.beginColumn)),
+            .integer(Int32(location.endLine)), .integer(Int32(location.endColumn)),
+            .string(location.module),
+          ], isNormalized: false))
+    }
+    func actionRecords(_ actions: [(name: String, action: Action)]) -> Value {
+      records(actions.map { ($0.name, $0.action.expression.location) })
+    }
+    func records(_ pairs: [(String, Location)]) -> Value {
+      .set(
+        EnumeratedSet(
+          pairs.map { name, location in
+            .record(
+              RecordValue(
+                names: [InternedString.get("name"), InternedString.get("location")],
+                values: [.string(name), locationValue(location)], isNormalized: false))
+          }, isNormalized: true))
+    }
+    let initial = specification.initial.map { action in
+      (action.name ?? action.definition?.name ?? "Initial predicate", action.expression.location)
+    }
+    let actions = specification.actions.map { action in
+      (action.name ?? action.definition?.name ?? "Action", action.expression.location)
+    }
+    let variables = specification.module.variables.map { ($0.name, $0.location) }
+    func constraintRecords(_ definitions: [OperatorDefinition]) -> Value {
+      records(definitions.map { ($0.name, $0.location) })
+    }
+    let fields: [(String, Value)] = [
+      ("impliedinits", actionRecords(specification.impliedInitials)),
+      ("impliedactions", actionRecords(specification.impliedActions)),
+      ("invariants", actionRecords(specification.invariants)),
+      ("impliedtemporals", actionRecords(specification.impliedTemporals)),
+      ("temporals", actionRecords(specification.temporals)),
+      ("actions", records(actions)),
+      ("inits", records(initial)),
+      ("variables", records(variables)),
+      ("actionconstraints", constraintRecords(specification.actionConstraints)),
+      ("constraints", constraintRecords(specification.constraints)),
+    ]
+    return .record(
+      RecordValue(
+        names: fields.map { InternedString.get($0.0) }, values: fields.map(\.1),
+        isNormalized: false))
+  }
+
   private func fields(_ state: State) -> [(String, Value)] {
     specification.module.variables.compactMap { variable in
       state[variable].map { (variable.name, $0) }
@@ -251,6 +305,7 @@ final class Checker {
     session.trace = []
     session.stateFields = []
     session.tlcCache = [:]
+    session.specificationRecord = specificationValue()
     let live: Liveness?
     do {
       live = specification.impliedTemporals.isEmpty

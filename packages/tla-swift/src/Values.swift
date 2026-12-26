@@ -42,6 +42,7 @@ final class CheckSession: @unchecked Sendable {
   var stateFields: [(String, Value)] = []
   var tlcCache: [String: Value] = [:]
   var counterexampleRecord: RecordValue?
+  var specificationRecord: Value?
 
   var expandValues = true
   var userFile: String?

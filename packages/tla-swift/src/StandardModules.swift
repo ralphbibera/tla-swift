@@ -517,6 +517,8 @@ enum StandardModules {
       let domain = keys.map { Value.string($0) }
       let values = keys.map { registerTuple(session.namedRegisters[$0]!) }
       return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
+    case "spec":
+      return session.specificationRecord ?? .emptyTuple
     case "action":
       return recorded([
         ("name", .string("UnnamedAction")),
