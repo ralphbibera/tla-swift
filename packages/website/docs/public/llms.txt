@@ -19,7 +19,7 @@ Every page of the docs as Markdown.
 - [Limits](https://ralphbibera.github.io/tla-swift/limits.md): A passing run leaves four things unsaid. This page covers bugs outside the bounds, models too large to search, code TLA-swift doesn't translate, and rules you never wrote down.
 - [Checking TLA+ files](https://ralphbibera.github.io/tla-swift/checking-tla.md): The same `tla` command checks a TLA+ module with a TLC configuration file. This page writes a small module, checks it, breaks its invariant, and reaches a deadlock.
 - [Proving](https://ralphbibera.github.io/tla-swift/proving.md): Not written yet.
-- [TLC compatibility](https://ralphbibera.github.io/tla-swift/tlc-compatibility.md): Not written yet.
+- [TLC compatibility](https://ralphbibera.github.io/tla-swift/tlc-compatibility.md): TLA-swift is a Swift port of tla-ts, which ports TLC, SANY and tlapm. It aims for the same results and output as those tools, but it is still in progress and does not match them in every case. This pa
 - [Coding agents](https://ralphbibera.github.io/tla-swift/coding-agents.md): Not written yet.
 - [Finding a race](https://ralphbibera.github.io/tla-swift/finding-a-race.md): This guide models a check-then-act race, where two clients read a balance and then write it back. You run TLA-swift to get the interleaving that loses a deposit, then fix the write and run it again.
 - [Continuous integration](https://ralphbibera.github.io/tla-swift/continuous-integration.md): Not written yet.
