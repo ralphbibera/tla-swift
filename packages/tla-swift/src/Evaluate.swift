@@ -217,6 +217,22 @@ final class Evaluator {
     guard let symbol = expression.symbol else {
       throw EvaluationError("Attempted to evaluate an expression that cannot be evaluated.\n\(expression.location)")
     }
+    if symbol.name == "TLCGet", expression.arguments.count == 1 {
+      let argument = try evaluate(expression.arguments[0], context, state, next, control)
+      if case .string(let key) = argument, key.text == "level" {
+        let current = CheckSession.current
+        if current.isSimulation { return .integer(Int32(current.level)) }
+        return .integer(Int32(traceLevel ?? 0))
+      }
+      if case .string(let key) = argument, key.text == "config" {
+        if let simulation = CheckSession.current.simulationConfigValue { return simulation }
+        return .record(
+          RecordValue(
+            names: [InternedString.get("mode")],
+            values: [.string(InternedString.get("bfs"))],
+            isNormalized: true))
+      }
+    }
     if symbol.name == "Trace", expression.arguments.isEmpty {
       return try evaluateTrace()
     }
@@ -237,6 +253,9 @@ final class Evaluator {
       }
       if definition.module == "TLCExt" && definition.name == "TLCEvalDefinition" {
         return try evaluateTlcDefinition(expression, context, state, next, control)
+      }
+      if definition.module == "TLCExt" && definition.name == "TLCDefer" {
+        return try evaluateTlcDefer(expression, context, state, next, control)
       }
       if definition.module == "TLC" && definition.name == "TLCEval" {
         return try evaluateTlcEval(expression, context, state, next, control)
@@ -360,6 +379,21 @@ final class Evaluator {
 
   private func tlcExtMethod(_ name: String) -> String {
     "public static tlc2.value.impl.Value tlc2.module.TLCExt.\(name)(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)"
+  }
+
+  private func evaluateTlcDefer(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    if let argument = expression.arguments.first {
+      let evaluator = self
+      let capturedState = state
+      _ = next
+      CheckSession.current.pendingDeferred = { chosen in
+        _ = try evaluator.evaluate(argument, context, capturedState, chosen, control)
+      }
+    }
+    return .bool(true)
   }
 
   private func evaluateTlcCache(

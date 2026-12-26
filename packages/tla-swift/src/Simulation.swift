@@ -210,8 +210,44 @@ final class Simulator {
     scheduler = SimulationScheduler(
       kind: options.scheduler, actions: specification.actions, evaluator: evaluator,
       reward: specification.rlReward)
-    CheckSession.current.reseedRandomByState = false
-    CheckSession.current.configMode = options.mode
+    let session = CheckSession.current
+    session.reseedRandomByState = false
+    session.configMode = options.mode
+    session.shouldStop = false
+    session.isStopped = false
+    session.currentAction = nil
+    session.pendingDeferred = nil
+    session.isSimulation = true
+    session.checkDeadlock = options.checksDeadlock
+    let fieldOrder = [
+      "behavior", "install", "mode", "deadlock", "seed", "worker", "traces", "id", "actions",
+      "duration", "generated", "distinct", "retries", "distinctvalues", "depth", "aril",
+      "sched", "levelmean", "levelvariance",
+    ]
+    for field in fieldOrder { _ = InternedString.get(field) }
+    let depth = options.traceDepth == -1 || options.traceDepth == Int(Int32.max)
+      ? -1 : options.traceDepth
+    let traces = Int32(truncatingIfNeeded: options.traceLimit)
+    let fields: [(String, Value)] = [
+      ("install", .string("unknown")),
+      ("mode", .string(options.mode)),
+      ("deadlock", .bool(options.checksDeadlock)),
+      ("seed", .string(String(options.seed))),
+      ("worker", .integer(1)),
+      ("traces", .integer(traces)),
+      ("depth", .integer(Int32(depth))),
+      ("aril", .string(String(options.aril))),
+      ("sched", .string(options.scheduler)),
+    ]
+    session.simulationConfigValue = .record(
+      RecordValue(
+        names: fields.map { InternedString.get($0.0) }, values: fields.map(\.1),
+        isNormalized: false))
+    session.simulationBehaviorActions = []
+    session.simulationTraces = 0
+    session.simulationLevelMean = 0
+    session.simulationLevelVariance = 0
+    session.counterexampleRecord = nil
   }
 
   func run() -> SimulationResult {
@@ -250,6 +286,15 @@ final class Simulator {
       reporter.report(Code.computingInitProgress, .none, [String(statistics.generatedStates)])
     }
     if let initialFailure {
+      do {
+        try specification.resolvePostconditions()
+      } catch let error as ConfigError {
+        reporter.error(error.code, error.parameters)
+        return SimulationResult(errorCode: error.code, statistics: statistics, trace: [])
+      } catch {
+        reporter.error(Code.general, [Self.describe(error)])
+        return SimulationResult(errorCode: Code.general, statistics: statistics, trace: [])
+      }
       let result = finishInitial(initialFailure)
       if initEvaluationError {
         reportProgress(number: 0)
@@ -269,6 +314,15 @@ final class Simulator {
           showsBehavior: false))
     }
     reporter.report(Code.initGenerated1, .none, [String(initials.count), ""])
+    do {
+      try specification.resolvePostconditions()
+    } catch let error as ConfigError {
+      reporter.error(error.code, error.parameters)
+      return SimulationResult(errorCode: error.code, statistics: statistics, trace: [])
+    } catch {
+      reporter.error(Code.general, [Self.describe(error)])
+      return SimulationResult(errorCode: Code.general, statistics: statistics, trace: [])
+    }
     if let name = options.constantPostconditions.first {
       return finishInitial(
         SimulationFailure(
@@ -292,6 +346,13 @@ final class Simulator {
     var more = true
     while more {
       statistics.traces += 1
+      let session = CheckSession.current
+      session.simulationTraces = statistics.traces
+      session.diameter = statistics.traces
+      session.generated = statistics.generatedStates
+      session.simulationLevelMean = Int(statistics.levelMean)
+      session.simulationLevelVariance = Int(
+        statistics.levelM2 / Double(max(statistics.traces, 1)))
       switch simulateTrace(
         initials: initials, initialAction: initialAction, random: &random, maxDepth: maxDepth)
       {
@@ -350,12 +411,14 @@ final class Simulator {
       }
       reportProgress(number: progress)
       reportSummary()
+      setCounterexample(failure.trace)
       let postcondition = checkPostconditions()
       reportProgress(number: progress)
       let code = postcondition.map { combine(failure.code, $0) } ?? failure.code
       return SimulationResult(
         errorCode: code, statistics: statistics, trace: visibleTrace(lastTrace))
     }
+    setCounterexample(lastTrace)
     if let postcondition = checkPostconditions() {
       reportProgress()
       return SimulationResult(
@@ -469,6 +532,7 @@ final class Simulator {
 
   private func finishInitial(_ failure: SimulationFailure) -> SimulationResult {
     let trace = printFailure(failure)
+    setCounterexample(failure.trace)
     _ = checkPostconditions()
     return SimulationResult(errorCode: failure.code, statistics: statistics, trace: trace)
   }
@@ -481,6 +545,10 @@ final class Simulator {
     var initials: [State] = []
     var failure: SimulationFailure?
     var incomplete: State?
+    let savedAction = CheckSession.current.currentAction
+    CheckSession.current.currentAction = specification.initial.last
+    CheckSession.current.level = 1
+    defer { CheckSession.current.currentAction = savedAction }
     do {
       try evaluator.forEachInitialState(
         specification.initial, variableCount: specification.module.variables.count
@@ -564,7 +632,132 @@ final class Simulator {
   }
 
 
+  private func aliasOutput(
+    _ state: State, _ next: State?
+  ) -> (fields: [(String, Value)], format: String?)? {
+    guard specification.aliasName != nil,
+      let definition = try? specification.traceAliasDefinition()
+    else { return nil }
+    let value: Value
+    do {
+      value = try evaluator.evaluate(definition.body, nil, state, next)
+    } catch {
+      let message: String
+      if let configError = error as? ConfigError {
+        message = EvaluationError(configError.code, configError.parameters).message
+      } else if let evaluationError = error as? EvaluationError {
+        message = evaluationError.message
+      } else {
+        message = "\(error)"
+      }
+      return (stateFields(state) + [("_ALIASEvalError", .string(message))], nil)
+    }
+    var fields: [(String, Value)] = []
+    switch value {
+    case .record(let record):
+      for (name, item) in zip(record.names, record.values) {
+        fields.append((name.text, item))
+      }
+    case .function(let function):
+      guard function.interval == nil else { return nil }
+      let keys = function.domainElements
+      let values = function.values
+      guard keys.count == values.count else { return nil }
+      for (key, item) in zip(keys, values) {
+        guard case .string(let name) = key else { return nil }
+        fields.append((name.text, item))
+      }
+    default:
+      return nil
+    }
+    if let index = fields.firstIndex(where: { $0.0 == "_format" }) {
+      let format = fields.remove(at: index).1
+      guard case .string(let text) = format else { return nil }
+      return (fields, text.text)
+    }
+    return (fields, nil)
+  }
+
+  private func setCounterexample(_ nodes: [SimulationNode]) {
+    let steps = visibleTrace(nodes)
+    let names = specification.orderedVariables.map { InternedString.get($0.name) }
+    let states = steps.map { step -> Value in
+      let values = specification.orderedVariables.map { variable in
+        step.state[variable] ?? .model(ModelValue("null"))
+      }
+      return .tuple(
+        TupleValue([
+          .integer(Int32(step.level)),
+          .record(RecordValue(names: names, values: values, isNormalized: false)),
+        ]))
+    }
+    var actions: [Value] = []
+    if steps.count > 1 {
+      for index in 1..<steps.count {
+        if let action = steps[index].action {
+          let location = action.expression.location
+          let actionRecord = Value.record(
+            RecordValue(
+              names: [
+                InternedString.get("name"), InternedString.get("location"),
+              ],
+              values: [
+                .string(action.name ?? action.definition?.name ?? "UnnamedAction"),
+                .record(
+                  RecordValue(
+                    names: [
+                      InternedString.get("beginLine"), InternedString.get("beginColumn"),
+                      InternedString.get("endLine"), InternedString.get("endColumn"),
+                      InternedString.get("module"),
+                    ],
+                    values: [
+                      .integer(Int32(location.beginLine)),
+                      .integer(Int32(location.beginColumn)),
+                      .integer(Int32(location.endLine)),
+                      .integer(Int32(location.endColumn)),
+                      .string(location.module),
+                    ],
+                    isNormalized: false)),
+              ],
+              isNormalized: false))
+          actions.append(
+            .tuple(TupleValue([states[index - 1], actionRecord, states[index]])))
+        }
+      }
+    }
+    let stateSet = Value.set(
+      EnumeratedSet(states, isNormalized: false))
+    let actionSet = Value.set(
+      EnumeratedSet(actions, isNormalized: actions.isEmpty))
+    let record = RecordValue(
+      names: [InternedString.get("action"), InternedString.get("state")],
+      values: [actionSet, stateSet], isNormalized: false)
+    CheckSession.current.counterexampleRecord = record
+  }
+
+  private func stateFields(_ state: State) -> [(String, Value)] {
+    specification.orderedVariables.map { variable in
+      (variable.name, state[variable] ?? .model(ModelValue("null")))
+    }
+  }
+
+  private func aliasFields(_ state: State, next: State? = nil) -> [(String, Value)]? {
+    guard let output = aliasOutput(state, next) else { return nil }
+    return output.fields
+  }
+
   private func describeChanges(from previous: State, to current: State) -> String {
+    if let afterFields = aliasFields(current) {
+      let beforeFields = aliasFields(previous) ?? []
+      let fields = afterFields.filter { field in
+        if field.0 == "_ALIASEvalError" { return true }
+        return !beforeFields.contains { old in
+          old.0 == field.0 && ((try? old.1.isEqual(to: field.1)) ?? false)
+        }
+      }
+      let prefix = fields.count > 1 ? "/\\ " : ""
+      return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
+    }
     let variables = specification.module.variables
     let prefix = variables.count == 1 ? "" : "/\\ "
     var lines: [String] = []
@@ -581,22 +774,25 @@ final class Simulator {
         lines.append("\(prefix)\(variable.name) = \(after?.printed ?? "null")\n")
       }
     }
-    return lines.isEmpty ? describe(current) : lines.joined()
+    return lines.isEmpty ? "" : lines.joined()
   }
 
   private func nestedText(_ error: Error) -> String {
     if error is TooManyPossibleStatesError {
       return "\(Code.tooMnyPossibleStates):0 \(reporter.format(Code.tooMnyPossibleStates, []))"
     }
-    if let error = error as? EvaluationError, error.isFromModule {
-      return "\(error.code):0 \(reporter.format(error.code, error.parameters ?? []))"
+    if let error = error as? EvaluationError {
+      if error.isFromModule || error.code == Code.moduleValueJavaMethodOverride {
+        return "\(error.code):0 \(reporter.format(error.code, error.parameters ?? []))"
+      }
     }
     return "1000:0 \(Self.describe(error))"
   }
 
-  private func unexpectedExceptionBody(_ error: Error) -> String {
+  private func unexpectedExceptionBody(_ error: Error, runtimeException: Bool = false) -> String {
+    let moduleOverride = (error as? EvaluationError)?.code == Code.moduleValueJavaMethodOverride
     let exception =
-      error is TooManyPossibleStatesError
+      error is TooManyPossibleStatesError || runtimeException || moduleOverride
       ? "java.lang.RuntimeException" : "tlc2.tool.EvalException"
     return """
       TLC threw an unexpected exception.
@@ -619,6 +815,7 @@ final class Simulator {
       SimulationNode(state: currentState, action: initialAction, level: currentLevel)
     ]
     var currentActionId = max(initActionCount - 1, 0)
+    var behaviorActions: [String] = []
     var step = 0
     while step < maxDepth {
       if CheckSession.current.isStopped {
@@ -634,16 +831,26 @@ final class Simulator {
         break
       }
       let currentNode = nodes[nodes.count - 1]
+      CheckSession.current.level = currentNode.level
+      var counted: [String: Int] = [:]
+      for name in behaviorActions { counted[name, default: 0] += 1 }
+      CheckSession.current.simulationBehaviorActions = counted.map { ($0.key, $0.value) }
+      CheckSession.current.generated = statistics.generatedStates
       var actionIndex = scheduler.getNextActionIndex(for: currentNode, random: &random)
       let prime = random.nextPrime()
-      var candidates: [State] = []
+      var candidates: [(state: State, deferred: ((State) throws -> Void)?)] = []
       var chosenAction: Action?
       for _ in 0..<actions.count {
         let action = actions[actionIndex]
-        var produced: [State] = []
+        var produced: [(state: State, deferred: ((State) throws -> Void)?)] = []
         var failure: SimulationFailure?
+        CheckSession.current.pendingDeferred = nil
+        let previousAction = currentNode.action
+        CheckSession.current.currentAction = previousAction
         do {
           try evaluator.forEachSuccessor(of: currentState, action) { state in
+            CheckSession.current.currentAction = action
+            CheckSession.current.level = currentLevel + 1
             guard state.isComplete else {
               failure = SimulationFailure(
                 code: Code.stateNotCompletelySpecifiedNext,
@@ -699,7 +906,8 @@ final class Simulator {
                 if produced.count == SetBound.value {
                   throw TooManyPossibleStatesError()
                 }
-                produced.append(state)
+                produced.append((state, CheckSession.current.pendingDeferred))
+                CheckSession.current.pendingDeferred = nil
               }
             } catch {
               if error is TooManyPossibleStatesError { throw error }
@@ -708,6 +916,7 @@ final class Simulator {
                 fatal: true, body: self.unexpectedExceptionBody(error))
               return false
             }
+            CheckSession.current.currentAction = previousAction
             return true
           }
         } catch {
@@ -734,6 +943,8 @@ final class Simulator {
               body: unexpectedExceptionBody(error)))
         }
         if let failure { return .failure(failure) }
+        CheckSession.current.currentAction = nil
+        CheckSession.current.pendingDeferred = nil
         if !produced.isEmpty {
           candidates = produced
           chosenAction = action
@@ -757,7 +968,11 @@ final class Simulator {
         break
       }
       let chosenIndex = Int(random.nextDouble() * Double(candidates.count))
-      currentState = candidates[chosenIndex]
+      let chosen = candidates[chosenIndex]
+      if let deferred = chosen.deferred {
+        try? deferred(chosen.state)
+      }
+      currentState = chosen.state
       visitedStates.append(currentState)
       if options.actionStatistics != nil && !actionFlowActions.isEmpty {
         let nextActionId = initActionCount + actionIndex
@@ -767,6 +982,9 @@ final class Simulator {
       currentLevel += 1
       nodes.append(
         SimulationNode(state: currentState, action: chosenAction, level: currentLevel))
+      if let chosenAction {
+        behaviorActions.append(chosenAction.name ?? chosenAction.definition?.name ?? "UnnamedAction")
+      }
       step += 1
     }
     if CheckSession.current.isStopped {
@@ -956,6 +1174,13 @@ final class Simulator {
   }
 
   private func checkPostconditions() -> Int? {
+    let session = CheckSession.current
+    session.level = 0
+    session.simulationTraces = statistics.traces
+    session.generated = statistics.generatedStates
+    session.simulationLevelMean = Int(statistics.levelMean)
+    session.simulationLevelVariance = Int(
+      statistics.levelM2 / Double(max(statistics.traces, 1)))
     for condition in specification.postconditions {
       let location = condition.body.location.description
       do {
@@ -984,7 +1209,11 @@ final class Simulator {
     return parameters
   }
 
-  private func describe(_ state: State) -> String {
+  private func describe(_ state: State, next: State? = nil) -> String {
+    if let fields = aliasFields(state, next: next) {
+      let prefix = fields.count == 1 ? "" : "/\\ "
+      return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
+    }
     let variables = specification.module.variables
     let prefix = variables.count == 1 ? "" : "/\\ "
     return variables.map { variable in

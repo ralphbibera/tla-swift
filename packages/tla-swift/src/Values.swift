@@ -81,6 +81,14 @@ final class CheckSession: @unchecked Sendable {
   var configMode = "bfs"
   let seed: Int64
   var dynamicVersion: UInt64 = 0
+  var currentAction: Action?
+  var pendingDeferred: ((State) throws -> Void)?
+  var isSimulation = false
+  var simulationConfigValue: Value?
+  var simulationTraces = 0
+  var simulationBehaviorActions: [(String, Int)] = []
+  var simulationLevelMean = 0
+  var simulationLevelVariance = 0
 
   var expandValues = true
   var userFile: String?

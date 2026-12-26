@@ -475,14 +475,44 @@ enum StandardModules {
     case "diameter":
       return .integer(Int32(session.diameter))
     case "generated":
+      if session.isSimulation { throw undefined(key) }
       return .integer(Int32(session.generated))
     case "distinct":
+      if session.isSimulation { throw undefined(key) }
       return .integer(Int32(session.distinct))
     case "queue":
+      if session.isSimulation { throw undefined(key) }
       return .integer(Int32(session.queue))
     case "duration":
       return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
     case "stats":
+      if session.isSimulation {
+        let actions = getHashMapOrder(
+          session.simulationBehaviorActions.map(\.0), getJavaHashCode
+        ).map { name in
+          (name, session.simulationBehaviorActions.first { $0.0 == name }?.1 ?? 0)
+        }
+        let actionRecord = actions.isEmpty
+          ? .record(RecordValue(names: [], values: [], isNormalized: true))
+          : recorded(actions.map { ($0.0, .integer(Int32($0.1))) })
+        let behavior = recorded([
+          ("id", .integer(Int32(session.simulationTraces))),
+          ("actions", actionRecord),
+        ])
+        return recorded([
+          ("behavior", behavior),
+          ("worker", .integer(0)),
+          ("traces", .integer(Int32(session.simulationTraces))),
+          ("actions", .record(RecordValue(names: [], values: [], isNormalized: true))),
+          ("duration", .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))),
+          ("generated", .integer(Int32(session.generated))),
+          ("distinct", .integer(-1)),
+          ("retries", .integer(-1)),
+          ("distinctvalues", .integer(-1)),
+          ("levelmean", .integer(Int32(session.simulationLevelMean))),
+          ("levelvariance", .integer(Int32(session.simulationLevelVariance))),
+        ])
+      }
       for name in ["worker", "duration", "generated", "diameter", "distinct", "initial", "queue"] {
         _ = InternedString.get(name)
       }
@@ -496,6 +526,7 @@ enum StandardModules {
         ("worker", .integer(0)),
       ])
     case "config":
+      if let simulation = session.simulationConfigValue { return simulation }
       for name in ["install", "mode", "deadlock", "seed", "fingerprint", "worker"] {
         _ = InternedString.get(name)
       }
@@ -530,16 +561,18 @@ enum StandardModules {
         ("calver", .string("1970.01.01.000000")),
       ])
     case "action":
+      let action = session.currentAction
+      let location = action?.expression.location
       return recorded([
-        ("name", .string("UnnamedAction")),
+        ("name", .string(action?.name ?? action?.definition?.name ?? "UnnamedAction")),
         (
           "location",
           recorded([
-            ("beginLine", .integer(0)),
-            ("beginColumn", .integer(0)),
-            ("endLine", .integer(0)),
-            ("endColumn", .integer(0)),
-            ("module", .string("--TLA+ BUILTINS--")),
+            ("beginLine", .integer(Int32(location?.beginLine ?? 0))),
+            ("beginColumn", .integer(Int32(location?.beginColumn ?? 0))),
+            ("endLine", .integer(Int32(location?.endLine ?? 0))),
+            ("endColumn", .integer(Int32(location?.endColumn ?? 0))),
+            ("module", .string(location?.module ?? "--TLA+ BUILTINS--")),
           ])
         ),
       ])
@@ -567,11 +600,12 @@ enum StandardModules {
     if name == "exit" {
       if case .bool(true) = value {
         session.shouldStop = true
+        session.isStopped = true
       }
       return .bool(true)
     }
     if name == "pause" {
-      if case .bool(true) = value {
+      if case .bool(true) = value, !session.isSimulation {
         EvaluationError.reporter.line("Press enter to resume model checking.")
       }
       return .bool(true)
@@ -693,10 +727,12 @@ enum StandardModules {
       return .tuple(TupleValue(records))
     },
     "CounterExample": value("CounterExample", 0) { _ in
+      let session = CheckSession.current
+      if let record = session.counterexampleRecord { return .record(record) }
       let record = RecordValue(
         names: [InternedString.get("action"), InternedString.get("state")],
         values: [.emptySet, .emptySet], isNormalized: false)
-      CheckSession.current.counterexampleRecord = record
+      session.counterexampleRecord = record
       return .record(record)
     },
     "ToTrace": value("ToTrace", 1) { arguments in
