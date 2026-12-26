@@ -173,7 +173,7 @@ struct FP64 {
       extendName(string.text)
     case .model(let model):
       extend(byte: 21)
-      extend(int: Int32(model.name.token))
+      extend(int: Int32(model.name.token + 1))
     case .tuple(let tuple):
       extend(byte: 9)
       extend(int: Int32(tuple.elements.count))

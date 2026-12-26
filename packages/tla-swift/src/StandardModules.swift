@@ -565,6 +565,9 @@ enum StandardModules {
       return .bool(true)
     }
     if name == "pause" {
+      if case .bool(true) = value {
+        EvaluationError.reporter.line("Press enter to resume model checking.")
+      }
       return .bool(true)
     }
     if name.hasPrefix("s:") || name.hasPrefix("-D") {
@@ -675,6 +678,7 @@ enum StandardModules {
   ]
 
   private static let tlcext: [String: Entry] = [
+    "TLCNoOp": value("TLCNoOp", 1) { $0[0] },
     "Trace": value("Trace", 0) { _ in
       let session = CheckSession.current
       let records = session.trace.map { fields -> Value in

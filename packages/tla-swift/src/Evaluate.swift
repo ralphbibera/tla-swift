@@ -220,27 +220,11 @@ final class Evaluator {
     if symbol.name == "TLCGet", expression.arguments.count == 1 {
       let argument = try evaluate(expression.arguments[0], context, state, next, control)
       if case .string(let key) = argument, key.text == "level" {
-        return .integer(Int32(traceLevel ?? 0))
-      }
-      if case .string(let key) = argument, key.text == "config" {
-        return .record(
-          RecordValue(
-            names: [InternedString.get("mode")],
-            values: [.string(InternedString.get("bfs"))],
-            isNormalized: true))
+        return .integer(Int32(traceLevel ?? CheckSession.current.level))
       }
     }
-    if symbol.name == "Trace", expression.arguments.isEmpty,
-      let prefix = tracePrefix, let variables = traceVariables
-    {
-      let values = prefix.map { item in
-        Value.record(
-          RecordValue(
-            names: variables.map { InternedString.get($0.name) },
-            values: variables.map { item[$0] ?? .model(ModelValue("null")) },
-            isNormalized: false))
-      }
-      return .tuple(TupleValue(values))
+    if symbol.name == "Trace", expression.arguments.isEmpty {
+      return try evaluateTrace()
     }
     switch lookup(symbol, context, state) {
     case .value(let value):
@@ -309,7 +293,66 @@ final class Evaluator {
     }
   }
 
+
+  private func evaluateTrace() throws -> Value {
+    let session = CheckSession.current
+    if let prefix = tracePrefix, let variables = traceVariables {
+      let values = prefix.map { item in
+        Value.record(
+          RecordValue(
+            names: variables.map { InternedString.get($0.name) },
+            values: variables.map { item[$0] ?? .model(ModelValue("null")) },
+            isNormalized: false))
+      }
+      return .tuple(TupleValue(values))
+    }
+    func record(_ fields: [(String, Value)]) -> Value {
+      .record(
+        RecordValue(
+          names: fields.map { InternedString.get($0.0) }, values: fields.map(\.1),
+          isNormalized: false))
+    }
+    if session.evalState == nil {
+      if session.trace.isEmpty {
+        return .tuple(TupleValue([record([])]))
+      }
+      let missing = session.variableNames
+      let message =
+        "In evaluating TLCExt!Trace, the state is not completely specified yet (variable \(missing.joined(separator: ", ")) undefined)."
+      let inner = EvaluationError(Code.general, [message])
+      let method =
+        "public static tlc2.value.impl.TupleValue tlc2.module.TLCExt.getTrace(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel) throws java.io.IOException"
+      throw overriddenError(method, inner)
+    }
+    if !session.trace.isEmpty {
+      return .tuple(TupleValue(session.trace.map(record)))
+    }
+    if let state = session.evalState {
+      var fields: [(String, Value)] = []
+      var missing: [String] = []
+      for (index, name) in session.variableNames.enumerated() {
+        if index < state.values.count, let value = state.values[index] {
+          fields.append((name, value))
+        } else {
+          missing.append(name)
+        }
+      }
+      if missing.isEmpty {
+        return .tuple(TupleValue([record(fields)]))
+      }
+      let noun = missing.count > 1 ? "variables" : "variable"
+      let message =
+        "In evaluating TLCExt!Trace, the state is not completely specified yet (\(noun) \(missing.joined(separator: ", ")) undefined)."
+      let inner = EvaluationError(Code.general, [message])
+      let method =
+        "public static tlc2.value.impl.TupleValue tlc2.module.TLCExt.getTrace(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel) throws java.io.IOException"
+      throw overriddenError(method, inner)
+    }
+    return .emptyTuple
+  }
+
   private func rawErrorMessage(_ error: EvaluationError) -> String {
+    if EvaluationError.reporter.isToolMode { return error.message }
     if let parameters = error.parameters {
       return EvaluationError.reporter.format(error.code, parameters)
     }
@@ -329,15 +372,20 @@ final class Evaluator {
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
     _ control: Control
   ) throws -> Value {
-    guard expression.arguments.count == 2 else {
-      throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
+    let method = tlcExtMethod("tlcEval2")
+    do {
+      guard expression.arguments.count == 2 else {
+        throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
+      }
+      let closure = try evaluate(expression.arguments[1], context, state, next, control)
+      let key = expression.location.description + "\u{1F}" + closure.printed
+      if let cached = CheckSession.current.tlcCache[key] { return cached }
+      let value = try evaluate(expression.arguments[0], context, state, next, control)
+      CheckSession.current.tlcCache[key] = value
+      return value
+    } catch let error as EvaluationError where error.code != Code.moduleValueJavaMethodOverride {
+      throw overriddenError(method, error)
     }
-    let closure = try evaluate(expression.arguments[1], context, state, next, control)
-    let key = expression.location.description + "\u{1F}" + closure.printed
-    if let cached = CheckSession.current.tlcCache[key] { return cached }
-    let value = try evaluate(expression.arguments[0], context, state, next, control)
-    CheckSession.current.tlcCache[key] = value
-    return value
   }
 
   private func evaluateTlcDefinition(
@@ -377,7 +425,17 @@ final class Evaluator {
         ["TLCEvalDefinition", "a zero-arity definition", shown])
       throw overriddenError(method, inner)
     }
-    return try evaluate(definition.body, context, state, next, control)
+    do {
+      let value = try evaluate(definition.body, context, state, next, control)
+      if definition.builtin != nil {
+        throw EvaluationError(
+          "Attempted to compare overridden value \(name.text) with non-overridden value:\n\(value.printed)")
+      }
+      return value
+    } catch let error as EvaluationError {
+      if error.code == Code.general && error.parameters == nil { throw error }
+      throw overriddenError(method, error)
+    }
   }
 
 

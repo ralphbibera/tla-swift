@@ -59,6 +59,7 @@ final class CheckSession: @unchecked Sendable {
   let strings: StringTable
   fileprivate var modelValues: [ModelValue] = []
   private var modelValueNames: Set<String> = []
+  var variableNames: [String] = []
   var registers: [Int32: Value] = [:]
   var namedRegisters: [String: Value] = [:]
   var properties: [String: String] = [:]

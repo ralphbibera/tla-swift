@@ -299,6 +299,7 @@ final class Checker {
     }
     defer { try? stateWriter?.close() }
     let session = CheckSession.current
+    session.variableNames = specification.module.variables.map(\.name)
     session.registers = [:]
     session.namedRegisters = [:]
     session.properties = [:]
@@ -306,7 +307,7 @@ final class Checker {
     session.generated = 0
     session.distinct = 0
     session.queue = 0
-    session.diameter = 0
+    session.diameter = 1
     session.initial = 0
     session.shouldStop = false
     session.checkerStarted = false
@@ -1011,10 +1012,14 @@ final class Checker {
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
     CheckSession.current.level = current.level
+    CheckSession.current.trace = traceFields(to: index) + [fields(state)]
+    CheckSession.current.stateFields = fields(state)
     var isUnseen = true
     var excludedConstraints: [String] = []
+    CheckSession.current.level = current.level + 1
     let inModel = try evaluator.withOwnTrace {
       var model = try isInModel(state, level: current.level + 1)
+      CheckSession.current.level = current.level
       if !model && options.dumpDotConstrained {
         for definition in specification.constraints
         where try !holds(Action(definition.body, nil, definition), state) {
