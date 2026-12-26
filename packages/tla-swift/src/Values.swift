@@ -43,6 +43,7 @@ final class CheckSession: @unchecked Sendable {
   var tlcCache: [String: Value] = [:]
   var counterexampleRecord: RecordValue?
   var specificationRecord: Value?
+  var checkDeadlock = true
 
   var expandValues = true
   var userFile: String?

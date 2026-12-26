@@ -498,12 +498,12 @@ enum StandardModules {
       ])
     case "config":
       return recorded([
-        ("mode", .string("bfs")),
-        ("deadlock", .bool(true)),
-        ("worker", .integer(1)),
-        ("seed", .string("0")),
-        ("fingerprint", .string("0")),
         ("install", .string("unknown")),
+        ("mode", .string("bfs")),
+        ("deadlock", .bool(session.checkDeadlock)),
+        ("seed", .string("4")),
+        ("fingerprint", .string("-7992595565342442794")),
+        ("worker", .integer(1)),
       ])
     case "all":
       let keys = session.registers.keys.sorted()
@@ -519,6 +519,14 @@ enum StandardModules {
       return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
     case "spec":
       return session.specificationRecord ?? .emptyTuple
+    case "revision":
+      return recorded([
+        ("count", .integer(0)),
+        ("timestamp", .integer(0)),
+        ("date", .string("1970-01-01T00:00:00.000Z")),
+        ("tag", .string("development")),
+        ("calver", .string("1970.01.01.000000")),
+      ])
     case "action":
       return recorded([
         ("name", .string("UnnamedAction")),

@@ -306,6 +306,7 @@ final class Checker {
     session.stateFields = []
     session.tlcCache = [:]
     session.specificationRecord = specificationValue()
+    session.checkDeadlock = options.checksDeadlock
     let live: Liveness?
     do {
       live = specification.impliedTemporals.isEmpty
