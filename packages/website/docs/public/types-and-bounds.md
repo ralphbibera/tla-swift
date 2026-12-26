@@ -125,7 +125,7 @@ State 1: <Initial predicate>
 /\ alice = 1
 /\ bob = 1
 
-State 2: <transfer(-3) line 8, col 21 to line 8, col 93 of module Wide>
+State 2: <transfer(-3) line 15, col 21 to line 15, col 93 of module Wide>
 /\ alice = 4
 /\ bob = -2
 

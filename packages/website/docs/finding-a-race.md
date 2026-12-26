@@ -85,7 +85,7 @@ State 1: <Initial predicate>
 /\ leftDone = FALSE
 /\ rightDone = FALSE
 
-State 2: <readLeft line 8, col 13 to line 8, col 201 of module Deposit>
+State 2: <readLeft line 15, col 13 to line 15, col 201 of module Deposit>
 /\ balance = 0
 /\ rightPending = FALSE
 /\ leftPending = TRUE
@@ -94,7 +94,7 @@ State 2: <readLeft line 8, col 13 to line 8, col 201 of module Deposit>
 /\ leftDone = FALSE
 /\ rightDone = FALSE
 
-State 3: <readRight line 10, col 14 to line 10, col 204 of module Deposit>
+State 3: <readRight line 17, col 14 to line 17, col 204 of module Deposit>
 /\ balance = 0
 /\ rightPending = TRUE
 /\ leftPending = TRUE
@@ -103,7 +103,7 @@ State 3: <readRight line 10, col 14 to line 10, col 204 of module Deposit>
 /\ leftDone = FALSE
 /\ rightDone = FALSE
 
-State 4: <writeLeft line 12, col 14 to line 12, col 197 of module Deposit>
+State 4: <writeLeft line 19, col 14 to line 19, col 197 of module Deposit>
 /\ balance = 1
 /\ rightPending = TRUE
 /\ leftPending = FALSE
@@ -112,7 +112,7 @@ State 4: <writeLeft line 12, col 14 to line 12, col 197 of module Deposit>
 /\ leftDone = TRUE
 /\ rightDone = FALSE
 
-State 5: <writeRight line 14, col 15 to line 14, col 200 of module Deposit>
+State 5: <writeRight line 21, col 15 to line 21, col 200 of module Deposit>
 /\ balance = 1
 /\ rightPending = FALSE
 /\ leftPending = FALSE
@@ -307,7 +307,7 @@ State 1: <Initial predicate>
 /\ leftDone = FALSE
 /\ rightDone = FALSE
 
-State 2: <readLeft line 8, col 13 to line 8, col 201 of module DepositCheck>
+State 2: <readLeft line 15, col 13 to line 15, col 201 of module DepositCheck>
 /\ balance = 0
 /\ rightPending = FALSE
 /\ leftPending = TRUE
@@ -316,7 +316,7 @@ State 2: <readLeft line 8, col 13 to line 8, col 201 of module DepositCheck>
 /\ leftDone = FALSE
 /\ rightDone = FALSE
 
-State 3: <writeLeft line 12, col 14 to line 12, col 227 of module DepositCheck>
+State 3: <writeLeft line 19, col 14 to line 19, col 227 of module DepositCheck>
 /\ balance = 1
 /\ rightPending = FALSE
 /\ leftPending = FALSE
@@ -325,7 +325,7 @@ State 3: <writeLeft line 12, col 14 to line 12, col 227 of module DepositCheck>
 /\ leftDone = TRUE
 /\ rightDone = FALSE
 
-State 4: <readRight line 10, col 14 to line 10, col 204 of module DepositCheck>
+State 4: <readRight line 17, col 14 to line 17, col 204 of module DepositCheck>
 /\ balance = 1
 /\ rightPending = TRUE
 /\ leftPending = FALSE
@@ -334,7 +334,7 @@ State 4: <readRight line 10, col 14 to line 10, col 204 of module DepositCheck>
 /\ leftDone = TRUE
 /\ rightDone = FALSE
 
-State 5: <writeRight line 16, col 15 to line 16, col 231 of module DepositCheck>
+State 5: <writeRight line 23, col 15 to line 23, col 231 of module DepositCheck>
 /\ balance = 2
 /\ rightPending = FALSE
 /\ leftPending = FALSE

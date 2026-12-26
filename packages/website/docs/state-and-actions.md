@@ -219,11 +219,11 @@ State 1: <Initial predicate>
 /\ alice = 1
 /\ bob = 1
 
-State 2: <transfer(FALSE) line 8, col 22 to line 8, col 137 of module BankBad>
+State 2: <transfer(FALSE) line 15, col 22 to line 15, col 137 of module BankBad>
 /\ alice = 0
 /\ bob = 2
 
-State 3: <transfer(FALSE) line 8, col 22 to line 8, col 137 of module BankBad>
+State 3: <transfer(FALSE) line 15, col 22 to line 15, col 137 of module BankBad>
 /\ alice = -1
 /\ bob = 3
 
@@ -257,7 +257,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <start line 8, col 10 to line 8, col 48 of module Deadlock2>
+State 2: <start line 15, col 10 to line 15, col 48 of module Deadlock2>
 count = 1
 
 2 states generated, 2 distinct states found, 0 states left on queue.

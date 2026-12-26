@@ -56,13 +56,13 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 2: <increment line 15, col 14 to line 15, col 41 of module Counter>
 count = 1
 
-State 3: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 3: <increment line 15, col 14 to line 15, col 41 of module Counter>
 count = 2
 
-State 4: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 4: <increment line 15, col 14 to line 15, col 41 of module Counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.

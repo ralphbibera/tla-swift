@@ -35,6 +35,13 @@ VARIABLES count
 
 Init == count = 0
 
+TlaSwiftDiv(a, b) ==
+  IF b = 0 THEN a \div b
+  ELSE IF ((a < 0) /= (b < 0)) /\ ((a \div b) * b /= a) THEN (a \div b) + 1
+  ELSE a \div b
+
+TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b
+
 increment == TRUE /\ count' = (count + 1)
 
 Next == increment
@@ -46,7 +53,7 @@ small == (count < 3)
 ====
 ```
 
-The CLI has no option that prints this module. Use `SwiftSourceCompiler.translate` from the [API](/api), or read the file the translator accepts in [State and actions](/state-and-actions).
+Pass `-frame` to print the module and its configuration before the check. `SwiftSourceCompiler.translate` from the [API](/api) returns the same strings, and the Swift input rules are in [State and actions](/state-and-actions).
 
 The matching configuration is:
 
@@ -64,7 +71,7 @@ CHECK_DEADLOCK FALSE
 
 The translator has no JavaScript runtime and no heap. Every state variable is an ordinary TLA+ variable, and every Swift action becomes one TLA+ action. `increment` assigns `count + 1` directly; there is no interpreter operator to look up.
 
-The module has one operator per Swift function, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the module is 16 lines long.
+The module has one operator per Swift function, helper definitions for integer division and remainder, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the module is 23 lines long.
 
 ## Checking the module
 
@@ -91,13 +98,13 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 2: <increment line 15, col 14 to line 15, col 41 of module Counter>
 count = 1
 
-State 3: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 3: <increment line 15, col 14 to line 15, col 41 of module Counter>
 count = 2
 
-State 4: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 4: <increment line 15, col 14 to line 15, col 41 of module Counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.

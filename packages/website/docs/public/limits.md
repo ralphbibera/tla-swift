@@ -90,16 +90,16 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 8, col 14 to line 8, col 41 of module endless>
+State 2: <increment line 15, col 14 to line 15, col 41 of module endless>
 count = 1
 
-State 3: <increment line 8, col 14 to line 8, col 41 of module endless>
+State 3: <increment line 15, col 14 to line 15, col 41 of module endless>
 count = 2
 
-State 4: <increment line 8, col 14 to line 8, col 41 of module endless>
+State 4: <increment line 15, col 14 to line 15, col 41 of module endless>
 count = 3
 
-State 5: <increment line 8, col 14 to line 8, col 41 of module endless>
+State 5: <increment line 15, col 14 to line 15, col 41 of module endless>
 count = 4
 
 5 states generated, 5 distinct states found, 0 states left on queue.
@@ -202,7 +202,7 @@ State 1: <Initial predicate>
 /\ alice = 2
 /\ bob = 2
 
-State 2: <transfer line 8, col 13 to line 8, col 67 of module bank2>
+State 2: <transfer line 15, col 13 to line 15, col 67 of module bank2>
 /\ alice = 1
 /\ bob = 2
 
