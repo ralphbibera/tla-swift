@@ -202,7 +202,7 @@ public func runTlapm(_ args: [String]) -> Int {
     if let manager = environment.manager {
       return try runManager(manager, args: args, toolbox: options.toolbox)
     }
-    return try inspectProofs(options)
+    return try inspectObligations(options)
   } catch {
     proofError("Error: \(error)")
     return 3
