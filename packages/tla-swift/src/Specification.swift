@@ -273,6 +273,9 @@ final class Specification {
     } else {
       if let name = config["INIT"] {
         let definition = try findFormula("initial predicate", name)
+        if getLevel(definition.body, nil) == .constant {
+          throw ConfigError(Code.configIdMustNotBeConstant, "initial predicate", name)
+        }
         initial.append(Action(definition.body, nil, definition))
       }
       if let name = config["NEXT"] {
