@@ -1502,11 +1502,15 @@ public enum ModelChecker {
       if let source = loadSource(name), let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
       }
+      let loaderRead: (String) -> String? = { loadSource($0) ?? StandardModules.read($0) }
       let diagnostics = Diagnostics()
-      let loader = ModuleLoader(
-        readModule: { loadSource($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
+      let loader = ModuleLoader(readModule: loaderRead, diagnostics: diagnostics)
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
       loader.onSource = { pluscal.validate(moduleName: $0, source: $1) }
+      if let source = loaderRead(name) {
+        let order = createTlcOrder(source: source, loadModule: loaderRead)
+        order.collectStringOrder(config: config) { _ = InternedString.get($0) }
+      }
       let module = try loader.load(name)
       if !loader.lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {

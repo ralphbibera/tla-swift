@@ -37,7 +37,6 @@ struct Parser {
 
   static func parseFile(_ source: String) throws -> [ModuleSyntax] {
     let tokens = try Lexer.tokenize(source)
-    for token in tokens { InternedString.get(token.text) }
     var parser = Parser(tokens: tokens)
     return try parser.parseModules()
   }
