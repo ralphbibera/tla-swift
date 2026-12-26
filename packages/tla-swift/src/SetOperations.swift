@@ -449,22 +449,22 @@ extension Value {
       let range = try set.range.size()
       if range == 1 { return 1 }
       return try multiply(Array(repeating: range, count: min(try set.domain.size(), 64))) {
-        EvaluationError("Overflow when computing the number of elements in:\n\(try checkedPrinted())")
+        EvaluationError("Overflow when computing the number of elements in:\n\(try checkedPrintedSymbolically())")
       }
     case .recordSet(let set):
       if try isEmptySet() { return 0 }
       return try multiply(try set.values.map { try $0.size() }) {
-        EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrinted())"])
+        EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrintedSymbolically())"])
       }
     case .tupleSet(let set):
       if try isEmptySet() { return 0 }
       return try multiply(try set.sets.map { try $0.size() }) {
-        EvaluationError("Overflow when computing the number of elements in \(try checkedPrinted())")
+        EvaluationError("Overflow when computing the number of elements in \(try checkedPrintedSymbolically())")
       }
     case .powerset(let set):
       let size = try set.base.size()
       guard size < 31 else {
-        throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrinted())"])
+        throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrintedSymbolically())"])
       }
       return 1 << size
     case .kSubset(let set): return try set.cardinality()

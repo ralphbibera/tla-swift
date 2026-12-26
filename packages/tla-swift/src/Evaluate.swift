@@ -579,6 +579,15 @@ final class Evaluator {
     return try visit(0, context)
   }
 
+  private func canEagerlyConvert(_ domains: [Value]) -> Bool {
+    var total = 1
+    for domain in domains {
+      guard let size = try? domain.size(), size <= 2000 / max(total, 1) else { return false }
+      total *= size
+    }
+    return true
+  }
+
   private func evaluateNode(
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
     _ control: Control
@@ -632,7 +641,8 @@ final class Evaluator {
           "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.\n\(location)"
         )
       }
-      for element in try domain.enumerateNormalized() {
+      var chosen: Value?
+      try domain.forEachElement { element in
         var extended = context
         if bound.isTuple {
           guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
@@ -651,9 +661,12 @@ final class Evaluator {
         if try evaluateBoolean(arguments[0], extended, state, next, control, or: { _ in
           EvaluationError(Code.expectedValue, ["boolean", description])
         }) {
-          return element
+          chosen = element
+          return false
         }
+        return true
       }
+      if let chosen { return chosen }
       throw EvaluationError(
         "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
       )
@@ -728,7 +741,9 @@ final class Evaluator {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)
       }
-      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible) {
+      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
+        canEagerlyConvert(domains)
+      {
         return .function(try lambda.convert())
       }
       return .lambda(lambda)

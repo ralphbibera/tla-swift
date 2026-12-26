@@ -99,7 +99,9 @@ extension Value: CustomStringConvertible {
     case .record(let record): Self.writeFields(record.names, record.values, to: &text)
     case .function(let function): Self.write(function, to: &text)
     case .lambda(let lambda):
-      if let function = try? lambda.convert() {
+      if let size = try? lambda.domain.size(), size <= Self.maximumExpandedSize,
+        let function = try? lambda.convert()
+      {
         Self.write(function, to: &text)
       } else {
         text += lambda.lambdaDescription

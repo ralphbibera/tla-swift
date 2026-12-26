@@ -323,6 +323,14 @@ extension Value {
     return printed
   }
 
+  func checkedPrintedSymbolically() throws -> String {
+    let session = CheckSession.current
+    let previous = session.expandValues
+    session.expandValues = false
+    defer { session.expandValues = previous }
+    return try checkedPrinted()
+  }
+
   private func validateSetSort() throws {
     switch self {
     case .set(let set):
