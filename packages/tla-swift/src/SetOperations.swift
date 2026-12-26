@@ -770,6 +770,7 @@ extension Value {
         throw EvaluationError(
           "Attempted to enumerate S \\ T when S:\n\(try pair.left.checkedPrinted())\nis not enumerable.")
       }
+      if case .set(let right) = pair.right { try right.normalize() }
       return try pair.left.forEachElement { try pair.right.contains($0) ? true : body($0) }
     case .bigUnion(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
