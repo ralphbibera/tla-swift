@@ -102,6 +102,35 @@ private final class Solver {
       }
       return try emit(solution.copy())
     }
+    if mode != .enabled, solution.isComplete {
+      var isDirect = true
+      var probe: PendingFormula? = pending
+      while let current = probe {
+        if current.kind == .unchanged || current.kind == .changed {
+          isDirect = false
+          break
+        }
+        probe = current.rest
+      }
+      if isDirect {
+        var item: PendingFormula? = pending
+        while let current = item {
+          let value = try evaluate(current.expression, current.context)
+          adjustConditionCount(current.expression, value)
+          guard case .bool(let isTrue) = value else {
+            throw EvaluationError(
+              Code.expectedExpressionInComputing,
+              [mode.rawValue, "boolean", value.description, current.expression.location.description])
+          }
+          if !isTrue { return true }
+          item = current.rest
+        }
+        if let coverage = evaluator.coverage {
+          for formula in countedFormulas { coverage.count(formula) }
+        }
+        return try emit(solution.copy())
+      }
+    }
     switch pending.kind {
     case .formula: return try solve(pending.expression, pending.context, pending.rest)
     case .conjunct:
