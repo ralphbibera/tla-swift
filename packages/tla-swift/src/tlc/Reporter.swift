@@ -3,6 +3,7 @@ import Foundation
 enum Severity: Int {
   case none = 0
   case error = 1
+  case tlcBug = 2
   case warning = 3
   case state = 4
 }
@@ -31,14 +32,14 @@ public final class Reporter {
   }
 
   func warn(_ code: Int, _ parameters: [String] = []) {
-    guard showsWarnings, !suppressedCodes.contains(code) else { return }
+    guard showsWarnings else { return }
     let text = format(code, parameters)
-    guard warningHistory.insert("\(code) \(text)").inserted else { return }
-    let isFirst = warningHistory.count == 1
-    line(
-      wrap(code, .warning, text)
-        + (isFirst && !isToolMode
-          ? "\n(Use the -nowarning option to disable this warning.)" : ""))
+      + (!isToolMode && warningHistory.isEmpty
+        ? "\n(Use the -nowarning option to disable this warning.)" : "")
+    let message = wrap(code, .warning, text)
+    guard warningHistory.insert(message).inserted else { return }
+    guard !suppressedCodes.contains(code) else { return }
+    line(message)
   }
 
   func wrap(_ code: Int, _ severity: Severity, _ text: String) -> String {
@@ -48,6 +49,7 @@ public final class Reporter {
     switch severity {
     case .none: return text
     case .error: return "Error: " + text
+    case .tlcBug: return "TLC Bug: " + text
     case .warning: return "Warning: " + text
     case .state: return "State " + text
     }
@@ -72,7 +74,9 @@ public final class Reporter {
       template =
         count == 3
         ? "Successor state is not completely specified by action %1% of the next-state relation. The following variable%2% not defined: %3%.\n"
-        : "Successor state is not completely specified by the next-state action. The following variable%1% not defined: %2%.\n"
+        : count == 2
+          ? "Successor state is not completely specified by the next-state action. The following variable%1% not defined: %2%.\n"
+          : "Successor state is not completely specified by the next-state action.\n"
     case Code.invariantViolatedLevel:
       template =
         "The invariant %1% is not a state predicate (one with no primes or temporal operators).\nTo check a temporal formula, use PROPERTY %1% instead."
@@ -80,10 +84,13 @@ public final class Reporter {
           ? "\nNote that a bug can cause TLC to incorrectly report this error.\nIf you believe your TLA+ or PlusCal specification to be correct,\nplease check if this bug described in LevelNode.java starting at line 590ff affects you."
           : "")
     case Code.invariantEvaluationFailed:
-      template = "Evaluating invariant %1% failed." + (count > 1 ? "\n%2%" : "")
+      template =
+        count == 1 ? "Evaluating invariant %1% failed." : count == 2 ? "Evaluating invariant %1% failed.\n%2%" : ""
     case Code.actionPropertyEvaluationFailed:
-      template = "Evaluating action property %1% failed." + (count > 1 ? "\n%2%" : "")
+      template =
+        count == 1 ? "Evaluating action property %1% failed." : count == 2 ? "Evaluating action property %1% failed.\n%2%" : ""
     case Code.temporalPropertyViolated:
+      if count == 0 { return "Temporal properties were violated.\n" }
       if count == 1 { return "Temporal property \(parameters[0]) was violated.\n" }
       if count == 2 {
         return "Temporal properties \(parameters[0]) and \(parameters[1]) were violated.\n"
@@ -91,22 +98,35 @@ public final class Reporter {
       return "Temporal properties " + parameters.dropLast().joined(separator: ", ")
         + ", and \(parameters.last ?? "") were violated.\n"
     case Code.backToState:
-      template =
-        isToolMode
-        ? "%1%: Back to state" + (count > 1 ? ": %2%\n" : "\n")
-        : "Back to state %1%" + (count > 1 ? ": %2%\n" : "\n")
+      if count == 1 {
+        template = isToolMode ? "%1%: Back to state\n" : "Back to state %1%\n"
+      } else if count == 2 {
+        template = isToolMode ? "%1%: Back to state: %2%\n" : "Back to state %1%: %2%\n"
+      } else {
+        template = ""
+      }
     case Code.checkParamUnrecognized:
-      template = "Unrecognized option: %1%"
+      template = count == 1 ? "Unrecognized option: %1%" : count == 2 ? "Unrecognized option in file %2%: %1%" : ""
     case Code.liveCannotHandleFormula:
-      template = "TLC cannot handle the temporal formula %1%" + (count > 1 ? ":\n%2%" : "")
+      template =
+        count == 1 ? "TLC cannot handle the temporal formula %1%" : count >= 2 ? "TLC cannot handle the temporal formula %1%:\n%2%" : ""
     case Code.starting: return "Starting... (\(Self.timestamp))"
     case Code.finished: return "Finished in \(parameters[0]) at (\(Self.timestamp))"
     case Code.modeModelChecking:
-      template = "Running breadth-first search Model-Checking with seed %1% with %2% worker%3%."
+      template =
+        "Running breadth-first search Model-Checking with fp %13% and seed %12% with %1% worker%2% on %3% cores with %10%MB heap and %11%MB offheap memory"
+        + (count >= 14 && !parameters[13].isEmpty ? " [pid: %14%]" : "%14%")
+        + " (%4% %5% %6%, %7% %8% %9%, %15%, %16%)."
     case Code.modeDepthFirst:
-      template = "Running depth-first search Model-Checking with seed %1% with %2% worker%3%."
+      template =
+        "Running depth-first search Model-Checking with fp %13% and seed %12% with %1% worker%2% on %3% cores with %10%MB heap and %11%MB offheap memory"
+        + (count >= 14 && !parameters[13].isEmpty ? " [pid: %14%]" : "%14%")
+        + " (%4% %5% %6%, %7% %8% %9%)."
     case Code.modeSimulation:
-      template = "Running Random Simulation with seed %1% with %2% worker%3%."
+      template =
+        "Running %14% Simulation with seed %1% with %2% worker%3% on %4% cores with %11%MB heap and %12%MB offheap memory"
+        + (count >= 13 && !parameters[12].isEmpty ? " [pid: %13%]" : "%13%")
+        + " (%5% %6% %7%, %8% %9% %10%)."
     case Code.initGenerated1:
       template =
         "Finished computing initial states: %1% distinct state%2% generated at \(Self.timestamp)."
@@ -120,10 +140,14 @@ public final class Reporter {
       template = "Finished checking temporal properties in %1% at \(Self.timestamp)"
     case Code.success:
       template =
-        "Model checking completed. No error has been found.\n  Estimates of the probability that TLC did not check all reachable states\n  because two distinct states had the same fingerprint:\n  calculated (optimistic):  %1%"
+        count == 1
+        ? "Model checking completed. No error has been found.\n  Estimates of the probability that TLC did not check all reachable states\n  because two distinct states had the same fingerprint:\n  calculated (optimistic):  %1%"
+        : "Model checking completed. No error has been found.\n  Estimates of the probability that TLC did not check all reachable states\n  because two distinct states had the same fingerprint:\n  calculated (optimistic):  %1%\n  based on the actual fingerprints:  %2%"
     case Code.progressStats:
       template =
-        "Progress(%1%) at \(Self.timestamp): %2% states generated, %3% distinct states found, %4% states left on queue."
+        count == 6
+        ? "Progress(%1%) at \(Self.timestamp): %2% states generated (%5% s/min), %3% distinct states found (%6% ds/min), %4% states left on queue."
+        : "Progress(%1%) at \(Self.timestamp): %2% states generated, %3% distinct states found, %4% states left on queue."
     case Code.progressStatsDepthFirst:
       template =
         isToolMode
@@ -139,8 +163,9 @@ public final class Reporter {
         "The coverage statistics at \(Self.timestamp) (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics)."
     case Code.configIdRequiresNoArg:
       template =
-        "TLC requires %1% not to take any argument"
-        + (count > 1 ? ", but one was given: %2%" : ".")
+        count == 1
+        ? "TLC requires %1% not to take any argument."
+        : count == 2 ? "TLC requires %1% not to take any argument, but one was given: %2%" : ""
     case Code.statePrint2: template = "%1%: %2%\n%3%"
     case Code.statePrint3: template = "%1%: Stuttering"
     default: template = MessageCatalog.templates[code] ?? ""
@@ -149,20 +174,11 @@ public final class Reporter {
   }
 
   private static func substitute(_ template: String, _ parameters: [String]) -> String {
-    var result = ""
-    var rest = Substring(template)
-    while let start = rest.firstIndex(of: "%") {
-      result += rest[..<start]
-      let after = rest[rest.index(after: start)...]
-      if let end = after.firstIndex(of: "%"), let number = Int(after[..<end]), number >= 1 {
-        if number <= parameters.count { result += parameters[number - 1] }
-        rest = after[after.index(after: end)...]
-      } else {
-        result += "%"
-        rest = after
-      }
+    var result = template
+    for (index, parameter) in parameters.enumerated() {
+      result = result.replacingOccurrences(of: "%\(index + 1)%", with: parameter)
     }
-    return result + rest
+    return result
   }
 }
 
