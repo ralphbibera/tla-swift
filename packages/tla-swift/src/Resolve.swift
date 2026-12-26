@@ -513,6 +513,7 @@ final class Resolver {
             message:
               "Definition of \(name) has different arity than its RECURSIVE declaration.",
             location: syntax.location))
+        recursiveSymbols.removeAll { $0 === existing }
         return []
       }
       let resolved = try makeDefinition(syntax)
@@ -709,7 +710,8 @@ final class Resolver {
   }
 
   private func resolve(_ expression: Expression) throws {
-    if expression.operation != .name, !expression.text.isEmpty,
+    if expression.operation != .name, expression.operation != .and,
+      expression.operation != .or, !expression.text.isEmpty,
       let operation = Operation.builtins[expression.text], operation == expression.operation,
       let info = Operators.table[expression.text]
     {
@@ -918,7 +920,7 @@ final class Resolver {
           message: "The operator \(name) requires 0 arguments.", location: location))
       return
     }
-    if let operation = Operation.builtins[name],
+    if !arguments.isEmpty, let operation = Operation.builtins[name],
       Operators.table[name] != nil
     {
       let info = Operators.table[name]!
@@ -948,16 +950,6 @@ final class Resolver {
       return
     }
     for argument in arguments { try attempt { try resolve(argument) } }
-    if symbol.definition?.isInstance == true {
-      let nameLocation = expression.parts.first?.location ?? expression.location
-      try emit(
-        SemanticError(
-          message: "Operator name \(name) is incomplete.", location: nameLocation))
-      expression.operation = .apply
-      expression.symbol = symbol
-      expression.arguments = arguments
-      return
-    }
     expression.operation = .apply
     expression.symbol = symbol
     guard symbol.arity == arguments.count else {
@@ -973,6 +965,14 @@ final class Resolver {
         SemanticError(
           message: "The operator \(name) requires \(symbol.arity) arguments.",
           location: location))
+      return
+    }
+    if symbol.definition?.isInstance == true {
+      let nameLocation = expression.parts.first?.location ?? expression.location
+      try emit(
+        SemanticError(
+          message: "Operator name \(name) is incomplete.", location: nameLocation))
+      expression.arguments = arguments
       return
     }
     let parameters = symbol.definition?.parameters ?? []
