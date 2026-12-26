@@ -221,8 +221,8 @@ struct FP64 {
       extend(byte: 5)
       extend(int: Int32(set.elements.count))
       for element in set.elements { try extend(element) }
-    case .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
-      .difference, .bigUnion:
+    case .functionSet, .recordSet, .tupleSet, .powerset, .kSubset, .filtered, .union,
+      .intersection, .difference, .bigUnion:
       let set = try value.convertToCachedSet()
       extend(byte: 5)
       extend(int: Int32(set.elements.count))

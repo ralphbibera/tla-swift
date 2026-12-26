@@ -32,6 +32,18 @@ extension Value {
         )
       }
       return false
+    case (.kSubset(let left), .kSubset(let right)):
+      let leftEmpty = try left.isEmptySet()
+      let rightEmpty = try right.isEmptySet()
+      if leftEmpty || rightEmpty { return leftEmpty == rightEmpty }
+      guard left.size == right.size else { return false }
+      return try left.size == 0 || left.base.isEqual(to: right.base)
+    case (.kSubset(let left), .powerset(let right)):
+      if try left.isEmptySet() { return false }
+      return try left.size == 0 && right.base.isEmptySet()
+    case (.powerset(let left), .kSubset(let right)):
+      if try right.isEmptySet() { return false }
+      return try right.size == 0 && left.base.isEmptySet()
     default: break
     }
     if isFunctionLike { return try isEqualFunction(to: other) }
@@ -105,6 +117,18 @@ extension Value {
       return true
     case (.powerset(let left), .powerset(let right)):
       return try left.base.isEqual(to: right.base)
+    case (.kSubset(let left), .kSubset(let right)):
+      let leftEmpty = try left.isEmptySet()
+      let rightEmpty = try right.isEmptySet()
+      if leftEmpty || rightEmpty { return leftEmpty == rightEmpty }
+      guard left.size == right.size else { return false }
+      return try left.size == 0 || left.base.isEqual(to: right.base)
+    case (.kSubset(let left), .powerset(let right)):
+      if try left.isEmptySet() { return false }
+      return try left.size == 0 && right.base.isEmptySet()
+    case (.powerset(let left), .kSubset(let right)):
+      if try right.isEmptySet() { return false }
+      return try right.size == 0 && left.base.isEmptySet()
     default: break
     }
     let left = try convertToCachedSet()
@@ -200,6 +224,27 @@ extension Value {
       let difference = try left.size() - right.size()
       if difference != 0 || left.isEmpty { return difference }
       return left.low < right.low ? -1 : left.low == right.low ? 0 : 1
+    case (.kSubset(let left), .kSubset(let right)):
+      let leftEmpty = try left.isEmptySet()
+      let rightEmpty = try right.isEmptySet()
+      if leftEmpty || rightEmpty {
+        if leftEmpty && rightEmpty { return 0 }
+        return leftEmpty ? -1 : 1
+      }
+      if left.size == right.size {
+        return try left.size == 0 ? 0 : left.base.compare(right.base)
+      }
+      let leftCount = try left.cardinality()
+      let rightCount = try right.cardinality()
+      if leftCount != rightCount { return leftCount - rightCount }
+      return try left.base.isEqual(to: right.base) ? left.size - right.size : -1
+    case (.kSubset(let left), .powerset(let right)):
+      if try left.isEmptySet() { return -1 }
+      let leftCount = try left.cardinality()
+      let rightCount = try Value.powerset(Powerset(right.base)).size()
+      return leftCount == rightCount ? (try left.size == 0 && right.base.isEmptySet() ? 0 : -1) : leftCount - rightCount
+    case (.powerset(let left), .kSubset(let right)):
+      return -((try Value.kSubset(KSubset(size: right.size, base: right.base)).compare(.powerset(left))))
     default: break
     }
     if isFunctionLike { return try compareFunction(other) }

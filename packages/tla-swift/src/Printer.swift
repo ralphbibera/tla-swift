@@ -80,6 +80,12 @@ extension Value: CustomStringConvertible {
         $0 += "SUBSET "
         set.base.writeOperand(to: &$0)
       }
+    case .kSubset(let set):
+      writeExpanded(isSmall: { try set.cardinality() < 64 }, to: &text) {
+        $0 += "{s \\in SUBSET ("
+        set.base.write(to: &$0)
+        $0 += ") : Cardinality(s) = \(set.size)}"
+      }
     case .filtered(let set):
       writeExpanded(to: &text) {
         let names = set.bound.symbols.map(\.name).joined(separator: ", ")

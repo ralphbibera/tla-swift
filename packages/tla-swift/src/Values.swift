@@ -113,6 +113,7 @@ enum Value {
   case recordSet(RecordSet)
   case tupleSet(TupleSet)
   case powerset(Powerset)
+  case kSubset(KSubset)
   case filtered(FilteredSet)
   case union(PairSet)
   case intersection(PairSet)
@@ -144,6 +145,7 @@ extension Value {
     case .recordSet: return "a set of the form [d1 : S1, ... , dN : SN]"
     case .tupleSet: return "a cartesian product"
     case .powerset: return "a set of the form SUBSET S"
+    case .kSubset(let set): return "a set of the form {s \\in SUBSET S : Cardinality(s) = \(set.size)}"
     case .difference: return "a set of the form S \\ T"
     case .intersection: return "a set of the form S \\cap T"
     case .union: return "a set of the form S \\cup T"
@@ -170,6 +172,7 @@ extension Value {
     case .recordSet: return "tlc2.value.impl.SetOfRcdsValue"
     case .tupleSet: return "tlc2.value.impl.SetOfTuplesValue"
     case .powerset: return "tlc2.value.impl.SubsetValue"
+    case .kSubset: return "tlc2.value.impl.KSubsetValue"
     case .difference: return "tlc2.value.impl.SetDiffValue"
     case .intersection: return "tlc2.value.impl.SetCapValue"
     case .union: return "tlc2.value.impl.SetCupValue"
@@ -185,6 +188,7 @@ extension Value {
     case .set, .interval, .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union,
       .intersection, .difference, .bigUnion:
       return true
+    case .kSubset(let set): return set.size <= 0 || set.base.isEnumerable
     default: return false
     }
   }

@@ -37,6 +37,49 @@ final class CommunityOperatorsTests: XCTestCase {
       output.contains("<<3, 10, {{1, 2}, {1, 3}, {1, 4}, {2, 3}, {2, 4}, {3, 4}}>>"), output)
   }
 
+  func testLazyKSubsetOperators() {
+    let (symbolicStatus, symbolicOutput) = evaluate("kSubset(1, 1..64)", extends: "FiniteSetsExt")
+    XCTAssertEqual(symbolicStatus, 0, symbolicOutput)
+    XCTAssertTrue(
+      symbolicOutput.contains("{s \\in SUBSET (1..64) : Cardinality(s) = 1}"), symbolicOutput)
+
+    let (countStatus, countOutput) = evaluate(
+      """
+      <<Cardinality(kSubset(2, 1..100)),
+        Cardinality(kSubset(15, 1..30)),
+        IsFiniteSet(kSubset(2, Nat)),
+        IsFiniteSet(kSubset(0, Nat)),
+        <<{1, 2} \\in kSubset(2, Nat), {1, -2} \\in kSubset(2, Nat), {} \\in kSubset(0, Nat)>>,
+        kSubset(2, 1..3) = {{1, 2}, {1, 3}, {2, 3}},
+        kSubset(0, Nat) = kSubset(0, Int),
+        SUBSET {} = kSubset(0, 1..3),
+        kSubset(2, Nat) = kSubset(2, Nat),
+        kSubset(2, Nat) = kSubset(3, Nat)>>
+      """, extends: "FiniteSetsExt")
+    XCTAssertEqual(countStatus, 0, countOutput)
+    for expected in [
+      "4950", "155117520", "FALSE", "TRUE",
+      "<<TRUE, FALSE, TRUE>>", "TRUE", "TRUE", "TRUE", "TRUE", "FALSE",
+    ] {
+      XCTAssertTrue(countOutput.contains(expected), "Missing \(expected) in \(countOutput)")
+    }
+
+    let (setStatus, setOutput) = evaluate(
+      """
+      <<UNION kSubset(2, 1..4),
+        kSubset(2, 1..3) \\cup kSubset(1, 1..3),
+        kSubset(2, 1..3) \\ {{1, 2}},
+        kSubset(2, 1..3) \\cap SUBSET {1, 2}>>
+      """, extends: "FiniteSetsExt")
+    XCTAssertEqual(setStatus, 0, setOutput)
+    for expected in [
+      "{1, 2, 3, 4}", "{{1}, {2}, {3}, {1, 2}, {1, 3}, {2, 3}}",
+      "{{1, 3}, {2, 3}}", "{{1, 2}}",
+    ] {
+      XCTAssertTrue(setOutput.contains(expected), "Missing \(expected) in \(setOutput)")
+    }
+  }
+
   func testFunctionsOperators() {
     let (status, output) = evaluate(
       """

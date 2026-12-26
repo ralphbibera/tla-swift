@@ -132,6 +132,87 @@ final class Powerset {
   init(_ base: Value) { self.base = base }
 }
 
+final class KSubset {
+  let size: Int
+  let base: Value
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(size: Int, base: Value) {
+    self.size = size
+    self.base = base
+  }
+
+  private func binomial(_ n: Int, _ k: Int) throws -> Int64 {
+    guard k >= 0, k <= n else { return 0 }
+    var result: Int64 = 1
+    for index in 1...min(k, n - k) {
+      result = result * Int64(n - index + 1) / Int64(index)
+    }
+    return result
+  }
+
+  private func count64() throws -> Int64 {
+    if size < 0 { return 0 }
+    if size == 0 { return 1 }
+    return try binomial(try base.size(), size)
+  }
+
+  func cardinality() throws -> Int {
+    if size < 0 { return 0 }
+    if size == 0 { return 1 }
+    let count = try count64()
+    guard count <= Int64(Int32.max) else { throw EvaluationError("Subset too large.") }
+    return Int(count)
+  }
+
+  func isEmptySet() throws -> Bool {
+    if size < 0 { return true }
+    if size == 0 { return false }
+    return try base.isFinite() && base.size() < size
+  }
+
+  func elements() throws -> [Value] {
+    if let cache { return cache.elements }
+    if try isEmptySet() {
+      let result = EnumeratedSet([], isNormalized: true)
+      cache = result
+      return result.elements
+    }
+    if size == 0 {
+      let result = EnumeratedSet([.emptySet], isNormalized: true)
+      cache = result
+      return result.elements
+    }
+    let count = try count64()
+    guard count <= Int64(Int32.max) else { throw EvaluationError("Subset too large.") }
+    let baseElements = try base.enumerateNormalized()
+    var combinations: [Value] = []
+    var indices = Array(0..<size)
+    while true {
+      let members = indices.map { baseElements[$0] }
+      combinations.append(.set(EnumeratedSet(members, isNormalized: false)))
+      var position = size - 1
+      while position >= 0 && indices[position] == baseElements.count - size + position {
+        position -= 1
+      }
+      if position < 0 { break }
+      indices[position] += 1
+      for next in (position + 1)..<size { indices[next] = indices[next - 1] + 1 }
+    }
+    let result = EnumeratedSet(try EnumeratedSet.sort(combinations), isNormalized: true)
+    cache = result
+    return result.elements
+  }
+
+  func contains(_ element: Value) throws -> Bool {
+    if size < 0 { return false }
+    guard element.isEnumerable else { return false }
+    guard try element.size() == size else { return false }
+    if size == 0 { return true }
+    return try element.forEachElement { try base.contains($0) }
+  }
+}
+
 final class FilteredSet {
   let bound: Bound
   let base: Value
@@ -281,6 +362,7 @@ extension Value {
         throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrinted())"])
       }
       return 1 << size
+    case .kSubset(let set): return try set.cardinality()
     case .filtered, .union, .intersection, .difference, .bigUnion:
       let set = try convertToCachedSet()
       return set.elements.count
@@ -331,6 +413,9 @@ extension Value {
     case .recordSet(let set): return try isProductFinite(set.values)
     case .tupleSet(let set): return try isProductFinite(set.sets)
     case .powerset(let set): return try set.base.isFinite()
+    case .kSubset(let set):
+      if set.size <= 0 { return true }
+      return try set.base.isFinite()
     case .filtered(let set):
       guard try set.base.isFinite() else {
         throw EvaluationError(
@@ -378,6 +463,7 @@ extension Value {
     case .recordSet(let set): return try set.values.contains { try $0.isEmptySet() }
     case .tupleSet(let set): return try set.sets.contains { try $0.isEmptySet() }
     case .powerset: return false
+    case .kSubset(let set): return try set.isEmptySet()
     case .union, .intersection, .difference, .bigUnion, .filtered:
       return try !forEachElement { _ in false }
         ? false : true
@@ -465,6 +551,7 @@ extension Value {
         )
       }
       return try element.forEachElement { try set.base.contains($0) }
+    case .kSubset(let set): return try set.contains(element)
     case .filtered(let set):
       if let cache = set.cache { return try cache.contains(element) }
       return try set.base.contains(element) && set.accepts(element)
@@ -544,6 +631,12 @@ extension Value {
     case .powerset(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       return try forEachSubset(set, body)
+    case .kSubset(let set):
+      guard isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate the non-enumerable set:\n\(try checkedPrinted())")
+      }
+      return try Value.set(EnumeratedSet(try set.elements(), isNormalized: true)).forEachElement(body)
     case .filtered(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       guard set.base.isEnumerable else {
@@ -721,6 +814,9 @@ extension Value {
       if let cache = set.cache { return cache }
       _ = try size()
       return EnumeratedSet(try enumerate(), isNormalized: true)
+    case .kSubset(let set):
+      if let cache = set.cache { return cache }
+      return EnumeratedSet(try set.elements(), isNormalized: true)
     case .interval: return EnumeratedSet(try enumerate(), isNormalized: true)
     case .filtered(let set):
       if let cache = set.cache { return cache }
@@ -746,6 +842,7 @@ extension Value {
     case .tupleSet(let set):
       return set.cache?.isNormalized ?? set.sets.allSatisfy { $0.hasNormalizedParts }
     case .powerset(let set): return set.cache?.isNormalized ?? false
+    case .kSubset(let set): return set.cache?.isNormalized ?? false
     case .filtered(let set): return set.cache != nil
     default: return false
     }
@@ -762,6 +859,7 @@ extension Value {
     case .recordSet(let owner): owner.cache = set
     case .tupleSet(let owner): owner.cache = set
     case .powerset(let owner): owner.cache = set
+    case .kSubset(let owner): owner.cache = set
     case .filtered(let owner): owner.cache = set
     case .union(let owner), .intersection(let owner), .difference(let owner): owner.cache = set
     case .bigUnion(let owner): owner.cache = set

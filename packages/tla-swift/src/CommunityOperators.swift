@@ -158,20 +158,10 @@ enum CommunityOperators {
       },
       "kSubset": overriding(kSubsetSignature) { arguments in
         let sizeValue = arguments[0]
-        guard case .integer(let sizeNumber) = sizeValue, sizeNumber >= 0 else {
-          throw moduleArgumentError("first", "kSubset", "natural number", sizeValue)
+        guard case .integer(let sizeNumber) = sizeValue else {
+          throw moduleArgumentError("first", "kSubset", "integer", sizeValue)
         }
-        let base = arguments[1]
-        guard base.isEnumerable else {
-          throw moduleArgumentError("second", "kSubset", "set", base)
-        }
-        let elements = try base.enumerateNormalized()
-        let size = Int(sizeNumber)
-        return .set(
-          EnumeratedSet(
-            combinations(elements, size).map { combination in
-              .set(EnumeratedSet(combination, isNormalized: true))
-            }, isNormalized: false))
+        return .kSubset(KSubset(size: Int(sizeNumber), base: arguments[1]))
       },
     ]
   }()

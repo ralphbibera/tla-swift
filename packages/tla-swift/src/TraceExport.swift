@@ -349,8 +349,8 @@ enum TraceJSON {
     case .interval(let interval):
       let elements = interval.isEmpty ? [] : (interval.low...interval.high).map { Value.integer($0) }
       return try array(elements)
-    case .set, .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
-      .difference, .bigUnion:
+    case .set, .functionSet, .recordSet, .tupleSet, .powerset, .kSubset, .filtered, .union,
+      .intersection, .difference, .bigUnion:
       let set = try value.convertToCachedSet()
       return try array(set.elements)
     case .infinite(let set):
