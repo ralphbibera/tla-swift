@@ -1,5 +1,10 @@
 import Foundation
 
+struct SwiftSourceTupleField: Equatable {
+  let name: String
+  let type: SwiftSourceType
+}
+
 indirect enum SwiftSourceType: Equatable {
   case int
   case bool
@@ -10,6 +15,7 @@ indirect enum SwiftSourceType: Equatable {
   case set(SwiftSourceType)
   case dictionary(SwiftSourceType, SwiftSourceType)
   case tuple([SwiftSourceType])
+  case labeledTuple([SwiftSourceTupleField])
 
   var name: String {
     switch self {
@@ -22,6 +28,8 @@ indirect enum SwiftSourceType: Equatable {
     case .set(let element): return "Set<\(element.name)>"
     case .dictionary(let key, let value): return "[\(key.name): \(value.name)]"
     case .tuple(let elements): return "(\(elements.map(\.name).joined(separator: ", ")))"
+    case .labeledTuple(let fields):
+      return "(\(fields.map { "\($0.name): \($0.type.name)" }.joined(separator: ", ")))"
     }
   }
 }
@@ -339,13 +347,27 @@ struct SwiftSourceParser {
     }
     if matchSymbol("(") {
       var types: [SwiftSourceType] = []
+      var fields: [SwiftSourceTupleField] = []
       if !matchSymbol(")") {
         while true {
-          types.append(try parseTypeAnnotation("tuple element type"))
+          if case .identifier(let label) = current.kind, case .symbol(":") = peek(1).kind {
+            advance()
+            advance()
+            let type = try parseTypeAnnotation("tuple element type")
+            fields.append(SwiftSourceTupleField(name: label, type: type))
+          } else {
+            types.append(try parseTypeAnnotation("tuple element type"))
+          }
           if matchSymbol(",") { continue }
           try expectSymbol(")")
           break
         }
+      }
+      if !fields.isEmpty {
+        guard types.isEmpty else {
+          throw error("tuple element labels must be present on every element", at: current)
+        }
+        return .labeledTuple(fields)
       }
       guard !types.isEmpty else {
         throw error("empty tuple types are not supported", at: current)

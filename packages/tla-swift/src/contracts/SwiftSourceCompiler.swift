@@ -173,20 +173,30 @@ public enum SwiftSourceCompiler {
             "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
             line: function.line, column: function.column)
         }
-        let expression = try predicateExpression(function)
-        let type = try expressionType(
-          expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
-          line: function.line, column: function.column, enums: enumMap, structs: structMap)
-        guard type == .bool else {
-          let role = isPropertyTag ? "property" : "invariant"
-          throw SwiftSourceError(
-            "\(role) '\(function.name)' must return Bool, found \(type.name)",
-            line: function.line, column: function.column)
+        let usesPreviousState =
+          (tagName == "always" || tagName == "actionConstraint") && !function.parameters.isEmpty
+        let expression: SwiftSourceExpr
+        let resolved: SwiftSourceExpr
+        if usesPreviousState {
+          expression = try singleReturnExpression(function)
+          resolved = try previousStateExpression(
+            function, states: stateTypes, initialEnvironment: initialEnvironment, program: program)
+        } else {
+          expression = try predicateExpression(function)
+          let type = try expressionType(
+            expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
+            line: function.line, column: function.column, enums: enumMap, structs: structMap)
+          guard type == .bool else {
+            let role = isPropertyTag ? "property" : "invariant"
+            throw SwiftSourceError(
+              "\(role) '\(function.name)' must return Bool, found \(type.name)",
+              line: function.line, column: function.column)
+          }
+          var environment = initialEnvironment
+          if tagName == "actionConstraint" { environment = primedEnvironment(initialEnvironment) }
+          resolved = try resolve(
+            expression, in: &environment, line: function.line, column: function.column)
         }
-        var environment = initialEnvironment
-        if tagName == "actionConstraint" { environment = primedEnvironment(initialEnvironment) }
-        let resolved = try resolve(
-          expression, in: &environment, line: function.line, column: function.column)
         switch tagName {
         case "constraint":
           constraints[function.name] = resolved.contract()
@@ -205,6 +215,12 @@ public enum SwiftSourceCompiler {
           properties.append(
             .temporal(
               name: function.name, temporal: .eventuallyAlways, condition: resolved.contract()))
+        case "always":
+          if usesPreviousState {
+            properties.append(.action(name: function.name, condition: resolved.contract()))
+          } else if !leadsToTargets.contains(function.name) {
+            invariants[function.name] = resolved.contract()
+          }
         case "leadsTo":
           let target = function.tag?.comment.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
           let targetFunction = exportedFunctions[target]!
@@ -297,6 +313,10 @@ public enum SwiftSourceCompiler {
         "function parameters are not supported for properties yet", line: function.line,
         column: function.column)
     }
+    return try singleReturnExpression(function)
+  }
+
+  private static func singleReturnExpression(_ function: SwiftSourceFunction) throws -> SwiftSourceExpr {
     if function.body.count == 1,
       case .returnExpression(let expression, _, _) = function.body[0]
     {
@@ -305,6 +325,60 @@ public enum SwiftSourceCompiler {
     throw SwiftSourceError(
       "function '\(function.name)' must contain a single return expression",
       line: function.line, column: function.column)
+  }
+
+  private static func previousStateExpression(
+    _ function: SwiftSourceFunction, states: [String: SwiftSourceType],
+    initialEnvironment: Environment, program: SwiftSourceProgram
+  ) throws -> SwiftSourceExpr {
+    guard function.parameters.count == 1 else {
+      throw SwiftSourceError(
+        "Take the state before the step as one parameter", line: function.line,
+        column: function.column)
+    }
+    let parameter = function.parameters[0]
+    let fields: [(String, SwiftSourceType)]
+    switch parameter.type {
+    case .labeledTuple(let tupleFields):
+      fields = tupleFields.map { ($0.name, $0.type) }
+    case .named(let name):
+      guard let declaration = program.structs.first(where: { $0.name == name }) else {
+        throw SwiftSourceError(
+          "Take the state before the step as one parameter", line: function.line,
+          column: function.column)
+      }
+      fields = declaration.fields.map { ($0.name, $0.type) }
+    default:
+      throw SwiftSourceError(
+        "Take the state before the step as one parameter", line: function.line,
+        column: function.column)
+    }
+    let expression = try singleReturnExpression(function)
+    var environment = primedEnvironment(initialEnvironment)
+    for (name, type) in fields {
+      guard let stateType = states[name] else {
+        throw SwiftSourceError(
+          "previous state field '\(name)' is not a state variable", line: function.line,
+          column: function.column)
+      }
+      guard stateType == type else {
+        throw SwiftSourceError(
+          "previous state field '\(name)' has type \(type.name), expected \(stateType.name)",
+          line: function.line, column: function.column)
+      }
+    }
+    environment.localTypes[parameter.name] = parameter.type
+    let type = try expressionType(
+      expression, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+      helpers: environment.helpers, line: function.line, column: function.column,
+      enums: environment.enums, structs: environment.structs)
+    guard type == .bool else {
+      throw SwiftSourceError(
+        "property '\(function.name)' must return Bool, found \(type.name)",
+        line: function.line, column: function.column)
+    }
+    return try resolve(
+      expression, in: &environment, line: function.line, column: function.column)
   }
 
   private static func compileAction(
@@ -949,6 +1023,13 @@ public enum SwiftSourceCompiler {
       let baseType = try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
+      if case .labeledTuple(let fields) = baseType {
+        guard let fieldType = fields.first(where: { $0.name == field })?.type else {
+          throw SwiftSourceError(
+            "previous state has no field '\(field)'", line: line, column: column)
+        }
+        return fieldType
+      }
       switch baseType {
       case .named(let typeName):
         if let declaration = structs[typeName] {
@@ -1534,6 +1615,12 @@ public enum SwiftSourceCompiler {
         try resolve(then, in: &environment, line: line, column: column, depth: depth),
         try resolve(otherwise, in: &environment, line: line, column: column, depth: depth))
     case .member(let base, let field):
+      if case .variable(let baseName) = base,
+        let baseType = environment.localTypes[baseName],
+        case .labeledTuple = baseType
+      {
+        return .variable(field)
+      }
       if case .variable(let typeName) = base, environment.enums[typeName] != nil {
         return .string(field)
       }
@@ -1869,6 +1956,13 @@ public enum SwiftSourceCompiler {
       }
       if domains.isEmpty { return "{<<>>}" }
       return "(" + domains.map { "(\($0))" }.joined(separator: " \\X ") + ")"
+    case .labeledTuple(let fields):
+      let entries = try fields.map { field -> String in
+        let fieldDomain = try domain(
+          of: field.type, in: program, line: line, column: column)
+        return "\(field.name) : \(fieldDomain)"
+      }
+      return "[\(entries.joined(separator: ", "))]"
     case .named(let name):
       if let declaration = program.enums.first(where: { $0.name == name }) {
         let cases = declaration.cases.map { "\"\($0)\"" }

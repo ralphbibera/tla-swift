@@ -414,6 +414,36 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(actionConstraintFails, module: "ActionConstraintFails").1, 12)
   }
 
+  func testAlwaysWithPreviousState() throws {
+    let passing = """
+      var count: Int = 0
+      func step() {
+        if count < 2 { count += 1 }
+      }
+      /// @always
+      func neverDecreases(before: (count: Int)) -> Bool { return count >= before.count }
+      """
+    let (contract, status, transcript, moduleText) = try check(
+      passing, module: "ActionProperty")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(
+      moduleText.contains("neverDecreases == [][(count' >= count)]_vars"), moduleText)
+    XCTAssertTrue(try contract.translate().config.contains("PROPERTY neverDecreases"))
+
+    let failing = """
+      var count: Int = 0
+      func step() {
+        if count < 2 { count += 1 }
+      }
+      func reset() {
+        if count == 2 { count = 0 }
+      }
+      /// @always
+      func neverDecreases(before: (count: Int)) -> Bool { return count >= before.count }
+      """
+    XCTAssertEqual(try check(failing, module: "ActionPropertyFails").1, 13)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
