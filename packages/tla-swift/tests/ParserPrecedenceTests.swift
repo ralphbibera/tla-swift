@@ -53,4 +53,10 @@ final class ParserPrecedenceTests: XCTestCase {
     XCTAssertThrowsError(try parseBody("-. x"))
     XCTAssertNoThrow(try parseBody("-.(x)"))
   }
+
+  func testUnicodeSynonymsAndIdentifiersParse() throws {
+    XCTAssertNoThrow(try parseBody("⟨1, 2⟩[2] = 2"))
+    XCTAssertNoThrow(try parseBody("ℕ = 1"))
+    XCTAssertNoThrow(try parseBody("TRUE ∧ ¬FALSE"))
+  }
 }

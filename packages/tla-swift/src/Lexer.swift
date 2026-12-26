@@ -274,6 +274,10 @@ struct Lexer {
         emit(.number, length: length)
         continue
       }
+      if ["ℕ", "ℤ", "ℝ"].contains(character) {
+        emit(.identifier, length: 1, text: String(character))
+        continue
+      }
       if character.isTLAIdentifier {
         readWord()
         if tokens.last?.text == "MODULE" { depth += 1 }
