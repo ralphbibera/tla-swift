@@ -486,7 +486,7 @@ final class Resolver {
         try emit(
           SemanticError(
             message:
-              "The RECURSIVE declaration of `\(name)' and its definition have different arities",
+              "Definition of \(name) has different arity than its RECURSIVE declaration.",
             location: syntax.location))
         return []
       }
@@ -541,9 +541,12 @@ final class Resolver {
     if expression.operation == .operatorArgument {
       let name = expression.symbol?.name ?? ""
       let arity = expression.symbol?.arity ?? 0
-      throw SemanticError(
-        message: "The operator \(name) requires \(arity) arguments.",
-        location: expression.location)
+      let message =
+        name == "LAMBDA"
+        ? "LAMBDA expression used where an expression is required."
+        : "The operator \(name) requires \(arity) arguments."
+      try emit(SemanticError(message: message, location: expression.location))
+      return
     }
     let parameters = expression.operation == .apply
       ? (expression.symbol?.definition?.parameters ?? []) : []
@@ -830,10 +833,17 @@ final class Resolver {
     }
     let arity = expression.operation == .operatorArgument ? (expression.symbol?.arity ?? 0) : 0
     if arity != target.arity {
-      throw SemanticError(
-        message:
-          "An operator must be substituted for symbol '\(target.name)', and it must have arity \(target.arity).",
-        location: location)
+      try emit(
+        SemanticError(
+          message: "Expected arity \(target.arity) but found operator of arity \(arity).",
+          location: expression.location))
+      try emit(
+        SemanticError(
+          message:
+            "An operator must be substituted for symbol '\(target.name)', and it must have arity \(target.arity).",
+          location: Location(
+            module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0,
+            endColumn: 0)))
     }
   }
 
@@ -882,36 +892,72 @@ final class Resolver {
       return
     }
     let parameters = symbol.definition?.parameters ?? []
-    expression.arguments = try arguments.enumerated().map { index, argument in
-      guard index < parameters.count else { return argument }
+    var resolvedArguments: [Expression] = []
+    for (index, argument) in arguments.enumerated() {
+      guard index < parameters.count else {
+        resolvedArguments.append(argument)
+        continue
+      }
       let parameter = parameters[index]
       let converted = asArgument(argument, for: parameter)
       if parameter.arity > 0 {
-        let supplied = converted.operation == .operatorArgument
+        let operatorLocation = expression.parts.first?.location ?? expression.location
+        let actualArity = converted.operation == .operatorArgument
           ? (converted.symbol?.arity ?? 0) : 0
-        if converted.operation != .operatorArgument {
-          throw SemanticError(
-            message: "Expected arity \(parameter.arity) but found operator of arity 0.",
-            location: argument.location)
-        }
+        let isLambda = converted.operation == .operatorArgument && converted.symbol?.name == "LAMBDA"
         let hasHigherOrder = converted.symbol?.definition?.parameters.contains {
           $0.arity > 0
         } ?? false
-        if supplied != parameter.arity || hasHigherOrder {
-          throw SemanticError(
-            message:
-              "Argument number \(index + 1) to operator '\(symbol.name)' \nshould be a \(parameter.arity)-parameter operator.",
-            location: expression.location)
+        let isMatching = converted.operation == .operatorArgument
+          && actualArity == parameter.arity && !hasHigherOrder
+        if !isMatching {
+          if converted.operation != .operatorArgument {
+            if argument.operation == .apply, argument.symbol != nil {
+              try emit(
+                SemanticError(
+                  message:
+                    "Expected arity \(parameter.arity) but found operator of arity 0.",
+                  location: argument.location))
+            } else {
+              try emit(
+                SemanticError(
+                  message:
+                    "An expression appears as argument number \(index + 1) (counting from 1) to operator '\(symbol.name)', in a position an operator is required.",
+                  location: argument.location))
+            }
+          } else if isLambda {
+            try emit(
+              SemanticError(
+                message:
+                  "Lambda expression with arity \(actualArity) used as argument \(index + 1) of operator `\(symbol.name)', \nbut an operator of arity \(parameter.arity) is required.",
+                location: operatorLocation))
+          } else if converted.symbol?.kind == .definition,
+            Operators.table[converted.symbol?.name ?? ""] != nil
+          {
+            let argumentName = converted.symbol?.name ?? ""
+            let definitionLocation = symbol.definition?.location.description ?? ""
+            try emit(
+              SemanticError(
+                message:
+                  "Operator with incorrect arity passed as argument. \nOperator '\(argumentName)' of arity \(actualArity) is argument number \(index + 1) (counting from 1) to operator `\(definitionLocation)', \nbut an operator of arity \(parameter.arity) was expected.",
+                location: operatorLocation))
+          } else {
+            try emit(
+              SemanticError(
+                message:
+                  "Expected arity \(parameter.arity) but found operator of arity \(actualArity).",
+                location: argument.location))
+          }
+          try emit(
+            SemanticError(
+              message:
+                "Argument number \(index + 1) to operator '\(symbol.name)' \nshould be a \(parameter.arity)-parameter operator.",
+              location: expression.location))
         }
-      } else if converted.operation == .operatorArgument {
-        let operatorName = converted.symbol?.name ?? ""
-        let arity = converted.symbol?.arity ?? 0
-        throw SemanticError(
-          message: "The operator \(operatorName) requires \(arity) arguments.",
-          location: argument.location)
       }
-      return converted
+      resolvedArguments.append(converted)
     }
+    expression.arguments = resolvedArguments
   }
 
 

@@ -15,7 +15,10 @@ public struct Location: Hashable, Sendable, CustomStringConvertible {
   }
 
   public var description: String {
-    "line \(beginLine), col \(beginColumn) to line \(endLine), col \(endColumn) of module \(module)"
+    if beginLine == 0 && beginColumn == 0 && endLine == 0 && endColumn == 0 {
+      return module.isEmpty ? "Unknown location" : "In module \(module)"
+    }
+    return "line \(beginLine), col \(beginColumn) to line \(endLine), col \(endColumn) of module \(module)"
   }
 
   var stackDescription: String {
