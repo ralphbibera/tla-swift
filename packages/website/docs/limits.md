@@ -27,7 +27,7 @@ The 7 states are the levels from -3 to 3. If the model actually produces a value
 
 A pass means no violation exists within the values TLA-swift tried. [Types and bounds](/types-and-bounds) lists those values. Keep the boundary values of your code inside the range you model.
 
-A proof has no such range. `tlapm` proving is not supported yet; the front end exists in the source tree but does not prove Swift files today. [Proving TLA+](/proving) covers what exists.
+A proof has no such range. `tla tlapm` forwards TLA+ modules to an installed TLAPS `tlapm`; it does not translate or prove Swift files, and there is no Swift proof translator. [Proving TLA+](/proving) covers what exists.
 
 ## The state count grows with every type you widen
 

@@ -27,7 +27,7 @@ The 7 states are the levels from -3 to 3. If the model actually produces a value
 
 A pass means no violation exists within the values TLA-swift tried. [Types and bounds](/types-and-bounds) lists those values. Keep the boundary values of your code inside the range you model.
 
-A proof has no such range. `tlapm` proving is not supported yet; the front end exists in the source tree but does not prove Swift files today. [Proving TLA+](/proving) covers what exists.
+A proof has no such range. `tla tlapm` forwards TLA+ modules to an installed TLAPS `tlapm`; it does not translate or prove Swift files, and there is no Swift proof translator. [Proving TLA+](/proving) covers what exists.
 
 ## The state count grows with every type you widen
 
@@ -110,21 +110,24 @@ Give every action that grows the state a guard, or keep the values within -3..3.
 
 ## Code TLA-swift doesn't call
 
-TLA-ts skips an exported function it can't call and still checks the rest. TLA-swift rejects the file instead and exits with status 255. A call to a function that does not exist fails when the file is compiled. Save this as `helper.swift`:
+TLA-swift skips an exported action whose parameter type it cannot list and still checks the rest. Save this as `Skip.swift`:
 
 ```swift
 var count: Int = 0
-func bump() { count += 1 }
-func increment() { if count < 2 { bump() } }
+func good() { if count < 3 { count += 1 } }
+func bad(value: Double) { count = 0 }
 ```
 
-Running `.build/debug/tla helper.swift` gives:
+Running `.build/debug/tla Skip.swift` prints:
 
 ```text
-Error: helper.swift:3:35: unknown function 'bump'
+TLA-swift calls no bad: its parameter 'value' takes values TLA-swift can't list: unsupported type 'Double'
+TLA-swift checks 1 of the 2 functions that Skip.swift exports: the lines above say why it calls none of the others
 ```
 
-Other constructs are rejected the same way when the translator reads them: a parameter on an invariant (`function parameters are not supported for properties yet`), `throws` (`expected '{', found 'throws'`), and an unknown doc tag such as `@view` (`unsupported doc tag @view`).
+The run still checks `good` and exits with status 0. A file where every function is skipped exits with status 75.
+
+A call to a function that does not exist still fails when the file is compiled. Other unsupported constructs are rejected the same way when the translator reads them: a parameter on an invariant (`function parameters are not supported for properties yet`), `throws` (`expected '{', found 'throws'`), and an unknown doc tag one typo away from a known one, such as `@eventualy` (`Unknown tag: @eventualy`).
 
 A file with no action at all is also rejected. Saved as `Empty.swift`:
 
@@ -137,8 +140,6 @@ Running `.build/debug/tla Empty.swift` gives:
 ```text
 Error: Empty.swift:1:1: the Swift source declares no action functions
 ```
-
-Nothing is skipped silently, so a run that starts always covers every action and invariant in the file.
 
 ## The run is only as good as your invariants
 

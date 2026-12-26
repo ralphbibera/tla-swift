@@ -68,28 +68,28 @@ Here `pending = -1` stands for "no save in flight", because optionals are not su
 Error: Invariant cleanMeansSaved is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ draft = 0
-/\ isDirty = FALSE
 /\ pending = -1
+/\ draft = 0
 /\ saved = 0
+/\ isDirty = FALSE
 
 State 2: <beginSave line 10, col 14 to line 10, col 112 of module save>
-/\ draft = 0
-/\ isDirty = FALSE
 /\ pending = 0
+/\ draft = 0
 /\ saved = 0
+/\ isDirty = FALSE
 
 State 3: <edit line 8, col 9 to line 8, col 105 of module save>
-/\ draft = 1
-/\ isDirty = TRUE
 /\ pending = 0
+/\ draft = 1
 /\ saved = 0
+/\ isDirty = TRUE
 
 State 4: <finishSave line 12, col 15 to line 12, col 111 of module save>
-/\ draft = 1
-/\ isDirty = FALSE
 /\ pending = -1
+/\ draft = 1
 /\ saved = 0
+/\ isDirty = FALSE
 
 13 states generated, 12 distinct states found, 5 states left on queue.
 The depth of the complete state graph search is 4.

@@ -138,12 +138,12 @@ Error: Temporal property delivers was violated.
 Error: The following behavior constitutes a counter-example:
 
 State 1: <Initial predicate>
-/\ isSent = FALSE
 /\ serverUp = TRUE
+/\ isSent = FALSE
 
 State 2: <flap line 8, col 9 to line 8, col 59 of module Weak>
-/\ isSent = FALSE
 /\ serverUp = FALSE
+/\ isSent = FALSE
 
 Back to state 1: <flap line 8, col 9 to line 8, col 59 of module Weak>
 ```
@@ -428,8 +428,8 @@ Running `.build/debug/tla view_fail.swift` gives exit status 12 and the error:
 ```text
 Error: Invariant atMostOne is violated.
 State 3: <step line 8, col 9 to line 8, col 90 of module view_fail>
-/\ count = 2
 /\ nonce = FALSE
+/\ count = 2
 ```
 
 ## Collapse interchangeable values with `@symmetric`

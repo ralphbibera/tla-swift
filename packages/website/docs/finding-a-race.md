@@ -71,55 +71,55 @@ The `read` and `write` functions are the actions. The early `return` lines say w
 ```
 
 ```text
-Starting... (2026-12-26 22:14:27)
+Starting... (2026-12-26 22:59:37)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 22:14:27.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 22:59:37.
 Error: Invariant countsEveryDeposit is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 /\ balance = 0
-/\ leftDone = FALSE
+/\ rightPending = FALSE
 /\ leftPending = FALSE
 /\ leftSeen = -1
-/\ rightDone = FALSE
-/\ rightPending = FALSE
 /\ rightSeen = -1
+/\ leftDone = FALSE
+/\ rightDone = FALSE
 
 State 2: <readLeft line 8, col 13 to line 8, col 201 of module Deposit>
 /\ balance = 0
-/\ leftDone = FALSE
+/\ rightPending = FALSE
 /\ leftPending = TRUE
 /\ leftSeen = 0
-/\ rightDone = FALSE
-/\ rightPending = FALSE
 /\ rightSeen = -1
+/\ leftDone = FALSE
+/\ rightDone = FALSE
 
 State 3: <readRight line 10, col 14 to line 10, col 204 of module Deposit>
 /\ balance = 0
-/\ leftDone = FALSE
+/\ rightPending = TRUE
 /\ leftPending = TRUE
 /\ leftSeen = 0
-/\ rightDone = FALSE
-/\ rightPending = TRUE
 /\ rightSeen = 0
+/\ leftDone = FALSE
+/\ rightDone = FALSE
 
 State 4: <writeLeft line 12, col 14 to line 12, col 197 of module Deposit>
 /\ balance = 1
-/\ leftDone = TRUE
+/\ rightPending = TRUE
 /\ leftPending = FALSE
 /\ leftSeen = 0
-/\ rightDone = FALSE
-/\ rightPending = TRUE
 /\ rightSeen = 0
+/\ leftDone = TRUE
+/\ rightDone = FALSE
 
 State 5: <writeRight line 14, col 15 to line 14, col 200 of module Deposit>
 /\ balance = 1
-/\ leftDone = TRUE
+/\ rightPending = FALSE
 /\ leftPending = FALSE
 /\ leftSeen = 0
-/\ rightDone = TRUE
-/\ rightPending = FALSE
 /\ rightSeen = 0
+/\ leftDone = TRUE
+/\ rightDone = TRUE
 
 12 states generated, 11 distinct states found, 3 states left on queue.
 The depth of the complete state graph search is 5.
@@ -149,9 +149,34 @@ The line and column after each action name point into the generated TLA+ module,
 
 ## Fix the write
 
-Make `write` compare the balance with the value the client read. If they differ, drop the read so the client reads again. The translator only accepts early returns at the start of a function, so the drop is a separate action with the opposite guard:
+Make `write` compare the balance with the value the client read. If they differ, drop the read so the client reads again. The translator only accepts early returns at the start of a function, so the drop is a separate action with the opposite guard. Save the full file as `DepositFixed.swift`:
 
 ```swift
+var balance: Int = 0
+var leftSeen: Int = -1
+var rightSeen: Int = -1
+var leftPending: Bool = false
+var rightPending: Bool = false
+var leftDone: Bool = false
+var rightDone: Bool = false
+
+/// @always
+func countsEveryDeposit() -> Bool {
+  return !(leftDone && rightDone) || balance == 2
+}
+
+func readLeft() {
+  if leftDone || leftPending { return }
+  leftSeen = balance
+  leftPending = true
+}
+
+func readRight() {
+  if rightDone || rightPending { return }
+  rightSeen = balance
+  rightPending = true
+}
+
 func writeLeft() {
   if !leftPending { return }
   if balance != leftSeen { return }
@@ -181,7 +206,7 @@ func dropRight() {
 }
 ```
 
-The read actions and the invariant stay the same. In this model the comparison and the assignment sit in one action, so no other call runs between them. Your real code must give the same guarantee, for example with a conditional update in the database.
+In this model the comparison and the assignment sit in one action, so no other call runs between them. Your real code must give the same guarantee, for example with a conditional update in the database.
 
 ## Run the fixed model
 
@@ -190,9 +215,9 @@ The read actions and the invariant stay the same. In this model the comparison a
 ```
 
 ```text
-Starting... (2026-12-26 22:16:45)
+Starting... (2026-12-26 22:59:37)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 22:16:45.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 22:59:37.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
@@ -206,62 +231,117 @@ The command exits with status 0. The invariant held in all 14 distinct states.
 
 ## Confirm the model still deposits
 
-A model that never finishes a deposit also passes `countsEveryDeposit`. Rule that out with an invariant you expect to fail. Add this function to `DepositFixed.swift`:
+A model that never finishes a deposit also passes `countsEveryDeposit`. Rule that out with an invariant you expect to fail. Create `DepositCheck.swift` from the fixed file with this function added:
 
 ```swift
+var balance: Int = 0
+var leftSeen: Int = -1
+var rightSeen: Int = -1
+var leftPending: Bool = false
+var rightPending: Bool = false
+var leftDone: Bool = false
+var rightDone: Bool = false
+
 /// @always
+func countsEveryDeposit() -> Bool {
+  return !(leftDone && rightDone) || balance == 2
+}
+
 func neverTwo() -> Bool { return balance < 2 }
+
+func readLeft() {
+  if leftDone || leftPending { return }
+  leftSeen = balance
+  leftPending = true
+}
+
+func readRight() {
+  if rightDone || rightPending { return }
+  rightSeen = balance
+  rightPending = true
+}
+
+func writeLeft() {
+  if !leftPending { return }
+  if balance != leftSeen { return }
+  balance = leftSeen + 1
+  leftPending = false
+  leftDone = true
+}
+
+func dropLeft() {
+  if !leftPending { return }
+  if balance == leftSeen { return }
+  leftPending = false
+}
+
+func writeRight() {
+  if !rightPending { return }
+  if balance != rightSeen { return }
+  balance = rightSeen + 1
+  rightPending = false
+  rightDone = true
+}
+
+func dropRight() {
+  if !rightPending { return }
+  if balance == rightSeen { return }
+  rightPending = false
+}
 ```
 
 The run fails with `Invariant neverTwo is violated` and a 5-state trace that ends at `balance = 2` with both clients done:
 
 ```text
+Starting... (2026-12-26 22:59:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-26 22:59:37.
 Error: Invariant neverTwo is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 /\ balance = 0
-/\ leftDone = FALSE
+/\ rightPending = FALSE
 /\ leftPending = FALSE
 /\ leftSeen = -1
-/\ rightDone = FALSE
-/\ rightPending = FALSE
 /\ rightSeen = -1
+/\ leftDone = FALSE
+/\ rightDone = FALSE
 
 State 2: <readLeft line 8, col 13 to line 8, col 201 of module DepositCheck>
 /\ balance = 0
-/\ leftDone = FALSE
+/\ rightPending = FALSE
 /\ leftPending = TRUE
 /\ leftSeen = 0
-/\ rightDone = FALSE
-/\ rightPending = FALSE
 /\ rightSeen = -1
+/\ leftDone = FALSE
+/\ rightDone = FALSE
 
 State 3: <writeLeft line 12, col 14 to line 12, col 227 of module DepositCheck>
 /\ balance = 1
-/\ leftDone = TRUE
+/\ rightPending = FALSE
 /\ leftPending = FALSE
 /\ leftSeen = 0
-/\ rightDone = FALSE
-/\ rightPending = FALSE
 /\ rightSeen = -1
+/\ leftDone = TRUE
+/\ rightDone = FALSE
 
 State 4: <readRight line 10, col 14 to line 10, col 204 of module DepositCheck>
 /\ balance = 1
-/\ leftDone = TRUE
+/\ rightPending = TRUE
 /\ leftPending = FALSE
 /\ leftSeen = 0
-/\ rightDone = FALSE
-/\ rightPending = TRUE
 /\ rightSeen = 1
+/\ leftDone = TRUE
+/\ rightDone = FALSE
 
 State 5: <writeRight line 16, col 15 to line 16, col 231 of module DepositCheck>
 /\ balance = 2
-/\ leftDone = TRUE
+/\ rightPending = FALSE
 /\ leftPending = FALSE
 /\ leftSeen = 0
-/\ rightDone = TRUE
-/\ rightPending = FALSE
 /\ rightSeen = 1
+/\ leftDone = TRUE
+/\ rightDone = TRUE
 
 14 states generated, 13 distinct states found, 3 states left on queue.
 The depth of the complete state graph search is 5.

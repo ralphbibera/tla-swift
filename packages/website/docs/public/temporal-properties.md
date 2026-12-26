@@ -138,12 +138,12 @@ Error: Temporal property delivers was violated.
 Error: The following behavior constitutes a counter-example:
 
 State 1: <Initial predicate>
-/\ isSent = FALSE
 /\ serverUp = TRUE
+/\ isSent = FALSE
 
 State 2: <flap line 8, col 9 to line 8, col 59 of module Weak>
-/\ isSent = FALSE
 /\ serverUp = FALSE
+/\ isSent = FALSE
 
 Back to state 1: <flap line 8, col 9 to line 8, col 59 of module Weak>
 ```
@@ -207,6 +207,26 @@ func isRunning() -> Bool { return stage == 1 }
 ```
 
 The run passes with 3 distinct states. Every state where the job is running is followed by a state where it is done.
+
+A target that never becomes true fails the property. Save this as `leads_to_fail.swift`:
+
+```swift
+var count: Int = 0
+
+/// @fair
+func increment() { if count < 2 { count += 1 } }
+
+func isThree() -> Bool { return count == 3 }
+
+/// @leadsTo isThree
+func isOne() -> Bool { return count == 1 }
+```
+
+Running `.build/debug/tla leads_to_fail.swift` gives exit status 13 and the error:
+
+```text
+Error: Temporal property isOne was violated.
+```
 
 ## A rule about each step
 
@@ -282,6 +302,30 @@ The depth of the complete state graph search is 3.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
 ```
 
+A bug inside the constraint still fails. Save this as `constraint_fail.swift`:
+
+```swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+}
+
+/// @constraint
+func small() -> Bool { return count < 3 }
+
+/// @always
+func notTwo() -> Bool { return count != 2 }
+```
+
+Running `.build/debug/tla constraint_fail.swift` gives exit status 12 and the error:
+
+```text
+Error: Invariant notTwo is violated.
+State 3: <increment line 8, col 14 to line 8, col 41 of module constraint_fail>
+count = 2
+```
+
 A bug that needs `count = 3` is outside the search.
 
 ## Prune transitions with `@actionConstraint`
@@ -307,6 +351,30 @@ Running `.build/debug/tla Jump.swift` keeps the search to 1 distinct state:
 Model checking completed. No error has been found.
 2 states generated, 1 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 1.
+```
+
+An invariant can still fail on an allowed state. Save this as `action_constraint_fail.swift`:
+
+```swift
+var count: Int = 0
+
+func step() {
+  if count < 3 { count += 1 }
+}
+
+/// @actionConstraint
+func oneStep() -> Bool { return count < 3 }
+
+/// @always
+func notTwo() -> Bool { return count != 2 }
+```
+
+Running `.build/debug/tla action_constraint_fail.swift` gives exit status 12 and the error:
+
+```text
+Error: Invariant notTwo is violated.
+State 3: <step line 8, col 9 to line 8, col 69 of module action_constraint_fail>
+count = 2
 ```
 
 ## Collapse irrelevant fields with `@view`
@@ -337,6 +405,33 @@ Model checking completed. No error has been found.
 The depth of the complete state graph search is 3.
 ```
 
+The view does not change which concrete states are checked. Save this as `view_fail.swift`:
+
+```swift
+var count: Int = 0
+var nonce: Bool = false
+
+func step() {
+  nonce = !nonce
+  if count < 2 { count += 1 }
+}
+
+/// @view
+func view() -> Int { return count }
+
+/// @always
+func atMostOne() -> Bool { return count <= 1 }
+```
+
+Running `.build/debug/tla view_fail.swift` gives exit status 12 and the error:
+
+```text
+Error: Invariant atMostOne is violated.
+State 3: <step line 8, col 9 to line 8, col 90 of module view_fail>
+/\ nonce = FALSE
+/\ count = 2
+```
+
 ## Collapse interchangeable values with `@symmetric`
 
 Tag an enum with `@symmetric` to tell TLA-swift that its cases are interchangeable (such as user IDs, node IDs, or keys). TLA-swift checks one representative per permutation orbit, cutting the state space by up to _N_!. Save this as `Color.swift`:
@@ -363,6 +458,35 @@ Running `.build/debug/tla Color.swift` passes with 1 distinct state:
 Model checking completed. No error has been found.
 2 states generated, 1 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 1.
+```
+
+An invariant on other state still fails. Save this as `symmetric_fail.swift`:
+
+```swift
+/// @symmetric
+enum Color {
+  case red, green
+}
+
+var color: Color = "red"
+var count: Int = 0
+
+func toggle() {
+  color = color == "red" ? "green" : "red"
+  count = 1
+}
+
+/// @always
+func zero() -> Bool { return count == 0 }
+```
+
+Running `.build/debug/tla symmetric_fail.swift` gives exit status 12 and the error:
+
+```text
+Error: Invariant zero is violated.
+State 2: <toggle line 9, col 11 to line 9, col 79 of module symmetric_fail>
+/\ color = green
+/\ count = 1
 ```
 
 The tag is your promise that no code singles out one member. TLA-swift trusts it, as TLC trusts `SYMMETRY`, so a check that names a member may miss a violation.
@@ -394,5 +518,26 @@ func refinesCounter() -> (count: Int) { return (count: count) }
 ```
 
 The run passes with 3 distinct states and exits with status 0. The abstract file is read from the path after the tag; a `@refines ./AbstractCounter.tla Spec` form can name a `Spec` operator in it.
+
+A concrete step the abstract spec forbids fails the refinement property. Save this as `refines_fail.swift`:
+
+```swift
+var count: Int = 0
+
+func step() {
+  if count < 3 { count += 1 }
+}
+
+/// @refines ./AbstractCounter.tla
+func refinesCounter() -> (count: Int) { return (count: count) }
+```
+
+Running `.build/debug/tla refines_fail.swift` gives exit status 13 and the error:
+
+```text
+Error: Action property line 18, col 47 to line 18, col 99 of module refines_fail is violated.
+State 4: <step line 8, col 9 to line 8, col 69 of module refines_fail>
+count = 3
+```
 
 Next, read [Reading a failure](/reading-a-failure) for the parts of these outputs line by line.

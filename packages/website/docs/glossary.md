@@ -26,8 +26,8 @@ One-line meanings of the terms these docs use, in the sense TLA-swift uses them.
 | Config | The configuration file `Spec.cfg`. It names the initial-state formula, the next-state formula, the constants and the properties to check |
 | Obligation | One formula that a prover backend must prove for a step of a proof |
 | TLA+ | The specification language that TLA-swift translates Swift into |
-| TLC | The model checker for TLA+ that runs on the Java virtual machine (JVM). `tla Spec.tla` reimplements it |
-| tlapm | The TLA+ proof manager, which checks proofs written in TLA+. `tla tlapm` runs an installed `tlapm` |
+| TLC | The model checker for TLA+ that runs on the Java virtual machine (JVM). The `tla` command reimplements it |
+| tlapm | The TLA+ proof manager, which checks proofs written in TLA+. The `tla` command's tlapm subcommand runs an installed `tlapm` |
 | SANY | The parser and semantic checker for TLA+. TLA-swift ports it, and its messages include `Parse Error` and `Semantic errors` |
 
 ## Where each term appears in output

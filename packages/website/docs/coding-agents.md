@@ -28,7 +28,7 @@ The agent runs one command per file, after building the package:
 
 ```shell
 swift build
-.build/debug/tla counter.swift
+.build/debug/tla Counter.swift
 ```
 
 TLA-swift translates the file to TLA+ and model checks it. The translation is an ordinary program and not a model call, so the run itself costs no tokens. The agent spends tokens only to read the output.

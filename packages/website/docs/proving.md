@@ -17,14 +17,7 @@ curl -L https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0
 export PATH="$PWD/tlapm/bin:$PATH"
 ```
 
-TLAPS includes Z3, Zenon, Isabelle and LS4, the provers that the example below needs. `tla tlapm --config` prints the path of each prover it finds. Without TLAPS on the `PATH` the command reports them as missing:
-
-```text
-Z3 is not installed. Get it from https://github.com/Z3Prover/z3/releases and put it on the PATH.
-Zenon is not installed. It comes with TLAPS: get TLAPS from https://github.com/tlaplus/tlapm/releases and put tlapm on the PATH.
-Isabelle/TLA+ is not installed. It comes with TLAPS: get TLAPS from https://github.com/tlaplus/tlapm/releases and put tlapm on the PATH.
-LS4 is not installed. It comes with TLAPS: get TLAPS from https://github.com/tlaplus/tlapm/releases and put tlapm on the PATH.
-```
+TLAPS includes Z3, Zenon, Isabelle and LS4, the provers that the example below needs. Passing `--config` to the tlapm subcommand prints the path of each prover it finds; without TLAPS on the `PATH` it reports each one as not installed with a link to download it.
 
 Without a `tlapm` on the `PATH`, a proof check exits with status 3:
 
@@ -77,10 +70,30 @@ The exit code is 0. The run stores each result in `.tlacache` in the current fol
 
 ## Break the proof
 
-Copy the module to `Wrong.tla`, rename it to `Wrong`, and change the invariant to one that a step can break:
+Save this full module as `Wrong.tla`. It is `Counter` with the invariant changed to one that a step can break:
 
 ```tla
+---- MODULE Wrong ----
+EXTENDS Naturals, TLAPS
+
+VARIABLE count
+
+Init == count = 0
+
+Next == count' = count + 1
+
+Spec == Init /\ [][Next]_count
+
 TypeOK == count < 3
+
+THEOREM Spec => []TypeOK
+<1>1. Init => TypeOK
+  BY DEF Init, TypeOK
+<1>2. TypeOK /\ [Next]_count => TypeOK'
+  BY DEF TypeOK, Next
+<1>3. QED
+  BY <1>1, <1>2, PTL DEF Spec
+====
 ```
 
 ```shell
@@ -113,7 +126,7 @@ The exit code is 3. The failed obligation is step `<1>2` on line 18. From `count
 
 ## Prove a Swift file
 
-`tla tlapm` does not support Swift source files. It passes its file argument to `tlapm`; a `.swift` file is not translated and tlapm reports it as not found:
+The tlapm subcommand does not support Swift source files. It passes its file argument to `tlapm`; a `.swift` file is not translated and tlapm reports it as not found:
 
 ```text
 File "<unknown>":

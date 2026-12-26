@@ -18,24 +18,43 @@ A run that finds no violation exits with status 0. Every failure has its own sta
 | 151 | A TLA+ configuration could not be read |
 | 255 | A Swift source error, or an evaluation error during the search |
 
-You can see a status in a shell with `$?`. Take a guarded counter as `models/counter.swift` and an unguarded one as `models/broken.swift`:
+You can see a status in a shell with `$?`. Take a guarded counter as `models/counter.swift`:
+
+```swift
+var count: Int = 0
+
+func increment() {
+  if count >= 3 { return }
+  count += 1
+}
+
+func small() -> Bool { return count < 3 }
+```
+
+and an unguarded one as `models/broken.swift`:
+
+```swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+}
+
+func small() -> Bool { return count < 3 }
+```
+
+The guarded model exits with status 0:
 
 ```shell
 .build/debug/tla models/counter.swift
 echo $?
 ```
 
-```text
-0
-```
+The unguarded model exits with status 12:
 
 ```shell
 .build/debug/tla -noGenerateSpecTE models/broken.swift
 echo $?
-```
-
-```text
-12
 ```
 
 [CLI reference](/cli) has the full list of statuses.
@@ -87,11 +106,7 @@ The project has no GitHub Action that checks a pull request against its base or 
 
 ## Keep runs short
 
-The Swift translator gives each scalar state variable a finite domain in the generated model: `Int` is checked over `-3..3`, `Bool` over `BOOLEAN` and `String` over three strings. A model that leaves the domain fails its generated `ModuleTypes` invariant, as an unguarded counter does:
-
-```text
-Error: Invariant ModuleTypes is violated.
-```
+The Swift translator gives each scalar state variable a finite domain in the generated model: `Int` is checked over `-3..3`, `Bool` over `BOOLEAN` and `String` over three strings. A model that leaves the domain fails its generated `ModuleTypes` invariant, as an unguarded counter does.
 
 A TLA+ module has no such automatic bound, so a spec with an unbounded integer or sequence can run a long time. If a model's run doesn't finish, bound its state before you add it to the job.
 

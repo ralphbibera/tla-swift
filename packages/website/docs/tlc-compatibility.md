@@ -4,7 +4,7 @@ TLA-swift is a Swift port of tla-ts, which ports TLC, SANY and tlapm. It aims fo
 
 ## What matches
 
-`tla Spec.tla` reads the same `Spec.cfg` and takes TLC's command-line options. It prints TLC's messages, such as this line from a passing Swift model:
+The `tla` command with a TLA+ file reads the same `Spec.cfg` and takes TLC's command-line options. It prints TLC's messages, such as this line from a passing Swift model:
 
 ```text
 4 states generated, 4 distinct states found, 0 states left on queue.
