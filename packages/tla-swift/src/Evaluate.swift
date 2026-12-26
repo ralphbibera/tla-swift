@@ -1,9 +1,4 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 
 extension Expression {
   var booleanErrorMessageDescription: String {
@@ -16,21 +11,13 @@ extension Expression {
 
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
-  private static let maximumDepth = 60_000
-#if os(macOS)
-  private let stackLimit = UInt(bitPattern: pthread_get_stackaddr_np(pthread_self()))
-    - UInt(pthread_get_stacksize_np(pthread_self()))
-#endif
-
+  private static let maximumDepth = 10_000
   private func hasStackRoom() -> Bool {
-#if os(macOS)
+    guard let start = LargeStackThread.startAddress else { return true }
     var marker = 0
     let address = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
-    guard stackLimit > 0, address > stackLimit else { return true }
-    return address - stackLimit > 131_072
-#else
-    return true
-#endif
+    guard address <= start else { return true }
+    return start - address <= LargeStackThread.stackSize - LargeStackThread.margin
   }
   var coverage: Coverage?
 

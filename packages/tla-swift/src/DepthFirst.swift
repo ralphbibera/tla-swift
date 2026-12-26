@@ -56,6 +56,12 @@ final class DepthFirstChecker {
   /// Returns the TLC message code of the error found, or 0. Pass the result to
   /// `ExitStatus.get(for:)` for TLC's exit status.
   func run() -> Int {
+    runWithLargeStack(session: CheckSession.current) {
+      self.runBody()
+    }
+  }
+
+  private func runBody() -> Int {
     if let code = checkAssumptions() { return code }
     do {
       try computeInitialStates()
@@ -137,6 +143,18 @@ final class DepthFirstChecker {
   private func failNextState(
     _ error: Error, depth: Int, successor: State?, stopCode: Int
   ) -> Stop {
+    if error is StackOverflow {
+      emit(
+        Code.systemStackOverflow, .error,
+        """
+        This was a Java StackOverflowError. It was probably the result
+        of an incorrect recursive function definition that caused TLC to enter
+        an infinite loop when trying to compute the function or its application
+        to an element in its putative domain.
+        """)
+      reportTrace(code: Code.systemStackOverflow, depth: depth, successor: successor)
+      return Stop(code: Code.systemStackOverflow)
+    }
     emit(Code.general, .error, unexpectedHeader("the set of next states", error))
     reportTrace(code: Code.general, depth: depth, successor: successor)
     emit(Code.nestedExpression, .error, nestedExpressionsText())

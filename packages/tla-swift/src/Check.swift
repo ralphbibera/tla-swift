@@ -902,7 +902,8 @@ public enum ModelChecker {
     module name: String, config: String, options: CheckOptions, reporter: Reporter,
     readModule: @escaping (String) -> String?
   ) -> Int32 {
-    CheckSession.$current.withValue(CheckSession(reporter: reporter, seed: options.seed)) {
+    let session = CheckSession(reporter: reporter, seed: options.seed)
+    return runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
     }
   }

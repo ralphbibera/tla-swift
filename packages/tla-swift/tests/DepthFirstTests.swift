@@ -145,4 +145,22 @@ final class DepthFirstTests: XCTestCase {
     XCTAssertTrue(
       outcome.output.contains("This was a Java StackOverflowError."), outcome.output)
   }
+
+  func testRecursiveOperatorRecursionReportsStackOverflow() throws {
+    let outcome = try check(
+      "VARIABLE x\nRECURSIVE G(_)\nG(n) == G(n - 1)\nInit == x = 0\nNext == x' = G(1)",
+      maxDepth: 3)
+    XCTAssertEqual(outcome.exit, 255, outcome.output)
+    XCTAssertTrue(
+      outcome.output.contains("This was a Java StackOverflowError."), outcome.output)
+  }
+
+  func testRecursiveFunctionRecursionReportsStackOverflow() throws {
+    let outcome = try check(
+      "VARIABLE x\nF[n \\in Nat] == F[n + 1]\nInit == x = 0\nNext == x' = F[0]",
+      maxDepth: 3)
+    XCTAssertEqual(outcome.exit, 255, outcome.output)
+    XCTAssertTrue(
+      outcome.output.contains("This was a Java StackOverflowError."), outcome.output)
+  }
 }
