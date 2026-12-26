@@ -1397,7 +1397,7 @@ final class OrderModuleSet {
     let list = orderListTokens(tokens)
     let ranges = orderGetRanges(list)
     let range = orderGetModuleRange(list, ranges)
-    let syntax = try? Parser.parseFile(source)
+    let syntax = try? parseLegacyModules(source)
     let module = ParsedOrderModule(
       tokens: list, start: range.start, end: range.end, isNested: false, isTreeOnly: false,
       isStandard: isStandard, text: source, syntax: syntax, sourceName: name)

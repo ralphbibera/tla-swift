@@ -35,7 +35,7 @@ private func readAtAsIdentifier(_ token: Token) -> Token {
 func createSourceFile(
   name: String, source: String, sourceTokens: [Token]? = nil
 ) throws -> SourceFile {
-  let sourceTokens = try sourceTokens ?? Lexer.tokenize(source)
+  let sourceTokens = try sourceTokens ?? tokenizeLegacy(source)
   let tokens = sourceTokens.filter { $0.kind != .endOfFile }.map(readAtAsIdentifier)
   let characters = Array(source)
   var lineOffsets = [0, 0]

@@ -315,7 +315,7 @@ public enum SwiftSourceCompiler {
         }
         let parsedModules: [ModuleSyntax]
         do {
-          parsedModules = try Parser.parseFile(targetSource)
+          parsedModules = try parseLegacyModules(targetSource)
         } catch {
           throw SwiftSourceError(
             "@refines can't parse \(target): \(error)", line: function.line,

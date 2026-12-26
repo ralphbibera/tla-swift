@@ -43,6 +43,7 @@ final class ModuleLoader {
   }
 
   func addWarning(_ warning: SemanticWarning) { warnings.append(warning) }
+  func register(_ module: Module) { modules[module.name] = module }
 
   private func lintRecordFields(_ module: Module) {
     let symbols = module.constants + module.definitions
@@ -93,39 +94,19 @@ final class ModuleLoader {
   }
 
   private func checkExtends(source: String, moduleName: String) throws {
-    guard let tokens = try? Lexer.tokenize(source) else { return }
-    var depth = 0
-    var index = 0
-    while index < tokens.count {
-      let token = tokens[index]
-      if token.kind == .identifier, token.text == "MODULE" {
-        depth += 1
-      } else if token.kind == .moduleEnd {
-        depth -= 1
-      } else if depth == 1, token.kind == .identifier, token.text == "EXTENDS" {
-        index += 1
-        while index < tokens.count, tokens[index].kind == .identifier {
-          let extendee = tokens[index].text
-          if readModule(extendee) == nil {
-            throw SanyFatalError(
-              location: "In module \(moduleName)",
-              message:
-                "Cannot find source file for module \(extendee) imported in module \(moduleName).")
-          }
-          index += 1
-          if index < tokens.count, tokens[index].text == "," {
-            index += 1
-          } else {
-            break
-          }
+    guard let module = try? parseLegacyModules(source).first else { return }
+    func check(_ module: ModuleSyntax) throws {
+      for extendee in module.extends {
+        if readModule(extendee.name) == nil {
+          throw SanyFatalError(
+            location: "In module \(moduleName)",
+            message:
+              "Cannot find source file for module \(extendee.name) imported in module \(moduleName).")
         }
-        continue
       }
-      index += 1
     }
+    try check(module)
   }
-
-  func register(_ module: Module) { modules[module.name] = module }
 
   func load(
     _ name: String, at location: Location = .unknown, importedIn importer: String? = nil
