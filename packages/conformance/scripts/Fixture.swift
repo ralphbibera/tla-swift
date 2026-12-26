@@ -88,8 +88,64 @@ private struct Fields {
     return entries
   }
 
+
+  private func decodeYamlMultilineQuote(_ value: String) -> String {
+    var lines = value.components(separatedBy: "\n")
+    lines[0].removeFirst()
+    if lines[lines.count - 1].hasSuffix("\"") { lines[lines.count - 1].removeLast() }
+    var result = yamlUnescape(lines[0])
+    var emptyLines = 0
+    for index in 1..<lines.count {
+      let raw = lines[index]
+      if raw.trimmingCharacters(in: .whitespaces).isEmpty {
+        emptyLines += 1
+        continue
+      }
+      let trimmed = String(raw.drop(while: { $0 == " " || $0 == "\t" }))
+      if emptyLines > 0 {
+        result += String(repeating: "\n", count: emptyLines)
+        emptyLines = 0
+      } else {
+        result += " "
+      }
+      result += yamlUnescape(trimmed)
+    }
+    return result
+  }
+
+  private func yamlUnescape(_ text: String) -> String {
+    var result = ""
+    var iterator = text.makeIterator()
+    while let character = iterator.next() {
+      guard character == "\\", let next = iterator.next() else {
+        result.append(character)
+        continue
+      }
+      switch next {
+      case "n": result.append("\n")
+      case "t": result.append("\t")
+      case "r": result.append("\r")
+      case "b": result.append("\u{8}")
+      case "f": result.append("\u{C}")
+      case "v": result.append("\u{B}")
+      case "a": result.append("\u{7}")
+      case "e": result.append("\u{1B}")
+      case "0": result.append("\0")
+      case "\\": result.append("\\")
+      case "\"": result.append("\"")
+      case "/": result.append("/")
+      case " ": result.append(" ")
+      default: result.append("\\"); result.append(next)
+      }
+    }
+    return result
+  }
+
   private func decode(_ value: String) throws -> String {
     if value.hasPrefix("\"") {
+      if value.contains("\n"), value.hasSuffix("\"") {
+        return decodeYamlMultilineQuote(value)
+      }
       let json = value.replacingOccurrences(of: "\\e", with: "\\u001b")
       return try JSONDecoder().decode(String.self, from: Data(json.utf8))
     }
