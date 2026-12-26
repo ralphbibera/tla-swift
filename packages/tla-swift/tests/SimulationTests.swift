@@ -34,21 +34,21 @@ final class SimulationTests: XCTestCase {
   }
 
   func testJavaRandomStreamMatchesReferenceValues() {
-    var random = SimulationRandom(seed: 4)
+    var random = Randomization.JavaRandom(seed: 4)
     XCTAssertEqual(random.nextDouble(), 0.7306094602878371, accuracy: 1e-15)
     XCTAssertEqual(random.nextDouble(), 0.9187140138555101, accuracy: 1e-15)
     XCTAssertEqual(random.nextDouble(), 0.9186071189908658, accuracy: 1e-15)
 
-    var longRandom = SimulationRandom(seed: 4)
+    var longRandom = Randomization.JavaRandom(seed: 4)
     XCTAssertEqual(longRandom.nextLong(), -4969378402838085704)
-    var zeroRandom = SimulationRandom(seed: 0)
+    var zeroRandom = Randomization.JavaRandom(seed: 0)
     XCTAssertEqual(zeroRandom.nextLong(), -4962768465676381896)
 
-    var arilRandom = SimulationRandom(seed: 4)
+    var arilRandom = Randomization.JavaRandom(seed: 4)
     _ = arilRandom.nextDouble()
     XCTAssertEqual(arilRandom.nextLong(), -1499461942424923123)
 
-    var primeRandom = SimulationRandom(seed: 4)
+    var primeRandom = Randomization.JavaRandom(seed: 4)
     XCTAssertEqual(primeRandom.nextPrime(), 1290631)
   }
 

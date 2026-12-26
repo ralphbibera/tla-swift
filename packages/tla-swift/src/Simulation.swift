@@ -7,16 +7,18 @@ public struct SimulationOptions {
   public var traceLimit: Int = Int.max
   public var aril: Int = 0
   public var checksDeadlock: Bool = true
+  public var continuesAfterViolation: Bool = false
 
   public init(
     seed: Int64 = 0, traceDepth: Int = 100, traceLimit: Int = Int.max, aril: Int = 0,
-    checksDeadlock: Bool = true
+    checksDeadlock: Bool = true, continuesAfterViolation: Bool = false
   ) {
     self.seed = seed
     self.traceDepth = traceDepth
     self.traceLimit = traceLimit
     self.aril = aril
     self.checksDeadlock = checksDeadlock
+    self.continuesAfterViolation = continuesAfterViolation
   }
 }
 
@@ -41,62 +43,6 @@ struct SimulationResult {
   let trace: [SimulationStep]
 }
 
-/// `java.util.Random`, including the seed scrambling and signed `nextLong` TLC inherits.
-struct SimulationRandom {
-  private static let multiplier: UInt64 = 0x5_DEEC_E66D
-  private static let mask: UInt64 = (1 << 48) - 1
-  private static let primes: [Int] = {
-    let lower = 1_277_011
-    let upper = 1_295_953
-    let count = upper - lower + 1
-    var isPrime = [Bool](repeating: true, count: count)
-    var divisor = 2
-    while divisor * divisor <= upper {
-      var multiple = max(divisor * divisor, ((lower + divisor - 1) / divisor) * divisor)
-      while multiple <= upper {
-        isPrime[multiple - lower] = false
-        multiple += divisor
-      }
-      divisor += 1
-    }
-    var result: [Int] = []
-    result.reserveCapacity(1341)
-    for offset in 0..<count where isPrime[offset] { result.append(lower + offset) }
-    return result
-  }()
-
-  private var state: UInt64
-
-  init(seed: Int64) {
-    state = (UInt64(bitPattern: seed) ^ Self.multiplier) & Self.mask
-  }
-
-  private mutating func nextBits(_ bits: Int) -> UInt32 {
-    state = (state &* Self.multiplier &+ 0xB) & Self.mask
-    return UInt32(truncatingIfNeeded: state >> UInt64(48 - bits))
-  }
-
-  mutating func nextDouble() -> Double {
-    let high = UInt64(nextBits(26))
-    let low = UInt64(nextBits(27))
-    return Double((high << 27) | low) * (1.0 / 9_007_199_254_740_992.0)
-  }
-
-  mutating func nextLong() -> Int64 {
-    let high = Int64(Int32(bitPattern: nextBits(32)))
-    let low = Int64(Int32(bitPattern: nextBits(32)))
-    return (high << 32) &+ low
-  }
-
-  mutating func nextPrime() -> Int {
-    var index = Self.primes.count
-    while index == Self.primes.count {
-      index = Int(nextDouble() * Double(Self.primes.count))
-    }
-    return Self.primes[index]
-  }
-}
-
 private struct SimulationNode {
   let state: State
   let action: Action?
@@ -108,6 +54,8 @@ private struct SimulationFailure {
   let trace: [SimulationNode]
   let parameters: [String]?
   let showsBehavior: Bool
+  var fatal: Bool = false
+  var body: String? = nil
 }
 
 private enum SimulationTraceOutcome {
@@ -122,6 +70,7 @@ final class Simulator {
   private let options: SimulationOptions
   private let reporter: Reporter
   private var statistics: SimulationStatistics
+  private var initEvaluationError = false
 
   init(_ specification: Specification, _ options: SimulationOptions, _ reporter: Reporter) {
     self.specification = specification
@@ -137,36 +86,42 @@ final class Simulator {
     }
     reporter.report(Code.modeSimulation, .none, [String(options.seed), "1", ""])
     let (initials, initialFailure) = findInitialStates()
-    reporter.report(Code.computingInitProgress, .none, [String(statistics.generatedStates)])
+    if statistics.generatedStates > 0 || !initEvaluationError {
+      reporter.report(Code.computingInitProgress, .none, [String(statistics.generatedStates)])
+    }
     if let initialFailure {
-      return finish(initialFailure, reportsSummary: true)
+      let result = finishInitial(initialFailure)
+      if initEvaluationError {
+        reportProgress(number: 0)
+        reportSummary()
+      }
+      return result
     }
     if statistics.generatedStates == 0 {
-      return finish(
+      return finishInitial(
         SimulationFailure(
-          code: Code.noStatesSatisfyingInit, trace: [], parameters: nil, showsBehavior: false),
-        reportsSummary: true)
+          code: Code.noStatesSatisfyingInit, trace: [], parameters: nil, showsBehavior: false))
     }
     if initials.isEmpty {
-      return finish(
+      return finishInitial(
         SimulationFailure(
           code: Code.noStatesSatisfyingInitAndConstraint, trace: [], parameters: nil,
-          showsBehavior: false),
-        reportsSummary: true)
+          showsBehavior: false))
     }
     let plural = initials.count == 1 ? "" : "s"
     reporter.report(Code.initGenerated1, .none, [String(initials.count), plural])
-
-    var master = SimulationRandom(seed: options.seed)
+    var master = Randomization.JavaRandom(seed: options.seed)
     if options.aril > 0 {
       for _ in 0..<options.aril { _ = master.nextDouble() }
     }
-    var random = SimulationRandom(seed: master.nextLong())
+    var random = Randomization.JavaRandom(seed: master.nextLong())
     let maxDepth = options.traceDepth == -1 ? Int.max : max(0, options.traceDepth)
     let initialAction = specification.initial.last
     var lastTrace: [SimulationNode] = [
       SimulationNode(state: initials[0], action: initialAction, level: 1)
     ]
+    var simulationFailure: SimulationFailure?
+    var continuedFailures: [SimulationFailure] = []
     var more = true
     while more {
       statistics.traces += 1
@@ -177,20 +132,64 @@ final class Simulator {
         lastTrace = nodes
         recordTraceLength(length)
       case .failure(let failure):
-        return finish(failure, reportsSummary: true)
+        lastTrace = failure.trace
+        if options.continuesAfterViolation && !failure.fatal {
+          continuedFailures.append(failure)
+        } else {
+          simulationFailure = failure
+          more = false
+          continue
+        }
       }
       more = statistics.traces < options.traceLimit
     }
+    if !continuedFailures.isEmpty {
+      for failure in continuedFailures {
+        _ = printFailure(failure)
+        reportProgress()
+        reportSummary()
+      }
+      reportProgress()
+      reportProgress()
+      reportSummary()
+      return SimulationResult(
+        errorCode: 0, statistics: statistics, trace: visibleTrace(lastTrace))
+    }
+    if let failure = simulationFailure {
+      _ = printFailure(failure)
+      if failure.code == Code.moduleValueJavaMethodOverride {
+        reportProgress()
+        return SimulationResult(
+          errorCode: failure.code, statistics: statistics, trace: visibleTrace(lastTrace))
+      }
+      reportProgress()
+      reportSummary()
+      let postcondition = checkPostconditions()
+      reportProgress()
+      let code = postcondition.map { combine(failure.code, $0) } ?? failure.code
+      return SimulationResult(
+        errorCode: code, statistics: statistics, trace: visibleTrace(lastTrace))
+    }
     if let postcondition = checkPostconditions() {
-      reporter.report(
-        Code.statsSimu, .none,
-        [String(statistics.generatedStates), String(options.seed), String(options.aril)])
+      reportProgress()
       return SimulationResult(
         errorCode: postcondition, statistics: statistics, trace: visibleTrace(lastTrace))
     }
+    reportProgress()
+    reportProgress()
     reportSummary()
     return SimulationResult(
       errorCode: 0, statistics: statistics, trace: visibleTrace(lastTrace))
+  }
+
+  private func finishInitial(_ failure: SimulationFailure) -> SimulationResult {
+    let trace = printFailure(failure)
+    _ = checkPostconditions()
+    return SimulationResult(errorCode: failure.code, statistics: statistics, trace: trace)
+  }
+
+  private func combine(_ first: Int, _ second: Int) -> Int {
+    ExitStatus.get(for: second) > ExitStatus.get(for: first) ? second : first
   }
 
   private func findInitialStates() -> ([State], SimulationFailure?) {
@@ -228,9 +227,14 @@ final class Simulator {
             initials.append(state)
           }
         } catch {
-          failure = self.evaluationFailure(error, trace: [
-            SimulationNode(state: state, action: self.specification.initial.last, level: 1)
-          ])
+          self.initEvaluationError = true
+          let body = "While working on the initial state:\n\(self.describe(state))\(self.nestedText(error))"
+          failure = SimulationFailure(
+            code: Code.initialState,
+            trace: [
+              SimulationNode(state: state, action: self.specification.initial.last, level: 1)
+            ],
+            parameters: nil, showsBehavior: false, fatal: true, body: body)
           incomplete = state
           return false
         }
@@ -238,14 +242,35 @@ final class Simulator {
       }
     } catch {
       if incomplete == nil {
-        failure = evaluationFailure(error, trace: [])
+        initEvaluationError = true
+        failure = SimulationFailure(
+          code: Code.general, trace: [], parameters: nil, showsBehavior: false, fatal: true,
+          body: unexpectedExceptionBody(error))
       }
     }
     return (initials, failure)
   }
 
+  private func nestedText(_ error: Error) -> String {
+    if let error = error as? EvaluationError, error.isFromModule {
+      return "\(error.code):0 \(reporter.format(error.code, error.parameters ?? []))"
+    }
+    return "1000:0 \(Self.describe(error))"
+  }
+
+  private func unexpectedExceptionBody(_ error: Error) -> String {
+    """
+    TLC threw an unexpected exception.
+    This was probably caused by an error in the spec or model.
+    See the User Output or TLC Console for clues to what happened.
+    The exception was a tlc2.tool.EvalException
+    :
+    \(nestedText(error))
+    """
+  }
+
   private func simulateTrace(
-    initials: [State], initialAction: Action?, random: inout SimulationRandom, maxDepth: Int
+    initials: [State], initialAction: Action?, random: inout Randomization.JavaRandom, maxDepth: Int
   ) -> SimulationTraceOutcome {
     let initialIndex = Int(random.nextDouble() * Double(initials.count))
     var currentState = initials[initialIndex]
@@ -280,52 +305,78 @@ final class Simulator {
                 trace: nodes + [
                   SimulationNode(state: state, action: action, level: currentLevel + 1)
                 ],
-                parameters: self.incompleteParameters(action, state), showsBehavior: true)
+                parameters: self.incompleteParameters(action, state), showsBehavior: true,
+                fatal: true)
               return false
             }
             self.statistics.generatedStates += 1
+            let nextTrace = nodes + [
+              SimulationNode(state: state, action: action, level: currentLevel + 1)
+            ]
+            for (name, invariant) in self.specification.invariants {
+              let valid: Bool
+              do {
+                valid = try self.holds(invariant, state)
+              } catch {
+                failure = SimulationFailure(
+                  code: Code.invariantEvaluationFailed, trace: nextTrace, parameters: nil,
+                  showsBehavior: true, fatal: true,
+                  body: "Evaluating invariant \(name) failed.\n\(self.nestedText(error))")
+                return false
+              }
+              guard valid else {
+                failure = SimulationFailure(
+                  code: Code.invariantViolatedBehavior, trace: nextTrace, parameters: [name],
+                  showsBehavior: true)
+                return false
+              }
+            }
+            for (name, property) in self.specification.impliedActions {
+              let valid: Bool
+              do {
+                valid = try self.holds(property, currentState, state)
+              } catch {
+                failure = SimulationFailure(
+                  code: Code.actionPropertyEvaluationFailed, trace: nextTrace, parameters: nil,
+                  showsBehavior: true, fatal: true,
+                  body: "Evaluating action property \(name) failed.\n\(self.nestedText(error))")
+                return false
+              }
+              guard valid else {
+                failure = SimulationFailure(
+                  code: Code.actionPropertyViolatedBehavior, trace: nextTrace, parameters: [name],
+                  showsBehavior: true)
+                return false
+              }
+            }
             do {
-              for (name, invariant) in self.specification.invariants {
-                guard try self.holds(invariant, state) else {
-                  failure = SimulationFailure(
-                    code: Code.invariantViolatedBehavior,
-                    trace: nodes + [
-                      SimulationNode(state: state, action: action, level: currentLevel + 1)
-                    ],
-                    parameters: [name], showsBehavior: true)
-                  return false
-                }
-              }
-              for (name, property) in self.specification.impliedActions {
-                guard try self.holds(property, currentState, state) else {
-                  failure = SimulationFailure(
-                    code: Code.actionPropertyViolatedBehavior,
-                    trace: nodes + [
-                      SimulationNode(state: state, action: action, level: currentLevel + 1)
-                    ],
-                    parameters: [name], showsBehavior: true)
-                  return false
-                }
-              }
               if try self.isInModel(state) && self.isInActions(currentState, state) {
                 produced.append(state)
               }
             } catch {
-              failure = self.evaluationFailure(
-                error,
-                trace: nodes + [
-                  SimulationNode(state: state, action: action, level: currentLevel + 1)
-                ])
+              failure = SimulationFailure(
+                code: Code.general, trace: nextTrace, parameters: nil, showsBehavior: true,
+                fatal: true, body: self.unexpectedExceptionBody(error))
               return false
             }
             return true
           }
         } catch {
+          let trace = nodes + [
+            SimulationNode(state: currentState, action: action, level: currentLevel)
+          ]
+          if let error = error as? EvaluationError,
+            error.code == Code.moduleValueJavaMethodOverride
+          {
+            return .failure(
+              SimulationFailure(
+                code: error.code, trace: trace, parameters: nil, showsBehavior: true, fatal: true,
+                body: reporter.format(error.code, error.parameters ?? [])))
+          }
           return .failure(
-            evaluationFailure(
-              error,
-              trace: nodes + [SimulationNode(state: currentState, action: action, level: currentLevel)]
-            ))
+            SimulationFailure(
+              code: Code.general, trace: trace, parameters: nil, showsBehavior: true, fatal: true,
+              body: unexpectedExceptionBody(error)))
         }
         if let failure { return .failure(failure) }
         if !produced.isEmpty {
@@ -362,30 +413,45 @@ final class Simulator {
       return SimulationFailure(
         code: error.isFromModule ? error.code : Code.general, trace: trace,
         parameters: error.isFromModule ? (error.parameters ?? []) : [error.message],
-        showsBehavior: !trace.isEmpty)
+        showsBehavior: !trace.isEmpty, fatal: true)
     }
     return SimulationFailure(
       code: Code.general, trace: trace, parameters: [Self.describe(error)],
-      showsBehavior: !trace.isEmpty)
+      showsBehavior: !trace.isEmpty, fatal: true)
   }
 
-  private func finish(_ failure: SimulationFailure, reportsSummary: Bool) -> SimulationResult {
-    if let parameters = failure.parameters {
+  private func printFailure(_ failure: SimulationFailure) -> [SimulationStep] {
+    if let body = failure.body {
+      reporter.line(reporter.wrap(failure.code, .error, body))
+    } else if let parameters = failure.parameters {
       reporter.error(failure.code, parameters)
     } else {
       reporter.error(failure.code)
     }
     let trace = visibleTrace(failure.trace)
     if failure.showsBehavior {
-      reporter.error(Code.behaviorUpToThisPoint)
-      for (number, step) in trace.enumerated() {
-        let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
-        reporter.report(
-          Code.statePrint2, .state, [String(number + 1), label, describe(step.state)])
+      if options.traceDepth == -1, let last = failure.trace.last {
+        reporter.report(Code.errorState, .none)
+        reporter.report(Code.statePrint1, .state, ["", describe(last.state)])
+      } else {
+        reporter.error(Code.behaviorUpToThisPoint)
+        for (number, step) in trace.enumerated() {
+          let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+          reporter.report(
+            Code.statePrint2, .state, [String(number + 1), label, describe(step.state)])
+        }
       }
     }
-    if reportsSummary { reportSummary() }
-    return SimulationResult(errorCode: failure.code, statistics: statistics, trace: trace)
+    return trace
+  }
+
+  private func reportProgress(number: Int? = nil) {
+    reporter.report(
+      Code.progressSimulation, .none,
+      [
+        String(statistics.generatedStates), String(number ?? max(1, statistics.traces)), "0",
+        "0", "0",
+      ])
   }
 
   private func reportSummary() {

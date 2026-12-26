@@ -177,6 +177,12 @@ final class Randomization: @unchecked Sendable {
       return Double((high << 27) + low) / 9007199254740992.0
     }
 
+    mutating func nextLong() -> Int64 {
+      let high = Int64(Int32(bitPattern: next(32)))
+      let low = Int64(Int32(bitPattern: next(32)))
+      return (high << 32) &+ low
+    }
+
     mutating func nextPrime() -> Int {
       var index = Self.primes.count
       while index == Self.primes.count {

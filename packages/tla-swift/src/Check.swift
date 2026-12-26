@@ -951,7 +951,8 @@ public enum ModelChecker {
         let simulation = SimulationOptions(
           seed: options.seed, traceDepth: options.simulationDepth,
           traceLimit: Int(clamping: options.simulationTraceCount),
-          aril: Int(clamping: options.simulationAril), checksDeadlock: options.checksDeadlock)
+          aril: Int(clamping: options.simulationAril), checksDeadlock: options.checksDeadlock,
+          continuesAfterViolation: options.continuesAfterViolation)
         return ExitStatus.get(for: Simulator(specification, simulation, reporter).run().errorCode)
       }
       if let depth = options.depthFirstDepth {
