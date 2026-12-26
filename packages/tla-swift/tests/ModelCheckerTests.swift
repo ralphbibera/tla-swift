@@ -577,4 +577,32 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(
       output.contains("The variable x was changed while it is specified as UNCHANGED at"), output)
   }
+
+  func testRecordEqualityWithTupleReportsRecordComparison() {
+    let output = check(
+      """
+      Init == x = IF ([a |-> 1] = <<1>>) THEN 0 ELSE 1
+      Next == UNCHANGED x
+      """, status: 75)
+    XCTAssertTrue(output.contains("Attempted to check equality of record:"), output)
+  }
+
+  func testMixedSetEqualityWithModelValueIsFalseWithoutSorting() {
+    let output = check(
+      """
+      CONSTANT mv
+      Init == x = IF ({1, "a"} = mv) THEN 0 ELSE 1
+      Next == UNCHANGED x
+      """, config: "CONSTANT mv = mv\nINIT Init\nNEXT Next")
+    assertSummary(output, generated: 2, distinct: 1, depth: 1)
+  }
+
+  func testFunctionSetMembershipNormalizesSetMemberBeforeChecking() {
+    let output = check(
+      """
+      Init == x = IF ({1, "a"} \\in ([{1} -> {2}])) THEN 0 ELSE 1
+      Next == UNCHANGED x
+      """, status: 75)
+    XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
+  }
 }

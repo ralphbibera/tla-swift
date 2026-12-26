@@ -29,7 +29,6 @@ extension Value {
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
-      if isFunctionLike || isEnumerable { _ = try normalizedForComparison() }
       guard model.type == nil else {
         throw EvaluationError(
           "Attempted to check equality of the typed model value \(other) and the non-model value\n\(try checkedPrinted())"
@@ -222,7 +221,6 @@ extension Value {
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
-      _ = try normalizedForComparison()
       guard model.type == nil else {
         throw EvaluationError(
           "Attempted to compare the typed model value \(other) and the non-model value\n\(try checkedPrinted())")
@@ -280,7 +278,7 @@ extension Value {
       let difference = left.elements.count - right.elements.count
       return try difference != 0 ? difference : Self.compareLists(left.elements, right.elements)
     }
-    if case .record = self, !other.isFunctionLike { throw try comparisonError(other) }
+    if case .record = self { throw try comparisonError(other) }
     let left = try toFunction()!
     guard let right = try other.toFunction() else {
       throw try Value.function(left).comparisonError(other)

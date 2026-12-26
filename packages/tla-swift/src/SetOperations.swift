@@ -498,6 +498,7 @@ extension Value {
         "Attempted to check if the value:\n\(try element.checkedPrinted())\nis in the integer interval \(try checkedPrinted())"
       )
     case .functionSet(let set):
+      if case .set(let values) = element { try values.normalize() }
       guard let function = try element.toFunction() else {
         if case .model(let model) = element {
           try model.checkUntyped(membershipOf: self)
@@ -516,6 +517,7 @@ extension Value {
       for value in function.values where try !set.range.contains(value) { return false }
       return true
     case .recordSet(let set):
+      if case .set(let values) = element { try values.normalize() }
       guard let record = try element.toRecord() else {
         if case .model(let model) = element {
           try model.checkUntyped(membershipOf: self)
