@@ -21,7 +21,7 @@ final class SVGTests: XCTestCase {
     ])
   }
   private func run(_ name: String, _ arguments: [Value]) throws -> Value {
-    try SVG.operators[name]!(arguments)
+    try SVG.operators[name]!(BuiltinArguments(arguments))
   }
   private func message(_ expression: @autoclosure () throws -> Value) -> String {
     do {
