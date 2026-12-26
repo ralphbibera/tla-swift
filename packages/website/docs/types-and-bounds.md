@@ -21,6 +21,39 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 
 A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 for `Int`. State variables are held to their type's values by the generated `ModuleTypes` invariant, so a model that leaves the bounds fails that invariant.
 
+## Collection state uses the same bounds
+
+Arrays, sets, and dictionaries are state too. This model pushes and pops a `Bool` queue, toggles a `Set<Bool>`, and flips a `[Bool: Bool]` dictionary:
+
+```swift
+var xs: [Bool] = [true]
+var s: Set<Bool> = [true]
+var d: [Bool: Bool] = [true: false]
+var n: Int = 0
+func arrStep() {
+  if xs.isEmpty {
+    xs.append(true)
+  } else if xs.count < 3 {
+    xs.append(false)
+    xs[0] = true
+    if xs.contains(false) { n = xs.count }
+  } else {
+    xs.removeFirst()
+  }
+}
+func setStep() {
+  if s.contains(true) { s.remove(true) } else { s.insert(true) }
+  if s.isEmpty { n = 0 } else { n = s.count }
+}
+func dictStep() {
+  let value = d[true]
+  d[true] = !value
+  if d.isEmpty { n = 2 } else { n = d.count }
+}
+```
+
+The run finishes with `112 states generated, 37 distinct states found, 0 states left on queue`. Array subscripts are 0-based in Swift and translated to 1-based TLA+ sequence indices; an out-of-range array write fails the check instead of silently ignoring the update. Structs, enums, tuples, and optionals use the same finite domains, shown in [State and actions](/state-and-actions).
+
 ## Print the values for your file
 
 Not supported yet. There is no `-frame` flag that prints the generated TLA+ frame; the values show up when a state variable has no initial value, because the run reports every one of them as an initial state. Save this as `xs.swift`:

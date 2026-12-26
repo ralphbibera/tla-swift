@@ -31,7 +31,37 @@ A proof has no such range. `tlapm` proving is not supported yet; the front end e
 
 ## The state count grows with every type you widen
 
-Not supported yet. Array and collection state is not translated, so the queue growth experiment cannot be run; today a model's size comes from the fixed domains of its `Int`, `Bool` and `String` state variables, and the counters and guards you write.
+TLA-swift visits every reachable state, so the run time follows the number of states. This queue holds up to 3 items:
+
+```swift
+enum Item {
+  case zero, one, two, three
+}
+
+var queue: [Item] = []
+
+func push(item: Item) {
+  if queue.count >= 3 { return }
+  queue.append(item)
+}
+
+func pop() {
+  if queue.isEmpty { return }
+  queue.removeFirst()
+}
+
+func bounded() -> Bool { return queue.count <= 3 }
+```
+
+The distinct state count for three versions of the file:
+
+| Values of `item` | Longest queue | Distinct states |
+| --- | --- | --- |
+| `Bool`, 2 values | 3 | 15 |
+| `Item`, 4 cases | 3 | 85 |
+| `Int`, 7 values | 3 | 400 |
+
+Each extra item value and each extra slot multiplies the count. Keep each type as narrow as the bug you are looking for allows.
 
 ## State that never stops growing
 

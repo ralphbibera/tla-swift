@@ -32,7 +32,7 @@ The file has two state variables, one action and one invariant. The sections bel
 
 A state is one assignment of values to every state variable. Each top-level `var` or `let` is a state variable. Here a state is one pair of balances, such as `alice = 2, bob = 0`.
 
-Only a top-level `var` or `let` is state. A `let` inside a function is a local variable.
+Only a top-level `var` or `let` is state. A `let` or `var` inside a function is a local variable; mutable locals and `for` loops over constant ranges are unrolled when compiled.
 
 A `var` or `let` with a value starts at that value. The model above has one initial state.
 
@@ -71,6 +71,69 @@ TLA-swift calls an action with every value of its parameters' types. `transfer` 
 You choose what the callers can do by choosing the types. `toAlice: Bool` says a caller moves one coin in one of two directions. [Types and bounds](/types-and-bounds) lists the values each type gets.
 
 Invariant and temporal functions cannot take parameters; a parameter on one is rejected with `function parameters are not supported for properties yet`.
+
+## Structs, enums, and collections are state too
+
+State variables can be structs, enums, tuples, optionals, arrays, sets, and dictionaries. This file writes a field, switches on an enum, updates an optional with `if let`, and writes a tuple element:
+
+```swift
+enum Mode {
+  case off, on
+}
+struct Point {
+  var x: Int
+  var y: Bool
+}
+var mode: Mode = .off
+var point: Point = Point(x: 0, y: false)
+var pair: (Int, Bool) = (0, false)
+var maybe: Int?
+var count: Int = 0
+
+func advance() {
+  switch mode {
+  case .off:
+    mode = .on
+    point.x = 1
+    pair.0 = 1
+  case .on:
+    mode = .off
+    point.y = true
+    pair.1 = true
+  default:
+    mode = .off
+  }
+}
+
+func fill() {
+  if let value = maybe {
+    count = value
+  } else {
+    maybe = 1
+    point.y = true
+  }
+}
+```
+
+The run starts from every `maybe` value, including `Null`, and finishes with `128 states generated, 60 distinct states found, 0 states left on queue`.
+
+## Local variables and bounded loops
+
+Locals are not state. A `var` local can be reassigned, and a `for` loop whose bounds are constant is unrolled into one step per iteration:
+
+```swift
+var count: Int = 0
+
+func sum() {
+  var total = 0
+  for i in 0...2 {
+    total += i
+  }
+  count = total
+}
+```
+
+The file has 2 distinct states: the initial `count = 0` and the state `count = 3` after `sum`.
 
 ## A guard says when an action can run
 
