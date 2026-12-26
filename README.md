@@ -55,7 +55,7 @@ The average outdegree of the complete state graph is 1 (minimum is 0, the maximu
 
 ## Build and run from source
 
-You need a Swift 6 toolchain. The package uses `swift-tools-version: 6.0`, declares macOS 13 or later, and was built and tested here with Swift 6.0.3 on Ubuntu 24.04. There are no external dependencies.
+You need a Swift 6 toolchain. The package uses `swift-tools-version: 6.0`, declares macOS 13 or later, and was built and tested here with Swift 6.0.3 on Ubuntu 24.04. There are no Swift package dependencies; the build links the system zlib library (`zlib1g-dev` on Debian or Ubuntu).
 
 ```sh
 git clone https://github.com/ralphbibera/tla-swift
