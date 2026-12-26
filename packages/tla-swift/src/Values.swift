@@ -278,6 +278,8 @@ enum SetBound {
   static var message: String { "Attempted to construct a set with too many elements (>\(value))." }
 }
 
+struct TooManyPossibleStatesError: Error {}
+
 struct EvaluationError: Error {
   let code: Int
   let parameters: [String]?

@@ -259,8 +259,7 @@ final class Simulator {
           code: Code.noStatesSatisfyingInitAndConstraint, trace: [], parameters: nil,
           showsBehavior: false))
     }
-    let plural = initials.count == 1 ? "" : "s"
-    reporter.report(Code.initGenerated1, .none, [String(initials.count), plural])
+    reporter.report(Code.initGenerated1, .none, [String(initials.count), ""])
     if let name = options.constantPostconditions.first {
       return finishInitial(
         SimulationFailure(
@@ -272,7 +271,9 @@ final class Simulator {
       for _ in 0..<options.aril { _ = master.nextDouble() }
     }
     var random = Randomization.JavaRandom(seed: master.nextLong())
-    let maxDepth = options.traceDepth == -1 ? Int.max : max(0, options.traceDepth)
+    let isUnboundedDepth =
+      options.traceDepth == -1 || options.traceDepth == Int(Int32.max)
+    let maxDepth = isUnboundedDepth ? Int.max : max(0, options.traceDepth)
     let initialAction = specification.initial.last
     var lastTrace: [SimulationNode] = [
       SimulationNode(state: initials[0], action: initialAction, level: 1)
@@ -453,6 +454,7 @@ final class Simulator {
       try evaluator.forEachInitialState(
         specification.initial, variableCount: specification.module.variables.count
       ) { state in
+        if initials.count == SetBound.value { throw TooManyPossibleStatesError() }
         self.statistics.generatedStates += 1
         guard state.isComplete else {
           failure = SimulationFailure(
@@ -509,6 +511,7 @@ final class Simulator {
     } catch {
       if incomplete == nil {
         initEvaluationError = true
+        if error is TooManyPossibleStatesError { statistics.generatedStates = 0 }
         failure = SimulationFailure(
           code: Code.general, trace: [], parameters: nil, showsBehavior: false, fatal: true,
           body: unexpectedExceptionBody(error))
@@ -551,6 +554,9 @@ final class Simulator {
   }
 
   private func nestedText(_ error: Error) -> String {
+    if error is TooManyPossibleStatesError {
+      return "\(Code.tooMnyPossibleStates):0 \(reporter.format(Code.tooMnyPossibleStates, []))"
+    }
     if let error = error as? EvaluationError, error.isFromModule {
       return "\(error.code):0 \(reporter.format(error.code, error.parameters ?? []))"
     }
@@ -558,14 +564,17 @@ final class Simulator {
   }
 
   private func unexpectedExceptionBody(_ error: Error) -> String {
-    """
-    TLC threw an unexpected exception.
-    This was probably caused by an error in the spec or model.
-    See the User Output or TLC Console for clues to what happened.
-    The exception was a tlc2.tool.EvalException
-    :
-    \(nestedText(error))
-    """
+    let exception =
+      error is TooManyPossibleStatesError
+      ? "java.lang.RuntimeException" : "tlc2.tool.EvalException"
+    return """
+      TLC threw an unexpected exception.
+      This was probably caused by an error in the spec or model.
+      See the User Output or TLC Console for clues to what happened.
+      The exception was a \(exception)
+      :
+      \(nestedText(error))
+      """
   }
 
   private func simulateTrace(
@@ -656,9 +665,13 @@ final class Simulator {
             }
             do {
               if try self.isInModel(state) && self.isInActions(currentState, state) {
+                if produced.count == SetBound.value {
+                  throw TooManyPossibleStatesError()
+                }
                 produced.append(state)
               }
             } catch {
+              if error is TooManyPossibleStatesError { throw error }
               failure = SimulationFailure(
                 code: Code.general, trace: nextTrace, parameters: nil, showsBehavior: true,
                 fatal: true, body: self.unexpectedExceptionBody(error))
@@ -670,6 +683,12 @@ final class Simulator {
           let trace = nodes + [
             SimulationNode(state: currentState, action: action, level: currentLevel)
           ]
+          if error is TooManyPossibleStatesError {
+            return .failure(
+              SimulationFailure(
+                code: Code.tooMnyPossibleStates, trace: nodes, parameters: nil,
+                showsBehavior: true, fatal: true, skipsSummary: true))
+          }
           if let error = error as? EvaluationError,
             error.code == Code.moduleValueJavaMethodOverride
           {
@@ -760,7 +779,9 @@ final class Simulator {
     }
     let trace = visibleTrace(failure.trace)
     if failure.showsBehavior {
-      if options.traceDepth == -1, let last = failure.trace.last {
+      if (options.traceDepth == -1 || options.traceDepth == Int(Int32.max)),
+        let last = failure.trace.last
+      {
         reporter.report(Code.errorState, .none)
         reporter.report(Code.statePrint1, .state, ["", describe(last.state)])
       } else {

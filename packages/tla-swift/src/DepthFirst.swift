@@ -143,11 +143,18 @@ final class DepthFirstChecker {
   }
 
   private func unexpectedHeader(_ cause: String, _ error: Error) -> String {
-    "TLC threw an unexpected exception.\n"
+    let exception =
+      error is TooManyPossibleStatesError
+      ? "java.lang.RuntimeException" : "tlc2.tool.EvalException"
+    let message =
+      error is TooManyPossibleStatesError
+      ? "\(Code.tooMnyPossibleStates):0 \(reporter.format(Code.tooMnyPossibleStates, []))"
+      : Self.describe(error)
+    return "TLC threw an unexpected exception.\n"
       + "This was probably caused by an error in the spec or model.\n"
       + "The error occurred when TLC was computing \(cause).\n"
-      + "The exception was a tlc2.tool.EvalException\n"
-      + ":\n\(Self.describe(error))"
+      + "The exception was a \(exception)\n"
+      + ":\n\(message)"
   }
 
   private func nestedExpressionsText() -> String {
@@ -178,7 +185,9 @@ final class DepthFirstChecker {
     }
     emit(Code.general, .error, unexpectedHeader("the set of next states", error))
     reportTrace(code: Code.general, depth: depth, successor: successor)
-    emit(Code.nestedExpression, .error, nestedExpressionsText())
+    if !(error is TooManyPossibleStatesError) {
+      emit(Code.nestedExpression, .error, nestedExpressionsText())
+    }
     return Stop(code: stopCode)
   }
 
@@ -465,6 +474,7 @@ final class DepthFirstChecker {
       var states: [State] = []
       do {
         try evaluator.forEachSuccessor(of: state, action) { next in
+          if states.count == SetBound.value { throw TooManyPossibleStatesError() }
           states.append(next)
           return true
         }
