@@ -76,6 +76,7 @@ public enum SwiftSourceCompiler {
   ) throws -> Contract {
     var stateTypes: [String: SwiftSourceType] = [:]
     var initial: [String: ContractExpression] = [:]
+    var initialDomains: [String: String] = [:]
     var initialState: [String: SwiftSourceExpr] = [:]
     var variableNames = Set<String>()
     for variable in program.variables {
@@ -84,21 +85,31 @@ public enum SwiftSourceCompiler {
           "duplicate state variable '\(variable.name)'", line: variable.line,
           column: variable.column)
       }
-      if variable.initial.containsCall {
-        throw SwiftSourceError(
-          "initial value of state variable '\(variable.name)' must be a constant expression",
-          line: variable.line, column: variable.column)
+      if let sourceInitial = variable.initial {
+        if sourceInitial.containsCall {
+          throw SwiftSourceError(
+            "initial value of state variable '\(variable.name)' must be a constant expression",
+            line: variable.line, column: variable.column)
+        }
+        let inferred = try expressionType(
+          sourceInitial, stateTypes: [:], localTypes: [:], helpers: [:], line: variable.line,
+          column: variable.column)
+        if let declared = variable.declaredType, declared != inferred {
+          throw SwiftSourceError(
+            "initial value of type \(inferred.name) does not match declared type \(declared.name)",
+            line: variable.line, column: variable.column)
+        }
+        stateTypes[variable.name] = variable.declaredType ?? inferred
+        initial[variable.name] = sourceInitial.contract()
+      } else {
+        guard let declared = variable.declaredType else {
+          throw SwiftSourceError(
+            "state variable '\(variable.name)' needs a type or an initial value",
+            line: variable.line, column: variable.column)
+        }
+        stateTypes[variable.name] = declared
+        initialDomains[variable.name] = declared.domain
       }
-      let inferred = try expressionType(
-        variable.initial, stateTypes: [:], localTypes: [:], helpers: [:], line: variable.line,
-        column: variable.column)
-      if let declared = variable.declaredType, declared != inferred {
-        throw SwiftSourceError(
-          "initial value of type \(inferred.name) does not match declared type \(declared.name)",
-          line: variable.line, column: variable.column)
-      }
-      stateTypes[variable.name] = variable.declaredType ?? inferred
-      initial[variable.name] = variable.initial.contract()
       initialState[variable.name] = .variable(variable.name)
     }
     let mutableVariables = Set(program.variables.filter(\.isMutable).map(\.name))
@@ -181,8 +192,8 @@ public enum SwiftSourceCompiler {
     invariants[domainName] = domainInvariant(stateTypes)
 
     return Contract(
-      name: moduleName, initial: initial, actions: actions, invariants: invariants,
-      properties: properties, fairness: fairness, checksDeadlock: false)
+      name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
+      invariants: invariants, properties: properties, fairness: fairness, checksDeadlock: false)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {

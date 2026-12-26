@@ -35,7 +35,7 @@ struct SwiftSourceStateVariable {
   let name: String
   let isMutable: Bool
   let declaredType: SwiftSourceType?
-  let initial: SwiftSourceExpr
+  let initial: SwiftSourceExpr?
   let line: Int
   let column: Int
 }
@@ -237,11 +237,24 @@ struct SwiftSourceParser {
     if matchSymbol(":") {
       declaredType = try parseTypeAnnotation("state variable type")
     }
-    try expectSymbol("=")
-    let initial = try parseExpression()
-    guard initial.references.isEmpty else {
-      throw error(
-        "initial value of state variable '\(name)' must be a constant expression", at: nameToken)
+    var initial: SwiftSourceExpr?
+    if matchSymbol("=") {
+      let value = try parseExpression()
+      guard value.references.isEmpty else {
+        throw error(
+          "initial value of state variable '\(name)' must be a constant expression",
+          at: nameToken)
+      }
+      initial = value
+    } else {
+      guard declaredType != nil else {
+        throw error(
+          "state variable '\(name)' needs a type or an initial value", at: nameToken)
+      }
+      guard isMutable else {
+        throw error(
+          "immutable state variable '\(name)' needs an initial value", at: nameToken)
+      }
     }
     if case .symbol(",") = current.kind {
       throw error("multiple bindings in one declaration are not supported", at: current)

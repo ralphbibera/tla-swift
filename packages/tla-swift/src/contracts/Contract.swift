@@ -124,6 +124,7 @@ public struct ContractFairness {
 public struct Contract {
   public let name: String
   public let initial: [String: ContractExpression]
+  public let initialDomains: [String: String]
   public let actions: [ContractAction]
   public let invariants: [String: ContractExpression]
   public let properties: [ContractProperty]
@@ -131,12 +132,14 @@ public struct Contract {
   public var checksDeadlock: Bool
 
   public init(
-    name: String, initial: [String: ContractExpression], actions: [ContractAction],
-    invariants: [String: ContractExpression] = [:], properties: [ContractProperty] = [],
-    fairness: [ContractFairness] = [], checksDeadlock: Bool = true
+    name: String, initial: [String: ContractExpression], initialDomains: [String: String] = [:],
+    actions: [ContractAction], invariants: [String: ContractExpression] = [:],
+    properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
+    checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
+    self.initialDomains = initialDomains
     self.actions = actions
     self.invariants = invariants
     self.properties = properties
@@ -159,9 +162,9 @@ public struct Contract {
 
   /// Generates a TLA+ module and its matching TLC configuration without writing files.
   public func translate() throws -> (module: String, config: String) {
-    guard !initial.isEmpty else { throw ContractError.missingVariables }
+    guard !initial.isEmpty || !initialDomains.isEmpty else { throw ContractError.missingVariables }
     guard !actions.isEmpty else { throw ContractError.missingActions }
-    let variables = initial.keys.sorted()
+    let variables = Set(initial.keys).union(initialDomains.keys).sorted()
     let checks = invariants.keys.sorted()
     let actionNames = Set(actions.map(\.name))
     var declared = Set<String>()
@@ -181,8 +184,13 @@ public struct Contract {
       }
       return expression.text
     }
-    let assignments = try variables.map { key in
-      let value = initial[key]!
+    let assignments = try variables.map { key -> String in
+      if let domain = initialDomains[key] {
+        return "\(key) \\in \(domain)"
+      }
+      guard let value = initial[key] else {
+        throw ContractError.nonconstantInitialValue(key)
+      }
       guard value.references.isEmpty else { throw ContractError.nonconstantInitialValue(key) }
       return "\(key) = \(value.text)"
     }

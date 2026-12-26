@@ -258,6 +258,46 @@ final class SwiftSourceTests: XCTestCase {
       message: "returns Bool and changes state")
   }
 
+
+  func testStateWithoutValueStartsAtTypeDomain() throws {
+    let passing = """
+      var flag: Bool
+
+      func flip() {
+        flag = !flag
+      }
+      func tautology() -> Bool { return flag || !flag }
+      """
+    let (contract, status, transcript, moduleText) = try check(passing, module: "DomainInit")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("flag \\in BOOLEAN"), moduleText)
+    XCTAssertTrue(contract.initialDomains["flag"] == "BOOLEAN")
+
+    let failing = """
+      var flag: Bool
+
+      func noop() {
+        flag = flag
+      }
+      func neverTrue() -> Bool { return !flag }
+      """
+    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "DomainInitFails")
+    XCTAssertEqual(failingStatus, 12, failingTranscript)
+    XCTAssertTrue(failingTranscript.contains("Invariant neverTrue is violated"), failingTranscript)
+
+    let typed = try SwiftSourceCompiler.compile(
+      source: "var n: Int\nfunc stay() { n = n }\n", moduleName: "TypedOnly")
+    let typedOutput = try typed.translate()
+    XCTAssertTrue(typedOutput.module.contains("n \\in Int"), typedOutput.module)
+
+    assertError(
+      "let flag: Bool\nfunc noop() {}\n",
+      line: 1, column: 5, message: "immutable state variable 'flag' needs an initial value")
+    assertError(
+      "var flag\nfunc noop() {}\n",
+      line: 1, column: 5, message: "state variable 'flag' needs a type or an initial value")
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
