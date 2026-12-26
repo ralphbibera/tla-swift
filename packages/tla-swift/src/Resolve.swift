@@ -1112,6 +1112,7 @@ final class Resolver {
         let localDefinition = local.definition
       {
         current = localDefinition.body
+        for argument in part.arguments { try resolve(argument) }
         if !part.arguments.isEmpty,
           part.arguments.count == localDefinition.parameters.count
         {
