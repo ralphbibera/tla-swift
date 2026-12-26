@@ -834,11 +834,34 @@ final class Checker {
       }
     }
     let initial = entries.indices.filter { entries[$0].predecessor == nil }
-    guard
-      let witness = try withoutCoverage({
-        try live.check(entries.map(\.state), transitions, initial)
-      })
-    else { return 0 }
+    let properties = specification.impliedTemporals.map {
+      LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
+    }
+    let temporals = specification.temporals.map {
+      LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
+    }
+    let liveChecker = try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
+    let fingerprints = try entries.map { try specification.fingerprint(of: $0.state, polynomialIndex: options.fingerprintPolynomial) }
+    guard let lasso = try withoutCoverage({
+      try liveChecker.findViolation(
+        states: entries.map(\.state), fingerprints: fingerprints, transitions: transitions, initial: initial)
+    }) else { return 0 }
+    let sequence = lasso.prefix + lasso.cycle
+    let names = try liveChecker.getViolatedProperties(
+      states: entries.map(\.state), path: sequence, cycleStart: lasso.prefix.count)
+    var path: [LiveStep] = []
+    var full = sequence
+    if let first = lasso.cycle.first { full.append(first) }
+    for (offset, stateIndex) in full.enumerated() {
+      if offset == 0 {
+        path.append(LiveStep(stateIndex, nil))
+      } else {
+        let previous = full[offset - 1]
+        let action = transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })?.action
+        path.append(LiveStep(stateIndex, action))
+      }
+    }
+    let witness = Liveness.Witness(names: names, path: path, loop: lasso.prefix.count)
     if safetyLike {
       reportTemporalWitness(witness, live, safetyLike: true)
       return Code.invariantViolatedBehavior
