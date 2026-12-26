@@ -17,6 +17,8 @@ final class Specification {
   private(set) var actionConstraints: [OperatorDefinition] = []
   private(set) var postconditions: [OperatorDefinition] = []
   private(set) var symmetry: SymmetryGroup?
+  private(set) var view: OperatorDefinition?
+  private(set) var possibleChecks: [Check] = []
   private var specification: OperatorDefinition?
   private var symbols: [String: Symbol] = [:]
 
@@ -192,6 +194,13 @@ final class Specification {
     return visit(expression, context)
   }
 
+  private func requireNamed(_ name: String, _ kind: String) throws -> Symbol {
+    guard let symbol = symbols[name] else {
+      throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
+    }
+    return symbol
+  }
+
   private func find(_ kind: String, _ name: String) throws -> OperatorDefinition? {
     guard let symbol = symbols[name] else {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
@@ -255,11 +264,45 @@ final class Specification {
       }
     }
     for name in config.names["PROPERTY"] ?? [] {
+      if let symbol = symbols[name], symbol.arity > 0 {
+        throw ConfigError(Code.configIdRequiresNoArg, name)
+      }
       guard let definition = try find("property", name) else { continue }
       if getLevel(definition.body, nil) == .state {
         EvaluationError.reporter.warn(Code.liveFormulaStateLevel, [name])
       }
       try addProperty(name, definition.body, nil)
+    }
+    if let name = config["VIEW"] {
+      let symbol = try requireNamed(name, "view function")
+      if symbol.arity > 0 { throw ConfigError(Code.configIdRequiresNoArg, "view function", name) }
+      if case .value = symbol.replacement {
+        throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
+      }
+      view = symbol.definition
+    }
+    if let name = config["_PERIODIC"] {
+      let symbol = try requireNamed(name, "periodic")
+      if symbol.arity > 0 { throw ConfigError(Code.configIdRequiresNoArg, "periodic", name) }
+    }
+    if let name = config["_RL_REWARD"] {
+      let symbol = try requireNamed(name, "rlreward")
+      if symbol.arity > 0 { throw ConfigError(Code.configIdRequiresNoArg, "rlreward", name) }
+    }
+    for name in config.names["POSSIBLE"] ?? [] {
+      let symbol = try requireNamed(name, "possible")
+      if symbol.arity > 0 { throw ConfigError(Code.configIdRequiresNoArg, "possible", name) }
+      if case .value = symbol.replacement {
+        throw ConfigError(Code.configIdMustNotBeConstant, "possible", name)
+      }
+      guard let definition = symbol.definition else { continue }
+      let level = getLevel(definition.body, nil)
+      if level == .temporal {
+        throw ConfigError(
+          Code.configIdHasValue, "possible", name,
+          "a temporal formula; only state- and action-level predicates are supported")
+      }
+      possibleChecks.append((name, Action(definition.body, nil, definition)))
     }
     let hasChecks =
       !impliedActions.isEmpty || !invariants.isEmpty || !impliedTemporals.isEmpty
@@ -306,6 +349,12 @@ final class Specification {
 
   func fingerprint(of state: State) throws -> UInt64 {
     if let symmetry { return try symmetry.canonicalFingerprint(state) }
+    if let view {
+      let value = try evaluator.evaluate(view.body, nil, state, nil, [])
+      var fingerprint = Fingerprint()
+      try fingerprint.add(value)
+      return fingerprint.value
+    }
     return try state.getFingerprint()
   }
 

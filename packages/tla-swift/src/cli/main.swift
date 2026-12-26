@@ -520,8 +520,6 @@ private func run() -> Int32 {
     }
     let module = URL(fileURLWithPath: spec)
     let base = module.deletingPathExtension()
-    let config = parsed.configPath.map { URL(fileURLWithPath: $0) }
-      ?? base.appendingPathExtension("cfg")
 
     if let dumpPath = parsed.dumpPath {
       guard FileManager.default.createFile(atPath: dumpPath, contents: nil) else {
@@ -544,8 +542,26 @@ private func run() -> Int32 {
     guard let source = try? String(contentsOf: module, encoding: .utf8) else {
       fail("Cannot read module \(module.path)", status: 150)
     }
-    guard let configuration = try? String(contentsOf: config, encoding: .utf8) else {
-      fail("Cannot read configuration \(config.path)", status: 151)
+    let configuration: String
+    if let configPath = parsed.configPath {
+      if configPath.hasSuffix(".tla") {
+        guard let embedded = try? String(contentsOfFile: configPath, encoding: .utf8) else {
+          return ModelChecker.reportConfigReadError(configPath, reporter)
+        }
+        configuration = EmbeddedConfig.extract(source: embedded, name: base.lastPathComponent)
+      } else {
+        let name = configPath.hasSuffix(".cfg") ? configPath : configPath + ".cfg"
+        guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
+          return ModelChecker.reportConfigReadError(name, reporter)
+        }
+        configuration = text
+      }
+    } else {
+      let name = base.lastPathComponent + ".cfg"
+      guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
+        return ModelChecker.reportConfigReadError(name, reporter)
+      }
+      configuration = text
     }
     let directory = module.deletingLastPathComponent()
     return ModelChecker.run(
@@ -555,20 +571,6 @@ private func run() -> Int32 {
       if name == base.lastPathComponent { return source }
       return try? String(contentsOf: directory.appendingPathComponent(name + ".tla"), encoding: .utf8)
     }
-  } catch CLIParseError.usage {
-    print(usage)
-    return 1
-  } catch CLIParseError.commandLine(let isTool, let message) {
-    let reporter = Reporter { print($0, terminator: "") }
-    reporter.isToolMode = isTool
-    reporter.commandLineError(message)
-    return 1
-  } catch CLIParseError.uncaught(let message) {
-    FileHandle.standardError.write(Data("Exception in thread \"main\" \(message)\n".utf8))
-    return 1
-  } catch {
-    FileHandle.standardError.write(Data("Error: \(error)\n".utf8))
-    return 255
   }
 }
 

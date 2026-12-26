@@ -84,13 +84,14 @@ struct Config {
   var checksDeadlock: Bool?
 
   private static let singleKeywords: Set = [
-    "INIT", "NEXT", "SPECIFICATION", "VIEW", "SYMMETRY", "ALIAS", "PERIODIC", "RL_REWARD",
+    "INIT", "NEXT", "SPECIFICATION", "VIEW", "SYMMETRY", "ALIAS", "_PERIODIC", "_RL_REWARD",
   ]
   private static let listKeywords = [
     "INVARIANT": "INVARIANT", "INVARIANTS": "INVARIANT", "PROPERTY": "PROPERTY",
     "PROPERTIES": "PROPERTY", "CONSTRAINT": "CONSTRAINT", "CONSTRAINTS": "CONSTRAINT",
     "ACTION_CONSTRAINT": "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS": "ACTION_CONSTRAINT",
-    "POSTCONDITION": "POSTCONDITION", "POSTCONDITIONS": "POSTCONDITION", "POSSIBLE": "POSSIBLE",
+    "POSTCONDITION": "POSTCONDITION", "POSTCONDITIONS": "POSTCONDITION",
+    "_POSSIBLE": "POSSIBLE",
   ]
 
   subscript(keyword: String) -> String? { names[keyword]?.first }
@@ -101,16 +102,18 @@ struct Config {
   }
 
   static func parse(_ source: String) throws -> Config {
+    let tokens = try ConfigTokenizer.tokenize(source)
     var reader = ConfigReader(
-      tokens: try Lexer.tokenizeConfig(source), endLine: 1 + source.filter(\.isNewline).count)
+      tokens: tokens, endLine: 1 + source.filter(\.isNewline).count)
     var config = Config()
+    var assigned: Set<String> = []
     while let token = reader.next() {
       let line = String(token.line)
       if singleKeywords.contains(token.text) {
         guard let name = reader.next() else {
           throw ConfigError(Code.cfgMissingId, line, token.text)
         }
-        guard config.names[token.text] == nil else {
+        guard assigned.insert(token.text).inserted else {
           throw ConfigError(Code.cfgTwiceKeyword, line, token.text)
         }
         config.names[token.text] = [name.text]
@@ -120,10 +123,13 @@ struct Config {
           _ = reader.next()
         }
       } else if token.text == "CHECK_DEADLOCK" {
-        guard let answer = reader.next(), ["TRUE", "FALSE"].contains(answer.text) else {
+        guard let answer = reader.next() else {
+          throw ConfigError(Code.cfgMissingId, line, token.text)
+        }
+        guard ["TRUE", "FALSE"].contains(answer.text) else {
           throw ConfigError(Code.cfgExpectedSymbol, line, "TRUE or FALSE")
         }
-        guard config.checksDeadlock == nil else {
+        guard assigned.insert(token.text).inserted else {
           throw ConfigError(Code.cfgTwiceKeyword, line, token.text)
         }
         config.checksDeadlock = answer.text == "TRUE"
@@ -175,16 +181,20 @@ struct Config {
     guard let token = reader.next() else {
       throw ConfigError(Code.cfgExpectedSymbol, reader.line, "a value")
     }
-    if token.text == "-", let number = reader.next(), let value = Int32("-" + number.text) {
-      return .integer(value)
-    }
     switch token.kind {
     case .number:
       guard let number = Int32(token.text) else {
-        throw ConfigError(Code.cfgExpectedSymbol, reader.line, "a number")
+        throw Config.unexpected("java.lang.NumberFormatException", "For input string: \"\(token.text)\"")
       }
       return .integer(number)
-    case .string: return .string(token.text)
+    case .string:
+      if token.text.contains("\\") {
+        throw ConfigError(
+          Code.cfgLexicalError,
+          "escape sequences are not supported in strings at line \(token.line)")
+      }
+      let text = String(token.text.dropFirst().dropLast())
+      return .string(text)
     default: break
     }
     if token.text == "TRUE" || token.text == "FALSE" { return .bool(token.text == "TRUE") }
@@ -194,25 +204,87 @@ struct Config {
       repeat { elements.append(try parseValue(&reader)) } while reader.takeIf(",")
       guard reader.takeIf("}") else { throw ConfigError(Code.cfgExpectedSymbol, reader.line, "}") }
       let set = EnumeratedSet(elements, isNormalized: false)
-      try set.normalize()
+      do {
+        try set.normalize()
+      } catch let error as EvaluationError {
+        throw Config.unexpected("java.lang.RuntimeException", error.message)
+      }
       return .set(set)
     }
     return .model(ModelValue(token.text))
   }
+
+  private static func unexpected(_ exception: String, _ detail: String) -> ConfigError {
+    ConfigError(
+      Code.general,
+      "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a \(exception)\n: \(detail)")
+  }
+
+  /// The configuration block in a monolithic `.tla` file named by `-config`.
+  static func extract(source: String, name: String) -> String {
+    var config = ""
+    for line in source.replacingLineEndings().split(separator: "\n", omittingEmptySubsequences: false) {
+      let text = String(line)
+      if !config.isEmpty && text.hasPrefix("====") { break }
+      if config.isEmpty && matchesConfigMarker(text, name: name) {
+        config = " "
+        continue
+      }
+      if !config.isEmpty { config += text + "\n" }
+    }
+    return config.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private static func matchesConfigMarker(_ line: String, name: String) -> Bool {
+    let characters = Array(line)
+    var index = 0
+    func skipSpaces() {
+      while index < characters.count, characters[index] == " " || characters[index] == "\t" { index += 1 }
+    }
+    func skipDashes() -> Int {
+      let start = index
+      while index < characters.count, characters[index] == "-" { index += 1 }
+      return index - start
+    }
+    guard skipDashes() >= 4 else { return false }
+    skipSpaces()
+    for character in "CONFIG" {
+      guard index < characters.count, characters[index] == character else { return false }
+      index += 1
+    }
+    let beforeName = index
+    skipSpaces()
+    guard index > beforeName else { return false }
+    for character in name {
+      guard index < characters.count, characters[index] == character else { return false }
+      index += 1
+    }
+    skipSpaces()
+    guard skipDashes() >= 4 else { return false }
+    return index == characters.count
+  }
+}
+
+private struct ConfigToken {
+  enum Kind { case identifier, number, string, symbol, moduleEnd, endOfFile }
+  let kind: Kind
+  let text: String
+  let line: Int
+  let column: Int
 }
 
 private struct ConfigReader {
-  let tokens: [Token]
+  let tokens: [ConfigToken]
   let endLine: Int
   var index = 0
 
-  var peek: Token? {
+  var peek: ConfigToken? {
     index < tokens.count && tokens[index].kind != .endOfFile ? tokens[index] : nil
   }
 
   var line: String { String(peek?.line ?? endLine) }
 
-  mutating func next() -> Token? {
+  mutating func next() -> ConfigToken? {
     defer { index += 1 }
     return peek
   }
@@ -221,5 +293,177 @@ private struct ConfigReader {
     guard peek?.text == text, peek?.kind != .string else { return false }
     index += 1
     return true
+  }
+}
+
+
+private struct ConfigTokenizer {
+  private let characters: [Character]
+  private var index = 0
+  private var line = 1
+  private var column = 1
+  private var tokens: [ConfigToken] = []
+
+  static func tokenize(_ source: String) throws -> [ConfigToken] {
+    var tokenizer = ConfigTokenizer(Array(source.replacingLineEndings()))
+    try tokenizer.run()
+    return tokenizer.tokens
+  }
+
+  private init(_ characters: [Character]) { self.characters = characters }
+
+  private func peek(_ offset: Int = 0) -> Character? {
+    index + offset < characters.count ? characters[index + offset] : nil
+  }
+
+  private mutating func advance() {
+    if characters[index] == "\n" {
+      line += 1
+      column = 1
+    } else {
+      column += 1
+    }
+    index += 1
+  }
+
+  private mutating func emit(_ kind: ConfigToken.Kind, from startIndex: Int, line: Int, column: Int) {
+    tokens.append(
+      ConfigToken(
+        kind: kind, text: String(characters[startIndex..<index]), line: line, column: column))
+  }
+
+  private mutating func run() throws {
+    while index < characters.count {
+      let character = characters[index]
+      if character == " " || character == "\t" || character == "\r" || character == "\n" {
+        advance()
+        continue
+      }
+      if character == "(", peek(1) == "*" {
+        advance()
+        advance()
+        var depth = 1
+        while depth > 0 {
+          if index >= characters.count {
+            let eofLine = characters.filter { $0 == "\n" }.count + 2
+            throw ConfigError(
+              Code.cfgLexicalError,
+              "Lexical error at line \(eofLine), column 0.  Encountered: <EOF> after : \"\"")
+          }
+          if peek() == "(", peek(1) == "*" {
+            depth += 1
+            advance()
+            advance()
+          } else if peek() == "*", peek(1) == ")" {
+            depth -= 1
+            advance()
+            advance()
+          } else {
+            advance()
+          }
+        }
+        continue
+      }
+      if character == "\\", peek(1) == "*" {
+        advance()
+        advance()
+        while let current = peek(), current != "\n" { advance() }
+        continue
+      }
+      let startLine = line
+      let startColumn = column
+      if character == "\"" {
+        let start = index
+        advance()
+        var raw = "\""
+        while true {
+          guard let current = peek(), current != "\n" else {
+            let after = "\\" + raw
+            throw ConfigError(
+              Code.cfgLexicalError,
+              "Lexical error at line \(startLine), column \(column).  Encountered: \"\\n\" (10), after : \"\(after)\"")
+          }
+          if current == "\"" {
+            raw += "\""
+            advance()
+            break
+          }
+          raw.append(current)
+          advance()
+          if current == "\\", let next = peek(), next != "\n" {
+            raw.append(next)
+            advance()
+          }
+        }
+        emit(.string, from: start, line: startLine, column: startColumn)
+        continue
+      }
+      if character == "\\", peek(1) == "b" || peek(1) == "h" || peek(1) == "o" {
+        let start = index
+        advance()
+        advance()
+        while let current = peek(), current.isConfigLetter || current.isConfigDigit { advance() }
+        emit(.number, from: start, line: startLine, column: startColumn)
+        continue
+      }
+      if character.isConfigLetter || character == "_" {
+        let start = index
+        while let current = peek(), current.isConfigLetter || current.isConfigDigit || current == "_" {
+          advance()
+        }
+        emit(.identifier, from: start, line: startLine, column: startColumn)
+        continue
+      }
+      if character.isConfigDigit {
+        let start = index
+        while let current = peek(), current.isConfigDigit { advance() }
+        if let next = peek(), next.isConfigLetter || next == "_" {
+          while let current = peek(), current.isConfigLetter || current.isConfigDigit || current == "_" {
+            advance()
+          }
+          emit(.identifier, from: start, line: startLine, column: startColumn)
+        } else {
+          emit(.number, from: start, line: startLine, column: startColumn)
+        }
+        continue
+      }
+      if character == "=", peek(1) == "=", peek(2) == "=", peek(3) == "=" {
+        let start = index
+        while peek() == "=" { advance() }
+        emit(.moduleEnd, from: start, line: startLine, column: startColumn)
+        continue
+      }
+      if (character == "<" && peek(1) == "-") || (character == "=" && peek(1) == "=") {
+        let start = index
+        advance()
+        advance()
+        emit(.symbol, from: start, line: startLine, column: startColumn)
+        continue
+      }
+      if "=<>+-*/^&|%$#~@!:.,()[]{}'_\\".contains(character) {
+        let start = index
+        advance()
+        emit(.symbol, from: start, line: startLine, column: startColumn)
+        continue
+      }
+      let code = character.asciiValue.map(String.init) ?? ""
+      throw ConfigError(
+        Code.cfgLexicalError,
+        "Lexical error at line \(line), column \(column).  Encountered: \"\(character)\" (\(code)), after : \"\"")
+    }
+    tokens.append(ConfigToken(kind: .endOfFile, text: "", line: line, column: column))
+  }
+}
+
+extension Character {
+  fileprivate var isConfigDigit: Bool { self >= "0" && self <= "9" }
+  fileprivate var isConfigLetter: Bool {
+    (self >= "a" && self <= "z") || (self >= "A" && self <= "Z")
+  }
+}
+
+public enum EmbeddedConfig {
+  public static func extract(source: String, name: String) -> String {
+    Config.extract(source: source, name: name)
   }
 }

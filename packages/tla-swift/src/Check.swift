@@ -483,6 +483,11 @@ final class Checker {
 }
 
 public enum ModelChecker {
+  public static func reportConfigReadError(_ path: String, _ reporter: Reporter) -> Int32 {
+    reporter.error(Code.cfgErrorReadingFile, [path, "File not found."])
+    return ExitStatus.get(for: Code.cfgErrorReadingFile)
+  }
+
   /// Checks a module and returns TLC's exit code.
   public static func run(
     module name: String, config: String, options: CheckOptions, reporter: Reporter,
