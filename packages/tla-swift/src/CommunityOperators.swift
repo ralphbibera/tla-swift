@@ -11,7 +11,7 @@ enum CommunityOperators {
     case "Functions":
       attach(module, ["IsInjective", "AntiFunction", "FoldFunction", "FoldFunctionOnSet"], functions)
     case "IOUtils":
-      attach(module, ["atoi", "IOEnv"], ioUtils)
+      attach(module, ["atoi", "IOEnv", "IOSerialize", "IODeserialize"], ioUtils)
     case "UndirectedGraphs":
       attach(module, ["SimplePath", "AreConnectedIn", "ConnectedComponents"], undirectedGraphs)
     default:
@@ -308,6 +308,10 @@ enum CommunityOperators {
       "public static tlc2.value.impl.Value tlc2.overrides.IOUtils.atoi(tlc2.value.impl.Value)"
     let envSignature =
       "public static tlc2.value.impl.Value tlc2.overrides.IOUtils.ioEnv() throws java.io.IOException,java.lang.InterruptedException"
+    let serializeSignature =
+      "public static final tlc2.value.IValue tlc2.overrides.IOUtils.ioSerialize(tlc2.value.IValue,tlc2.value.impl.StringValue,tlc2.value.impl.BoolValue) throws java.io.IOException"
+    let deserializeSignature =
+      "public static final tlc2.value.IValue tlc2.overrides.IOUtils.ioDeserialize(tlc2.value.impl.StringValue,tlc2.value.impl.BoolValue) throws java.io.IOException"
     return [
       "atoi": overriding(atoiSignature) { arguments in
         guard case .string(let text) = arguments[0],
@@ -325,6 +329,31 @@ enum CommunityOperators {
           RecordValue(
             names: names.map { InternedString.get($0) },
             values: names.map { .string(environment[$0] ?? "") }, isNormalized: false))
+      },
+      "IOSerialize": overriding(serializeSignature) { arguments in
+        guard case .string(let path) = arguments[1] else {
+          throw EvaluationError(
+            "Cannot cast \(arguments[1].javaClassName) to tlc2.value.impl.StringValue")
+        }
+        guard case .bool(let compressed) = arguments[2] else {
+          throw EvaluationError(
+            "Cannot cast \(arguments[2].javaClassName) to tlc2.value.impl.BoolValue")
+        }
+        try ValueStream.writeFile(
+          arguments[0], path: path.text, compress: compressed,
+          checkText: ValueStream.checkLatinText)
+        return .bool(true)
+      },
+      "IODeserialize": overriding(deserializeSignature) { arguments in
+        guard case .string(let path) = arguments[0] else {
+          throw EvaluationError(
+            "Cannot cast \(arguments[0].javaClassName) to tlc2.value.impl.StringValue")
+        }
+        guard case .bool(let compressed) = arguments[1] else {
+          throw EvaluationError(
+            "Cannot cast \(arguments[1].javaClassName) to tlc2.value.impl.BoolValue")
+        }
+        return try ValueStream.readFile(path: path.text, compress: compressed)
       },
     ]
   }()
