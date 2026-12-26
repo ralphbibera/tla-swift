@@ -580,6 +580,55 @@ extension Value {
     case .function(let function):
       for value in function.values { try value.forceForFormatting() }
       try function.normalize()
+    case .lambda(let lambda):
+      for domain in lambda.domains { try domain.validateEnumerableForFormatting() }
+    default: break
+    }
+  }
+
+  func validateEnumerableForFormatting() throws {
+    switch self {
+    case .filtered(let set):
+      guard set.base.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate { x \\in S : p(x) } when S:\n\(set.base.printed)\nis not enumerable"
+        )
+      }
+      try set.base.validateEnumerableForFormatting()
+    case .difference(let pair):
+      guard pair.left.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate S \\ T when S:\n\(pair.left.printed)\nis not enumerable.")
+      }
+      try pair.left.validateEnumerableForFormatting()
+    case .union(let pair):
+      guard pair.left.isEnumerable && pair.right.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate S \\cup T when S:\n\(pair.left.printed)\nand T:\n\(pair.right.printed)\nare not both enumerable"
+        )
+      }
+      try pair.left.validateEnumerableForFormatting()
+      try pair.right.validateEnumerableForFormatting()
+    case .intersection(let pair):
+      if pair.left.isEnumerable {
+        try pair.left.validateEnumerableForFormatting()
+      } else if pair.right.isEnumerable {
+        try pair.right.validateEnumerableForFormatting()
+      } else {
+        throw EvaluationError(
+          "Attempted to enumerate S \\cap T when neither S:\n\(pair.left.printed)\nnor T:\n\(pair.right.printed)\nis enumerable"
+        )
+      }
+    case .bigUnion(let set):
+      guard set.base.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate the nonenumerable set:\n\(printed)")
+      }
+      try set.base.validateEnumerableForFormatting()
+    case .set(let set):
+      for element in set.elements { try element.validateEnumerableForFormatting() }
+    case .tuple(let tuple):
+      for element in tuple.elements { try element.validateEnumerableForFormatting() }
     default: break
     }
   }
