@@ -14,6 +14,7 @@ enum StandardModules {
 
   static func addBuiltins(to module: Module) {
     Bags.addBuiltins(to: module)
+    JSON.addBuiltins(to: module)
     if CommunityModules.addBuiltins(to: module) { return }
     if module.name == "Bags" {
       BagsOperators.attach(to: module)
