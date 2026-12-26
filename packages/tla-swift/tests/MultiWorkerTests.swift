@@ -66,4 +66,18 @@ final class MultiWorkerTests: XCTestCase {
       XCTAssertEqual(run(definitions, workers: workers, status: 0), baseline)
     }
   }
+
+  func testTLCSetRegistersMatchOneWorker() {
+    let definitions = #"""
+      Init == x = 0 /\ y = 0 /\ TLCSet(1, 0)
+      Inc == TLCSet(1, TLCGet(1) + 1)
+      Next == Inc /\ x' = (x + 1) % 5 /\ y' = y
+      Inv == TLCGet(1) < 4
+      """#
+    let config = "INIT Init\nNEXT Next\nINVARIANT Inv"
+    let baseline = run(definitions, config: config, workers: 1, status: 12)
+    for workers in [2, 4] {
+      XCTAssertEqual(run(definitions, config: config, workers: workers, status: 12), baseline)
+    }
+  }
 }
