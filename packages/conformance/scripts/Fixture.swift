@@ -111,6 +111,7 @@ func replays(in file: URL) throws -> [Replay] {
   else { throw ReplayError("Missing header or recording") }
   let metadata = Fields(String(text[..<header.lowerBound].dropFirst(6)))
   let recordings = Fields(String(text[start.upperBound..<end.lowerBound]))
+  let corrections = metadata.values["correct"] == nil ? nil : metadata.nested("correct")
   let source =
     text[..<start.lowerBound].replacingOccurrences(
       of: #"\s+$"#, with: "", options: .regularExpression) + "\n"
@@ -122,7 +123,9 @@ func replays(in file: URL) throws -> [Replay] {
     : [("model", "", "")]
   guard !contexts.isEmpty else { throw ReplayError("No matching contexts") }
   return try contexts.map { name, body, config in
-    guard let expected = recordings.nested(name) ?? recordings.nested("all"),
+    guard
+      let expected = corrections?.nested(name) ?? corrections?.nested("all")
+        ?? recordings.nested(name) ?? recordings.nested("all"),
       let code = Int32(try expected.scalar("exit"))
     else { throw ReplayError("Missing recorded exit for \(name)") }
     guard expected.values["files"] == nil else { throw ReplayError("Recorded files unsupported") }
