@@ -52,7 +52,7 @@ private func run() -> Int32 {
   let reporter = Reporter { print($0, terminator: "") }
   var modulePath: String?
   var configPath: String?
-  var iterator = arguments.dropFirst().makeIterator()
+  var iterator = arguments.makeIterator()
   while let argument = iterator.next() {
     switch argument {
     case "-help", "--help", "-h":
