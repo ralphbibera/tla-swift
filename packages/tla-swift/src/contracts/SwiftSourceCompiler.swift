@@ -113,11 +113,7 @@ public enum SwiftSourceCompiler {
         stateTypes[variable.name] = stateType
         stateDomains[variable.name] = try domain(
           of: stateType, in: program, line: variable.line, column: variable.column)
-        if !sourceInitial.containsCall {
-          initial[variable.name] = sourceInitial.contract()
-        } else {
-          rawInitials[variable.name] = (sourceInitial, variable.line, variable.column)
-        }
+        rawInitials[variable.name] = (sourceInitial, variable.line, variable.column)
       } else {
         guard let declared = variable.declaredType else {
           throw SwiftSourceError(
@@ -140,7 +136,8 @@ public enum SwiftSourceCompiler {
       mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap)
     for (name, (expression, line, column)) in rawInitials {
       var environment = initialEnvironment
-      let resolved = try resolve(expression, in: &environment, line: line, column: column)
+      let resolved = try resolve(
+        expression, in: &environment, line: line, column: column, expected: stateTypes[name])
       initial[name] = resolved.contract()
     }
 
@@ -252,7 +249,7 @@ public enum SwiftSourceCompiler {
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
     for statement in statements {
       switch statement {
-      case .assign, .assignPath, .call:
+      case .assign, .assignPath, .assignSubscript, .methodStatement, .call:
         return true
       case .branch(_, let thenStatements, let otherwiseStatements, _, _):
         if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
@@ -406,7 +403,8 @@ public enum SwiftSourceCompiler {
         }
         environment.localTypes[name] = declaredType ?? valueType
         environment.locals[name] = try resolve(
-          value, in: &environment, line: line, column: column)
+          value, in: &environment, line: line, column: column,
+          expected: declaredType ?? valueType)
       case .assign(let name, let operation, let value, let line, let column):
         sawStatement = true
         guard let variableType = environment.stateTypes[name] else {
@@ -434,7 +432,8 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         }
-        let rhs = try resolve(value, in: &environment, line: line, column: column)
+        let rhs = try resolve(
+          value, in: &environment, line: line, column: column, expected: variableType)
         if operation == "=" {
           environment.state[name] = rhs
         } else {
@@ -494,14 +493,182 @@ public enum SwiftSourceCompiler {
         }
         let rhs: SwiftSourceExpr
         if operation == "=" {
-          rhs = try resolve(value, in: &environment, line: line, column: column)
+          rhs = try resolve(
+            value, in: &environment, line: line, column: column, expected: targetType)
         } else {
           var existing = environment.state[base]!
           for segment in path { existing = .member(existing, segment) }
-          let resolvedValue = try resolve(value, in: &environment, line: line, column: column)
+          let resolvedValue = try resolve(
+            value, in: &environment, line: line, column: column, expected: targetType)
           rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
         }
         environment.state[base] = .update(environment.state[base]!, path, rhs)
+      case .assignSubscript(
+        let base, let index, let operation, let value, let line, let column):
+        sawStatement = true
+        guard let baseType = environment.stateTypes[base] else {
+          throw SwiftSourceError(
+            "assignment to undeclared state variable '\(base)'", line: line, column: column)
+        }
+        guard environment.mutableVariables.contains(base) else {
+          throw SwiftSourceError(
+            "cannot assign to immutable state variable '\(base)'", line: line, column: column)
+        }
+        switch baseType {
+        case .array(let elementType):
+          let indexType = try expressionType(
+            index, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: .int)
+          guard indexType == .int else {
+            throw SwiftSourceError(
+              "array subscript must be Int, found \(indexType.name)", line: line, column: column)
+          }
+          let valueType = try expressionType(
+            value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: elementType)
+          if operation == "=" {
+            guard isAssignable(valueType, to: elementType) else {
+              throw SwiftSourceError(
+                "cannot assign \(valueType.name) to array element of type \(elementType.name)",
+                line: line, column: column)
+            }
+          } else {
+            guard elementType == .int, valueType == .int else {
+              throw SwiftSourceError(
+                "operator '\(operation)' requires Int operands, found \(elementType.name) and \(valueType.name)",
+                line: line, column: column)
+            }
+          }
+          let resolvedIndex = try resolve(index, in: &environment, line: line, column: column)
+          let resolvedValue = try resolve(
+            value, in: &environment, line: line, column: column, expected: elementType)
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = resolvedValue
+          } else {
+            let existing = SwiftSourceExpr.subscriptAccess(
+              environment.state[base]!, resolvedIndex)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          environment.state[base] = .arrayUpdate(
+            environment.state[base]!, resolvedIndex, rhs)
+        case .dictionary(let keyType, let valueType):
+          let indexType = try expressionType(
+            index, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: keyType)
+          guard isAssignable(indexType, to: keyType) else {
+            throw SwiftSourceError(
+              "dictionary key has type \(indexType.name), expected \(keyType.name)", line: line,
+              column: column)
+          }
+          let assignedType = try expressionType(
+            value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: valueType)
+          if operation == "=" {
+            guard isAssignable(assignedType, to: valueType) else {
+              throw SwiftSourceError(
+                "cannot assign \(assignedType.name) to dictionary value of type \(valueType.name)",
+                line: line, column: column)
+            }
+          } else {
+            guard valueType == .int, assignedType == .int else {
+              throw SwiftSourceError(
+                "operator '\(operation)' requires Int operands, found \(valueType.name) and \(assignedType.name)",
+                line: line, column: column)
+            }
+          }
+          let resolvedIndex = try resolve(
+            index, in: &environment, line: line, column: column, expected: keyType)
+          let resolvedValue = try resolve(
+            value, in: &environment, line: line, column: column, expected: valueType)
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = resolvedValue
+          } else {
+            let existing = SwiftSourceExpr.subscriptAccess(
+              environment.state[base]!, resolvedIndex)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          environment.state[base] = .dictionaryUpdate(
+            environment.state[base]!, resolvedIndex, rhs)
+        default:
+          throw SwiftSourceError(
+            "subscript assignment requires an array or dictionary, found \(baseType.name)",
+            line: line, column: column)
+        }
+      case .methodStatement(
+        let base, let method, let arguments, let line, let column):
+        sawStatement = true
+        guard let baseType = environment.stateTypes[base] else {
+          throw SwiftSourceError(
+            "assignment to undeclared state variable '\(base)'", line: line, column: column)
+        }
+        guard environment.mutableVariables.contains(base) else {
+          throw SwiftSourceError(
+            "cannot assign to immutable state variable '\(base)'", line: line, column: column)
+        }
+        func singleArgument(expected: SwiftSourceType) throws -> SwiftSourceExpr {
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argument = arguments[0].value
+          let argumentType = try expressionType(
+            argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: expected)
+          guard isAssignable(argumentType, to: expected) else {
+            throw SwiftSourceError(
+              "argument for '\(method)' has type \(argumentType.name), expected \(expected.name)",
+              line: line, column: column)
+          }
+          return try resolve(
+            argument, in: &environment, line: line, column: column, expected: expected)
+        }
+        switch baseType {
+        case .array(let elementType):
+          switch method {
+          case "append":
+            let argument = try singleArgument(expected: elementType)
+            environment.state[base] = .arrayAppend(environment.state[base]!, argument)
+          case "removeFirst":
+            guard arguments.isEmpty else {
+              throw SwiftSourceError(
+                "method '\(method)' takes no arguments", line: line, column: column)
+            }
+            environment.state[base] = .arrayTail(environment.state[base]!)
+          case "removeLast":
+            guard arguments.isEmpty else {
+              throw SwiftSourceError(
+                "method '\(method)' takes no arguments", line: line, column: column)
+            }
+            environment.state[base] = .arrayDropLast(environment.state[base]!)
+          default:
+            throw SwiftSourceError(
+              "array has no mutating method '\(method)'", line: line, column: column)
+          }
+        case .set(let elementType):
+          switch method {
+          case "insert":
+            let argument = try singleArgument(expected: elementType)
+            environment.state[base] = .setInsert(environment.state[base]!, argument)
+          case "remove":
+            let argument = try singleArgument(expected: elementType)
+            environment.state[base] = .setRemove(environment.state[base]!, argument)
+          default:
+            throw SwiftSourceError(
+              "set has no mutating method '\(method)'", line: line, column: column)
+          }
+        default:
+          throw SwiftSourceError(
+            "type \(baseType.name) has no mutating method '\(method)'", line: line,
+            column: column)
+        }
       case .branch(
         let condition, let thenStatements, let otherwiseStatements, let line, let column):
         sawStatement = true
@@ -726,9 +893,209 @@ public enum SwiftSourceCompiler {
             "tuple has no element '\(field)'", line: line, column: column)
         }
         return elements[index]
+      case .array, .set, .dictionary:
+        if field == "count" { return .int }
+        if field == "isEmpty" { return .bool }
+        throw SwiftSourceError(
+          "collection has no property '\(field)'", line: line, column: column)
       default:
         throw SwiftSourceError(
           "member '\(field)' is not supported on \(baseType.name)", line: line, column: column)
+      }
+    case .collectionLiteral(let elements):
+      var target = expected
+      if case .optional(let inner) = target { target = inner }
+      switch target {
+      case .array(let elementType):
+        for element in elements {
+          let elementActual = try expressionType(
+            element, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: elementType)
+          guard isAssignable(elementActual, to: elementType) else {
+            throw SwiftSourceError(
+              "collection element has type \(elementActual.name), expected \(elementType.name)",
+              line: line, column: column)
+          }
+        }
+        return .array(elementType)
+      case .set(let elementType):
+        for element in elements {
+          let elementActual = try expressionType(
+            element, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: elementType)
+          guard isAssignable(elementActual, to: elementType) else {
+            throw SwiftSourceError(
+              "collection element has type \(elementActual.name), expected \(elementType.name)",
+              line: line, column: column)
+          }
+        }
+        return .set(elementType)
+      case nil:
+        guard let first = elements.first else {
+          throw SwiftSourceError(
+            "cannot infer the element type of an empty collection literal", line: line,
+            column: column)
+        }
+        let firstType = try expressionType(
+          first, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        for element in elements.dropFirst() {
+          let elementType = try expressionType(
+            element, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs)
+          guard elementType == firstType else {
+            throw SwiftSourceError(
+              "collection elements have mixed types \(firstType.name) and \(elementType.name)",
+              line: line, column: column)
+          }
+        }
+        return .array(firstType)
+      default:
+        throw SwiftSourceError(
+          "collection literal cannot have type \(target!.name)", line: line, column: column)
+      }
+    case .dictionaryLiteral(let entries):
+      var target = expected
+      if case .optional(let inner) = target { target = inner }
+      if case .dictionary(let keyType, let valueType) = target {
+        for entry in entries {
+          let actualKey = try expressionType(
+            entry.key, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: keyType)
+          guard isAssignable(actualKey, to: keyType) else {
+            throw SwiftSourceError(
+              "dictionary key has type \(actualKey.name), expected \(keyType.name)", line: line,
+              column: column)
+          }
+          let actualValue = try expressionType(
+            entry.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: valueType)
+          guard isAssignable(actualValue, to: valueType) else {
+            throw SwiftSourceError(
+              "dictionary value has type \(actualValue.name), expected \(valueType.name)",
+              line: line, column: column)
+          }
+        }
+        return target!
+      }
+      guard let first = entries.first else {
+        throw SwiftSourceError(
+          "cannot infer the type of an empty dictionary literal", line: line, column: column)
+      }
+      if target != nil {
+        throw SwiftSourceError(
+          "dictionary literal cannot have type \(target!.name)", line: line, column: column)
+      }
+      let keyType = try expressionType(
+        first.key, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      let valueType = try expressionType(
+        first.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+        line: line, column: column, enums: enums, structs: structs)
+      for entry in entries.dropFirst() {
+        let actualKey = try expressionType(
+          entry.key, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+          line: line, column: column, enums: enums, structs: structs)
+        let actualValue = try expressionType(
+          entry.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+          line: line, column: column, enums: enums, structs: structs)
+        guard actualKey == keyType, actualValue == valueType else {
+          throw SwiftSourceError(
+            "dictionary literal has mixed key or value types", line: line, column: column)
+        }
+      }
+      return .dictionary(keyType, valueType)
+    case .subscriptAccess(let base, let index):
+      let baseType = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      switch baseType {
+      case .array(let elementType):
+        let indexType = try expressionType(
+          index, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs, expected: .int)
+        guard indexType == .int else {
+          throw SwiftSourceError(
+            "array subscript must be Int, found \(indexType.name)", line: line, column: column)
+        }
+        return elementType
+      case .dictionary(let keyType, let valueType):
+        let indexType = try expressionType(
+          index, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs, expected: keyType)
+        guard isAssignable(indexType, to: keyType) else {
+          throw SwiftSourceError(
+            "dictionary key has type \(indexType.name), expected \(keyType.name)", line: line,
+            column: column)
+        }
+        return valueType
+      default:
+        throw SwiftSourceError(
+          "subscript requires an array or dictionary, found \(baseType.name)", line: line,
+          column: column)
+      }
+    case .methodCall(let base, let method, let arguments):
+      let baseType = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      switch baseType {
+      case .array(let elementType):
+        switch method {
+        case "removeFirst", "removeLast":
+          guard arguments.isEmpty else {
+            throw SwiftSourceError(
+              "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          return elementType
+        case "contains":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method 'contains' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: elementType)
+          guard isAssignable(argumentType, to: elementType) else {
+            throw SwiftSourceError(
+              "argument for 'contains' has type \(argumentType.name), expected \(elementType.name)",
+              line: line, column: column)
+          }
+          return .bool
+        case "append":
+          throw SwiftSourceError(
+            "method 'append' does not return a value", line: line, column: column)
+        default:
+          throw SwiftSourceError(
+            "array has no method '\(method)'", line: line, column: column)
+        }
+      case .set(let elementType):
+        switch method {
+        case "contains":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method 'contains' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: elementType)
+          guard isAssignable(argumentType, to: elementType) else {
+            throw SwiftSourceError(
+              "argument for 'contains' has type \(argumentType.name), expected \(elementType.name)",
+              line: line, column: column)
+          }
+          return .bool
+        case "insert", "remove":
+          throw SwiftSourceError(
+            "method '\(method)' does not return a value", line: line, column: column)
+        default:
+          throw SwiftSourceError(
+            "set has no method '\(method)'", line: line, column: column)
+        }
+      default:
+        throw SwiftSourceError(
+          "type \(baseType.name) has no method '\(method)'", line: line, column: column)
       }
     case .tuple(let elements):
       let types = try elements.map {
@@ -875,7 +1242,10 @@ public enum SwiftSourceCompiler {
         }
       }
       return returnType
-    case .record, .modelValue, .update:
+    case .record, .modelValue, .update, .arrayLiteral, .setLiteral, .dictionaryValueLiteral,
+      .collectionCount, .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast,
+      .arrayDropLast, .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains,
+      .setContains:
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
     }
@@ -952,7 +1322,9 @@ public enum SwiftSourceCompiler {
           line: line, column: column)
       }
       resolvedValues.append(
-        try resolve(value, in: &environment, line: line, column: column, depth: depth + 1))
+        try resolve(
+          value, in: &environment, line: line, column: column, depth: depth + 1,
+          expected: parameter.type))
     }
     var helperEnvironment = Environment(
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
@@ -986,7 +1358,8 @@ public enum SwiftSourceCompiler {
         }
         helperEnvironment.localTypes[name] = declaredType ?? valueType
         helperEnvironment.locals[name] = try resolve(
-          value, in: &helperEnvironment, line: line, column: column, depth: depth + 1)
+          value, in: &helperEnvironment, line: line, column: column, depth: depth + 1,
+          expected: declaredType ?? valueType)
       case .returnExpression(let expression, let line, let column):
         guard returned == nil else {
           throw SwiftSourceError(
@@ -1003,7 +1376,8 @@ public enum SwiftSourceCompiler {
             column: column)
         }
         returned = try resolve(
-          expression, in: &helperEnvironment, line: line, column: column, depth: depth + 1)
+          expression, in: &helperEnvironment, line: line, column: column, depth: depth + 1,
+          expected: returnType)
       default:
         throw SwiftSourceError(
           "helper '\(name)' must consist of local let bindings and a return expression",
@@ -1042,7 +1416,9 @@ public enum SwiftSourceCompiler {
           line: line, column: column)
       }
       resolvedValues.append(
-        try resolve(value, in: &environment, line: line, column: column, depth: depth + 1))
+        try resolve(
+          value, in: &environment, line: line, column: column, depth: depth + 1,
+          expected: parameter.type))
     }
     var helperEnvironment = Environment(
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
@@ -1061,7 +1437,7 @@ public enum SwiftSourceCompiler {
 
   private static func resolve(
     _ expression: SwiftSourceExpr, in environment: inout Environment, line: Int, column: Int,
-    depth: Int = 0
+    depth: Int = 0, expected: SwiftSourceType? = nil
   ) throws -> SwiftSourceExpr {
     switch expression {
     case .integer, .boolean, .string:
@@ -1087,8 +1463,26 @@ public enum SwiftSourceCompiler {
       if case .variable(let typeName) = base, environment.enums[typeName] != nil {
         return .string(field)
       }
-      return .member(
-        try resolve(base, in: &environment, line: line, column: column, depth: depth), field)
+      let baseType = try expressionType(
+        base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column,
+        enums: environment.enums, structs: environment.structs)
+      let resolvedBase = try resolve(
+        base, in: &environment, line: line, column: column, depth: depth)
+      switch baseType {
+      case .array:
+        if field == "count" { return .collectionCount(resolvedBase, .array) }
+        if field == "isEmpty" { return .collectionIsEmpty(resolvedBase, .array) }
+      case .set:
+        if field == "count" { return .collectionCount(resolvedBase, .set) }
+        if field == "isEmpty" { return .collectionIsEmpty(resolvedBase, .set) }
+      case .dictionary:
+        if field == "count" { return .collectionCount(resolvedBase, .dictionary) }
+        if field == "isEmpty" { return .collectionIsEmpty(resolvedBase, .dictionary) }
+      default:
+        break
+      }
+      return .member(resolvedBase, field)
     case .enumCase(_, let name):
       return .string(name)
     case .tuple(let elements):
@@ -1101,8 +1495,124 @@ public enum SwiftSourceCompiler {
         try fields.map {
           SwiftSourceRecordField(
             name: $0.name,
-            value: try resolve($0.value, in: &environment, line: line, column: column, depth: depth))
+            value: try resolve(
+              $0.value, in: &environment, line: line, column: column, depth: depth))
         })
+    case .collectionLiteral(let elements):
+      var target = expected
+      if case .optional(let inner) = target { target = inner }
+      var elementType: SwiftSourceType?
+      if case .array(let element) = target { elementType = element }
+      if case .set(let element) = target { elementType = element }
+      let resolved = try elements.map {
+        try resolve(
+          $0, in: &environment, line: line, column: column, depth: depth, expected: elementType)
+      }
+      if case .set = target { return .setLiteral(resolved) }
+      return .arrayLiteral(resolved)
+    case .dictionaryLiteral(let entries):
+      var target = expected
+      if case .optional(let inner) = target { target = inner }
+      var keyType: SwiftSourceType?
+      var valueType: SwiftSourceType?
+      if case .dictionary(let key, let value) = target {
+        keyType = key
+        valueType = value
+      }
+      return .dictionaryValueLiteral(
+        try entries.map {
+          SwiftSourceDictionaryEntry(
+            key: try resolve(
+              $0.key, in: &environment, line: line, column: column, depth: depth,
+              expected: keyType),
+            value: try resolve(
+              $0.value, in: &environment, line: line, column: column, depth: depth,
+              expected: valueType))
+        })
+    case .subscriptAccess(let base, let index):
+      let baseType = try expressionType(
+        base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column,
+        enums: environment.enums, structs: environment.structs)
+      let resolvedBase = try resolve(
+        base, in: &environment, line: line, column: column, depth: depth)
+      switch baseType {
+      case .array:
+        let resolvedIndex = try resolve(
+          index, in: &environment, line: line, column: column, depth: depth, expected: .int)
+        let oneBased = SwiftSourceExpr.binary("+", resolvedIndex, .integer(1))
+        return .subscriptAccess(resolvedBase, oneBased)
+      case .dictionary(let keyType, _):
+        let resolvedIndex = try resolve(
+          index, in: &environment, line: line, column: column, depth: depth, expected: keyType)
+        return .subscriptAccess(resolvedBase, resolvedIndex)
+      default:
+        throw SwiftSourceError(
+          "subscript requires an array or dictionary, found \(baseType.name)", line: line,
+          column: column)
+      }
+    case .methodCall(let base, let method, let arguments):
+      let baseType = try expressionType(
+        base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column,
+        enums: environment.enums, structs: environment.structs)
+      switch baseType {
+      case .array(let elementType):
+        switch method {
+        case "contains":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method 'contains' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let resolvedBase = try resolve(
+            base, in: &environment, line: line, column: column, depth: depth)
+          let argument = try resolve(
+            arguments[0].value, in: &environment, line: line, column: column, depth: depth,
+            expected: elementType)
+          return .arrayContains(resolvedBase, argument)
+        case "removeFirst", "removeLast":
+          guard arguments.isEmpty else {
+            throw SwiftSourceError(
+              "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          guard case .variable(let name) = base,
+            environment.mutableVariables.contains(name),
+            let old = environment.state[name]
+          else {
+            throw SwiftSourceError(
+              "method '\(method)' requires a mutable state array", line: line, column: column)
+          }
+          if method == "removeFirst" {
+            environment.state[name] = .arrayTail(old)
+            return .arrayHead(old)
+          }
+          environment.state[name] = .arrayDropLast(old)
+          return .arrayLast(old)
+        default:
+          throw SwiftSourceError(
+            "array has no method '\(method)'", line: line, column: column)
+        }
+      case .set(let elementType):
+        if method == "contains" {
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method 'contains' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let resolvedBase = try resolve(
+            base, in: &environment, line: line, column: column, depth: depth)
+          let argument = try resolve(
+            arguments[0].value, in: &environment, line: line, column: column, depth: depth,
+            expected: elementType)
+          return .setContains(resolvedBase, argument)
+        }
+        throw SwiftSourceError(
+          "set has no method '\(method)'", line: line, column: column)
+      default:
+        throw SwiftSourceError(
+          "type \(baseType.name) has no method '\(method)'", line: line, column: column)
+      }
     case .nilLiteral:
       return .modelValue("Null")
     case .modelValue(let name):
@@ -1113,9 +1623,12 @@ public enum SwiftSourceCompiler {
         try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .call(let name, let arguments):
       if let declaration = environment.structs[name] {
-        let values = try mapStructArguments(declaration, arguments: arguments, line: line, column: column)
-        let resolvedValues = try values.map {
-          try resolve($0, in: &environment, line: line, column: column, depth: depth)
+        let values = try mapStructArguments(
+          declaration, arguments: arguments, line: line, column: column)
+        let resolvedValues = try zip(declaration.fields, values).map { field, value in
+          try resolve(
+            value, in: &environment, line: line, column: column, depth: depth,
+            expected: field.type)
         }
         return .record(
           zip(declaration.fields, resolvedValues).map {
@@ -1125,6 +1638,10 @@ public enum SwiftSourceCompiler {
       return try inlineHelperValue(
         name, arguments: arguments, environment: &environment, line: line, column: column,
         depth: depth)
+    case .arrayLiteral, .setLiteral, .dictionaryValueLiteral, .collectionCount,
+      .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast,
+      .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains, .setContains:
+      return expression
     }
   }
 
@@ -1163,6 +1680,32 @@ public enum SwiftSourceCompiler {
     case .call(let name, let arguments):
       if structs[name] == nil { return true }
       return arguments.contains { containsHelperCall($0.value, structs: structs) }
+    case .methodCall(let base, _, let arguments):
+      return containsHelperCall(base, structs: structs)
+        || arguments.contains { containsHelperCall($0.value, structs: structs) }
+    case .subscriptAccess(let base, let index):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(index, structs: structs)
+    case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
+      return elements.contains { containsHelperCall($0, structs: structs) }
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains {
+        containsHelperCall($0.key, structs: structs)
+          || containsHelperCall($0.value, structs: structs)
+      }
+    case .collectionCount(let base, _), .collectionIsEmpty(let base, _), .arrayHead(let base),
+      .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base):
+      return containsHelperCall(base, structs: structs)
+    case .arrayAppend(let base, let value), .setInsert(let base, let value),
+      .setRemove(let base, let value), .arrayContains(let base, let value),
+      .setContains(let base, let value):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(value, structs: structs)
+    case .arrayUpdate(let base, let index, let value), .dictionaryUpdate(
+      let base, let index, let value):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(index, structs: structs)
+        || containsHelperCall(value, structs: structs)
     }
   }
 
@@ -1175,8 +1718,16 @@ public enum SwiftSourceCompiler {
   }
 
   private static func domain(
-    of type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int
+    of type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int,
+    avoiding: Set<String> = []
   ) throws -> String {
+    let used =
+      avoiding
+      .union(program.variables.map(\.name))
+      .union(program.functions.map(\.name))
+      .union(program.functions.flatMap { $0.parameters.map(\.name) })
+      .union(program.enums.map(\.name))
+      .union(program.structs.map(\.name))
     switch type {
     case .bool:
       return "BOOLEAN"
@@ -1185,21 +1736,28 @@ public enum SwiftSourceCompiler {
     case .string:
       return "{\"\", \"a\", \"b\"}"
     case .optional(let inner):
-      let value = try domain(of: inner, in: program, line: line, column: column)
+      let value = try domain(
+        of: inner, in: program, line: line, column: column, avoiding: used)
       return "((\(value)) \\cup {Null})"
     case .array(let element):
-      let value = try domain(of: element, in: program, line: line, column: column)
-      return "UNION {[1..n -> (\(value))] : n \\in 0..3}"
+      let length = freshName("n", avoiding: used)
+      let value = try domain(
+        of: element, in: program, line: line, column: column, avoiding: used.union([length]))
+      return "UNION {[1..\(length) -> (\(value))] : \(length) \\in 0..3}"
     case .set(let element):
-      let value = try domain(of: element, in: program, line: line, column: column)
+      let value = try domain(
+        of: element, in: program, line: line, column: column, avoiding: used)
       return "SUBSET (\(value))"
     case .dictionary(let key, let value):
-      let keyDomain = try domain(of: key, in: program, line: line, column: column)
-      let valueDomain = try domain(of: value, in: program, line: line, column: column)
-      return "UNION {[keys -> (\(valueDomain))] : keys \\in SUBSET (\(keyDomain))}"
+      let keys = freshName("keys", avoiding: used)
+      let keyDomain = try domain(
+        of: key, in: program, line: line, column: column, avoiding: used.union([keys]))
+      let valueDomain = try domain(
+        of: value, in: program, line: line, column: column, avoiding: used.union([keys]))
+      return "UNION {[\(keys) -> (\(valueDomain))] : \(keys) \\in SUBSET (\(keyDomain))}"
     case .tuple(let elements):
       let domains = try elements.map {
-        try domain(of: $0, in: program, line: line, column: column)
+        try domain(of: $0, in: program, line: line, column: column, avoiding: used)
       }
       if domains.isEmpty { return "{<<>>}" }
       return "(" + domains.map { "(\($0))" }.joined(separator: " \\X ") + ")"
@@ -1211,7 +1769,8 @@ public enum SwiftSourceCompiler {
       if let declaration = program.structs.first(where: { $0.name == name }) {
         let fields = try declaration.fields.map { field -> String in
           let fieldDomain = try domain(
-            of: field.type, in: program, line: field.line, column: field.column)
+            of: field.type, in: program, line: field.line, column: field.column,
+            avoiding: used.union(declaration.fields.map(\.name)))
           return "\(field.name) : \(fieldDomain)"
         }
         return "[\(fields.joined(separator: ", "))]"
@@ -1242,6 +1801,24 @@ extension SwiftSourceExpr {
     case .tuple(let elements): return elements.contains(where: \.containsCall)
     case .record(let fields): return fields.contains(where: { $0.value.containsCall })
     case .update(let base, _, let value): return base.containsCall || value.containsCall
+    case .methodCall(let base, _, let arguments):
+      return base.containsCall || arguments.contains { $0.value.containsCall }
+    case .subscriptAccess(let base, let index):
+      return base.containsCall || index.containsCall
+    case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
+      return elements.contains(where: \.containsCall)
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains { $0.key.containsCall || $0.value.containsCall }
+    case .collectionCount(let base, _), .collectionIsEmpty(let base, _), .arrayHead(let base),
+      .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base):
+      return base.containsCall
+    case .arrayAppend(let base, let value), .setInsert(let base, let value),
+      .setRemove(let base, let value), .arrayContains(let base, let value),
+      .setContains(let base, let value):
+      return base.containsCall || value.containsCall
+    case .arrayUpdate(let base, let index, let value), .dictionaryUpdate(
+      let base, let index, let value):
+      return base.containsCall || index.containsCall || value.containsCall
     }
   }
 }

@@ -8,6 +8,17 @@ struct SwiftSourceRecordField: Equatable {
   let value: SwiftSourceExpr
 }
 
+struct SwiftSourceDictionaryEntry: Equatable {
+  let key: SwiftSourceExpr
+  let value: SwiftSourceExpr
+}
+
+enum SwiftSourceCollectionKind: Equatable {
+  case array
+  case set
+  case dictionary
+}
+
 indirect enum SwiftSourceExpr: Equatable {
   case integer(Int32)
   case boolean(Bool)
@@ -25,6 +36,26 @@ indirect enum SwiftSourceExpr: Equatable {
   case nilLiteral
   case modelValue(String)
   case update(SwiftSourceExpr, [String], SwiftSourceExpr)
+  case methodCall(SwiftSourceExpr, String, [SwiftSourceCallArgument])
+  case subscriptAccess(SwiftSourceExpr, SwiftSourceExpr)
+  case collectionLiteral([SwiftSourceExpr])
+  case dictionaryLiteral([SwiftSourceDictionaryEntry])
+  case arrayLiteral([SwiftSourceExpr])
+  case setLiteral([SwiftSourceExpr])
+  case dictionaryValueLiteral([SwiftSourceDictionaryEntry])
+  case collectionCount(SwiftSourceExpr, SwiftSourceCollectionKind)
+  case collectionIsEmpty(SwiftSourceExpr, SwiftSourceCollectionKind)
+  case arrayAppend(SwiftSourceExpr, SwiftSourceExpr)
+  case arrayHead(SwiftSourceExpr)
+  case arrayTail(SwiftSourceExpr)
+  case arrayLast(SwiftSourceExpr)
+  case arrayDropLast(SwiftSourceExpr)
+  case arrayUpdate(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
+  case dictionaryUpdate(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
+  case setInsert(SwiftSourceExpr, SwiftSourceExpr)
+  case setRemove(SwiftSourceExpr, SwiftSourceExpr)
+  case arrayContains(SwiftSourceExpr, SwiftSourceExpr)
+  case setContains(SwiftSourceExpr, SwiftSourceExpr)
 }
 
 extension SwiftSourceExpr {
@@ -48,6 +79,28 @@ extension SwiftSourceExpr {
       return fields.reduce(into: Set<String>()) { $0.formUnion($1.value.references) }
     case .update(let base, _, let value):
       return base.references.union(value.references)
+    case .methodCall(let base, _, let arguments):
+      return arguments.reduce(into: base.references) { $0.formUnion($1.value.references) }
+    case .subscriptAccess(let base, let index):
+      return base.references.union(index.references)
+    case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
+      return elements.reduce(into: Set<String>()) { $0.formUnion($1.references) }
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.reduce(into: Set<String>()) {
+        $0.formUnion($1.key.references)
+        $0.formUnion($1.value.references)
+      }
+    case .collectionCount(let base, _), .collectionIsEmpty(let base, _), .arrayHead(let base),
+      .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base):
+      return base.references
+    case .arrayAppend(let base, let value), .setInsert(let base, let value),
+      .setRemove(let base, let value), .arrayContains(let base, let value),
+      .setContains(let base, let value):
+      return base.references.union(value.references)
+    case .arrayUpdate(let base, let index, let value):
+      return base.references.union(index.references).union(value.references)
+    case .dictionaryUpdate(let base, let key, let value):
+      return base.references.union(key.references).union(value.references)
     }
   }
 
@@ -102,6 +155,55 @@ extension SwiftSourceExpr {
       return ContractExpression.modelValue(name)
     case .update(let base, let path, let value):
       return base.contract().update(path: path, to: value.contract())
+    case .methodCall(let name, _, _):
+      preconditionFailure("Unresolved method call \(name)")
+    case .subscriptAccess(let base, let index):
+      return base.contract().subscripted(index.contract())
+    case .collectionLiteral, .dictionaryLiteral:
+      preconditionFailure("Unresolved collection literal")
+    case .arrayLiteral(let elements):
+      return ContractExpression.array(elements.map { $0.contract() })
+    case .setLiteral(let elements):
+      return ContractExpression.set(elements.map { $0.contract() })
+    case .dictionaryValueLiteral(let entries):
+      return ContractExpression.dictionary(
+        entries.map { ($0.key.contract(), $0.value.contract()) })
+    case .collectionCount(let base, let kind):
+      switch kind {
+      case .array: return base.contract().arrayCount()
+      case .set: return base.contract().setCount()
+      case .dictionary: return base.contract().dictionaryCount()
+      }
+    case .collectionIsEmpty(let base, let kind):
+      let count: ContractExpression
+      switch kind {
+      case .array: count = base.contract().arrayCount()
+      case .set: count = base.contract().setCount()
+      case .dictionary: count = base.contract().dictionaryCount()
+      }
+      return count == ContractExpression(integerLiteral: 0)
+    case .arrayAppend(let base, let value):
+      return base.contract().appending(value.contract())
+    case .arrayHead(let base):
+      return base.contract().head()
+    case .arrayTail(let base):
+      return base.contract().tail()
+    case .arrayLast(let base):
+      return base.contract().last()
+    case .arrayDropLast(let base):
+      return base.contract().droppingLast()
+    case .arrayUpdate(let base, let index, let value):
+      return base.contract().arrayUpdate(index.contract(), to: value.contract())
+    case .dictionaryUpdate(let base, let key, let value):
+      return base.contract().subscriptUpdate(key.contract(), to: value.contract())
+    case .setInsert(let base, let value):
+      return base.contract().inserting(value.contract())
+    case .setRemove(let base, let value):
+      return base.contract().removing(value.contract())
+    case .arrayContains(let base, let value):
+      return base.contract().containsElement(value.contract())
+    case .setContains(let base, let value):
+      return base.contract().containsMember(value.contract())
     }
   }
 }

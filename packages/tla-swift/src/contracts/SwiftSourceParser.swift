@@ -92,6 +92,11 @@ indirect enum SwiftSourceStatement {
   case assignPath(
     base: String, path: [String], operator: String, value: SwiftSourceExpr, line: Int,
     column: Int)
+  case assignSubscript(
+    base: String, index: SwiftSourceExpr, operator: String, value: SwiftSourceExpr, line: Int,
+    column: Int)
+  case methodStatement(
+    base: String, method: String, arguments: [SwiftSourceCallArgument], line: Int, column: Int)
   case branch(
     condition: SwiftSourceExpr, then: [SwiftSourceStatement],
     otherwise: [SwiftSourceStatement], line: Int, column: Int)
@@ -580,6 +585,27 @@ struct SwiftSourceParser {
       "try", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
+      if case .symbol("[") = peek(1).kind {
+        let nameToken = advance()
+        try expectSymbol("[")
+        let index = try parseExpression()
+        try expectSymbol("]")
+        guard case .symbol(let operation) = current.kind,
+          Self.assignmentOperators.contains(operation)
+        else {
+          throw error("expected an assignment after subscript", at: current)
+        }
+        let operatorToken = advance()
+        if Self.divisionOperators.contains(operation) {
+          throw SwiftSourceError(
+            "operator '\(operation)' is not supported: Swift and TLA+ division differ",
+            line: operatorToken.line, column: operatorToken.column)
+        }
+        let value = try parseExpression()
+        return .assignSubscript(
+          base: keyword, index: index, operator: operation, value: value, line: nameToken.line,
+          column: nameToken.column)
+      }
       var path: [String] = []
       var offset = 1
       while case .symbol(".") = peek(offset).kind {
@@ -612,6 +638,15 @@ struct SwiftSourceParser {
         }
         return .assignPath(
           base: keyword, path: path, operator: operation, value: value, line: nameToken.line,
+          column: nameToken.column)
+      }
+      if path.count == 1, case .symbol("(") = peek(offset).kind {
+        let nameToken = advance()
+        advance()
+        advance()
+        let arguments = try parseCallArguments()
+        return .methodStatement(
+          base: keyword, method: path[0], arguments: arguments, line: nameToken.line,
           column: nameToken.column)
       }
       if case .symbol("(") = peek(1).kind {
@@ -887,8 +922,6 @@ struct SwiftSourceParser {
         if case .symbol("(") = current.kind {
           let arguments = try parseCallArguments()
           expression = .call(name, arguments)
-        } else if case .symbol("[") = current.kind {
-          throw error("subscripts are not supported in contract expressions", at: current)
         } else {
           expression = .variable(name)
         }
@@ -897,6 +930,40 @@ struct SwiftSourceParser {
       advance()
       let (caseName, _) = try expectIdentifier("enum case")
       expression = .enumCase(nil, caseName)
+    case .symbol("["):
+      advance()
+      if matchSymbol(":") {
+        try expectSymbol("]")
+        expression = .dictionaryLiteral([])
+      } else if matchSymbol("]") {
+        expression = .collectionLiteral([])
+      } else {
+        let first = try parseTernary()
+        if matchSymbol(":") {
+          let firstValue = try parseTernary()
+          var entries = [SwiftSourceDictionaryEntry(key: first, value: firstValue)]
+          while matchSymbol(",") {
+            let key = try parseTernary()
+            try expectSymbol(":")
+            let value = try parseTernary()
+            entries.append(SwiftSourceDictionaryEntry(key: key, value: value))
+          }
+          try expectSymbol("]")
+          expression = .dictionaryLiteral(entries)
+        } else if matchSymbol(",") {
+          var elements = [first]
+          while true {
+            elements.append(try parseTernary())
+            if matchSymbol(",") { continue }
+            try expectSymbol("]")
+            break
+          }
+          expression = .collectionLiteral(elements)
+        } else {
+          try expectSymbol("]")
+          expression = .collectionLiteral([first])
+        }
+      }
     case .symbol("("):
       advance()
       let first = try parseTernary()
@@ -916,18 +983,31 @@ struct SwiftSourceParser {
     default:
       throw error("expected an expression, found \(token.kind.description)", at: token)
     }
-    while matchSymbol(".") {
-      let field: String
-      if case .identifier(let name) = current.kind {
-        field = name
-        advance()
-      } else if case .integer(let value) = current.kind {
-        field = String(value)
-        advance()
+    while true {
+      if matchSymbol(".") {
+        let field: String
+        if case .identifier(let name) = current.kind {
+          field = name
+          advance()
+        } else if case .integer(let value) = current.kind {
+          field = String(value)
+          advance()
+        } else {
+          throw error("expected member name after '.'", at: current)
+        }
+        if case .symbol("(") = current.kind {
+          let arguments = try parseCallArguments()
+          expression = .methodCall(expression, field, arguments)
+        } else {
+          expression = .member(expression, field)
+        }
+      } else if matchSymbol("[") {
+        let index = try parseTernary()
+        try expectSymbol("]")
+        expression = .subscriptAccess(expression, index)
       } else {
-        throw error("expected member name after '.'", at: current)
+        break
       }
-      expression = .member(expression, field)
     }
     return expression
   }

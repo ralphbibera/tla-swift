@@ -39,6 +39,97 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     return Self("\(text).\(name)", references: references)
   }
 
+  public func subscripted(_ index: Self) -> Self {
+    Self("\(text)[\(index.text)]", references: references.union(index.references))
+  }
+
+  public func subscriptUpdate(_ index: Self, to value: Self) -> Self {
+    Self(
+      "[\(text) EXCEPT ![\(index.text)] = \(value.text)]",
+      references: references.union(index.references).union(value.references))
+  }
+
+  public func appending(_ value: Self) -> Self {
+    Self("Append(\(text), \(value.text))", references: references.union(value.references))
+  }
+
+  public func head() -> Self { Self("Head(\(text))", references: references) }
+
+  public func tail() -> Self { Self("Tail(\(text))", references: references) }
+
+  public func last() -> Self {
+    Self("\(text)[Len(\(text))]", references: references)
+  }
+
+  public func droppingLast() -> Self {
+    Self("SubSeq(\(text), 1, Len(\(text)) - 1)", references: references)
+  }
+
+  public func arrayUpdate(_ index: Self, to value: Self) -> Self {
+    let references = references.union(index.references).union(value.references)
+    let valid = "((\(index.text) >= 0) /\\ (\(index.text) < Len(\(text))))"
+    let updated = "[\(text) EXCEPT ![\(index.text) + 1] = \(value.text)]"
+    let failure = "\(text)[(\(index.text) + 1)]"
+    return Self("(IF \(valid) THEN \(updated) ELSE \(failure))", references: references)
+  }
+
+  public func inserting(_ value: Self) -> Self {
+    Self("(\(text) \\cup {\(value.text)})", references: references.union(value.references))
+  }
+
+  public func removing(_ value: Self) -> Self {
+    Self("(\(text) \\ {\(value.text)})", references: references.union(value.references))
+  }
+
+  public func containsElement(_ value: Self) -> Self {
+    Self(
+      "(\\E i \\in DOMAIN \(text) : \(text)[i] = \(value.text))",
+      references: references.union(value.references))
+  }
+
+  public func containsMember(_ value: Self) -> Self {
+    Self(
+      "(\(value.text) \\in \(text))", references: references.union(value.references))
+  }
+
+  public func arrayCount() -> Self { Self("Len(\(text))", references: references) }
+
+  public func setCount() -> Self { Self("Cardinality(\(text))", references: references) }
+
+  public func dictionaryCount() -> Self {
+    Self("Cardinality(DOMAIN \(text))", references: references)
+  }
+
+  public static func array(_ elements: [Self]) -> Self {
+    let text = "<<" + elements.map(\.text).joined(separator: ", ") + ">>"
+    return Self(
+      text, references: elements.reduce(into: Set<String>()) { $0.formUnion($1.references) })
+  }
+
+  public static func set(_ elements: [Self]) -> Self {
+    let text = "{" + elements.map(\.text).joined(separator: ", ") + "}"
+    return Self(
+      text, references: elements.reduce(into: Set<String>()) { $0.formUnion($1.references) })
+  }
+
+  public static func dictionary(_ pairs: [(key: Self, value: Self)]) -> Self {
+    guard let first = pairs.first else {
+      return Self("[dictionaryKey \\in {} |-> dictionaryKey]")
+    }
+    let keys = pairs.map(\.key)
+    let keySet = "{" + keys.map(\.text).joined(separator: ", ") + "}"
+    var body = first.value.text
+    for pair in pairs.dropFirst().reversed() {
+      body = "IF dictionaryKey = \(pair.key.text) THEN \(pair.value.text) ELSE \(body)"
+    }
+    let text = "[dictionaryKey \\in \(keySet) |-> IF dictionaryKey = \(first.key.text) THEN \(first.value.text) ELSE \(body)]"
+    let references = pairs.reduce(into: Set<String>()) {
+      $0.formUnion($1.key.references)
+      $0.formUnion($1.value.references)
+    }
+    return Self(text, references: references)
+  }
+
   public func update(path: [String], to value: Self) -> Self {
     let target = path.map { segment in
       if let index = Int(segment) { return "[\(index + 1)]" }
@@ -253,7 +344,7 @@ public struct Contract {
       return "\(key) = \(value.text)"
     }
     let and = " /\\ "
-    var header = "---- MODULE \(name) ----\nEXTENDS Integers"
+    var header = "---- MODULE \(name) ----\nEXTENDS Integers, Sequences, FiniteSets"
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
     }

@@ -316,7 +316,7 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("m \\in {\"off\", \"on\"}"), moduleText)
     XCTAssertTrue(moduleText.contains("maybe \\in ((-3..3) \\cup {Null})"), moduleText)
     XCTAssertTrue(
-      moduleText.contains("list \\in UNION {[1..n -> (BOOLEAN)] : n \\in 0..3}"), moduleText)
+      moduleText.contains("list \\in UNION {[1..n2 -> (BOOLEAN)] : n2 \\in 0..3}"), moduleText)
     XCTAssertTrue(moduleText.contains("set \\in SUBSET (BOOLEAN)"), moduleText)
     XCTAssertTrue(
       moduleText.contains(
@@ -575,6 +575,66 @@ final class SwiftSourceTests: XCTestCase {
       }
       """
     XCTAssertEqual(try check(failing, module: "CompositeStateFails").1, 12)
+  }
+
+  func testCollectionState() throws {
+    let passing = """
+      var xs: [Bool] = [true]
+      var s: Set<Bool> = [true]
+      var d: [Bool: Bool] = [true: false]
+      var n: Int = 0
+      func arrStep() {
+        if xs.isEmpty {
+          xs.append(true)
+        } else if xs.count < 3 {
+          xs.append(false)
+          xs[0] = true
+          if xs.contains(false) { n = xs.count }
+        } else {
+          xs.removeFirst()
+        }
+      }
+      func setStep() {
+        if s.contains(true) { s.remove(true) } else { s.insert(true) }
+        if s.isEmpty { n = 0 } else { n = s.count }
+      }
+      func dictStep() {
+        let value = d[true]
+        d[true] = !value
+        if d.isEmpty { n = 2 } else { n = d.count }
+      }
+      func shrink() {
+        if xs.count == 2 { xs.removeLast() }
+      }
+      func readFirst() {
+        if !xs.isEmpty {
+          let first = xs[0]
+          if first { n = 1 } else { n = 0 }
+        }
+      }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "Collections")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("Append(xs, TRUE)"), moduleText)
+    XCTAssertTrue(moduleText.contains("Tail(xs)"), moduleText)
+    XCTAssertTrue(moduleText.contains("SubSeq(xs, 1, Len(xs) - 1)"), moduleText)
+    XCTAssertTrue(moduleText.contains("![0 + 1] = TRUE"), moduleText)
+    XCTAssertTrue(moduleText.contains("xs[(0 + 1)]"), moduleText)
+    XCTAssertTrue(moduleText.contains("\\E i \\in DOMAIN"), moduleText)
+    XCTAssertTrue(moduleText.contains("(s \\cup {TRUE})"), moduleText)
+    XCTAssertTrue(moduleText.contains("(s \\ {TRUE})"), moduleText)
+    XCTAssertTrue(moduleText.contains("Cardinality((IF (TRUE \\in s)"), moduleText)
+    XCTAssertTrue(moduleText.contains("d[TRUE]"), moduleText)
+    XCTAssertTrue(moduleText.contains("[d EXCEPT ![TRUE]"), moduleText)
+    XCTAssertTrue(moduleText.contains("Cardinality(DOMAIN"), moduleText)
+
+    let outOfRange = """
+      var xs: [Int] = [1, 2]
+      func bad() {
+        xs[5] = 3
+      }
+      """
+    XCTAssertNotEqual(try check(outOfRange, module: "CollectionOutOfRange").1, 0)
   }
 
   private func assertError(
