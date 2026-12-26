@@ -609,6 +609,10 @@ final class Specification {
     }
   }
 
+  func isStateLevel(_ action: Action) -> Bool {
+    getLevel(action.expression, action.context) <= .state
+  }
+
   func fingerprint(of state: State, polynomialIndex: Int = 0, stateLevel: Int = 1) throws -> UInt64 {
     if let trace = loadedTrace {
       let level = trace.viewLevel(for: stateLevel)

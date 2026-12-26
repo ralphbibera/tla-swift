@@ -42,6 +42,7 @@ final class DepthFirstChecker {
   private var continuedCode = 0
   private var failedInitialState: State?
   private var stateWriter: StateWriter?
+  private var possibleStates: [UInt64: State] = [:]
 
   init(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter,
@@ -129,13 +130,35 @@ final class DepthFirstChecker {
     if levelCode == 0 {
       if let code = checkPostconditions() { postconditionCode = code }
     }
-    if isSucceeded && postconditionCode == 0 && continuedCode == 0 {
+    let possibleCode = checkPossible()
+    if isSucceeded && postconditionCode == 0 && continuedCode == 0 && possibleCode == nil {
       reportSuccess()
     }
     reportSummary()
     if levelCode != 0 { return levelCode }
     if postconditionCode != 0 { return postconditionCode }
-    return continuedCode
+    if continuedCode != 0 { return continuedCode }
+    return possibleCode ?? 0
+  }
+
+  private func checkPossible() -> Int? {
+    guard !specification.possibleChecks.isEmpty else { return nil }
+    var counts: [Int] = []
+    var failed: [(name: String, location: String)] = []
+    for (name, action) in specification.possibleChecks {
+      let count = possibleStates.values.filter { (try? holds(action, $0)) == true }.count
+      counts.append(count)
+      if count == 0 { failed.append((name, action.expression.location.description)) }
+    }
+    guard !failed.isEmpty else { return nil }
+    reporter.line(
+      "["
+        + zip(specification.possibleChecks, counts).map { "\($0.0.name) |-> \($0.1)" }
+        .joined(separator: ", ") + "]")
+    for (name, location) in failed {
+      reporter.error(Code.possibleUnwitnessed, [name, location])
+    }
+    return Code.possibleUnwitnessed
   }
 
   private func emit(_ code: Int, _ severity: Severity, _ body: String) {
@@ -307,6 +330,7 @@ final class DepthFirstChecker {
     if isInModel {
       let fingerprint = try specification.fingerprint(of: state)
       let status = setStatus(fingerprint, 0)
+      possibleStates[fingerprint] = state
       if status == 0 {
         initialEntries.append(Entry(state: state, fingerprint: fingerprint, level: 1))
         try stateWriter?.writeInitialState(
@@ -465,10 +489,13 @@ final class DepthFirstChecker {
     let wasTracing = evaluator.isTracing
     evaluator.isTracing = true
     let savedLevel = evaluator.traceLevel
+    let savedSessionLevel = CheckSession.current.level
     evaluator.traceLevel = depth + 1
+    CheckSession.current.level = depth + 1
     defer {
       if !wasTracing { evaluator.isTracing = false }
       evaluator.traceLevel = savedLevel
+      CheckSession.current.level = savedSessionLevel
     }
     for action in specification.actions {
       var states: [State] = []
@@ -503,6 +530,7 @@ final class DepthFirstChecker {
             throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
           }
           status = setStatus(fingerprint, 0)
+          possibleStates[fingerprint] = successor
           try stateWriter?.writeUnlabeledSuccessor(
             graphState(entry.state, fingerprint: entry.fingerprint, level: entry.level),
             graphState(successor, fingerprint: fingerprint, level: depth + 2),

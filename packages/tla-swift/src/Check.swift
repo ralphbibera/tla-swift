@@ -77,6 +77,7 @@ final class Checker {
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var continuedViolation: Int?
+  private var possibleCounts: [Int] = []
   private var level = 1
   private var stateWriter: StateWriter?
   private var lastTrace: [(State, Action?)] = []
@@ -317,6 +318,7 @@ final class Checker {
     session.tlcCache = [:]
     session.specificationRecord = specificationValue()
     session.checkDeadlock = options.checksDeadlock
+    possibleCounts = [Int](repeating: 0, count: specification.possibleChecks.count)
     let live: Liveness?
     do {
       live = specification.impliedTemporals.isEmpty
@@ -469,14 +471,14 @@ final class Checker {
     let postconditionCode = checkPostconditions()
     if result == 0, let code = postconditionCode { result = code }
     if result == 0, let code = continuedViolation { result = code }
-    if result == 0, let code = checkPossible() { result = code }
+    let possibleCode = checkPossible()
+    if result == 0, let code = possibleCode { result = code }
     if result == 0 {
       reportSuccess()
     } else {
       reportCoverage()
       reportSummary(
-        reportsOutdegree: options.continuesAfterViolation
-          && result == Code.invariantEvaluationFailed)
+        reportsOutdegree: result == Code.invariantEvaluationFailed)
     }
     writeTraceSpecOutput()
     return result
@@ -486,18 +488,15 @@ final class Checker {
     guard !specification.possibleChecks.isEmpty else { return nil }
     var counts: [Int] = []
     var failed: [(name: String, location: String)] = []
-    for (name, action) in specification.possibleChecks {
-      var count = 0
-      for entry in entries {
-        if let satisfied = try? holds(action, entry.state), satisfied { count += 1 }
-      }
+    for (index, (name, action)) in specification.possibleChecks.enumerated() {
+      let count = possibleCounts[index]
       counts.append(count)
       if count == 0 { failed.append((name, action.expression.location.description)) }
     }
     guard !failed.isEmpty else { return nil }
     reporter.line(
       "[" + zip(specification.possibleChecks, counts).map { "\($0.0.name) |-> \($0.1)" }.joined(separator: ", ") + "]")
-    for (name, location) in failed {
+    if let (name, location) = failed.first {
       reporter.error(Code.possibleUnwitnessed, [name, location])
     }
     return Code.possibleUnwitnessed
@@ -764,8 +763,9 @@ final class Checker {
       state[variable]?.printed != previous[variable]?.printed
     }
     guard !changed.isEmpty else { return describe(state) }
+    let prefix = specification.module.variables.count > 1 ? "/\\ " : ""
     return changed.map { variable in
-      "/\\ \(variable.name) = \(state[variable]?.printed ?? "null")\n"
+      "\(prefix)\(variable.name) = \(state[variable]?.printed ?? "null")\n"
     }.joined()
   }
 
@@ -876,6 +876,10 @@ final class Checker {
           Entry(state: state, predecessor: nil, action: nil, level: 1, fingerprint: fingerprint))
         if liveChecker != nil { transitions.append([]) }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
+        for (index, (_, action)) in specification.possibleChecks.enumerated()
+        where specification.isStateLevel(action) && (try? holds(action, state)) == true {
+          possibleCounts[index] += 1
+        }
       }
     }
     syncSession()
@@ -938,18 +942,21 @@ final class Checker {
     if let warning = reporter.takePendingEvaluationWarning() { reporter.line(warning) }
     generatedCount = 0
     evaluator.isTracing = true
-    do { try findInitialStates(forcesChecks: true) } catch { reportTrace() }
+    let stackOverflow = !(error is EvaluationError)
+    do { try findInitialStates(forcesChecks: true) } catch { reportTrace(empty: stackOverflow) }
     evaluator.isTracing = false
     reportSummary()
     return Code.nestedExpression
   }
 
-  private func reportTrace() {
+  private func reportTrace(empty: Bool = false) {
     var previous: Location?
     var lines: [String] = []
-    for location in evaluator.trace where location != previous {
-      lines.append("\(lines.count). \(location.stackDescription)\n")
-      previous = location
+    if !empty {
+      for location in evaluator.trace where location != previous {
+        lines.append("\(lines.count). \(location.stackDescription)\n")
+        previous = location
+      }
     }
     reporter.error(
       Code.nestedExpression,
@@ -1092,6 +1099,17 @@ final class Checker {
           graphState(current.state, fingerprint: current.fingerprint, level: current.level),
           graphState(state, fingerprint: fingerprintValue, level: current.level + 1),
           isSeen: !isUnseen, action: GraphAction(action))
+      }
+    }
+    if inModel {
+      for (possibleIndex, (_, possible)) in specification.possibleChecks.enumerated() {
+        if specification.isStateLevel(possible) {
+          if isUnseen, (try? holds(possible, state)) == true {
+            possibleCounts[possibleIndex] += 1
+          }
+        } else if (try? holds(possible, current.state, state)) == true {
+          possibleCounts[possibleIndex] += 1
+        }
       }
     }
     if inModel && isUnseen {
@@ -1427,20 +1445,24 @@ final class Checker {
       let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let next = number + 1 < steps.count ? steps[number + 1].0 : step.0
       let savedLevel = evaluator.traceLevel
+      let savedSessionLevel = CheckSession.current.level
       let savedPrefix = evaluator.tracePrefix
       let savedVariables = evaluator.traceVariables
       evaluator.traceLevel = number + 1
+      CheckSession.current.level = number + 1
       evaluator.tracePrefix = steps.prefix(number + 1).map(\.0)
       evaluator.traceVariables = specification.module.variables
       defer {
         evaluator.traceLevel = savedLevel
+        CheckSession.current.level = savedSessionLevel
         evaluator.tracePrefix = savedPrefix
         evaluator.traceVariables = savedVariables
       }
       do {
         let text: String
         if specification.aliasName == nil {
-          text = describe(step.0, previous: previousState, diff: options.diffTrace)
+          text = describe(
+            step.0, previous: previousState, diff: options.diffTrace && number + 1 < steps.count)
         } else {
           let described = try describeChecked(step.0, next, previous: previousFields)
           previousFields = described.fields
