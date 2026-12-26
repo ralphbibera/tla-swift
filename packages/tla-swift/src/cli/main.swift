@@ -3,7 +3,7 @@ import TLA
 
 private let usage = """
   Usage: tla file.tla|file.swift [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue]
-      [-nowarning] [-dfid depth]
+      [-nowarning] [-dfid depth] [-workers n|auto]
     -config     Use this configuration instead of the module's sibling .cfg file
     -seed       Use this seed for the Randomization and RandomElement operators
     -tool       Emit TLC tool messages
@@ -13,6 +13,7 @@ private let usage = """
     -dfid       Check depth first with the given maximum depth
     -lncheck V  Set the liveness checking mode
     -difftrace  Print only changed variables in traces
+    -workers    Use this many worker threads, or auto for one per processor
 
   A .swift file is compiled to TLA+ and checked in memory. Swift source errors are
   reported with file, line and column.
@@ -551,6 +552,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     state.options.simulationDepth = Int(state.depth)
     state.options.simulationAril = state.aril
   }
+  if let workers = state.workers { state.options.workers = workers }
   return state
 }
 
