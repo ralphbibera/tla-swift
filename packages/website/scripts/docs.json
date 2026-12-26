@@ -1,0 +1,58 @@
+{
+  "groups": [
+    {
+      "title": "Start here",
+      "pages": [
+        { "slug": "introduction", "title": "Introduction" },
+        { "slug": "installation", "title": "Installation" },
+        { "slug": "quickstart", "title": "Check your first file" },
+        { "slug": "concepts", "title": "Concepts" }
+      ]
+    },
+    {
+      "title": "Checking Swift",
+      "pages": [
+        { "slug": "state-and-actions", "title": "State and actions" },
+        { "slug": "invariants", "title": "Invariants and checks" },
+        { "slug": "types-and-bounds", "title": "Types and bounds" },
+        { "slug": "temporal-properties", "title": "Temporal properties" },
+        { "slug": "reading-a-failure", "title": "Reading a failure" },
+        { "slug": "separate-models", "title": "Separate models" },
+        { "slug": "limits", "title": "Limits" }
+      ]
+    },
+    {
+      "title": "TLA+",
+      "pages": [
+        { "slug": "checking-tla", "title": "Checking TLA+ files" },
+        { "slug": "proving", "title": "Proving" },
+        { "slug": "tlc-compatibility", "title": "TLC compatibility" }
+      ]
+    },
+    {
+      "title": "Guides",
+      "pages": [
+        { "slug": "coding-agents", "title": "Coding agents" },
+        { "slug": "finding-a-race", "title": "Finding a race" },
+        { "slug": "continuous-integration", "title": "Continuous integration" }
+      ]
+    },
+    {
+      "title": "Reference",
+      "pages": [
+        { "slug": "cli", "title": "CLI reference" },
+        { "slug": "api", "title": "API" },
+        { "slug": "errors", "title": "Errors" },
+        { "slug": "glossary", "title": "Glossary" }
+      ]
+    },
+    {
+      "title": "Project",
+      "pages": [
+        { "slug": "how-it-works", "title": "How it works" },
+        { "slug": "benchmarks", "title": "Benchmarks" },
+        { "slug": "contributing", "title": "Contributing" }
+      ]
+    }
+  ]
+}

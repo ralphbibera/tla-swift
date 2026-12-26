@@ -16,7 +16,7 @@ The type may be written or inferred from the initial value. A declared type that
 
 Declaring a single initial value gives one initial state. Every state variable is part of the state, and the checker prints all of them in a trace.
 
-The domains `Int`, `BOOLEAN` and `STRING` are not bounded ranges. A model is finite only when its guards keep the values finite. The counter in [Getting started](getting-started.md) is bounded by `if count >= 3 { return }`. A counter without a guard keeps producing new values and the run does not finish.
+The domains `Int`, `BOOLEAN` and `STRING` are not bounded ranges. A model is finite only when its guards keep the values finite. The counter in [Getting started](quickstart.md) is bounded by `if count >= 3 { return }`. A counter without a guard keeps producing new values and the run does not finish.
 
 ## An action is a function that changes state
 

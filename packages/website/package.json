@@ -1,0 +1,13 @@
+{
+  "name": "@tla-swift/website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/llms.mjs && vitepress dev docs",
+    "build": "node scripts/llms.mjs && vitepress build docs",
+    "preview": "vitepress preview docs"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}

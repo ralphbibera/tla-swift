@@ -27,7 +27,7 @@ A generated model also sets `CHECK_DEADLOCK FALSE`, so a reachable state with no
 
 ## What a violation looks like
 
-The output from [Getting started](getting-started.md) shows the shape:
+The output from [Getting started](quickstart.md) shows the shape:
 
 ```text
 Error: Invariant belowThree is violated.
