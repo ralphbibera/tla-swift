@@ -91,17 +91,16 @@ public enum ContractTemporalOperator: Equatable {
   }
 }
 
-public struct ContractProperty {
-  public let name: String
-  public let temporal: ContractTemporalOperator
-  public let condition: ContractExpression
+public enum ContractProperty {
+  case temporal(name: String, temporal: ContractTemporalOperator, condition: ContractExpression)
+  case leadsTo(name: String, cause: ContractExpression, effect: ContractExpression)
+  case action(name: String, condition: ContractExpression)
 
-  public init(
-    _ name: String, temporal: ContractTemporalOperator, condition: ContractExpression
-  ) {
-    self.name = name
-    self.temporal = temporal
-    self.condition = condition
+  public var name: String {
+    switch self {
+    case .temporal(let name, _, _), .leadsTo(let name, _, _), .action(let name, _):
+      return name
+    }
   }
 }
 
@@ -179,7 +178,10 @@ public struct Contract {
       throw ContractError.unknownAction(fairness.action)
     }
     func render(_ expression: ContractExpression) throws -> String {
-      if let unknown = expression.references.subtracting(variables).min() {
+      let references = Set(expression.references.map { reference in
+        reference.hasSuffix("'") ? String(reference.dropLast()) : reference
+      })
+      if let unknown = references.subtracting(variables).min() {
         throw ContractError.unknownVariable(unknown)
       }
       return expression.text
@@ -216,6 +218,7 @@ public struct Contract {
     }
     sections.append("Next == " + actions.map(\.name).joined(separator: " \\/ "))
     var config: [String] = []
+    var varsName: String?
     if properties.isEmpty && fairness.isEmpty {
       config = ["INIT Init", "NEXT Next"]
     } else {
@@ -230,20 +233,27 @@ public struct Contract {
         generated.insert(candidate)
         return candidate
       }
-      let varsName = fresh("vars")
+      let actionVars = fresh("vars")
+      varsName = actionVars
       let specName = fresh("Spec")
-      sections.append("\(varsName) == <<" + variables.joined(separator: ", ") + ">>")
-      var specTerms = ["Init", "[][Next]_\(varsName)"]
+      sections.append("\(actionVars) == <<" + variables.joined(separator: ", ") + ">>")
+      var specTerms = ["Init", "[][Next]_\(actionVars)"]
       for fairness in fairness {
         let operatorName = fairness.kind == .weak ? "WF" : "SF"
-        specTerms.append("\(operatorName)_\(varsName)(\(fairness.action))")
+        specTerms.append("\(operatorName)_\(actionVars)(\(fairness.action))")
       }
       sections.append("\(specName) == " + specTerms.joined(separator: and))
       config = ["SPECIFICATION \(specName)"]
     }
     for property in properties {
-      sections.append(
-        "\(property.name) == \(property.temporal.prefix)(\(try render(property.condition)))")
+      switch property {
+      case .temporal(let name, let temporal, let condition):
+        sections.append("\(name) == \(temporal.prefix)(\(try render(condition)))")
+      case .leadsTo(let name, let cause, let effect):
+        sections.append("\(name) == (\(try render(cause))) ~> (\(try render(effect)))")
+      case .action(let name, let condition):
+        sections.append("\(name) == [][\(try render(condition))]_\(varsName ?? "vars")")
+      }
       config.append("PROPERTY \(property.name)")
     }
     for key in checks {

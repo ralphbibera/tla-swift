@@ -123,6 +123,18 @@ public enum SwiftSourceCompiler {
     var invariants: [String: ContractExpression] = [:]
     var properties: [ContractProperty] = []
     var fairness: [ContractFairness] = []
+    let exportedFunctions = Dictionary(
+      uniqueKeysWithValues: program.functions.filter { !$0.isPrivate }.map { ($0.name, $0) })
+    var leadsToTargets = Set<String>()
+    for function in program.functions where function.tag?.name == "leadsTo" {
+      let target = function.tag?.comment.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+      guard let targetFunction = exportedFunctions[target], targetFunction.returnType == .bool else {
+        throw SwiftSourceError(
+          "@leadsTo names an unknown function: \(target)", line: function.line,
+          column: function.column)
+      }
+      leadsToTargets.insert(target)
+    }
     var usedNames = variableNames
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
@@ -152,17 +164,31 @@ public enum SwiftSourceCompiler {
         switch tagName {
         case "eventually":
           properties.append(
-            ContractProperty(function.name, temporal: .eventually, condition: resolved.contract()))
+            .temporal(name: function.name, temporal: .eventually, condition: resolved.contract()))
         case "alwaysEventually":
           properties.append(
-            ContractProperty(
-              function.name, temporal: .alwaysEventually, condition: resolved.contract()))
+            .temporal(
+              name: function.name, temporal: .alwaysEventually, condition: resolved.contract()))
         case "eventuallyAlways":
           properties.append(
-            ContractProperty(
-              function.name, temporal: .eventuallyAlways, condition: resolved.contract()))
+            .temporal(
+              name: function.name, temporal: .eventuallyAlways, condition: resolved.contract()))
+        case "leadsTo":
+          let target = function.tag?.comment.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+          let targetFunction = exportedFunctions[target]!
+          let targetExpression = try predicateExpression(targetFunction)
+          var targetEnvironment = initialEnvironment
+          let targetResolved = try resolve(
+            targetExpression, in: &targetEnvironment, line: targetFunction.line,
+            column: targetFunction.column)
+          properties.append(
+            .leadsTo(
+              name: function.name, cause: resolved.contract(),
+              effect: targetResolved.contract()))
         default:
-          invariants[function.name] = resolved.contract()
+          if !leadsToTargets.contains(function.name) {
+            invariants[function.name] = resolved.contract()
+          }
         }
       } else if function.returnType == nil {
         guard function.parameters.isEmpty else {

@@ -191,7 +191,7 @@ final class SwiftSourceTests: XCTestCase {
       message: "Remove @postcondition: tla-ts doesn't check a function after the search")
     assertError(
       "var x: Int = 0\n/// @leadsTo other\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
-      line: 2, column: 5, message: "unsupported doc tag @leadsTo")
+      line: 3, column: 6, message: "@leadsTo names an unknown function: other")
     assertError(
       "var x: Int = 0\n/// @fair extra\nfunc step() { x = 1 }\n",
       line: 2, column: 5, message: "doc tag @fair takes no argument")
@@ -254,6 +254,35 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertFalse(try contract.translate().config.contains("INVARIANT increment"))
     var transcript = ""
     XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 0, transcript)
+  }
+
+  func testLeadsToProperty() throws {
+    let passing = """
+      var count: Int = 0
+      /// @fair
+      func increment() {
+        if count < 2 { count += 1 }
+      }
+      func isTwo() -> Bool { return count == 2 }
+      /// @leadsTo isTwo
+      func isOne() -> Bool { return count == 1 }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "LeadsTo")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("isOne == ((count = 1)) ~> ((count = 2))"), moduleText)
+    XCTAssertFalse(moduleText.contains("isTwo =="), moduleText)
+
+    let failing = """
+      var count: Int = 0
+      /// @fair
+      func increment() {
+        if count < 2 { count += 1 }
+      }
+      func isThree() -> Bool { return count == 3 }
+      /// @leadsTo isThree
+      func isOne() -> Bool { return count == 1 }
+      """
+    XCTAssertEqual(try check(failing, module: "LeadsToFails").1, 13)
   }
 
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
