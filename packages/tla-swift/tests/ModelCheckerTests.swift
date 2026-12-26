@@ -71,6 +71,45 @@ final class ModelCheckerTests: XCTestCase {
     }
   }
 
+  func testDeadlockCountsQueuedSuccessorDepthWithoutExpandingIt() {
+    let output = check(
+      #"""
+      Init == x \in {1, 2}
+      Next == x = 1 /\ x' = 3
+      """#, status: 11)
+    XCTAssertTrue(output.contains("Error: Deadlock reached."), output)
+    XCTAssertTrue(output.contains("State 1: <Initial predicate>\nx = 2"), output)
+    XCTAssertTrue(
+      output.contains(
+        """
+        3 states generated, 3 distinct states found, 1 states left on queue.
+        The depth of the complete state graph search is 2.
+        """), output)
+  }
+
+  func testFirstInvariantViolationWinsOverLaterSuccessorEvaluationError() {
+    let output = check(
+      #"""
+      Init == x = 1
+      Next == x' \in {2, 3} /\ (x' = 2 \/ 1 \div 0 = 0)
+      Inv == x /= 2
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12)
+    XCTAssertTrue(output.contains("Invariant Inv is violated."), output)
+    XCTAssertFalse(output.contains("\\div"), output)
+    XCTAssertTrue(output.contains("State 2: <Next "), output)
+    assertSummary(output, generated: 2, distinct: 2, depth: 2)
+  }
+
+  func testConstraintExcludedSuccessorDoesNotInflateDepth() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = x + 1
+      Limit == x < 2
+      """#, config: "INIT Init\nNEXT Next\nCONSTRAINT Limit")
+    assertSummary(output, generated: 3, distinct: 2, depth: 2)
+  }
+
   func testAllInitialStatesExcluded() {
     let output = check(
       #"""

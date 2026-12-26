@@ -238,26 +238,22 @@ final class Checker {
   }
 
   private func expand(
-    _ index: Int, isRepeat: Bool, _ track: ((State, Action)?) -> Void
+    _ index: Int, isRepeat: Bool, _ track: @escaping ((State, Action)?) -> Void
   ) throws {
     let current = entries[index]
     var hasSuccessor = false
     for action in specification.actions {
-      var successors: [State] = []
-      try evaluator.forEachSuccessor(of: current.state, action) {
-        successors.append($0)
-        return true
-      }
-      hasSuccessor = hasSuccessor || !successors.isEmpty
-      for state in successors {
-        if !isRepeat { generatedCount += 1 }
+      try evaluator.forEachSuccessor(of: current.state, action) { state in
+        hasSuccessor = true
+        if !isRepeat { self.generatedCount += 1 }
         track((state, action))
         guard state.isComplete else {
-          reportIncomplete(state, action)
-          reportBehavior(to: index, then: (state, action))
+          self.reportIncomplete(state, action)
+          self.reportBehavior(to: index, then: (state, action))
           throw Stop(code: Code.stateNotCompletelySpecifiedNext)
         }
-        try check(state, action, from: index, current)
+        try self.check(state, action, from: index, current)
+        return true
       }
       track(nil)
     }
@@ -292,8 +288,10 @@ final class Checker {
       specification.impliedActions, current.state, state, action, from: index,
       violation: Code.actionPropertyViolatedBehavior, failure: Code.actionPropertyEvaluationFailed)
     if newIndex != nil {
+      let nextLevel = current.level + 1
+      level = max(level, nextLevel)
       entries.append(
-        Entry(state: state, predecessor: index, action: action, level: current.level + 1))
+        Entry(state: state, predecessor: index, action: action, level: nextLevel))
     }
   }
 
