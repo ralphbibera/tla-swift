@@ -792,18 +792,46 @@ final class Checker {
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
     var isUnseen = true
+    var excludedConstraints: [String] = []
     let inModel = try evaluator.withOwnTrace {
-      try isInModel(state, level: current.level + 1)
-        && specification.actionConstraints.allSatisfy { definition in
-          if let coverage, let node = coverageNode(.constraint, definition.body) {
-            coverage.tree.add(secondary: 1, to: node)
-          }
-          return try holds(Action(definition.body, nil, definition), current.state, state)
+      var model = try isInModel(state, level: current.level + 1)
+      if !model && options.dumpDotConstrained {
+        for definition in specification.constraints
+        where try !holds(Action(definition.body, nil, definition), state) {
+          excludedConstraints.append(constraintLabel(definition))
         }
+      }
+      guard model else { return false }
+      for definition in specification.actionConstraints {
+        if let coverage, let node = coverageNode(.constraint, definition.body) {
+          coverage.tree.add(secondary: 1, to: node)
+        }
+        if try !holds(Action(definition.body, nil, definition), current.state, state) {
+          model = false
+          if options.dumpDotConstrained {
+            for constraint in specification.actionConstraints
+            where try !holds(Action(constraint.body, nil, constraint), current.state, state) {
+              excludedConstraints.append(constraintLabel(constraint))
+            }
+          }
+          break
+        }
+      }
+      return model
     }
     var newIndex: Int?
     var targetIndex: Int?
     var successorFingerprint: UInt64?
+    if !inModel && options.dumpDotConstrained, !excludedConstraints.isEmpty, stateWriter != nil {
+      let fingerprint = try specification.fingerprint(
+        of: state, polynomialIndex: options.fingerprintPolynomial)
+      let source = graphState(current.state, fingerprint: current.fingerprint, level: current.level)
+      let excluded = graphState(state, fingerprint: fingerprint, level: current.level + 1)
+      for constraint in excludedConstraints {
+        try stateWriter?.writeConstrained(
+          source, excluded, action: GraphAction(action), constraint: constraint)
+      }
+    }
     if inModel {
       let fingerprint: UInt64
       do {
@@ -857,6 +885,11 @@ final class Checker {
           fingerprint: successorFingerprint ?? 0))
       if liveChecker != nil { transitions.append([]) }
     }
+  }
+
+  private func constraintLabel(_ definition: OperatorDefinition) -> String {
+    let location = definition.body.location
+    return location == .unknown ? definition.name : location.description
   }
 
   private func graphRecord(for state: State) -> GraphRecord {
