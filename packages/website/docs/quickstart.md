@@ -4,7 +4,7 @@ You write a counter in Swift, run TLA-swift on it, and read the violation it rep
 
 ## Write the counter
 
-Create `counter.swift` in an empty folder, and build the command as shown in [Installation](/installation). The file is:
+Create `Counter.swift` in an empty folder, and build the command as shown in [Installation](/installation). The file is:
 
 ```swift
 var count: Int = 0
@@ -27,7 +27,7 @@ The claim under test is that `count` stays below 3. Nothing in `increment` enfor
 ## Run it
 
 ```shell
-.build/debug/tla counter.swift
+.build/debug/tla Counter.swift
 ```
 
 The run fails:
@@ -65,7 +65,7 @@ Read the output from the first `Error:` line down:
 3. Each later state names the action that produced it. Here that is `increment` three times.
 4. `State 4` is the state where `small` returned `false`, with `count = 3`.
 
-This list of states is a trace. It is the sequence of calls that breaks the invariant. The line and column after each action name point into the generated TLA+ module, not into `counter.swift`. The module is named after the file, here `Counter`.
+This list of states is a trace. It is the sequence of calls that breaks the invariant. The line and column after each action name point into the generated TLA+ module, not into `Counter.swift`. The module is named after the file, here `Counter`.
 
 [Reading a failure](/reading-a-failure) covers every part of this output.
 
@@ -89,7 +89,7 @@ A call that returns without changing state isn't a step. The early `return` says
 ## Run it again
 
 ```shell
-.build/debug/tla counter.swift
+.build/debug/tla Counter.swift
 ```
 
 ```text

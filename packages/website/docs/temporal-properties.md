@@ -24,7 +24,7 @@ A function carries one property tag, and fairness tags apply only to actions. Th
 
 ## A liveness property fails when the model can stall
 
-An invariant says a bad state is never reached. A liveness property says a good state is reached at some point. `@eventually` states one:
+An invariant says a bad state is never reached. A liveness property says a good state is reached at some point. `@eventually` states one. Save this as `Stall.swift`:
 
 ```swift
 var stage: Int = 0
@@ -43,7 +43,7 @@ func finish() {
 func finishes() -> Bool { return stage == 2 }
 ```
 
-Every path through `start` and `finish` ends in stage 2. The run still fails:
+Every path through `start` and `finish` ends in stage 2. Running `.build/debug/tla Stall.swift`, the run still fails:
 
 ```text
 Starting... (2026-12-26 21:28:42)
@@ -68,7 +68,7 @@ The depth of the complete state graph search is 3.
 
 ## Fairness rules out the stalled runs
 
-Fairness is the requirement that an action that can run does run. Tag both actions with `@fair`:
+Fairness is the requirement that an action that can run does run. Tag both actions with `@fair`. Save this as `Fair.swift`:
 
 ```swift
 var stage: Int = 0
@@ -89,7 +89,7 @@ func finish() {
 func finishes() -> Bool { return stage == 2 }
 ```
 
-The run passes with 3 distinct states:
+Running `.build/debug/tla Fair.swift` passes with 3 distinct states:
 
 ```text
 Finished checking temporal properties in 0ms at (2026-12-26 21:28:42)
@@ -106,7 +106,7 @@ Add `@fair` only where the real system gives that guarantee. A scheduler that re
 
 ## Strong fairness for an action that can't always run
 
-`@fair` covers an action that can run from some point on without a break. It doesn't cover an action that other steps keep switching off:
+`@fair` covers an action that can run from some point on without a break. It doesn't cover an action that other steps keep switching off. Save this as `Weak.swift`:
 
 ```swift
 var serverUp: Bool = true
@@ -127,6 +127,8 @@ func send() {
 func delivers() -> Bool { return isSent }
 ```
 
+Running `.build/debug/tla Weak.swift` gives:
+
 ```text
 Error: Temporal property delivers was violated.
 
@@ -136,18 +138,18 @@ State 1: <Initial predicate>
 /\ isSent = FALSE
 /\ serverUp = TRUE
 
-State 2: <flap line 8, col 9 to line 8, col 59 of module weak>
+State 2: <flap line 8, col 9 to line 8, col 59 of module Weak>
 /\ isSent = FALSE
 /\ serverUp = FALSE
 
-Back to state 1: <flap line 8, col 9 to line 8, col 59 of module weak>
+Back to state 1: <flap line 8, col 9 to line 8, col 59 of module Weak>
 ```
 
 `Back to state 1` means the run loops. The server flaps forever and `send` is never called. Change the tag on `send` to `@strongFair` and the run passes with 4 distinct states. Strong fairness requires the call when the action can run again and again, even with breaks.
 
 ## Repeating and settling
 
-`@alwaysEventually` and `@eventuallyAlways` differ on a loop:
+`@alwaysEventually` and `@eventuallyAlways` differ on a loop. Save this as `Light.swift`:
 
 ```swift
 var green: Bool = false
@@ -164,6 +166,8 @@ func turnsGreen() -> Bool { return green }
 func staysGreen() -> Bool { return green }
 ```
 
+Running `.build/debug/tla Light.swift` gives:
+
 ```text
 Error: Temporal property staysGreen was violated.
 
@@ -172,10 +176,10 @@ Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
 green = FALSE
 
-State 2: <toggle line 8, col 11 to line 8, col 35 of module light>
+State 2: <toggle line 8, col 11 to line 8, col 35 of module Light>
 green = TRUE
 
-Back to state 1: <toggle line 8, col 11 to line 8, col 35 of module light>
+Back to state 1: <toggle line 8, col 11 to line 8, col 35 of module Light>
 ```
 
 `turnsGreen` holds, because green comes back again and again. A run with only that property passes. `staysGreen` fails, because the light never settles on green.
@@ -203,7 +207,24 @@ The run passes with 3 distinct states. Every state where the job is running is f
 
 ## A rule about each step
 
-Not supported yet. A function tagged `@always` that takes the state before the step is rejected:
+Not supported yet. A function tagged `@always` that takes the state before the step is rejected. Saved as `alwaysp.swift`:
+
+```swift
+var count: Int = 0
+
+func step() {
+  if count < 4 { count += 1 }
+}
+
+func reset() {
+  if count == 5 { count = 0 }
+}
+
+/// @always
+func neverDecreases(before: Int) -> Bool { return count >= before }
+```
+
+Running `.build/debug/tla alwaysp.swift` gives:
 
 ```text
 Error: alwaysp.swift:12:6: function parameters are not supported for properties yet

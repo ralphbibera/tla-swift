@@ -4,7 +4,7 @@ A passing run leaves four things unsaid. This page covers bugs outside the bound
 
 ## A bug outside the bounds isn't found
 
-TLA-swift tries a finite list of values for each Swift type. An `Int` takes the integers from -3 to 3, and a `String` takes `""`, `"a"` and `"b"`. A bug that needs another value stays hidden:
+TLA-swift tries a finite list of values for each Swift type. An `Int` takes the integers from -3 to 3, and a `String` takes `""`, `"a"` and `"b"`. A bug that needs another value stays hidden. Save this as `Bound.swift`:
 
 ```swift
 var level: Int = 0
@@ -17,7 +17,7 @@ func setLevel(next: Int) {
 func belowFive() -> Bool { return level < 5 }
 ```
 
-`setLevel(5)` breaks `belowFive` if a caller passes 5, and `setLevel(next: 5)` is impossible here because the parameter domain stops at 3. The run passes anyway:
+`setLevel(5)` breaks `belowFive` if a caller passes 5, and `setLevel(next: 5)` is impossible here because the parameter domain stops at 3. Running `.build/debug/tla Bound.swift` passes anyway:
 
 ```text
 50 states generated, 7 distinct states found, 0 states left on queue.
@@ -80,19 +80,32 @@ Give every action that grows the state a guard, or keep the values within -3..3.
 
 ## Code TLA-swift doesn't call
 
-TLA-ts skips an exported function it can't call and still checks the rest. TLA-swift rejects the file instead and exits with status 255. These are real runs:
+TLA-ts skips an exported function it can't call and still checks the rest. TLA-swift rejects the file instead and exits with status 255. A call to a function that does not exist fails when the file is compiled. Save this as `helper.swift`:
+
+```swift
+var count: Int = 0
+func bump() { count += 1 }
+func increment() { if count < 2 { bump() } }
+```
+
+Running `.build/debug/tla helper.swift` gives:
 
 ```text
 Error: helper.swift:3:35: unknown function 'bump'
-Error: param.swift:2:6: function parameters are not supported for properties yet
-Error: thr.swift:2:18: expected '{', found 'throws'
-Error: tag.swift:3:5: unsupported doc tag @view
 ```
 
-A file with no action at all is also rejected:
+Other constructs are rejected the same way when the translator reads them: a parameter on an invariant (`function parameters are not supported for properties yet`), `throws` (`expected '{', found 'throws'`), and an unknown doc tag such as `@view` (`unsupported doc tag @view`).
+
+A file with no action at all is also rejected. Saved as `Empty.swift`:
+
+```swift
+var mode: Bool = false
+```
+
+Running `.build/debug/tla Empty.swift` gives:
 
 ```text
-Error: s3.swift:1:1: the Swift source declares no action functions
+Error: Empty.swift:1:1: the Swift source declares no action functions
 ```
 
 Nothing is skipped silently, so a run that starts always covers every action and invariant in the file.
@@ -100,6 +113,8 @@ Nothing is skipped silently, so a run that starts always covers every action and
 ## The run is only as good as your invariants
 
 TLA-swift checks the actions and invariants you wrote and nothing else. This transfer loses money, because it never credits `bob`:
+
+Save this as `bank.swift`:
 
 ```swift
 var alice: Int = 2
@@ -114,12 +129,25 @@ func transfer() {
 func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 ```
 
-The run passes with 3 distinct states. No balance goes below zero, and that is all `noOverdraft` asks. Add the rule that was missing:
+The run with `.build/debug/tla bank.swift` passes with 3 distinct states. No balance goes below zero, and that is all `noOverdraft` asks. Add the rule that was missing. Save this as `bank2.swift`:
 
 ```swift
+var alice: Int = 2
+var bob: Int = 2
+
+func transfer() {
+  if alice < 1 { return }
+  alice -= 1
+}
+
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
+
 /// @always
 func keepsTotal() -> Bool { return alice + bob == 4 }
 ```
+
+Running `.build/debug/tla bank2.swift` gives:
 
 ```text
 Error: Invariant keepsTotal is violated.

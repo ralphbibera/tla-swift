@@ -128,13 +128,28 @@ A temporal property fails on a run that goes on forever, so its trace has one of
 
 ## Fix it and run again
 
-Change the guard in `reserve` to count what is already reserved:
+Change the guard in `reserve` to count what is already reserved. Save this as `Oversell2.swift`:
 
 ```swift
-if reserved >= stock { return }
+var stock: Int = 2
+var reserved: Int = 0
+
+func reserve() {
+  if reserved >= stock { return }
+  reserved += 1
+}
+
+func ship() {
+  if reserved == 0 { return }
+  reserved -= 1
+  stock -= 1
+}
+
+/// @always
+func stockIsNotNegative() -> Bool { return stock >= 0 }
 ```
 
-The run passes with 6 distinct states and exits with status 0:
+The run with `.build/debug/tla Oversell2.swift` passes with 6 distinct states and exits with status 0:
 
 ```text
 Model checking completed. No error has been found.

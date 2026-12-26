@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "node scripts/llms.mjs && vitepress dev docs",
     "build": "node scripts/llms.mjs && vitepress build docs",
-    "preview": "vitepress preview docs"
+    "preview": "vitepress preview docs",
+    "check:examples": "node scripts/check-examples.mjs"
   },
   "devDependencies": {
     "vitepress": "1.6.4"

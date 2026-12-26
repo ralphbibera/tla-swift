@@ -6,7 +6,7 @@ TLA-swift evaluates an invariant in every state. An invariant must return `true`
 
 An invariant is a function that takes no parameters and returns a `Bool`. TLA-swift calls it in every state it reaches. The run fails in the first state where the function returns `false`.
 
-This is the counter from [Check your first file](/quickstart) without its guard:
+This is the counter from [Check your first file](/quickstart) without its guard. Save it as `counter.swift`:
 
 ```swift
 var count: Int = 0
@@ -19,13 +19,22 @@ func increment() {
 func small() -> Bool { return count < 3 }
 ```
 
-`small` is the invariant. It reads state and changes nothing. A function that returns a `Bool` and assigns to a state variable, even one it sets back before it returns, could be an action or an invariant. TLA-swift stops at it and says so:
+`small` is the invariant. It reads state and changes nothing. A function that returns a `Bool` and assigns to a state variable, even one it sets back before it returns, could be an action or an invariant. TLA-swift stops at it and says so. Save this as `mut.swift`:
+
+```swift
+var count: Int = 0
+func increment() { if count < 2 { count += 1 } }
+/// @always
+func small() -> Bool { count = 0; return true }
+```
+
+Running `.build/debug/tla mut.swift` gives:
 
 ```text
 Error: mut.swift:4:6: function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state
 ```
 
-The name of the file is whatever you saved it as. The run exits with status 255.
+The run exits with status 255.
 
 Check the counter with `.build/debug/tla counter.swift`. The run fails. The output from the first `Error:` line is:
 
@@ -52,13 +61,21 @@ The first line names the invariant. State 4 is the state where it returned `fals
 
 ## The passing run
 
-Put the guard back as the first line of `increment`:
+Put the guard back as the first line of `increment`. Save this as `counter.swift`:
 
 ```swift
-if count >= 2 { return }
+var count: Int = 0
+
+func increment() {
+  if count >= 2 { return }
+  count += 1
+}
+
+/// @always
+func small() -> Bool { return count < 3 }
 ```
 
-Run the file again:
+Run the file again with `.build/debug/tla counter.swift`:
 
 ```text
 Model checking completed. No error has been found.
@@ -76,13 +93,30 @@ The average outdegree of the complete state graph is 1 (minimum is 0, the maximu
 
 Not supported yet. TLA-ts calls a function that returns any value other than a boolean in every state and fails if it throws; in TLA-swift every exported function must return `Void` or `Bool`, so any other function is rejected with a file, line and column:
 
+Save this as `Check.swift`:
+
+```swift
+var count: Int = 0
+func increment() { if count < 2 { count += 1 } }
+func sample() -> Int { return count }
+```
+
+Running `.build/debug/tla Check.swift` gives:
+
 ```text
 Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
 ```
 
 ## Errors you throw yourself
 
-Not supported yet. The Swift translator reads a small straight-line subset and rejects `throws` at parse time:
+Not supported yet. The Swift translator reads a small straight-line subset and rejects `throws` at parse time. Saved as `thr.swift`:
+
+```swift
+var count: Int = 0
+func increment() throws { if count < 2 { count += 1 } }
+```
+
+Running `.build/debug/tla thr.swift` gives:
 
 ```text
 Error: thr.swift:2:18: expected '{', found 'throws'

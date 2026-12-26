@@ -44,7 +44,15 @@ var slot: Int
 
 Use this form when the code must work from any starting point.
 
-A top-level `let` is state that cannot be assigned. Assigning to it is rejected with a position:
+A top-level `let` is state that cannot be assigned. Saved as `Let2.swift`:
+
+```swift
+let base: Int = 1
+var count: Int = 0
+func bump() { if count < base { count += 1 } base = 2 }
+```
+
+Running `.build/debug/tla Let2.swift` rejects the assignment with a position:
 
 ```text
 Error: Let2.swift:3:46: cannot assign to immutable state variable 'base'
@@ -78,10 +86,22 @@ The `guard` statement works too:
 guard bob > 0 else { return }
 ```
 
-A call that returns without changing state isn't a step. So the guard says when `transfer` can run. From `alice = 0, bob = 2`, every transfer to bob returns early and produces no new state. Guards must come before any other statement in the function:
+A call that returns without changing state isn't a step. So the guard says when `transfer` can run. From `alice = 0, bob = 2`, every transfer to bob returns early and produces no new state. Guards must come before any other statement in the function. Saved as `GuardBad.swift`:
+
+```swift
+// GuardBad.swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+  if count > 2 { return }
+}
+```
+
+Running `.build/debug/tla GuardBad.swift` gives:
 
 ```text
-Error: Bank.swift:6:5: guard must appear before any other statement at the start of a function
+Error: GuardBad.swift:6:3: guard must appear before any other statement at the start of a function
 ```
 
 ## Run it
@@ -107,7 +127,27 @@ The run finds 3 distinct states: `(1, 1)`, `(0, 2)` and `(2, 0)`. The two balanc
 
 ## Remove the guard
 
-Delete the two `if ... { return }` lines and run the file again. The run fails:
+Delete the two `if ... { return }` lines. Save the result as `BankBad.swift`:
+
+```swift
+var alice: Int = 1
+var bob: Int = 1
+
+func transfer(toAlice: Bool) {
+  if toAlice {
+    bob -= 1
+    alice += 1
+  } else {
+    alice -= 1
+    bob += 1
+  }
+}
+
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
+```
+
+Running `.build/debug/tla BankBad.swift`, the run fails:
 
 ```text
 Error: Invariant noOverdraft is violated.

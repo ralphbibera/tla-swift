@@ -4,7 +4,9 @@ This page defines the terms the rest of the docs use: state, action, invariant, 
 
 ## State and actions
 
-A state is one assignment of values to the file's top-level `var` and `let` variables. An action is a zero-argument function that changes state.
+A state is one assignment of values to the file's top-level `var` and `let` variables. An action is a function that changes state.
+
+Save this as `counter.swift`:
 
 ```swift
 var count: Int = 0
@@ -48,7 +50,7 @@ This version passes. Add an unguarded step to see a trace: change `increment` to
 
 ## State space
 
-The state space is the set of states reachable from the start by any sequence of actions. The passing run reports it:
+The state space is the set of states reachable from the start by any sequence of actions. The passing run from `.build/debug/tla counter.swift` reports it:
 
 ```text
 3 states generated, 3 distinct states found, 0 states left on queue.
@@ -59,6 +61,16 @@ The three distinct states are `count = 0`, `count = 1` and `count = 2`. TLA-swif
 ## Checks
 
 Not supported yet. TLA-ts calls a function that returns something other than a boolean in every state and fails if it throws; in TLA-swift every exported function must return `Void` or `Bool`, so any other function is rejected with a file, line and column:
+
+Save this as `Check.swift`:
+
+```swift
+var count: Int = 0
+func increment() { if count < 2 { count += 1 } }
+func sample() -> Int { return count }
+```
+
+Running `.build/debug/tla Check.swift` gives:
 
 ```text
 Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
@@ -76,6 +88,8 @@ An invariant is a safety property. It says a bad state is never reached, and a f
 
 A liveness property says something does happen. Add one to the counter with the `@eventually` tag:
 
+Save this as `ReachesTwo.swift`:
+
 ```swift
 var count: Int = 0
 
@@ -88,7 +102,7 @@ func increment() {
 func reachesTwo() -> Bool { return count == 2 }
 ```
 
-The run fails with status 13. This excerpt starts at the first `Error:` line:
+Running `.build/debug/tla ReachesTwo.swift` fails with status 13. This excerpt starts at the first `Error:` line:
 
 ```text
 Error: Temporal property reachesTwo was violated.

@@ -32,7 +32,7 @@ Not supported yet. Swift concurrency is not translated, and an action runs to it
 
 ### Split the function
 
-This works by hand today. Model the operation as one action per part, so other actions can run between the parts. This model splits a save into `beginSave` and `finishSave`:
+This works by hand today. Model the operation as one action per part, so other actions can run between the parts. Save this as `save.swift`:
 
 ```swift
 var draft: Int = 0
@@ -62,7 +62,7 @@ func finishSave() {
 func cleanMeansSaved() -> Bool { return isDirty || saved == draft }
 ```
 
-Here `pending = -1` stands for "no save in flight", because optionals are not supported yet. The run finds an edit that lands while the save is pending:
+Here `pending = -1` stands for "no save in flight", because optionals are not supported yet. Running `.build/debug/tla save.swift` finds an edit that lands while the save is pending:
 
 ```text
 Error: Invariant cleanMeansSaved is violated.

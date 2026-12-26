@@ -23,21 +23,24 @@ A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 f
 
 ## Print the values for your file
 
-Not supported yet. There is no `-frame` flag that prints the generated TLA+ frame; the values show up when a state variable has no initial value, because the run reports every one of them as an initial state:
+Not supported yet. There is no `-frame` flag that prints the generated TLA+ frame; the values show up when a state variable has no initial value, because the run reports every one of them as an initial state. Save this as `xs.swift`:
 
 ```swift
-var xs: [Bool]
+var flags: [Bool]
+func noop() {}
 ```
+
+Running `.build/debug/tla xs.swift` gives:
 
 ```text
 Finished computing initial states: 15 distinct states generated at 2026-12-26 21:38:42.
 ```
 
-The 15 initial states are every `Bool` array up to length 3. A `var slot: Int` without a value gives 7 initial states, one per integer from -3 to 3.
+The 15 initial states are every `Bool` array up to length 3.  A `var slot: Int` without a value gives 7 initial states, one per integer from -3 to 3.
 
 ## A wide type finds cases you didn't plan for
 
-Take the transfer from [State and actions](/state-and-actions) and give it an `Int` amount:
+Take the transfer from [State and actions](/state-and-actions) and give it an `Int` amount. Save this as `Wide.swift`:
 
 ```swift
 var alice: Int = 1
@@ -53,7 +56,7 @@ func transfer(amount: Int) {
 func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 ```
 
-The run now fails in one step:
+Running `.build/debug/tla Wide.swift`, the run now fails in one step:
 
 ```text
 Error: Invariant ModuleTypes is violated.
@@ -76,13 +79,23 @@ A transfer of -3 takes 3 from bob instead of giving to him. The guard doesn't st
 
 Not supported yet. Swift has no literal-union parameter type in the translator, so there is no `amount: 1 | 2` form; a `Bool` choice or a guard is what narrows the values today.
 
-If a caller can pass any number, keep `Int` and fix the guard:
+If a caller can pass any number, keep `Int` and fix the guard. Save this as `WideFix.swift`:
 
 ```swift
-if amount <= 0 || alice < amount { return }
+var alice: Int = 1
+var bob: Int = 1
+
+func transfer(amount: Int) {
+  if amount <= 0 || alice < amount { return }
+  alice -= amount
+  bob += amount
+}
+
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 ```
 
-This run passes with 2 distinct states:
+The run with `.build/debug/tla WideFix.swift` passes with 2 distinct states:
 
 ```text
 Model checking completed. No error has been found.
