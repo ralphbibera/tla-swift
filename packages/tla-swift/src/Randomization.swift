@@ -193,9 +193,12 @@ final class Randomization: @unchecked Sendable {
   }
 
   private var random: JavaRandom
+  private let seed: Int64
+  private var lastSeedState: State?
   private let lock = NSLock()
 
   init(seed: Int64 = 0) {
+    self.seed = seed
     random = JavaRandom(seed: seed)
   }
 
@@ -215,6 +218,19 @@ final class Randomization: @unchecked Sendable {
 
   func randomElement(_ set: Value) throws -> Value {
     try withRandom { try Self.randomElement(set, &$0) }
+  }
+
+  func randomElement(
+    _ set: Value, state: State, fingerprint: (State) throws -> UInt64
+  ) throws -> Value {
+    let stateFingerprint = try fingerprint(state)
+    lock.lock()
+    defer { lock.unlock() }
+    if lastSeedState !== state {
+      random.setSeed(Int64(bitPattern: stateFingerprint ^ UInt64(bitPattern: seed)))
+      lastSeedState = state
+    }
+    return try Self.randomElement(set, &random)
   }
 
   private func withRandom<T>(_ body: (inout JavaRandom) throws -> T) rethrows -> T {

@@ -190,6 +190,10 @@ final class Evaluator {
   ) throws -> Value {
     if let coverage { coverage.count(expression) }
     if let value = expression.value { return value }
+    let session = CheckSession.current
+    let previousState = session.evalState
+    session.evalState = state
+    defer { session.evalState = previousState }
     return try nest(expression.location) {
       try evaluateNode(expression, context, state, next, control)
     }

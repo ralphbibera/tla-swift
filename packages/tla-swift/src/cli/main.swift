@@ -173,6 +173,7 @@ private struct ParsedCommandLine {
   var maxSetSize: Int32?
   var fingerprintIndex: Int?
   var mode = "model-check"
+  var seedWasSet = false
   var isContinued: Bool { options.continuesAfterViolation }
 }
 
@@ -272,6 +273,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         throw reject("Error: An integer for seed required. But encountered \(text)")
       }
       state.options.seed = seed
+      state.seedWasSet = true
     case "-aril":
       guard let text = take() else { throw reject("Error: aril required.") }
       guard let value = parseJavaLong(text) else {
@@ -513,6 +515,12 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
   }
   state.suppressedCodes = suppressedTLC.map { Int($0) } + suppressedSANY.map { Int($0) }
   state.errorCodes = errorTLC.map { Int($0) } + errorSANY.map { Int($0) }
+  if !state.seedWasSet {
+    var rng = SystemRandomNumberGenerator()
+    let high = UInt64(UInt32.random(in: UInt32.min...UInt32.max, using: &rng))
+    let low = UInt64(UInt32.random(in: UInt32.min...UInt32.max, using: &rng))
+    state.options.seed = Int64(bitPattern: (high << 32) | low)
+  }
   if state.mode == "simulate" || state.mode == "generate" {
     state.options.isSimulation = true
     state.options.simulationDepth = Int(state.depth)

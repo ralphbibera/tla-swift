@@ -13,12 +13,23 @@ final class CheckSession: @unchecked Sendable {
   let reporter: Reporter
   let randomization: Randomization
   var stats = TLCStats()
+  var evalState: State?
+  var fingerprintState: ((State) throws -> UInt64)?
+  var reseedRandomByState = true
+  var defaultSeedWasChosen = false
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
 
   init(reporter: Reporter, seed: Int64 = 0) {
     self.reporter = reporter
     randomization = Randomization(seed: seed)
+  }
+
+  func randomElement(_ set: Value) throws -> Value {
+    if reseedRandomByState, let state = evalState, let fingerprintState {
+      return try randomization.randomElement(set, state: state, fingerprint: fingerprintState)
+    }
+    return try randomization.randomElement(set)
   }
 }
 

@@ -52,6 +52,9 @@ final class DepthFirstChecker {
     self.options = options
     self.reporter = reporter
     self.maxDepth = maxDepth
+    CheckSession.current.fingerprintState = { state in
+      try specification.fingerprint(of: state, polynomialIndex: options.fingerprintPolynomial)
+    }
   }
 
   /// Returns the TLC message code of the error found, or 0. Pass the result to

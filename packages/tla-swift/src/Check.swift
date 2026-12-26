@@ -74,6 +74,9 @@ final class Checker {
     evaluator = specification.evaluator
     self.options = options
     self.reporter = reporter
+    CheckSession.current.fingerprintState = { state in
+      try specification.fingerprint(of: state, polynomialIndex: options.fingerprintPolynomial)
+    }
     if options.coverage != nil {
       let coverage = Coverage(module: specification.module)
       self.coverage = coverage

@@ -88,6 +88,7 @@ final class Simulator {
     self.options = options
     self.reporter = reporter
     statistics = SimulationStatistics(seed: options.seed, aril: options.aril)
+    CheckSession.current.reseedRandomByState = false
   }
 
   func run() -> SimulationResult {

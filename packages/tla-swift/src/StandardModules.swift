@@ -532,7 +532,7 @@ enum StandardModules {
       return .set(EnumeratedSet(functions, isNormalized: domain.isEmpty))
     },
     "RandomElement": value("RandomElement", 1) { arguments in
-      try CheckSession.current.randomization.randomElement(arguments[0])
+      try CheckSession.current.randomElement(arguments[0])
     },
     "Any": constant("Any", .any),
   ]
