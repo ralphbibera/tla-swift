@@ -1,18 +1,10 @@
-# Getting started
+# Check your first file
 
-This page builds the package from source, checks a Swift file, reads the failure, and fixes the file. It assumes a Swift 6 toolchain is installed. The commands below use `.build/debug/tla`; run them from the repository root after `swift build -j 2`.
+You write a counter in Swift, run TLA-swift on it, and read the violation it reports. Then you fix the counter and run it again.
 
-## Build
+## Write the counter
 
-```sh
-swift build -j 2
-```
-
-Run `.build/debug/tla -h` to print the command's TLC-style usage text. The options covered in this guide are described in [CLI reference](cli.md).
-
-## Write a counter that fails
-
-Create `Counter.swift`:
+Create `counter.swift` in an empty folder, and build the command as shown in [Installation](/installation). The file is:
 
 ```swift
 var count: Int = 0
@@ -21,23 +13,30 @@ func increment() {
   count += 1
 }
 
-/// @always
-func belowThree() -> Bool { return count < 3 }
+func small() -> Bool { return count < 3 }
 ```
 
-The top-level `var` is state. `increment` is an action because it assigns to state and returns nothing. `belowThree` is an invariant because it takes no arguments and returns `Bool`; the `/// @always` doc comment marks it as one explicitly.
+The file has three parts:
 
-Check the file:
+- `var count: Int = 0` is the state. Only a top-level `var` or `let` is state.
+- `increment` is an action, which is a function that changes state and returns nothing.
+- `small` is an invariant, which is a function with no parameters that returns a `Bool`. It must return `true` in every state.
 
-```sh
-.build/debug/tla Counter.swift
+The claim under test is that `count` stays below 3. Nothing in `increment` enforces that.
+
+## Run it
+
+```shell
+.build/debug/tla counter.swift
 ```
+
+The run fails:
 
 ```text
-Starting... (2026-12-26 20:53:27)
+Starting... (2026-12-26 21:23:38)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:53:27.
-Error: Invariant belowThree is violated.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 21:23:38.
+Error: Invariant small is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
@@ -55,48 +54,59 @@ count = 3
 The depth of the complete state graph search is 4.
 ```
 
-The command exits with status 12. The checker tried every action from every reachable state. After three calls to `increment`, `count` is 3 and the invariant returns `false`.
+The command exits with status 12. The times differ on your machine.
+
+## Read the violation
+
+Read the output from the first `Error:` line down:
+
+1. `Invariant small is violated` names the function that returned `false`.
+2. `State 1: <Initial predicate>` is the starting state, where `count = 0`.
+3. Each later state names the action that produced it. Here that is `increment` three times.
+4. `State 4` is the state where `small` returned `false`, with `count = 3`.
+
+This list of states is a trace. It is the sequence of calls that breaks the invariant. The line and column after each action name point into the generated TLA+ module, not into `counter.swift`. The module is named after the file, here `Counter`.
+
+[Reading a failure](/reading-a-failure) covers every part of this output.
 
 ## Fix the counter
 
-Either strengthen the invariant or guard the action. Add a guard at the start of `increment` and relax the invariant to match:
+Guard the increment so it stops at 2:
 
 ```swift
 var count: Int = 0
 
 func increment() {
-  if count >= 3 { return }
+  if count >= 2 { return }
   count += 1
 }
 
-/// @always
-func atMostThree() -> Bool { return count <= 3 }
+func small() -> Bool { return count < 3 }
 ```
 
-Check it again:
+A call that returns without changing state isn't a step. The early `return` says when the action can run.
 
-```sh
-.build/debug/tla Counter.swift
+## Run it again
+
+```shell
+.build/debug/tla counter.swift
 ```
 
 ```text
-Starting... (2026-12-26 20:58:20)
+Starting... (2026-12-26 21:23:38)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:58:20.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 21:23:38.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
   calculated (optimistic):  val = 0.0
-4 states generated, 4 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 4.
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
 ```
 
-The command exits with status 0. A call to `increment` at `count = 3` returns early without changing state, so it is not a step and cannot reach `count = 4`. The guard is what bounds the state space.
+The command exits with status 0. `3 distinct states found` counts the states where `count` is 0, 1 and 2. `0 states left on queue` means the search visited every reachable state. `small` returned `true` in all three.
 
-## Next
+## Next step
 
-- [State and actions](state-and-actions.md) explains what the Swift source subset supports.
-- [Invariants](invariants.md) shows how invariants are recognized and checked.
-- [Reading a failure](reading-a-failure.md) walks through a longer trace.
-- [Checking TLA+ files](checking-tla.md) checks a `.tla` module and its `.cfg` file.
+The words state, action, invariant and trace each have a precise meaning. [Concepts](/concepts) defines them with this same counter, and adds what Swift supports besides guards.

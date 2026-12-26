@@ -8,7 +8,7 @@ Every page of the docs as Markdown.
 
 - [Introduction](https://ralphbibera.github.io/tla-swift/introduction.md): TLA-swift formally verifies Swift by translating it to TLA+ and model checking it. This page covers what it checks, what it doesn't, who it's for, and what's in these docs.
 - [Installation](https://ralphbibera.github.io/tla-swift/installation.md): TLA-swift ships as a Swift package, which provides the `tla` command and a library. This page shows how to build it, add it to a project, and confirm what you are running.
-- [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart.md): This page builds the package from source, checks a Swift file, reads the failure, and fixes the file. It assumes a Swift 6 toolchain is installed. The commands below use `.build/debug/tla`; run them f
+- [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart.md): You write a counter in Swift, run TLA-swift on it, and read the violation it reports. Then you fix the counter and run it again.
 - [Concepts](https://ralphbibera.github.io/tla-swift/concepts.md): Not written yet.
 - [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions.md): A `.swift` file passed to `tla` is translated to a TLA+ module and checked in memory. This page describes the Swift subset the translator accepts today and how its pieces map to a model.
 - [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants.md): An invariant is a property that must hold in every reachable state. In a Swift source file, a zero-argument function that returns `Bool` is an invariant. The checker evaluates it in the initial state 
