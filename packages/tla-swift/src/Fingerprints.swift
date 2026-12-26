@@ -92,15 +92,12 @@ struct FP64 {
     0xa3cd71299c8b3bfd, 0x845b8031ef886f35, 0x91f5a5fa9c5515a5,
   ]
 
-  private let polynomial: UInt64
-  private let table: [UInt64]
-  private var value: UInt64
+  private struct Parameters {
+    let polynomial: UInt64
+    let table: [UInt64]
+  }
 
-  init(polynomialIndex: Int = 0) throws {
-    guard Self.polynomials.indices.contains(polynomialIndex) else {
-      throw EvaluationError("Fingerprint polynomial index \(polynomialIndex) is out of range.")
-    }
-    let polynomial = Self.polynomials[polynomialIndex]
+  private static let parameterTable: [Parameters] = polynomials.map { polynomial in
     var power = [UInt64](repeating: 0, count: 72)
     var term: UInt64 = 0x8000_0000_0000_0000
     for index in 0..<72 {
@@ -116,9 +113,21 @@ struct FP64 {
       }
       table[byte] = remainder
     }
-    self.polynomial = polynomial
-    self.table = table
-    value = polynomial
+    return Parameters(polynomial: polynomial, table: table)
+  }
+
+  private let polynomial: UInt64
+  private let table: [UInt64]
+  private var value: UInt64
+
+  init(polynomialIndex: Int = 0) throws {
+    guard Self.polynomials.indices.contains(polynomialIndex) else {
+      throw EvaluationError("Fingerprint polynomial index \(polynomialIndex) is out of range.")
+    }
+    let parameters = Self.parameterTable[polynomialIndex]
+    polynomial = parameters.polynomial
+    table = parameters.table
+    value = parameters.polynomial
   }
 
   var fingerprint: UInt64 { value }
