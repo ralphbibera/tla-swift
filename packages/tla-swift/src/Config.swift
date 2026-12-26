@@ -433,10 +433,18 @@ private struct ConfigTokenizer {
         emit(.moduleEnd, from: start, line: startLine, column: startColumn)
         continue
       }
-      if (character == "<" && peek(1) == "-") || (character == "=" && peek(1) == "=") {
+      if (character == "<" && (peek(1) == "-" || peek(1) == "<" || peek(1) == ">"))
+        || (character == ">" && peek(1) == ">") || (character == "=" && peek(1) == "=")
+      {
         let start = index
-        advance()
-        advance()
+        if character == ">" && peek(2) == "_" {
+          advance()
+          advance()
+          advance()
+        } else {
+          advance()
+          advance()
+        }
         emit(.symbol, from: start, line: startLine, column: startColumn)
         continue
       }
