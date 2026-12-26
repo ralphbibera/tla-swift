@@ -60,7 +60,7 @@ final class ModuleGeneration {
   var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
   var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
   var recursiveDeclarations: [OpDefNode] = []
-  var selectorToNode: ((SyntaxExpression) -> ExprNode?)? = nil
+  var selectorToNode: (([SelectorItem], Int, Bool, Bool, SanyLocation) -> SemanticNode)? = nil
   var generateLet: ((SyntaxExpression) -> LetInNode)? = nil
 
   init(
