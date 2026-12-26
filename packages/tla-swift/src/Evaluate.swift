@@ -598,9 +598,10 @@ final class Evaluator {
         } else {
           extended = Context(bound.symbols[0], .value(element), extended)
         }
-        if try evaluateBoolean(
-          arguments[0], extended, state, next, control, or: expectedBoolean)
-        {
+        let description = expression.booleanErrorMessageDescription
+        if try evaluateBoolean(arguments[0], extended, state, next, control, or: { _ in
+          EvaluationError(Code.expectedValue, ["boolean", description])
+        }) {
           return element
         }
       }
@@ -609,9 +610,11 @@ final class Evaluator {
       )
     case .boundedExists, .boundedForall:
       let isExists = expression.operation == .boundedExists
+      let description = expression.booleanErrorMessageDescription
       let isExhausted = try forEachContext(expression, context, state, next, control) {
-        try evaluateBoolean(arguments[0], $0, state, next, control, or: expectedBoolean)
-          != isExists
+        try evaluateBoolean(arguments[0], $0, state, next, control) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", description])
+        } != isExists
       }
       return .bool(isExhausted != isExists)
     case .caseOf:
