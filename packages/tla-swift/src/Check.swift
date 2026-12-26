@@ -29,6 +29,7 @@ final class Checker {
   private var entries: [Entry] = []
   private var position = 0
   private var generatedCount = 0
+  private var outDegrees: [Int: Int] = [:]
   private var level = 1
 
   init(_ specification: Specification, _ options: CheckOptions, _ reporter: Reporter) {
@@ -70,7 +71,9 @@ final class Checker {
         let index = position
         position += 1
         level = max(level, entries[index].level)
+        let before = entries.count
         try expand(index)
+        outDegrees[entries.count - before, default: 0] += 1
       }
     } catch let stop as Stop {
       result = stop.code
@@ -245,9 +248,9 @@ final class Checker {
         successors.append($0)
         return true
       }
-      if !isRepeat { generatedCount += successors.count }
       hasSuccessor = hasSuccessor || !successors.isEmpty
       for state in successors {
+        if !isRepeat { generatedCount += 1 }
         track((state, action))
         guard state.isComplete else {
           reportIncomplete(state, action)
@@ -280,12 +283,6 @@ final class Checker {
         seen[fingerprint] = newIndex
       }
     }
-    defer {
-      if newIndex != nil {
-        entries.append(
-          Entry(state: state, predecessor: index, action: action, level: current.level + 1))
-      }
-    }
     if isUnseen {
       try check(
         specification.invariants, state, nil, action, from: index,
@@ -294,6 +291,10 @@ final class Checker {
     try check(
       specification.impliedActions, current.state, state, action, from: index,
       violation: Code.actionPropertyViolatedBehavior, failure: Code.actionPropertyEvaluationFailed)
+    if newIndex != nil {
+      entries.append(
+        Entry(state: state, predecessor: index, action: action, level: current.level + 1))
+    }
   }
 
   private func check(
@@ -381,12 +382,24 @@ final class Checker {
     let text = probability == 0 ? "0.0" : String(format: "%.1E", probability)
     reporter.report(Code.success, .none, ["val = " + text])
     reportSummary()
+    let degrees = outDegrees.keys.sorted()
+    guard let minimum = degrees.first, let maximum = degrees.last else { return }
+    let count = outDegrees.values.reduce(0, +)
+    let total = outDegrees.reduce(0) { $0 + $1.key * $1.value }
+    var cumulative = 0
+    let percentile = degrees.first { degree in
+      cumulative += outDegrees[degree, default: 0]
+      return cumulative > count * 95 / 100
+    } ?? maximum
+    reporter.report(Code.stateGraphOutdegree, .none, [
+      String(minimum), String((total + count / 2) / count), String(percentile), String(maximum),
+    ])
   }
 
   private func reportSummary() {
     reporter.report(
       Code.stats, .none,
-      [String(generatedCount), String(entries.count), String(entries.count - position)])
+      [String(generatedCount), String(seen.count), String(entries.count - position)])
     reporter.report(
       Code.searchDepth, .none, [String(generatedCount == 0 ? 0 : level)])
   }
