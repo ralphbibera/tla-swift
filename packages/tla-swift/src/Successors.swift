@@ -218,6 +218,7 @@ private final class Solver {
       return try solveUnchanged(arguments[0], context, pending)
     case .compose: throw EvaluationError(Evaluator.composeMessage)
     case .numeral, .decimal, .string, .at, .operatorArgument:
+      let detail = formula.text.isEmpty ? location.description : formula.text
       throw EvaluationError(
         mode == .enabled
           ? "Attempted to compute ENABLED on a non-boolean expression.\n\(formula.booleanErrorMessageDescription)"

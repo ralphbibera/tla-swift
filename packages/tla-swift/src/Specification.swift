@@ -18,6 +18,7 @@ final class Specification {
   private(set) var postconditions: [OperatorDefinition] = []
   private(set) var symmetry: SymmetryGroup?
   private(set) var view: OperatorDefinition?
+  private(set) var alias: OperatorDefinition?
   private(set) var possibleChecks: [Check] = []
   private var specification: OperatorDefinition?
   private var symbols: [String: Symbol] = [:]
@@ -249,7 +250,7 @@ final class Specification {
       guard let symbol = symbols[name] else {
         throw ConfigError(Code.configSpecifiedNotDefined, "name", name)
       }
-      if case .value(let value) = symbol.replacement {
+      if case .value(let value) = symbol.replacement, case .bool = value {
         throw ConfigError(Code.configIdHasValue, "value", name, value.description)
       }
       guard symbol.arity == 0, let definition = try find("name", name) else {
@@ -284,6 +285,15 @@ final class Specification {
         throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
       }
       view = symbol.definition
+    }
+    if let name = config["ALIAS"] {
+      if let symbol = symbols[name], symbol.arity == 0 {
+        if case .value = symbol.replacement {
+          // TLC reports this only if it has to print a trace.
+        } else {
+          alias = symbol.definition
+        }
+      }
     }
     if let name = config["_PERIODIC"] {
       let symbol = try requireNamed(name, "periodic")
@@ -640,7 +650,11 @@ final class Specification {
       case .angleAction: code = Code.configPropertyActionLevelAngleASubV
       default: code = Code.configPropertyActionLevel
       }
-      throw ConfigError(code, name, formula.location.description)
+      var location = formula.location
+      if formula.operation == .squareAction || formula.operation == .angleAction {
+        location.endColumn += 1
+      }
+      throw ConfigError(code, name, location.description)
     }
   }
 }

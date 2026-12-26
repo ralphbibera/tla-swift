@@ -456,8 +456,7 @@ extension Value {
     case .function(let function): return try function.select(argument)
     case .lambda(let lambda): return try lambda.select(argument)
     default:
-      throw EvaluationError(
-        "Attempted to apply EXCEPT construct to the \(exceptNoun) \(printed).")
+      throw EvaluationError("Attempted to apply EXCEPT construct to the value \(printed).")
     }
   }
 
@@ -500,23 +499,10 @@ extension Value {
       if let converted = lambda.converted { return try Value.function(converted).updating(update) }
       return .lambda(lambda.adding(update))
     default:
-      throw EvaluationError(
-        "Attempted to apply EXCEPT construct to the \(exceptNoun) \(printed).")
+      throw EvaluationError("Attempted to apply EXCEPT construct to the value \(printed).")
     }
   }
 
-  private var exceptNoun: String {
-    switch self {
-    case .bool: return "boolean"
-    case .integer: return "integer"
-    case .string: return "string"
-    case .model: return "model value"
-    case .operation: return "operator"
-    case .infinite: return "overridden value"
-    case .interval: return "interval value"
-    default: return "set"
-    }
-  }
 
   func getDomain() throws -> Value {
     switch self {

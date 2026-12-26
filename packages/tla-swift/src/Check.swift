@@ -192,6 +192,18 @@ final class Checker {
   }
 
   private func describe(_ state: State) -> String {
+    if let alias = specification.alias,
+      let value = try? evaluator.evaluate(alias.body, nil, state, nil, []),
+      let record = try? value.toRecord()
+    {
+      record.normalize()
+      if !record.names.isEmpty {
+        let prefix = record.names.count == 1 ? "" : "/\\ "
+        return zip(record.names, record.values).map { name, item in
+          "\(prefix)\(name.text) = \(item.printed)\n"
+        }.joined()
+      }
+    }
     let variables = specification.module.variables
     let prefix = variables.count == 1 ? "" : "/\\ "
     return variables.map { variable in
