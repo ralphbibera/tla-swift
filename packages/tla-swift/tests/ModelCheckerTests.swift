@@ -16,15 +16,34 @@ final class ModelCheckerTests: XCTestCase {
       \(definitions)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    reporter.isToolMode = tool
-    let result = ModelChecker.run(module: "M", config: config, options: options, reporter: reporter)
-    {
-      $0 == "M" ? source : nil
+    func run(_ workers: Int) -> (Int32, String) {
+      var output = ""
+      let reporter = Reporter { output += $0 }
+      reporter.isToolMode = tool
+      var options = options
+      options.workers = workers
+      let result = ModelChecker.run(
+        module: "M", config: config, options: options, reporter: reporter
+      ) { $0 == "M" ? source : nil }
+      return (result, output)
     }
-    XCTAssertEqual(result, status, "\(definitions)\n\(output)", file: file, line: line)
-    return output
+    func normalized(_ text: String) -> String {
+      text.replacingOccurrences(
+        of: #"\(?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)?"#, with: "(time)",
+        options: .regularExpression)
+    }
+    let baseline = run(1)
+    for workers in [2, 4] {
+      let parallel = run(workers)
+      XCTAssertEqual(
+        parallel.0, baseline.0, "workers \(workers): \(definitions)\n\(parallel.1)",
+        file: file, line: line)
+      XCTAssertEqual(
+        normalized(parallel.1), normalized(baseline.1), "workers \(workers): \(definitions)",
+        file: file, line: line)
+    }
+    XCTAssertEqual(baseline.0, status, "\(definitions)\n\(baseline.1)", file: file, line: line)
+    return baseline.1
   }
 
   private func assertSummary(
