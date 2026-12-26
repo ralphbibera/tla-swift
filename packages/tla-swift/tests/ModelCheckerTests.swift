@@ -1,0 +1,371 @@
+import XCTest
+
+@testable import TLA
+
+final class ModelCheckerTests: XCTestCase {
+  @discardableResult
+  private func check(
+    _ definitions: String, config: String = "INIT Init\nNEXT Next", status: Int32 = 0,
+    options: CheckOptions = CheckOptions(), tool: Bool = false,
+    file: StaticString = #filePath, line: UInt = #line
+  ) -> String {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals, Sequences, FiniteSets, TLC
+      VARIABLE x
+      \(definitions)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    reporter.isToolMode = tool
+    let result = ModelChecker.run(module: "M", config: config, options: options, reporter: reporter)
+    {
+      $0 == "M" ? source : nil
+    }
+    XCTAssertEqual(result, status, "\(definitions)\n\(output)", file: file, line: line)
+    return output
+  }
+
+  private func assertSummary(
+    _ output: String, generated: Int, distinct: Int, depth: Int,
+    file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let summary = """
+      \(generated) states generated, \(distinct) distinct states found, 0 states left on queue.
+      The depth of the complete state graph search is \(depth).
+      """
+    XCTAssertTrue(output.contains(summary), output, file: file, line: line)
+  }
+
+  func testBranchingCycleCountsEveryEdgeButExpandsEachStateOnce() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' \in {(x + 1) % 4, (x + 2) % 4}
+      """#)
+    XCTAssertTrue(output.contains("1 distinct state generated at"))
+    XCTAssertTrue(output.contains("calculated (optimistic):  val = 1.1E-18"))
+    assertSummary(output, generated: 9, distinct: 4, depth: 3)
+  }
+
+  func testDuplicateInitialStatesShareOneQueueEntry() {
+    let output = check(
+      #"""
+      Init == x = 1 \/ x = 1
+      Next == UNCHANGED x
+      """#)
+    XCTAssertTrue(output.contains("2 states generated, with 1 of them distinct at"), output)
+    assertSummary(output, generated: 3, distinct: 1, depth: 1)
+  }
+
+  func testConstraintsExcludeSuccessorsWithoutCreatingDeadlock() {
+    for (keyword, predicate) in [("CONSTRAINT", "x < 3"), ("ACTION_CONSTRAINT", "x' < 3")] {
+      let output = check(
+        """
+        Init == x = 0
+        Next == x' = IF x < 4 THEN x + 1 ELSE x
+        Limit == \(predicate)
+        """, config: "INIT Init\nNEXT Next\n\(keyword) Limit")
+      assertSummary(output, generated: 4, distinct: 3, depth: 3)
+    }
+  }
+
+  func testAllInitialStatesExcluded() {
+    let output = check(
+      #"""
+      Init == x \in {5, 6}
+      Next == x' = x
+      Limit == x < 2
+      """#, config: "INIT Init\nNEXT Next\nCONSTRAINT Limit")
+    XCTAssertTrue(output.contains("2 states generated, with 0 of them distinct at"))
+    assertSummary(output, generated: 2, distinct: 0, depth: 1)
+  }
+
+  func testExcludedSuccessorStillCheckedByInvariant() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = 1
+      Limit == x < 1
+      Inv == x < 1
+      """, config: "INIT Init\nNEXT Next\nCONSTRAINT Limit\nINVARIANT Inv", status: 12)
+    XCTAssertTrue(output.contains("Invariant Inv is violated."))
+    XCTAssertTrue(
+      output.contains("2 states generated, 1 distinct states found, 0 states left on queue."))
+    XCTAssertTrue(output.contains("State 2: <Next "))
+  }
+
+  func testShortestTraceAcrossInitialStates() {
+    let output = check(
+      #"""
+      Init == x \in {0, 8}
+      Next == x' = x + 1
+      Inv == x < 9
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12)
+    XCTAssertTrue(
+      output.contains(
+        """
+        State 1: <Initial predicate>
+        x = 8
+
+        State 2: <Next line 5, col 9 to line 5, col 18 of module M>
+        x = 9
+        """), output)
+    XCTAssertTrue(output.contains("4 states generated, 4 distinct states found,"))
+    XCTAssertTrue(output.contains("The depth of the complete state graph search is 2."))
+  }
+
+  func testShorterNamedActionWinsOverEarlierLongPath() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Long == x < 4 /\ x' = x + 1
+      Short == x = 0 /\ x' = 4
+      Next == Long \/ Short
+      Inv == x < 4
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12, tool: true)
+    XCTAssertTrue(
+      output.contains(
+        """
+        @!@!@STARTMSG 2110:1 @!@!@
+        Invariant Inv is violated.
+        @!@!@ENDMSG 2110 @!@!@
+        @!@!@STARTMSG 2121:1 @!@!@
+        The behavior up to this point is:
+        @!@!@ENDMSG 2121 @!@!@
+        @!@!@STARTMSG 2217:4 @!@!@
+        1: <Initial predicate>
+        x = 0
+
+        @!@!@ENDMSG 2217 @!@!@
+        @!@!@STARTMSG 2217:4 @!@!@
+        2: <Short line 6, col 10 to line 6, col 24 of module M>
+        x = 4
+
+        @!@!@ENDMSG 2217 @!@!@
+        """), output)
+    XCTAssertFalse(output.contains("<Long "))
+  }
+
+  func testInitialInvariantViolationStopsBeforeExpansion() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = x
+      Inv == x > 0
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12)
+    XCTAssertTrue(output.contains("Invariant Inv is violated by the initial state:\nx = 0"))
+    XCTAssertFalse(output.contains("Finished computing initial states"))
+    XCTAssertFalse(output.contains("State 1:"))
+  }
+
+  func testContinuedSearchReportsMultipleViolations() {
+    var options = CheckOptions()
+    options.continuesAfterViolation = true
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      Inv == x = 0
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", options: options)
+    XCTAssertEqual(output.components(separatedBy: "Invariant Inv is violated.").count - 1, 2)
+    assertSummary(output, generated: 4, distinct: 3, depth: 3)
+  }
+
+  func testDeadlockTraceAndConfigurationOverride() {
+    let model = #"""
+      Init == x = 0
+      Next == x < 2 /\ x' = x + 1
+      """#
+    let output = check(model, status: 11)
+    XCTAssertTrue(output.contains("Error: Deadlock reached."))
+    XCTAssertTrue(output.contains("State 3: <Next "))
+    XCTAssertTrue(output.contains("\nx = 2\n"))
+    assertSummary(output, generated: 3, distinct: 3, depth: 3)
+    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
+    var options = CheckOptions()
+    options.checksDeadlock = false
+    check(model, options: options)
+    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", status: 11, options: options)
+  }
+
+  func testIncompleteSuccessorIncludesMissingVariablesAndPartialState() {
+    let output = check(
+      #"""
+      VARIABLES y, z
+      Init == x = 0 /\ y = 1 /\ z = 2
+      Next == x' = 1
+      """#, status: 75)
+    XCTAssertTrue(output.contains("The following variables are not defined: y, z."), output)
+    XCTAssertTrue(output.contains("/\\ x = 1\n/\\ y = null\n/\\ z = null"), output)
+  }
+
+  func testActionPropertyCheckedOnTransitionBackToVisitedState() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      Increasing == [][x' > x]_x
+      """#, config: "INIT Init\nNEXT Next\nPROPERTY Increasing", status: 13)
+    XCTAssertTrue(output.contains("Action property Increasing is violated."), output)
+    XCTAssertTrue(output.contains("State 3: <Next "))
+  }
+
+  func testAssumptionsPrecedeSearchAndPostconditionsFollowIt() {
+    let model = "Init == x = 0\nNext == x' = x"
+    let before = check("ASSUME FALSE\n" + model, status: 10)
+    XCTAssertFalse(before.contains("Computing initial states"))
+    let after = check(
+      model + "\nDone == x = 0", config: "INIT Init\nNEXT Next\nPOSTCONDITION Done", status: 10)
+    XCTAssertTrue(after.contains("Evaluating postcondition Done at "), after)
+    XCTAssertFalse(after.contains("Model checking completed"))
+    assertSummary(after, generated: 2, distinct: 1, depth: 1)
+  }
+
+  func testSpecificationAndConfiguredConstant() {
+    let output = check(
+      #"""
+      CONSTANT N
+      Init == x = 0
+      Next == x' = (x + 1) % N
+      Spec == Init /\ [][Next]_x
+      TypeOK == x \in 0..(N - 1)
+      """#, config: "SPECIFICATION Spec\nCONSTANT N = 3\nINVARIANT TypeOK")
+    assertSummary(output, generated: 4, distinct: 3, depth: 3)
+  }
+
+  func testInitialPropertyViolationIsNotAnInvariantViolation() {
+    let output = check(
+      """
+      Init == x = 1
+      Next == x' = x
+      Zero == x = 0
+      """, config: "INIT Init\nNEXT Next\nPROPERTY Zero", status: 13)
+    XCTAssertTrue(output.contains("Property Zero is violated by the initial state:\nx = 1"), output)
+    XCTAssertFalse(output.contains("State 1:"))
+  }
+
+  func testUnchangedTupleAndExistentialActionEnumeration() {
+    let output = check(
+      #"""
+      VARIABLES y, z
+      Init == x = 0 /\ y = 5 /\ z = TRUE
+      Next == \E i \in 1..2 : x' = (x + i) % 3 /\ UNCHANGED <<y, z>>
+      Safe == y = 5 /\ z
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Safe")
+    assertSummary(output, generated: 7, distinct: 3, depth: 2)
+  }
+
+  func testModelValuesAndSetsIgnoreEnumerationOrder() {
+    let output = check(
+      #"""
+      CONSTANTS A, B
+      Init == x = {A, B}
+      Next == x' = {B, A}
+      Pair == Cardinality(x) = 2
+      """#, config: "INIT Init\nNEXT Next\nCONSTANTS A = A B = B\nINVARIANT Pair")
+    assertSummary(output, generated: 2, distinct: 1, depth: 1)
+  }
+
+  func testFailedInvariantEvaluationIsNotAFalseInvariant() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = 1
+      Safe == x = 0 \/ <<1>>[x + 1] = 1
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Safe", status: 76)
+    XCTAssertTrue(output.contains("Evaluating invariant Safe failed."), output)
+    XCTAssertTrue(output.contains("State 2: <Next "))
+    XCTAssertFalse(output.contains("Invariant Safe is violated."))
+  }
+
+  func testFiniteExpressionsInStatePredicates() {
+    for expression in [
+      #"Cardinality(SUBSET {1, 2, 3}) = 8"#,
+      #"UNION {{1, 2}, {2, 3}} = 1..3"#,
+      #"{i * i : i \in 1..3} = {9, 4, 1}"#,
+      #"{i \in 1..5 : i % 2 = 0} = {2, 4}"#,
+      #"\A i \in 1..3 : \E j \in 2..4 : j = i + 1"#,
+      #"(CHOOSE i \in 1..3 : i > 2) = 3"#,
+      #"LET F(i) == i + 1 IN F(x) = 3"#,
+      #"Head(Tail(Append(<<1>>, x))) = 2"#,
+      #"SubSeq(<<1, 2, 3>>, 2, 3) = <<2, 3>>"#,
+      #"[a |-> 1, b |-> x] \in [a : {1}, b : {2}]"#,
+      #"[<<1, 2>> EXCEPT ![2] = @ + 1] = <<1, 3>>"#,
+      #"IF x = 2 THEN TRUE ELSE (1 \div 0) = 0"#,
+      #"TRUE \/ <<>>[1] = 1"#,
+    ] {
+      check(
+        "Init == x = 2\nNext == x' = x\nInv == \(expression)",
+        config: "INIT Init\nNEXT Next\nINVARIANT Inv")
+    }
+  }
+
+  func testEvaluationFailureReportsNestedSourceLocations() {
+    let output = check(
+      """
+      Bad(i) == <<1>>[i]
+      Init == x = 2
+      Next == x' = Bad(x)
+      """, status: 75)
+    XCTAssertTrue(output.contains("State 1: <Initial predicate>\nx = 2"))
+    XCTAssertTrue(output.contains("expressions at the following positions:"))
+    XCTAssertTrue(output.contains("line 4"), output)
+    XCTAssertTrue(output.contains("line 6"), output)
+    assertSummary(output, generated: 1, distinct: 1, depth: 1)
+  }
+
+  func testExitStatusesByEvaluationPhase() {
+    let cases: [(String, Int32)] = [
+      ("Init == x = = 0\nNext == x' = x", 150),
+      ("Init == x = unknown\nNext == x' = x", 150),
+      ("CONSTANT C\nInit == x = 0\nNext == x' = x", 151),
+      ("VARIABLE y\nInit == x = 0\nNext == x' = x", 255),
+      ("Init == x = 1 \\div 0\nNext == x' = x", 75),
+      ("Init == x = 0 /\\ Assert(FALSE, \"init\")\nNext == x' = x", 75),
+      ("Init == x = 0\nNext == x' = 1 \\div 0", 255),
+      ("Init == x = 0\nNext == x' = Len(1)", 255),
+      ("Init == x = 0\nNext == Assert(x < 0, \"next\") /\\ x' = x", 14),
+    ]
+    for (model, status) in cases { check(model, status: status) }
+  }
+
+  func testTLCExitStatusCategories() {
+    let categories: [(Int32, [Int])] = [
+      (0, [0]),
+      (
+        10,
+        [
+          Code.assumptionFalse, Code.assumptionEvaluationError, Code.postconditionFalse,
+          Code.postconditionEvaluationError, Code.possibleUnwitnessed,
+        ]
+      ),
+      (11, [Code.deadlockReached]),
+      (12, [Code.invariantViolatedInitial, Code.invariantViolatedBehavior]),
+      (
+        13,
+        [
+          Code.actionPropertyViolatedBehavior, Code.actionPropertyEvaluationFailed,
+          Code.temporalPropertyViolated, Code.propertyViolatedInitial,
+        ]
+      ),
+      (14, [Code.valueAssertFailed]),
+      (
+        75,
+        [
+          Code.stateNotCompletelySpecifiedNext, Code.statesAndNoNextAction,
+          Code.nestedExpression, Code.fingerprintException,
+        ]
+      ),
+      (76, [Code.invariantEvaluationFailed, Code.invariantViolatedLevel]),
+      (77, [Code.liveFormulaTautology]),
+      (150, [Code.parsingFailed, Code.parsingFailed2]),
+      (151, [2222, 2245, 2272, 2274, 2280, 2281, 2288, 5001, 5007]),
+      (255, [Code.general, Code.systemStackOverflow, -1]),
+    ]
+    for (status, codes) in categories {
+      for code in codes { XCTAssertEqual(ExitStatus.get(for: code), status, "TLC message \(code)") }
+    }
+  }
+}
