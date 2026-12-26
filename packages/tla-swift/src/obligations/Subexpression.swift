@@ -134,7 +134,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), body)
+    return substituteExpr(consAll(args, shift(0)), body)
   case .fcn(let bounds, let body):
     if bounds.count != args.count {
       let expected = bounds.count
@@ -142,7 +142,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), body)
+    return substituteExpr(consAll(args, shift(0)), body)
   case .setOf(let element, let bounds):
     if bounds.count != args.count {
       let expected = bounds.count
@@ -150,7 +150,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), element)
+    return substituteExpr(consAll(args, shift(0)), element)
   case .tquant(let quantifier, let names, let body):
     return instantiate(
       onWarning,
@@ -179,7 +179,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), body)
+    return substituteExpr(consAll(args, shift(0)), body)
   default:
     warnError(onWarning, expression.location, "Cannot instantiate non-binding expression")
     fatalError("Cannot instantiate non-binding expression")
@@ -207,7 +207,7 @@ private func abstract(_ onWarning: Warn, _ definitionCount: Int, _ expression: E
       "Cannot abstract over bound variables in a non-binding expression")
     fatalError("Cannot abstract over bound variables in a non-binding expression")
   }
-  let shifted = try! substituteExpr(getReversal(definitionCount, params.count), expression)
+  let shifted = substituteExpr(getReversal(definitionCount, params.count), expression)
   return (params, instantiate(onWarning, shifted, getIndices(params.count)))
 }
 
@@ -243,7 +243,7 @@ private func getNumbered(
     } else {
       factExpression = sequent.active
     }
-    let shifted = try! substituteExpr(shift(-(position - 1)), factExpression)
+    let shifted = substituteExpr(shift(-(position - 1)), factExpression)
     if hasNegativeIndex(shifted) {
       let innerMessage = "Subexpression of ASSUME/PROVE uses identifiers declared therein\n\nTlapm does not handle yet such subexpression namings."
       warnError(onWarning, expression.location, innerMessage)
@@ -360,10 +360,10 @@ private func resolveLabel(
           reified),
         location: reified.location)
     default:
-      reified = try! substituteExpr(shift(-1), reified)
+      reified = substituteExpr(shift(-1), reified)
     }
   }
-  let shifted = try! substituteExpr(getReversal(definitionCount, params.count), reified)
+  let shifted = substituteExpr(getReversal(definitionCount, params.count), reified)
   var definitions: [Defn] = []
   var body = shifted
   var remaining = permute(indices.map(\.index), args)
@@ -371,13 +371,13 @@ private func resolveLabel(
     if case .letExpr(let definitionList, let inner) = body.kind, definitionList.count == 1 {
       definitions.append(definitionList[0])
       body = inner
-      remaining = remaining.map { try! substituteExpr(shift(1), $0) }
+      remaining = remaining.map { substituteExpr(shift(1), $0) }
       continue
     }
     guard case .quant(_, let bounds, let inner) = body.kind, bounds.count == 1 else {
       fatalError("File \"src/expr/e_deref.ml\", line 477, characters 21-33: Assertion failed")
     }
-    body = try! substituteExpr(consSubstitution(remaining[0], shift(0)), inner)
+    body = substituteExpr(consSubstitution(remaining[0], shift(0)), inner)
     remaining.removeFirst()
   }
   return Resolution(params: params, definitions: definitions, expression: body)
@@ -502,7 +502,7 @@ private func resolveSelectors(
     next = Resolution(params: params, definitions: [], expression: inner)
   }
   let mappedRest = nextRest.map { item in
-    mapSelectorArgs(item) { try! substituteExpr(shift(next.definitions.count), $0) }
+    mapSelectorArgs(item) { substituteExpr(shift(next.definitions.count), $0) }
   }
   return resolveSelectors(
     onWarning, hyps, nextIsLabel,
