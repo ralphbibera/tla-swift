@@ -154,7 +154,7 @@ final class FilteredSet {
     if bound.isTuple {
       guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count else {
         throw EvaluationError(
-          "Attempted to check if the value:\n\(element.printed)\nis an element of a set of \(bound.symbols.count)-tuples."
+          "Attempted to check if the value:\n\(try element.checkedPrinted())\nis an element of a set of \(bound.symbols.count)-tuples."
         )
       }
       for (symbol, item) in zip(bound.symbols, tuple.elements) {
@@ -219,7 +219,7 @@ final class InfiniteSet {
       return false
     }
     throw EvaluationError.module(
-      Code.moduleCheckMemberOf, element.printed, Value.infinite(self).printed)
+      Code.moduleCheckMemberOf, try element.checkedPrinted(), Value.infinite(self).printed)
   }
 
   func compare(_ other: Value) throws -> Int {
@@ -230,23 +230,25 @@ final class InfiniteSet {
       case (.naturals, .integers): return -1
       case (.integers, .naturals): return 1
       case (.sequences(let left), .sequences(let right)): return try left.compare(right)
-      default: break
+      default:
+        throw EvaluationError.module(
+          Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
       }
     }
     if case .model = other { return 1 }
     throw EvaluationError(
-      "Attempted to compare overridden value \(Value.infinite(self).printed) with non-overridden value:\n\(other.printed)"
+      "Attempted to compare overridden value \(Value.infinite(self).printed) with non-overridden value:\n\(try other.checkedPrinted())"
     )
   }
 }
 
 extension Value {
   func size() throws -> Int {
-    func multiply(_ sizes: [Int], _ message: () -> EvaluationError) throws -> Int {
+    func multiply(_ sizes: [Int], _ message: () throws -> EvaluationError) throws -> Int {
       var total = 1
       for size in sizes {
         total *= size
-        if total > Int(Int32.max) { throw message() }
+        if total > Int(Int32.max) { throw try message() }
       }
       return total
     }
@@ -261,22 +263,22 @@ extension Value {
       let range = try set.range.size()
       if range == 1 { return 1 }
       return try multiply(Array(repeating: range, count: min(try set.domain.size(), 64))) {
-        EvaluationError("Overflow when computing the number of elements in:\n\(printed)")
+        EvaluationError("Overflow when computing the number of elements in:\n\(try checkedPrinted())")
       }
     case .recordSet(let set):
       if try isEmptySet() { return 0 }
       return try multiply(try set.values.map { try $0.size() }) {
-        EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(printed)"])
+        EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrinted())"])
       }
     case .tupleSet(let set):
       if try isEmptySet() { return 0 }
       return try multiply(try set.sets.map { try $0.size() }) {
-        EvaluationError("Overflow when computing the number of elements in \(printed)")
+        EvaluationError("Overflow when computing the number of elements in \(try checkedPrinted())")
       }
     case .powerset(let set):
       let size = try set.base.size()
       guard size < 31 else {
-        throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(printed)"])
+        throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrinted())"])
       }
       return 1 << size
     case .filtered, .union, .intersection, .difference, .bigUnion:
@@ -288,10 +290,10 @@ extension Value {
     case .lambda(let lambda): return try lambda.convert().values.count
     case .infinite:
       throw EvaluationError(
-        "Attempted to compute the number of elements in the overridden value \(printed).")
+        "Attempted to compute the number of elements in the overridden value \(try checkedPrinted()).")
     case .bool, .integer, .string, .model, .operation:
       throw EvaluationError(
-        "Attempted to compute the number of elements in the \(scalarNoun) \(printed).")
+        "Attempted to compute the number of elements in the \(scalarNoun) \(try checkedPrinted()).")
     }
   }
 
@@ -332,26 +334,26 @@ extension Value {
     case .filtered(let set):
       guard try set.base.isFinite() else {
         throw EvaluationError(
-          "Attempted to check if expression of form {x \\in S : p(x)} is a finite set, but cannot check if S:\n\(set.base.printed)\nis finite."
+          "Attempted to check if expression of form {x \\in S : p(x)} is a finite set, but cannot check if S:\n\(try set.base.checkedPrinted())\nis finite."
         )
       }
       return true
     case .union(let pair): return try pair.left.isFinite() && pair.right.isFinite()
     case .intersection(let pair):
       guard try pair.left.isFinite() || pair.right.isFinite() else {
-        throw EvaluationError("Attempted to check if the set \(printed)is finite.")
+        throw EvaluationError("Attempted to check if the set \(try checkedPrinted())is finite.")
       }
       return true
     case .difference(let pair):
       if try pair.left.isFinite() { return true }
       guard try pair.right.isFinite() else {
-        throw EvaluationError("Attempted to check if the set \(printed)is finite.")
+        throw EvaluationError("Attempted to check if the set \(try checkedPrinted())is finite.")
       }
       return false
     case .bigUnion(let set):
       guard set.base.isEnumerable else {
         throw EvaluationError(
-          "Attempted to check if the nonenumerable set:\nUNION(\(set.base.printed))\nis a finite set.")
+          "Attempted to check if the nonenumerable set:\nUNION(\(try set.base.checkedPrinted()))\nis a finite set.")
       }
       for member in try set.base.enumerate() where try !member.isFinite() { return false }
       return true
@@ -360,10 +362,10 @@ extension Value {
       if case .boundedSequences = set.kind { return true }
       return false
     case .lambda:
-      throw EvaluationError("Attempted to check if the function:\n\(printed)\nis a finite set.")
+      throw EvaluationError("Attempted to check if the function:\n\(try checkedPrinted())\nis a finite set.")
     case .bool, .integer, .string, .model, .operation:
       throw EvaluationError(
-        "Attempted to check if the \(scalarNoun) \(printed) is a finite set.")
+        "Attempted to check if the \(scalarNoun) \(try checkedPrinted()) is a finite set.")
     }
   }
 
@@ -381,10 +383,10 @@ extension Value {
         ? false : true
     case .infinite(let set):
       if case .any = set.kind {
-        throw EvaluationError("Shouldn't call isEmpty() on value \(printed)")
+        throw EvaluationError("Shouldn't call isEmpty() on value \(try checkedPrinted())")
       }
       return false
-    default: throw EvaluationError("Shouldn't call isEmpty() on value \(printed)")
+    default: throw EvaluationError("Shouldn't call isEmpty() on value \(try checkedPrinted())")
     }
   }
 
@@ -398,7 +400,7 @@ extension Value {
       if interval.isEmpty { return false }
       if case .model(let model) = element, model.type == nil { return false }
       throw EvaluationError(
-        "Attempted to check if the value:\n\(element.printed)\nis in the integer interval \(printed)"
+        "Attempted to check if the value:\n\(try element.checkedPrinted())\nis in the integer interval \(try checkedPrinted())"
       )
     case .functionSet(let set):
       guard let function = try element.toFunction() else {
@@ -407,7 +409,7 @@ extension Value {
           return false
         }
         throw EvaluationError(
-          "Attempted to check if \n\(element)\nwhich is not a TLC function value, is in the set of functions:\n\(printed)"
+          "Attempted to check if \n\(element)\nwhich is not a TLC function value, is in the set of functions:\n\(try checkedPrinted())"
         )
       }
       try function.normalize()
@@ -425,7 +427,7 @@ extension Value {
           return false
         }
         throw EvaluationError(
-          "Attempted to check if non-record\n\(element)\nis in the set of records:\n\(printed)")
+          "Attempted to check if non-record\n\(element)\nis in the set of records:\n\(try checkedPrinted())")
       }
       record.normalize()
       guard set.names.count == record.names.count else { return false }
@@ -455,11 +457,11 @@ extension Value {
         return false
       }
       throw EvaluationError(
-        "Attempted to check if non-tuple\n\(element.printed)\nis in the set of tuples:\n\(printed)")
+        "Attempted to check if non-tuple\n\(try element.checkedPrinted())\nis in the set of tuples:\n\(try checkedPrinted())")
     case .powerset(let set):
       guard element.isEnumerable else {
         throw EvaluationError(
-          "Attempted to check if the non-enumerable value\n\(element.printed)\nis element of\n\(printed)"
+          "Attempted to check if the non-enumerable value\n\(try element.checkedPrinted())\nis element of\n\(try checkedPrinted())"
         )
       }
       return try element.forEachElement { try set.base.contains($0) }
@@ -474,7 +476,7 @@ extension Value {
     case .bigUnion(let set):
       guard set.base.isEnumerable else {
         throw EvaluationError(
-          "Attempted to check if:\n \(element.printed)\nis an element of the non-enumerable set:\n UNION(\(set.base.printed))"
+          "Attempted to check if:\n \(try element.checkedPrinted())\nis an element of the non-enumerable set:\n UNION(\(try set.base.checkedPrinted()))"
         )
       }
       return try !set.base.forEachElement { try !$0.contains(element) }
@@ -482,18 +484,18 @@ extension Value {
     case .tuple: throw EvaluationError("Attempted to check set membership in a tuple value.")
     case .record:
       throw EvaluationError(
-        "Attempted to check if element:\n\(element.printed)\nis in the record:\n\(printed)")
+        "Attempted to check if element:\n\(try element.checkedPrinted())\nis in the record:\n\(try checkedPrinted())")
     case .function, .lambda:
       throw EvaluationError(
-        "Attempted to check if the value:\n\(element.printed)\nis an element of the function \(printed)"
+        "Attempted to check if the value:\n\(try element.checkedPrinted())\nis an element of the function \(try checkedPrinted())"
       )
     case .operation:
       throw EvaluationError(
-        "Attempted to check if the value:\n\(element.printed)\nis an element of operator \(printed)"
+        "Attempted to check if the value:\n\(try element.checkedPrinted())\nis an element of operator \(try checkedPrinted())"
       )
     case .bool, .integer, .string, .model:
       throw EvaluationError(
-        "Attempted to check if the value:\n\(element.printed)\nis an element of the \(scalarNoun) \(printed)"
+        "Attempted to check if the value:\n\(try element.checkedPrinted())\nis an element of the \(scalarNoun) \(try checkedPrinted())"
       )
     }
   }
@@ -518,7 +520,7 @@ extension Value {
       for (name, value) in zip(set.names, set.values) {
         guard value.isEnumerable else {
           throw EvaluationError(
-            "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(value.printed)"
+            "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(try value.checkedPrinted())"
           )
         }
         if try value.isEmptySet() { return true }
@@ -531,7 +533,7 @@ extension Value {
       for (index, base) in set.sets.enumerated() {
         guard base.isEnumerable else {
           throw EvaluationError(
-            "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(base.printed)"
+            "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(try base.checkedPrinted())"
           )
         }
         if try base.isEmptySet() { return true }
@@ -546,7 +548,7 @@ extension Value {
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       guard set.base.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate { x \\in S : p(x) } when S:\n\(set.base.printed)\nis not enumerable"
+          "Attempted to enumerate { x \\in S : p(x) } when S:\n\(try set.base.checkedPrinted())\nis not enumerable"
         )
       }
       return try set.base.forEachElement { try set.accepts($0) ? body($0) : true }
@@ -554,7 +556,7 @@ extension Value {
       if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
       guard pair.left.isEnumerable && pair.right.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate S \\cup T when S:\n\(pair.left.printed)\nand T:\n\(pair.right.printed)\nare not both enumerable"
+          "Attempted to enumerate S \\cup T when S:\n\(try pair.left.checkedPrinted())\nand T:\n\(try pair.right.checkedPrinted())\nare not both enumerable"
         )
       }
       return try pair.left.forEachElement(body) && pair.right.forEachElement(body)
@@ -565,7 +567,7 @@ extension Value {
       }
       guard pair.right.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate S \\cap T when neither S:\n\(pair.left.printed)\nnor T:\n\(pair.right.printed)\nis enumerable"
+          "Attempted to enumerate S \\cap T when neither S:\n\(try pair.left.checkedPrinted())\nnor T:\n\(try pair.right.checkedPrinted())\nis enumerable"
         )
       }
       return try pair.right.forEachElement { try pair.left.contains($0) ? body($0) : true }
@@ -573,14 +575,14 @@ extension Value {
       if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
       guard pair.left.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate S \\ T when S:\n\(pair.left.printed)\nis not enumerable.")
+          "Attempted to enumerate S \\ T when S:\n\(try pair.left.checkedPrinted())\nis not enumerable.")
       }
       return try pair.left.forEachElement { try pair.right.contains($0) ? true : body($0) }
     case .bigUnion(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       guard set.base.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate the nonenumerable set:\nUNION(\(set.base.printed))")
+          "Attempted to enumerate the nonenumerable set:\nUNION(\(try set.base.checkedPrinted()))")
       }
       var isFirst = true
       return try set.base.forEachElement { member in
@@ -588,7 +590,7 @@ extension Value {
           throw EvaluationError(
             isFirst
               ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
-              : "Attempted to enumerate the nonenumerable set:\n\(member.printed)\nwhen enumerating:\nUNION(\(set.base.printed))"
+              : "Attempted to enumerate the nonenumerable set:\n\(try member.checkedPrinted())\nwhen enumerating:\nUNION(\(try set.base.checkedPrinted()))"
           )
         }
         isFirst = false
@@ -608,7 +610,7 @@ extension Value {
     } else {
       guard let domain = try set.domain.toEnumeratedSet() else {
         throw EvaluationError(
-          "Attempted to enumerate a set of the form [D -> R],but the domain D:\n\(set.domain.printed)\ncannot be enumerated."
+          "Attempted to enumerate a set of the form [D -> R],but the domain D:\n\(try set.domain.checkedPrinted())\ncannot be enumerated."
         )
       }
       try domain.normalize()
@@ -620,7 +622,7 @@ extension Value {
     if count == 0 { return try body(make([])) }
     guard set.range.isEnumerable else {
       throw EvaluationError(
-        "Attempted to enumerate a set of the form [D -> R],but the range R:\n\(set.range.printed)\ncannot be enumerated."
+        "Attempted to enumerate a set of the form [D -> R],but the range R:\n\(try set.range.checkedPrinted())\ncannot be enumerated."
       )
     }
     let range = try set.range.enumerate()
@@ -635,7 +637,7 @@ extension Value {
     if count == 0 { return try body(.emptySet) }
     guard let base = try set.base.toEnumeratedSet() else {
       throw EvaluationError(
-        "Attempted to compute the value of an expression of form\nSUBSET S, but S is a non-enumerable value:\n\(set.base.printed)"
+        "Attempted to compute the value of an expression of form\nSUBSET S, but S is a non-enumerable value:\n\(try set.base.checkedPrinted())"
       )
     }
     try base.normalize()
@@ -752,7 +754,7 @@ extension Value {
   /// Computes a lazy set once and keeps the result.
   func convertToCachedSet() throws -> EnumeratedSet {
     guard let set = try toEnumeratedSet() else {
-      throw EvaluationError("Shouldn't enumerate the value \(printed)")
+      throw EvaluationError("Shouldn't enumerate the value \(try checkedPrinted())")
     }
     try set.normalize()
     switch self {
@@ -832,6 +834,6 @@ extension ModelValue {
   func checkUntyped(membershipOf set: Value) throws {
     guard type != nil else { return }
     throw EvaluationError(
-      "Attempted to check if the typed model value \(name.text) is an element of\n\(set.printed)")
+      "Attempted to check if the typed model value \(name.text) is an element of\n\(try set.checkedPrinted())")
   }
 }

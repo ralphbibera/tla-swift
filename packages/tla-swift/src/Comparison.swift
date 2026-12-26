@@ -13,21 +13,21 @@ extension Value {
     case (.model(let model), _):
       guard model.type == nil else {
         throw EvaluationError(
-          "Attempted to check equality of typed model value \(self) and non-model value\n\(other.printed)"
+          "Attempted to check equality of typed model value \(self) and non-model value\n\(try other.checkedPrinted())"
         )
       }
       return false
     case (.infinite(let set), _):
       if case .any = set.kind, case .infinite = other {} else if case .any = set.kind {
         throw EvaluationError(
-          "Attempted to compare overridden value \(printed) with non-overridden value:\n\(other.printed)")
+          "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
       }
       return try set.compare(other) == 0
     case (_, .model(let model)):
       if isFunctionLike || isEnumerable { _ = try normalizedForComparison() }
       guard model.type == nil else {
         throw EvaluationError(
-          "Attempted to check equality of the typed model value \(other) and the non-model value\n\(printed)"
+          "Attempted to check equality of the typed model value \(other) and the non-model value\n\(try checkedPrinted())"
         )
       }
       return false
@@ -35,38 +35,38 @@ extension Value {
     }
     if isFunctionLike { return try isEqualFunction(to: other) }
     if isEnumerable { return try isEqualSet(to: other) }
-    throw equalityError(other)
+    throw try equalityError(other)
   }
 
-  private func equalityError(_ other: Value) -> EvaluationError {
+  private func equalityError(_ other: Value) throws -> EvaluationError {
     let message: String
     switch self {
-    case .bool: message = "compare equality of boolean \(printed) with non-boolean"
-    case .integer: message = "check equality of integer \(printed) with non-integer"
-    case .string: message = "check equality of string \(printed) with non-string"
-    case .record: message = "check equality of record:\n\(printed)\nwith non-record"
-    case .operation: message = "check equality of operator \(printed) with"
+    case .bool: message = "compare equality of boolean \(try checkedPrinted()) with non-boolean"
+    case .integer: message = "check equality of integer \(try checkedPrinted()) with non-integer"
+    case .string: message = "check equality of string \(try checkedPrinted()) with non-string"
+    case .record: message = "check equality of record:\n\(try checkedPrinted())\nwith non-record"
+    case .operation: message = "check equality of operator \(try checkedPrinted()) with"
     default:
       let noun = isFunctionLike ? "function" : "set"
-      message = "check equality of the \(noun) \(printed) with the value"
+      message = "check equality of the \(noun) \(try checkedPrinted()) with the value"
     }
     let separator: String
     if case .record = self { separator = "\n" } else { separator = ":\n" }
-    return EvaluationError("Attempted to \(message)\(separator)\(other.printed)")
+    return EvaluationError("Attempted to \(message)\(separator)\(try other.checkedPrinted())")
   }
 
-  private func comparisonError(_ other: Value) -> EvaluationError {
+  private func comparisonError(_ other: Value) throws -> EvaluationError {
     let message: String
     switch self {
-    case .bool: message = "boolean \(printed) with non-boolean:"
-    case .integer: message = "integer \(printed) with non-integer:"
-    case .string: message = "string \(printed) with non-string:"
-    case .record: message = "record:\n\(printed)\nwith non-record"
-    case .operation: message = "operator \(printed) with value:"
+    case .bool: message = "boolean \(try checkedPrinted()) with non-boolean:"
+    case .integer: message = "integer \(try checkedPrinted()) with non-integer:"
+    case .string: message = "string \(try checkedPrinted()) with non-string:"
+    case .record: message = "record:\n\(try checkedPrinted())\nwith non-record"
+    case .operation: message = "operator \(try checkedPrinted()) with value:"
     default:
-      message = "the \(isFunctionLike ? "function" : "set") \(printed) with the value:"
+      message = "the \(isFunctionLike ? "function" : "set") \(try checkedPrinted()) with the value:"
     }
-    return EvaluationError("Attempted to compare \(message)\n\(other.printed)")
+    return EvaluationError("Attempted to compare \(message)\n\(try other.checkedPrinted())")
   }
 
   private func normalizedForComparison() throws -> EnumeratedSet? {
@@ -107,7 +107,7 @@ extension Value {
     default: break
     }
     let left = try convertToCachedSet()
-    guard other.isEnumerable else { throw Value.set(left).equalityError(other) }
+    guard other.isEnumerable else { throw try Value.set(left).equalityError(other) }
     let right = try other.convertToCachedSet()
     guard left !== right else { return true }
     guard left.elements.count == right.elements.count else { return false }
@@ -129,10 +129,10 @@ extension Value {
       return try left.elements.count == right.elements.count
         && Self.areEqual(left.elements, right.elements)
     }
-    if case .record = self, !other.isFunctionLike { throw equalityError(other) }
+    if case .record = self, !other.isFunctionLike { throw try equalityError(other) }
     let left = try toFunction()!
     guard let right = try other.toFunction() else {
-      throw Value.function(left).equalityError(other)
+      throw try Value.function(left).equalityError(other)
     }
     try left.normalize()
     try right.normalize()
@@ -147,7 +147,7 @@ extension Value {
         let explicit = left.interval == nil ? first : second
         guard case .integer(let number) = first, case .integer(let otherNumber) = second else {
           throw EvaluationError(
-            "Attempted to compare an integer with non-integer:\n\(explicit.printed).")
+            "Attempted to compare an integer with non-integer:\n\(try explicit.checkedPrinted()).")
         }
         if number != otherNumber { return false }
       }
@@ -177,21 +177,21 @@ extension Value {
     case (.model(let model), _):
       guard model.type == nil else {
         throw EvaluationError(
-          "Attempted to compare the typed model value \(self) and non-model value\n\(other.printed)"
+          "Attempted to compare the typed model value \(self) and non-model value\n\(try other.checkedPrinted())"
         )
       }
       return -1
     case (.infinite(let set), _):
       if case .any = set.kind, case .infinite = other {} else if case .any = set.kind {
         throw EvaluationError(
-          "Attempted to compare overridden value \(printed) with non-overridden value:\n\(other.printed)")
+          "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
       }
       return try set.compare(other)
     case (_, .model(let model)):
       _ = try normalizedForComparison()
       guard model.type == nil else {
         throw EvaluationError(
-          "Attempted to compare the typed model value \(other) and the non-model value\n\(printed)")
+          "Attempted to compare the typed model value \(other) and the non-model value\n\(try checkedPrinted())")
       }
       return 1
     case (.interval(let left), .interval(let right)):
@@ -201,9 +201,9 @@ extension Value {
     default: break
     }
     if isFunctionLike { return try compareFunction(other) }
-    guard isEnumerable else { throw comparisonError(other) }
+    guard isEnumerable else { throw try comparisonError(other) }
     let left = try convertToCachedSet()
-    guard other.isEnumerable else { throw Value.set(left).comparisonError(other) }
+    guard other.isEnumerable else { throw try Value.set(left).comparisonError(other) }
     let right = try other.convertToCachedSet()
     guard left !== right else { return 0 }
     let difference = left.elements.count - right.elements.count
@@ -225,10 +225,10 @@ extension Value {
       let difference = left.elements.count - right.elements.count
       return try difference != 0 ? difference : Self.compareLists(left.elements, right.elements)
     }
-    if case .record = self, !other.isFunctionLike { throw comparisonError(other) }
+    if case .record = self, !other.isFunctionLike { throw try comparisonError(other) }
     let left = try toFunction()!
     guard let right = try other.toFunction() else {
-      throw Value.function(left).comparisonError(other)
+      throw try Value.function(left).comparisonError(other)
     }
     try left.normalize()
     try right.normalize()
@@ -238,7 +238,7 @@ extension Value {
         guard case .integer(let number) = first, case .integer(let otherNumber) = second else {
           let explicit = left.interval == nil ? first : second
           throw EvaluationError(
-            "Attempted to compare integer with non-integer\(left.interval == nil ? "" : ":")\n\(explicit.printed)."
+            "Attempted to compare integer with non-integer\(left.interval == nil ? "" : ":")\n\(try explicit.checkedPrinted())."
           )
         }
         if number != otherNumber { return number < otherNumber ? -1 : 1 }
@@ -256,5 +256,29 @@ extension Value {
       if order != 0 { return order }
     }
     return 0
+  }
+}
+
+extension Value {
+  /// TLC's toString normalizes the sets it prints, so a failed sort aborts the message.
+  func checkedPrinted() throws -> String {
+    try validateSetSort()
+    return printed
+  }
+
+  private func validateSetSort() throws {
+    switch self {
+    case .set(let set):
+      try set.normalize()
+      for element in set.elements { try element.validateSetSort() }
+    case .tuple(let tuple):
+      for element in tuple.elements { try element.validateSetSort() }
+    case .record(let record):
+      for value in record.values { try value.validateSetSort() }
+    case .function(let function):
+      for key in function.domain { try key.validateSetSort() }
+      for value in function.values { try value.validateSetSort() }
+    default: break
+    }
   }
 }

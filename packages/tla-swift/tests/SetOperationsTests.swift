@@ -7,7 +7,7 @@ final class SetOperationsTests: XCTestCase {
     var output = ""
     let source = """
       ---- MODULE SetOpsTest ----
-      EXTENDS Naturals, Sequences, FiniteSets, TLC
+      EXTENDS Integers, Naturals, Sequences, FiniteSets, TLC
       VARIABLE x
       Init == x = 0
       Next == UNCHANGED x
@@ -57,5 +57,17 @@ final class SetOperationsTests: XCTestCase {
     XCTAssertTrue(
       result.output.contains("Attempted to compare overridden value Nat with non-overridden value"),
       result.output)
+  }
+
+  func testMixedSetMembershipErrorNormalizesPrintedSet() {
+    let result = run("ASSUME {1, \"a\"} \\in Int")
+    XCTAssertNotEqual(result.code, 0)
+    XCTAssertTrue(result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
+  }
+
+  func testMixedSetEqualityErrorNormalizesPrintedSet() {
+    let result = run("ASSUME Int = {1, \"a\"}")
+    XCTAssertNotEqual(result.code, 0)
+    XCTAssertTrue(result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
   }
 }
