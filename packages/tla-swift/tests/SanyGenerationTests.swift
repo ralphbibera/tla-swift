@@ -12,8 +12,12 @@ final class SanyGenerationTests: XCTestCase {
     let module = ModuleNode(
       id: 0, name: "M",
       location: SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1))
+    let nop = OpDefNode(
+      id: 0, name: "$Nop", arity: 1, params: [], body: nil,
+      location: SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1),
+      module: module)
     let generation = ModuleGeneration(
-      builtinsByName: [:], currentModule: module,
+      builtinsByName: ["$Nop": nop], currentModule: module,
       addError: { location, text in
         messages.items.append(SanyMessage(location: location, text: text, isWarning: false))
       },
@@ -53,6 +57,21 @@ final class SanyGenerationTests: XCTestCase {
       kind: .number, location: SyntaxPoint(line: 1, column: 1))
     let errors = getDefEntryErrors(file, expression)
     XCTAssertEqual(errors.map(\.message), ["DEF clause entry should describe a defined operator."])
+  }
+
+  func testLetBuildsContextAndRestoresLevel() throws {
+    let (generation, _) = generation()
+    let token = Token(
+      kind: .identifier, text: "x", line: 1, column: 1, endLine: 1, endColumn: 1)
+    generation.file = SourceFile(
+      name: "M", source: "x", tokens: [token], lineOffsets: [0, 0])
+    let body = SyntaxExpression(kind: .number, location: SyntaxPoint(line: 1, column: 1))
+    let expression = SyntaxExpression(kind: .letIn, location: SyntaxPoint(line: 1, column: 1))
+    expression.body = body
+    let node = generateLet(generation, expression)
+    XCTAssertTrue(node.opDefs.isEmpty)
+    XCTAssertEqual(generation.curLevel, 0)
+    XCTAssertTrue(node.context.symbols.isEmpty)
   }
 
   func testDuplicateSymbolReportsConflict() {
