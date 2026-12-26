@@ -405,7 +405,7 @@ enum StandardModules {
   ]
 
   private static let finiteSets: [String: Entry] = [
-    "IsFiniteSet": value("IsFiniteSet", 1, result: "impl.BoolValue") {
+    "IsFiniteSet": value("IsFiniteSet", 1, result: "IBoolValue") {
       .bool(try $0[0].isFinite())
     },
     "Cardinality": value("Cardinality", 1, result: "impl.IntValue") { arguments in
