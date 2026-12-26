@@ -534,6 +534,19 @@ final class Checker {
       initial: entries.filter { $0.predecessor == nil }.count, diameter: level,
       queue: max(0, entries.count - position))
     CheckSession.current.tlcLevel = 0
+    if !specification.possibleChecks.isEmpty {
+      let names = specification.possibleChecks.map { InternedString.get($0.name) }
+      var values: [Value] = []
+      for check in specification.possibleChecks {
+        var count: Int32 = 0
+        for entry in entries {
+          if let satisfied = try? holds(check.action, entry.state), satisfied { count += 1 }
+        }
+        values.append(.integer(count))
+      }
+      CheckSession.current.namedRegisters["s:_possible"] = .record(
+        RecordValue(names: names, values: values, isNormalized: false))
+    }
     if let missing = specification.missingPostconditions.first {
       reporter.unexpectedRuntimeError(
         "Could not find operator: \(missing.operator) in module: \(missing.module)")
