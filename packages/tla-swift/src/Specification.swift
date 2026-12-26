@@ -27,6 +27,20 @@ final class Specification {
   private(set) var possibleChecks: [Check] = []
   private var specification: OperatorDefinition?
   private var symbols: [String: Symbol] = [:]
+  var tlcOrder: TlcOrder?
+
+  var orderedVariables: [Symbol] {
+    let variables = module.variables
+    guard variables.count > 1, let tlcOrder else { return variables }
+    var byName: [String: Symbol] = [:]
+    for variable in variables { byName[variable.name] = variable }
+    var ordered: [Symbol] = []
+    for name in tlcOrder.getDeclarationOrder("variable") {
+      if let variable = byName.removeValue(forKey: name) { ordered.append(variable) }
+    }
+    ordered.append(contentsOf: variables.filter { byName[$0.name] != nil })
+    return ordered
+  }
   var aliasName: String? { config["ALIAS"] }
 
   init(

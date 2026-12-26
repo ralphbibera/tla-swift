@@ -474,7 +474,7 @@ final class Checker {
   }
 
   private func stateFields(_ state: State) -> [(String, Value)] {
-    specification.module.variables.map { variable in
+    specification.orderedVariables.map { variable in
       (variable.name, state[variable] ?? .model(ModelValue("null")))
     }
   }
@@ -1507,10 +1507,8 @@ public enum ModelChecker {
       let loader = ModuleLoader(readModule: loaderRead, diagnostics: diagnostics)
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
       loader.onSource = { pluscal.validate(moduleName: $0, source: $1) }
-      if let source = loaderRead(name) {
-        let order = createTlcOrder(source: source, loadModule: loaderRead)
-        order.collectStringOrder(config: config) { _ = InternedString.get($0) }
-      }
+      let order = loaderRead(name).map { createTlcOrder(source: $0, loadModule: loaderRead) }
+      order?.collectStringOrder(config: config) { _ = InternedString.get($0) }
       let module = try loader.load(name)
       if !loader.lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {
@@ -1574,6 +1572,7 @@ public enum ModelChecker {
       let specification = try Specification(
         module: module, config: config, runtimeInvariants: runtimeInvariants,
         postconditionOperators: postconditionOperators)
+      specification.tlcOrder = order
       if options.isSimulation {
         var simulation = SimulationOptions(
           seed: options.seed, traceDepth: options.simulationDepth,
