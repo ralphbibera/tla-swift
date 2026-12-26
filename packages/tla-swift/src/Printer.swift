@@ -40,7 +40,21 @@ extension Value: CustomStringConvertible {
 
   private func writeOperand(to text: inout String) {
     switch self {
-    case .union, .intersection, .difference: text += "(\(self))"
+    case .set, .interval, .powerset, .functionSet, .recordSet, .tupleSet, .union, .intersection,
+      .difference, .filtered, .bigUnion:
+      text += "("
+      write(to: &text)
+      text += ")"
+    default: write(to: &text)
+    }
+  }
+
+  private func writeSubsetBase(to text: inout String) {
+    switch self {
+    case .interval, .union, .intersection, .difference:
+      text += "("
+      write(to: &text)
+      text += ")"
     default: write(to: &text)
     }
   }
@@ -82,7 +96,7 @@ extension Value: CustomStringConvertible {
     case .powerset(let set):
       writeExpanded(isSmall: { try set.base.size() < 7 }, to: &text) {
         $0 += "SUBSET "
-        set.base.writeOperand(to: &$0)
+        set.base.writeSubsetBase(to: &$0)
       }
     case .kSubset(let set):
       writeExpanded(isSmall: { try set.cardinality() < 64 }, to: &text) {

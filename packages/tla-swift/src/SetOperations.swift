@@ -246,7 +246,7 @@ final class FilteredSet {
     }
     guard case .bool(let isAccepted) = try closure.evaluate(in: context) else {
       throw EvaluationError(
-        "The evaluation of predicate \(closure.body.location) yielded non-Boolean value.")
+        "Evaluating predicate \(closure.body.location) yielded non-Boolean value.")
     }
     return isAccepted
   }

@@ -158,7 +158,7 @@ extension Value {
       return try left.elements.count == right.elements.count
         && Self.areEqual(left.elements, right.elements)
     }
-    if case .record = self, !other.isFunctionLike { throw try equalityError(other) }
+    if case .record = self { throw try equalityError(other) }
     let left = try toFunction()!
     guard let right = try other.toFunction() else {
       throw try Value.function(left).equalityError(other)

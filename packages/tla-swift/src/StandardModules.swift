@@ -580,9 +580,6 @@ extension Value {
     case .function(let function):
       for value in function.values { try value.forceForFormatting() }
       try function.normalize()
-    case .lambda(let lambda):
-      let function = try lambda.convert()
-      try Value.function(function).forceForFormatting()
     default: break
     }
   }

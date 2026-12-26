@@ -322,7 +322,13 @@ final class Evaluator {
     for bound in expression.bounds {
       let domain = try evaluate(bound.domain!, context, state, next, control)
       guard domain.isEnumerable else {
-        throw EvaluationError(domain.nonEnumerableMessage(at: bound.domain!.location))
+        let expression = bound.domain!
+        let description: String
+        switch expression.operation {
+        case .numeral, .decimal: description = expression.text
+        default: description = expression.location.description
+        }
+        throw EvaluationError(domain.nonEnumerableMessage(describedAt: description))
       }
       let elements = try domain.enumerateNormalized()
       if bound.isTuple {
@@ -712,7 +718,7 @@ extension Operation {
 }
 
 extension Value {
-  func nonEnumerableMessage(at location: Location) -> String {
+  func nonEnumerableMessage(describedAt location: String) -> String {
     if case .infinite(let set) = self {
       switch set.kind {
       case .naturals, .integers, .reals:

@@ -266,9 +266,7 @@ final class LambdaFunction {
     } else {
       for domain in domains where !domain.isEnumerable {
         _ = try domain.size()
-        throw EvaluationError(
-          "To convert a function of form [x \\in S |-> f(x)] to explicit form, the set S must be enumerable."
-        )
+        throw EvaluationError("The domains of formal parameters must be enumerable.")
       }
       if parameterCount == 1 {
         let arguments = try domains[0].enumerateNormalized()
