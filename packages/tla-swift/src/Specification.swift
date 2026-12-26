@@ -534,6 +534,14 @@ final class Specification {
   private func addSpecification(
     _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?
   ) throws {
+    if expression.operation == .apply, expression.arguments.isEmpty,
+      let symbol = expression.symbol, symbol.replacement == nil,
+      let constant = symbol.definition, getLevel(constant.body, nil) == .constant,
+      let value = try? evaluator.evaluate(constant.body) {
+      if case .bool = value {} else {
+        throw ConfigError(Code.configOpIsEqual, symbol.name, value.description, "spec")
+      }
+    }
     let unfolded = try unfold(expression, context, definition) {
       self.getLevel($0.body, context) == .state
     }
@@ -646,11 +654,7 @@ final class Specification {
       case .angleAction: code = Code.configPropertyActionLevelAngleASubV
       default: code = Code.configPropertyActionLevel
       }
-      var location = formula.location
-      if formula.operation == .squareAction || formula.operation == .angleAction {
-        location.endColumn += 1
-      }
-      throw ConfigError(code, name, location.description)
+      throw ConfigError(code, name, formula.location.description)
     }
   }
 }
