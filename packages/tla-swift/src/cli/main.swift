@@ -424,8 +424,13 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         let options = args[index].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
         index += 1
         var traceCount: Int64?
+        var actionStatistics: ActionStatistics?
         for option in options {
-          if option.hasPrefix("num=") {
+          if option == "stats=basic" {
+            actionStatistics = .basic
+          } else if option == "stats=full" {
+            actionStatistics = .full
+          } else if option.hasPrefix("num=") {
             let count = option.replacingOccurrences(of: "num=", with: "")
             traceCount = parseJavaLong(count)
             if traceCount == nil {
@@ -444,6 +449,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
           }
         }
         if let traceCount { state.options.simulationTraceCount = traceCount }
+        if let actionStatistics { state.options.simulationActionStatistics = actionStatistics }
         if traceCount == nil && options.contains(where: { $0.hasPrefix("file=") }) {
           throw reject("Error: You need to specify a 'num' argument when using the 'file' argument, for example: '\"num=5,file=test.txt\"'.")
         }

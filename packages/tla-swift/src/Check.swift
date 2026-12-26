@@ -29,6 +29,7 @@ public struct CheckOptions {
   public var simulationTraceCount: Int64 = Int64.max
   public var simulationAril: Int64 = 0
   public var simulationFile: String?
+  public var simulationActionStatistics: ActionStatistics?
   public var simulationScheduler = "random"
   public var loadTraceFormat: String?
   public var loadTracePath: String?
@@ -1574,7 +1575,8 @@ public enum ModelChecker {
           aril: Int(clamping: options.simulationAril), checksDeadlock: options.checksDeadlock,
           continuesAfterViolation: options.continuesAfterViolation,
           behaviorFile: options.simulationFile,
-          diffTrace: options.diffTrace, scheduler: options.simulationScheduler)
+          diffTrace: options.diffTrace, scheduler: options.simulationScheduler,
+          actionStatistics: options.simulationActionStatistics)
         for name in config.names["POSTCONDITION"] ?? [] {
           if let symbol = specification.module.symbols.first(where: { $0.name == name }),
             case .value = symbol.replacement

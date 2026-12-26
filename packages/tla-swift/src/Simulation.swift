@@ -12,12 +12,14 @@ public struct SimulationOptions {
   public var constantPostconditions: [String] = []
   public var diffTrace: Bool = false
   public var scheduler: String = "random"
+  public var actionStatistics: ActionStatistics? = nil
 
   public init(
     seed: Int64 = 0, traceDepth: Int = 100, traceLimit: Int = Int.max, aril: Int = 0,
     checksDeadlock: Bool = true, continuesAfterViolation: Bool = false,
     behaviorFile: String? = nil, constantPostconditions: [String] = [],
-    diffTrace: Bool = false, scheduler: String = "random"
+    diffTrace: Bool = false, scheduler: String = "random",
+    actionStatistics: ActionStatistics? = nil
   ) {
     self.seed = seed
     self.traceDepth = traceDepth
@@ -29,6 +31,7 @@ public struct SimulationOptions {
     self.constantPostconditions = constantPostconditions
     self.diffTrace = diffTrace
     self.scheduler = scheduler
+    self.actionStatistics = actionStatistics
   }
 }
 
@@ -191,6 +194,9 @@ final class Simulator {
   private var initEvaluationError = false
   private var visitedStates: [State] = []
   private var live: Liveness? = nil
+  private var actionFlowActions: [ActionFlowAction] = []
+  private var initActionCount = 0
+  private var actionFlowStats: [Double] = []
   private let scheduler: SimulationScheduler
 
   init(_ specification: Specification, _ options: SimulationOptions, _ reporter: Reporter) {
@@ -206,6 +212,13 @@ final class Simulator {
   }
 
   func run() -> SimulationResult {
+    if options.actionStatistics != nil {
+      let initialActions = specification.initial
+      let actions = initialActions + specification.actions
+      initActionCount = initialActions.count
+      actionFlowActions = actions.map(actionFlowAction)
+      actionFlowStats = [Double](repeating: 0, count: actions.count * actions.count)
+    }
     if let code = checkAssumptions() {
       return SimulationResult(errorCode: code, statistics: statistics, trace: [])
     }
@@ -565,6 +578,7 @@ final class Simulator {
     var nodes = [
       SimulationNode(state: currentState, action: initialAction, level: currentLevel)
     ]
+    var currentActionId = max(initActionCount - 1, 0)
     var step = 0
     while step < maxDepth {
       if CheckSession.current.isStopped {
@@ -695,6 +709,11 @@ final class Simulator {
       let chosenIndex = Int(random.nextDouble() * Double(candidates.count))
       currentState = candidates[chosenIndex]
       visitedStates.append(currentState)
+      if options.actionStatistics != nil && !actionFlowActions.isEmpty {
+        let nextActionId = initActionCount + actionIndex
+        actionFlowStats[currentActionId * actionFlowActions.count + nextActionId] += 1
+        currentActionId = nextActionId
+      }
       currentLevel += 1
       nodes.append(
         SimulationNode(state: currentState, action: chosenAction, level: currentLevel))
@@ -771,7 +790,46 @@ final class Simulator {
       ])
   }
 
+  private func actionFlowAction(_ action: Action) -> ActionFlowAction {
+    var bindings: [(String, Value)] = []
+    var current = action.context
+    while let context = current {
+      if let symbol = context.symbol, let binding = context.binding {
+        switch binding {
+        case .value(let value):
+          bindings.append((symbol.name, value))
+        case .lazy(let lazy):
+          if let value = try? lazy.evaluate(evaluator, nil, nil, []) {
+            bindings.append((symbol.name, value))
+          }
+        case .symbol: break
+        }
+      }
+      current = context.next
+    }
+    bindings.reverse()
+    let name = action.definition?.name ?? action.name
+    let location = action.labelLocation ?? action.expression.location
+    return ActionFlowAction(
+      name: name, label: action.label, location: location, context: bindings)
+  }
+
+  private func writeActionFlowGraph() {
+    guard let statistics = options.actionStatistics, !actionFlowActions.isEmpty else { return }
+    let flow = ActionFlow(
+      statistics: statistics, actions: actionFlowActions, initCount: initActionCount,
+      actionStats: actionFlowStats)
+    let path = "\(specification.module.name)_actions.dot"
+    do {
+      try getActionFlowGraph(flow).write(
+        to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)
+    } catch {
+      reporter.line("Error: Unable to write to file \(path)")
+    }
+  }
+
   private func reportSummary() {
+    writeActionFlowGraph()
     reporter.report(
       Code.statsSimu, .none,
       [String(statistics.generatedStates), String(options.seed), String(options.aril)])

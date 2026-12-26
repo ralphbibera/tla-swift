@@ -1,6 +1,6 @@
 import Foundation
 
-enum ActionStatistics: String {
+public enum ActionStatistics: String {
   case basic
   case full
 }
