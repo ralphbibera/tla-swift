@@ -1654,10 +1654,14 @@ public enum ModelChecker {
         sources[module] = text
         return text
       }
-      if let source = loadSource(name), let parseError = getSanyParseError(source) {
+      let rootSource = loadSource(name)
+      if let source = rootSource, let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
       }
-      let loaderRead: (String) -> String? = { loadSource($0) ?? StandardModules.read($0) }
+      let loaderRead: (String) -> String? = { module in
+        loadSource(module) ?? StandardModules.read(module)
+          ?? rootSource.flatMap { Parser.extractModule(source: $0, name: module) }
+      }
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(readModule: loaderRead, diagnostics: diagnostics)
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
