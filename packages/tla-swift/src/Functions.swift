@@ -263,10 +263,9 @@ final class LambdaFunction {
         interval: interval, values: try domains[0].enumerate().map { try evaluateBase($0) })
     } else {
       for domain in domains where !domain.isEnumerable {
+        _ = try domain.size()
         throw EvaluationError(
-          parameterCount == 1
-            ? "To convert a function of form [x \\in S |-> f(x)] to explicit form, the set S must be enumerable."
-            : "To convert a function of form [x \\in S |-> f(x)] to explicit form, the set S must be enumerable."
+          "To convert a function of form [x \\in S |-> f(x)] to explicit form, the set S must be enumerable."
         )
       }
       if parameterCount == 1 {

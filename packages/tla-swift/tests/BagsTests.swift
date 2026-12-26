@@ -264,6 +264,26 @@ final class BagsTests: XCTestCase {
     XCTAssertEqual(diffError?.parameters?[0], "\(Int32.min)-1")
   }
 
+
+  func testIsABagOfFunctionOverInfiniteSetReportsCardinalityError() {
+    var output = ""
+    let source = """
+      ---- MODULE BagsInfiniteFunction ----
+      EXTENDS Bags, TLC, Naturals
+      Test == IsABag([n \\in Nat |-> 1])
+      ASSUME Test
+      ====
+      """
+    let result = ModelChecker.run(
+      module: "BagsInfiniteFunction", config: "", options: .init(),
+      reporter: Reporter { output += $0 }
+    ) { name in name == "BagsInfiniteFunction" ? source : nil }
+    XCTAssertEqual(result, 10, output)
+    XCTAssertTrue(
+      output.contains("Attempted to compute the number of elements in the overridden value Nat."),
+      output)
+  }
+
   func testBuiltinsInstallOnTheBagsModuleOnly() {
     let names = [
       "EmptyBag", "IsABag", "BagCardinality", "BagIn", "CopiesIn", "\\oplus", "\\ominus",
