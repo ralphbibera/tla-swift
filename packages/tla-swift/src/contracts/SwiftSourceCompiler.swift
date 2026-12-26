@@ -119,8 +119,47 @@ public enum SwiftSourceCompiler {
       mergedStructs.append(synthesized)
       structMap[declaration.name] = synthesized
     }
+    var effectiveVariables = parsedProgram.variables
+    var effectiveFunctions = parsedProgram.functions
+    var exportedClassNames: [String] = []
+    let instantiatedClasses = Set(
+      parsedProgram.variables.compactMap { variable -> String? in
+        if case .call(let callee, let arguments) = variable.initial, arguments.isEmpty,
+          classMap[callee] != nil
+        {
+          return callee
+        }
+        return nil
+      })
+    for declaration in parsedProgram.classes where !instantiatedClasses.contains(declaration.name) {
+      exportedClassNames.append(declaration.name)
+      let instanceName = "\(declaration.name)_this"
+      var entries: [SwiftSourceRecordField] = []
+      for field in declaration.fields {
+        guard let initial = field.initial else {
+          throw SwiftSourceError(
+            "class field '\(field.name)' needs an initial value", line: field.line,
+            column: field.column)
+        }
+        entries.append(SwiftSourceRecordField(name: field.name, value: initial))
+      }
+      effectiveVariables.append(
+        SwiftSourceStateVariable(
+          name: instanceName, isMutable: true, declaredType: .named(declaration.name),
+          initial: .record(entries), line: declaration.line, column: declaration.column))
+      for method in declaration.methods {
+        guard method.returnType == nil || method.returnType == .bool else { continue }
+        if method.returnType == .bool && !method.parameters.isEmpty { continue }
+        effectiveFunctions.append(
+          SwiftSourceFunction(
+            name: "\(declaration.name)_\(method.name)", parameters: method.parameters,
+            returnType: method.returnType,
+            body: replacingSelf(method.body, with: instanceName), tag: nil, isPrivate: false,
+            line: method.line, column: method.column))
+      }
+    }
     let program = SwiftSourceProgram(
-      variables: parsedProgram.variables, functions: parsedProgram.functions,
+      variables: effectiveVariables, functions: effectiveFunctions,
       enums: parsedProgram.enums, structs: mergedStructs, classes: parsedProgram.classes)
     let symmetricEnums = program.enums.filter(\.isSymmetric)
     let symmetricValues = Set(symmetricEnums.flatMap(\.cases))
@@ -153,6 +192,10 @@ public enum SwiftSourceCompiler {
           }
           sourceInitial = .record(entries)
           classInstanceType = .named(callee)
+        } else if case .record = sourceInitial, let declared = variable.declaredType,
+          case .named(let callee) = declared, classMap[callee] != nil
+        {
+          classInstanceType = declared
         }
         if containsHelperCall(sourceInitial, structs: structMap) {
           throw SwiftSourceError(
@@ -1061,6 +1104,82 @@ public enum SwiftSourceCompiler {
             "type \(baseType.name) has no mutating method '\(method)'", line: line,
             column: column)
         }
+      case .fieldMethodStatement(
+        let base, let path, let method, let arguments, let line, let column):
+        sawStatement = true
+        guard let baseType = environment.stateTypes[base] else {
+          throw SwiftSourceError(
+            "assignment to undeclared state variable '\(base)'", line: line, column: column)
+        }
+        guard case .named(let typeName) = baseType,
+          let declaration = environment.structs[typeName]
+        else {
+          throw SwiftSourceError(
+            "type \(baseType.name) has no mutating method '\(method)'", line: line,
+            column: column)
+        }
+        var currentType: SwiftSourceType = .named(typeName)
+        var index = 0
+        for part in path {
+          guard case .named(let innerName) = currentType,
+            let inner = environment.structs[innerName],
+            let field = inner.fields.first(where: { $0.name == part })
+          else {
+            throw SwiftSourceError(
+              "type \(currentType.name) has no field '\(part)'", line: line, column: column)
+          }
+          currentType = field.type
+          index += 1
+        }
+        guard case .array(let elementType) = currentType else {
+          throw SwiftSourceError(
+            "type \(currentType.name) has no mutating method '\(method)'", line: line,
+            column: column)
+        }
+        guard let recordValue = environment.state[base] else {
+          throw SwiftSourceError("unknown variable '\(base)'", line: line, column: column)
+        }
+        let selected = path.reduce(recordValue) { value, field in
+          SwiftSourceExpr.member(value, field)
+        }
+        let updated: SwiftSourceExpr
+        switch method {
+        case "append":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argument = arguments[0].value
+          let argumentType = try expressionType(
+            argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: elementType)
+          guard isAssignable(argumentType, to: elementType) else {
+            throw SwiftSourceError(
+              "argument for '\(method)' has type \(argumentType.name), expected \(elementType.name)",
+              line: line, column: column)
+          }
+          let resolved = try resolve(
+            argument, in: &environment, line: line, column: column, expected: elementType)
+          updated = .arrayAppend(selected, resolved)
+        case "removeFirst":
+          guard arguments.isEmpty else {
+            throw SwiftSourceError(
+              "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          updated = .arrayTail(selected)
+        case "removeLast":
+          guard arguments.isEmpty else {
+            throw SwiftSourceError(
+              "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          updated = .arrayDropLast(selected)
+        default:
+          throw SwiftSourceError(
+            "array has no mutating method '\(method)'", line: line, column: column)
+        }
+        environment.state[base] = .update(recordValue, path, updated)
       case .branch(
         let condition, let thenStatements, let otherwiseStatements, let line, let column):
         sawStatement = true
@@ -1930,6 +2049,12 @@ public enum SwiftSourceCompiler {
       case .methodStatement(let base, let method, let args, let line, let column):
         return .methodStatement(
           base: base == "self" ? instance : base, method: method,
+          arguments: args.map {
+            SwiftSourceCallArgument(label: $0.label, value: replacingSelf($0.value, with: instance))
+          }, line: line, column: column)
+      case .fieldMethodStatement(let base, let path, let method, let args, let line, let column):
+        return .fieldMethodStatement(
+          base: base == "self" ? instance : base, path: path, method: method,
           arguments: args.map {
             SwiftSourceCallArgument(label: $0.label, value: replacingSelf($0.value, with: instance))
           }, line: line, column: column)

@@ -601,6 +601,43 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ClassFails").1, 12)
   }
 
+  func testExportedClassCreatesInstanceMethodsAsActionsAndInvariants() throws {
+    let passing = """
+      final class Counter {
+        var count: Int = 0
+
+        func increment() {
+          if self.count < 2 { self.count += 1 }
+        }
+
+        func withinBounds() -> Bool {
+          return self.count <= 2
+        }
+      }
+      """
+    let (contract, status, transcript, moduleText) = try check(
+      passing, module: "ExportedClass")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("Counter_this = [count |-> 0]"), moduleText)
+    XCTAssertTrue(moduleText.contains("Counter_increment =="), moduleText)
+    XCTAssertTrue(try contract.translate().config.contains("INVARIANT Counter_withinBounds"))
+
+    let failing = """
+      final class Counter {
+        var count: Int = 0
+
+        func increment() {
+          if self.count < 2 { self.count += 1 }
+        }
+
+        func atMostOne() -> Bool {
+          return self.count <= 1
+        }
+      }
+      """
+    XCTAssertEqual(try check(failing, module: "ExportedClassFails").1, 12)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module

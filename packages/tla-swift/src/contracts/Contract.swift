@@ -330,6 +330,7 @@ public struct Contract {
   public let refinements: [ContractRefinement]
   public let externalModules: [String: String]
   public let configExtras: [String]
+  public let classLimitNames: [String]
   public let modelValues: [String]
   public let skippedFunctions: [ContractSkippedFunction]
   public let exportedFunctionCount: Int
@@ -343,7 +344,7 @@ public struct Contract {
     properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
     view: ContractView? = nil, symmetricSets: [[String]] = [],
     refinements: [ContractRefinement] = [], externalModules: [String: String] = [:],
-    configExtras: [String] = [], modelValues: [String] = [],
+    configExtras: [String] = [], classLimitNames: [String] = [], modelValues: [String] = [],
     skippedFunctions: [ContractSkippedFunction] = [], exportedFunctionCount: Int = 0,
     checksDeadlock: Bool = true
   ) {
@@ -361,6 +362,7 @@ public struct Contract {
     self.refinements = refinements
     self.externalModules = externalModules
     self.configExtras = configExtras
+    self.classLimitNames = classLimitNames
     self.modelValues = modelValues
     self.skippedFunctions = skippedFunctions
     self.exportedFunctionCount = exportedFunctionCount
@@ -402,7 +404,7 @@ public struct Contract {
     identifiers += modelValues
     for id in identifiers {
       guard id.first?.isLetter == true,
-        id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
+        id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }),
         !Self.reserved.contains(id)
       else { throw ContractError.invalidName(id) }
       guard declared.insert(id).inserted else { throw ContractError.duplicateName(id) }
@@ -441,7 +443,9 @@ public struct Contract {
       return "\(key) = \(value.text)"
     }
     let and = " /\\ "
-    var header = "---- MODULE \(name) ----\nEXTENDS Integers, Sequences, FiniteSets" + (symmetricSets.isEmpty ? "" : ", TLC")
+    var extensions = ["Integers", "Sequences", "FiniteSets"]
+    if !symmetricSets.isEmpty || !classLimitNames.isEmpty { extensions.append("TLC") }
+    var header = "---- MODULE \(name) ----\nEXTENDS " + extensions.joined(separator: ", ")
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
     }
@@ -466,7 +470,7 @@ public struct Contract {
       var parameterNames = Set<String>()
       for parameter in action.parameters {
         guard parameter.name.first?.isLetter == true,
-          parameter.name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
+          parameter.name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }),
           !Self.reserved.contains(parameter.name)
         else { throw ContractError.invalidName(parameter.name) }
         guard parameterNames.insert(parameter.name).inserted,
@@ -571,6 +575,10 @@ public struct Contract {
       sections.append("\(key) == \(try render(constraints[key]!))")
       config.append("CONSTRAINT \(key)")
     }
+    if !classLimitNames.isEmpty {
+      sections.append("ClassLimit == TLCGet(\"distinct\") <= 1000")
+      config.append("CONSTRAINT ClassLimit")
+    }
     for key in actionConstraintNames {
       sections.append("\(key) == \(try render(actionConstraints[key]!))")
       config.append("ACTION_CONSTRAINT \(key)")
@@ -619,8 +627,29 @@ public struct Contract {
   /// Checks the generated model in memory and returns the TLC exit status.
   public func check(reporter: Reporter, options: CheckOptions = CheckOptions()) throws -> Int32 {
     let output = try translate()
-    return ModelChecker.run(module: name, config: output.config, options: options, reporter: reporter) {
+    if classLimitNames.isEmpty {
+      return ModelChecker.run(module: name, config: output.config, options: options, reporter: reporter) {
+        $0 == name ? output.module : externalModules[$0]
+      }
+    }
+    var transcript = ""
+    let captured = Reporter { transcript += $0 }
+    let status = ModelChecker.run(
+      module: name, config: output.config, options: options, reporter: captured
+    ) {
       $0 == name ? output.module : externalModules[$0]
     }
+    let exceeded =
+      transcript.contains("1,000 distinct states found")
+      || transcript.contains("1000 distinct states found")
+      || transcript.range(of: #"[0-9,]{4,} distinct states found"#, options: .regularExpression) != nil
+    reporter.append(transcript)
+    if exceeded {
+      reporter.line(
+        "Error: tla-ts can't check every state of \(classLimitNames.joined(separator: " or ")): the check stopped once it had more than 1,000 states, and there may be more")
+      reporter.line("tla-ts leaves the class out and checks the other exports: exit 75")
+      return 75
+    }
+    return status
   }
 }

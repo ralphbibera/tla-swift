@@ -85,7 +85,73 @@ account = [balance |-> -1]
 
 ### Export a class
 
-Not supported yet. Only free functions are compiled; there is no implicit instance whose methods are called as actions today.
+A top-level `final class` that no top-level variable instantiates is exported: TLA-swift creates one instance state variable named `Class_this` (TLA+ identifiers cannot contain the `$` in tla-ts's `Class$this`). Its `Void` methods become actions named `Class_method`, and its `Bool` methods with no parameters become invariants. Save this as `ExportClass.swift`:
+
+```swift
+final class History {
+  var entries: [String] = []
+  var index: Int = 0
+
+  func push(entry: String) {
+    if self.entries.count == 2 { self.entries.removeFirst() }
+    self.entries.append(entry)
+    self.index = self.entries.count - 1
+  }
+
+  func undo() {
+    if self.index > 0 { self.index -= 1 }
+  }
+
+  func withinBounds() -> Bool {
+    return self.index >= 0 && self.index <= 2
+  }
+}
+```
+
+Running `.build/debug/tla ExportClass.swift` passes with 22 distinct states:
+
+```text
+Model checking completed. No error has been found.
+89 states generated, 22 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+```
+
+Change the guard in `undo` to `if self.index >= 0` so an undo after the start reads past the list. Save this as `ExportClassFail.swift`:
+
+```swift
+final class History {
+  var entries: [String] = []
+  var index: Int = 0
+
+  func push(entry: String) {
+    if self.entries.count == 2 { self.entries.removeFirst() }
+    self.entries.append(entry)
+    self.index = self.entries.count - 1
+  }
+
+  func undo() {
+    if self.index >= 0 { self.index -= 1 }
+  }
+
+  func withinBounds() -> Bool {
+    return self.index >= 0 && self.index <= 2
+  }
+}
+```
+
+Running `.build/debug/tla ExportClassFail.swift` fails with exit status 12:
+
+```text
+Error: Invariant History_withinBounds is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+History_this = [entries |-> <<>>, index |-> 0]
+
+State 2: <History_undo line 19, col 17 to line 19, col 150 of module ExportClassFail>
+History_this = [entries |-> <<>>, index |-> -1]
+```
+
+An exported class whose methods can change state is capped at 1,000 distinct states. When the cap is reached the check stops with exit status 75 and reports that it stopped after more than 1,000 states, so add a `@constraint` method to keep the search smaller.
 
 ## Async functions
 

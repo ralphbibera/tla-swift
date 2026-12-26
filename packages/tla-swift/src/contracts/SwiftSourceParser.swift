@@ -131,6 +131,9 @@ indirect enum SwiftSourceStatement {
     column: Int)
   case methodStatement(
     base: String, method: String, arguments: [SwiftSourceCallArgument], line: Int, column: Int)
+  case fieldMethodStatement(
+    base: String, path: [String], method: String, arguments: [SwiftSourceCallArgument],
+    line: Int, column: Int)
   case branch(
     condition: SwiftSourceExpr, then: [SwiftSourceStatement],
     otherwise: [SwiftSourceStatement], line: Int, column: Int)
@@ -838,14 +841,18 @@ struct SwiftSourceParser {
           base: keyword, path: path, operator: operation, value: value, line: nameToken.line,
           column: nameToken.column)
       }
-      if path.count == 1, case .symbol("(") = peek(offset).kind {
+      if path.count >= 1, case .symbol("(") = peek(offset).kind {
         let nameToken = advance()
-        advance()
-        advance()
+        for _ in 0..<(path.count * 2) { advance() }
         let arguments = try parseCallArguments()
-        return .methodStatement(
-          base: keyword, method: path[0], arguments: arguments, line: nameToken.line,
-          column: nameToken.column)
+        if path.count == 1 {
+          return .methodStatement(
+            base: keyword, method: path[0], arguments: arguments, line: nameToken.line,
+            column: nameToken.column)
+        }
+        return .fieldMethodStatement(
+          base: keyword, path: Array(path.dropLast()), method: path[path.count - 1],
+          arguments: arguments, line: nameToken.line, column: nameToken.column)
       }
       if case .symbol("(") = peek(1).kind {
         let nameToken = advance()
