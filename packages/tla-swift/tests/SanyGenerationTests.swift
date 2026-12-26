@@ -74,6 +74,15 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertTrue(node.context.symbols.isEmpty)
   }
 
+  func testSelectorSplitsQualifiedNames() {
+    let expression = SyntaxExpression(
+      kind: .identifier, location: SyntaxPoint(line: 1, column: 1))
+    expression.name = "A!B"
+    let items = getSelectorItems(expression)
+    XCTAssertEqual(items?.map(\.name), ["A", "B"])
+    XCTAssertTrue(isGeneralId(items ?? []))
+  }
+
   func testDuplicateSymbolReportsConflict() {
     let (generation, messages) = generation()
     let location = SanyLocation(
