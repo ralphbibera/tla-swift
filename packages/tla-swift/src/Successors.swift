@@ -1,6 +1,6 @@
 /// The rest of a conjunction, still to solve.
 final class PendingFormula {
-  enum Kind { case formula, unchanged, changed }
+  enum Kind { case formula, conjunct, unchanged, changed }
 
   let expression: Expression
   let context: Context?
@@ -87,6 +87,8 @@ private final class Solver {
     guard let pending else { return try emit(solution.copy()) }
     switch pending.kind {
     case .formula: return try solve(pending.expression, pending.context, pending.rest)
+    case .conjunct:
+      return try solve(pending.expression, pending.context, pending.rest, conjunct: true)
     case .unchanged: return try solveUnchanged(pending.expression, pending.context, pending.rest)
     case .changed:
       let before = try evaluator.evaluate(pending.expression, pending.context, current, nil, control)
@@ -98,9 +100,12 @@ private final class Solver {
 
   @discardableResult
   func solve(
-    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?,
+    conjunct: Bool = false
   ) throws -> Bool {
-    try evaluator.nest(formula.location) { try solveNode(formula, context, pending) }
+    try evaluator.nest(formula.location) {
+      try solveNode(formula, context, pending, conjunct: conjunct)
+    }
   }
 
   private func check(
@@ -133,7 +138,8 @@ private final class Solver {
   }
 
   private func solveNode(
-    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?,
+    conjunct: Bool = false
   ) throws -> Bool {
     let arguments = formula.arguments
     let location = formula.location
@@ -151,11 +157,13 @@ private final class Solver {
     case .and, .conjunctionList:
       var rest = pending
       for argument in arguments.dropFirst().reversed() {
-        rest = PendingFormula(argument, context, .formula, rest)
+        rest = PendingFormula(argument, context, .conjunct, rest)
       }
-      return try solve(arguments[0], context, rest)
+      return try solve(arguments[0], context, rest, conjunct: true)
     case .or, .disjunctionList:
-      for argument in arguments where try !solve(argument, context, pending) { return false }
+      for argument in arguments where try !solve(argument, context, pending, conjunct: conjunct) {
+        return false
+      }
       return true
     case .boundedExists:
       return try evaluator.forEachContext(formula, context, state, next, control) {
@@ -218,11 +226,20 @@ private final class Solver {
       return try solveUnchanged(arguments[0], context, pending)
     case .compose: throw EvaluationError(Evaluator.composeMessage)
     case .numeral, .decimal, .string, .at, .operatorArgument:
-      let detail = formula.text.isEmpty ? location.description : formula.text
+      if mode == .enabled {
+        throw EvaluationError(
+          "Attempted to compute ENABLED on a non-boolean expression.\n\(formula.booleanErrorMessageDescription)"
+        )
+      }
+      if conjunct {
+        let found = formula.text.isEmpty ? formula.booleanErrorMessageDescription : formula.text
+        evaluator.dropLastTrace(location)
+        throw EvaluationError(
+          Code.expectedExpressionInComputing,
+          [mode.rawValue, "boolean", found, formula.booleanErrorMessageDescription])
+      }
       throw EvaluationError(
-        mode == .enabled
-          ? "Attempted to compute ENABLED on a non-boolean expression.\n\(formula.booleanErrorMessageDescription)"
-          : "The \(mode == .initial ? "init" : "next") state relation is not a boolean expression.\n\(formula.booleanErrorMessageDescription)"
+        "The \(mode == .initial ? "init" : "next") state relation is not a boolean expression.\n\(formula.booleanErrorMessageDescription)"
       )
     default: break
     }
@@ -304,10 +321,17 @@ private final class Solver {
         return try solve(lambda.closure.body, extended, pending)
       }
     }
-    guard case .bool(let isTrue) = try function.apply(argument, control: control) else {
+    let result = try function.apply(argument, control: control)
+    guard case .bool(let isTrue) = result else {
+      if mode == .enabled {
+        throw EvaluationError(
+          Code.expectedExpressionInComputing2,
+          [mode.rawValue, "boolean", formula.location.description])
+      }
+      evaluator.dropLastTrace(formula.location)
       throw EvaluationError(
-        Code.expectedExpressionInComputing2,
-        [mode.rawValue, "boolean", formula.location.description])
+        Code.expectedExpressionInComputing,
+        [mode.rawValue, "boolean", result.description, formula.location.description])
     }
     return try isTrue ? proceed(pending) : true
   }

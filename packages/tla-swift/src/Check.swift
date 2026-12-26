@@ -190,7 +190,9 @@ final class Checker {
           return Code.assumptionFalse
         }
       } catch {
-        reporter.error(Code.assumptionEvaluationError, [location, Self.describe(error)])
+        reporter.error(
+          Code.assumptionEvaluationError,
+          [assumption.expression.booleanErrorMessageDescription, Self.describe(error)])
         return Code.assumptionEvaluationError
       }
     }

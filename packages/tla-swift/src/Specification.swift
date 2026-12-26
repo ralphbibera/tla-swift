@@ -244,7 +244,10 @@ final class Specification {
         continue
       }
       guard getLevel(definition.body, nil) <= .state else {
-        throw ConfigError(Code.invariantViolatedLevel, name)
+        let note = containsPrime(definition.body)
+          ? "\nNote that a bug can cause TLC to incorrectly report this error.\nIf you believe your TLA+ or PlusCal specification to be correct,\nplease check if this bug described in LevelNode.java starting at line 590ff affects you."
+          : ""
+        throw ConfigError(Code.invariantViolatedLevel, name, note)
       }
       invariants.append((name, Action(definition.body, nil, definition)))
     }
@@ -588,20 +591,35 @@ final class Specification {
   }
 
   private func warnAboutSubscript(_ expression: Expression, _ context: Context?) {
+    switch expression.operation {
+    case .numeral, .decimal, .string:
+      EvaluationError.reporter.warn(Code.couldNotDetermineSubscript)
+      return
+    default: break
+    }
     var found: Set<Symbol> = []
     func collect(_ expression: Expression, _ context: Context?) {
       if let variable = evaluator.findVariable(expression, context) {
         found.insert(variable)
-      } else if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
-        formula.operation == .tuple
-      {
-        for argument in formula.arguments { collect(argument, inner) }
+        return
+      }
+      if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil) {
+        if formula.operation == .tuple {
+          for argument in formula.arguments { collect(argument, inner) }
+        } else if formula !== expression {
+          collect(formula, inner)
+        }
       }
     }
     collect(expression, context)
     for variable in module.variables where !found.contains(variable) {
       EvaluationError.reporter.warn(Code.subscriptContainNoStateVar, [variable.name])
     }
+  }
+
+  private func containsPrime(_ expression: Expression) -> Bool {
+    if expression.operation == .prime { return true }
+    return expression.arguments.contains(where: containsPrime)
   }
 
   private func addProperty(
