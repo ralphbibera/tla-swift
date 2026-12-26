@@ -175,10 +175,17 @@ private func getKindRange(_ first: String, _ last: String) -> [Int] {
 private let OPERATOR_KINDS = Set(getKindRange("op_57", "op_119"))
 private let INFIX_KINDS = Set(getKindRange("op_1", "op_119"))
 private let POSTFIX_KINDS = Set(getKindRange("op_57", "op_70"))
-private let FIELD_NAME_KINDS: Set<Int> = Set(
-  getKindRange("ACTION", "EXCEPT") + [getKind("EXTENDS")] + getKindRange("IF", "SF")
-    + [getKind("STATE")] + getKindRange("THEN", "WITH") + [getKind("US")]
-    + getKindRange("op_112", "op_116"))
+private let FIELD_NAME_KINDS: Set<Int> = {
+  var kinds = Set<Int>()
+  kinds.formUnion(getKindRange("ACTION", "EXCEPT"))
+  kinds.insert(getKind("EXTENDS"))
+  kinds.formUnion(getKindRange("IF", "SF"))
+  kinds.insert(getKind("STATE"))
+  kinds.formUnion(getKindRange("THEN", "WITH"))
+  kinds.insert(getKind("US"))
+  kinds.formUnion(getKindRange("op_112", "op_116"))
+  return kinds
+}()
 
 enum SanyParseErrorTables {
   static let canonicalOperators: [String: SanyOperator] = [
