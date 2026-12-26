@@ -17,6 +17,7 @@ extension Expression {
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
   private static let maximumDepth = 60_000
+<<<<<<< HEAD
 #if os(macOS)
   private let stackLimit = UInt(bitPattern: pthread_get_stackaddr_np(pthread_self()))
     - UInt(pthread_get_stacksize_np(pthread_self()))
@@ -32,6 +33,9 @@ final class Evaluator {
     return true
 #endif
   }
+=======
+  var coverage: Coverage?
+>>>>>>> ea6ffce (Report TLC module coverage with -coverage)
 
   /// The expressions around the first error, from the outermost, while tracing.
   private(set) var trace: [Location] = []
@@ -195,6 +199,7 @@ final class Evaluator {
     _ expression: Expression, _ context: Context? = nil, _ state: State? = nil,
     _ next: State? = nil, _ control: Control = []
   ) throws -> Value {
+    if let coverage { coverage.count(expression) }
     if let value = expression.value { return value }
     return try nest(expression.location) {
       try evaluateNode(expression, context, state, next, control)
@@ -612,10 +617,12 @@ final class Evaluator {
       return .filtered(
         FilteredSet(
           bound: bound, base: domain,
-          closure: Closure(self, predicate, context, state, next, control)))
+          closure: Closure(self, predicate, context, state, next, control),
+          expression: expression))
     }
     var elements: [Value] = []
-    for element in try domain.enumerate() {
+    let domainElements = try domain.enumerate()
+    for element in domainElements {
       var extended = context
       if bound.isTuple {
         guard let tuple = try element.toTuple() else {

@@ -14,6 +14,8 @@ public struct CheckOptions {
   public var dumpDotSnapshot = false
   public var lnCheck = "default"
   public var diffTrace = false
+  /// TLC's `-coverage`, in minutes. Nil disables coverage counting.
+  public var coverage: Int?
 
   public init() {}
 }
@@ -46,6 +48,8 @@ final class Checker {
   private var outDegrees: [Int: Int] = [:]
   private var level = 1
   private var graphEdges: [(from: Int, to: Int, action: Action)] = []
+  private let coverage: Coverage?
+  private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
   init(_ specification: Specification, _ options: CheckOptions, _ reporter: Reporter, specName: String? = nil) {
     self.specName = specName
@@ -53,6 +57,100 @@ final class Checker {
     evaluator = specification.evaluator
     self.options = options
     self.reporter = reporter
+    if options.coverage != nil {
+      let coverage = Coverage(module: specification.module)
+      self.coverage = coverage
+      evaluator.coverage = coverage
+      registerCoverage(coverage)
+    } else {
+      coverage = nil
+    }
+  }
+
+  private func coverageLabel(
+    name: String, definition: OperatorDefinition?, expression: Expression
+  ) -> String {
+    guard let definition else { return "Action \(expression.location.description)" }
+    let head = definitionHead(definition) ?? definition.location
+    let body = definition.body.location
+    if expression.location != body {
+      let location = expression.location
+      return "\(definition.name) \(head.description) (\(location.beginLine) \(location.beginColumn) \(location.endLine) \(location.endColumn))"
+    }
+    return "\(definition.name) \(head.description)"
+  }
+
+  private func definitionHead(_ definition: OperatorDefinition) -> Location? {
+    for symbol in specification.module.definitions where symbol.definition === definition {
+      return symbol.location
+    }
+    return nil
+  }
+
+  private func relationLabel(name: String, definition: OperatorDefinition?) -> String {
+    if let definition {
+      let head = definitionHead(definition) ?? definition.location
+      return "\(definition.name) \(head.description)"
+    }
+    return name
+  }
+
+  private func registerCoverage(_ coverage: Coverage) {
+    func add(
+      _ kind: CoverageKind, _ label: String, _ expression: Expression,
+      definition: OperatorDefinition? = nil, predicate: Location? = nil
+    ) {
+      let node = coverage.addRelation(
+        kind: kind, label: label, expression: expression, predicateLocation: predicate)
+      coverageNodes[kind, default: [:]][ObjectIdentifier(expression)] = node
+    }
+    for action in specification.initial {
+      add(
+        .initial,
+        coverageLabel(
+          name: action.definition?.name ?? "Init", definition: action.definition,
+          expression: action.expression),
+        action.expression, definition: action.definition)
+    }
+    for action in specification.actions {
+      add(
+        .next,
+        coverageLabel(
+          name: action.definition?.name ?? "Next", definition: action.definition,
+          expression: action.expression),
+        action.expression, definition: action.definition)
+    }
+    func propertyLabel(_ name: String, _ action: Action) -> String {
+      if let definition = action.definition {
+        return relationLabel(name: name, definition: definition)
+      }
+      return "Action \(action.expression.location.description)"
+    }
+    for (name, action) in specification.invariants {
+      add(.invariant, propertyLabel(name, action), action.expression)
+    }
+    for (name, action) in specification.impliedActions {
+      add(.implied, propertyLabel(name, action), action.expression)
+    }
+    for (name, action) in specification.impliedInitials {
+      add(.implied, propertyLabel(name, action), action.expression)
+    }
+    for definition in specification.actionConstraints {
+      add(
+        .constraint,
+        relationLabel(name: definition.name, definition: definition), definition.body,
+        definition: definition)
+    }
+    for definition in specification.constraints {
+      add(
+        .constraint,
+        relationLabel(name: definition.name, definition: definition), definition.body,
+        definition: definition)
+    }
+  }
+
+  private func coverageNode(_ kind: CoverageKind, _ expression: Expression) -> Int? {
+    coverageNodes[kind]?[ObjectIdentifier(expression)]
   }
 
   /// Returns the code of the error found, or 0.
@@ -152,7 +250,12 @@ final class Checker {
     if result == 0, let code = checkPostconditions() { result = code }
     if result == 0, let code = checkPossible() { result = code }
     writeStateDump()
-    if result == 0 { reportSuccess() } else { reportSummary() }
+    if result == 0 {
+      reportSuccess()
+    } else {
+      reportCoverage()
+      reportSummary()
+    }
     return result
   }
 
@@ -241,7 +344,12 @@ final class Checker {
   }
 
   private func isInModel(_ state: State) throws -> Bool {
-    try specification.constraints.allSatisfy { try holds(Action($0.body, nil, $0), state) }
+    try specification.constraints.allSatisfy { definition in
+      if let coverage, let node = coverageNode(.constraint, definition.body) {
+        coverage.tree.add(secondary: 1, to: node)
+      }
+      return try holds(Action(definition.body, nil, definition), state)
+    }
   }
 
   private func describe(_ state: State) -> String {
@@ -286,6 +394,11 @@ final class Checker {
       specification.initial, variableCount: specification.module.variables.count
     ) { state in
       self.generatedCount += 1
+      if let coverage = self.coverage, let action = self.specification.initial.first,
+        let node = self.coverageNode(.initial, action.expression)
+      {
+        coverage.tree.add(primary: 1, to: node)
+      }
       self.failedInitialState = state
       try self.addInitialState(state, forcesChecks: forcesChecks)
       self.failedInitialState = nil
@@ -383,6 +496,9 @@ final class Checker {
       try evaluator.forEachSuccessor(of: current.state, action) { state in
         hasSuccessor = true
         if !isRepeat { self.generatedCount += 1 }
+        if let coverage = self.coverage, let node = self.coverageNode(.next, action.expression) {
+          coverage.tree.add(primary: 1, to: node)
+        }
         track((state, action))
         guard state.isComplete else {
           self.reportIncomplete(state, action)
@@ -405,8 +521,11 @@ final class Checker {
     var isUnseen = true
     let inModel = try evaluator.withOwnTrace {
       try isInModel(state)
-        && specification.actionConstraints.allSatisfy {
-          try holds(Action($0.body, nil, $0), current.state, state)
+        && specification.actionConstraints.allSatisfy { definition in
+          if let coverage, let node = coverageNode(.constraint, definition.body) {
+            coverage.tree.add(secondary: 1, to: node)
+          }
+          return try holds(Action(definition.body, nil, definition), current.state, state)
         }
     }
     var newIndex: Int?
@@ -426,6 +545,9 @@ final class Checker {
     }
     if inModel && isUnseen {
       level = max(level, current.level + 1)
+      if let coverage = coverage, let node = coverageNode(.next, action.expression) {
+        coverage.tree.add(secondary: 1, to: node)
+      }
     }
     if isUnseen {
       try check(
@@ -437,6 +559,10 @@ final class Checker {
       violation: Code.actionPropertyViolatedBehavior, failure: Code.actionPropertyEvaluationFailed)
     if newIndex != nil {
       let added = entries.count
+      if let coverage = coverage {
+        coverage.variables.record(
+          state, parent: current.state, variables: specification.module.variables)
+      }
       entries.append(
         Entry(state: state, predecessor: index, action: action, level: current.level + 1))
       if liveChecker != nil { transitions.append([LiveStep(added, nil)]) }
@@ -723,6 +849,7 @@ final class Checker {
       Code.success, .none,
       Reporter.successParameters(
         distinct: entries.count, generated: generatedCount, fingerprints: Array(seen.keys)))
+    reportCoverage()
     reportSummary()
     let degrees = outDegrees.keys.sorted()
     guard let minimum = degrees.first, let maximum = degrees.last else { return }
@@ -736,6 +863,12 @@ final class Checker {
     reporter.report(Code.stateGraphOutdegree, .none, [
       String(minimum), String((total + count / 2) / count), String(percentile), String(maximum),
     ])
+  }
+
+  private func reportCoverage() {
+    guard let coverage else { return }
+    let report = coverage.report(variableOrder: Array(specification.module.variables.indices))
+    CoverageOutputFormatter(timestamp: Reporter.timestamp).write(report, to: reporter)
   }
 
   private func reportSummary() {

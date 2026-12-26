@@ -340,6 +340,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       guard let text = take() else { throw reject("Error: coverage report interval required.") }
       if let error = intervalFlag("coverage", "", "Error: An integer for coverage report interval required.", {
         state.coverage = $0
+        state.options.coverage = Int($0)
       })(text) { throw error }
     case "-checkpoint":
       guard let text = take() else { throw reject("Error: checkpoint interval required.") }

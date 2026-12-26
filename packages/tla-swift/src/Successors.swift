@@ -61,6 +61,7 @@ private final class Solver {
   private let current: State?
   private let solution: State
   private let emit: (State) throws -> Bool
+  private var countedFormulas: [Expression] = []
 
   init(
     _ evaluator: Evaluator, _ mode: Mode, _ current: State?, _ solution: State,
@@ -83,8 +84,24 @@ private final class Solver {
     try evaluator.evaluate(expression, context, state, next, control.union(extra))
   }
 
+  private func adjustConditionCount(_ formula: Expression, _ value: Value) {
+    guard let coverage = evaluator.coverage, let node = coverage.tree.node(for: formula) else {
+      return
+    }
+    if case .bool(false) = value, formula.operation != .equal {
+      coverage.tree.add(primary: -1, to: node)
+    } else if case .bool(true) = value, formula.operation == .equal {
+      coverage.tree.add(primary: 1, to: node)
+    }
+  }
+
   private func proceed(_ pending: PendingFormula?) throws -> Bool {
-    guard let pending else { return try emit(solution.copy()) }
+    guard let pending else {
+      if let coverage = evaluator.coverage {
+        for formula in countedFormulas { coverage.count(formula) }
+      }
+      return try emit(solution.copy())
+    }
     switch pending.kind {
     case .formula: return try solve(pending.expression, pending.context, pending.rest)
     case .conjunct:
@@ -217,12 +234,18 @@ private final class Solver {
     case .equal, .isIn, .isSubset:
       return try solveAssignment(formula, context, pending)
     case .angleAction where mode != .initial:
+      countedFormulas.append(formula)
+      defer { countedFormulas.removeLast() }
       return try solve(
         arguments[0], context, PendingFormula(arguments[1], context, .changed, pending))
     case .squareAction where mode != .initial:
+      countedFormulas.append(formula)
+      defer { countedFormulas.removeLast() }
       return try solve(arguments[0], context, pending)
         && solveUnchanged(arguments[1], context, pending)
     case .unchanged where mode != .initial:
+      countedFormulas.append(formula)
+      defer { countedFormulas.removeLast() }
       return try solveUnchanged(arguments[0], context, pending)
     case .compose: throw EvaluationError(Evaluator.composeMessage)
     case .numeral, .decimal, .string, .at, .operatorArgument:
@@ -269,6 +292,7 @@ private final class Solver {
       }
     }
     let value = try evaluate(formula, context)
+    adjustConditionCount(formula, value)
     if mode == .initial, case .bool = value {
     } else if mode == .initial {
       throw EvaluationError(
@@ -297,7 +321,9 @@ private final class Solver {
       default: break
       }
     }
-    return try check(try evaluate(formula, context), formula, pending)
+    let value = try evaluate(formula, context)
+    adjustConditionCount(formula, value)
+    return try check(value, formula, pending)
   }
 
   private func solveFunctionApply(
@@ -345,23 +371,48 @@ private final class Solver {
       ? evaluator.findVariable(target, context)
       : evaluator.findPrimedVariable(target, context, stopsAtBranch: mode == .enabled)
     guard let variable, variable.index >= 0 else {
-      guard case .bool(true) = try evaluate(formula, context) else { return true }
+      let value = try evaluate(formula, context)
+      adjustConditionCount(formula, value)
+      guard case .bool(true) = value else { return true }
       return try proceed(pending)
     }
     let existing = solution[variable]
     let right = try evaluate(formula.arguments[1], context)
     if formula.operation == .equal {
-      guard let existing else { return try assign(right, to: variable, pending) }
-      return try existing.isEqual(to: right) ? proceed(pending) : true
+      guard let existing else {
+        evaluator.coverage?.count(formula)
+        return try assign(right, to: variable, pending)
+      }
+      if try existing.isEqual(to: right) {
+        evaluator.coverage?.count(formula)
+        return try proceed(pending)
+      }
+      return true
     }
     let domain = formula.operation == .isSubset ? Value.powerset(Powerset(right)) : right
-    if let existing { return try domain.contains(existing) ? proceed(pending) : true }
+    if let existing {
+      if try domain.contains(existing) {
+        evaluator.coverage?.count(formula)
+        return try proceed(pending)
+      }
+      return true
+    }
     guard domain.isEnumerable else {
       throw EvaluationError(
         mode == .enabled
           ? "The right side of \\IN is not enumerable.\n\(formula.location)"
           : "In computing \(mode.rawValue), the right side of \\IN is not enumerable.\n\(formula.location)"
       )
+    }
+    if let coverage = evaluator.coverage {
+      if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
+        coverage.charge(formula.arguments[1], set.elements.count + 1)
+      }
+      let counted = try domain.forEachElement { element in
+        coverage.count(formula)
+        return try assign(element, to: variable, pending)
+      }
+      return counted
     }
     return try domain.forEachElement { try assign($0, to: variable, pending) }
   }

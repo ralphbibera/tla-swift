@@ -136,15 +136,20 @@ final class FilteredSet {
   let bound: Bound
   let base: Value
   let closure: Closure
+  let expression: Expression?
   fileprivate(set) var cache: EnumeratedSet?
 
-  init(bound: Bound, base: Value, closure: Closure) {
+  init(bound: Bound, base: Value, closure: Closure, expression: Expression? = nil) {
     self.bound = bound
     self.base = base
     self.closure = closure
+    self.expression = expression
   }
 
   func accepts(_ element: Value) throws -> Bool {
+    if let expression {
+      closure.evaluator.coverage?.charge(expression, 2)
+    }
     var context = closure.context
     if bound.isTuple {
       guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count else {
