@@ -339,17 +339,10 @@ final class Checker {
       } catch {
         return reportLiveError(error)
       }
-<<<<<<< HEAD
-      if let code = checkPostconditions() {
-        result = code
-      } else if let code = continuedViolation {
-        result = code
-      }
-=======
->>>>>>> 52d7ebf (feat(cli): port postconditions, terse, view, max set size and SANY warnings)
     }
     let postconditionCode = checkPostconditions()
     if result == 0, let code = postconditionCode { result = code }
+    if result == 0, let code = continuedViolation { result = code }
     if result == 0, let code = checkPossible() { result = code }
     if result == 0 {
       reportSuccess()
@@ -486,7 +479,7 @@ final class Checker {
 
   private func describeBase(_ state: State) -> String {
     let fields = stateFields(state)
-    let prefix = fields.count == 1 ? "" : "/\ "
+    let prefix = fields.count == 1 ? "" : "/\\ "
     return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
   }
 
@@ -651,10 +644,6 @@ final class Checker {
         let node = self.coverageNode(.initial, action.expression)
       {
         coverage.tree.add(primary: 1, to: node)
-      }
-      if self.generatedCount > 1 && self.generatedCount & (self.generatedCount - 1) == 0 {
-        self.reporter.report(
-          Code.computingInitProgress, .none, [String(self.generatedCount)])
       }
       self.failedInitialState = state
       try self.addInitialState(state, forcesChecks: forcesChecks)

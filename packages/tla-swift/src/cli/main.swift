@@ -717,8 +717,8 @@ private func run() -> Int32 {
       configuration = text
     }
     let directory = module.deletingLastPathComponent()
-    parsed.options.runtimeInvariants = parsed.invariants
-    parsed.options.postConditions = parsed.postConditions
+    options.runtimeInvariants = parsed.invariants
+    options.postConditions = parsed.postConditions
     return ModelChecker.run(
       module: base.lastPathComponent, config: configuration, options: options,
       reporter: reporter
