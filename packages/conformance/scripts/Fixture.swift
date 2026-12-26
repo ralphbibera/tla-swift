@@ -115,6 +115,7 @@ struct Replay {
   let config: String
   let args: [String]
   let includes: [String]
+  let isExitOnly: Bool
   let exitCode: Int32
   let transcript: String?
   let files: [(String, String?)]
@@ -180,7 +181,8 @@ func replays(in file: URL) throws -> [Replay] {
     }
     return try Replay(
       context: name, source: module, config: config + metadata.scalar("config"),
-      args: metadata.list("args"), includes: metadata.list("includes"), exitCode: code,
+      args: metadata.list("args"), includes: metadata.list("includes"),
+      isExitOnly: flags.contains("exit-only"), exitCode: code,
       transcript: flags.contains("exit-only") ? nil : expected.scalar("transcript"),
       files: try expected.mapping("files") ?? [])
   }

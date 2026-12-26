@@ -1,13 +1,14 @@
 import Foundation
 
 let usage =
-  "Usage: conformance [--tla PATH] [--filter TEXT] [--limit N] [--timeout SECONDS] [FILE|DIRECTORY ...]"
+  "Usage: conformance [--tla PATH] [--filter TEXT] [--limit N] [--timeout SECONDS] [--jobs N] [FILE|DIRECTORY ...]"
 
-struct Options {
+struct Options: @unchecked Sendable {
   var executable = URL(fileURLWithPath: ".build/debug/tla")
   var filter = ""
   var limit = Int.max
   var timeout = 30
+  var jobs = ProcessInfo.processInfo.activeProcessorCount
   var roots: [URL] = []
 
   init() throws {
@@ -29,6 +30,7 @@ struct Options {
       case "--tla": executable = URL(fileURLWithPath: try value())
       case "--limit": limit = try positive()
       case "--timeout": timeout = try positive()
+      case "--jobs": jobs = try positive()
       default:
         guard !arg.hasPrefix("-") else { throw ReplayError("Unknown option: \(arg)") }
         roots.append(URL(fileURLWithPath: arg))
@@ -73,11 +75,21 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
     to: directory.appendingPathComponent(file.lastPathComponent), atomically: true, encoding: .utf8)
   try replay.config.write(
     to: directory.appendingPathComponent(config), atomically: true, encoding: .utf8)
+  let metadataDirectory = directory.appendingPathComponent(".meta")
+  try FileManager.default.createDirectory(at: metadataDirectory, withIntermediateDirectories: true)
   let process = Process()
   process.currentDirectoryURL = directory
   process.executableURL = options.executable
   let configArgs = replay.args.contains("-config") ? [] : ["-config", config]
-  process.arguments = ["-tool"] + replay.args + configArgs + [file.lastPathComponent]
+  var arguments: [String] = replay.isExitOnly ? [] : ["-tool"]
+  arguments += [
+    "-workers", "1", "-fp", "0", "-seed", "4", "-lncheck", "final", "-noGenerateSpecTE",
+  ]
+  arguments += ["-metadir", metadataDirectory.path]
+  arguments += replay.args
+  arguments += configArgs
+  arguments.append(file.lastPathComponent)
+  process.arguments = arguments
   let pipe = Pipe()
   process.standardOutput = pipe
   try process.run()
@@ -129,31 +141,89 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   }
 }
 
+struct ReplayJob: @unchecked Sendable {
+  let file: URL
+  let replay: Replay?
+  let label: String
+  let parseError: String?
+}
+
+final class OutcomeStore: @unchecked Sendable {
+  private let lock = NSLock()
+  private var outcomes: [String] = []
+
+  init(count: Int) {
+    outcomes = Array(repeating: "", count: count)
+  }
+
+  func set(_ outcome: String, at index: Int) {
+    lock.lock()
+    outcomes[index] = outcome
+    lock.unlock()
+  }
+
+  func all() -> [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    return outcomes
+  }
+}
+
+func outcome(for job: ReplayJob, options: Options) -> String {
+  guard let replay = job.replay else { return "FAIL \(job.label): \(job.parseError ?? "")" }
+  do {
+    try check(replay, file: job.file, options: options)
+    return "PASS \(job.label)"
+  } catch {
+    return "FAIL \(job.label): \(error)"
+  }
+}
+
 do {
   let options = try Options()
-  var passed = 0
-  var failed = 0
-  files: for file in try options.roots.flatMap(options.files) {
-    if passed + failed >= options.limit { break }
+  var jobs: [ReplayJob] = []
+  roots: for file in try options.roots.flatMap(options.files) {
+    if jobs.count >= options.limit { break }
     do {
       for replay in try replays(in: file) {
-        if passed + failed >= options.limit { break files }
-        let label = "\(file.path) [\(replay.context)]"
-        do {
-          try check(replay, file: file, options: options)
-          print("PASS \(label)")
-          passed += 1
-        } catch {
-          print("FAIL \(label): \(error)")
-          failed += 1
-        }
+        if jobs.count >= options.limit { break roots }
+        jobs.append(
+          ReplayJob(
+            file: file, replay: replay, label: "\(file.path) [\(replay.context)]",
+            parseError: nil))
       }
     } catch {
-      print("FAIL \(file.path): \(error)")
-      failed += 1
+      jobs.append(ReplayJob(file: file, replay: nil, label: file.path, parseError: "\(error)"))
     }
   }
-  guard passed + failed > 0 else { throw ReplayError("No recorded TLC tests selected") }
+  guard !jobs.isEmpty else { throw ReplayError("No recorded TLC tests selected") }
+  let outcomes = OutcomeStore(count: jobs.count)
+  if options.jobs == 1 {
+    for (index, job) in jobs.enumerated() {
+      outcomes.set(outcome(for: job, options: options), at: index)
+    }
+  } else {
+    let queue = DispatchQueue(label: "conformance", attributes: .concurrent)
+    let group = DispatchGroup()
+    let semaphore = DispatchSemaphore(value: options.jobs)
+    for (index, job) in jobs.enumerated() {
+      semaphore.wait()
+      group.enter()
+      queue.async {
+        let result = outcome(for: job, options: options)
+        outcomes.set(result, at: index)
+        semaphore.signal()
+        group.leave()
+      }
+    }
+    group.wait()
+  }
+  var passed = 0
+  var failed = 0
+  for line in outcomes.all() {
+    print(line)
+    if line.hasPrefix("PASS ") { passed += 1 } else { failed += 1 }
+  }
   print("\(passed) passed, \(failed) failed")
   exit(failed == 0 ? 0 : 1)
 } catch {
