@@ -266,7 +266,7 @@ final class ModelCheckerTests: XCTestCase {
       Init == x = 0
       Next == x' = (x + 1) % 3
       Inv == x = 0
-      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", options: options)
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12, options: options)
     XCTAssertEqual(output.components(separatedBy: "Invariant Inv is violated.").count - 1, 2)
     assertSummary(output, generated: 4, distinct: 3, depth: 3)
   }
