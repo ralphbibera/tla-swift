@@ -11,9 +11,10 @@ extension Expression {
 
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
-  private static let maximumDepth = 10_000
+  private var stackStart: UInt?
   private func hasStackRoom() -> Bool {
-    guard let start = LargeStackThread.startAddress else { return true }
+    if stackStart == nil { stackStart = LargeStackThread.startAddress }
+    guard let start = stackStart else { return true }
     var marker = 0
     let address = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
     guard address <= start else { return true }
@@ -172,7 +173,7 @@ final class Evaluator {
   func nest<Result>(_ location: Location, _ body: () throws -> Result) throws -> Result {
     depth += 1
     defer { depth -= 1 }
-    guard depth < Self.maximumDepth, hasStackRoom() else { throw StackOverflow() }
+    guard hasStackRoom() else { throw StackOverflow() }
     guard isTracing else { return try body() }
     if !isTraceFrozen { trace.append(location) }
     do {
@@ -247,9 +248,6 @@ final class Evaluator {
       return try operation.apply(
         builtinArguments(expression, context, state, next, control), control: control)
     case .lazy(let lazy):
-      guard next != nil else {
-        return try evaluate(lazy.expression, lazy.context, state, nil, control)
-      }
       return try lazy.evaluate(self, state, next, control)
     case .symbol(let found):
       guard let definition = found.definition else { break }

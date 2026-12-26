@@ -132,29 +132,62 @@ final class Context {
   let symbol: Symbol?
   let binding: Binding?
   let next: Context?
+  private let definitionNext: Context?
+  private let variableNext: Context?
 
   init(_ symbol: Symbol, _ binding: Binding, _ next: Context?) {
     self.symbol = symbol
     self.binding = binding
     self.next = next
+    definitionNext = next?.definitionStart
+    variableNext = next?.variableStart
   }
 
   private init(branch next: Context?) {
     symbol = nil
     binding = nil
     self.next = next
+    definitionNext = next?.definitionStart
+    variableNext = next?.variableStart
+  }
+
+  private var definitionStart: Context? {
+    symbol?.kind == .definition ? self : definitionNext
+  }
+
+  private var variableStart: Context? {
+    symbol == nil || symbol?.kind == .variable ? self : variableNext
   }
 
   static func branch(_ context: Context?) -> Context { Context(branch: context) }
 
   func lookup(_ symbol: Symbol, stopsAtBranch: Bool = false) -> Binding? {
-    var current: Context? = self
-    while let context = current {
-      if context.symbol === symbol { return context.binding }
-      if stopsAtBranch && context.symbol == nil { return nil }
-      current = context.next
+    switch symbol.kind {
+    case .definition:
+      var current = symbol.kind == .definition && self.symbol?.kind == .definition
+        ? self : definitionNext
+      while let context = current {
+        if context.symbol === symbol { return context.binding }
+        current = context.definitionNext
+      }
+      return nil
+    case .variable:
+      var current = self.symbol == nil || self.symbol?.kind == .variable ? self : variableNext
+      while let context = current {
+        if context.symbol === symbol { return context.binding }
+        if stopsAtBranch && context.symbol == nil { return nil }
+        current = context.variableNext
+      }
+      return nil
+    default:
+      var current: Context? = self
+      while let context = current {
+        if context.symbol === symbol { return context.binding }
+        if stopsAtBranch && context.symbol == nil { return nil }
+        current = context.next
+      }
+      return nil
     }
-    return nil
   }
 }
 
