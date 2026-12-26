@@ -172,6 +172,17 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
   }
 }
 
+/// An exported function that was left out because a parameter type has no finite value list.
+public struct ContractSkippedFunction: Equatable {
+  public let name: String
+  public let reason: String
+
+  public init(_ name: String, reason: String) {
+    self.name = name
+    self.reason = reason
+  }
+}
+
 /// A formal action parameter and the finite set of values it ranges over.
 public struct ContractActionParameter {
   public let name: String
@@ -308,6 +319,8 @@ public struct Contract {
   public let externalModules: [String: String]
   public let configExtras: [String]
   public let modelValues: [String]
+  public let skippedFunctions: [ContractSkippedFunction]
+  public let exportedFunctionCount: Int
   public var checksDeadlock: Bool
 
   public init(
@@ -318,7 +331,9 @@ public struct Contract {
     properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
     view: ContractView? = nil, symmetricSets: [[String]] = [],
     refinements: [ContractRefinement] = [], externalModules: [String: String] = [:],
-    configExtras: [String] = [], modelValues: [String] = [], checksDeadlock: Bool = true
+    configExtras: [String] = [], modelValues: [String] = [],
+    skippedFunctions: [ContractSkippedFunction] = [], exportedFunctionCount: Int = 0,
+    checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
@@ -335,6 +350,8 @@ public struct Contract {
     self.externalModules = externalModules
     self.configExtras = configExtras
     self.modelValues = modelValues
+    self.skippedFunctions = skippedFunctions
+    self.exportedFunctionCount = exportedFunctionCount
     self.checksDeadlock = checksDeadlock
   }
 

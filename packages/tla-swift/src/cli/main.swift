@@ -580,6 +580,20 @@ private func describe(_ error: ContractError) -> String {
 private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporter) -> Int32 {
   do {
     let contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
+    if !contract.skippedFunctions.isEmpty {
+      for skipped in contract.skippedFunctions {
+        print("TLA-swift calls no \(skipped.name): \(skipped.reason)")
+      }
+      let checked = contract.exportedFunctionCount - contract.skippedFunctions.count
+      let file = URL(fileURLWithPath: path).lastPathComponent
+      if checked == 0 {
+        print(
+          "TLA-swift can't check any function that \(file) exports: the lines above say why it calls none of them")
+        return 75
+      }
+      print(
+        "TLA-swift checks \(checked) of the \(contract.exportedFunctionCount) functions that \(file) exports: the lines above say why it calls none of the others")
+    }
     return try contract.check(reporter: reporter, options: options)
   } catch let error as SwiftSourceError {
     fail("\(path):\(error.line):\(error.column): \(error.message)")

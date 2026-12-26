@@ -142,7 +142,20 @@ The average outdegree of the complete state graph is 1 (minimum is 0, the maximu
 
 ## Types TLA-ts can't list
 
-Not supported yet. TLA-swift rejects a type it cannot give a finite domain to when it compiles the file, instead of skipping the function; every type in the table above has a domain.
+When an exported action takes a parameter whose type has no finite list of values, TLA-swift skips that action and checks the rest of the file:
+
+```swift
+var count: Int = 0
+func good() { if count < 3 { count += 1 } }
+func bad(value: Double) { count = 0 }
+```
+
+```text
+TLA-swift calls no bad: its parameter 'value' takes values TLA-swift can't list: unsupported type 'Double'
+TLA-swift checks 1 of the 2 functions that Skip.swift exports: the lines above say why it calls none of the others
+```
+
+The run still checks `good` and exits with status 0. A file where every function is skipped exits with status 75.
 
 ## Narrower bounds
 

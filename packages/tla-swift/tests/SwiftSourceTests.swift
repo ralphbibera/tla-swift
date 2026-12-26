@@ -862,6 +862,30 @@ final class SwiftSourceTests: XCTestCase {
       line: 3, column: 3, message: "for loop bounds must be constant integer expressions")
   }
 
+  func testSkipsFunctionsWithUnlistableParameterTypes() throws {
+    let source = """
+      var count: Int = 0
+      func good() { if count < 3 { count += 1 } }
+      func bad(value: Double) { count = 0 }
+      """
+    let (contract, status, transcript, moduleText) = try check(source, module: "Skips")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertEqual(contract.skippedFunctions.map(\.name), ["bad"])
+    XCTAssertTrue(
+      contract.skippedFunctions[0].reason.contains("parameter 'value'"),
+      contract.skippedFunctions[0].reason)
+    XCTAssertTrue(contract.skippedFunctions[0].reason.contains("Double"))
+    XCTAssertFalse(moduleText.contains("bad"))
+
+    let allSkipped = """
+      var count: Int = 0
+      func bad(value: Double) { count = 0 }
+      """
+    let allContract = try SwiftSourceCompiler.compile(source: allSkipped, moduleName: "AllSkipped")
+    XCTAssertEqual(allContract.skippedFunctions.count, 1)
+    XCTAssertEqual(allContract.exportedFunctionCount, 1)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

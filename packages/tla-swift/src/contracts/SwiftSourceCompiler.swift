@@ -49,8 +49,13 @@ public enum SwiftSourceCompiler {
     guard let name = moduleName, !name.isEmpty else {
       throw SwiftSourceError("missing module name", line: 1, column: 1)
     }
-    let contract = try build(program: program, moduleName: name, sourceDirectory: sourceDirectory)
-    _ = try contract.translate()
+    let contract = try build(
+      program: program, moduleName: name, sourceDirectory: sourceDirectory)
+    if !(contract.actions.isEmpty && !contract.skippedFunctions.isEmpty
+      && contract.skippedFunctions.count == contract.exportedFunctionCount)
+    {
+      _ = try contract.translate()
+    }
     return contract
   }
 
@@ -170,6 +175,7 @@ public enum SwiftSourceCompiler {
       }
       leadsToTargets.insert(target)
     }
+    var skippedFunctions: [ContractSkippedFunction] = []
     var usedNames = variableNames
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
@@ -433,6 +439,22 @@ public enum SwiftSourceCompiler {
           }
         }
       } else if function.returnType == nil {
+        var unlistable: String?
+        for parameter in function.parameters {
+          do {
+            _ = try domain(
+              of: parameter.type, in: program, line: function.line, column: function.column)
+          } catch let error as SwiftSourceError {
+            unlistable =
+              "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
+            break
+          }
+        }
+        if let unlistable {
+          skippedFunctions.append(
+            ContractSkippedFunction(function.name, reason: unlistable))
+          continue
+        }
         let action = try compileAction(
           function, statements: function.body, initialEnvironment: initialEnvironment,
           program: program)
@@ -470,7 +492,8 @@ public enum SwiftSourceCompiler {
       properties: properties, fairness: fairness, view: view,
       symmetricSets: symmetricEnums.map(\.cases), refinements: refinements,
       externalModules: externalModules, configExtras: configExtras,
-      modelValues: sortedModelValues, checksDeadlock: false)
+      modelValues: sortedModelValues, skippedFunctions: skippedFunctions,
+      exportedFunctionCount: exportedFunctions.count, checksDeadlock: false)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
