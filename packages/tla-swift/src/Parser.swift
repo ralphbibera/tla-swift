@@ -507,8 +507,9 @@ struct Parser {
           reduce()
         } else {
           throw SyntaxError(
-            message: "Precedence conflict between ops \(top.name) and \(name)", line: token.line,
-            column: token.column)
+            message:
+              "  Precedence conflict between ops \(top.name) in block \(top.location) and \(name).",
+            line: token.line, column: token.column)
         }
       }
     }
@@ -570,12 +571,14 @@ struct Parser {
       let name = token.text == "-." ? "" : Operators.canonical(token.text)
       guard let info = Operators.table[name], info.fixity == .infix else { break }
       try reduceOperators(before: info, named: name)
-      operators.append(PendingOperator(name: name, info: info, location: locate(token)))
+      let pending = PendingOperator(name: name, info: info, location: locate(token))
+      operators.append(pending)
       index += 1
       if info.low > 120, token.kind == .symbol, token.text == "-" {
         throw SyntaxError(
-          message: "Precedence conflict between ops \(name) and -.", line: token.line,
-          column: token.column)
+          message:
+            "  Precedence conflict between ops \(name) in block \(pending.location) and -..",
+          line: token.line, column: token.column)
       }
     }
     while !operators.isEmpty { reduce() }
