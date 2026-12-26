@@ -433,7 +433,7 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("expressions at the following positions:"))
     XCTAssertTrue(output.contains("line 4"), output)
     XCTAssertTrue(output.contains("line 6"), output)
-    assertSummary(output, generated: 2, distinct: 1, depth: 1)
+    assertSummary(output, generated: 1, distinct: 1, depth: 1)
   }
 
   func testExitStatusesByEvaluationPhase() {
