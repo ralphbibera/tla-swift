@@ -310,7 +310,7 @@ enum MessageCatalog {
     Code.fpValueAlreadyOnDisk: "DiskFPSet.mergeNewEntries: %1% is already on disk.\n",
     Code.moduleValueJavaMethodOverrideLoaded: "Loading %1% operator override from %2% with signature: %3%.",
     Code.moduleArgumentError: "The %1% argument of %2% should be a %3%, but instead it is:\n%4%",
-    Code.argumentMismatch: "Argument mismatch in operator application.\n%1%",
+    Code.argumentMismatch: "Argument mismatch in operator application.%1%",
     Code.parsingFailed2: "Parsing or semantic analysis failed.%1%",
     Code.tooMnyPossibleStates: "Too many possible next states for the last state in the trace.",
     Code.errorReplacingModules: """

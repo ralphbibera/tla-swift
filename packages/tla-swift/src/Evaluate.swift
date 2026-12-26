@@ -531,7 +531,7 @@ final class Evaluator {
     _ control: Control, _ body: (Context?) throws -> Bool
   ) throws -> Bool {
     var lists: [[Value]] = []
-    var targets: [(symbols: [Symbol], isTuple: Bool)] = []
+    var targets: [(symbols: [Symbol], isTuple: Bool, patternLocation: Location)] = []
     for bound in expression.bounds {
       let domain = try evaluate(bound.domain!, context, state, next, control)
       guard domain.isEnumerable else {
@@ -544,13 +544,14 @@ final class Evaluator {
         throw EvaluationError(domain.nonEnumerableMessage(describedAt: description))
       }
       let elements = try domain.enumerateNormalized()
+      let patternLocation = bound.names.first?.location ?? .unknown
       if bound.isTuple {
         lists.append(elements)
-        targets.append((bound.symbols, true))
+        targets.append((bound.symbols, true, patternLocation))
       } else {
         for symbol in bound.symbols {
           lists.append(elements)
-          targets.append(([symbol], false))
+          targets.append(([symbol], false, patternLocation))
         }
       }
     }
@@ -562,9 +563,7 @@ final class Evaluator {
         if target.isTuple {
           guard let tuple = try value.toTuple(), tuple.elements.count == target.symbols.count
           else {
-            throw EvaluationError(
-              "Attempted to check if the value:\n\(value.printed)\nis an element of a set of \(target.symbols.count)-tuples."
-            )
+            throw EvaluationError(Code.argumentMismatch, [target.patternLocation.description])
           }
           for (symbol, element) in zip(target.symbols, tuple.elements) {
             extended = Context(symbol, .value(element), extended)
@@ -671,7 +670,7 @@ final class Evaluator {
       for index in stride(from: 0, to: arguments.count, by: 2) {
         let isChosen = try boolean(index) {
           EvaluationError(
-            "A non-boolean expression (\($0.kindDescription)) was used as a condition of a CASE. \($0.printed)"
+            "A non-boolean expression (\($0.kindDescription)) was used as a condition of a CASE. \(describeNode(arguments[index]))"
           )
         }
         if isChosen { return try value(index + 1) }
@@ -951,9 +950,29 @@ extension Value {
           universally (\\A) or existentially (\\E) quantify over \(printed), because this would require checking an
           infinite number of cases. Note that TLC handles set membership like T \\subseteq \(set.name) for any finite set T.
           """
+      case .sequences:
+        return """
+          TLC encountered the non-enumerable quantifier bound
+          \(printed)
+          \(location)
+          In TLA+, Seq(S) represents the set of all finite sequences whose elements come from the set S. Even when S
+          is a finite set, the number of possible sequences in Seq(S) is unbounded because sequences can have any
+          finite length (e.g., length 0, 1, 2, and so on). As a result, TLC cannot evaluate expressions that
+          universally (\\A) or existentially (\\E) quantify over \(printed), because this would require checking an
+          infinite number of cases. Note that for a finite set of sequences s, TLC handles s \\subseteq Seq(S).
+          See https://explain.tlapl.us/seq-unenumerable for additional details.
+          """
       default: break
       }
     }
     return "TLC encountered a non-enumerable quantifier bound\n\(printed).\n\(location)"
   }
+}
+
+
+private func describeNode(_ expression: Expression) -> String {
+  if expression.operation == .numeral || expression.operation == .decimal {
+    return expression.text
+  }
+  return expression.location.description
 }
