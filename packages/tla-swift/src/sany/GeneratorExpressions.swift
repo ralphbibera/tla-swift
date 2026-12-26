@@ -501,7 +501,7 @@ private func generateExcept(
       generation, name: "$Pair", operands: [.expr(.opAppl(sequence))], location: specLocation)
     generation.exceptSpecStack.append(pair)
     generation.exceptStack.append(exceptNode)
-    pair.operands.append(.expr(generateExpression(generation, update.value)))
+    pair.operands.append(.some(.expr(generateExpression(generation, update.value))))
     generation.exceptSpecStack.removeLast()
     generation.exceptStack.removeLast()
     operands.append(.expr(.opAppl(pair)))

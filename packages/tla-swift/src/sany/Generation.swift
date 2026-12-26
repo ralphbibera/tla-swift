@@ -208,6 +208,20 @@ func locationFromSyntax(_ location: SyntaxSourceLocation) -> SanyLocation {
     endLine: location.line, endColumn: location.column)
 }
 
+
+func getOperandSpan(_ file: SourceFile, _ expression: SyntaxExpression) -> TokenSpan {
+  let range: SourceRange?
+  if let source = expression.location.range {
+    range = SourceRange(
+      module: source.module,
+      start: SourcePosition(line: source.start.line, column: source.start.column),
+      end: SourcePosition(line: source.end.line, column: source.end.column))
+  } else {
+    range = nil
+  }
+  return getParenthesizedSpan(file, getExpressionSpan(file, range))
+}
+
 func getLocation(_ file: SourceFile?, _ expression: SyntaxExpression) -> SanyLocation {
   locationFromSyntax(expression.location)
 }

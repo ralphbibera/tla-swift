@@ -68,13 +68,19 @@ func generateLet(_ generation: ModuleGeneration, _ expression: SyntaxExpression)
       case .recursive(let declarations):
         processRecursive(generation, declarations)
       case .instance(let instance):
-        processModuleDefinition(generation, instance, &opDefs, &instances)
+        var optionalDefinitions: [AnyDefNode]? = opDefs
+        var optionalInstances: [InstanceNode]? = instances
+        processModuleDefinition(generation, instance, &optionalDefinitions, &optionalInstances)
+        opDefs = optionalDefinitions ?? []
+        instances = optionalInstances ?? []
       case .definition(let definition):
+        var optionalDefinitions: [AnyDefNode]? = opDefs
         if definition.kind == .function {
-          processFunction(generation, definition, &opDefs)
+          processFunction(generation, definition, &optionalDefinitions)
         } else {
-          processOperator(generation, definition, &opDefs)
+          processOperator(generation, definition, &optionalDefinitions)
         }
+        opDefs = optionalDefinitions ?? []
       }
     }
     checkForUndefinedRecursiveOps(generation)
