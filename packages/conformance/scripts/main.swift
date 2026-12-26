@@ -110,7 +110,7 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   for (path, expected) in replay.files {
     let file = directory.appendingPathComponent(path)
     let actual: String?
-    if !manager.fileExists(atPath: file.path) {
+    if !FileManager.default.fileExists(atPath: file.path) {
       actual = nil
     } else if path.hasSuffix(".bin") {
       actual = (try? Data(contentsOf: file)).map(decodeValueFile)

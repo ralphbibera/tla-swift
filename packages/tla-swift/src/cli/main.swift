@@ -435,6 +435,9 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         state.options.dumpDotColorize = dumpOptions.contains(where: { $0.lowercased() == "colorize" })
         state.options.dumpDotActionLabels = dumpOptions.contains(where: { $0.lowercased() == "actionlabels" })
         state.options.dumpDotSnapshot = dumpOptions.contains(where: { $0.lowercased() == "snapshot" })
+        state.options.dumpDotConstrained = dumpOptions.contains(where: { $0.lowercased() == "constrained" })
+        state.options.dumpDotStuttering = dumpOptions.contains(where: { $0.lowercased() == "stuttering" })
+        state.options.dumpDotStrict = dumpOptions.contains(where: { $0.lowercased() == "strict" })
       }
     case let traceFlag where traceFlag.lowercased() == "-loadtrace" || traceFlag.lowercased() == "-dumptrace":
       let name = traceFlag.lowercased() == "-loadtrace" ? "-loadTrace" : "-dumpTrace"

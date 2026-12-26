@@ -12,6 +12,9 @@ public struct CheckOptions {
   public var dumpDotColorize = false
   public var dumpDotActionLabels = false
   public var dumpDotSnapshot = false
+  public var dumpDotConstrained = false
+  public var dumpDotStuttering = false
+  public var dumpDotStrict = false
   public var lnCheck = "default"
   public var diffTrace = false
   /// TLC's `-coverage`, in minutes. Nil disables coverage counting.
@@ -27,6 +30,7 @@ final class Checker {
     let predecessor: Int?
     let action: Action?
     let level: Int
+    let fingerprint: UInt64
   }
 
   /// Ends the search after the error is already reported.
@@ -47,7 +51,7 @@ final class Checker {
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var level = 1
-  private var graphEdges: [(from: Int, to: Int, action: Action)] = []
+  private var stateWriter: StateWriter?
   private let coverage: Coverage?
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
@@ -164,6 +168,22 @@ final class Checker {
 
   /// Returns the code of the error found, or 0.
   func run() -> Int {
+    if let path = options.dumpPath {
+      var dump = StateDump(path: path)
+      dump.dot = options.dumpIsDot
+      dump.colorize = options.dumpDotColorize
+      dump.actionLabels = options.dumpDotActionLabels
+      dump.snapshot = options.dumpDotSnapshot
+      dump.constrained = options.dumpDotConstrained
+      dump.stuttering = options.dumpDotStuttering
+      dump.strict = options.dumpDotStrict
+      dump.isDiffTrace = options.diffTrace
+      stateWriter = try? createStateWriter(
+        dump: dump,
+        writeFile: { path, data in try data.write(to: URL(fileURLWithPath: path)) },
+        version: .master)
+    }
+    defer { try? stateWriter?.close() }
     let live: Liveness?
     do {
       live = specification.impliedTemporals.isEmpty
@@ -281,7 +301,6 @@ final class Checker {
       if let code = checkPostconditions() { result = code }
     }
     if result == 0, let code = checkPossible() { result = code }
-    writeStateDump()
     if result == 0 {
       reportSuccess()
     } else {
@@ -456,8 +475,10 @@ final class Checker {
       if !isSeen {
         seen[fingerprint] = entries.count
         let index = entries.count
-        entries.append(Entry(state: state, predecessor: nil, action: nil, level: 1))
+        entries.append(
+          Entry(state: state, predecessor: nil, action: nil, level: 1, fingerprint: fingerprint))
         if liveChecker != nil { transitions.append([LiveStep(index, nil)]) }
+        try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
       }
     }
     guard !isSeen || forcesChecks else { return }
@@ -566,9 +587,11 @@ final class Checker {
     }
     var newIndex: Int?
     var targetIndex: Int?
+    var successorFingerprint: UInt64?
     if inModel {
       let fingerprint = try specification.fingerprint(
         of: state, polynomialIndex: options.fingerprintPolynomial)
+      successorFingerprint = fingerprint
       isUnseen = seen[fingerprint] == nil
       if isUnseen {
         newIndex = entries.count
@@ -577,6 +600,12 @@ final class Checker {
       targetIndex = seen[fingerprint]
       if !transitions.isEmpty, let target = targetIndex, target != index {
         transitions[index].append(LiveStep(target, action))
+      }
+      if let fingerprintValue = successorFingerprint {
+        try stateWriter?.writeSuccessor(
+          graphState(current.state, fingerprint: current.fingerprint, level: current.level),
+          graphState(state, fingerprint: fingerprintValue, level: current.level + 1),
+          isSeen: !isUnseen, action: GraphAction(action))
       }
     }
     if inModel && isUnseen {
@@ -600,12 +629,32 @@ final class Checker {
           state, parent: current.state, variables: specification.module.variables)
       }
       entries.append(
-        Entry(state: state, predecessor: index, action: action, level: current.level + 1))
+        Entry(
+          state: state, predecessor: index, action: action, level: current.level + 1,
+          fingerprint: successorFingerprint ?? 0))
       if liveChecker != nil { transitions.append([LiveStep(added, nil)]) }
     }
-    if let targetIndex {
-      graphEdges.append((from: index, to: targetIndex, action: action))
-    }
+  }
+
+  private func graphRecord(for state: State) -> GraphRecord {
+    specification.module.variables.map { ($0.name, state[$0]) }
+  }
+
+  private func graphAlias(for state: State) -> GraphRecord? {
+    guard let alias = specification.alias,
+      let value = try? evaluator.evaluate(alias.body, nil, state, nil, []),
+      let record = try? value.toRecord()
+    else { return nil }
+    record.normalize()
+    guard !record.names.isEmpty else { return nil }
+    return zip(record.names, record.values).map { ($0.text, $1) }
+  }
+
+  private func graphState(_ state: State, fingerprint: UInt64, level: Int) -> GraphState {
+    GraphState(
+      level: level, getFingerprint: { fingerprint },
+      getRecord: { self.graphRecord(for: state) },
+      getAlias: { self.graphAlias(for: state) })
   }
 
   private func check(
@@ -799,89 +848,6 @@ final class Checker {
         reporter.error(Code.general, [Self.describe(error)])
       }
     }
-  }
-
-  private func writeStateDump() {
-    guard let path = options.dumpPath else { return }
-    let text: String
-    if options.dumpIsDot {
-      text = dotStateDump()
-    } else {
-      var lines: [String] = []
-      for (index, entry) in entries.enumerated() {
-        lines.append("State \(index + 1):\n" + describe(entry.state))
-      }
-      text = lines.joined(separator: "\n")
-    }
-    try? text.write(toFile: path, atomically: true, encoding: .utf8)
-    if options.dumpIsDot && options.dumpDotSnapshot {
-      let snapshot = path.hasSuffix(".dot")
-        ? String(path.dropLast(4)) + "_snapshot.dot" : path + "_snapshot.dot"
-      try? text.write(toFile: snapshot, atomically: true, encoding: .utf8)
-    }
-  }
-
-  private func dotStateDump() -> String {
-    var lines: [String] = []
-    lines.append("strict digraph DiskGraph {")
-    lines.append("node [shape=box,style=rounded]")
-    if options.dumpDotColorize {
-      lines.append("edge [colorscheme=\"paired12\"]")
-    }
-    lines.append("nodesep=0.35;")
-    lines.append("subgraph cluster_graph {")
-    lines.append("color=\"white\";")
-    var fingerprints: [Int64] = []
-    for entry in entries {
-      let fingerprint = try? specification.fingerprint(
-        of: entry.state, polynomialIndex: options.fingerprintPolynomial)
-      fingerprints.append(Int64(bitPattern: fingerprint ?? 0))
-    }
-    func label(_ index: Int) -> String {
-      let text = describe(entries[index].state)
-      return text.hasSuffix("\n") ? String(text.dropLast()) : text
-    }
-    if let first = fingerprints.first {
-      lines.append("\(first) [label=\"\(label(0))\",style = filled]")
-    }
-    var colors: [String: Int] = [:]
-    var nextColor = 1
-    for edge in graphEdges {
-      let name = edge.action.definition?.name ?? "UnnamedAction"
-      var color = "black"
-      if options.dumpDotColorize {
-        if let existing = colors[name] {
-          color = String(existing)
-        } else {
-          nextColor += 1
-          colors[name] = nextColor
-          color = String(nextColor)
-        }
-      }
-      let edgeLabel = options.dumpDotActionLabels ? name : ""
-      lines.append(
-        "\(fingerprints[edge.from]) -> \(fingerprints[edge.to]) [label=\"\(edgeLabel)\",color=\"\(color)\",fontcolor=\"\(color)\"];")
-      if entries[edge.to].predecessor == edge.from && entries[edge.to].action != nil,
-        !lines.contains(where: { $0.hasPrefix("\(fingerprints[edge.to]) [label=") })
-      {
-        lines.append(
-          "\(fingerprints[edge.to]) [label=\"\(label(edge.to))\",tooltip=\"\(label(edge.to))\"];")
-      }
-    }
-    for (index, entry) in entries.enumerated() {
-      if entry.action == nil { continue }
-      let prefix = "\(fingerprints[index]) [label="
-      if !lines.contains(where: { $0.hasPrefix(prefix) }) {
-        lines.append(
-          "\(fingerprints[index]) [label=\"\(label(index))\",tooltip=\"\(label(index))\"];")
-      }
-    }
-    for fingerprint in fingerprints {
-      lines.append("{rank = same; \(fingerprint);}")
-    }
-    lines.append("}")
-    lines.append("}")
-    return lines.joined(separator: "\n")
   }
 
   private func reportSuccess() {
