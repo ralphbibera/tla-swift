@@ -12,6 +12,8 @@ final class Module {
   var theorems: [(name: String, symbol: Symbol)] = []
   var extended: Set<String> = []
   var dependencies: [String: Module] = [:]
+  var instanceLimits: [Symbol: Level] = [:]
+  var hasNonconstantTheorem = false
 
   init(name: String) { self.name = name }
 
@@ -65,6 +67,8 @@ final class Resolver {
   private var moduleName = ""
   private var dependencies: [String: Module] = [:]
   private var hasExceptBase = false
+  private var statements: [(Expression, Location, Bool)] = []
+  private var instances: [(Module, [(symbol: Symbol, expression: Expression)], Location)] = []
 
   private static let constants: [String: Value] = [
     "TRUE": .bool(true), "FALSE": .bool(false),
@@ -84,6 +88,8 @@ final class Resolver {
       let extended = try scope.findModule(name.name) ?? loader.load(name.name, at: name.location)
       if scope.findModule(name.name) == nil { dependencies[extended.name] = extended }
       module.extended.formUnion(extended.extended.union([extended.name]))
+      module.instanceLimits.merge(extended.instanceLimits, uniquingKeysWith: min)
+      module.hasNonconstantTheorem = module.hasNonconstantTheorem || extended.hasNonconstantTheorem
       for symbol in extended.symbols where symbol.definition?.isLocal != true {
         guard scope.symbols[symbol.name] !== symbol else { continue }
         try declare(symbol, isInherited: true)
@@ -98,6 +104,16 @@ final class Resolver {
     }
     for unit in syntax.units { try resolve(unit, in: module) }
     module.dependencies = dependencies
+    let levels = LevelChecker()
+    try levels.check(module.definitions)
+    for (expression, location, assumption) in statements {
+      try levels.check(expression, at: location, assumption: assumption)
+      if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+    }
+    for (source, substitutions, location) in instances {
+      let limits = try levels.check(source, substitutions: substitutions, at: location)
+      module.instanceLimits.merge(limits, uniquingKeysWith: min)
+    }
     for (index, variable) in module.variables.enumerated() { variable.index = index }
     return module
   }
@@ -145,11 +161,13 @@ final class Resolver {
       }
     case .assumption(let name, let expression, let isAxiom, let location):
       try resolve(expression)
+      statements.append((expression, location, true))
       module.assumptions.append((name?.name, expression, isAxiom))
       if let name { try declareNamed(name, expression, location) }
     case .theorem(let name, let expression, let location):
       guard let expression else { return }
       try resolve(expression)
+      statements.append((expression, location, false))
       if let name {
         try declareNamed(name, expression, location)
         module.theorems.append((name.name, scope.symbols[name.name]!))
@@ -307,7 +325,6 @@ final class Resolver {
         let expression = Expression(
           symbol.arity > 0 ? .operatorArgument : .apply, at: syntax.location)
         expression.symbol = own
-        expression.level = getLevel(own)
         substitutions.append((symbol, expression))
       } else {
         throw SemanticError(
@@ -315,6 +332,7 @@ final class Resolver {
           location: syntax.location)
       }
     }
+    instances.append((module, substitutions, syntax.location))
     return module.definitions.compactMap { symbol in
       guard let definition = symbol.definition, !definition.isLocal else { return nil }
       if prefix.isEmpty, substitutions.isEmpty, !isLocal { return symbol }
@@ -324,11 +342,6 @@ final class Resolver {
       } else {
         body = Expression(.substitution, [definition.body], at: definition.body.location)
         body.substitutions = substitutions
-        let hasState = !module.variables.isEmpty
-        body.level = max(
-          definition.body.level == .state && hasState ? .constant : definition.body.level,
-          substitutions.map(\.expression.level).max() ?? .constant)
-        if definition.body.level == .constant, module.constants.isEmpty { body.level = .constant }
       }
       let created = OperatorDefinition(
         name: prefix + definition.name, parameters: parameters + definition.parameters, body: body,
@@ -344,14 +357,6 @@ final class Resolver {
       result.instanceSource = symbol
       if parameters.isEmpty { result.replacement = symbol.replacement }
       return result
-    }
-  }
-
-  private func getLevel(_ symbol: Symbol) -> Level {
-    switch symbol.kind {
-    case .variable: return .state
-    case .definition: return symbol.definition?.body.level ?? .constant
-    default: return .constant
     }
   }
 
@@ -398,7 +403,6 @@ final class Resolver {
         }
         try resolve(expression.arguments[0])
       }
-      expression.level = expression.arguments[0].level
       return
     case .except: return try resolveExcept(expression)
     default: break
@@ -415,23 +419,6 @@ final class Resolver {
       }
     }
     if let other = expression.other { try resolve(other) }
-    updateLevel(expression)
-  }
-
-  private func updateLevel(_ expression: Expression) {
-    var level = expression.arguments.map(\.level).max() ?? .constant
-    for bound in expression.bounds { level = max(level, bound.domain?.level ?? .constant) }
-    level = max(level, expression.other?.level ?? .constant)
-    switch expression.operation {
-    case .prime: level = level == .constant ? .constant : .action
-    case .unchanged, .squareAction, .angleAction, .compose: level = max(level, .action)
-    case .enabled: level = min(level, .state)
-    case .always, .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness,
-      .temporalExists, .temporalForall:
-      level = .temporal
-    default: break
-    }
-    expression.level = level
   }
 
   private func parseNumeral(_ expression: Expression) throws -> Value {
@@ -468,25 +455,20 @@ final class Resolver {
     expression.operation = .operatorArgument
     expression.symbol = symbol
     expression.bounds = []
-    expression.level = body.level
   }
 
   private func resolveExcept(_ expression: Expression) throws {
     try resolve(expression.arguments[0])
-    var level = expression.arguments[0].level
     let hadBase = hasExceptBase
     defer { hasExceptBase = hadBase }
     for update in expression.updates {
       hasExceptBase = hadBase
       for key in update.path {
         try resolve(key)
-        level = max(level, key.level)
       }
       hasExceptBase = true
       try resolve(update.value)
-      level = max(level, update.value.level)
     }
-    expression.level = level
   }
 
   private func asArgument(_ expression: Expression, for parameter: Symbol) -> Expression {
@@ -514,7 +496,6 @@ final class Resolver {
     for argument in arguments { try resolve(argument) }
     expression.operation = .apply
     expression.symbol = symbol
-    expression.level = max(getLevel(symbol), arguments.map(\.level).max() ?? .constant)
     guard symbol.arity == arguments.count else {
       if arguments.isEmpty {
         expression.operation = .operatorArgument
