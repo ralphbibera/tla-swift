@@ -433,7 +433,7 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("expressions at the following positions:"))
     XCTAssertTrue(output.contains("line 4"), output)
     XCTAssertTrue(output.contains("line 6"), output)
-    assertSummary(output, generated: 1, distinct: 1, depth: 1)
+    assertSummary(output, generated: 2, distinct: 1, depth: 1)
   }
 
   func testExitStatusesByEvaluationPhase() {
@@ -636,5 +636,59 @@ final class ModelCheckerTests: XCTestCase {
       Next == UNCHANGED x
       """, status: 75)
     XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
+  }
+
+  func testLazyValueReevaluatesArgumentReadingVariableInAnotherState() throws {
+    let variable = Symbol("x", .variable, at: .unknown)
+    variable.index = 0
+    let expression = Expression(.apply, [], at: .unknown)
+    expression.symbol = variable
+    let lazy = LazyValue(expression, nil)
+    let evaluator = Evaluator()
+    let first = State(count: 1)
+    first.assign(.integer(1), to: variable)
+    let second = State(count: 1)
+    second.assign(.integer(2), to: variable)
+
+    let firstValue = try lazy.evaluate(evaluator, first, nil, [])
+    guard case .integer(let firstInteger) = firstValue else {
+      return XCTFail("expected an integer")
+    }
+    XCTAssertEqual(firstInteger, 1)
+    let secondValue = try lazy.evaluate(evaluator, second, nil, [])
+    guard case .integer(let secondInteger) = secondValue else {
+      return XCTFail("expected an integer")
+    }
+    XCTAssertEqual(secondInteger, 2)
+  }
+
+  func testLazyLetReadingTLCGetIsNotCachedAfterRegisterChange() {
+    let output = check(
+      #"""
+      ASSUME
+        /\ TLCSet(1, 1)
+        /\ LET v == TLCGet(1)
+           IN /\ v = 1
+              /\ TLCSet(1, 2)
+              /\ v = 2
+      Init == x = 0
+      Next == UNCHANGED x
+      """#)
+    assertSummary(output, generated: 2, distinct: 1, depth: 1)
+  }
+
+  func testLazyLetUsingRandomElementIsNotCached() {
+    var options = CheckOptions()
+    options.seed = 3
+    let output = check(
+      #"""
+      ASSUME
+        LET v == RandomElement({1, 2, 3, 4, 5})
+        IN /\ v = 4
+           /\ v = 1
+      Init == x = 0
+      Next == UNCHANGED x
+      """#, options: options)
+    assertSummary(output, generated: 2, distinct: 1, depth: 1)
   }
 }

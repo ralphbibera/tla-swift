@@ -419,10 +419,12 @@ enum StandardModules {
 
   private static let randomization: [String: Entry] = [
     "RandomSubset": value("RandomSubset", 2) { arguments in
-      try CheckSession.current.randomization.randomSubset(arguments[0], arguments[1])
+      CheckSession.current.dynamicVersion &+= 1
+      return try CheckSession.current.randomization.randomSubset(arguments[0], arguments[1])
     },
     "RandomSetOfSubsets": value("RandomSetOfSubsets", 3) { arguments in
-      try CheckSession.current.randomization.randomSetOfSubsets(
+      CheckSession.current.dynamicVersion &+= 1
+      return try CheckSession.current.randomization.randomSetOfSubsets(
         arguments[0], arguments[1], arguments[2])
     },
   ]
@@ -438,6 +440,7 @@ enum StandardModules {
 
   private static func tlcGet(_ argument: Value) throws -> Value {
     let session = CheckSession.current
+    session.dynamicVersion &+= 1
     func undefined(_ display: String) -> EvaluationError {
       EvaluationError(Code.moduleTlcgetUndefined, [display])
     }
@@ -541,6 +544,7 @@ enum StandardModules {
 
   private static func tlcSet(_ key: Value, _ value: Value) throws -> Value {
     let session = CheckSession.current
+    session.dynamicVersion &+= 1
     if case .integer(let number) = key {
       if number >= 0 {
         session.registers[number] = value
@@ -695,6 +699,7 @@ enum StandardModules {
       return .emptyTuple
     },
     "TLCGetOrDefault": value("TLCGetOrDefault", 2) { arguments in
+      CheckSession.current.dynamicVersion &+= 1
       if case .integer(let number) = arguments[0], number >= 0,
         let stored = CheckSession.current.registers[number]
       {

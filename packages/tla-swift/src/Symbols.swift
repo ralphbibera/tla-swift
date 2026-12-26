@@ -227,8 +227,9 @@ final class LazyValue {
     _ evaluator: Evaluator, _ state: State?, _ next: State?, _ control: Control
   ) throws -> Value {
     if let value = cachedValue(state, next, control) { return value }
+    let version = CheckSession.current.dynamicVersion
     let value = try evaluator.evaluate(expression, context, state, next, control)
-    if isCachable {
+    if isCachable, CheckSession.current.dynamicVersion == version {
       lock.lock()
       cache = Cache(
         value: value, state: state, next: next, stateVersion: state?.version ?? 0,

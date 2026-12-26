@@ -78,6 +78,7 @@ final class CheckSession: @unchecked Sendable {
   var specificationRecord: Value?
   var checkDeadlock = true
   let seed: Int64
+  var dynamicVersion: UInt64 = 0
 
   var expandValues = true
   var userFile: String?
@@ -109,6 +110,7 @@ final class CheckSession: @unchecked Sendable {
   }
 
   func randomElement(_ set: Value) throws -> Value {
+    dynamicVersion &+= 1
     if reseedRandomByState, let state = evalState, let fingerprintState {
       return try randomization.randomElement(set, state: state, fingerprint: fingerprintState)
     }
