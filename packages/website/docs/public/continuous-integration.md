@@ -18,43 +18,41 @@ A run that finds no violation exits with status 0. Every failure has its own sta
 | 151 | A TLA+ configuration could not be read |
 | 255 | A Swift source error, or an evaluation error during the search |
 
-You can see a status in a shell with `$?`. Take a guarded counter as `models/counter.swift`:
+You can see a status in a shell with `$?`. Save a guarded counter as `counter.swift`:
 
 ```swift
+// counter.swift
 var count: Int = 0
-
 func increment() {
-  if count >= 3 { return }
+  if count >= 2 { return }
   count += 1
 }
+```
 
+Run `.build/debug/tla counter.swift`. It exits with status 0:
+
+```text
+Model checking completed. No error has been found.
+3 states generated, 3 distinct states found, 0 states left on queue.
+```
+
+Save an unguarded counter with an invariant as `broken.swift`:
+
+```swift
+// broken.swift
+var count: Int = 0
+func increment() {
+  count += 1
+}
+/// @always
 func small() -> Bool { return count < 3 }
 ```
 
-and an unguarded one as `models/broken.swift`:
+Running `.build/debug/tla broken.swift` exits with status 12:
 
-```swift
-var count: Int = 0
-
-func increment() {
-  count += 1
-}
-
-func small() -> Bool { return count < 3 }
-```
-
-The guarded model exits with status 0:
-
-```shell
-.build/debug/tla models/counter.swift
-echo $?
-```
-
-The unguarded model exits with status 12:
-
-```shell
-.build/debug/tla -noGenerateSpecTE models/broken.swift
-echo $?
+```text
+Error: Invariant small is violated.
+4 states generated, 4 distinct states found, 0 states left on queue.
 ```
 
 [CLI reference](/cli) has the full list of statuses.
@@ -106,9 +104,7 @@ The project has no GitHub Action that checks a pull request against its base or 
 
 ## Keep runs short
 
-The Swift translator gives each scalar state variable a finite domain in the generated model: `Int` is checked over `-3..3`, `Bool` over `BOOLEAN` and `String` over three strings. A model that leaves the domain fails its generated `ModuleTypes` invariant, as an unguarded counter does.
-
-A TLA+ module has no such automatic bound, so a spec with an unbounded integer or sequence can run a long time. If a model's run doesn't finish, bound its state before you add it to the job.
+TLA-swift chooses action parameters and uninitialized state variables from a finite list: `Int` from `-3..3`, `Bool` from `BOOLEAN`, and `String` from three strings. A state variable with an initial value is not limited to that list, so an unguarded counter runs without end. If a model's run doesn't finish, add a guard that bounds its state before you add it to the job.
 
 ## Next step
 

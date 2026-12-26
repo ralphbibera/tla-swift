@@ -25,7 +25,7 @@ import Foundation
 /// from TLA+.
 ///
 /// Generated contracts always set `CHECK_DEADLOCK FALSE`, matching tla-ts models where a
-/// normal final state is not a deadlock, and add a type-domain invariant for state variables.
+/// normal final state is not a deadlock.
 public enum SwiftSourceCompiler {
   /// Compiles a `.swift` file into a `Contract`. The module name comes from the file name.
   public static func compile(file: URL) throws -> Contract {
@@ -269,6 +269,7 @@ public enum SwiftSourceCompiler {
       leadsToTargets.insert(target)
     }
     var skippedFunctions: [ContractSkippedFunction] = []
+    var notes: [String] = []
     var usedNames = variableNames
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
@@ -533,6 +534,8 @@ public enum SwiftSourceCompiler {
         }
       } else if function.returnType == nil {
         var unlistable: String?
+        var parameterRungs: [String: Int] = [:]
+        var argumentLists = 1
         for parameter in function.parameters {
           do {
             _ = try domain(
@@ -542,15 +545,43 @@ public enum SwiftSourceCompiler {
               "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
             break
           }
+          guard let rung = narrowingRung(for: parameter.type, in: program) else {
+            let count = valueCount(of: parameter.type, in: program, rung: 2) ?? 0
+            unlistable =
+              "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(parameter.type.name) isn't finite: it has \(groupedNumber(count)) values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
+            break
+          }
+          parameterRungs[parameter.name] = rung
+          argumentLists = cappedProduct(
+            argumentLists, valueCount(of: parameter.type, in: program, rung: rung) ?? 1)
+        }
+        if unlistable == nil, argumentLists > listLimit {
+          unlistable =
+            "its parameters make \(groupedNumber(argumentLists)) argument lists, more than the 1,000,000 it lists"
         }
         if let unlistable {
           skippedFunctions.append(
             ContractSkippedFunction(function.name, reason: unlistable))
           continue
         }
+        let assumptions = function.parameters.compactMap { parameter -> String? in
+          guard let rung = parameterRungs[parameter.name], rung > 0 else { return nil }
+          return narrowingAssumption(for: parameter.type, in: program, rung: rung)
+        }
+        for assumption in assumptions {
+          if let index = notes.firstIndex(where: {
+            $0.hasPrefix("TLA-swift calls \(function.name) with ")
+          }) {
+            if !notes[index].contains(assumption) {
+              notes[index] += "; \(assumption)"
+            }
+          } else {
+            notes.append("TLA-swift calls \(function.name) with \(assumption)")
+          }
+        }
         let action = try compileAction(
           function, statements: function.body, initialEnvironment: initialEnvironment,
-          program: program)
+          program: program, parameterRungs: parameterRungs)
         actions.append(action)
         switch tagName {
         case "fair":
@@ -567,12 +598,6 @@ public enum SwiftSourceCompiler {
       }
     }
 
-    let domainName = freshName(
-      "ModuleTypes",
-      avoiding: usedNames.union(invariants.keys).union(constraints.keys)
-        .union(actionConstraints.keys).union(properties.map(\.name)))
-    invariants[domainName] = domainInvariant(stateDomains)
-
     let usesNull =
       stateDomains.values.contains(where: { $0.contains("Null") })
       || actions.contains { action in action.parameters.contains { $0.domain.contains("Null") } }
@@ -586,7 +611,7 @@ public enum SwiftSourceCompiler {
       symmetricSets: symmetricEnums.map(\.cases), refinements: refinements,
       externalModules: externalModules, configExtras: configExtras,
       modelValues: sortedModelValues, skippedFunctions: skippedFunctions,
-      exportedFunctionCount: exportedFunctions.count, checksDeadlock: false)
+      exportedFunctionCount: exportedFunctions.count, notes: notes, checksDeadlock: false)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
@@ -697,7 +722,8 @@ public enum SwiftSourceCompiler {
 
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
-    initialEnvironment: Environment, program: SwiftSourceProgram
+    initialEnvironment: Environment, program: SwiftSourceProgram,
+    parameterRungs: [String: Int]
   ) throws -> ContractAction {
     var environment = initialEnvironment
     var actionParameters: [ContractActionParameter] = []
@@ -714,7 +740,8 @@ public enum SwiftSourceCompiler {
           column: function.column)
       }
       let parameterDomain = try domain(
-        of: parameter.type, in: program, line: function.line, column: function.column)
+        of: parameter.type, in: program, line: function.line, column: function.column,
+        rung: parameterRungs[parameter.name] ?? 0)
       actionParameters.append(
         ContractActionParameter(parameter.name, domain: parameterDomain))
       environment.locals[parameter.name] = .variable(parameter.name)
@@ -2459,17 +2486,166 @@ public enum SwiftSourceCompiler {
     return false
   }
 
-  private static func domainInvariant(_ stateDomains: [String: String]) -> ContractExpression {
-    let terms = stateDomains.keys.sorted().map { name in
-      ContractExpression.variable(name).isIn(stateDomains[name]!)
+  private static let listLimit = 1_000_000
+  private static let countCap = 1_000_000_000
+  private static let numberRungs = ["-3..3", "-1..1", "0..1"]
+  private static let arrayLengthRungs = [3, 2, 1]
+
+  private static func cappedProduct(_ lhs: Int, _ rhs: Int) -> Int {
+    guard lhs > 0, rhs > 0 else { return 0 }
+    if lhs > countCap / rhs { return countCap }
+    return min(countCap, lhs * rhs)
+  }
+
+  private static func cappedSum(_ lhs: Int, _ rhs: Int) -> Int {
+    min(countCap, lhs + rhs)
+  }
+
+  private static func cappedPower(_ base: Int, _ exponent: Int) -> Int {
+    if exponent == 0 { return 1 }
+    if base == 0 { return 0 }
+    if base == 1 { return 1 }
+    if exponent >= 30 { return countCap }
+    var result = 1
+    for _ in 0..<exponent { result = cappedProduct(result, base) }
+    return result
+  }
+
+  private static func valueCount(
+    of type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int
+  ) -> Int? {
+    switch type {
+    case .bool:
+      return 2
+    case .int:
+      return [7, 3, 2][rung]
+    case .string:
+      return 3
+    case .optional(let inner):
+      guard let count = valueCount(of: inner, in: program, rung: rung) else { return nil }
+      return cappedSum(count, 1)
+    case .array(let element):
+      guard let count = valueCount(of: element, in: program, rung: rung) else { return nil }
+      let maxLength = arrayLengthRungs[rung]
+      var total = 1
+      var power = 1
+      for _ in 1...maxLength {
+        power = cappedProduct(power, count)
+        total = cappedSum(total, power)
+      }
+      return total
+    case .set(let element):
+      guard let count = valueCount(of: element, in: program, rung: rung) else { return nil }
+      return cappedPower(2, count)
+    case .dictionary(let key, let value):
+      guard let keyCount = valueCount(of: key, in: program, rung: rung),
+        let valueCount = valueCount(of: value, in: program, rung: rung)
+      else { return nil }
+      return cappedPower(cappedSum(1, valueCount), keyCount)
+    case .tuple(let elements):
+      var total = 1
+      for element in elements {
+        guard let count = valueCount(of: element, in: program, rung: rung) else { return nil }
+        total = cappedProduct(total, count)
+      }
+      return total
+    case .labeledTuple(let fields):
+      var total = 1
+      for field in fields {
+        guard let count = valueCount(of: field.type, in: program, rung: rung) else { return nil }
+        total = cappedProduct(total, count)
+      }
+      return total
+    case .named(let name):
+      if let declaration = program.enums.first(where: { $0.name == name }) {
+        return declaration.cases.count
+      }
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        var total = 1
+        for field in declaration.fields {
+          guard let count = valueCount(of: field.type, in: program, rung: rung) else {
+            return nil
+          }
+          total = cappedProduct(total, count)
+        }
+        return total
+      }
+      return nil
     }
-    guard let first = terms.first else { return ContractExpression(booleanLiteral: true) }
-    return terms.dropFirst().reduce(first) { $0 && $1 }
+  }
+
+  private static func narrowingRung(
+    for type: SwiftSourceType, in program: SwiftSourceProgram
+  ) -> Int? {
+    for rung in numberRungs.indices {
+      if let count = valueCount(of: type, in: program, rung: rung), count <= listLimit {
+        return rung
+      }
+    }
+    return nil
+  }
+
+  private static func narrowingAssumption(
+    for type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int
+  ) -> String {
+    let name: String
+    switch type {
+    case .array(.named(let base)):
+      name = base
+    case .named(let base):
+      name = base
+    default:
+      name = type.name
+    }
+    var assumptions = ["numbers in \(name) as \(numberRungs[rung])"]
+    if containsArray(type, in: program, seen: []) {
+      assumptions.append("arrays up to length \(arrayLengthRungs[rung])")
+    }
+    return assumptions.joined(separator: "; ")
+  }
+
+  private static func containsArray(
+    _ type: SwiftSourceType, in program: SwiftSourceProgram, seen: Set<String>
+  ) -> Bool {
+    switch type {
+    case .array:
+      return true
+    case .optional(let inner), .set(let inner):
+      return containsArray(inner, in: program, seen: seen)
+    case .dictionary(let key, let value):
+      return containsArray(key, in: program, seen: seen)
+        || containsArray(value, in: program, seen: seen)
+    case .tuple(let elements):
+      return elements.contains { containsArray($0, in: program, seen: seen) }
+    case .labeledTuple(let fields):
+      return fields.contains { containsArray($0.type, in: program, seen: seen) }
+    case .named(let name):
+      guard !seen.contains(name),
+        let declaration = program.structs.first(where: { $0.name == name })
+      else { return false }
+      var next = seen
+      next.insert(name)
+      return declaration.fields.contains {
+        containsArray($0.type, in: program, seen: next)
+      }
+    case .bool, .int, .string:
+      return false
+    }
+  }
+
+  private static func groupedNumber(_ value: Int) -> String {
+    let digits = String(value)
+    var result = ""
+    for (index, character) in digits.enumerated() {
+      if index > 0, (digits.count - index) % 3 == 0 { result.append(",") }
+      result.append(character)
+    }
+    return result
   }
 
   private static func domain(
     of type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int,
-    avoiding: Set<String> = []
+    avoiding: Set<String> = [], rung: Int = 0
   ) throws -> String {
     let used =
       avoiding
@@ -2482,39 +2658,43 @@ public enum SwiftSourceCompiler {
     case .bool:
       return "BOOLEAN"
     case .int:
-      return "-3..3"
+      return numberRungs[rung]
     case .string:
       return "{\"\", \"a\", \"b\"}"
     case .optional(let inner):
       let value = try domain(
-        of: inner, in: program, line: line, column: column, avoiding: used)
+        of: inner, in: program, line: line, column: column, avoiding: used, rung: rung)
       return "((\(value)) \\cup {Null})"
     case .array(let element):
       let length = freshName("n", avoiding: used)
       let value = try domain(
-        of: element, in: program, line: line, column: column, avoiding: used.union([length]))
-      return "UNION {[1..\(length) -> (\(value))] : \(length) \\in 0..3}"
+        of: element, in: program, line: line, column: column, avoiding: used.union([length]),
+        rung: rung)
+      return "UNION {[1..\(length) -> (\(value))] : \(length) \\in 0..\(arrayLengthRungs[rung])}"
     case .set(let element):
       let value = try domain(
-        of: element, in: program, line: line, column: column, avoiding: used)
+        of: element, in: program, line: line, column: column, avoiding: used, rung: rung)
       return "SUBSET (\(value))"
     case .dictionary(let key, let value):
       let keys = freshName("keys", avoiding: used)
       let keyDomain = try domain(
-        of: key, in: program, line: line, column: column, avoiding: used.union([keys]))
+        of: key, in: program, line: line, column: column, avoiding: used.union([keys]),
+        rung: rung)
       let valueDomain = try domain(
-        of: value, in: program, line: line, column: column, avoiding: used.union([keys]))
+        of: value, in: program, line: line, column: column, avoiding: used.union([keys]),
+        rung: rung)
       return "UNION {[\(keys) -> (\(valueDomain))] : \(keys) \\in SUBSET (\(keyDomain))}"
     case .tuple(let elements):
       let domains = try elements.map {
-        try domain(of: $0, in: program, line: line, column: column, avoiding: used)
+        try domain(
+          of: $0, in: program, line: line, column: column, avoiding: used, rung: rung)
       }
       if domains.isEmpty { return "{<<>>}" }
       return "(" + domains.map { "(\($0))" }.joined(separator: " \\X ") + ")"
     case .labeledTuple(let fields):
       let entries = try fields.map { field -> String in
         let fieldDomain = try domain(
-          of: field.type, in: program, line: line, column: column)
+          of: field.type, in: program, line: line, column: column, rung: rung)
         return "\(field.name) : \(fieldDomain)"
       }
       return "[\(entries.joined(separator: ", "))]"
@@ -2530,7 +2710,7 @@ public enum SwiftSourceCompiler {
         let fields = try declaration.fields.map { field -> String in
           let fieldDomain = try domain(
             of: field.type, in: program, line: field.line, column: field.column,
-            avoiding: used.union(declaration.fields.map(\.name)))
+            avoiding: used.union(declaration.fields.map(\.name)), rung: rung)
           return "\(field.name) : \(fieldDomain)"
         }
         return "[\(fields.joined(separator: ", "))]"

@@ -46,32 +46,29 @@ increment == TRUE /\ count' = (count + 1)
 
 Next == increment
 
-ModuleTypes == (count \in -3..3)
-
 small == (count < 3)
 
 ====
 ```
 
-Pass `-frame` to print the module and its configuration before the check. `SwiftSourceCompiler.translate` from the [API](/api) returns the same strings, and the Swift input rules are in [State and actions](/state-and-actions).
+Pass `-frame` to print this module and its configuration before the check. You can also call `SwiftSourceCompiler.translate` from the [API](/api), or read the file the translator accepts in [State and actions](/state-and-actions).
 
 The matching configuration is:
 
 ```text
 INIT Init
 NEXT Next
-INVARIANT ModuleTypes
 INVARIANT small
 CHECK_DEADLOCK FALSE
 ```
 
-`ModuleTypes` is the range the translator gives each state variable. `Int` becomes `-3..3`, `Bool` becomes `BOOLEAN`, and `String` becomes `{"", "a", "b"}`. The ranges are part of the model, so a state where `count` leaves `-3..3` is reported as a violation of `ModuleTypes`.
+The range list is used only where TLA-swift has to choose a value: action parameters and state variables declared without an initial value. `Int` choices come from `-3..3`, `Bool` from `BOOLEAN`, and `String` from `{"", "a", "b"}`. A state variable with an initial value is not limited to that list; `count` can grow to any `Int32` value, and overflow fails the check.
 
 ## The generated module
 
 The translator has no JavaScript runtime and no heap. Every state variable is an ordinary TLA+ variable, and every Swift action becomes one TLA+ action. `increment` assigns `count + 1` directly; there is no interpreter operator to look up.
 
-The module has one operator per Swift function, helper definitions for integer division and remainder, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the module is 23 lines long.
+The module has one operator per Swift function, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the generated module contains one operator per Swift function and the shared division helpers.
 
 ## Checking the module
 

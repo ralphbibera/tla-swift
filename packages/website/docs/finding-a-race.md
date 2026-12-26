@@ -208,6 +208,63 @@ func dropRight() {
 
 In this model the comparison and the assignment sit in one action, so no other call runs between them. Your real code must give the same guarantee, for example with a conditional update in the database.
 
+Save the fixed model as `DepositFixed.swift`:
+
+```swift
+var balance: Int = 0
+var leftSeen: Int = -1
+var rightSeen: Int = -1
+var leftPending: Bool = false
+var rightPending: Bool = false
+var leftDone: Bool = false
+var rightDone: Bool = false
+
+/// @always
+func countsEveryDeposit() -> Bool {
+  return !(leftDone && rightDone) || balance == 2
+}
+
+func readLeft() {
+  if leftDone || leftPending { return }
+  leftSeen = balance
+  leftPending = true
+}
+
+func readRight() {
+  if rightDone || rightPending { return }
+  rightSeen = balance
+  rightPending = true
+}
+
+func writeLeft() {
+  if !leftPending { return }
+  if balance != leftSeen { return }
+  balance = leftSeen + 1
+  leftPending = false
+  leftDone = true
+}
+
+func dropLeft() {
+  if !leftPending { return }
+  if balance == leftSeen { return }
+  leftPending = false
+}
+
+func writeRight() {
+  if !rightPending { return }
+  if balance != rightSeen { return }
+  balance = rightSeen + 1
+  rightPending = false
+  rightDone = true
+}
+
+func dropRight() {
+  if !rightPending { return }
+  if balance == rightSeen { return }
+  rightPending = false
+}
+```
+
 ## Run the fixed model
 
 ```shell
@@ -291,6 +348,68 @@ func dropRight() {
 ```
 
 The run fails with `Invariant neverTwo is violated` and a 5-state trace that ends at `balance = 2` with both clients done:
+
+Save the full check model as `DepositCheck.swift`:
+
+```swift
+var balance: Int = 0
+var leftSeen: Int = -1
+var rightSeen: Int = -1
+var leftPending: Bool = false
+var rightPending: Bool = false
+var leftDone: Bool = false
+var rightDone: Bool = false
+
+/// @always
+func countsEveryDeposit() -> Bool {
+  return !(leftDone && rightDone) || balance == 2
+}
+
+func readLeft() {
+  if leftDone || leftPending { return }
+  leftSeen = balance
+  leftPending = true
+}
+
+func readRight() {
+  if rightDone || rightPending { return }
+  rightSeen = balance
+  rightPending = true
+}
+
+func writeLeft() {
+  if !leftPending { return }
+  if balance != leftSeen { return }
+  balance = leftSeen + 1
+  leftPending = false
+  leftDone = true
+}
+
+func dropLeft() {
+  if !leftPending { return }
+  if balance == leftSeen { return }
+  leftPending = false
+}
+
+func writeRight() {
+  if !rightPending { return }
+  if balance != rightSeen { return }
+  balance = rightSeen + 1
+  rightPending = false
+  rightDone = true
+}
+
+func dropRight() {
+  if !rightPending { return }
+  if balance == rightSeen { return }
+  rightPending = false
+}
+
+/// @always
+func neverTwo() -> Bool { return balance < 2 }
+```
+
+Running `.build/debug/tla DepositCheck.swift` fails with:
 
 ```text
 Starting... (2026-12-26 22:59:37)

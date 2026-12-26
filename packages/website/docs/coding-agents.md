@@ -28,7 +28,7 @@ The agent runs one command per file, after building the package:
 
 ```shell
 swift build
-.build/debug/tla Counter.swift
+.build/debug/tla counter.swift
 ```
 
 TLA-swift translates the file to TLA+ and model checks it. The translation is an ordinary program and not a model call, so the run itself costs no tokens. The agent spends tokens only to read the output.
@@ -56,13 +56,13 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 15, col 14 to line 15, col 41 of module Counter>
+State 2: <increment line 15, col 14 to line 15, col 41 of module counter>
 count = 1
 
-State 3: <increment line 15, col 14 to line 15, col 41 of module Counter>
+State 3: <increment line 15, col 14 to line 15, col 41 of module counter>
 count = 2
 
-State 4: <increment line 15, col 14 to line 15, col 41 of module Counter>
+State 4: <increment line 15, col 14 to line 15, col 41 of module counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.

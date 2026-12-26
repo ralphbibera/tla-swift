@@ -29,10 +29,9 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(output.module.contains("---- MODULE Counter ----"))
     XCTAssertTrue(output.module.contains("(~(count >= 3))"))
     XCTAssertTrue(output.module.contains("count' = (count + 1)"))
-    XCTAssertTrue(output.module.contains("ModuleTypes =="))
     XCTAssertTrue(output.config.contains("INVARIANT nonNegative"))
     XCTAssertTrue(output.config.contains("INVARIANT atMostThree"))
-    XCTAssertTrue(output.config.contains("INVARIANT ModuleTypes"))
+    XCTAssertFalse(output.config.contains("INVARIANT ModuleTypes"))
     XCTAssertTrue(output.config.contains("CHECK_DEADLOCK FALSE"))
 
     var transcript = ""
@@ -106,9 +105,6 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(output.module.contains("x = (-5)"))
     XCTAssertTrue(output.module.contains("flag = TRUE"))
     XCTAssertTrue(output.module.contains("label = \"ok\""))
-    XCTAssertTrue(output.module.contains("x \\in -3..3"))
-    XCTAssertTrue(output.module.contains("flag \\in BOOLEAN"))
-    XCTAssertTrue(output.module.contains("label \\in {\"\", \"a\", \"b\"}"))
   }
 
   func testRejectsTypeErrorsWithPositions() {
@@ -785,6 +781,7 @@ final class SwiftSourceTests: XCTestCase {
       func add(by amount: Int) {
         count += amount
       }
+      func bounded() -> Bool { return count >= -3 && count <= 3 }
       """
     XCTAssertEqual(try check(failing, module: "ActionParametersFail").1, 12)
   }
@@ -854,6 +851,7 @@ final class SwiftSourceTests: XCTestCase {
       func bad() {
         point.x = 4
       }
+      func bounded() -> Bool { return point.x <= 3 }
       """
     XCTAssertEqual(try check(failing, module: "CompositeStateFails").1, 12)
   }
@@ -962,6 +960,55 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(allContract.exportedFunctionCount, 1)
   }
 
+  func testSkipsFunctionsWithTooManyArgumentLists() throws {
+    let source = """
+      var count: Int = 0
+      func takeThree(a: [Int], b: [Int], c: [Int]) { count = 1 }
+      func good() { count = 2 }
+      """
+    let (contract, status, transcript, _) = try check(source, module: "ArgumentLists")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertEqual(contract.skippedFunctions.map(\.name), ["takeThree"])
+    XCTAssertEqual(
+      contract.skippedFunctions[0].reason,
+      "its parameters make 64,000,000 argument lists, more than the 1,000,000 it lists")
+  }
+
+  func testNarrowsStructParametersWithMoreThanAMillionValues() throws {
+    let source = """
+      struct Span {
+        var a: Int
+        var b: Int
+        var c: Int
+        var d: Int
+        var e: Int
+        var f: Int
+        var g: Int
+        var h: Int
+      }
+      var seen: Int = 0
+      func check(span: Span) { seen = 1 }
+      """
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Narrow")
+    XCTAssertEqual(contract.actions.count, 1)
+    XCTAssertTrue(contract.actions[0].parameters[0].domain.contains("-1..1"))
+    XCTAssertEqual(contract.notes, ["TLA-swift calls check with numbers in Span as -1..1"])
+
+    let fields = (0..<20).map { "  var f\($0): Int" }.joined(separator: "\n")
+    let wide = """
+      struct Wide {
+      \(fields)
+      }
+      var seen: Int = 0
+      func check(wide: Wide) { seen = 1 }
+      """
+    let wideContract = try SwiftSourceCompiler.compile(source: wide, moduleName: "Wide")
+    XCTAssertEqual(wideContract.skippedFunctions.map(\.name), ["check"])
+    XCTAssertEqual(
+      wideContract.skippedFunctions[0].reason,
+      "its parameter 'wide' takes values TLA-swift can't list: Wide isn't finite: it has 1,048,576 values with numbers as 0..1, more than the 1,000,000 TLA-swift lists")
+  }
+
   func testTruncatingDivisionAndOverflow() throws {
     let division = """
       var count: Int = 1
@@ -1008,6 +1055,20 @@ final class SwiftSourceTests: XCTestCase {
     contract.checksDeadlock = true
     transcript = ""
     XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 11, transcript)
+  }
+
+  func testStateIsNotLimitedToInitialDomainList() throws {
+    let source = """
+      var balance: Int = 0
+      func deposit() {
+        if balance >= 5 { return }
+        balance += 1
+      }
+      func atMostFive() -> Bool { return balance <= 5 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "GrowingState")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("6 distinct states found"), transcript)
   }
 
   private func assertError(

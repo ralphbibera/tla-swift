@@ -35,10 +35,9 @@ The program prints:
 
 ```text
 Counter
-["ModuleTypes", "small"]
+["small"]
 INIT Init
 NEXT Next
-INVARIANT ModuleTypes
 INVARIANT small
 CHECK_DEADLOCK FALSE
 

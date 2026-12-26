@@ -593,6 +593,9 @@ private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporte
       print(output.module)
       print(output.config, terminator: "")
     }
+    for note in contract.notes {
+      print(note)
+    }
     if !contract.skippedFunctions.isEmpty {
       for skipped in contract.skippedFunctions {
         print("TLA-swift calls no \(skipped.name): \(skipped.reason)")

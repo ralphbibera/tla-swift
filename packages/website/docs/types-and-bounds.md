@@ -19,7 +19,7 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 | A struct | Every combination of its fields' values | The product of the fields' counts |
 | An enum | Each case | One per case |
 
-A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 for `Int`. State variables are held to their type's values by the generated `ModuleTypes` invariant, so a model that leaves the bounds fails that invariant.
+A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 for `Int`. The list is used where TLA-swift has to choose a value: for every action parameter, and for a state variable declared without an initial value. A state variable with an initial value is not held to the list; actions can assign it any `Int32` value.
 
 ## Collection state uses the same bounds
 
@@ -80,19 +80,23 @@ VARIABLES seen
 
 Init == seen = 0
 
+TlaSwiftDiv(a, b) ==
+  IF b = 0 THEN a \div b
+  ELSE IF ((a < 0) /= (b < 0)) /\ ((a \div b) * b /= a) THEN (a \div b) + 1
+  ELSE a \div b
+
+TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b
+
 takeBoolean(value) == TRUE /\ seen' = 1
 
 takeInt(value) == TRUE /\ seen' = 2
 
 Next == (\E value \in BOOLEAN : takeBoolean(value)) \/ (\E value_2 \in -3..3 : takeInt(value_2))
 
-ModuleTypes == (seen \in -3..3)
-
 ====
 
 INIT Init
 NEXT Next
-INVARIANT ModuleTypes
 CHECK_DEADLOCK FALSE
 ```
 
@@ -119,7 +123,7 @@ func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 Running `.build/debug/tla Wide.swift`, the run now fails in one step:
 
 ```text
-Error: Invariant ModuleTypes is violated.
+Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 /\ alice = 1
@@ -133,7 +137,7 @@ State 2: <transfer(-3) line 15, col 21 to line 15, col 93 of module Wide>
 The depth of the complete state graph search is 2.
 ```
 
-A transfer of -3 takes 3 from bob instead of giving to him. The guard doesn't stop it, because 1 is not less than -3. The run exits with status 12: `alice = 4` is also outside the `Int` bounds, so `ModuleTypes` fails too. A `Bool` parameter never allows this case.
+A transfer of -3 takes 3 from bob instead of giving to him. The guard doesn't stop it, because 1 is not less than -3. The run exits with status 12 because `noOverdraft` is false, not because of the `Int` list: the state variable itself is allowed to hold 4 and -2. A `Bool` parameter never allows this case.
 
 ## Narrow a type with a union of literals
 
@@ -186,7 +190,12 @@ The run still checks `good` and exits with status 0. A file where every function
 
 ## Narrower bounds
 
-Not supported yet. Every parameter gets the full set of values for its type; there is no search mode that narrows the bounds, so a passing run always covers the values in the table above.
+Some parameters make TLA-swift narrow the bounds instead of skipping the function. The run prints a note when it does. A passing run then covers only the narrower values:
+
+- A `struct` with more than 1,000,000 values gets the numbers from -1 to 1 in its fields.
+- A function whose parameters make more than 1,000,000 argument lists is skipped, and the note says how many lists it would need.
+
+Three `[Int]` parameters make 64,000,000 argument lists. Swift has no function types, callbacks, classes or type parameters, so the narrower array and table rules from tla-ts do not arise.
 
 ## Changing the bounds
 

@@ -42,7 +42,7 @@ A `var` without a value starts at every value of its type. This declaration give
 var slot: Int
 ```
 
-Use this form when the code must work from any starting point.
+Use this form when the code must work from any starting point. The type's value list is used only to choose the initial value; once the action runs, a state variable can take any value its code computes.
 
 A top-level `let` is state that cannot be assigned. Saved as `Let2.swift`:
 

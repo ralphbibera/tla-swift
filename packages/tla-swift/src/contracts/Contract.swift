@@ -334,6 +334,7 @@ public struct Contract {
   public let modelValues: [String]
   public let skippedFunctions: [ContractSkippedFunction]
   public let exportedFunctionCount: Int
+  public let notes: [String]
   public var checksDeadlock: Bool
 
   public init(
@@ -346,7 +347,7 @@ public struct Contract {
     refinements: [ContractRefinement] = [], externalModules: [String: String] = [:],
     configExtras: [String] = [], classLimitNames: [String] = [], modelValues: [String] = [],
     skippedFunctions: [ContractSkippedFunction] = [], exportedFunctionCount: Int = 0,
-    checksDeadlock: Bool = true
+    notes: [String] = [], checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
@@ -366,6 +367,7 @@ public struct Contract {
     self.modelValues = modelValues
     self.skippedFunctions = skippedFunctions
     self.exportedFunctionCount = exportedFunctionCount
+    self.notes = notes
     self.checksDeadlock = checksDeadlock
   }
 

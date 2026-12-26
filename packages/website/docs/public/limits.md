@@ -23,7 +23,7 @@ func belowFive() -> Bool { return level < 5 }
 50 states generated, 7 distinct states found, 0 states left on queue.
 ```
 
-The 7 states are the levels from -3 to 3. If the model actually produces a value outside the bounds, the generated `ModuleTypes` invariant fails and the run exits with status 12, so an out-of-range value is reported rather than silently ignored. There is no literal-union type and no flag to widen the range for a parameter yet: an `Int` parameter always takes -3 to 3.
+The 7 states are the levels from -3 to 3 because the parameter and initial value are chosen from the `Int` list. A state variable with an initial value is not limited to that list: if an action computes a value outside it, the state holds that value and the run continues. There is no literal-union type and no flag to widen the range for a parameter yet: an `Int` parameter always takes -3 to 3.
 
 A pass means no violation exists within the values TLA-swift tried. [Types and bounds](/types-and-bounds) lists those values. Keep the boundary values of your code inside the range you model.
 
@@ -65,7 +65,7 @@ Each extra item value and each extra slot multiplies the count. Keep each type a
 
 ## State that never stops growing
 
-A model needs a finite number of states. In TLA-swift the state domains already bound every variable, so an unguarded counter does not run forever; it fails when it leaves the bounds:
+A model needs a finite number of states. Since a state variable with an initial value is not limited to the `-3..3` list, this counter has no finite bound:
 
 ```swift
 var count: Int = 0
@@ -75,38 +75,18 @@ func increment() {
 }
 ```
 
-Run:
+Running `.build/debug/tla endless.swift` computes `count = 0`, then `1`, `2`, `3`, and keeps going; it does not finish on its own. Stop it and give every action that grows the state a guard:
 
-```shell
-.build/debug/tla endless.swift
+```swift
+var count: Int = 0
+
+func increment() {
+  if count >= 3 { return }
+  count += 1
+}
 ```
 
-```text
-Starting... (2026-12-26 21:35:03)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 21:35:03.
-Error: Invariant ModuleTypes is violated.
-Error: The behavior up to this point is:
-State 1: <Initial predicate>
-count = 0
-
-State 2: <increment line 15, col 14 to line 15, col 41 of module endless>
-count = 1
-
-State 3: <increment line 15, col 14 to line 15, col 41 of module endless>
-count = 2
-
-State 4: <increment line 15, col 14 to line 15, col 41 of module endless>
-count = 3
-
-State 5: <increment line 15, col 14 to line 15, col 41 of module endless>
-count = 4
-
-5 states generated, 5 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 5.
-```
-
-Give every action that grows the state a guard, or keep the values within -3..3.
+The guarded model passes with 4 distinct states (`0`, `1`, `2`, `3`).
 
 ## Code TLA-swift doesn't call
 

@@ -80,7 +80,7 @@ Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
 
 A deadlock is a state where no action can run. In the fixed counter, `count = 2` is a deadlock, because the call to `increment` returns early.
 
-TLA-swift doesn't report deadlock for a Swift file: generated configurations set `CHECK_DEADLOCK FALSE`, so the fixed counter passes. There is no flag to turn deadlock checking on for a Swift model yet. A TLA+ module does report deadlock by default; see [Checking TLA+ files](/checking-tla).
+TLA-swift doesn't report deadlock for a Swift file by default: generated configurations set `CHECK_DEADLOCK FALSE`, so the fixed counter passes. Pass `-checkDeadlock` to make a deadlock fail the run. A TLA+ module reports deadlock by default; see [Checking TLA+ files](/checking-tla).
 
 ## Safety and liveness
 

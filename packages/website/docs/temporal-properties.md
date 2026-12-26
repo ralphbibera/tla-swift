@@ -535,7 +535,7 @@ func refinesCounter() -> (count: Int) { return (count: count) }
 Running `.build/debug/tla refines_fail.swift` gives exit status 13 and the error:
 
 ```text
-Error: Action property line 25, col 47 to line 25, col 99 of module refines_fail is violated.
+Error: Action property line 23, col 47 to line 23, col 99 of module refines_fail is violated.
 State 4: <step line 15, col 9 to line 15, col 69 of module refines_fail>
 count = 3
 ```

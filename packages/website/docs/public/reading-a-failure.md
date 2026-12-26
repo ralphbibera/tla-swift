@@ -84,9 +84,8 @@ The first `Error:` line names the function that failed. Its wording tells you th
 | First error line | Meaning |
 | --- | --- |
 | `Invariant stockIsNotNegative is violated.` | The invariant returned `false` in the last state |
-| `Invariant ModuleTypes is violated.` | A state variable left its TLA+ bounds, such as an `Int` outside -3 to 3 |
 | `Temporal property finishes was violated.` | An `@eventually`, `@alwaysEventually`, `@eventuallyAlways` or `@leadsTo` property failed |
-| `Deadlock reached.` | No action can run in the last state. Reported for a `.tla` module by default |
+| `Deadlock reached.` | No action can run in the last state. Reported for a `.tla` module by default and for Swift with `-checkDeadlock` |
 
 ## The trace
 
