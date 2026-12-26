@@ -126,4 +126,23 @@ final class DepthFirstTests: XCTestCase {
     XCTAssertEqual(outcome.exit, 0)
     XCTAssertTrue(outcome.output.contains("Invariant Inv is violated."), outcome.output)
   }
+
+  func testDFIDActualFingerprintProbabilityPrintsRoundedScale() throws {
+    let outcome = try check(
+      "VARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3",
+      maxDepth: 10)
+    XCTAssertEqual(outcome.exit, 0, outcome.output)
+    XCTAssertTrue(
+      outcome.output.contains("based on the actual fingerprints:  val = 3.7E-19"),
+      outcome.output)
+  }
+
+  func testInfiniteRecursionReportsStackOverflowInsteadOfCrashing() throws {
+    let outcome = try check(
+      "VARIABLE x\nRECURSIVE F(_)\nF(n) == F(n + 1)\nInit == x = 0\nNext == x' = F(0)",
+      maxDepth: 3)
+    XCTAssertEqual(outcome.exit, 255, outcome.output)
+    XCTAssertTrue(
+      outcome.output.contains("This was a Java StackOverflowError."), outcome.output)
+  }
 }

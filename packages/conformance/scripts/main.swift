@@ -2,7 +2,6 @@ import Foundation
 
 let usage =
   "Usage: conformance [--tla PATH] [--filter TEXT] [--limit N] [--timeout SECONDS] [FILE|DIRECTORY ...]"
-let manager = FileManager.default
 
 struct Options {
   var executable = URL(fileURLWithPath: ".build/debug/tla")
@@ -36,7 +35,7 @@ struct Options {
       }
     }
     if roots.isEmpty { roots = [URL(fileURLWithPath: "packages/conformance/test/tlc")] }
-    guard manager.isExecutableFile(atPath: executable.path) else {
+    guard FileManager.default.isExecutableFile(atPath: executable.path) else {
       throw ReplayError("Checker not executable: \(executable.path)")
     }
   }
@@ -45,7 +44,7 @@ struct Options {
     let info = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     if info.isSymbolicLink == true { return [] }
     if info.isDirectory == true {
-      return try manager.contentsOfDirectory(
+      return try FileManager.default.contentsOfDirectory(
         at: root, includingPropertiesForKeys: nil,
         options: .skipsHiddenFiles
       ).sorted { $0.path < $1.path }.flatMap(files)
@@ -56,17 +55,17 @@ struct Options {
 }
 
 func check(_ replay: Replay, file: URL, options: Options) throws {
-  let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-  try manager.createDirectory(at: directory, withIntermediateDirectories: false)
-  defer { try? manager.removeItem(at: directory) }
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: directory) }
   for name in replay.includes {
     guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else {
       throw ReplayError("Invalid include path: \(name)")
     }
     let target = directory.appendingPathComponent(name)
-    try manager.createDirectory(
+    try FileManager.default.createDirectory(
       at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try manager.copyItem(
+    try FileManager.default.copyItem(
       at: file.deletingLastPathComponent().appendingPathComponent(name), to: target)
   }
   let config = file.deletingPathExtension().lastPathComponent + ".cfg"

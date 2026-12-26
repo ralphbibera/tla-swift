@@ -561,10 +561,24 @@ final class DepthFirstChecker {
       Code.statsDfid, .none, [String(generatedCount), String(statuses.count)])
   }
 
-  private func pow10(_ exponent: Int) -> UInt128 {
-    var result: UInt128 = 1
-    for _ in 0..<exponent { result *= 10 }
-    return result
+  private func divideScaledPowerOfTen(
+    _ distance: UInt64, _ exponent: Int
+  ) -> (quotient: UInt64, remainder: UInt64) {
+    var quotient: UInt64 = 0
+    var remainder: UInt64 = 0
+    for index in 0...exponent {
+      let digit: UInt64 = index == 0 ? 1 : 0
+      let product = remainder.multipliedFullWidth(by: 10)
+      var low = product.low
+      var high = product.high
+      let added = low.addingReportingOverflow(digit)
+      low = added.partialValue
+      if added.overflow { high += 1 }
+      let division = distance.dividingFullWidth((high: high, low: low))
+      quotient = quotient * 10 + division.quotient
+      remainder = division.remainder
+    }
+    return (quotient, remainder)
   }
 
   private func formatProbability(_ value: Double) -> String {
@@ -633,11 +647,8 @@ final class DepthFirstChecker {
   private func actualProbability(_ distance: UInt64) -> String {
     if distance == 0 { return "0.0" }
     let digits = String(distance).count
-    let scale = pow10(digits + 1)
-    let divisor = UInt128(distance)
-    let quotient = scale / divisor
-    let remainder = scale % divisor
-    let rounded = quotient + (remainder * 2 >= divisor ? 1 : 0)
+    let division = divideScaledPowerOfTen(distance, digits + 1)
+    let rounded = division.quotient + (division.remainder >= distance - division.remainder ? 1 : 0)
     let text = String(rounded)
     let mantissa: String
     let exponent: Int

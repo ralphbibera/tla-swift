@@ -1,3 +1,10 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 extension Expression {
   var booleanErrorMessageDescription: String {
     switch operation {
@@ -10,6 +17,30 @@ extension Expression {
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
   private static let maximumDepth = 60_000
+#if os(macOS)
+  private static let stackLimit = UInt(
+    bitPattern: pthread_get_stackaddr_np(pthread_self()))
+    - UInt(pthread_get_stacksize_np(pthread_self()))
+#elseif os(Linux)
+  private static let stackLimit: UInt = {
+    var attributes = pthread_attr_t()
+    pthread_getattr_np(pthread_self(), &attributes)
+    defer { pthread_attr_destroy(&attributes) }
+    var address: UnsafeMutableRawPointer?
+    var size = 0
+    pthread_attr_getstack(&attributes, &address, &size)
+    return UInt(bitPattern: address) + UInt(size)
+  }()
+#else
+  private static let stackLimit: UInt = 0
+#endif
+
+  private func hasStackRoom() -> Bool {
+    var marker = 0
+    let address = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+    guard Self.stackLimit > 0, address > Self.stackLimit else { return true }
+    return address - Self.stackLimit > 131_072
+  }
 
   /// The expressions around the first error, from the outermost, while tracing.
   private(set) var trace: [Location] = []
@@ -156,7 +187,7 @@ final class Evaluator {
   func nest<Result>(_ location: Location, _ body: () throws -> Result) throws -> Result {
     depth += 1
     defer { depth -= 1 }
-    guard depth < Self.maximumDepth else { throw StackOverflow() }
+    guard depth < Self.maximumDepth, hasStackRoom() else { throw StackOverflow() }
     guard isTracing else { return try body() }
     if !isTraceFrozen { trace.append(location) }
     do {
