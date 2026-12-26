@@ -373,7 +373,11 @@ extension Value {
     case .union, .intersection, .difference, .bigUnion, .filtered:
       return try !forEachElement { _ in false }
         ? false : true
-    case .infinite: return false
+    case .infinite(let set):
+      if case .any = set.kind {
+        throw EvaluationError("Shouldn't call isEmpty() on value \(printed)")
+      }
+      return false
     default: throw EvaluationError("Shouldn't call isEmpty() on value \(printed)")
     }
   }
@@ -587,6 +591,7 @@ extension Value {
   }
 
   private func forEachFunction(_ set: FunctionSet, _ body: (Value) throws -> Bool) throws -> Bool {
+    if try !set.domain.isEmptySet() && set.range.isEmptySet() { return true }
     let count: Int
     let make: ([Value]) -> Value
     if case .interval(let interval) = set.domain {

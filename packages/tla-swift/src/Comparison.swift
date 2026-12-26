@@ -17,7 +17,12 @@ extension Value {
         )
       }
       return false
-    case (.infinite(let set), _): return try set.compare(other) == 0
+    case (.infinite(let set), _):
+      if case .any = set.kind, case .infinite = other {} else if case .any = set.kind {
+        throw EvaluationError(
+          "Attempted to compare overridden value \(printed) with non-overridden value:\n\(other.printed)")
+      }
+      return try set.compare(other) == 0
     case (_, .model(let model)):
       if isFunctionLike || isEnumerable { _ = try normalizedForComparison() }
       guard model.type == nil else {
@@ -176,7 +181,12 @@ extension Value {
         )
       }
       return -1
-    case (.infinite(let set), _): return try set.compare(other)
+    case (.infinite(let set), _):
+      if case .any = set.kind, case .infinite = other {} else if case .any = set.kind {
+        throw EvaluationError(
+          "Attempted to compare overridden value \(printed) with non-overridden value:\n\(other.printed)")
+      }
+      return try set.compare(other)
     case (_, .model(let model)):
       _ = try normalizedForComparison()
       guard model.type == nil else {

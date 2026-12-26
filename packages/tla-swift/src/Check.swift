@@ -217,7 +217,10 @@ final class Checker {
   }
 
   private func reportInitialFailure(_ error: Error) -> Int {
-    if let state = failedInitialState {
+    if let evaluation = error as? EvaluationError, evaluation.isFromModule {
+      reporter.error(Code.general)
+      reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+    } else if let state = failedInitialState {
       reporter.error(Code.initialState, [Self.describe(error), describe(state)])
     } else {
       reporter.error(Code.general, [Self.describe(error)])
@@ -347,7 +350,17 @@ final class Checker {
     if error.isFromModule {
       reporter.error(error.code, error.parameters ?? [])
     } else {
-      reporter.error(Code.general, [error.message])
+      reporter.error(
+        Code.general,
+        [
+          """
+          TLC threw an unexpected exception.
+          This was probably caused by an error in the spec or model.
+          See the User Output or TLC Console for clues to what happened.
+          The exception was a java.lang.RuntimeException
+          : \(error.message)
+          """
+        ])
     }
     reportBehavior(to: index, then: successor)
     try retrace(index, fallback: error.isFromModule ? error.code : Code.general)
