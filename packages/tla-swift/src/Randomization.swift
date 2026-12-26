@@ -299,7 +299,7 @@ final class Randomization: @unchecked Sendable {
     try requireFiniteEnumerable(set, "third", "RandomSetOfSubsets", "finite set")
     let size = try set.size()
     let bitLength = picks == 0 ? 0 : Int.bitWidth - picks.leadingZeroBitCount
-    if bitLength > size, size < 31, picks > (1 << size) {
+    if bitLength > size, (size < 31), picks > (1 << size) {
       throw EvaluationError.module(
         Code.moduleArgumentError, "first", "RandomSetOfSubsets",
         "nonnegative integer that is smaller than the subset's size of 2^\(size)",
