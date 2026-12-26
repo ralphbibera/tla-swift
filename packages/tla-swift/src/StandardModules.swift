@@ -806,7 +806,9 @@ extension Value {
     case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet, .recordSet,
       .tupleSet, .powerset, .kSubset:
       if let elements = try expandedForPrinting() {
-        for element in elements { try element.forceForFormatting() }
+        let set = EnumeratedSet(elements, isNormalized: false)
+        try set.normalize()
+        for element in set.elements { try element.forceForFormatting() }
       } else {
         try validateUnexpandedSetParts()
       }
