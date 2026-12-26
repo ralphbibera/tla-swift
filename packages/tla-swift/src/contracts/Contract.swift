@@ -253,6 +253,34 @@ public struct ContractView {
   }
 }
 
+public struct ContractRefinement {
+  public let name: String
+  public let instanceName: String
+  public let mapName: String
+  public let moduleName: String
+  public let variables: [String]
+  public let spec: String?
+  public let initName: String
+  public let nextName: String
+  public let mapping: [String: ContractExpression]
+
+  public init(
+    name: String, instanceName: String, mapName: String, moduleName: String,
+    variables: [String], spec: String?, initName: String, nextName: String,
+    mapping: [String: ContractExpression]
+  ) {
+    self.name = name
+    self.instanceName = instanceName
+    self.mapName = mapName
+    self.moduleName = moduleName
+    self.variables = variables
+    self.spec = spec
+    self.initName = initName
+    self.nextName = nextName
+    self.mapping = mapping
+  }
+}
+
 public struct ContractFairness {
   public let action: String
   public let kind: ContractFairnessKind
@@ -276,6 +304,9 @@ public struct Contract {
   public let fairness: [ContractFairness]
   public let view: ContractView?
   public let symmetricSets: [[String]]
+  public let refinements: [ContractRefinement]
+  public let externalModules: [String: String]
+  public let configExtras: [String]
   public let modelValues: [String]
   public var checksDeadlock: Bool
 
@@ -286,7 +317,8 @@ public struct Contract {
     actionConstraints: [String: ContractExpression] = [:],
     properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
     view: ContractView? = nil, symmetricSets: [[String]] = [],
-    modelValues: [String] = [], checksDeadlock: Bool = true
+    refinements: [ContractRefinement] = [], externalModules: [String: String] = [:],
+    configExtras: [String] = [], modelValues: [String] = [], checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
@@ -299,6 +331,9 @@ public struct Contract {
     self.fairness = fairness
     self.view = view
     self.symmetricSets = symmetricSets
+    self.refinements = refinements
+    self.externalModules = externalModules
+    self.configExtras = configExtras
     self.modelValues = modelValues
     self.checksDeadlock = checksDeadlock
   }
@@ -333,6 +368,7 @@ public struct Contract {
     identifiers += actionConstraintNames
     identifiers += properties.map(\.name)
     if let view { identifiers.append(view.name) }
+    identifiers += refinements.map(\.name)
     if !symmetricSets.isEmpty { identifiers.append("SymmetricPerms") }
     identifiers += modelValues
     for id in identifiers {
@@ -479,6 +515,31 @@ public struct Contract {
       sections.append("\(key) == \(try render(actionConstraints[key]!))")
       config.append("ACTION_CONSTRAINT \(key)")
     }
+    for refinement in refinements {
+      let entries = try refinement.variables.map { variable -> String in
+        guard let expression = refinement.mapping[variable] else {
+          throw ContractError.unknownVariable(variable)
+        }
+        return "\(variable) |-> \(try render(expression))"
+      }
+      sections.append("\(refinement.mapName) == [\(entries.joined(separator: ", "))]")
+      let substitutions = refinement.variables.map {
+        "\($0) <- \(refinement.mapName).\($0)"
+      }.joined(separator: ", ")
+      sections.append(
+        "\(refinement.instanceName) == INSTANCE \(refinement.moduleName) WITH \(substitutions)")
+      if let spec = refinement.spec {
+        sections.append("\(refinement.name) == \(refinement.instanceName)!\(spec)")
+      } else {
+        let abstractVars = "<<"
+          + refinement.variables.map { "\(refinement.mapName).\($0)" }.joined(separator: ", ")
+          + ">>"
+        sections.append(
+          "\(refinement.name) == \(refinement.instanceName)!\(refinement.initName) /\\ [][\(refinement.instanceName)!\(refinement.nextName)]_\(abstractVars)")
+      }
+      config.append("PROPERTY \(refinement.name)")
+    }
+    config += configExtras
     if let view {
       sections.append("\(view.name) == \(try render(view.condition))")
       config.append("VIEW \(view.name)")
@@ -499,7 +560,7 @@ public struct Contract {
   public func check(reporter: Reporter, options: CheckOptions = CheckOptions()) throws -> Int32 {
     let output = try translate()
     return ModelChecker.run(module: name, config: output.config, options: options, reporter: reporter) {
-      $0 == name ? output.module : nil
+      $0 == name ? output.module : externalModules[$0]
     }
   }
 }

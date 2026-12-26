@@ -511,6 +511,57 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "SymmetricFails").1, 12)
   }
 
+  func testRefinesAbstractSpec() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "swift-refines-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let abstractSource = """
+      ---- MODULE AbstractCounter ----
+      EXTENDS Integers
+      VARIABLES count
+      Init == count = 0
+      Next == count' = IF count < 2 THEN count + 1 ELSE count
+      ====
+      """
+    try abstractSource.write(
+      to: directory.appendingPathComponent("AbstractCounter.tla"), atomically: true, encoding: .utf8)
+
+    let passingSource = """
+      var count: Int = 0
+      func step() {
+        if count < 2 { count += 1 }
+      }
+      /// @refines ./AbstractCounter.tla
+      func refinesCounter() -> (count: Int) { return (count: count) }
+      """
+    let passingFile = directory.appendingPathComponent("Concrete.swift")
+    try passingSource.write(to: passingFile, atomically: true, encoding: .utf8)
+    let contract = try SwiftSourceCompiler.compile(file: passingFile)
+    let moduleText = try contract.translate().module
+    XCTAssertTrue(moduleText.contains("RefinementMap1 == [count |-> count]"), moduleText)
+    XCTAssertTrue(moduleText.contains("INSTANCE AbstractCounter WITH count <- RefinementMap1.count"), moduleText)
+    var transcript = ""
+    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    XCTAssertEqual(status, 0, transcript)
+
+    let failingSource = """
+      var count: Int = 0
+      func step() {
+        if count < 3 { count += 1 }
+      }
+      /// @refines ./AbstractCounter.tla
+      func refinesCounter() -> (count: Int) { return (count: count) }
+      """
+    let failingFile = directory.appendingPathComponent("ConcreteFails.swift")
+    try failingSource.write(to: failingFile, atomically: true, encoding: .utf8)
+    let failingContract = try SwiftSourceCompiler.compile(file: failingFile)
+    var failingTranscript = ""
+    let failingStatus = try failingContract.check(
+      reporter: Reporter { failingTranscript += $0 })
+    XCTAssertEqual(failingStatus, 13, failingTranscript)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module

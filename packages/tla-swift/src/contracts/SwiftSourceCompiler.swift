@@ -37,16 +37,19 @@ public enum SwiftSourceCompiler {
         "cannot read \(file.path): \(error.localizedDescription)", line: 1, column: 1)
     }
     let fallback = file.deletingPathExtension().lastPathComponent
-    return try compile(source: source, moduleName: fallback)
+    return try compile(
+      source: source, moduleName: fallback, sourceDirectory: file.deletingLastPathComponent())
   }
 
   /// Compiles Swift source text into a `Contract`.
-  public static func compile(source: String, moduleName: String? = nil) throws -> Contract {
+  public static func compile(
+    source: String, moduleName: String? = nil, sourceDirectory: URL? = nil
+  ) throws -> Contract {
     let program = try SwiftSourceParser.parse(source)
     guard let name = moduleName, !name.isEmpty else {
       throw SwiftSourceError("missing module name", line: 1, column: 1)
     }
-    let contract = try build(program: program, moduleName: name)
+    let contract = try build(program: program, moduleName: name, sourceDirectory: sourceDirectory)
     _ = try contract.translate()
     return contract
   }
@@ -76,7 +79,7 @@ public enum SwiftSourceCompiler {
   }
 
   private static func build(
-    program: SwiftSourceProgram, moduleName: String
+    program: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?
   ) throws -> Contract {
     let enumMap = Dictionary(
       uniqueKeysWithValues: program.enums.map { ($0.name, $0) })
@@ -152,6 +155,9 @@ public enum SwiftSourceCompiler {
     var properties: [ContractProperty] = []
     var fairness: [ContractFairness] = []
     var view: ContractView?
+    var refinements: [ContractRefinement] = []
+    var externalModules: [String: String] = [:]
+    var configExtras: [String] = []
     let exportedFunctions = Dictionary(
       uniqueKeysWithValues: program.functions.filter { !$0.isPrivate }.map { ($0.name, $0) })
     var leadsToTargets = Set<String>()
@@ -168,6 +174,163 @@ public enum SwiftSourceCompiler {
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
       let tagName = function.tag?.name
+      if tagName == "refines" {
+        guard function.parameters.isEmpty else {
+          throw SwiftSourceError(
+            "@refines functions can't take parameters", line: function.line,
+            column: function.column)
+        }
+        if containsStateMutation(function.body) {
+          throw SwiftSourceError(
+            "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
+            line: function.line, column: function.column)
+        }
+        let parts = (function.tag?.comment ?? "").split(whereSeparator: \.isWhitespace)
+        guard let target = parts.first.map(String.init), !target.isEmpty else {
+          throw SwiftSourceError(
+            "@refines must name an abstract .tla or .tla.ts file", line: function.line,
+            column: function.column)
+        }
+        let spec = parts.count > 1 ? String(parts[1]) : nil
+        let resolvedPath: String
+        if target.hasPrefix("/") {
+          resolvedPath = target
+        } else if let sourceDirectory {
+          resolvedPath =
+            sourceDirectory.appendingPathComponent(target).standardizedFileURL.path
+        } else {
+          resolvedPath = target
+        }
+        guard resolvedPath.lowercased().hasSuffix(".tla") else {
+          throw SwiftSourceError(
+            "@refines target \(target) must be a .tla file in Swift source contracts",
+            line: function.line, column: function.column)
+        }
+        let targetSource: String
+        do {
+          targetSource = try String(contentsOfFile: resolvedPath, encoding: .utf8)
+        } catch {
+          throw SwiftSourceError(
+            "@refines can't read \(target) (resolved to \(resolvedPath))",
+            line: function.line, column: function.column)
+        }
+        let parsedModules: [ModuleSyntax]
+        do {
+          parsedModules = try Parser.parseFile(targetSource)
+        } catch {
+          throw SwiftSourceError(
+            "@refines can't parse \(target): \(error)", line: function.line,
+            column: function.column)
+        }
+        guard let abstractModule = parsedModules.first else {
+          throw SwiftSourceError(
+            "@refines can't read \(target) (resolved to \(resolvedPath))",
+            line: function.line, column: function.column)
+        }
+        var abstractVariables: [String] = []
+        var definedNames = Set<String>()
+        for unit in abstractModule.units {
+          switch unit {
+          case .variables(let names):
+            abstractVariables.append(contentsOf: names.map(\.name))
+          case .definition(let definition):
+            definedNames.insert(definition.name.name)
+          case .instance(let instance, _):
+            definedNames.insert(instance.module.name)
+          default:
+            break
+          }
+        }
+        guard !abstractVariables.isEmpty else {
+          throw SwiftSourceError(
+            "@refines target \(target) declares no VARIABLES to map to",
+            line: function.line, column: function.column)
+        }
+        let cfgPath = resolvedPath.replacingOccurrences(
+          of: ".tla", with: ".cfg", options: [.caseInsensitive])
+        var cfgText: String?
+        var parsedCfg: Config?
+        if FileManager.default.fileExists(atPath: cfgPath) {
+          do {
+            let text = try String(contentsOfFile: cfgPath, encoding: .utf8)
+            cfgText = text
+            parsedCfg = try Config.parse(text)
+          } catch {
+            throw SwiftSourceError(
+              "@refines can't read \(cfgPath): \(error)", line: function.line,
+              column: function.column)
+          }
+        }
+        let initName = parsedCfg?["INIT"] ?? "Init"
+        let nextName = parsedCfg?["NEXT"] ?? "Next"
+        let specName =
+          spec
+          ?? (parsedCfg?["INIT"] == nil && parsedCfg?["NEXT"] == nil
+            ? parsedCfg?["SPECIFICATION"] : nil)
+        if let specName {
+          guard definedNames.contains(specName) else {
+            throw SwiftSourceError(
+              "@refines target \(target) doesn't define \(specName)", line: function.line,
+              column: function.column)
+          }
+        } else {
+          guard definedNames.contains(initName) else {
+            throw SwiftSourceError(
+              "@refines target \(target) doesn't define \(initName)", line: function.line,
+              column: function.column)
+          }
+          guard definedNames.contains(nextName) else {
+            throw SwiftSourceError(
+              "@refines target \(target) doesn't define \(nextName)", line: function.line,
+              column: function.column)
+          }
+        }
+        let expression = try singleReturnExpression(function)
+        guard case .record(let entries) = expression else {
+          throw SwiftSourceError(
+            "@refines function \(function.name) must return a tuple of abstract variables",
+            line: function.line, column: function.column)
+        }
+        var mapping: [String: ContractExpression] = [:]
+        for variable in abstractVariables {
+          guard let entry = entries.first(where: { $0.name == variable }) else {
+            throw SwiftSourceError(
+              "@refines function \(function.name) must return an object with field \(variable)",
+              line: function.line, column: function.column)
+          }
+          var environment = initialEnvironment
+          let resolvedValue = try resolve(
+            entry.value, in: &environment, line: function.line, column: function.column)
+          mapping[variable] = resolvedValue.contract()
+        }
+        for entry in entries where !abstractVariables.contains(entry.name) {
+          throw SwiftSourceError(
+            "@refines function \(function.name) maps unknown variable \(entry.name)",
+            line: function.line, column: function.column)
+        }
+        var counter = refinements.count + 1
+        var mapName = "RefinementMap\(counter)"
+        while usedNames.contains(mapName) {
+          counter += 1
+          mapName = "RefinementMap\(counter)"
+        }
+        let instanceName = "RefinementInstance\(counter)"
+        refinements.append(
+          ContractRefinement(
+            name: function.name, instanceName: instanceName, mapName: mapName,
+            moduleName: abstractModule.name.name, variables: abstractVariables,
+            spec: specName, initName: initName, nextName: nextName, mapping: mapping))
+        externalModules[abstractModule.name.name] = targetSource
+        if let cfgText {
+          for line in cfgText.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("CONSTANT ") || trimmed.hasPrefix("CONSTANTS ") {
+              if !configExtras.contains(trimmed) { configExtras.append(trimmed) }
+            }
+          }
+        }
+        continue
+      }
       if tagName == "view" {
         if view != nil {
           throw SwiftSourceError(
@@ -305,8 +468,9 @@ public enum SwiftSourceCompiler {
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
       invariants: invariants, constraints: constraints, actionConstraints: actionConstraints,
       properties: properties, fairness: fairness, view: view,
-      symmetricSets: symmetricEnums.map(\.cases), modelValues: sortedModelValues,
-      checksDeadlock: false)
+      symmetricSets: symmetricEnums.map(\.cases), refinements: refinements,
+      externalModules: externalModules, configExtras: configExtras,
+      modelValues: sortedModelValues, checksDeadlock: false)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {

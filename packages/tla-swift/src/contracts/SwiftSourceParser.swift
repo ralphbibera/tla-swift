@@ -1038,19 +1038,33 @@ struct SwiftSourceParser {
       }
     case .symbol("("):
       advance()
-      let first = try parseTernary()
-      if matchSymbol(",") {
-        var elements = [first]
+      if case .identifier(let label) = current.kind, case .symbol(":") = peek(1).kind {
+        var fields: [SwiftSourceRecordField] = []
         while true {
-          elements.append(try parseTernary())
+          let (label, _) = try expectIdentifier("tuple label")
+          try expectSymbol(":")
+          let value = try parseTernary()
+          fields.append(SwiftSourceRecordField(name: label, value: value))
           if matchSymbol(",") { continue }
           try expectSymbol(")")
           break
         }
-        expression = .tuple(elements)
+        expression = .record(fields)
       } else {
-        try expectSymbol(")")
-        expression = first
+        let first = try parseTernary()
+        if matchSymbol(",") {
+          var elements = [first]
+          while true {
+            elements.append(try parseTernary())
+            if matchSymbol(",") { continue }
+            try expectSymbol(")")
+            break
+          }
+          expression = .tuple(elements)
+        } else {
+          try expectSymbol(")")
+          expression = first
+        }
       }
     default:
       throw error("expected an expression, found \(token.kind.description)", at: token)
