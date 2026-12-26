@@ -581,7 +581,11 @@ final class SyntaxParser {
   }
 
   private func expectModuleName() throws -> String {
-    try expectIdentifier()
+    if peek().kind == .identifier || !isFieldName(peek()) {
+      return try expectIdentifier()
+    }
+    isKeywordModuleName = true
+    return try advance().text
   }
 
   private func parseSeparated<T>(_ parseItem: () throws -> T, _ separator: String = ",") throws

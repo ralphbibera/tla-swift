@@ -1,0 +1,546 @@
+import Foundation
+
+private func syntaxLowerLocation(_ location: SyntaxSourceLocation, _ module: String) -> Location {
+  if let range = location.range {
+    return Location(
+      module: range.module, beginLine: range.start.line, beginColumn: range.start.column,
+      endLine: range.end.line, endColumn: range.end.column)
+  }
+  return Location(
+    module: module, beginLine: location.line, beginColumn: location.column,
+    endLine: location.line, endColumn: location.column)
+}
+
+private func syntaxLowerRange(_ range: SyntaxSourceRange, _ module: String) -> Location {
+  Location(
+    module: range.module.isEmpty ? module : range.module, beginLine: range.start.line,
+    beginColumn: range.start.column, endLine: range.end.line, endColumn: range.end.column)
+}
+
+private func syntaxLowerIdentifier(_ name: String, _ location: SyntaxSourceLocation, _ module: String)
+  -> Identifier
+{
+  Identifier(name: name, location: syntaxLowerLocation(location, module))
+}
+
+private func syntaxLowerDeclaration(_ declaration: SyntaxDeclaration, _ module: String)
+  -> OperatorDeclaration
+{
+  OperatorDeclaration(
+    name: Operators.canonical(declaration.name), arity: declaration.arity,
+    location: syntaxLowerLocation(declaration.location, module))
+}
+
+private func syntaxLowerBound(_ bound: SyntaxBound, _ module: String) -> Bound {
+  let pattern = bound.pattern
+  var names: [Identifier] = []
+  if pattern.kind == .name, let name = pattern.name {
+    let location =
+      pattern.ranges?.first.map { syntaxLowerRange($0, module) }
+      ?? syntaxLowerLocation(bound.set.location, module)
+    names = [Identifier(name: name, location: location)]
+  } else {
+    for (index, name) in pattern.names.enumerated() {
+      let location =
+        pattern.ranges?[safe: index].map { syntaxLowerRange($0, module) }
+        ?? syntaxLowerLocation(bound.set.location, module)
+      names.append(Identifier(name: name, location: location))
+    }
+  }
+  return Bound(
+    names: names, isTuple: pattern.kind == .tuple,
+    domain: syntaxLowerExpression(bound.set, module))
+}
+
+private extension Array {
+  subscript(safe index: Int) -> Element? {
+    indices.contains(index) ? self[index] : nil
+  }
+}
+
+private func syntaxLowerNameParts(
+  _ name: String, _ expression: SyntaxExpression, _ module: String, _ args: [Expression],
+  _ argumentLocation: Location?
+) -> [NamePart] {
+  let names = name.split(separator: "!", omittingEmptySubsequences: false).map(String.init)
+  let ranges = expression.selectorRanges
+  let counts = expression.argumentCounts
+  var arguments = args
+  var parts: [NamePart] = []
+  var offset = 0
+  for (index, partName) in names.enumerated() {
+    var partArguments: [Expression] = []
+    if let counts {
+      let count = counts[safe: index] ?? 0
+      if offset < arguments.count {
+        partArguments = Array(arguments[offset..<min(offset + count, arguments.count)])
+      }
+      offset += count
+    } else if index == names.count - 1 {
+      partArguments = arguments
+    }
+    let range = ranges?[safe: index]
+    let location =
+      range.map { syntaxLowerRange($0, module) }
+      ?? syntaxLowerLocation(expression.location, module)
+    parts.append(NamePart(
+      name: partName, arguments: partArguments, location: location,
+      argumentLocation: index == names.count - 1 ? argumentLocation : nil))
+  }
+  arguments = []
+  return parts
+}
+
+func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> Expression {
+  let location = syntaxLowerLocation(expression.location, module)
+  func make(_ operation: Operation, _ arguments: [Expression] = []) -> Expression {
+    Expression(operation, arguments, at: location)
+  }
+  switch expression.kind {
+  case .number:
+    let result = make(.numeral)
+    result.text = expression.text ?? ""
+    return result
+  case .decimal:
+    let result = make(.decimal)
+    result.text = expression.text ?? ""
+    return result
+  case .string:
+    let result = make(.string)
+    result.text = expression.stringValue ?? ""
+    return result
+  case .identifier:
+    let name = expression.name ?? ""
+    let result = make(.name)
+    result.parts = syntaxLowerNameParts(name, expression, module, [], nil)
+    return result
+  case .operatorReference:
+    let name = Operators.canonical(expression.operatorName ?? "")
+    let result = make(.name)
+    result.parts = [NamePart(name: name, arguments: [], location: location)]
+    return result
+  case .apply:
+    let rawName = expression.operatorName ?? ""
+    let name = Operators.canonical(rawName)
+    let arguments = expression.args.map { syntaxLowerExpression($0, module) }
+    if name.contains("!") {
+      let result = make(.name)
+      result.parts = syntaxLowerNameParts(
+        expression.operatorName ?? name, expression, module, arguments,
+        expression.argumentsRange.map { syntaxLowerRange($0, module) })
+      return result
+    }
+    if name == "\\times" {
+      return make(.product, arguments)
+    }
+    if let operation = Operation.builtins[name] {
+      let result = make(operation, arguments)
+      result.text = name
+      result.argumentLocation = expression.argumentsRange.map { syntaxLowerRange($0, module) }
+      return result
+    }
+    if name == "\\cup" {
+      return make(.union, arguments)
+    }
+    if name == "\\cap" {
+      return make(.intersection, arguments)
+    }
+    if name == "\\union" {
+      return make(.bigUnion, arguments)
+    }
+    let result = make(.name)
+    result.parts = [NamePart(
+      name: name, arguments: arguments, location: location,
+      argumentLocation: expression.argumentsRange.map { syntaxLowerRange($0, module) })]
+    return result
+  case .lambda:
+    let result = make(.lambda)
+    if let op = expression.operatorName {
+      let name = Operators.canonical(op)
+      result.parts = [NamePart(name: name, arguments: [], location: location)]
+    }
+    if expression.params.count == 1, expression.operatorName != nil,
+      let param = expression.params.first, param.hasPrefix("#")
+    {
+      result.bounds = [Bound(
+        names: [Identifier(name: param, location: location)], isTuple: false, domain: nil)]
+    } else {
+      let names = expression.params.enumerated().map { index, name in
+        Identifier(
+          name: name,
+          location: expression.paramRanges?[safe: index].map {
+            syntaxLowerRange($0, module)
+          } ?? location)
+      }
+      result.bounds = [Bound(names: names, isTuple: false, domain: nil)]
+    }
+    if let body = expression.body { result.arguments = [syntaxLowerExpression(body, module)] }
+    return result
+  case .and, .or:
+    let operands = expression.operands.map { syntaxLowerExpression($0, module) }
+    if expression.isBulleted == true {
+      return make(expression.kind == .and ? .conjunctionList : .disjunctionList, operands)
+    }
+    let operation: Operation = expression.kind == .and ? .and : .or
+    guard var result = operands.first else { return make(operation) }
+    for operand in operands.dropFirst() {
+      result = make(operation, [result, operand])
+    }
+    return result
+  case .prime:
+    return make(.prime, expression.expression.map { [syntaxLowerExpression($0, module)] } ?? [])
+  case .unchanged:
+    return make(.unchanged, expression.expression.map { [syntaxLowerExpression($0, module)] } ?? [])
+  case .enabled:
+    return make(.enabled, expression.expression.map { [syntaxLowerExpression($0, module)] } ?? [])
+  case .always:
+    return make(.always, expression.expression.map { [syntaxLowerExpression($0, module)] } ?? [])
+  case .eventually:
+    return make(.eventually, expression.expression.map { [syntaxLowerExpression($0, module)] } ?? [])
+  case .ifThenElse:
+    return make(.ifThenElse, [
+      syntaxLowerExpression(expression.condition!, module),
+      syntaxLowerExpression(expression.consequent!, module),
+      syntaxLowerExpression(expression.alternative!, module),
+    ])
+  case .caseOf:
+    let result = make(.caseOf)
+    for arm in expression.arms {
+      result.arguments.append(syntaxLowerExpression(arm.condition, module))
+      result.arguments.append(syntaxLowerExpression(arm.body, module))
+      if let range = arm.range { result.caseLocations.append(syntaxLowerRange(range, module)) }
+    }
+    if let other = expression.other {
+      result.other = syntaxLowerExpression(other, module)
+      if let range = expression.otherRange {
+        result.caseLocations.append(syntaxLowerRange(range, module))
+      }
+    }
+    return result
+  case .letIn:
+    let result = make(.letIn)
+    for declaration in expression.recursive ?? [] {
+      result.units.append(.recursive([syntaxLowerDeclaration(declaration, module)]))
+    }
+    for definition in expression.definitions {
+      if let unit = syntaxLowerDefinitionUnit(definition, module) {
+        result.units.append(.definition(unit))
+      }
+    }
+    for instance in expression.instances ?? [] {
+      if let name = instance.name {
+        let parameters = instance.params.map {
+          OperatorDeclaration(
+            name: $0.name, arity: $0.arity,
+            location: syntaxLowerLocation($0.location ?? instance.location, module))
+        }
+        result.units.append(.definition(DefinitionSyntax(
+          name: syntaxLowerIdentifier(name, instance.location, module),
+          parameters: parameters,
+          body: .instance(syntaxLowerInstance(instance, module)),
+          isLocal: instance.isLocal,
+          location: syntaxLowerLocation(instance.location, module))))
+      } else {
+        result.units.append(.instance(
+          syntaxLowerInstance(instance, module), isLocal: instance.isLocal))
+      }
+    }
+    result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
+    return result
+  case .forall, .exists, .unboundedQuantifier:
+    let result: Expression
+    let bounds = expression.bounds.map { syntaxLowerBound($0, module) }
+    if expression.kind == .unboundedQuantifier {
+      let isForall = expression.quantifier == .forall
+      let isTemporal = expression.isTemporal == true
+      let operation: Operation
+      if isTemporal {
+        operation = isForall ? .temporalForall : .temporalExists
+      } else {
+        operation = isForall ? .unboundedForall : .unboundedExists
+      }
+      result = make(operation)
+      let names = (expression.names ?? []).enumerated().map { index, name in
+        Identifier(
+          name: name,
+          location: expression.nameRanges?[safe: index].map { syntaxLowerRange($0, module) }
+            ?? location)
+      }
+      result.bounds = [Bound(names: names, isTuple: false, domain: nil)]
+    } else {
+      result = make(expression.kind == .forall ? .boundedForall : .boundedExists)
+      result.bounds = bounds
+    }
+    result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
+    return result
+  case .choose:
+    let result = make(expression.set == nil ? .unboundedChoose : .boundedChoose)
+    if let pattern = expression.pattern {
+      var names: [Identifier] = []
+      if pattern.kind == .name, let name = pattern.name {
+        let nameLocation =
+          pattern.ranges?.first.map { syntaxLowerRange($0, module) } ?? location
+        names = [Identifier(name: name, location: nameLocation)]
+      } else {
+        names = pattern.names.enumerated().map { index, name in
+          Identifier(
+            name: name,
+            location: pattern.ranges?[safe: index].map { syntaxLowerRange($0, module) } ?? location)
+        }
+      }
+      result.bounds = [Bound(
+        names: names, isTuple: pattern.kind == .tuple,
+        domain: expression.set.map { syntaxLowerExpression($0, module) })]
+    }
+    result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
+    return result
+  case .setEnumeration:
+    return make(.setEnumeration, expression.elements.map { syntaxLowerExpression($0, module) })
+  case .setFilter:
+    let result = make(.setFilter)
+    if let bound = expression.bound { result.bounds = [syntaxLowerBound(bound, module)] }
+    result.arguments = expression.predicate.map { [syntaxLowerExpression($0, module)] } ?? []
+    return result
+  case .setMap:
+    let result = make(.setMap)
+    if let item = expression.expression { result.arguments = [syntaxLowerExpression(item, module)] }
+    result.bounds = expression.bounds.map { syntaxLowerBound($0, module) }
+    return result
+  case .tuple:
+    return make(.tuple, expression.elements.map { syntaxLowerExpression($0, module) })
+  case .functionConstruction:
+    let result = make(.function)
+    result.bounds = expression.bounds.map { syntaxLowerBound($0, module) }
+    result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
+    return result
+  case .functionSet:
+    return make(.setOfFunctions, [
+      syntaxLowerExpression(expression.domain!, module),
+      syntaxLowerExpression(expression.range!, module),
+    ])
+  case .record, .recordSet:
+    let result = make(expression.kind == .record ? .record : .setOfRecords)
+    for field in expression.fields {
+      result.fields.append(field.name)
+      result.arguments.append(syntaxLowerExpression(field.value, module))
+      result.caseLocations.append(syntaxLowerLocation(field.location, module))
+    }
+    return result
+  case .except:
+    let result = make(.except, expression.function.map { [syntaxLowerExpression($0, module)] } ?? [])
+    for update in expression.updates {
+      let pathLocation = syntaxLowerRange(update.range, module)
+      var path: [Expression] = []
+      for step in update.path {
+        switch step.kind {
+        case .field:
+          let field = Expression(.string, at: pathLocation)
+          field.text = step.name ?? ""
+          path.append(field)
+        case .index:
+          let args = step.args.map { syntaxLowerExpression($0, module) }
+          if args.count == 1 {
+            path.append(args[0])
+          } else {
+            path.append(Expression(
+              .tuple, args,
+              at: step.tupleRange.map { syntaxLowerRange($0, module) } ?? pathLocation))
+          }
+        }
+      }
+      result.updates.append(ExceptUpdate(
+        path: path, value: syntaxLowerExpression(update.value, module),
+        location: syntaxLowerRange(update.range, module), pathLocation: pathLocation))
+    }
+    return result
+  case .exceptAt:
+    return make(.at)
+  case .functionApplication:
+    let function = syntaxLowerExpression(expression.function!, module)
+    let args = expression.args.map { syntaxLowerExpression($0, module) }
+    let argument: Expression
+    if args.count == 1 {
+      argument = args[0]
+    } else {
+      let end = args.last?.location.endLine ?? location.endLine
+      argument = Expression(
+        .tuple, args,
+        at: Location(
+          module: module, beginLine: args.first?.location.beginLine ?? location.beginLine,
+          beginColumn: args.first?.location.beginColumn ?? location.beginColumn,
+          endLine: end, endColumn: args.last?.location.endColumn ?? location.endColumn))
+    }
+    return make(.functionApply, [function, argument])
+  case .bracket:
+    return make(.apply, expression.args.map { syntaxLowerExpression($0, module) })
+  case .fieldAccess:
+    let result = make(.recordSelect, [
+      syntaxLowerExpression(expression.record!, module)
+    ])
+    result.text = expression.field ?? ""
+    return result
+  case .product:
+    return make(.product, expression.factors.map { syntaxLowerExpression($0, module) })
+  case .boxAction:
+    return make(.squareAction, [
+      syntaxLowerExpression(expression.action!, module),
+      syntaxLowerExpression(expression.`subscript`!, module),
+    ])
+  case .angleAction:
+    return make(.angleAction, [
+      syntaxLowerExpression(expression.action!, module),
+      syntaxLowerExpression(expression.`subscript`!, module),
+    ])
+  case .weakFairness:
+    return make(.weakFairness, [
+      syntaxLowerExpression(expression.`subscript`!, module),
+      syntaxLowerExpression(expression.action!, module),
+    ])
+  case .strongFairness:
+    return make(.strongFairness, [
+      syntaxLowerExpression(expression.`subscript`!, module),
+      syntaxLowerExpression(expression.action!, module),
+    ])
+  case .label:
+    let result = make(.label)
+    result.text = expression.name ?? ""
+    result.parts = syntaxLowerNameParts(
+      expression.name ?? "", expression, module, [], nil)
+    result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
+    return result
+  case .subexpression:
+    let result = make(.name)
+    let names = expression.selectors.compactMap { selector -> NamePart? in
+      guard selector.kind == .name, let name = selector.name else { return nil }
+      return NamePart(
+        name: Operators.canonical(name),
+        arguments: selector.args.map { syntaxLowerExpression($0, module) },
+        location: location)
+    }
+    result.parts = names
+    return result
+  case .selection:
+    return expression.expression.map { syntaxLowerExpression($0, module) } ?? make(.name)
+  case .enabledVariable:
+    return make(.name)
+  }
+}
+
+private func syntaxLowerDefinitionUnit(_ definition: SyntaxDefinition, _ module: String)
+  -> DefinitionSyntax?
+{
+  let name = syntaxLowerIdentifier(
+    Operators.canonical(definition.name), definition.location, module)
+  let parameters = definition.params.map {
+    OperatorDeclaration(
+      name: $0.name, arity: $0.arity,
+      location: syntaxLowerLocation($0.location ?? definition.location, module))
+  }
+  let body: DefinitionBody
+  if definition.kind == .function {
+    body = .function(
+      definition.bounds.map { syntaxLowerBound($0, module) },
+      syntaxLowerExpression(definition.body, module))
+  } else {
+    body = .expression(syntaxLowerExpression(definition.body, module))
+  }
+  return DefinitionSyntax(
+    name: name, parameters: parameters, body: body, isLocal: definition.isLocal,
+    location: syntaxLowerLocation(definition.location, module))
+}
+
+private func syntaxLowerInstance(_ instance: SyntaxInstance, _ module: String) -> InstanceSyntax {
+  let moduleName =
+    instance.module
+  let name = Identifier(
+    name: moduleName, location: syntaxLowerLocation(instance.location, module))
+  return InstanceSyntax(
+    module: name,
+    substitutions: instance.substitutions.map {
+      (name: syntaxLowerIdentifier(
+        Operators.canonical($0.name),
+        SyntaxPoint(
+          line: $0.nameRange.start.line, column: $0.nameRange.start.column,
+          range: $0.nameRange), module),
+       expression: syntaxLowerExpression($0.expression, module))
+    },
+    location: syntaxLowerLocation(instance.location, module))
+}
+
+func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> ModuleSyntax {
+  let moduleName = module ?? syntax.name
+  var units: [Unit] = []
+  for unit in syntax.units {
+    switch unit.kind {
+    case .constants:
+      units.append(.constants(unit.declarations.map { syntaxLowerDeclaration($0, moduleName) }))
+    case .variables:
+      units.append(.variables(unit.declarations.map {
+        syntaxLowerIdentifier($0.name, $0.location, moduleName)
+      }))
+    case .recursive:
+      units.append(.recursive(unit.declarations.map { syntaxLowerDeclaration($0, moduleName) }))
+    case .definition:
+      if let definition = unit.definition, let lowered = syntaxLowerDefinitionUnit(definition, moduleName) {
+        units.append(.definition(lowered))
+      }
+    case .instance:
+      if let instance = unit.instance {
+        if let name = instance.name {
+          let parameters = instance.params.map {
+            OperatorDeclaration(
+              name: $0.name, arity: $0.arity,
+              location: syntaxLowerLocation($0.location ?? instance.location, moduleName))
+          }
+          let definition = DefinitionSyntax(
+            name: syntaxLowerIdentifier(name, instance.location, moduleName),
+            parameters: parameters,
+            body: .instance(syntaxLowerInstance(instance, moduleName)),
+            isLocal: instance.isLocal,
+            location: syntaxLowerLocation(instance.location, moduleName))
+          units.append(.definition(definition))
+        } else {
+          units.append(.instance(
+            syntaxLowerInstance(instance, moduleName), isLocal: instance.isLocal))
+        }
+      }
+    case .assumption:
+      if let assumption = unit.assumption {
+        units.append(.assumption(
+          name: assumption.name.map {
+            syntaxLowerIdentifier($0, assumption.location, moduleName)
+          }, syntaxLowerExpression(assumption.expression, moduleName), isAxiom: assumption.isAxiom,
+          syntaxLowerLocation(assumption.location, moduleName)))
+      }
+    case .theorem:
+      if let theorem = unit.theorem {
+        let expression: Expression?
+        switch theorem.statement {
+        case .expression(let item): expression = syntaxLowerExpression(item, moduleName)
+        case .assumeProve: expression = nil
+        }
+        units.append(.theorem(
+          name: theorem.name.map { syntaxLowerIdentifier($0, theorem.location, moduleName) },
+          expression, syntaxLowerLocation(theorem.location, moduleName)))
+      }
+    case .use:
+      break
+    case .module:
+      if let nested = unit.module {
+        let lowered = syntaxLowerModule(nested, moduleName)
+        units.append(.module(lowered))
+      }
+    }
+  }
+  let name = Identifier(
+    name: syntax.name, location: syntaxLowerLocation(syntax.location, moduleName))
+  let extends = syntax.extends.enumerated().map { index, extendee in
+    Identifier(
+      name: extendee,
+      location: syntax.extendsRanges[safe: index].map { syntaxLowerRange($0, moduleName) }
+        ?? name.location)
+  }
+  return ModuleSyntax(
+    name: name, extends: extends, units: units,
+    location: syntaxLowerLocation(syntax.location, moduleName))
+}

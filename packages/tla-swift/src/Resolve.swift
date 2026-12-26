@@ -145,8 +145,18 @@ final class ModuleLoader {
     }
     try checkExtends(source: source, moduleName: name)
     onSource?(name, source)
-    guard let syntax = try Parser.parseFile(source).first else {
-      throw SemanticError(message: "Module \(name) is empty", location: location)
+    let syntax: ModuleSyntax
+    do {
+      guard let parsed = try Parser.parseFile(source).first else {
+        throw SemanticError(message: "Module \(name) is empty", location: location)
+      }
+      syntax = parsed
+    } catch let oldError {
+      do {
+        syntax = syntaxLowerModule(try parseModule(source), name)
+      } catch {
+        throw oldError
+      }
     }
     guard syntax.name.name == name else {
       throw SanyFatalError(
