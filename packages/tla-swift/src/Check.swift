@@ -986,6 +986,20 @@ public enum ModelChecker {
     }
   }
 
+  private static func reportSanyParseError(
+    _ message: String, _ name: String, _ reporter: Reporter
+  ) -> Int32 {
+    reporter.line(message)
+    reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+    reporter.line("In module \(name)")
+    reporter.line("Could not parse module \(name) from file \(name).tla")
+    reporter.line("*** Errors: 1")
+    reporter.line("In module \(name)")
+    reporter.line("Could not parse module \(name) from file \(name).tla")
+    reporter.error(Code.parsingFailed)
+    return 150
+  }
+
   private static func check(
     _ name: String, _ config: String, _ options: CheckOptions, _ reporter: Reporter,
     _ readModule: @escaping (String) -> String?
@@ -997,6 +1011,9 @@ public enum ModelChecker {
         options.checksDeadlock = options.checksDeadlock && checksDeadlock
       }
       if options.isSimulation { config.names["VIEW"] = nil }
+      if let source = readModule(name), let parseError = getSanyParseError(source) {
+        return reportSanyParseError(parseError, name, reporter)
+      }
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(
         readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
@@ -1077,6 +1094,9 @@ public enum ModelChecker {
       reporter.error(Code.parsingFailed)
       return 150
     } catch let error as SyntaxError {
+      if let source = readModule(name), let parseError = getSanyParseError(source) {
+        return reportSanyParseError(parseError, name, reporter)
+      }
       if error.message.hasPrefix("Lexical") {
         reporter.line(error.message)
       } else {
