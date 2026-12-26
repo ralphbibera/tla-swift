@@ -237,6 +237,32 @@ The line and column after each action name point into the generated TLA+ module,
 
 ## A state where no action runs
 
-A deadlock is a state where every action returns early. Not supported yet: TLA-swift does not report deadlock for a Swift file, because generated configurations set `CHECK_DEADLOCK FALSE`, and there is no flag to enable the check. A `.tla` module reports deadlock by default; see [Checking TLA+ files](/checking-tla).
+A deadlock is a state where every action returns early. TLA-swift does not report deadlock for a Swift file by default, because generated configurations set `CHECK_DEADLOCK FALSE`. Pass `-checkDeadlock` to make one fail the run:
+
+```swift
+var count: Int = 0
+func start() {
+  if count >= 1 { return }
+  count += 1
+}
+```
+
+```shell
+.build/debug/tla Deadlock2.swift -checkDeadlock
+```
+
+```text
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <start line 8, col 10 to line 8, col 48 of module Deadlock2>
+count = 1
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+```
+
+The command exits with status 11. Without `-checkDeadlock`, the same file passes with 2 distinct states. A `.tla` module reports deadlock by default; see [Checking TLA+ files](/checking-tla).
 
 Next, read [Invariants](/invariants) to see how `noOverdraft` is checked in each of those 3 states.

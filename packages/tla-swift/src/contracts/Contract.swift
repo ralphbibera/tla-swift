@@ -26,6 +26,18 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     return Self(text, references: fields.reduce(into: Set<String>()) { $0.formUnion($1.value.references) })
   }
 
+  public static func swiftDivide(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftDiv(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
+  public static func swiftRemainder(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftMod(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
   public static func tuple(_ elements: [Self]) -> Self {
     let text = "<<" + elements.map(\.text).joined(separator: ", ") + ">>"
     return Self(
@@ -439,6 +451,14 @@ public struct Contract {
       "Init == " + assignments.joined(separator: and),
     ]
     var stepNames: [String: String] = [:]
+    sections.append(
+      """
+      TlaSwiftDiv(a, b) ==
+        IF b = 0 THEN a \\div b
+        ELSE IF ((a < 0) /= (b < 0)) /\\ ((a \\div b) * b /= a) THEN (a \\div b) + 1
+        ELSE a \\div b
+      """)
+    sections.append("TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b")
     for action in actions {
       if let unknown = Set(action.updates.keys).subtracting(variables).min() {
         throw ContractError.unknownVariable(unknown)
@@ -478,8 +498,31 @@ public struct Contract {
         sections.append("\(stepName) == \(quantifiedCall(action))")
       }
     }
-    sections.append(
-      "Next == " + actions.map(quantifiedCall).joined(separator: " \\/ "))
+    var nextParameterNames = declared
+    var nextTerms: [String] = []
+    for action in actions {
+      if action.parameters.isEmpty {
+        nextTerms.append(action.name)
+        continue
+      }
+      var bounds: [String] = []
+      var arguments: [String] = []
+      for parameter in action.parameters {
+        var candidate = parameter.name
+        var suffix = 2
+        while nextParameterNames.contains(candidate) {
+          candidate = "\(parameter.name)_\(suffix)"
+          suffix += 1
+        }
+        nextParameterNames.insert(candidate)
+        bounds.append("\(candidate) \\in \(parameter.domain)")
+        arguments.append(candidate)
+      }
+      nextTerms.append(
+        "(\\E " + bounds.joined(separator: ", ") + " : \(action.name)("
+          + arguments.joined(separator: ", ") + "))")
+    }
+    sections.append("Next == " + nextTerms.joined(separator: " \\/ "))
     var config = modelValues.map { "CONSTANT \($0) = \($0)" }
     var varsName: String?
     if properties.isEmpty && fairness.isEmpty {

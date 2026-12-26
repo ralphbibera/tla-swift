@@ -247,12 +247,14 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     index += 1
     switch flag {
     case "-modelcheck", "-cleanup", "-gzip", "-debug", "-strictThrows", "-checkTypes",
-      "-github", "-shared", "-checkDeadlock":
+      "-github", "-shared":
       break
+    case "-checkDeadlock":
+      state.options.checksSwiftDeadlock = true
     case "-difftrace":
       state.options.diffTrace = true
     case "-frame":
-      break
+      state.options.printsFrame = true
     case "-terse":
       state.options.terse = true
     case "-view":
@@ -579,7 +581,15 @@ private func describe(_ error: ContractError) -> String {
 
 private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporter) -> Int32 {
   do {
-    let contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
+    var contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
+    if options.checksSwiftDeadlock {
+      contract.checksDeadlock = true
+    }
+    if options.printsFrame {
+      let output = try contract.translate()
+      print(output.module)
+      print(output.config, terminator: "")
+    }
     if !contract.skippedFunctions.isEmpty {
       for skipped in contract.skippedFunctions {
         print("TLA-swift calls no \(skipped.name): \(skipped.reason)")

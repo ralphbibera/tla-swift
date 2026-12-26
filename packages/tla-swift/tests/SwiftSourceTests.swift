@@ -134,12 +134,6 @@ final class SwiftSourceTests: XCTestCase {
 
   func testRejectsDivisionAndUnsupportedSyntax() {
     assertError(
-      "var x: Int = 0\nfunc step() {\n  x = x / 2\n}\n",
-      line: 3, column: 9, message: "operator '/' is not supported")
-    assertError(
-      "var x: Int = 0\nfunc step() {\n  x /= 2\n}\n",
-      line: 3, column: 5, message: "operator '/=' is not supported")
-    assertError(
       "import Foundation\nvar x: Int = 0\n",
       line: 1, column: 1, message: "unsupported top-level declaration 'import'")
     assertError(
@@ -689,7 +683,7 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(moduleText.contains("add(amount) =="), moduleText)
     XCTAssertTrue(
-      moduleText.contains("Next == \\E amount \\in -3..3 : add(amount)"), moduleText)
+      moduleText.contains("Next == (\\E amount \\in -3..3 : add(amount))"), moduleText)
 
     let fairSource = """
       var count: Int = 0
@@ -884,6 +878,54 @@ final class SwiftSourceTests: XCTestCase {
     let allContract = try SwiftSourceCompiler.compile(source: allSkipped, moduleName: "AllSkipped")
     XCTAssertEqual(allContract.skippedFunctions.count, 1)
     XCTAssertEqual(allContract.exportedFunctionCount, 1)
+  }
+
+  func testTruncatingDivisionAndOverflow() throws {
+    let division = """
+      var count: Int = 1
+      func divide() {
+        if count == 1 { count = -3 / 2 } else { count = 1 }
+      }
+      func valid() -> Bool { return count == 1 || count == -1 }
+      """
+    let (_, status, transcript, moduleText) = try check(division, module: "SwiftDivision")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("TlaSwiftDiv"), moduleText)
+
+    let remainder = """
+      var count: Int = 0
+      func mod() { count = (-3 % 2) + 2 }
+      func valid() -> Bool { return count == 0 || count == 1 }
+      """
+    XCTAssertEqual(try check(remainder, module: "SwiftRemainder").1, 0)
+
+    let overflow = """
+      var count: Int = 0
+      func overflow() { count = 2147483647 + 1 }
+      """
+    XCTAssertNotEqual(try check(overflow, module: "SwiftOverflow").1, 0)
+
+    let divideByZero = """
+      var count: Int = 0
+      func divide() { count = 1 / 0 }
+      """
+    XCTAssertNotEqual(try check(divideByZero, module: "SwiftDivideByZero").1, 0)
+  }
+
+  func testDeadlockCheckingOption() throws {
+    let source = """
+      var count: Int = 0
+      func start() {
+        if count >= 1 { return }
+        count += 1
+      }
+      """
+    var contract = try SwiftSourceCompiler.compile(source: source, moduleName: "DeadlockOption")
+    var transcript = ""
+    XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 0, transcript)
+    contract.checksDeadlock = true
+    transcript = ""
+    XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 11, transcript)
   }
 
   private func assertError(

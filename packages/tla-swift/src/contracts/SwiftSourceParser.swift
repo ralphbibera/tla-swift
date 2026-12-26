@@ -127,7 +127,6 @@ indirect enum SwiftSourceStatement {
 
 struct SwiftSourceParser {
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
-  private static let divisionOperators: Set<String> = ["/", "%", "/=", "%="]
   private static let keywords: Set<String> = [
     "if", "else", "guard", "let", "var", "func", "return", "for", "while", "repeat",
     "switch", "case", "default", "do", "catch", "defer", "break", "continue", "throw",
@@ -644,12 +643,7 @@ struct SwiftSourceParser {
         else {
           throw error("expected an assignment after subscript", at: current)
         }
-        let operatorToken = advance()
-        if Self.divisionOperators.contains(operation) {
-          throw SwiftSourceError(
-            "operator '\(operation)' is not supported: Swift and TLA+ division differ",
-            line: operatorToken.line, column: operatorToken.column)
-        }
+        _ = advance()
         let value = try parseExpression()
         return .assignSubscript(
           base: keyword, index: index, operator: operation, value: value, line: nameToken.line,
@@ -673,12 +667,7 @@ struct SwiftSourceParser {
       {
         let nameToken = advance()
         for _ in 0..<(path.count * 2) { advance() }
-        let operatorToken = advance()
-        if Self.divisionOperators.contains(operation) {
-          throw SwiftSourceError(
-            "operator '\(operation)' is not supported: Swift and TLA+ division differ",
-            line: operatorToken.line, column: operatorToken.column)
-        }
+        _ = advance()
         let value = try parseExpression()
         if path.isEmpty {
           return .assign(
@@ -911,11 +900,6 @@ struct SwiftSourceParser {
     while case .symbol(let operation) = current.kind,
       Self.binaryLevels[level].contains(operation)
     {
-      if Self.divisionOperators.contains(operation) {
-        throw error(
-          "operator '\(operation)' is not supported: Swift and TLA+ division differ",
-          at: current)
-      }
       advance()
       let right = try parseBinary(level + 1)
       left = .binary(operation, left, right)

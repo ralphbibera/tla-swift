@@ -125,8 +125,8 @@ extension SwiftSourceExpr {
       case "+": return left + right
       case "-": return left - right
       case "*": return left * right
-      case "/": return left / right
-      case "%": return left % right
+      case "/": return ContractExpression.swiftDivide(left, right)
+      case "%": return ContractExpression.swiftRemainder(left, right)
       case "==": return left == right
       case "!=": return left != right
       case "<": return left < right

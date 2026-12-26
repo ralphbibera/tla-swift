@@ -1530,7 +1530,7 @@ public enum SwiftSourceCompiler {
         rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
       switch operation {
-      case "+", "-", "*":
+      case "+", "-", "*", "/", "%":
         guard left == .int, right == .int else {
           throw SwiftSourceError(
             "operator '\(operation)' requires Int operands, found \(left.name) and \(right.name)",
@@ -2052,6 +2052,14 @@ public enum SwiftSourceCompiler {
       case "+": result = left.addingReportingOverflow(right)
       case "-": result = left.subtractingReportingOverflow(right)
       case "*": result = left.multipliedReportingOverflow(by: right)
+      case "/", "%":
+        guard right != 0 else {
+          throw SwiftSourceError("division by zero", line: line, column: column)
+        }
+        guard !(left == Int32.min && right == -1) else {
+          throw SwiftSourceError("integer overflow", line: line, column: column)
+        }
+        return operation == "/" ? left / right : left % right
       default:
         throw SwiftSourceError(
           "for loop bounds must be constant integer expressions", line: line, column: column)
