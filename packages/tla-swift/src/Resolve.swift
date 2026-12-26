@@ -133,7 +133,7 @@ final class Resolver {
   private var statements: [(Expression, Location, Bool)] = []
   private var instances: [(Module, [(symbol: Symbol, expression: Expression)], Location)] = []
 
-  private static let constants: [String: Value] = [
+  static let constants: [String: Value] = [
     "TRUE": .bool(true), "FALSE": .bool(false),
     "BOOLEAN": .set(EnumeratedSet([.bool(false), .bool(true)], isNormalized: true)),
     "STRING": .infinite(InfiniteSet(.strings)),

@@ -52,7 +52,14 @@ final class Specification {
         guard entries.targets[name] == nil else {
           throw ConfigError(Code.configRhsIdAppearedAfterLhsId, name)
         }
-        guard let target = symbols[name], target.kind != .variable else {
+        let target = symbols[name]
+        guard let target else {
+          guard Resolver.constants[name] != nil else {
+            throw ConfigError(Code.configWrongSubstitution, symbol.name, name)
+          }
+          continue
+        }
+        guard target.kind != .variable else {
           throw ConfigError(Code.configWrongSubstitution, symbol.name, name)
         }
         if root.values[name] == nil, root.tables[name] == nil, target.arity != symbol.arity {
@@ -103,6 +110,8 @@ final class Specification {
         table.definition?.builtin = Config.table(rows, dropping: prefix)
         symbol.replacement = .symbol(table)
       } else if let value = assignments.values[key] {
+        symbol.replacement = .value(value)
+      } else if let target, let value = Resolver.constants[target] {
         symbol.replacement = .value(value)
       } else if let target, let replacement = symbols[target] {
         if prefix > 0, let definition = replacement.definition, let copy = symbol.definition {
