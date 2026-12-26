@@ -166,19 +166,12 @@ enum StandardModules {
         let n1 = Int32(left)
         let n2 = Int32(right)
         guard n2 != 0 else { throw EvaluationError.module(Code.moduleDivisionByZero) }
-        if isIntegers {
-          if n1 == Int32.min && n2 == -1 {
-            throw EvaluationError.module(Code.moduleOverflow, "-2147483648 \\div -1")
-          }
-          var quotient = n1 / n2
-          if ((n1 < 0 && n2 > 0) || (n1 > 0 && n2 < 0)) && quotient * n2 != n1 {
-            quotient -= 1
-          }
-          return .integer(quotient)
+        if n1 == Int32.min && n2 == -1 {
+          throw EvaluationError.module(Code.moduleOverflow, "-2147483648 \\div -1")
         }
-        var quotient = n1.dividedReportingOverflow(by: n2).partialValue
-        if quotient < 0 && (quotient &* n2) != n1 {
-          quotient = quotient &- 1
+        var quotient = n1 / n2
+        if ((n1 < 0 && n2 > 0) || (n1 > 0 && n2 < 0)) && quotient * n2 != n1 {
+          quotient -= 1
         }
         return .integer(quotient)
       },

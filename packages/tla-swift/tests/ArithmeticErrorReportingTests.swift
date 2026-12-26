@@ -28,11 +28,13 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertFalse(output.contains("tlc2.module.Naturals.Plus"), output)
   }
 
-  func testNaturalsAndIntegersDivisionDiffer() {
-    _ = check("Naturals", "ASSUME (0 - 1) \\div 2 = 0", config: "", status: 0)
-    _ = check("Naturals", #"ASSUME (0 - 2147483647 - 1) \div (0 - 1) = 0 - 2147483647 - 1"#,
-      config: "", status: 0)
-    _ = check("Integers", #"ASSUME (0 - 1) \div 2 = -1"#, config: "", status: 0)
+  func testNaturalsAndIntegersDivisionBothFloorAndOverflow() {
+    _ = check("Naturals", #"ASSUME (0 - 1) \div 2 = 0 - 1"#, config: "", status: 0)
+    let overflow = check(
+      "Naturals", #"ASSUME (0 - 2147483647 - 1) \div (0 - 1) = 0 - 2147483647 - 1"#,
+      config: "", status: 10)
+    XCTAssertTrue(overflow.contains("Overflow when computing -2147483648 \\div -1"), overflow)
+    _ = check("Integers", #"ASSUME (0 - 1) \div 2 = 0 - 1"#, config: "", status: 0)
   }
 
   func testInitialInvariantModuleErrorOmitsInitialState() {
