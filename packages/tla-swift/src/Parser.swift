@@ -21,10 +21,16 @@ struct Parser {
     let location: Location
   }
 
+  private struct CallContext {
+    let functionLocation: Location
+    let openParenLocation: Location
+  }
+
   private let tokens: [Token]
   private var index = 0
   private var moduleName = ""
   private var junctionColumns: [Int] = []
+  private var callContexts: [CallContext] = []
   private var depth = 0
 
   private init(tokens: [Token]) { self.tokens = tokens }
@@ -61,6 +67,17 @@ struct Parser {
     Location(
       module: moduleName, beginLine: token.line, beginColumn: token.column,
       endLine: token.endLine, endColumn: token.endColumn)
+  }
+
+  private func precedenceStackTrace(left: Location?, right: Location?) -> [String] {
+    guard let context = callContexts.last, let left, let right else { return [] }
+    return [
+      "ExtendableExpr starting at line \(right.beginLine), column \(right.beginColumn).",
+      "ExtendableExpr starting at line \(left.beginLine), column \(left.beginColumn).",
+      "Expression starting at line \(left.beginLine), column \(left.beginColumn).",
+      "Optional Arguments starting at line \(context.openParenLocation.beginLine), column \(context.openParenLocation.beginColumn).",
+      "Primitive expression starting at line \(context.functionLocation.beginLine), column \(context.functionLocation.beginColumn).",
+    ]
   }
 
   private var previousLocation: Location { locate(tokens[max(index - 1, 0)]) }
@@ -506,10 +523,13 @@ struct Parser {
         {
           reduce()
         } else {
+          let rightSpan = operands.last?.span
+          let leftSpan = operands.count >= 2 ? operands[operands.count - 2].span : nil
           throw SyntaxError(
             message:
               "  Precedence conflict between ops \(top.name) in block \(top.location) and \(name).",
-            line: token.line, column: token.column)
+            line: token.line, column: token.column,
+            stackTrace: precedenceStackTrace(left: leftSpan, right: rightSpan))
         }
       }
     }
@@ -772,7 +792,11 @@ struct Parser {
       if !fair, isAt("("), part.arguments.isEmpty {
         let open = token
         index += 1
+        callContexts.append(
+          CallContext(
+            functionLocation: locate(start), openParenLocation: locate(open)))
         part.arguments = try parseCommaList { try $0.parseArgument() }
+        callContexts.removeLast()
         try take(")")
         part.argumentLocation = locate(open).union(previousLocation)
       }

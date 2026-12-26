@@ -43,6 +43,15 @@ final class ParserPrecedenceTests: XCTestCase {
     assertConflict("x ^ -1")
   }
 
+  func testPrecedenceConflictInsideCallRecordsSanyStack() {
+    XCTAssertThrowsError(try parseBody("PrintT(1 & 2 && 3)")) { error in
+      guard let syntaxError = error as? SyntaxError else { return XCTFail("Expected SyntaxError") }
+      XCTAssertEqual(syntaxError.stackTrace.count, 5)
+      XCTAssertTrue(syntaxError.stackTrace[3].hasPrefix("Optional Arguments starting at line "))
+      XCTAssertTrue(syntaxError.stackTrace[4].hasPrefix("Primitive expression starting at line "))
+    }
+  }
+
   func testNonfixOperatorApplicationParses() throws {
     let body = try parseBody("\\cap({1}, {1})")
     XCTAssertEqual(body.operation, .intersection)

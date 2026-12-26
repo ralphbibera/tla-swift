@@ -15,6 +15,14 @@ struct SyntaxError: Error {
   let message: String
   let line: Int
   let column: Int
+  let stackTrace: [String]
+
+  init(message: String, line: Int, column: Int, stackTrace: [String] = []) {
+    self.message = message
+    self.line = line
+    self.column = column
+    self.stackTrace = stackTrace
+  }
 }
 
 struct Lexer {

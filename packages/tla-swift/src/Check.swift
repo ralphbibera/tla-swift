@@ -1211,6 +1211,10 @@ public enum ModelChecker {
       } else {
         reporter.line("***Parse Error***\n\(error.message)")
       }
+      if !error.stackTrace.isEmpty {
+        reporter.line("Residual stack trace follows:")
+        for frame in error.stackTrace { reporter.line(frame) }
+      }
       reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
       reporter.line("In module \(name)")
       reporter.line("Could not parse module \(name) from file \(name).tla")
