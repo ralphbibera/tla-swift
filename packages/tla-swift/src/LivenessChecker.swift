@@ -288,22 +288,21 @@ private final class LiveGraphBuilder {
       }
     }
     var batches: [[Int]] = [selfResults]
-    var stepCount = 1
     for nextIndex in successorSet[sourceIndex] {
       let nextState = states[nextIndex]
       let results = try liveActionResults(behavior, state, nextState, spec)
+      let actionIndex = batches.count
       batches.append(results)
       for next in tableauNode.successors {
         if try !liveHoldsNode(behavior, next, nextState, spec) { continue }
         let existing = behavior.getNodeId(nextIndex, next)
         if let existing, hasSuccessor(existing) { continue }
         let target = existing ?? behavior.recordNode(nextIndex, next)
-        pushSuccessor(target, stepCount + batches.count - 2)
+        pushSuccessor(target, actionIndex)
         if existing == nil && behavior.isDone[nextIndex] == true {
           try expandLate(behavior, tableau, nextIndex, target, depth + 1)
         }
       }
-      stepCount += 1
     }
     if !successors.isEmpty {
       liveWriteNode(behavior, node, successors, actions, batches, selfPosition)

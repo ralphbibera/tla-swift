@@ -1234,12 +1234,6 @@ final class Checker {
         }
       }
     }
-    if specification.temporals.isEmpty,
-      !witness.names.isEmpty,
-      witness.names.allSatisfy({ live.isSafety($0) })
-    {
-      return Code.invariantViolatedBehavior
-    }
     _ = checkPostconditions()
     return Code.temporalPropertyViolated
   }

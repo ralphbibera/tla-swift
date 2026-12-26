@@ -67,6 +67,7 @@ final class Liveness {
     guard depth < 96 else { return false }
     switch expr.operation {
     case .always, .leadsTo, .guarantees, .weakFairness, .strongFairness: return true
+    case .not: return false
     case .letIn:
       return containsBox(expr.arguments[0], spec.evaluator.bindDefinitions(expr, context), depth + 1)
     case .substitution:
@@ -95,7 +96,8 @@ final class Liveness {
     let args = expr.arguments
     let argsSafety = { args.allSatisfy { self.isSafety($0, context, depth + 1) } }
     switch expr.operation {
-    case .always, .label, .not: return isSafety(args[0], context, depth + 1)
+    case .always, .label: return isSafety(args[0], context, depth + 1)
+    case .not: return false
     case .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness: return false
     case .and, .conjunctionList:
       let always = args.compactMap { argument -> Expression? in
