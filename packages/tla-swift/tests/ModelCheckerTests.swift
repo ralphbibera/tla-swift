@@ -567,4 +567,14 @@ final class ModelCheckerTests: XCTestCase {
       """, status: 150, options: options)
     XCTAssertTrue(output.contains("Semantic error while parsing breakpoint expression"), output)
   }
+
+  func testUnchangedOnAssignedVariableStillWarnsInSolver() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = 1 /\\ UNCHANGED x
+      """, status: 11)
+    XCTAssertTrue(
+      output.contains("The variable x was changed while it is specified as UNCHANGED at"), output)
+  }
 }
