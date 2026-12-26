@@ -64,6 +64,8 @@ final class StreamReader {
   private let onOverflow: () -> Void
   private let onChunk: ((Data) -> Void)?
   private let lock = NSLock()
+  private let queue = DispatchQueue(label: "tla-prover-stream")
+  private var source: DispatchSourceRead?
   private var chunks: [Data] = []
   private var byteCount = 0
   private var isFinished = false
@@ -77,15 +79,42 @@ final class StreamReader {
     self.handle = handle
     self.onOverflow = onOverflow
     self.onChunk = onChunk
-    handle.readabilityHandler = { [weak self] handle in
-      let data = handle.availableData
-      self?.receive(data)
+    let fd = handle.fileDescriptor
+    let flags = fcntl(fd, F_GETFL, 0)
+    if flags >= 0 {
+      _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+    }
+    let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+    source.setEventHandler { [weak self] in
+      self?.drain()
+    }
+    self.source = source
+    source.resume()
+  }
+
+  private func drain() {
+    while true {
+      guard !isFinished, !isStopped else { return }
+      var buffer = [UInt8](repeating: 0, count: 65536)
+      let count = read(handle.fileDescriptor, &buffer, buffer.count)
+      if count > 0 {
+        receive(Data(buffer[0..<count]))
+        continue
+      }
+      if count == 0 {
+        source?.cancel()
+        finish()
+        return
+      }
+      if errno == EAGAIN || errno == EWOULDBLOCK { return }
+      source?.cancel()
+      finish()
+      return
     }
   }
 
   private func receive(_ data: Data) {
     if data.isEmpty {
-      handle.readabilityHandler = nil
       finish()
       return
     }
@@ -117,7 +146,7 @@ final class StreamReader {
     let pending = waiters
     waiters = []
     lock.unlock()
-    handle.readabilityHandler = nil
+    source?.cancel()
     for waiter in pending { waiter.resume() }
   }
 
@@ -172,7 +201,7 @@ enum ProcessStdin {
 }
 
 final class RunningProcess {
-  let process = Process()
+  let process: Process
   let stdin: FileHandle?
   let stdout: FileHandle
   let stderr: FileHandle
@@ -187,8 +216,9 @@ final class RunningProcess {
   private var exitWaiters: [CheckedContinuation<Void, Never>] = []
 
   init(
-    stdin: FileHandle?, stdinPipe: Pipe?, stdoutPipe: Pipe, stderrPipe: Pipe
+    process: Process, stdin: FileHandle?, stdinPipe: Pipe?, stdoutPipe: Pipe, stderrPipe: Pipe
   ) {
+    self.process = process
     self.stdin = stdin
     self.stdinPipe = stdinPipe
     self.stdoutPipe = stdoutPipe
@@ -200,8 +230,8 @@ final class RunningProcess {
   func killGroup() {
     guard pid > 0 else { return }
     let descendants = descendantProcesses(of: pid)
-    for descendant in descendants { kill(descendant, SIGKILL) }
     kill(pid, SIGKILL)
+    for descendant in descendants { kill(descendant, SIGKILL) }
   }
 
   func markExited() {
@@ -299,7 +329,8 @@ func startCommand(_ command: ProcessCommand, stdin mode: ProcessStdin) throws ->
   process.executableURL = URL(fileURLWithPath: executable)
   process.arguments = command.args
   let child = RunningProcess(
-    stdin: stdinHandle, stdinPipe: stdinPipe, stdoutPipe: stdoutPipe, stderrPipe: stderrPipe)
+    process: process, stdin: stdinHandle, stdinPipe: stdinPipe, stdoutPipe: stdoutPipe,
+    stderrPipe: stderrPipe)
   process.terminationHandler = { [weak child] _ in
     child?.killGroup()
     child?.markExited()
@@ -310,6 +341,8 @@ func startCommand(_ command: ProcessCommand, stdin mode: ProcessStdin) throws ->
     throw TlaProverError("Failed to launch \(command.path): \(error)")
   }
   child.pid = process.processIdentifier
+  stdoutPipe.fileHandleForWriting.closeFile()
+  stderrPipe.fileHandleForWriting.closeFile()
   return child
 }
 
