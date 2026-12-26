@@ -17,23 +17,27 @@ private func fail(_ message: String, status: Int32 = 255) -> Never {
 }
 
 private func run() -> Int32 {
+  let arguments = Array(CommandLine.arguments.dropFirst())
+  if arguments.first == "tlapm" {
+    return Int32(runTlapm(Array(arguments.dropFirst())))
+  }
   var options = CheckOptions()
   let reporter = Reporter { print($0, terminator: "") }
   var modulePath: String?
   var configPath: String?
-  var arguments = CommandLine.arguments.dropFirst().makeIterator()
-  while let argument = arguments.next() {
+  var iterator = arguments.dropFirst().makeIterator()
+  while let argument = iterator.next() {
     switch argument {
     case "-help", "--help", "-h":
       print(usage)
       return 0
     case "-config":
-      guard configPath == nil, let path = arguments.next(), !path.hasPrefix("-") else {
+      guard configPath == nil, let path = iterator.next(), !path.hasPrefix("-") else {
         fail("Expected one configuration file after -config.\n\(usage)")
       }
       configPath = path
     case "-seed":
-      guard let text = arguments.next(), let seed = Int64(text) else {
+      guard let text = iterator.next(), let seed = Int64(text) else {
         fail("Expected an integer seed after -seed.\n\(usage)")
       }
       options.seed = seed
