@@ -248,6 +248,65 @@ enum StandardModules {
     },
   ]
 
+  private static let sequencesExt: [String: Entry] = [
+    "Contains": value("Contains", 2, result: "impl.BoolValue") {
+      try SequencesExt.contains($0[0], $0[1])
+    },
+    "SelectInSeq": value("SelectInSeq", 2, result: "impl.IntValue") {
+      try SequencesExt.selectInSeq($0[0], $0[1])
+    },
+    "SelectLastInSeq": value("SelectLastInSeq", 2, result: "impl.IntValue") {
+      try SequencesExt.selectLastInSeq($0[0], $0[1])
+    },
+    "SelectInSubSeq": value("SelectInSubSeq", 4, result: "impl.IntValue") {
+      try SequencesExt.selectInSubSeq($0[0], from: $0[1], to: $0[2], $0[3])
+    },
+    "SelectLastInSubSeq": value("SelectLastInSubSeq", 4, result: "impl.IntValue") {
+      try SequencesExt.selectLastInSubSeq($0[0], from: $0[1], to: $0[2], $0[3])
+    },
+    "SubSeqs": value("SubSeqs", 1) { try SequencesExt.subSeqs($0[0]) },
+    "AllSubSeqs": value("AllSubSeqs", 1) { try SequencesExt.allSubSeqs($0[0]) },
+    "Suffixes": value("Suffixes", 1) { try SequencesExt.suffixes($0[0]) },
+    "IndexFirstSubSeq": value("IndexFirstSubSeq", 2, result: "impl.IntValue") {
+      try SequencesExt.indexFirstSubSeq($0[0], in: $0[1])
+    },
+    "ReplaceSubSeqAt": value("ReplaceSubSeqAt", 4) {
+      try SequencesExt.replaceSubSeqAt($0[0], $0[1], $0[2], $0[3])
+    },
+    "ReplaceFirstSubSeq": value("ReplaceFirstSubSeq", 3) {
+      try SequencesExt.replaceFirstSubSeq($0[0], $0[1], $0[2])
+    },
+    "ReplaceAllSubSeqs": value("ReplaceAllSubSeqs", 3) {
+      try SequencesExt.replaceAllSubSeqs($0[0], $0[1], $0[2])
+    },
+    "IsPrefix": value("IsPrefix", 2, result: "impl.BoolValue") {
+      try SequencesExt.isPrefix($0[0], $0[1])
+    },
+    "IsSuffix": value("IsSuffix", 2, result: "impl.BoolValue") {
+      try SequencesExt.isSuffix($0[0], $0[1])
+    },
+    "RemoveFirst": value("RemoveFirst", 2) {
+      try SequencesExt.removeFirst($0[0], $0[1])
+    },
+    "RemoveFirstMatch": value("RemoveFirstMatch", 2) {
+      try SequencesExt.removeFirstMatch($0[0], $0[1])
+    },
+    "Remove": value("Remove", 2) { try SequencesExt.remove($0[0], $0[1]) },
+    "ReplaceAll": value("ReplaceAll", 3) {
+      try SequencesExt.replaceAll($0[0], $0[1], $0[2])
+    },
+    "ReplaceAt": value("ReplaceAt", 3) {
+      try SequencesExt.replaceAt($0[0], $0[1], $0[2])
+    },
+    "InsertAt": value("InsertAt", 3) {
+      try SequencesExt.insertAt($0[0], $0[1], $0[2])
+    },
+    "RemoveAt": value("RemoveAt", 2) { try SequencesExt.removeAt($0[0], $0[1]) },
+    "Front": value("Front", 1) { try SequencesExt.front($0[0]) },
+    "Last": value("Last", 1) { try SequencesExt.last($0[0]) },
+    "Reverse": value("Reverse", 1) { try SequencesExt.reverse($0[0]) },
+  ]
+
   private static let finiteSets: [String: Entry] = [
     "IsFiniteSet": value("IsFiniteSet", 1, result: "impl.BoolValue") {
       .bool(try $0[0].isFinite())
@@ -373,7 +432,7 @@ enum StandardModules {
     let modules: [String: [String: Entry]] = [
       "Naturals": getNumbers(greaterOrEqual: ">"), "Integers": integers, "Sequences": sequences,
       "FiniteSets": finiteSets, "TLC": toolbox, "AnySet": ["ANY": constant("ANY", .any)],
-      "Reals": ["Real": constant("Real", .reals)],
+      "SequencesExt": sequencesExt, "Reals": ["Real": constant("Real", .reals)],
     ]
     var table: [String: [String: (String, Entry)]] = [:]
     for (module, entries) in modules { table[module] = entries.mapValues { (module, $0) } }
