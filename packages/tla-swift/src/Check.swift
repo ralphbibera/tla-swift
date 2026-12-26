@@ -1695,10 +1695,11 @@ public enum ModelChecker {
   }
 
   private static func reportSanyParseError(
-    _ message: String, _ name: String, _ reporter: Reporter
+    _ message: String, _ name: String, _ reporter: Reporter, file: String? = nil
   ) -> Int32 {
+    let rootFile = file ?? name
     reporter.line(message)
-    reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+    reporter.line("Fatal errors while parsing TLA+ spec in file \(rootFile)")
     reporter.line("In module \(name)")
     reporter.line("Could not parse module \(name) from file \(name).tla")
     reporter.line("*** Errors: 1")
@@ -1858,12 +1859,19 @@ public enum ModelChecker {
       }
       if diagnostics.hasErrors {
         let errors = diagnostics.items.filter { !$0.isWarning }
-        reporter.line("Semantic errors:")
-        reporter.line("*** Errors: \(errors.count)")
-        for error in errors {
-          reporter.line(error.location.description)
-          reporter.line(error.message)
+        let repeatsForImportedModule = errors.contains {
+          !$0.location.module.isEmpty && $0.location.module != name
         }
+        let writeErrors = {
+          reporter.line("Semantic errors:")
+          reporter.line("*** Errors: \(errors.count)")
+          for error in errors {
+            reporter.line(error.location.description)
+            reporter.line(error.message)
+          }
+        }
+        writeErrors()
+        if repeatsForImportedModule { writeErrors() }
         reporter.error(Code.parsingFailed)
         return 150
       }
@@ -1957,6 +1965,8 @@ public enum ModelChecker {
     } catch let error as ConfigError {
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)
+    } catch let error as SanyParseFailure {
+      return reportSanyParseError(error.message, error.moduleName, reporter, file: name)
     } catch let error as SanyFatalError {
       reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
       if let location = error.location { reporter.line(location) }

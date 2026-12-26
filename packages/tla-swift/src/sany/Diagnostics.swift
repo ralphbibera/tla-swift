@@ -23,3 +23,8 @@ struct SanyFatalError: Error {
   let location: String?
   let message: String
 }
+
+struct SanyParseFailure: Error {
+  let message: String
+  let moduleName: String
+}

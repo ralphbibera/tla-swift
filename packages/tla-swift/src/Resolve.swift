@@ -131,19 +131,19 @@ final class ModuleLoader {
     _ name: String, at location: Location = .unknown, importedIn importer: String? = nil
   ) throws -> Module {
     if let module = modules[name] { return module }
-    if let syntax = additionalModules[name] {
-      let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
-      StandardModules.addBuiltins(to: module)
-      lintRecordFields(module)
-      modules[name] = module
-      return module
-    }
     guard loading.insert(name).inserted else {
       throw SemanticError(
         message: "Circular dependency among modules involving \(name)", location: location)
     }
     defer { loading.remove(name) }
     guard let source = readModule(name) else {
+      if let syntax = additionalModules[name] {
+        let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
+        StandardModules.addBuiltins(to: module)
+        lintRecordFields(module)
+        modules[name] = module
+        return module
+      }
       let message =
         importer.map {
           "Cannot find source file for module \(name) imported in module \($0)."
@@ -156,10 +156,12 @@ final class ModuleLoader {
     let syntax: ModuleSyntax
     do {
       let parsed = try Parser.parseFile(source)
-      for extra in parsed where extra.name.name != name {
-        additionalModules[extra.name.name] = extra
+      for extra in parsed.dropFirst() where extra.name.name != name {
+        if additionalModules[extra.name.name] == nil {
+          additionalModules[extra.name.name] = extra
+        }
       }
-      guard let first = parsed.first(where: { $0.name.name == name }) ?? parsed.first else {
+      guard let first = parsed.first else {
         throw SemanticError(message: "Module \(name) is empty", location: location)
       }
       syntax = first
@@ -167,6 +169,9 @@ final class ModuleLoader {
       do {
         syntax = syntaxLowerModule(try parseModule(source), name)
       } catch {
+        if let parseError = getSanyParseError(source) {
+          throw SanyParseFailure(message: parseError, moduleName: name)
+        }
         throw oldError
       }
     }
