@@ -1,0 +1,822 @@
+final class EnumeratedSet {
+  private(set) var elements: [Value]
+  private(set) var isNormalized: Bool
+
+  init(_ elements: [Value], isNormalized: Bool) {
+    self.elements = elements
+    self.isNormalized = isNormalized || elements.isEmpty
+  }
+
+  func normalize() throws {
+    guard !isNormalized else { return }
+    elements = try Self.sort(elements)
+    isNormalized = true
+  }
+
+  /// Sorts and drops duplicates with TLC's binary insertion, so that comparisons of incomparable
+  /// values fail on the same pair. Large sets of integers take a faster path that can't fail.
+  static func sort(_ elements: [Value]) throws -> [Value] {
+    if elements.count > 16 {
+      var integers: [Int32] = []
+      integers.reserveCapacity(elements.count)
+      for case .integer(let number) in elements { integers.append(number) }
+      if integers.count == elements.count {
+        integers.sort()
+        var result: [Value] = []
+        result.reserveCapacity(integers.count)
+        var previous: Int32?
+        for number in integers where number != previous {
+          result.append(.integer(number))
+          previous = number
+        }
+        return result
+      }
+    }
+    var sorted: [Value] = []
+    sorted.reserveCapacity(elements.count)
+    for element in elements {
+      if let last = sorted.last, elements.count > 64, try element.compare(last) > 0 {
+        sorted.append(element)
+        continue
+      }
+      var low = 0
+      var high = sorted.count
+      var isDuplicate = false
+      while low < high {
+        let middle = low + (high - low) / 2
+        let order = try element.compare(sorted[middle])
+        if order == 0 {
+          isDuplicate = true
+          break
+        }
+        if order < 0 { high = middle } else { low = middle + 1 }
+      }
+      if !isDuplicate { sorted.insert(element, at: low) }
+    }
+    return sorted
+  }
+
+  func contains(_ element: Value) throws -> Bool {
+    if isNormalized {
+      var low = 0
+      var high = elements.count
+      while low < high {
+        let middle = low + (high - low) / 2
+        let order = try element.compare(elements[middle])
+        if order == 0 { return true }
+        if order < 0 { high = middle } else { low = middle + 1 }
+      }
+      return false
+    }
+    for candidate in elements where try candidate.isEqual(to: element) { return true }
+    return false
+  }
+}
+
+final class Interval {
+  let low: Int32
+  let high: Int32
+
+  init(_ low: Int32, _ high: Int32) {
+    self.low = low
+    self.high = high
+  }
+
+  var isEmpty: Bool { high < low }
+
+  func size() throws -> Int {
+    guard low <= high else { return 0 }
+    let size = Int(high) - Int(low) + 1
+    guard size <= Int(Int32.max) else {
+      throw EvaluationError(
+        "Size of interval value exceeds the maximum representable size (32bits): \(low)..\(high).")
+    }
+    return size
+  }
+}
+
+final class FunctionSet {
+  let domain: Value
+  let range: Value
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(domain: Value, range: Value) {
+    self.domain = domain
+    self.range = range
+  }
+}
+
+final class RecordSet {
+  let names: [InternedString]
+  let values: [Value]
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(names: [InternedString], values: [Value]) {
+    let order = names.indices.sorted { names[$0].compare(names[$1]) < 0 }
+    self.names = order.map { names[$0] }
+    self.values = order.map { values[$0] }
+  }
+}
+
+final class TupleSet {
+  let sets: [Value]
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(_ sets: [Value]) { self.sets = sets }
+}
+
+final class Powerset {
+  let base: Value
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(_ base: Value) { self.base = base }
+}
+
+final class FilteredSet {
+  let bound: Bound
+  let base: Value
+  let closure: Closure
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(bound: Bound, base: Value, closure: Closure) {
+    self.bound = bound
+    self.base = base
+    self.closure = closure
+  }
+
+  func accepts(_ element: Value) throws -> Bool {
+    var context = closure.context
+    if bound.isTuple {
+      guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count else {
+        throw EvaluationError(
+          "Attempted to check if the value:\n\(element.printed)\nis an element of a set of \(bound.symbols.count)-tuples."
+        )
+      }
+      for (symbol, item) in zip(bound.symbols, tuple.elements) {
+        context = Context(symbol, .value(item), context)
+      }
+    } else {
+      context = Context(bound.symbols[0], .value(element), context)
+    }
+    guard case .bool(let isAccepted) = try closure.evaluate(in: context) else {
+      throw EvaluationError(
+        "The evaluation of predicate \(closure.body.location) yielded non-Boolean value.")
+    }
+    return isAccepted
+  }
+}
+
+final class PairSet {
+  let left: Value
+  let right: Value
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(_ left: Value, _ right: Value) {
+    self.left = left
+    self.right = right
+  }
+}
+
+final class BigUnion {
+  let base: Value
+  fileprivate(set) var cache: EnumeratedSet?
+
+  init(_ base: Value) { self.base = base }
+}
+
+final class InfiniteSet {
+  enum Kind {
+    case naturals, integers, reals, strings, any
+    case sequences(Value)
+    case boundedSequences(Value, Int)
+  }
+
+  let kind: Kind
+
+  init(_ kind: Kind) { self.kind = kind }
+
+  func contains(_ element: Value) throws -> Bool {
+    switch (kind, element) {
+    case (.any, _), (.integers, .integer), (.reals, .integer), (.strings, .string): return true
+    case (.naturals, .integer(let number)): return number >= 0
+    case (.sequences(let base), _), (.boundedSequences(let base, _), _):
+      if let tuple = try element.toTuple() {
+        if case .boundedSequences(_, let limit) = kind, tuple.elements.count > limit {
+          return false
+        }
+        for item in tuple.elements where try !base.contains(item) { return false }
+        return true
+      }
+    default: break
+    }
+    if case .model(let model) = element {
+      try model.checkUntyped(membershipOf: .infinite(self))
+      return false
+    }
+    throw EvaluationError.module(
+      Code.moduleCheckMemberOf, element.printed, Value.infinite(self).printed)
+  }
+
+  func compare(_ other: Value) throws -> Int {
+    if case .infinite(let set) = other {
+      switch (kind, set.kind) {
+      case (.naturals, .naturals), (.integers, .integers), (.strings, .strings), (.reals, .reals):
+        return 0
+      case (.naturals, .integers): return -1
+      case (.integers, .naturals): return 1
+      case (.sequences(let left), .sequences(let right)): return try left.compare(right)
+      default: break
+      }
+    }
+    if case .model = other { return 1 }
+    throw EvaluationError.module(
+      Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+  }
+}
+
+extension Value {
+  func size() throws -> Int {
+    func multiply(_ sizes: [Int], _ message: () -> EvaluationError) throws -> Int {
+      var total = 1
+      for size in sizes {
+        total *= size
+        if total > Int(Int32.max) { throw message() }
+      }
+      return total
+    }
+    switch self {
+    case .set(let set):
+      try set.normalize()
+      return set.elements.count
+    case .interval(let interval): return try interval.size()
+    case .functionSet(let set):
+      if try set.domain.isEmptySet() { return 1 }
+      if try set.range.isEmptySet() { return 0 }
+      let range = try set.range.size()
+      if range == 1 { return 1 }
+      return try multiply(Array(repeating: range, count: min(try set.domain.size(), 64))) {
+        EvaluationError("Overflow when computing the number of elements in:\n\(printed)")
+      }
+    case .recordSet(let set):
+      if try isEmptySet() { return 0 }
+      return try multiply(try set.values.map { try $0.size() }) {
+        EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(printed)"])
+      }
+    case .tupleSet(let set):
+      if try isEmptySet() { return 0 }
+      return try multiply(try set.sets.map { try $0.size() }) {
+        EvaluationError("Overflow when computing the number of elements in \(printed)")
+      }
+    case .powerset(let set):
+      let size = try set.base.size()
+      guard size < 31 else {
+        throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(printed)"])
+      }
+      return 1 << size
+    case .filtered, .union, .intersection, .difference, .bigUnion:
+      let set = try convertToCachedSet()
+      return set.elements.count
+    case .tuple(let tuple): return tuple.elements.count
+    case .record(let record): return record.names.count
+    case .function(let function): return function.values.count
+    case .lambda(let lambda): return try lambda.convert().values.count
+    case .infinite:
+      throw EvaluationError(
+        "Attempted to compute the number of elements in the overridden value \(printed).")
+    case .bool, .integer, .string, .model, .operation:
+      throw EvaluationError(
+        "Attempted to compute the number of elements in the \(scalarNoun) \(printed).")
+    }
+  }
+
+  private var scalarNoun: String {
+    switch self {
+    case .bool: return "boolean"
+    case .integer: return "integer"
+    case .string: return "string"
+    case .model: return "model value"
+    default: return "operator"
+    }
+  }
+
+  func isFinite() throws -> Bool {
+    func isProductFinite(_ sets: [Value]) throws -> Bool {
+      var areAllFinite = true
+      for set in sets {
+        if try set.isFinite() {
+          if try set.isEmptySet() { return true }
+        } else {
+          areAllFinite = false
+        }
+      }
+      return areAllFinite
+    }
+    switch self {
+    case .set, .interval, .tuple, .record, .function: return true
+    case .functionSet(let set):
+      let isDomainFinite = try set.domain.isFinite()
+      if isDomainFinite, try set.domain.isEmptySet() { return true }
+      let isRangeFinite = try set.range.isFinite()
+      if isRangeFinite, try set.range.isEmptySet() { return true }
+      if isDomainFinite && isRangeFinite { return true }
+      return try isRangeFinite && set.range.size() == 1
+    case .recordSet(let set): return try isProductFinite(set.values)
+    case .tupleSet(let set): return try isProductFinite(set.sets)
+    case .powerset(let set): return try set.base.isFinite()
+    case .filtered(let set):
+      guard try set.base.isFinite() else {
+        throw EvaluationError(
+          "Attempted to check if expression of form {x \\in S : p(x)} is a finite set, but cannot check if S:\n\(set.base.printed)\nis finite."
+        )
+      }
+      return true
+    case .union(let pair): return try pair.left.isFinite() && pair.right.isFinite()
+    case .intersection(let pair):
+      guard try pair.left.isFinite() || pair.right.isFinite() else {
+        throw EvaluationError("Attempted to check if the set \(printed)is finite.")
+      }
+      return true
+    case .difference(let pair):
+      if try pair.left.isFinite() { return true }
+      guard try pair.right.isFinite() else {
+        throw EvaluationError("Attempted to check if the set \(printed)is finite.")
+      }
+      return false
+    case .bigUnion(let set):
+      guard set.base.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to check if the nonenumerable set:\n\(printed)\nis a finite set.")
+      }
+      for member in try set.base.enumerate() where try !member.isFinite() { return false }
+      return true
+    case .infinite(let set):
+      if case .sequences(let base) = set.kind { return try base.isFinite() && base.isEmptySet() }
+      if case .boundedSequences = set.kind { return true }
+      return false
+    case .lambda:
+      throw EvaluationError("Attempted to check if the function:\n\(printed)\nis a finite set.")
+    case .bool, .integer, .string, .model, .operation:
+      throw EvaluationError(
+        "Attempted to check if the \(scalarNoun) \(printed) is a finite set.")
+    }
+  }
+
+  func isEmptySet() throws -> Bool {
+    switch self {
+    case .set(let set): return set.elements.isEmpty
+    case .interval(let interval): return interval.isEmpty
+    case .functionSet(let set):
+      return try !set.domain.isEmptySet() && set.range.isEmptySet()
+    case .recordSet(let set): return try set.values.contains { try $0.isEmptySet() }
+    case .tupleSet(let set): return try set.sets.contains { try $0.isEmptySet() }
+    case .powerset: return false
+    case .union, .intersection, .difference, .bigUnion, .filtered:
+      return try !forEachElement { _ in false }
+        ? false : true
+    case .infinite: return false
+    default: throw EvaluationError("Shouldn't call isEmpty() on value \(printed)")
+    }
+  }
+
+  func contains(_ element: Value) throws -> Bool {
+    switch self {
+    case .set(let set): return try set.contains(element)
+    case .interval(let interval):
+      if case .integer(let number) = element {
+        return number >= interval.low && number <= interval.high
+      }
+      if interval.isEmpty { return false }
+      if case .model(let model) = element, model.type == nil { return false }
+      throw EvaluationError(
+        "Attempted to check if the value:\n\(element.printed)\nis in the integer interval \(printed)"
+      )
+    case .functionSet(let set):
+      guard let function = try element.toFunction() else {
+        if case .model(let model) = element {
+          try model.checkUntyped(membershipOf: self)
+          return false
+        }
+        throw EvaluationError(
+          "Attempted to check if \n\(element)\nwhich is not a TLC function value, is in the set of functions:\n\(printed)"
+        )
+      }
+      try function.normalize()
+      let hasSameDomain =
+        function.interval == nil
+        ? try set.domain.isEqual(to: function.domainValue)
+        : try function.domainValue.isEqual(to: set.domain)
+      guard hasSameDomain else { return false }
+      for value in function.values where try !set.range.contains(value) { return false }
+      return true
+    case .recordSet(let set):
+      guard let record = try element.toRecord() else {
+        if case .model(let model) = element {
+          try model.checkUntyped(membershipOf: self)
+          return false
+        }
+        throw EvaluationError(
+          "Attempted to check if non-record\n\(element)\nis in the set of records:\n\(printed)")
+      }
+      record.normalize()
+      guard set.names.count == record.names.count else { return false }
+      for index in set.names.indices {
+        guard set.names[index] === record.names[index],
+          try set.values[index].contains(record.values[index])
+        else { return false }
+      }
+      return true
+    case .tupleSet(let set):
+      if let tuple = try element.toTuple() {
+        guard tuple.elements.count == set.sets.count else { return false }
+        for (base, item) in zip(set.sets, tuple.elements) where try !base.contains(item) {
+          return false
+        }
+        return true
+      }
+      if let function = try element.toFunction() {
+        if function.interval != nil { return false }
+        let hasIntegerDomain = function.domain.allSatisfy {
+          if case .integer = $0 { return true }
+          return false
+        }
+        if hasIntegerDomain { return false }
+      } else if case .model(let model) = element {
+        try model.checkUntyped(membershipOf: self)
+        return false
+      }
+      throw EvaluationError(
+        "Attempted to check if non-tuple\n\(element.printed)\nis in the set of tuples:\n\(printed)")
+    case .powerset(let set):
+      guard element.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to check if the non-enumerable value\n\(element.printed)\nis element of\n\(printed)"
+        )
+      }
+      return try element.forEachElement { try set.base.contains($0) }
+    case .filtered(let set):
+      if let cache = set.cache { return try cache.contains(element) }
+      return try set.base.contains(element) && set.accepts(element)
+    case .union(let pair): return try pair.left.contains(element) || pair.right.contains(element)
+    case .intersection(let pair):
+      return try pair.left.contains(element) && pair.right.contains(element)
+    case .difference(let pair):
+      return try pair.left.contains(element) && !pair.right.contains(element)
+    case .bigUnion(let set):
+      guard set.base.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to check if:\n \(element.printed)\nis an element of the non-enumerable set:\n \(printed)"
+        )
+      }
+      return try !set.base.forEachElement { try !$0.contains(element) }
+    case .infinite(let set): return try set.contains(element)
+    case .tuple: throw EvaluationError("Attempted to check set membership in a tuple value.")
+    case .record:
+      throw EvaluationError(
+        "Attempted to check if element:\n\(element.printed)\nis in the record:\n\(printed)")
+    case .function, .lambda:
+      throw EvaluationError(
+        "Attempted to check if the value:\n\(element.printed)\nis an element of the function \(printed)"
+      )
+    case .operation:
+      throw EvaluationError(
+        "Attempted to check if the value:\n\(element.printed)\nis an element of operator \(printed)"
+      )
+    case .bool, .integer, .string, .model:
+      throw EvaluationError(
+        "Attempted to check if the value:\n\(element.printed)\nis an element of the \(scalarNoun) \(printed)"
+      )
+    }
+  }
+
+  /// Visits elements in TLC's order until `body` returns false. Returns whether it saw them all.
+  @discardableResult
+  func forEachElement(_ body: (Value) throws -> Bool) throws -> Bool {
+    switch self {
+    case .set(let set):
+      for element in set.elements where try !body(element) { return false }
+      return true
+    case .interval(let interval):
+      guard !interval.isEmpty else { return true }
+      for number in interval.low...interval.high where try !body(.integer(number)) { return false }
+      return true
+    case .functionSet(let set):
+      if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      return try forEachFunction(set, body)
+    case .recordSet(let set):
+      if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      for (name, value) in zip(set.names, set.values) {
+        guard value.isEnumerable else {
+          throw EvaluationError(
+            "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(value.printed)"
+          )
+        }
+        if try value.isEmptySet() { return true }
+      }
+      return try Self.forEachCombination(try set.values.map { try $0.enumerate() }) {
+        try body(.record(RecordValue(names: set.names, values: $0, isNormalized: true)))
+      }
+    case .tupleSet(let set):
+      if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      for (index, base) in set.sets.enumerated() {
+        guard base.isEnumerable else {
+          throw EvaluationError(
+            "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(base.printed)"
+          )
+        }
+        if try base.isEmptySet() { return true }
+      }
+      return try Self.forEachCombination(try set.sets.map { try $0.enumerate() }) {
+        try body(.tuple(TupleValue($0)))
+      }
+    case .powerset(let set):
+      if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      return try forEachSubset(set, body)
+    case .filtered(let set):
+      if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      guard set.base.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate { x \\in S : p(x) } when S:\n\(set.base.printed)\nis not enumerable"
+        )
+      }
+      return try set.base.forEachElement { try set.accepts($0) ? body($0) : true }
+    case .union(let pair):
+      if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
+      guard pair.left.isEnumerable && pair.right.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate S \\cup T when S:\n\(pair.left.printed)\nand T:\n\(pair.right.printed)\nare not both enumerable"
+        )
+      }
+      return try pair.left.forEachElement(body) && pair.right.forEachElement(body)
+    case .intersection(let pair):
+      if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
+      if pair.left.isEnumerable {
+        return try pair.left.forEachElement { try pair.right.contains($0) ? body($0) : true }
+      }
+      guard pair.right.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate S \\cap T when neither S:\n\(pair.left.printed)\nnor T:\n\(pair.right.printed)\nis enumerable"
+        )
+      }
+      return try pair.right.forEachElement { try pair.left.contains($0) ? body($0) : true }
+    case .difference(let pair):
+      if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
+      guard pair.left.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to enumerate S \\ T when S:\n\(pair.left.printed)\nis not enumerable.")
+      }
+      return try pair.left.forEachElement { try pair.right.contains($0) ? true : body($0) }
+    case .bigUnion(let set):
+      if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      guard set.base.isEnumerable else {
+        throw EvaluationError("Attempted to enumerate the nonenumerable set:\n\(printed)")
+      }
+      var isFirst = true
+      return try set.base.forEachElement { member in
+        guard member.isEnumerable else {
+          throw EvaluationError(
+            isFirst
+              ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
+              : "Attempted to enumerate the nonenumerable set:\n\(member.printed)\nwhen enumerating:\n\(printed)"
+          )
+        }
+        isFirst = false
+        return try member.forEachElement(body)
+      }
+    default: return true
+    }
+  }
+
+  private func forEachFunction(_ set: FunctionSet, _ body: (Value) throws -> Bool) throws -> Bool {
+    let count: Int
+    let make: ([Value]) -> Value
+    if case .interval(let interval) = set.domain {
+      count = try interval.size()
+      make = { .function(FunctionValue(interval: interval, values: $0)) }
+    } else {
+      guard let domain = try set.domain.toEnumeratedSet() else {
+        throw EvaluationError(
+          "Attempted to enumerate a set of the form [D -> R],but the domain D:\n\(set.domain.printed)\ncannot be enumerated."
+        )
+      }
+      try domain.normalize()
+      count = domain.elements.count
+      make = {
+        .function(FunctionValue(domain: domain.elements, values: $0, isNormalized: true))
+      }
+    }
+    if count == 0 { return try body(make([])) }
+    guard set.range.isEnumerable else {
+      throw EvaluationError(
+        "Attempted to enumerate a set of the form [D -> R],but the range R:\n\(set.range.printed)\ncannot be enumerated."
+      )
+    }
+    let range = try set.range.enumerate()
+    guard !range.isEmpty else { return true }
+    return try Self.forEachCombination(Array(repeating: range, count: count)) {
+      try body(make($0))
+    }
+  }
+
+  private func forEachSubset(_ set: Powerset, _ body: (Value) throws -> Bool) throws -> Bool {
+    let count = try set.base.size()
+    if count == 0 { return try body(.emptySet) }
+    guard let base = try set.base.toEnumeratedSet() else {
+      throw EvaluationError(
+        "Attempted to compute the value of an expression of form\nSUBSET S, but S is a non-enumerable value:\n\(set.base.printed)"
+      )
+    }
+    try base.normalize()
+    for size in 0...count {
+      var indices = Array(0..<size)
+      while true {
+        let members = indices.map { base.elements[$0] }
+        guard try body(.set(EnumeratedSet(members, isNormalized: true))) else { return false }
+        var position = size - 1
+        while position >= 0 && indices[position] == count - size + position { position -= 1 }
+        guard position >= 0 else { break }
+        indices[position] += 1
+        for next in position + 1..<max(size, position + 1) { indices[next] = indices[next - 1] + 1 }
+      }
+    }
+    return true
+  }
+
+  /// Visits each choice of one item per list. The last list varies fastest.
+  static func forEachCombination(
+    _ lists: [[Value]], _ body: ([Value]) throws -> Bool
+  ) throws -> Bool {
+    guard !lists.contains(where: \.isEmpty) else { return true }
+    var indices = Array(repeating: 0, count: lists.count)
+    var current = lists.map { $0[0] }
+    while true {
+      guard try body(current) else { return false }
+      var position = lists.count - 1
+      while position >= 0 {
+        indices[position] += 1
+        if indices[position] < lists[position].count {
+          current[position] = lists[position][indices[position]]
+          break
+        }
+        indices[position] = 0
+        current[position] = lists[position][0]
+        position -= 1
+      }
+      if position < 0 { return true }
+    }
+  }
+
+  func enumerate() throws -> [Value] {
+    switch self {
+    case .set(let set): return set.elements
+    default:
+      var elements: [Value] = []
+      try forEachElement {
+        elements.append($0)
+        return true
+      }
+      return elements
+    }
+  }
+
+  /// The elements in sorted order without duplicates, as quantifiers visit them.
+  func enumerateNormalized() throws -> [Value] {
+    guard let set = try toEnumeratedSet() else { return [] }
+    try set.normalize()
+    return set.elements
+  }
+
+  func toEnumeratedSet() throws -> EnumeratedSet? {
+    switch self {
+    case .set(let set): return set
+    case .functionSet(let set):
+      if let cache = set.cache { return cache }
+      return EnumeratedSet(
+        try enumerate(), isNormalized: set.domain.hasNormalizedParts && set.range.hasNormalizedParts
+      )
+    case .recordSet(let set):
+      return try set.cache
+        ?? EnumeratedSet(
+          enumerate(), isNormalized: set.values.allSatisfy { $0.hasNormalizedParts })
+    case .tupleSet(let set):
+      return try set.cache
+        ?? EnumeratedSet(enumerate(), isNormalized: set.sets.allSatisfy { $0.hasNormalizedParts })
+    case .powerset(let set):
+      if let cache = set.cache { return cache }
+      _ = try size()
+      return EnumeratedSet(try enumerate(), isNormalized: true)
+    case .interval: return EnumeratedSet(try enumerate(), isNormalized: true)
+    case .filtered(let set):
+      if let cache = set.cache { return cache }
+      return EnumeratedSet(try enumerate(), isNormalized: set.base.hasNormalizedParts)
+    case .union(let pair), .intersection(let pair), .difference(let pair):
+      if let cache = pair.cache { return cache }
+      return EnumeratedSet(try enumerate(), isNormalized: false)
+    case .bigUnion(let set):
+      return try set.cache ?? EnumeratedSet(enumerate(), isNormalized: false)
+    default: return nil
+    }
+  }
+
+  private var hasNormalizedParts: Bool {
+    switch self {
+    case .interval: return true
+    case .set(let set): return set.isNormalized
+    case .functionSet(let set):
+      return set.cache?.isNormalized
+        ?? (set.domain.hasNormalizedParts && set.range.hasNormalizedParts)
+    case .recordSet(let set):
+      return set.cache?.isNormalized ?? set.values.allSatisfy { $0.hasNormalizedParts }
+    case .tupleSet(let set):
+      return set.cache?.isNormalized ?? set.sets.allSatisfy { $0.hasNormalizedParts }
+    case .powerset(let set): return set.cache?.isNormalized ?? false
+    case .filtered(let set): return set.cache != nil
+    default: return false
+    }
+  }
+
+  /// Computes a lazy set once and keeps the result.
+  func convertToCachedSet() throws -> EnumeratedSet {
+    guard let set = try toEnumeratedSet() else {
+      throw EvaluationError("Shouldn't enumerate the value \(printed)")
+    }
+    try set.normalize()
+    switch self {
+    case .functionSet(let owner): owner.cache = set
+    case .recordSet(let owner): owner.cache = set
+    case .tupleSet(let owner): owner.cache = set
+    case .powerset(let owner): owner.cache = set
+    case .filtered(let owner): owner.cache = set
+    case .union(let owner), .intersection(let owner), .difference(let owner): owner.cache = set
+    case .bigUnion(let owner): owner.cache = set
+    default: break
+    }
+    return set
+  }
+
+  func isSubset(of other: Value) throws -> Bool {
+    switch (self, other) {
+    case (.interval(let left), .interval(let right))
+    where right.low <= left.low && right.high >= left.high:
+      return true
+    case (.powerset(let left), .powerset(let right)) where left.base.isEnumerable:
+      return try left.base.isSubset(of: right.base)
+    default: return try forEachElement { try other.contains($0) }
+    }
+  }
+
+  func unite(_ other: Value) throws -> Value {
+    if isReducible { return try reduceUnion(other) }
+    if other.isReducible { return try other.reduceUnion(self) }
+    return .union(PairSet(self, other))
+  }
+
+  private func reduceUnion(_ other: Value) throws -> Value {
+    let elements = try enumerate()
+    if elements.isEmpty { return other }
+    guard other.isReducible else { return .union(PairSet(self, other)) }
+    var combined = elements
+    for element in try other.enumerate() where try !contains(element) { combined.append(element) }
+    return .set(EnumeratedSet(combined, isNormalized: false))
+  }
+
+  func intersect(_ other: Value) throws -> Value {
+    if isReducible { return try reduce { try other.contains($0) } }
+    if other.isReducible { return try other.reduce { try self.contains($0) } }
+    return .intersection(PairSet(self, other))
+  }
+
+  func subtract(_ other: Value) throws -> Value {
+    if isReducible { return try reduce { try !other.contains($0) } }
+    return .difference(PairSet(self, other))
+  }
+
+  private func reduce(_ isIncluded: (Value) throws -> Bool) throws -> Value {
+    let isNormalized: Bool
+    if case .set(let set) = self { isNormalized = set.isNormalized } else { isNormalized = true }
+    return .set(
+      EnumeratedSet(try enumerate().filter(isIncluded), isNormalized: isNormalized))
+  }
+
+  func flatten() throws -> Value {
+    guard case .set(let set) = self else { return .bigUnion(BigUnion(self)) }
+    var members: [EnumeratedSet] = []
+    for case .set(let member) in set.elements { members.append(member) }
+    guard members.count == set.elements.count else { return .bigUnion(BigUnion(self)) }
+    var elements: [Value] = []
+    for member in members {
+      for element in member.elements {
+        let isKnown = try elements.contains { try $0.isEqual(to: element) }
+        if !isKnown { elements.append(element) }
+      }
+    }
+    return .set(EnumeratedSet(elements, isNormalized: false))
+  }
+}
+
+extension ModelValue {
+  func checkUntyped(membershipOf set: Value) throws {
+    guard type != nil else { return }
+    throw EvaluationError(
+      "Attempted to check if the typed model value \(name.text) is an element of\n\(set.printed)")
+  }
+}

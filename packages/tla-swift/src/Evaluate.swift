@@ -1,0 +1,631 @@
+/// Evaluates expressions the way TLC's `Tool` does.
+final class Evaluator {
+  private static let maximumDepth = 60_000
+
+  /// The expressions around the first error, from the outermost, while tracing.
+  private(set) var trace: [Location] = []
+  private var isTraceFrozen = false
+  var isTracing = false {
+    didSet {
+      trace = []
+      isTraceFrozen = false
+    }
+  }
+  private var depth = 0
+
+  func lookup(_ symbol: Symbol, _ context: Context?, stopsAtBranch: Bool = false) -> Binding? {
+    if let found = context?.lookup(
+      symbol, stopsAtBranch: stopsAtBranch && symbol.kind == .variable)
+    {
+      return found
+    }
+    if let replacement = symbol.replacement { return replacement }
+    return symbol.kind == .definition ? .symbol(symbol) : nil
+  }
+
+  private func lookup(_ symbol: Symbol, _ context: Context?, _ state: State?) -> Binding? {
+    if let found = lookup(symbol, context) { return found }
+    return symbol.kind == .variable ? state?[symbol].map { .value($0) } : nil
+  }
+
+  func bind(_ argument: Expression, _ context: Context?, isCachable: Bool = true) -> Binding {
+    guard argument.operation == .operatorArgument, let symbol = argument.symbol else {
+      return .lazy(LazyValue(argument, context, isCachable: isCachable))
+    }
+    return lookup(symbol, context) ?? .symbol(symbol)
+  }
+
+  func bindParameters(
+    _ definition: OperatorDefinition, _ arguments: [Expression], _ context: Context?
+  ) -> Context? {
+    var result = context
+    for (parameter, argument) in zip(definition.parameters, arguments) {
+      result = Context(parameter, bind(argument, context), result)
+    }
+    return result
+  }
+
+  func bindSubstitutions(
+    _ expression: Expression, _ context: Context?, isCachable: Bool = true
+  ) -> Context? {
+    var result = context
+    for substitution in expression.substitutions {
+      result = Context(
+        substitution.symbol, bind(substitution.expression, context, isCachable: isCachable), result)
+    }
+    return result
+  }
+
+  func bindDefinitions(_ expression: Expression, _ context: Context?) -> Context? {
+    var result = context
+    for symbol in expression.definedSymbols where symbol.arity == 0 {
+      guard let definition = symbol.definition, !definition.isRecursive else { continue }
+      result = Context(symbol, .lazy(LazyValue(definition.body, result)), result)
+    }
+    return result
+  }
+
+  /// The variable an expression stands for, directly or through definitions.
+  func findVariable(
+    _ expression: Expression, _ context: Context?, stopsAtBranch: Bool = false
+  ) -> Symbol? {
+    switch expression.operation {
+    case .substitution:
+      return findVariable(
+        expression.arguments[0], bindSubstitutions(expression, context, isCachable: false),
+        stopsAtBranch: stopsAtBranch)
+    case .letIn:
+      return findVariable(
+        expression.arguments[0], bindDefinitions(expression, context),
+        stopsAtBranch: stopsAtBranch)
+    case .label:
+      return findVariable(expression.arguments[0], context, stopsAtBranch: stopsAtBranch)
+    case .apply:
+      guard let symbol = expression.symbol, symbol.arity == 0 else { return nil }
+      switch lookup(symbol, context, stopsAtBranch: stopsAtBranch) {
+      case .lazy(let lazy):
+        return findVariable(lazy.expression, lazy.context, stopsAtBranch: stopsAtBranch)
+      case .symbol(let found):
+        guard let definition = found.definition, !definition.isRecursive else { return nil }
+        return findVariable(definition.body, context, stopsAtBranch: stopsAtBranch)
+      case .value: return nil
+      case nil: return symbol.kind == .variable ? symbol : nil
+      }
+    default: return nil
+    }
+  }
+
+  func findPrimedVariable(
+    _ expression: Expression, _ context: Context?, stopsAtBranch: Bool
+  ) -> Symbol? {
+    switch expression.operation {
+    case .prime:
+      return findVariable(expression.arguments[0], context, stopsAtBranch: stopsAtBranch)
+    case .substitution:
+      return findPrimedVariable(
+        expression.arguments[0], bindSubstitutions(expression, context, isCachable: false),
+        stopsAtBranch: stopsAtBranch)
+    case .letIn:
+      return findPrimedVariable(
+        expression.arguments[0], bindDefinitions(expression, context),
+        stopsAtBranch: stopsAtBranch)
+    case .label:
+      return findPrimedVariable(expression.arguments[0], context, stopsAtBranch: stopsAtBranch)
+    case .apply:
+      guard let symbol = expression.symbol, symbol.arity == 0 else { return nil }
+      switch lookup(symbol, context, stopsAtBranch: stopsAtBranch) {
+      case .lazy(let lazy):
+        return findPrimedVariable(lazy.expression, lazy.context, stopsAtBranch: stopsAtBranch)
+      case .symbol(let found):
+        guard let definition = found.definition, !definition.isRecursive else { return nil }
+        return findPrimedVariable(definition.body, context, stopsAtBranch: stopsAtBranch)
+      default: return nil
+      }
+    default: return nil
+    }
+  }
+
+  /// Runs `body` one level deeper, recording `location` for the error trace.
+  func nest<Result>(_ location: Location, _ body: () throws -> Result) throws -> Result {
+    depth += 1
+    defer { depth -= 1 }
+    guard depth < Self.maximumDepth else { throw StackOverflow() }
+    guard isTracing else { return try body() }
+    if !isTraceFrozen { trace.append(location) }
+    do {
+      let result = try body()
+      if !isTraceFrozen { trace.removeLast() }
+      return result
+    } catch {
+      isTraceFrozen = true
+      throw error
+    }
+  }
+
+  func evaluate(
+    _ expression: Expression, _ context: Context? = nil, _ state: State? = nil,
+    _ next: State? = nil, _ control: Control = []
+  ) throws -> Value {
+    if let value = expression.value { return value }
+    return try nest(expression.location) {
+      try evaluateNode(expression, context, state, next, control)
+    }
+  }
+
+  func evaluateBoolean(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control = [], or error: (Value) -> EvaluationError
+  ) throws -> Bool {
+    let value = try evaluate(expression, context, state, next, control)
+    guard case .bool(let isTrue) = value else { throw error(value) }
+    return isTrue
+  }
+
+  private func apply(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    guard let symbol = expression.symbol else {
+      throw EvaluationError("Attempted to evaluate an expression that cannot be evaluated.\n\(expression.location)")
+    }
+    switch lookup(symbol, context, state) {
+    case .value(let value):
+      guard case .operation(let operation) = value else { return value }
+      return try operation.apply(
+        expression.arguments.map { try evaluateArgument($0, context, state, next, control) },
+        control: control)
+    case .lazy(let lazy):
+      guard next != nil else {
+        return try evaluate(lazy.expression, lazy.context, state, nil, control)
+      }
+      return try lazy.evaluate(self, state, next, control)
+    case .symbol(let found):
+      guard let definition = found.definition else { break }
+      if let builtin = definition.builtin {
+        return try builtin(
+          expression.arguments.map { try evaluateArgument($0, context, state, next, control) })
+      }
+      return try evaluate(
+        definition.body, bindParameters(definition, expression.arguments, context), state, next,
+        control)
+    case nil: break
+    }
+    if control.contains(.primed), !control.contains(.enabled), symbol.kind == .variable {
+      throw EvaluationError(
+        Code.stateNotCompletelySpecifiedLive, [symbol.name, expression.location.description])
+    }
+    throw EvaluationError(
+      Code.configUndefinedOrNoOperator, [symbol.name, expression.location.description])
+  }
+
+  private func evaluateArgument(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    guard expression.operation == .operatorArgument, let symbol = expression.symbol else {
+      return try evaluate(expression, context, state, next, control)
+    }
+    switch lookup(symbol, context) {
+    case .value(let value): return value
+    case .symbol(let found):
+      guard let definition = found.definition else { break }
+      return .operation(
+        OperatorValue(
+          definition: definition, closure: Closure(self, definition.body, context, state, next, control)))
+    default: break
+    }
+    throw EvaluationError(
+      Code.configUndefinedOrNoOperator, [symbol.name, expression.location.description])
+  }
+
+  /// Visits each assignment of the bounds in TLC's order until `body` returns false.
+  @discardableResult
+  func forEachContext(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control, _ body: (Context?) throws -> Bool
+  ) throws -> Bool {
+    var lists: [[Value]] = []
+    var targets: [(symbols: [Symbol], isTuple: Bool)] = []
+    for bound in expression.bounds {
+      let domain = try evaluate(bound.domain!, context, state, next, control)
+      guard domain.isEnumerable else {
+        throw EvaluationError(domain.nonEnumerableMessage(at: bound.domain!.location))
+      }
+      let elements = try domain.enumerateNormalized()
+      if bound.isTuple {
+        lists.append(elements)
+        targets.append((bound.symbols, true))
+      } else {
+        for symbol in bound.symbols {
+          lists.append(elements)
+          targets.append(([symbol], false))
+        }
+      }
+    }
+    func visit(_ index: Int, _ context: Context?) throws -> Bool {
+      guard index < lists.count else { return try body(context) }
+      let target = targets[index]
+      for value in lists[index] {
+        var extended = context
+        if target.isTuple {
+          guard let tuple = try value.toTuple(), tuple.elements.count == target.symbols.count
+          else {
+            throw EvaluationError(
+              "Attempted to check if the value:\n\(value.printed)\nis an element of a set of \(target.symbols.count)-tuples."
+            )
+          }
+          for (symbol, element) in zip(target.symbols, tuple.elements) {
+            extended = Context(symbol, .value(element), extended)
+          }
+        } else {
+          extended = Context(target.symbols[0], .value(value), extended)
+        }
+        guard try visit(index + 1, extended) else { return false }
+      }
+      return true
+    }
+    guard !lists.contains(where: \.isEmpty) else { return true }
+    return try visit(0, context)
+  }
+
+  private func evaluateNode(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    let arguments = expression.arguments
+    let location = expression.location
+    func value(_ index: Int) throws -> Value {
+      try evaluate(arguments[index], context, state, next, control)
+    }
+    func boolean(_ index: Int, _ error: (Value) -> EvaluationError) throws -> Bool {
+      try evaluateBoolean(arguments[index], context, state, next, control, or: error)
+    }
+    func expectedBoolean(_ value: Value) -> EvaluationError {
+      EvaluationError(Code.expectedValue, ["boolean", location.description])
+    }
+    func operand(_ form: String, _ name: String) -> (Value) -> EvaluationError {
+      {
+        EvaluationError(
+          "Attempted to evaluate an expression of form \(form) when \(name) was\n\($0.kindDescription).\n\(location)"
+        )
+      }
+    }
+    func isUnchanged(_ index: Int) throws -> Bool {
+      try evaluate(arguments[index], context, state, nil, control).isEqual(
+        to: evaluate(arguments[index], context, next, nil, control.priming))
+    }
+
+    switch expression.operation {
+    case .apply: return try apply(expression, context, state, next, control)
+    case .label: return try value(0)
+    case .letIn:
+      return try evaluate(
+        arguments[0], bindDefinitions(expression, context), state, next, control)
+    case .substitution:
+      return try evaluate(
+        arguments[0], bindSubstitutions(expression, context), state, next, control)
+    case .at:
+      guard case .value(let base) = context?.lookup(.exceptBase) else { break }
+      return base
+    case .operatorArgument:
+      return try evaluateArgument(expression, context, state, next, control)
+    case .numeral, .decimal, .string:
+      guard let constant = expression.value else { break }
+      return constant
+
+    case .boundedChoose:
+      let bound = expression.bounds[0]
+      let domain = try evaluate(bound.domain!, context, state, next, control)
+      guard domain.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.\n\(location)"
+        )
+      }
+      for element in try domain.enumerateNormalized() {
+        var extended = context
+        if bound.isTuple {
+          guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
+          else {
+            throw EvaluationError(
+              "Attempted to compute the value of an expression of form\nCHOOSE <<x1, ... , xN>> \\in S: P, but S was not a set\nof N-tuples.\n\(location)"
+            )
+          }
+          for (symbol, item) in zip(bound.symbols, tuple.elements) {
+            extended = Context(symbol, .value(item), extended)
+          }
+        } else {
+          extended = Context(bound.symbols[0], .value(element), extended)
+        }
+        if try evaluateBoolean(
+          arguments[0], extended, state, next, control, or: expectedBoolean)
+        {
+          return element
+        }
+      }
+      throw EvaluationError(
+        "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
+      )
+    case .boundedExists, .boundedForall:
+      let isExists = expression.operation == .boundedExists
+      let isExhausted = try forEachContext(expression, context, state, next, control) {
+        try evaluateBoolean(arguments[0], $0, state, next, control, or: expectedBoolean)
+          != isExists
+      }
+      return .bool(isExhausted != isExists)
+    case .caseOf:
+      for index in stride(from: 0, to: arguments.count, by: 2) {
+        let isChosen = try boolean(index) {
+          EvaluationError(
+            "A non-boolean expression (\($0.kindDescription)) was used as a condition of a CASE. \(arguments[index].location)"
+          )
+        }
+        if isChosen { return try value(index + 1) }
+      }
+      guard let other = expression.other else {
+        throw EvaluationError("Attempted to evaluate a CASE with no conditions true.\n\(location)")
+      }
+      return try evaluate(other, context, state, next, control)
+    case .product:
+      return .tupleSet(TupleSet(try arguments.indices.map(value)))
+    case .conjunctionList, .disjunctionList:
+      let isConjunction = expression.operation == .conjunctionList
+      for index in arguments.indices {
+        let isTrue = try boolean(index) {
+          EvaluationError(
+            "A non-boolean expression (\($0.kindDescription)) was used as a formula in a \(isConjunction ? "conjunction" : "disjunction").\n\(arguments[index].location)"
+          )
+        }
+        if isTrue != isConjunction { return .bool(isTrue) }
+      }
+      return .bool(isConjunction)
+    case .except:
+      var result = try value(0)
+      for update in expression.updates {
+        let path = try update.path.map { try evaluate($0, context, state, next, control) }
+        var base: Value? = result
+        for key in path { base = try base?.select(key) }
+        guard let base else {
+          EvaluationError.reporter.warn(
+            Code.exceptAppliedToUnknownField, [arguments[0].location.description])
+          continue
+        }
+        let replacement = try evaluate(
+          update.value, Context(.exceptBase, .value(base), context), state, next, control)
+        result = try result.updating(Update(path: path[...], value: replacement))
+      }
+      return result
+    case .functionApply:
+      let function = try evaluate(
+        arguments[0], context, state, next, control.union(.keepsLazy))
+      guard function.isFunctionLike else {
+        throw EvaluationError(
+          "A non-function (\(function.kindDescription)) was applied as a function.\n\(location)")
+      }
+      return try function.apply(try value(1), control: control)
+    case .function, .recursiveFunction:
+      let domains = try expression.bounds.map {
+        try evaluate($0.domain!, context, state, next, control)
+      }
+      let lambda = LambdaFunction(
+        bounds: expression.bounds, domains: domains,
+        closure: Closure(self, arguments[0], context, state, next, control))
+      if expression.operation == .recursiveFunction {
+        lambda.makeRecursive(expression.symbol!)
+        return .lambda(lambda)
+      }
+      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible) {
+        return .function(try lambda.convert())
+      }
+      return .lambda(lambda)
+    case .ifThenElse:
+      let isTrue = try boolean(0) {
+        EvaluationError(
+          "A non-boolean expression (\($0.kindDescription)) was used as the condition of an IF.\n\(location)"
+        )
+      }
+      return try value(isTrue ? 1 : 2)
+    case .record:
+      return .record(
+        RecordValue(
+          names: expression.fields.map(InternedString.get), values: try arguments.indices.map(value),
+          isNormalized: false))
+    case .setOfRecords:
+      return .recordSet(
+        RecordSet(
+          names: expression.fields.map(InternedString.get), values: try arguments.indices.map(value)))
+    case .recordSelect:
+      let base = try value(0)
+      let name = InternedString.get(expression.text)
+      if case .record(let record) = base {
+        guard let field = record.get(name) else {
+          throw EvaluationError(
+            "Attempted to select nonexistent field \(Value.string(name)) from the record\n\(base.printed)\n\(location)"
+          )
+        }
+        return field
+      }
+      guard let function = try base.toFunction() else {
+        throw EvaluationError(
+          "Attempted to select field \(Value.string(name)) from a non-record value \(base.printed)\n\(location)"
+        )
+      }
+      return try Value.function(function).apply(.string(name), control: control)
+    case .setEnumeration:
+      return .set(EnumeratedSet(try arguments.indices.map(value), isNormalized: false))
+    case .setMap:
+      var elements: [Value] = []
+      try forEachContext(expression, context, state, next, control) {
+        elements.append(try evaluate(arguments[0], $0, state, next, control))
+        return true
+      }
+      return .set(EnumeratedSet(elements, isNormalized: false))
+    case .setOfFunctions:
+      return .functionSet(FunctionSet(domain: try value(0), range: try value(1)))
+    case .setFilter:
+      return try filter(expression, context, state, next, control)
+    case .tuple: return .tuple(TupleValue(try arguments.indices.map(value)))
+    case .unboundedChoose:
+      throw EvaluationError(
+        "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n\(location)"
+      )
+    case .unboundedExists, .unboundedForall:
+      let quantifier = expression.operation == .unboundedExists ? "\\E" : "\\A"
+      throw EvaluationError(
+        "TLC attempted to evaluate an unbounded \(quantifier).\nMake sure that the expression is of form \(quantifier) x \\in S: P(x).\n\(location)"
+      )
+    case .not:
+      return .bool(
+        try !boolean(0) {
+          EvaluationError(
+            "Attempted to apply the operator ~ to a non-boolean\n(\($0.kindDescription))\n\(location)"
+          )
+        })
+    case .powerset: return .powerset(Powerset(try value(0)))
+    case .bigUnion: return try value(0).flatten()
+    case .domain:
+      let function = try value(0)
+      guard function.isFunctionLike else {
+        throw EvaluationError(
+          "Attempted to apply the operator DOMAIN to a non-function\n(\(function.kindDescription))\n\(location)"
+        )
+      }
+      return try function.getDomain()
+    case .enabled:
+      return .bool(try isEnabled(arguments[0], Context.branch(context), state))
+    case .equal: return .bool(try value(0).isEqual(to: value(1)))
+    case .notEqual: return .bool(try !value(0).isEqual(to: value(1)))
+    case .and:
+      guard try boolean(0, operand("P /\\ Q", "P")) else { return .bool(false) }
+      return .bool(try boolean(1, operand("P /\\ Q", "Q")))
+    case .or:
+      if try boolean(0, operand("P \\/ Q", "P")) { return .bool(true) }
+      return .bool(try boolean(1, operand("P \\/ Q", "Q")))
+    case .implies:
+      guard try boolean(0, operand("P => Q", "P")) else { return .bool(true) }
+      return .bool(try boolean(1, operand("P => Q", "Q")))
+    case .equivalent:
+      guard case (.bool(let left), .bool(let right)) = (try value(0), try value(1)) else {
+        throw EvaluationError(
+          "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.\n\(location)"
+        )
+      }
+      return .bool(left == right)
+    case .isSubset:
+      let left = try value(0)
+      let right = try value(1)
+      guard left.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n\(location)"
+        )
+      }
+      return .bool(try left.isSubset(of: right))
+    case .isIn, .isNotIn:
+      let element = try value(0)
+      return .bool(try value(1).contains(element) == (expression.operation == .isIn))
+    case .difference: return try value(0).subtract(value(1))
+    case .intersection: return try value(0).intersect(value(1))
+    case .union: return try value(0).unite(value(1))
+    case .prime: return try evaluate(arguments[0], context, next, nil, control.priming)
+    case .unchanged: return .bool(try isUnchanged(0))
+    case .squareAction, .angleAction:
+      let isSquare = expression.operation == .squareAction
+      let isTrue = try boolean(0) { _ in
+        EvaluationError(
+          "Attempted to evaluate an expression of form \(isSquare ? "[A]_e" : "<A>_e"), but A was not a boolean.\n\(location)"
+        )
+      }
+      if isTrue == isSquare { return .bool(isTrue) }
+      return .bool(try isUnchanged(1) == isSquare)
+    case .compose:
+      throw EvaluationError(Self.composeMessage)
+    case .weakFairness, .strongFairness, .temporalExists, .temporalForall, .leadsTo, .guarantees,
+      .always, .eventually:
+      throw EvaluationError(
+        Code.encounteredFormulaInPredicate,
+        [expression.operation.temporalForm, location.description])
+    case .name, .lambda: break
+    }
+    throw EvaluationError(
+      "Attempted to evaluate an expression that cannot be evaluated.\n\(location)")
+  }
+
+  static let composeMessage =
+    "The current version of TLC does not support action composition.  An incomplete implementation can be enabled via the tlc2.tool.impl.Tool.cdot=true java property."
+
+  private func filter(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    let bound = expression.bounds[0]
+    let predicate = expression.arguments[0]
+    let domain = try evaluate(bound.domain!, context, state, next, control)
+    guard domain.isReducible else {
+      return .filtered(
+        FilteredSet(
+          bound: bound, base: domain,
+          closure: Closure(self, predicate, context, state, next, control)))
+    }
+    var elements: [Value] = []
+    for element in try domain.enumerate() {
+      var extended = context
+      if bound.isTuple {
+        guard let tuple = try element.toTuple() else {
+          throw EvaluationError(
+            "Attempted to check if the value:\n\(element.printed)\nis an element of a set of \(bound.symbols.count)-tuples.\n\(expression.location)"
+          )
+        }
+        guard tuple.elements.count == bound.symbols.count else { continue }
+        for (symbol, item) in zip(bound.symbols, tuple.elements) {
+          extended = Context(symbol, .value(item), extended)
+        }
+      } else {
+        extended = Context(bound.symbols[0], .value(element), extended)
+      }
+      let isIncluded = try evaluateBoolean(predicate, extended, state, next, control) {
+        EvaluationError(
+          "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was \($0.kindDescription).\n\(predicate.location)"
+        )
+      }
+      if isIncluded { elements.append(element) }
+    }
+    if case .set(let set) = domain, !set.isNormalized {
+      return .set(EnumeratedSet(elements, isNormalized: false))
+    }
+    return .set(EnumeratedSet(elements, isNormalized: true))
+  }
+}
+
+extension Operation {
+  var temporalForm: String {
+    switch self {
+    case .strongFairness: return "SF"
+    case .weakFairness: return "WF"
+    case .temporalExists: return "\\EE"
+    case .temporalForall: return "\\AA"
+    case .leadsTo: return "a ~> b"
+    case .guarantees: return "a -+-> formula"
+    case .always: return "[]A"
+    default: return "<>A"
+    }
+  }
+}
+
+extension Value {
+  func nonEnumerableMessage(at location: Location) -> String {
+    if case .infinite(let set) = self {
+      switch set.kind {
+      case .naturals, .integers, .reals:
+        return """
+          TLC encountered the non-enumerable quantifier bound
+          \(printed)
+          \(location)
+          The set \(set.name) contains infinitely many elements. As a result, TLC cannot evaluate expressions that
+          universally (\\A) or existentially (\\E) quantify over \(printed), because this would require checking an
+          infinite number of cases. Note that TLC handles set membership like T \\subseteq \(set.name) for any finite set T.
+          """
+      default: break
+      }
+    }
+    return "TLC encountered a non-enumerable quantifier bound\n\(printed).\n\(location)"
+  }
+}

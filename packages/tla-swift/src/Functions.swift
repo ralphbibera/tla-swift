@@ -1,0 +1,536 @@
+final class TupleValue {
+  let elements: [Value]
+
+  init(_ elements: [Value]) { self.elements = elements }
+}
+
+final class RecordValue {
+  private(set) var names: [InternedString]
+  private(set) var values: [Value]
+  private(set) var isNormalized: Bool
+
+  init(names: [InternedString], values: [Value], isNormalized: Bool) {
+    self.names = names
+    self.values = values
+    self.isNormalized = isNormalized
+  }
+
+  func normalize() {
+    guard !isNormalized else { return }
+    let order = names.indices.sorted { names[$0].compare(names[$1]) < 0 }
+    names = order.map { names[$0] }
+    values = order.map { values[$0] }
+    isNormalized = true
+  }
+
+  func get(_ name: InternedString) -> Value? {
+    names.firstIndex { $0 === name }.map { values[$0] }
+  }
+}
+
+final class FunctionValue {
+  /// The domain when it is an interval, in which case `domain` is empty.
+  let interval: Interval?
+  private(set) var domain: [Value]
+  private(set) var values: [Value]
+  private(set) var isNormalized: Bool
+
+  init(interval: Interval, values: [Value]) {
+    self.interval = interval
+    domain = []
+    self.values = values
+    isNormalized = true
+  }
+
+  init(domain: [Value], values: [Value], isNormalized: Bool) {
+    interval = nil
+    self.domain = domain
+    self.values = values
+    self.isNormalized = isNormalized
+  }
+
+  var domainElements: [Value] {
+    guard let interval else { return domain }
+    return interval.isEmpty ? [] : (interval.low...interval.high).map { .integer($0) }
+  }
+
+  var domainValue: Value {
+    if let interval { return .interval(interval) }
+    return .set(EnumeratedSet(domain, isNormalized: isNormalized))
+  }
+
+  func normalize() throws {
+    guard !isNormalized else { return }
+    var keys: [Value] = []
+    var items: [Value] = []
+    for (key, value) in zip(domain, values) {
+      var position = keys.count
+      while position > 0 {
+        let order = try key.compare(keys[position - 1])
+        if order > 0 { break }
+        if order == 0 {
+          throw EvaluationError(
+            "The value\n\(key)\noccurs multiple times in the function domain.")
+        }
+        position -= 1
+      }
+      keys.insert(key, at: position)
+      items.insert(value, at: position)
+    }
+    domain = keys
+    values = items
+    isNormalized = true
+  }
+
+  func select(_ argument: Value) throws -> Value? {
+    if let interval {
+      guard case .integer(let number) = argument else {
+        throw EvaluationError(
+          "Attempted to apply function with integer domain to the non-integer argument \(argument.printed)"
+        )
+      }
+      guard number >= interval.low, number <= interval.high else { return nil }
+      return values[Int(number) - Int(interval.low)]
+    }
+    if isNormalized, domain.count >= 32 {
+      var low = 0
+      var high = domain.count - 1
+      while low <= high {
+        let middle = (low + high) / 2
+        let order = try domain[middle].compare(argument)
+        if order == 0 { return values[middle] }
+        if order < 0 { low = middle + 1 } else { high = middle - 1 }
+      }
+      return nil
+    }
+    for (key, value) in zip(domain, values) where try key.isEqual(to: argument) { return value }
+    return nil
+  }
+
+  func replacing(_ index: Int, with value: Value) -> FunctionValue {
+    var updated = values
+    updated[index] = value
+    if let interval { return FunctionValue(interval: interval, values: updated) }
+    return FunctionValue(domain: domain, values: updated, isNormalized: isNormalized)
+  }
+}
+
+struct Update {
+  let path: ArraySlice<Value>
+  let value: Value
+}
+
+final class LambdaFunction {
+  let bounds: [Bound]
+  let domains: [Value]
+  let closure: Closure
+  private(set) var updates: [Update] = []
+  private(set) var converted: FunctionValue?
+  /// The context of the body, which for a recursive function also binds its own name.
+  private(set) var context: Context?
+
+  init(bounds: [Bound], domains: [Value], closure: Closure) {
+    self.bounds = bounds
+    self.domains = domains
+    self.closure = closure
+    context = closure.context
+  }
+
+  func makeRecursive(_ name: Symbol) {
+    context = Context(name, .value(.lambda(self)), context)
+  }
+
+  func adding(_ update: Update) -> LambdaFunction {
+    let copy = LambdaFunction(bounds: bounds, domains: domains, closure: closure)
+    copy.context = context
+    copy.updates = updates + [update]
+    return copy
+  }
+
+  var parameterCount: Int {
+    bounds.reduce(0) { $0 + ($1.isTuple ? 1 : $1.symbols.count) }
+  }
+
+  private var parameterDomains: [Value] {
+    zip(bounds, domains).flatMap { bound, domain in
+      Array(repeating: domain, count: bound.isTuple ? 1 : bound.symbols.count)
+    }
+  }
+
+  var domain: Value {
+    if let converted { return converted.domainValue }
+    return parameterCount == 1 ? domains[0] : .tupleSet(TupleSet(parameterDomains))
+  }
+
+  func matchUpdates(_ argument: Value) throws -> (replacement: Value?, suffixes: [Update]) {
+    var suffixes: [Update] = []
+    for update in updates.reversed() where try update.path.first!.isEqual(to: argument) {
+      if update.path.count == 1 { return (update.value, suffixes.reversed()) }
+      suffixes.append(Update(path: update.path.dropFirst(), value: update.value))
+    }
+    return (nil, suffixes.reversed())
+  }
+
+  func select(_ argument: Value) throws -> Value? {
+    try evaluate(argument, isStrict: false, control: closure.control)
+  }
+
+  func apply(_ argument: Value, control: Control) throws -> Value {
+    if let converted { return try Value.function(converted).apply(argument, control: control) }
+    return try evaluate(argument, isStrict: true, control: control)!
+  }
+
+  private func evaluate(_ argument: Value, isStrict: Bool, control: Control) throws -> Value? {
+    if let converted { return try converted.select(argument) }
+    let match = try matchUpdates(argument)
+    var result: Value
+    if let replacement = match.replacement {
+      result = replacement
+    } else {
+      guard let context = try bind(argument, isStrict: isStrict) else { return nil }
+      result = try closure.evaluate(in: context, control: control)
+    }
+    for update in match.suffixes { result = try result.updating(update) }
+    return result
+  }
+
+  /// Binds the parameters, or returns nil for an argument outside the domain.
+  func bind(_ argument: Value, isStrict: Bool) throws -> Context? {
+    var context = context
+    let name = Value.lambda(self).printed
+    func mismatch(_ what: String, _ value: Value, isLambda: Bool) -> EvaluationError {
+      EvaluationError(
+        "In applying the function\n\(isLambda ? PrettyPrinter.format(lambdaDescription) : name),\nthe \(what) is:\n\(value.printed)\nwhich does not match its formal parameter.\n"
+      )
+    }
+    func bindTuple(_ bound: Bound, _ value: Value, _ what: String) throws {
+      guard let tuple = try value.toTuple(), tuple.elements.count == bound.symbols.count else {
+        throw mismatch(what, value, isLambda: true)
+      }
+      for (symbol, element) in zip(bound.symbols, tuple.elements) {
+        context = Context(symbol, .value(element), context)
+      }
+    }
+    if parameterCount == 1 {
+      guard try domains[0].contains(argument) else {
+        guard isStrict else { return nil }
+        throw EvaluationError(
+          "In applying the function\n\(name),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
+        )
+      }
+      if bounds[0].isTuple {
+        try bindTuple(bounds[0], argument, "first argument")
+      } else {
+        context = Context(bounds[0].symbols[0], .value(argument), context)
+      }
+      return context
+    }
+    guard let tuple = try argument.toTuple() else {
+      throw mismatch("argument list", argument, isLambda: false)
+    }
+    var position = 0
+    for (bound, domain) in zip(bounds, domains) {
+      for symbol in bound.isTuple ? [bound.symbols[0]] : bound.symbols {
+        guard position < tuple.elements.count else {
+          throw EvaluationError(
+            "Index \(position) out of bounds for length \(tuple.elements.count)")
+        }
+        let element = tuple.elements[position]
+        position += 1
+        guard try domain.contains(element) else {
+          guard isStrict else { return nil }
+          let domainText = bound.isTuple ? "its domain" : "the function's domain \(self.domain)"
+          throw EvaluationError(
+            "In applying the function\n\(name),\nthe argument number \(position) is:\n\(element.printed)\nwhich is not in \(domainText).\n"
+          )
+        }
+        if bound.isTuple {
+          try bindTuple(bound, element, "argument number \(position)")
+        } else {
+          context = Context(symbol, .value(element), context)
+        }
+      }
+    }
+    return context
+  }
+
+  /// Evaluates the function at every argument once and keeps the result.
+  func convert() throws -> FunctionValue {
+    if let converted { return converted }
+    let result: FunctionValue
+    if parameterCount == 1, case .interval(let interval) = domains[0] {
+      result = FunctionValue(
+        interval: interval, values: try domains[0].enumerate().map { try evaluateBase($0) })
+    } else {
+      for domain in domains where !domain.isEnumerable {
+        throw EvaluationError(
+          parameterCount == 1
+            ? "To convert a function of form [x \\in S |-> f(x)] to explicit form, the set S must be enumerable."
+            : "To convert a function of form [x \\in S |-> f(x)] to explicit form, the set S must be enumerable."
+        )
+      }
+      if parameterCount == 1 {
+        let arguments = try domains[0].enumerateNormalized()
+        result = FunctionValue(
+          domain: arguments, values: try arguments.map { try evaluateBase($0) },
+          isNormalized: true)
+      } else {
+        let lists = try parameterDomains.map { try $0.enumerateNormalized() }
+        var arguments: [Value] = []
+        try Value.forEachCombination(lists) {
+          arguments.append(.tuple(TupleValue($0)))
+          return true
+        }
+        result = FunctionValue(
+          domain: arguments, values: try arguments.map { try evaluateBase($0) },
+          isNormalized: true)
+      }
+    }
+    var updated = Value.function(result)
+    for update in updates { updated = try updated.updating(update) }
+    guard case .function(let function) = updated else { return result }
+    converted = function
+    return function
+  }
+
+  private func evaluateBase(_ argument: Value) throws -> Value {
+    guard let context = try bind(argument, isStrict: true) else {
+      throw EvaluationError("The value \(argument) is not in the function's domain.")
+    }
+    return try closure.evaluate(in: context)
+  }
+
+  var lambdaDescription: String {
+    let parameters = zip(bounds, domains).map { bound, domain in
+      let names = bound.symbols.map(\.name).joined(separator: ", ")
+      return (bound.isTuple ? "<<\(names)>>" : names) + " \\in \(domain)"
+    }
+    return "[\(parameters.joined(separator: ", ")) |-> <expression \(closure.body.location)>]"
+  }
+}
+
+final class OperatorValue {
+  let definition: OperatorDefinition
+  let closure: Closure
+
+  init(definition: OperatorDefinition, closure: Closure) {
+    self.definition = definition
+    self.closure = closure
+  }
+
+  func apply(_ arguments: [Value], control: Control) throws -> Value {
+    guard arguments.count == definition.parameters.count else {
+      throw EvaluationError(
+        "Applying the operator \(Value.operation(self).printed) with wrong number of arguments.")
+    }
+    if let builtin = definition.builtin { return try builtin(arguments) }
+    var context = closure.context
+    for (parameter, argument) in zip(definition.parameters, arguments) {
+      context = Context(parameter, .value(argument), context)
+    }
+    return try closure.evaluate(in: context, control: control)
+  }
+}
+
+extension Value {
+  func toTuple() throws -> TupleValue? {
+    switch self {
+    case .tuple(let tuple): return tuple
+    case .record(let record): return record.names.isEmpty ? TupleValue([]) : nil
+    case .function(let function):
+      if let interval = function.interval {
+        return interval.low == 1 || interval.isEmpty ? TupleValue(function.values) : nil
+      }
+      var elements = [Value?](repeating: nil, count: function.values.count)
+      for (key, value) in zip(function.domain, function.values) {
+        guard case .integer(let number) = key, number > 0, number <= elements.count,
+          elements[Int(number) - 1] == nil
+        else { return nil }
+        elements[Int(number) - 1] = value
+      }
+      return TupleValue(elements.map { $0! })
+    case .lambda(let lambda):
+      guard lambda.parameterCount == 1 else { return nil }
+      let domain = lambda.domains[0]
+      if case .interval(let interval) = domain {
+        guard interval.low == 1 || interval.isEmpty else { return nil }
+      } else {
+        guard domain.isEnumerable else {
+          throw EvaluationError(
+            "To convert a function of form [x \\in S |-> f(x)] to a tuple, the set S must be enumerable."
+          )
+        }
+        for (index, element) in try domain.enumerateNormalized().enumerated() {
+          guard case .integer(let number) = element, Int(number) == index + 1 else { return nil }
+        }
+      }
+      return TupleValue(try lambda.convert().values)
+    default: return nil
+    }
+  }
+
+  func toRecord() throws -> RecordValue? {
+    switch self {
+    case .record(let record): return record
+    case .tuple(let tuple):
+      return tuple.elements.isEmpty ? RecordValue(names: [], values: [], isNormalized: true) : nil
+    case .function, .lambda:
+      guard let function = try toFunction(), function.interval == nil else { return nil }
+      try function.normalize()
+      var names: [InternedString] = []
+      for key in function.domain {
+        guard case .string(let name) = key else { return nil }
+        names.append(name)
+      }
+      return RecordValue(names: names, values: function.values, isNormalized: true)
+    default: return nil
+    }
+  }
+
+  func toFunction() throws -> FunctionValue? {
+    switch self {
+    case .function(let function): return function
+    case .tuple(let tuple):
+      return FunctionValue(
+        interval: Interval(1, Int32(tuple.elements.count)), values: tuple.elements)
+    case .record(let record):
+      record.normalize()
+      return FunctionValue(
+        domain: record.names.map { .string($0) }, values: record.values, isNormalized: true)
+    case .lambda(let lambda): return try lambda.convert()
+    default: return nil
+    }
+  }
+
+  func apply(_ argument: Value, control: Control = []) throws -> Value {
+    switch self {
+    case .tuple(let tuple):
+      guard case .integer(let index) = argument else {
+        throw EvaluationError(
+          "Attempted to access tuple at a non integral index: \(argument.printed)")
+      }
+      guard index > 0, index <= tuple.elements.count else {
+        throw EvaluationError(
+          "Attempted to access index \(index) of tuple\n\(printed)\nwhich is out of bounds.")
+      }
+      return tuple.elements[Int(index) - 1]
+    case .record(let record):
+      guard case .string(let name) = argument else {
+        throw EvaluationError(
+          "Attempted to access record by a non-string argument: \(argument.printed)")
+      }
+      guard let value = record.get(name) else {
+        throw EvaluationError(
+          "Attempted to access nonexistent field '\(name.text)' of record\n\(printed)")
+      }
+      return value
+    case .lambda(let lambda): return try lambda.apply(argument, control: control)
+    default:
+      guard case .function(let function) = self else {
+        throw EvaluationError("A non-function (\(kindDescription)) was applied as a function.")
+      }
+      guard let value = try function.select(argument) else {
+        throw EvaluationError(
+          "Attempted to apply function:\n\(printed)\nto argument \(argument.printed), which is not in the domain of the function."
+        )
+      }
+      return value
+    }
+  }
+
+  /// The value at an argument, or nil when `EXCEPT` should ignore it.
+  func select(_ argument: Value) throws -> Value? {
+    switch self {
+    case .tuple(let tuple):
+      guard case .integer(let index) = argument else {
+        throw EvaluationError(
+          "Attempted to access tuple at a non integral index: \(argument.printed)")
+      }
+      return index > 0 && index <= tuple.elements.count ? tuple.elements[Int(index) - 1] : nil
+    case .record(let record):
+      guard case .string(let name) = argument else {
+        throw EvaluationError(
+          "Attempted to access record by a non-string argument: \(argument.printed)")
+      }
+      return record.get(name)
+    case .function(let function): return try function.select(argument)
+    case .lambda(let lambda): return try lambda.select(argument)
+    default:
+      throw EvaluationError(
+        "Attempted to apply EXCEPT construct to the \(exceptNoun) \(printed).")
+    }
+  }
+
+  func updating(_ update: Update) throws -> Value {
+    guard let key = update.path.first else { return update.value }
+    let rest = Update(path: update.path.dropFirst(), value: update.value)
+    switch self {
+    case .tuple(let tuple):
+      guard case .integer(let index) = key else {
+        EvaluationError.reporter.warn(Code.wrongTupleFieldName, [key.printed])
+        return update.value
+      }
+      guard index > 0, index <= tuple.elements.count else { return self }
+      var elements = tuple.elements
+      elements[Int(index) - 1] = try elements[Int(index) - 1].updating(rest)
+      return .tuple(TupleValue(elements))
+    case .record(let record):
+      guard case .string(let name) = key else {
+        EvaluationError.reporter.warn(Code.wrongRecordFieldName, [key.printed])
+        return update.value
+      }
+      guard let index = record.names.firstIndex(where: { $0 === name }) else { return self }
+      var values = record.values
+      values[index] = try values[index].updating(rest)
+      return .record(
+        RecordValue(names: record.names, values: values, isNormalized: record.isNormalized))
+    case .function(let function):
+      if let interval = function.interval {
+        guard case .integer(let number) = key, number >= interval.low, number <= interval.high
+        else { return self }
+        let index = Int(number) - Int(interval.low)
+        return .function(function.replacing(index, with: try function.values[index].updating(rest)))
+      }
+      for (index, candidate) in function.domain.enumerated()
+      where try key.isEqual(to: candidate) {
+        return .function(function.replacing(index, with: try function.values[index].updating(rest)))
+      }
+      return self
+    case .lambda(let lambda):
+      if let converted = lambda.converted { return try Value.function(converted).updating(update) }
+      return .lambda(lambda.adding(update))
+    default:
+      throw EvaluationError(
+        "Attempted to apply EXCEPT construct to the \(exceptNoun) \(printed).")
+    }
+  }
+
+  private var exceptNoun: String {
+    switch self {
+    case .bool: return "boolean"
+    case .integer: return "integer"
+    case .string: return "string"
+    case .model: return "model value"
+    case .operation: return "operator"
+    case .infinite: return "overridden value"
+    case .interval: return "interval value"
+    default: return "set"
+    }
+  }
+
+  func getDomain() throws -> Value {
+    switch self {
+    case .tuple(let tuple): return .interval(Interval(1, Int32(tuple.elements.count)))
+    case .record(let record):
+      return .set(
+        EnumeratedSet(record.names.map { .string($0) }, isNormalized: record.isNormalized))
+    case .function(let function):
+      try function.normalize()
+      return function.domainValue
+    case .lambda(let lambda): return lambda.domain
+    default:
+      throw EvaluationError(
+        "Attempted to apply the operator DOMAIN to a non-function\n(\(kindDescription))")
+    }
+  }
+}

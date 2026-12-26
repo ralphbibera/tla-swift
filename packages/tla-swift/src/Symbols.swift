@@ -1,0 +1,195 @@
+enum Level: Int, Comparable {
+  case constant, state, action, temporal
+
+  static func < (left: Level, right: Level) -> Bool { left.rawValue < right.rawValue }
+}
+
+final class Symbol: Hashable {
+  enum Kind { case constant, variable, parameter, definition }
+
+  let name: String
+  let kind: Kind
+  let arity: Int
+  let location: Location
+  var definition: OperatorDefinition?
+  /// The position of a variable in a state.
+  var index = -1
+  /// What the config file or a built-in module puts in place of this symbol.
+  var replacement: Binding?
+
+  static let exceptBase = Symbol("@", .parameter, at: .unknown)
+
+  init(_ name: String, _ kind: Kind, arity: Int = 0, at location: Location) {
+    self.name = name
+    self.kind = kind
+    self.arity = arity
+    self.location = location
+  }
+
+  static func == (left: Symbol, right: Symbol) -> Bool { left === right }
+
+  func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+typealias Builtin = ([Value]) throws -> Value
+
+final class OperatorDefinition {
+  let name: String
+  let parameters: [Symbol]
+  let location: Location
+  let module: String
+  let isLocal: Bool
+  var body: Expression
+  var isRecursive = false
+  var builtin: Builtin?
+
+  init(
+    name: String, parameters: [Symbol], body: Expression, location: Location, module: String,
+    isLocal: Bool
+  ) {
+    self.name = name
+    self.parameters = parameters
+    self.body = body
+    self.location = location
+    self.module = module
+    self.isLocal = isLocal
+  }
+}
+
+enum Binding {
+  case value(Value)
+  case lazy(LazyValue)
+  case symbol(Symbol)
+}
+
+final class Context {
+  /// Nil marks where `ENABLED` starts, beyond which primed variables ignore substitutions.
+  let symbol: Symbol?
+  let binding: Binding?
+  let next: Context?
+
+  init(_ symbol: Symbol, _ binding: Binding, _ next: Context?) {
+    self.symbol = symbol
+    self.binding = binding
+    self.next = next
+  }
+
+  private init(branch next: Context?) {
+    symbol = nil
+    binding = nil
+    self.next = next
+  }
+
+  static func branch(_ context: Context?) -> Context { Context(branch: context) }
+
+  func lookup(_ symbol: Symbol, stopsAtBranch: Bool = false) -> Binding? {
+    var current: Context? = self
+    while let context = current {
+      if context.symbol === symbol { return context.binding }
+      if stopsAtBranch && context.symbol == nil { return nil }
+      current = context.next
+    }
+    return nil
+  }
+}
+
+final class LazyValue {
+  private struct Cache {
+    let value: Value
+    let state: State?
+    let next: State?
+    let stateVersion: Int
+    let nextVersion: Int
+    let control: Control
+  }
+
+  let expression: Expression
+  let context: Context?
+  private let isCachable: Bool
+  private var cache: Cache?
+
+  init(_ expression: Expression, _ context: Context?, isCachable: Bool = true) {
+    self.expression = expression
+    self.context = context
+    self.isCachable = isCachable
+  }
+
+  func cachedValue(_ state: State?, _ next: State?, _ control: Control) -> Value? {
+    guard let cache, cache.state === state, cache.next === next, cache.control == control,
+      cache.stateVersion == state?.version ?? 0, cache.nextVersion == next?.version ?? 0
+    else { return nil }
+    return cache.value
+  }
+
+  func evaluate(
+    _ evaluator: Evaluator, _ state: State?, _ next: State?, _ control: Control
+  ) throws -> Value {
+    if let value = cachedValue(state, next, control) { return value }
+    let value = try evaluator.evaluate(expression, context, state, next, control)
+    if isCachable {
+      cache = Cache(
+        value: value, state: state, next: next, stateVersion: state?.version ?? 0,
+        nextVersion: next?.version ?? 0, control: control)
+    }
+    return value
+  }
+}
+
+final class State {
+  private(set) var values: [Value?]
+  /// Changes with every assignment, so that cached values know when they are stale.
+  private(set) var version = 0
+
+  init(count: Int) { values = Array(repeating: nil, count: count) }
+
+  private init(values: [Value?]) { self.values = values }
+
+  var isComplete: Bool { !values.contains { $0 == nil } }
+
+  func copy() -> State { State(values: values) }
+
+  func assign(_ value: Value?, to variable: Symbol) {
+    values[variable.index] = value
+    version += 1
+  }
+
+  subscript(variable: Symbol) -> Value? {
+    variable.index < values.count ? values[variable.index] : nil
+  }
+}
+
+struct Control: OptionSet {
+  let rawValue: Int
+
+  static let keepsLazy = Control(rawValue: 1)
+  static let primed = Control(rawValue: 2)
+  static let enabled = Control(rawValue: 4)
+
+  /// How `x'` is evaluated.
+  var priming: Control { contains(.enabled) ? union(.primed) : self }
+}
+
+final class Closure {
+  let evaluator: Evaluator
+  let body: Expression
+  let context: Context?
+  let state: State?
+  let next: State?
+  let control: Control
+
+  init(
+    _ evaluator: Evaluator, _ body: Expression, _ context: Context?, _ state: State?,
+    _ next: State?, _ control: Control
+  ) {
+    self.evaluator = evaluator
+    self.body = body
+    self.context = context
+    self.state = state?.copy()
+    self.next = next?.copy()
+    self.control = control
+  }
+
+  func evaluate(in context: Context?, control: Control? = nil) throws -> Value {
+    try evaluator.evaluate(body, context, state, next, control ?? self.control)
+  }
+}

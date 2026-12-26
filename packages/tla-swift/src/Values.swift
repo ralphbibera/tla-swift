@@ -1,0 +1,198 @@
+import Foundation
+
+/// A string that compares by when it was first seen, as in TLC, not alphabetically.
+final class InternedString: Hashable, @unchecked Sendable {
+  let text: String
+  private let rank: Int
+
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var table: [String: InternedString] = [:]
+
+  private init(_ text: String, rank: Int) {
+    self.text = text
+    self.rank = rank
+  }
+
+  @discardableResult
+  static func get(_ text: String) -> InternedString {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = table[text] { return existing }
+    let created = InternedString(text, rank: table.count)
+    table[text] = created
+    return created
+  }
+
+  /// Forgets the order of all strings, for a new run.
+  static func reset() {
+    lock.lock()
+    table = [:]
+    lock.unlock()
+  }
+
+  static func == (left: InternedString, right: InternedString) -> Bool { left === right }
+
+  func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
+  func compare(_ other: InternedString) -> Int { rank - other.rank }
+}
+
+final class ModelValue: Hashable {
+  let name: InternedString
+  /// The letter before the underscore of a typed model value, such as `T` in `T_1`.
+  let type: Character?
+
+  init(_ name: String) {
+    self.name = InternedString.get(name)
+    let characters = Array(name.prefix(2))
+    type = name.count > 2 && characters[1] == "_" ? characters[0] : nil
+  }
+
+  static func == (left: ModelValue, right: ModelValue) -> Bool { left.name === right.name }
+
+  func hash(into hasher: inout Hasher) { hasher.combine(name) }
+}
+
+/// A TLA+ value. Each case is one of TLC's representations, because TLC's errors, enumeration
+/// order and laziness depend on the representation and not only on the value.
+enum Value {
+  case bool(Bool)
+  case integer(Int32)
+  case string(InternedString)
+  case model(ModelValue)
+  case set(EnumeratedSet)
+  case interval(Interval)
+  case tuple(TupleValue)
+  case record(RecordValue)
+  case function(FunctionValue)
+  case lambda(LambdaFunction)
+  case functionSet(FunctionSet)
+  case recordSet(RecordSet)
+  case tupleSet(TupleSet)
+  case powerset(Powerset)
+  case filtered(FilteredSet)
+  case union(PairSet)
+  case intersection(PairSet)
+  case difference(PairSet)
+  case bigUnion(BigUnion)
+  case infinite(InfiniteSet)
+  case operation(OperatorValue)
+
+  static let emptySet = Value.set(EnumeratedSet([], isNormalized: true))
+  static let emptyTuple = Value.tuple(TupleValue([]))
+
+  static func string(_ text: String) -> Value { .string(InternedString.get(text)) }
+}
+
+extension Value {
+  var kindDescription: String {
+    switch self {
+    case .bool: return "a Boolean value"
+    case .integer: return "an integer"
+    case .string: return "a string"
+    case .record: return "a record"
+    case .set: return "a set of the form {e1, ... ,eN}"
+    case .filtered: return "a set of the form {x \\in S : expr}"
+    case .tuple: return "a tuple"
+    case .lambda: return "a function of the form  [x \\in S |-> expr]"
+    case .function: return "a function  of the form (d1 :> e1 @@ ... @@ dN :> eN)"
+    case .operation: return "an operator"
+    case .functionSet: return "a set of the form [S -> T]"
+    case .recordSet: return "a set of the form [d1 : S1, ... , dN : SN]"
+    case .tupleSet: return "a cartesian product"
+    case .powerset: return "a set of the form SUBSET S"
+    case .difference: return "a set of the form S \\ T"
+    case .intersection: return "a set of the form S \\cap T"
+    case .union: return "a set of the form S \\cup T"
+    case .bigUnion: return "a set of the form UNION  S"
+    case .model: return "a model value"
+    case .infinite: return "a special set constant"
+    case .interval: return "a set of the form i..j"
+    }
+  }
+
+  var javaClassName: String {
+    let name: String
+    switch self {
+    case .bool: name = "BoolValue"
+    case .integer: name = "IntValue"
+    case .string: name = "StringValue"
+    case .record: name = "RecordValue"
+    case .set: name = "SetEnumValue"
+    case .filtered: name = "SetPredValue"
+    case .tuple: name = "TupleValue"
+    case .lambda: name = "FcnLambdaValue"
+    case .function: name = "FcnRcdValue"
+    case .operation: name = "OpLambdaValue"
+    case .functionSet: name = "SetOfFcnsValue"
+    case .recordSet: name = "SetOfRcdsValue"
+    case .tupleSet: name = "SetOfTuplesValue"
+    case .powerset: name = "SubsetValue"
+    case .difference: name = "SetDiffValue"
+    case .intersection: name = "SetCapValue"
+    case .union: name = "SetCupValue"
+    case .bigUnion: name = "UnionValue"
+    case .model: name = "ModelValue"
+    case .infinite: name = "UserValue"
+    case .interval: name = "IntervalValue"
+    }
+    return "tlc2.value.impl." + name
+  }
+
+  var isEnumerable: Bool {
+    switch self {
+    case .set, .interval, .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union,
+      .intersection, .difference, .bigUnion:
+      return true
+    default: return false
+    }
+  }
+
+  /// Whether TLC computes set operations on this value at once instead of lazily.
+  var isReducible: Bool {
+    switch self {
+    case .set, .interval: return true
+    default: return false
+    }
+  }
+
+  var isFunctionLike: Bool {
+    switch self {
+    case .tuple, .record, .function, .lambda: return true
+    default: return false
+    }
+  }
+
+  var printed: String { PrettyPrinter.format(description) }
+}
+
+struct EvaluationError: Error {
+  let code: Int
+  let parameters: [String]?
+  let message: String
+  /// Whether TLC raises it from a built-in module instead of the evaluator.
+  let isFromModule: Bool
+
+  /// The reporter that formats messages nested in other messages.
+  nonisolated(unsafe) static var reporter = Reporter { _ in }
+
+  init(_ message: String) {
+    code = Code.general
+    parameters = nil
+    self.message = message
+    isFromModule = false
+  }
+
+  init(_ code: Int, _ parameters: [String] = [], isFromModule: Bool = false) {
+    self.code = code
+    self.parameters = parameters
+    message = Self.reporter.wrap(code, .none, Self.reporter.format(code, parameters))
+    self.isFromModule = isFromModule
+  }
+
+  static func module(_ code: Int, _ parameters: String...) -> EvaluationError {
+    EvaluationError(code, parameters, isFromModule: true)
+  }
+}
+
+struct StackOverflow: Error {}

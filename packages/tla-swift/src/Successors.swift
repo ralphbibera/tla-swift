@@ -1,0 +1,446 @@
+/// The rest of a conjunction, still to solve.
+final class PendingFormula {
+  enum Kind { case formula, unchanged, changed }
+
+  let expression: Expression
+  let context: Context?
+  let kind: Kind
+  let rest: PendingFormula?
+
+  init(
+    _ expression: Expression, _ context: Context?, _ kind: Kind,
+    _ rest: PendingFormula?
+  ) {
+    self.expression = expression
+    self.context = context
+    self.kind = kind
+    self.rest = rest
+  }
+}
+
+extension Evaluator {
+  func isEnabled(
+    _ action: Expression, _ context: Context?, _ state: State?, pending: PendingFormula? = nil
+  ) throws -> Bool {
+    let count = state?.values.count ?? 0
+    return try !Solver(self, .enabled, state, State(count: count)) { _ in false }
+      .solve(action, context, pending)
+  }
+
+  func forEachInitialState(
+    _ predicates: [Action], variableCount: Int, _ body: @escaping (State) throws -> Bool
+  ) throws {
+    guard let first = predicates.first else { return }
+    var pending: PendingFormula?
+    for predicate in predicates.dropFirst().reversed() {
+      pending = PendingFormula(predicate.expression, predicate.context, .formula, pending)
+    }
+    try Solver(self, .initial, nil, State(count: variableCount), body)
+      .solve(first.expression, first.context, pending)
+  }
+
+  func forEachSuccessor(
+    of state: State, _ action: Action, _ body: @escaping (State) throws -> Bool
+  ) throws {
+    try Solver(self, .next, state, State(count: state.values.count), body)
+      .solve(action.expression, action.context, nil)
+  }
+}
+
+/// Finds the assignments that satisfy a formula, in TLC's order. Every method returns false once
+/// `emit` asks to stop.
+private final class Solver {
+  enum Mode: String {
+    case initial = "initial states"
+    case next = "next states"
+    case enabled = "ENABLED"
+  }
+
+  private let evaluator: Evaluator
+  private let mode: Mode
+  private let current: State?
+  private let solution: State
+  private let emit: (State) throws -> Bool
+
+  init(
+    _ evaluator: Evaluator, _ mode: Mode, _ current: State?, _ solution: State,
+    _ emit: @escaping (State) throws -> Bool
+  ) {
+    self.evaluator = evaluator
+    self.mode = mode
+    self.current = current
+    self.solution = solution
+    self.emit = emit
+  }
+
+  private var control: Control { mode == .enabled ? .enabled : [] }
+  private var state: State? { mode == .initial ? solution : current }
+  private var next: State? { mode == .initial ? nil : solution }
+
+  private func evaluate(
+    _ expression: Expression, _ context: Context?, _ extra: Control = []
+  ) throws -> Value {
+    try evaluator.evaluate(expression, context, state, next, control.union(extra))
+  }
+
+  private func proceed(_ pending: PendingFormula?) throws -> Bool {
+    guard let pending else { return try emit(solution.copy()) }
+    switch pending.kind {
+    case .formula: return try solve(pending.expression, pending.context, pending.rest)
+    case .unchanged: return try solveUnchanged(pending.expression, pending.context, pending.rest)
+    case .changed:
+      let before = try evaluator.evaluate(pending.expression, pending.context, current, nil, control)
+      let after = try evaluator.evaluate(
+        pending.expression, pending.context, solution, nil, control.priming)
+      return try before.isEqual(to: after) ? true : proceed(pending.rest)
+    }
+  }
+
+  @discardableResult
+  func solve(
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+  ) throws -> Bool {
+    try evaluator.nest(formula.location) { try solveNode(formula, context, pending) }
+  }
+
+  private func check(
+    _ value: Value, _ formula: Expression, _ pending: PendingFormula?
+  ) throws -> Bool {
+    guard case .bool(let isTrue) = value else {
+      throw EvaluationError(
+        Code.expectedExpressionInComputing,
+        [mode.rawValue, "boolean", value.description, formula.location.description])
+    }
+    return try isTrue ? proceed(pending) : true
+  }
+
+  private func evaluateGuard(
+    _ expression: Expression, _ context: Context?, _ message: (String) -> String
+  ) throws -> Bool {
+    let value = try evaluate(expression, context)
+    guard case .bool(let isTrue) = value else {
+      throw EvaluationError(message(value.kindDescription))
+    }
+    return isTrue
+  }
+
+  private func assign(
+    _ value: Value, to variable: Symbol, _ pending: PendingFormula?
+  ) throws -> Bool {
+    solution.assign(value, to: variable)
+    defer { solution.assign(nil, to: variable) }
+    return try proceed(pending)
+  }
+
+  private func solveNode(
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+  ) throws -> Bool {
+    let arguments = formula.arguments
+    let location = formula.location
+    let computing = "In computing \(mode.rawValue)"
+    let space = mode == .enabled ? "" : " "
+
+    switch formula.operation {
+    case .label: return try solve(arguments[0], context, pending)
+    case .letIn:
+      return try solve(arguments[0], evaluator.bindDefinitions(formula, context), pending)
+    case .substitution:
+      return try solve(
+        arguments[0], evaluator.bindSubstitutions(formula, context, isCachable: false), pending)
+    case .apply: return try solveApply(formula, context, pending)
+    case .and, .conjunctionList:
+      var rest = pending
+      for argument in arguments.dropFirst().reversed() {
+        rest = PendingFormula(argument, context, .formula, rest)
+      }
+      return try solve(arguments[0], context, rest)
+    case .or, .disjunctionList:
+      for argument in arguments where try !solve(argument, context, pending) { return false }
+      return true
+    case .boundedExists:
+      return try evaluator.forEachContext(formula, context, state, next, control) {
+        try solve(arguments[0], $0, pending)
+      }
+    case .boundedForall:
+      var contexts: [Context?] = []
+      try evaluator.forEachContext(formula, context, state, next, control) {
+        contexts.append($0)
+        return true
+      }
+      guard let first = contexts.first else { return try proceed(pending) }
+      var rest = pending
+      for extended in contexts.dropFirst() { rest = PendingFormula(arguments[0], extended, .formula, rest) }
+      return try solve(arguments[0], first, rest)
+    case .ifThenElse:
+      let isTrue = try evaluateGuard(arguments[0], context) {
+        mode == .enabled
+          ? "\(computing), a non-boolean expression(\($0)) was used as the guard condition of an IF.\n\(location)"
+          : "\(computing), a non-boolean expression (\($0)) was used as the condition of an IF.\(mode == .initial ? "\n" : "")\(location)"
+      }
+      return try solve(arguments[isTrue ? 1 : 2], context, pending)
+    case .caseOf:
+      for index in stride(from: 0, to: arguments.count, by: 2) {
+        let isChosen = try evaluateGuard(arguments[index], context) {
+          "\(computing), a non-boolean expression\(space)(\($0)) was used as a guard condition of a CASE.\n\(arguments[index + 1].location)"
+        }
+        if isChosen { return try solve(arguments[index + 1], context, pending) }
+      }
+      guard let other = formula.other else {
+        throw EvaluationError(
+          "\(computing), TLC encountered a CASE with no conditions true.\n\(location)")
+      }
+      return try solve(other, context, pending)
+    case .functionApply: return try solveFunctionApply(formula, context, pending)
+    case .implies:
+      let isTrue = try evaluateGuard(arguments[0], context) {
+        switch mode {
+        case .initial:
+          return
+            "In computing initial states of a predicate of form P => Q, P was \($0)\n.\(location)"
+        case .next:
+          return
+            "In computing next states of a predicate of the form P => Q, P was\n\($0).\n\(location)"
+        case .enabled:
+          return
+            "While computing ENABLED of an expression of the form P => Q, P was \($0).\n\(location)"
+        }
+      }
+      return try isTrue ? solve(arguments[1], context, pending) : proceed(pending)
+    case .equal, .isIn, .isSubset:
+      return try solveAssignment(formula, context, pending)
+    case .angleAction where mode != .initial:
+      return try solve(
+        arguments[0], context, PendingFormula(arguments[1], context, .changed, pending))
+    case .squareAction where mode != .initial:
+      return try solve(arguments[0], context, pending)
+        && solveUnchanged(arguments[1], context, pending)
+    case .unchanged where mode != .initial:
+      return try solveUnchanged(arguments[0], context, pending)
+    case .compose: throw EvaluationError(Evaluator.composeMessage)
+    case .numeral, .decimal, .string, .at, .operatorArgument:
+      throw EvaluationError(
+        mode == .enabled
+          ? "Attempted to compute ENABLED on a non-boolean expression.\n\(location)"
+          : "The \(mode == .initial ? "init" : "next") state relation is not a boolean expression.\n\(location)"
+      )
+    default: break
+    }
+    if mode == .enabled {
+      switch formula.operation {
+      case .strongFairness, .weakFairness, .always, .eventually:
+        let name = [
+          Operation.strongFairness: "SF", .weakFairness: "WF", .always: "[]", .eventually: "<>",
+        ][formula.operation]!
+        throw EvaluationError(Code.enabledWrongFormula, [name, location.description])
+      case .temporalExists, .temporalForall:
+        throw EvaluationError("\(computing), TLC encountered temporal quantifier.\n\(location)")
+      case .leadsTo, .guarantees:
+        throw EvaluationError(
+          "\(computing), TLC encountered a temporal formula (\(formula.operation.temporalForm)).\n\(location)"
+        )
+      case .unboundedChoose:
+        throw EvaluationError(
+          "\(computing), TLC encountered unbounded CHOOSE. Make sure that the expression is of form CHOOSE x \\in S: P(x).\n\(location)"
+        )
+      case .unboundedExists, .unboundedForall:
+        let quantifier = formula.operation == .unboundedExists ? "\\E" : "\\A"
+        throw EvaluationError(
+          "\(computing), TLC encountered unbounded quantifier. Make sure that the expression is of form \(quantifier) x \\in S: P(x).\n\(location)"
+        )
+      default: break
+      }
+    }
+    let value = try evaluate(formula, context)
+    if mode == .initial, case .bool = value {
+    } else if mode == .initial {
+      throw EvaluationError(
+        "In computing initial states, TLC expected a boolean expression,\nbut instead found \(value).\n\(location)"
+      )
+    }
+    return try check(value, formula, pending)
+  }
+
+  private func solveApply(
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+  ) throws -> Bool {
+    if let symbol = formula.symbol {
+      switch evaluator.lookup(symbol, context) {
+      case .symbol(let found):
+        if let definition = found.definition, definition.builtin == nil {
+          return try solve(
+            definition.body,
+            evaluator.bindParameters(definition, formula.arguments, context), pending)
+        }
+      case .lazy(let lazy):
+        if let value = lazy.cachedValue(state, next, control) {
+          return try check(value, formula, pending)
+        }
+        return try solve(lazy.expression, lazy.context, pending)
+      default: break
+      }
+    }
+    return try check(try evaluate(formula, context), formula, pending)
+  }
+
+  private func solveFunctionApply(
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+  ) throws -> Bool {
+    let function = try evaluate(
+      formula.arguments[0], context, mode == .initial ? [] : .keepsLazy)
+    guard function.isFunctionLike else {
+      throw EvaluationError(
+        "In computing \(mode.rawValue), a non-function (\(function.kindDescription)) was applied as a function.\n\(formula.location)"
+      )
+    }
+    let argument = try evaluate(formula.arguments[1], context)
+    if case .lambda(let lambda) = function, lambda.converted == nil,
+      mode == .initial || lambda.closure.body.level >= .action
+    {
+      let match = try lambda.matchUpdates(argument)
+      if match.replacement == nil, match.suffixes.isEmpty,
+        let extended = try lambda.bind(argument, isStrict: true)
+      {
+        return try solve(lambda.closure.body, extended, pending)
+      }
+    }
+    guard case .bool(let isTrue) = try function.apply(argument, control: control) else {
+      throw EvaluationError(
+        Code.expectedExpressionInComputing2,
+        [mode.rawValue, "boolean", formula.location.description])
+    }
+    return try isTrue ? proceed(pending) : true
+  }
+
+  private func solveAssignment(
+    _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
+  ) throws -> Bool {
+    let target = formula.arguments[0]
+    let variable =
+      mode == .initial
+      ? evaluator.findVariable(target, context)
+      : evaluator.findPrimedVariable(target, context, stopsAtBranch: mode == .enabled)
+    guard let variable, variable.index >= 0 else {
+      guard case .bool(true) = try evaluate(formula, context) else { return true }
+      return try proceed(pending)
+    }
+    let existing = solution[variable]
+    let right = try evaluate(formula.arguments[1], context)
+    if formula.operation == .equal {
+      guard let existing else { return try assign(right, to: variable, pending) }
+      return try existing.isEqual(to: right) ? proceed(pending) : true
+    }
+    let domain = formula.operation == .isSubset ? Value.powerset(Powerset(right)) : right
+    if let existing { return try domain.contains(existing) ? proceed(pending) : true }
+    guard domain.isEnumerable else {
+      throw EvaluationError(
+        mode == .enabled
+          ? "The right side of \\IN is not enumerable.\n\(formula.location)"
+          : "In computing \(mode.rawValue), the right side of \\IN is not enumerable.\n\(formula.location)"
+      )
+    }
+    return try domain.forEachElement { try assign($0, to: variable, pending) }
+  }
+
+  private func solveUnchanged(
+    _ expression: Expression, _ context: Context?, _ pending: PendingFormula?
+  ) throws -> Bool {
+    try evaluator.nest(expression.location) {
+      if let variable = evaluator.findVariable(
+        expression, context, stopsAtBranch: mode == .enabled)
+      {
+        let before =
+          mode == .enabled ? try evaluate(expression, context) : current?[variable]
+        guard let before else { return true }
+        guard let after = solution[variable] else {
+          return try assign(before, to: variable, pending)
+        }
+        if try before.isEqual(to: after) { return try proceed(pending) }
+        EvaluationError.reporter.warn(
+          Code.unchangedVariableChanged, [variable.name, expression.location.description])
+        return true
+      }
+      if expression.operation == .tuple {
+        guard let first = expression.arguments.first else { return try proceed(pending) }
+        var rest = pending
+        for argument in expression.arguments.dropFirst().reversed() {
+          rest = PendingFormula(argument, context, .unchanged, rest)
+        }
+        return try solveUnchanged(first, context, rest)
+      }
+      if expression.operation == .apply, expression.arguments.isEmpty,
+        let symbol = expression.symbol
+      {
+        switch evaluator.lookup(symbol, context) {
+        case .lazy(let lazy): return try solveUnchanged(lazy.expression, lazy.context, pending)
+        case .symbol(let found):
+          if let definition = found.definition, definition.builtin == nil {
+            return try solveUnchanged(definition.body, context, pending)
+          }
+        default: break
+        }
+      }
+      let before = try evaluator.evaluate(expression, context, current, nil, control)
+      let after = try evaluator.evaluate(expression, context, solution, nil, control.priming)
+      return try before.isEqual(to: after) ? proceed(pending) : true
+    }
+  }
+}
+
+final class Action {
+  let expression: Expression
+  let context: Context?
+  let definition: OperatorDefinition?
+
+  init(_ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?) {
+    self.expression = expression
+    self.context = context
+    self.definition = definition
+  }
+
+  /// How a trace names the step, such as `Next line 3, col 9 to line 3, col 12 of module M`.
+  var label: String {
+    let location = expression.location.description
+    return definition.map { "\($0.name) \(location)" } ?? "Action \(location)"
+  }
+}
+
+extension Evaluator {
+  /// Splits a next-state relation into the actions TLC reports separately.
+  func splitActions(
+    _ formula: Expression, _ context: Context?, _ definition: OperatorDefinition?
+  ) -> [Action] {
+    let whole = [Action(formula, context, definition)]
+    switch formula.operation {
+    case .letIn, .label: return splitActions(formula.arguments[0], context, definition)
+    case .or, .disjunctionList:
+      return formula.arguments.flatMap { splitActions($0, context, definition) }
+    case .boundedExists:
+      var actions: [Action] = []
+      let isExhausted = try? forEachContext(formula, context, nil, nil, []) {
+        actions += splitActions(formula.arguments[0], $0, definition)
+        return true
+      }
+      return isExhausted == nil || actions.isEmpty ? whole : actions
+    case .apply:
+      guard let symbol = formula.symbol, case .symbol(let found) = lookup(symbol, context),
+        let called = found.definition, called.builtin == nil
+      else { return whole }
+      if formula.arguments.allSatisfy({ $0.level == .constant }) {
+        var extended = context
+        var hasFailed = false
+        for (parameter, argument) in zip(called.parameters, formula.arguments) {
+          if argument.operation == .operatorArgument {
+            extended = Context(parameter, bind(argument, context), extended)
+          } else if let value = try? evaluate(argument, context) {
+            extended = Context(parameter, .value(value), extended)
+          } else {
+            hasFailed = true
+          }
+        }
+        if !hasFailed { return splitActions(called.body, extended, called) }
+      }
+      return [Action(formula, context, called)]
+    default: return whole
+    }
+  }
+}

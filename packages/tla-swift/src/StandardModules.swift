@@ -1,0 +1,400 @@
+import Foundation
+
+/// The operators that TLC computes in Java instead of from their TLA+ definitions.
+enum StandardModules {
+  static func read(_ name: String) -> String? {
+    guard let url = Bundle.module.url(forResource: name, withExtension: "tla", subdirectory: "modules")
+    else { return nil }
+    return try? String(contentsOf: url, encoding: .utf8)
+  }
+
+  static func addBuiltins(to module: Module) {
+    guard let builtins = table[module.name] else { return }
+    for symbol in module.definitions {
+      guard let definition = symbol.definition, definition.module == module.name,
+        let builtin = builtins[symbol.name]
+      else { continue }
+      definition.builtin = wrap(builtin)
+    }
+  }
+
+  private struct Entry {
+    let name: String
+    let result: String
+    let parameters: [String]
+    let run: Builtin
+  }
+
+  private static func wrap(_ entry: (String, Entry)) -> Builtin {
+    let types = entry.1.parameters.map { "tlc2.value.impl.\($0)" }
+    let method =
+      "public static tlc2.value.\(entry.1.result) tlc2.module.\(entry.0).\(entry.1.name)(\(types.joined(separator: ",")))"
+    let run = entry.1.run
+    return { arguments in
+      do {
+        for (type, argument) in zip(types, arguments)
+        where type != "tlc2.value.impl.Value" && argument.javaClassName != type {
+          throw EvaluationError(
+            "Cannot cast \(argument.javaClassName) to \(type)")
+        }
+        return try run(arguments)
+      } catch let error as EvaluationError where !error.isFromModule {
+        throw EvaluationError(
+          Code.moduleValueJavaMethodOverride, [method, error.message])
+      }
+    }
+  }
+
+  private static func integer(_ value: Value) -> Int {
+    guard case .integer(let number) = value else { return 0 }
+    return Int(number)
+  }
+
+  private static func checked(_ number: Int, _ description: @autoclosure () -> String) throws
+    -> Value
+  {
+    guard let result = Int32(exactly: number) else {
+      throw EvaluationError.module(Code.moduleOverflow, description())
+    }
+    return .integer(result)
+  }
+
+  private static func arithmetic(
+    _ name: String, _ run: @escaping (Int, Int) throws -> Value
+  ) -> Entry {
+    Entry(name: name, result: "impl.IntValue", parameters: ["IntValue", "IntValue"]) {
+      try run(integer($0[0]), integer($0[1]))
+    }
+  }
+
+  private static func comparison(
+    _ name: String, _ symbol: String, _ run: @escaping (Int32, Int32) -> Bool
+  ) -> Entry {
+    Entry(name: name, result: "IBoolValue", parameters: ["Value", "Value"]) { arguments in
+      var numbers: [Int32] = []
+      for (position, argument) in zip(["first", "second"], arguments) {
+        guard case .integer(let number) = argument else {
+          throw EvaluationError.module(
+            Code.moduleArgumentErrorAn, position, symbol, "integer", argument.printed)
+        }
+        numbers.append(number)
+      }
+      return .bool(run(numbers[0], numbers[1]))
+    }
+  }
+
+  private static func constant(_ name: String, _ kind: InfiniteSet.Kind) -> Entry {
+    Entry(name: name, result: "impl.Value", parameters: []) { _ in .infinite(InfiniteSet(kind)) }
+  }
+
+  private static func value(
+    _ name: String, _ count: Int, result: String = "impl.Value", _ run: @escaping Builtin
+  ) -> Entry {
+    Entry(
+      name: name, result: result, parameters: Array(repeating: "Value", count: count), run: run)
+  }
+
+  private static func getNumbers(greaterOrEqual: String) -> [String: Entry] {
+    [
+      "Nat": constant("Nat", .naturals),
+      "+": arithmetic("Plus") { left, right in try checked(left + right, "\(left)+\(right)") },
+      "-": arithmetic("Minus") { left, right in try checked(left - right, "\(left)-\(right)") },
+      "*": arithmetic("Times") { left, right in try checked(left * right, "\(left)*\(right)") },
+      "^": arithmetic("Expt") { base, exponent in
+        guard exponent >= 0 else {
+          throw EvaluationError.module(
+            Code.moduleArgumentError, "second", "^", "natural number", String(exponent))
+        }
+        if exponent == 0 {
+          guard base != 0 else { throw EvaluationError.module(Code.moduleNullPowerNull) }
+          return .integer(1)
+        }
+        guard base > 1 || base < -1 else {
+          return .integer(Int32(base == -1 && exponent % 2 == 0 ? 1 : base))
+        }
+        var result = base
+        for _ in 1..<exponent {
+          result *= base
+          _ = try checked(result, "\(base)^\(exponent)")
+        }
+        return .integer(Int32(result))
+      },
+      "\\div": arithmetic("Divide") { left, right in
+        guard right != 0 else { throw EvaluationError.module(Code.moduleDivisionByZero) }
+        let quotient = left / right
+        let isInexact = quotient * right != left && (left < 0) != (right < 0)
+        return try checked(isInexact ? quotient - 1 : quotient, "\(left) \\div \(right)")
+      },
+      "%": arithmetic("Mod") { left, right in
+        guard right > 0 else {
+          throw EvaluationError.module(
+            Code.moduleArgumentError, "second", "%", "positive number", String(right))
+        }
+        let remainder = left % right
+        return .integer(Int32(remainder < 0 ? remainder + right : remainder))
+      },
+      "..": Entry(
+        name: "DotDot", result: "impl.IntervalValue", parameters: ["IntValue", "IntValue"]
+      ) { .interval(Interval(Int32(integer($0[0])), Int32(integer($0[1])))) },
+      "<": comparison("LT", "<", <),
+      "\\leq": comparison("LE", "<=", <=),
+      ">": comparison("GT", ">", >),
+      "\\geq": comparison("GEQ", greaterOrEqual, >=),
+    ]
+  }
+
+  private static func sequence(_ value: Value, _ code: Int, _ parameters: String...) throws
+    -> [Value]
+  {
+    guard let tuple = try value.toTuple() else {
+      throw EvaluationError(code, parameters + ["sequence", value.printed], isFromModule: true)
+    }
+    return tuple.elements
+  }
+
+  private static let sequences: [String: Entry] = [
+    "Seq": value("Seq", 1) { .infinite(InfiniteSet(.sequences($0[0]))) },
+    "Len": value("Len", 1, result: "impl.IntValue") { arguments in
+      if case .string(let string) = arguments[0] {
+        return .integer(Int32(string.text.utf16.count))
+      }
+      return .integer(
+        Int32(try sequence(arguments[0], Code.moduleOneArgumentError, "Len").count))
+    },
+    "Head": value("Head", 1) { arguments in
+      let elements = try sequence(arguments[0], Code.moduleOneArgumentError, "Head")
+      guard let first = elements.first else {
+        throw EvaluationError.module(Code.moduleApplyEmptySeq, "Head")
+      }
+      return first
+    },
+    "Tail": value("Tail", 1) { arguments in
+      if case .string(let string) = arguments[0] {
+        guard !string.text.isEmpty else {
+          throw EvaluationError.module(Code.moduleApplyEmptySeq, "Tail")
+        }
+        return .string(String(string.text.dropFirst()))
+      }
+      let elements = try sequence(arguments[0], Code.moduleOneArgumentError, "Tail")
+      guard !elements.isEmpty else {
+        throw EvaluationError.module(Code.moduleApplyEmptySeq, "Tail")
+      }
+      return .tuple(TupleValue(Array(elements.dropFirst())))
+    },
+    "Append": value("Append", 2) {
+      .tuple(
+        TupleValue(try sequence($0[0], Code.moduleEvaluating, "Append(s, v)") + [$0[1]]))
+    },
+    "\\o": value("Concat", 2) { arguments in
+      if case .string(let left) = arguments[0] {
+        guard case .string(let right) = arguments[1] else {
+          throw EvaluationError.module(
+            Code.moduleEvaluating, "t \\o s", "string", arguments[1].printed)
+        }
+        return .string(left.text + right.text)
+      }
+      return .tuple(
+        TupleValue(
+          try sequence(arguments[0], Code.moduleEvaluating, "s \\o t")
+            + sequence(arguments[1], Code.moduleEvaluating, "t \\o s")))
+    },
+    "SubSeq": value("SubSeq", 3) { arguments in
+      let elements: [Value]?
+      if case .string = arguments[0] {
+        elements = nil
+      } else {
+        elements = try sequence(arguments[0], Code.moduleArgumentError, "first", "SubSeq")
+      }
+      var limits: [Int] = []
+      for (position, argument) in zip(["second", "third"], arguments.dropFirst()) {
+        guard case .integer(let number) = argument else {
+          throw EvaluationError.module(
+            Code.moduleArgumentError, position, "SubSeq", "natural number", argument.printed)
+        }
+        limits.append(Int(number))
+      }
+      var characters: [UInt16] = []
+      if case .string(let string) = arguments[0] { characters = Array(string.text.utf16) }
+      if limits[0] > limits[1] { return elements == nil ? .string("") : .emptyTuple }
+      for (position, limit) in zip(["second", "third"], limits)
+      where limit < 1 || limit > elements?.count ?? characters.count {
+        throw EvaluationError.module(
+          Code.moduleArgumentNotInDomain, position, "SubSeq", "first", arguments[0].printed,
+          String(limit))
+      }
+      let range = limits[0] - 1..<limits[1]
+      guard let elements else {
+        return .string(String(decoding: characters[range], as: UTF16.self))
+      }
+      return .tuple(TupleValue(Array(elements[range])))
+    },
+    "SelectSeq": value("SelectSeq", 2) { arguments in
+      let elements = try sequence(arguments[0], Code.moduleArgumentError, "first", "SelectSeq")
+      guard !elements.isEmpty else { return .emptyTuple }
+      guard case .operation(let test) = arguments[1] else {
+        throw EvaluationError.module(
+          Code.moduleArgumentError, "second", "SelectSeq", "operator", arguments[1].printed)
+      }
+      return .tuple(
+        TupleValue(
+          try elements.filter {
+            guard case .bool(let isKept) = try test.apply([$0], control: []) else {
+              throw EvaluationError.module(
+                Code.moduleArgumentError, "second", "SelectSeq", "boolean-valued operator",
+                arguments[1].printed)
+            }
+            return isKept
+          }))
+    },
+  ]
+
+  private static let finiteSets: [String: Entry] = [
+    "IsFiniteSet": value("IsFiniteSet", 1, result: "impl.BoolValue") {
+      .bool(try $0[0].isFinite())
+    },
+    "Cardinality": value("Cardinality", 1, result: "impl.IntValue") { arguments in
+      let set = arguments[0]
+      guard set.isEnumerable else {
+        throw EvaluationError.module(Code.moduleComputingCardinality, set.printed)
+      }
+      return .integer(Int32(try set.size()))
+    },
+  ]
+
+  private static let toolbox: [String: Entry] = [
+    "Print": value("Print", 2) { arguments in
+      EvaluationError.reporter.line("\(arguments[0].printed)  \(arguments[1].printed)")
+      return arguments[1]
+    },
+    "PrintT": value("PrintT", 1) { arguments in
+      if arguments[0].isEnumerable, !arguments[0].isReducible {
+        EvaluationError.reporter.line(arguments[0].printed)
+        return .bool(true)
+      }
+      try arguments[0].normalizeDeeply()
+      EvaluationError.reporter.line(arguments[0].printed)
+      return .bool(true)
+    },
+    "ToString": value("ToString", 1) { .string($0[0].description) },
+    "Assert": value("Assert", 2) { arguments in
+      if case .bool(true) = arguments[0] { return arguments[0] }
+      throw EvaluationError.module(Code.valueAssertFailed, arguments[1].printed)
+    },
+    "JavaTime": value("JavaTime", 0) { _ in
+      .integer(Int32(truncatingIfNeeded: Int(Date().timeIntervalSince1970)) & Int32.max)
+    },
+    ":>": value("MakeFcn", 2) {
+      .function(FunctionValue(domain: [$0[0]], values: [$0[1]], isNormalized: true))
+    },
+    "@@": value("CombineFcn", 2) { arguments in
+      let functions = try zip(["first", "second"], arguments).map { position, argument in
+        guard let function = try argument.toFunction() else {
+          throw EvaluationError.module(
+            Code.moduleArgumentError, position, "@@", "function", argument.printed)
+        }
+        return function
+      }
+      var domain = functions[0].domainElements
+      var values = functions[0].values
+      let first = domain
+      for (key, value) in zip(functions[1].domainElements, functions[1].values)
+      where try !first.contains(where: { try key.isEqual(to: $0) }) {
+        domain.append(key)
+        values.append(value)
+      }
+      return .function(FunctionValue(domain: domain, values: values, isNormalized: false))
+    },
+    "SortSeq": value("SortSeq", 2) { arguments in
+      guard let tuple = try arguments[0].toTuple() else {
+        throw EvaluationError.module(
+          Code.moduleArgumentError, "first", "SortSeq", "natural number", arguments[0].printed)
+      }
+      guard case .operation(let compare) = arguments[1] else {
+        throw EvaluationError.module(
+          Code.moduleArgumentError, "second", "SortSeq", "operator", arguments[1].printed)
+      }
+      var sorted: [Value] = []
+      for element in tuple.elements {
+        var position = sorted.count
+        while position > 0 {
+          let result = try compare.apply([element, sorted[position - 1]], control: [])
+          guard case .bool(let isBefore) = result else {
+            throw EvaluationError.module(
+              Code.moduleArgumentError, "second", "SortSeq", "boolean function", result.printed)
+          }
+          guard isBefore else { break }
+          position -= 1
+        }
+        sorted.insert(element, at: position)
+      }
+      return .tuple(TupleValue(sorted))
+    },
+    "Permutations": value("Permutations", 1) { arguments in
+      guard arguments[0].isEnumerable else {
+        throw EvaluationError.module(
+          Code.moduleApplyingToWrongValue, "Permutations", "a finite set", arguments[0].printed)
+      }
+      let domain = try arguments[0].enumerateNormalized()
+      var functions: [Value] = []
+      func extend(_ chosen: [Value], _ rest: [Value]) {
+        guard !rest.isEmpty else {
+          functions.append(
+            .function(FunctionValue(domain: domain, values: chosen, isNormalized: true)))
+          return
+        }
+        for index in rest.indices {
+          var remaining = rest
+          extend(chosen + [remaining.remove(at: index)], remaining)
+        }
+      }
+      extend([], domain)
+      return .set(EnumeratedSet(functions, isNormalized: domain.isEmpty))
+    },
+    "RandomElement": value("RandomElement", 1) { arguments in
+      guard arguments[0].isEnumerable else {
+        throw EvaluationError.module(
+          Code.moduleApplyingToWrongValue, "RandomElement", "a finite set", arguments[0].printed)
+      }
+      guard let element = try arguments[0].enumerateNormalized().randomElement() else {
+        throw EvaluationError("Attempted to choose a random element of an empty set.")
+      }
+      return element
+    },
+    "Any": constant("Any", .any),
+  ]
+
+  private static let table: [String: [String: (String, Entry)]] = {
+    var integers = getNumbers(greaterOrEqual: ">=")
+    integers["Int"] = constant("Int", .integers)
+    integers["-."] = Entry(name: "Neg", result: "impl.IntValue", parameters: ["IntValue"]) {
+      let number = integer($0[0])
+      return try checked(-number, "-\(number)")
+    }
+    let modules: [String: [String: Entry]] = [
+      "Naturals": getNumbers(greaterOrEqual: ">"), "Integers": integers, "Sequences": sequences,
+      "FiniteSets": finiteSets, "TLC": toolbox,
+      "Reals": ["Real": constant("Real", .reals)],
+    ]
+    var table: [String: [String: (String, Entry)]] = [:]
+    for (module, entries) in modules { table[module] = entries.mapValues { (module, $0) } }
+    return table
+  }()
+}
+
+extension Value {
+  func normalizeDeeply() throws {
+    switch self {
+    case .set(let set):
+      for element in set.elements { try element.normalizeDeeply() }
+      try set.normalize()
+    case .tuple(let tuple): for element in tuple.elements { try element.normalizeDeeply() }
+    case .record(let record):
+      for value in record.values { try value.normalizeDeeply() }
+      record.normalize()
+    case .function(let function):
+      for value in function.values { try value.normalizeDeeply() }
+      try function.normalize()
+    default: break
+    }
+  }
+}
