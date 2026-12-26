@@ -947,18 +947,21 @@ final class Checker {
   }
 
   private func javaFileReason(_ error: Error) -> String {
-    let code = (error as NSError).code
-    switch code {
-    case NSFileNoSuchFileError, NSFileReadNoSuchFileError:
+    var current = error as NSError
+    if let underlying = current.userInfo[NSUnderlyingErrorKey] as? NSError {
+      current = underlying
+    }
+    switch current.code {
+    case 2:
       return "No such file or directory"
-    case NSFileWriteNoPermissionError, NSFileReadNoPermissionError:
+    case 13:
       return "Permission denied"
-    case NSFileWriteFileExistsError:
-      return "Is a directory"
     case 20:
       return "Not a directory"
+    case 21:
+      return "Is a directory"
     default:
-      return error.localizedDescription
+      return current.localizedDescription
     }
   }
 
@@ -971,7 +974,19 @@ final class Checker {
         steps: lastTrace, module: specification.module, moduleName: moduleName)
       try data.write(to: URL(fileURLWithPath: traceFile))
     } catch {
-      let reason = javaFileReason(error)
+      let target = URL(fileURLWithPath: traceFile)
+      let parent = target.deletingLastPathComponent()
+      let reason: String
+      let parentExists = FileManager.default.fileExists(atPath: parent.path)
+      let isDirectory =
+        (try? parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+      if parentExists && !isDirectory {
+        reason = "Not a directory"
+      } else if !parentExists {
+        reason = "No such file or directory"
+      } else {
+        reason = javaFileReason(error)
+      }
       reporter.error(
         Code.postconditionEvaluationError,
         [
@@ -1010,13 +1025,20 @@ final class Checker {
       reporter.report(
         Code.teSpecGenerationComplete, .none,
         [options.traceSpecDisplayPath ?? path])
-    } catch let error as NSError {
-      let reason =
-        error.code == NSFileWriteUnknownError ? error.localizedDescription
-        : error.localizedDescription
-      reporter.report(Code.teSpecGenerationError, .none, ["\(path) (\(reason))"])
     } catch {
-      reporter.report(Code.teSpecGenerationError, .none, ["\(path) (\(error))"])
+      let reason: String
+      let parent = target.deletingLastPathComponent()
+      let parentExists = FileManager.default.fileExists(atPath: parent.path)
+      let isDirectory =
+        (try? parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+      if parentExists && !isDirectory {
+        reason = "Not a directory"
+      } else if !parentExists {
+        reason = "No such file or directory"
+      } else {
+        reason = javaFileReason(error)
+      }
+      reporter.report(Code.teSpecGenerationError, .none, ["\(path) (\(reason))"])
     }
   }
 

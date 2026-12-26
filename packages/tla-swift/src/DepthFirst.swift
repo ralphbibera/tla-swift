@@ -41,6 +41,7 @@ final class DepthFirstChecker {
   private var isMoreLevel = false
   private var continuedCode = 0
   private var failedInitialState: State?
+  private var stateWriter: StateWriter?
 
   init(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter,
@@ -62,6 +63,22 @@ final class DepthFirstChecker {
   }
 
   private func runBody() -> Int {
+    if let path = options.dumpPath {
+      var dump = StateDump(path: path)
+      dump.dot = options.dumpIsDot
+      dump.colorize = options.dumpDotColorize
+      dump.actionLabels = options.dumpDotActionLabels
+      dump.snapshot = options.dumpDotSnapshot
+      dump.constrained = options.dumpDotConstrained
+      dump.stuttering = options.dumpDotStuttering
+      dump.strict = options.dumpDotStrict
+      dump.isDiffTrace = options.diffTrace
+      stateWriter = try? createStateWriter(
+        dump: dump,
+        writeFile: { path, data in try data.write(to: URL(fileURLWithPath: path)) },
+        version: .master)
+    }
+    defer { try? stateWriter?.close() }
     if let code = checkAssumptions() { return code }
     do {
       try computeInitialStates()
@@ -268,6 +285,8 @@ final class DepthFirstChecker {
       let status = setStatus(fingerprint, 0)
       if status == 0 {
         initialEntries.append(Entry(state: state, fingerprint: fingerprint, level: 1))
+        try stateWriter?.writeInitialState(
+          graphState(state, fingerprint: fingerprint, level: 1))
       } else if !forcesChecks {
         return
       }
@@ -454,6 +473,10 @@ final class DepthFirstChecker {
             throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
           }
           status = setStatus(fingerprint, 0)
+          try stateWriter?.writeUnlabeledSuccessor(
+            graphState(entry.state, fingerprint: entry.fingerprint, level: entry.level),
+            graphState(successor, fingerprint: fingerprint, level: depth + 2),
+            isSeen: (status & Self.done) == Self.done)
           if (status & Self.done) != Self.done { isAllDone = false }
           if isLeafStatus(status) { isNoLeaf = false }
           if !isCompleted(status) {
@@ -482,6 +505,27 @@ final class DepthFirstChecker {
       _ = setStatus(entry.fingerprint, Self.done)
     }
     return isNoLeaf
+  }
+
+  private func graphRecord(for state: State) -> GraphRecord {
+    specification.module.variables.map { ($0.name, state[$0]) }
+  }
+
+  private func graphAlias(for state: State) -> GraphRecord? {
+    guard let alias = specification.alias,
+      let value = try? evaluator.evaluate(alias.body, nil, state, nil, []),
+      let record = try? value.toRecord()
+    else { return nil }
+    record.normalize()
+    guard !record.names.isEmpty else { return nil }
+    return zip(record.names, record.values).map { ($0.text, $1) }
+  }
+
+  private func graphState(_ state: State, fingerprint: UInt64, level: Int) -> GraphState {
+    GraphState(
+      level: level, getFingerprint: { fingerprint },
+      getRecord: { self.graphRecord(for: state) },
+      getAlias: { self.graphAlias(for: state) })
   }
 
   private func checkSuccessor(
