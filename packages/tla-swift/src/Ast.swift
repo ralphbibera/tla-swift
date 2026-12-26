@@ -42,6 +42,7 @@ struct NamePart {
   var name: String
   var arguments: [Expression]
   let location: Location
+  var argumentLocation: Location? = nil
 }
 
 struct ExceptUpdate {

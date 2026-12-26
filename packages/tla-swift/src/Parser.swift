@@ -609,7 +609,9 @@ struct Parser {
         || (following.kind == .identifier && Self.reserved.contains(following.text))
         || (following.kind == .identifier && afterFollowing.text == "==")
       if Operators.table[name] != nil, !isBlocked, endsArgument,
-        Operators.table[name]?.fixity != .prefix || [",", ")"].contains(following.text)
+        Operators.table[name]?.fixity != .prefix
+          || [.moduleEnd, .endOfFile, .separator].contains(following.kind)
+          || [",", ")"].contains(following.text)
       {
         let expression = Expression(.name, at: locate(token))
         expression.parts = [NamePart(name: name, arguments: [], location: locate(token))]
@@ -760,9 +762,11 @@ struct Parser {
     var part = NamePart(name: start.text, arguments: [], location: locate(start))
     while true {
       if !fair, isAt("("), part.arguments.isEmpty {
+        let open = token
         index += 1
         part.arguments = try parseCommaList { try $0.parseArgument() }
         try take(")")
+        part.argumentLocation = locate(open).union(previousLocation)
       }
       expression.parts.append(part)
       guard isAt("!") else { break }

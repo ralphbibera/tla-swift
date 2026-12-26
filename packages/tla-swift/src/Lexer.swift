@@ -288,7 +288,7 @@ struct Lexer {
       }
       emit(
         name.first?.isTLALetter == true ? .identifier : .symbol, length: 1,
-        text: name == "LAMBDA" ? name : nil)
+        text: name == String(character) && name != "LAMBDA" ? nil : name)
     }
     tokens.append(
       Token(

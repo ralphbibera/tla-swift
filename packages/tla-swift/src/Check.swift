@@ -528,14 +528,32 @@ public enum ModelChecker {
     do {
       let config = try Config.parse(config)
       if let checksDeadlock = config.checksDeadlock { options.checksDeadlock = checksDeadlock }
-      let loader = ModuleLoader { readModule($0) ?? StandardModules.read($0) }
+      let diagnostics = Diagnostics()
+      let loader = ModuleLoader(
+        readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
       let module = try loader.load(name)
-      if !loader.warnings.isEmpty {
-        reporter.line("*** Warnings: \(loader.warnings.count)")
+      let diagnosticWarnings = diagnostics.items.filter(\.isWarning)
+      if !loader.warnings.isEmpty || !diagnosticWarnings.isEmpty {
+        reporter.line("*** Warnings: \(loader.warnings.count + diagnosticWarnings.count)")
         for warning in loader.warnings {
           reporter.line(warning.location.description)
           reporter.line(warning.message)
         }
+        for warning in diagnosticWarnings {
+          reporter.line(warning.location.description)
+          reporter.line(warning.message)
+        }
+      }
+      if diagnostics.hasErrors {
+        let errors = diagnostics.items.filter { !$0.isWarning }
+        reporter.line("Semantic errors:")
+        reporter.line("*** Errors: \(errors.count)")
+        for error in errors {
+          reporter.line(error.location.description)
+          reporter.line(error.message)
+        }
+        reporter.error(Code.parsingFailed)
+        return 150
       }
       reporter.report(Code.starting)
       let specification = try Specification(module: module, config: config)
@@ -560,11 +578,24 @@ public enum ModelChecker {
     } catch let error as ConfigError {
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)
+    } catch let error as SanyFatalError {
+      reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+      if let location = error.location { reporter.line(location) }
+      reporter.line(error.message)
+      reporter.line("*** Errors: 1")
+      if let location = error.location { reporter.line(location) }
+      reporter.line(error.message)
+      reporter.error(Code.parsingFailed)
+      return 150
     } catch let error as SyntaxError {
       reporter.line("***Parse Error***\n\(error.message)")
       return 150
     } catch let error as SemanticError {
-      reporter.line("Semantic errors:\n\n\(error.location)\n\n\(error.message)")
+      reporter.line("Semantic errors:")
+      reporter.line("*** Errors: 1")
+      reporter.line(error.location.description)
+      reporter.line(error.message)
+      reporter.error(Code.parsingFailed)
       return 150
     } catch {
       reporter.error(Code.general, [String(describing: error)])

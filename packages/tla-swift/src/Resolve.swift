@@ -29,15 +29,54 @@ final class Module {
 /// Finds and resolves the modules of a specification.
 final class ModuleLoader {
   private let readModule: (String) -> String?
+  private let diagnostics: Diagnostics?
   private var modules: [String: Module] = [:]
   private var loading: Set<String> = []
   private(set) var warnings: [SemanticWarning] = []
 
-  init(readModule: @escaping (String) -> String?) { self.readModule = readModule }
+  init(readModule: @escaping (String) -> String?, diagnostics: Diagnostics? = nil) {
+    self.readModule = readModule
+    self.diagnostics = diagnostics
+  }
 
   func addWarning(_ warning: SemanticWarning) { warnings.append(warning) }
 
-  func load(_ name: String, at location: Location = .unknown) throws -> Module {
+  private func checkExtends(source: String, moduleName: String) throws {
+    guard let tokens = try? Lexer.tokenize(source) else { return }
+    var depth = 0
+    var index = 0
+    while index < tokens.count {
+      let token = tokens[index]
+      if token.kind == .identifier, token.text == "MODULE" {
+        depth += 1
+      } else if token.kind == .moduleEnd {
+        depth -= 1
+      } else if depth == 1, token.kind == .identifier, token.text == "EXTENDS" {
+        index += 1
+        while index < tokens.count, tokens[index].kind == .identifier {
+          let extendee = tokens[index].text
+          if readModule(extendee) == nil {
+            throw SanyFatalError(
+              location: "In module \(moduleName)",
+              message:
+                "Cannot find source file for module \(extendee) imported in module \(moduleName).")
+          }
+          index += 1
+          if index < tokens.count, tokens[index].text == "," {
+            index += 1
+          } else {
+            break
+          }
+        }
+        continue
+      }
+      index += 1
+    }
+  }
+
+  func load(
+    _ name: String, at location: Location = .unknown, importedIn importer: String? = nil
+  ) throws -> Module {
     if let module = modules[name] { return module }
     guard loading.insert(name).inserted else {
       throw SemanticError(
@@ -45,19 +84,25 @@ final class ModuleLoader {
     }
     defer { loading.remove(name) }
     guard let source = readModule(name) else {
-      throw SemanticError(
-        message: "Cannot find source file for module \(name)", location: location)
+      let message =
+        importer.map {
+          "Cannot find source file for module \(name) imported in module \($0)."
+        } ?? "Cannot find source file for module \(name)."
+      throw SanyFatalError(
+        location: importer.map { "In module \($0)" }, message: message)
     }
+    try checkExtends(source: source, moduleName: name)
     guard let syntax = try Parser.parseFile(source).first else {
       throw SemanticError(message: "Module \(name) is empty", location: location)
     }
     guard syntax.name.name == name else {
-      throw SemanticError(
+      throw SanyFatalError(
+        location: "Unknown location",
         message:
-          "File name '\(name)' does not match the name '\(syntax.name.name)' of the top level module it contains.",
-        location: .unknown)
+          "File name '\(name)' does not match the name '\(syntax.name.name)' of the top level module it contains."
+      )
     }
-    let module = try Resolver(loader: self, outer: nil).resolve(syntax)
+    let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
     StandardModules.addBuiltins(to: module)
     modules[name] = module
     return module
@@ -78,6 +123,7 @@ final class Scope {
 /// Replaces names with the symbols they stand for and computes levels.
 final class Resolver {
   private let loader: ModuleLoader
+  private let diagnostics: Diagnostics?
   private var scope: Scope
   private var moduleName = ""
   private var dependencies: [String: Module] = [:]
@@ -91,16 +137,43 @@ final class Resolver {
     "STRING": .infinite(InfiniteSet(.strings)),
   ]
 
-  init(loader: ModuleLoader, outer: Scope?) {
+  private static func isBuiltin(_ name: String) -> Bool {
+    constants[name] != nil || Operation.builtins[name] != nil
+  }
+
+  init(loader: ModuleLoader, outer: Scope?, diagnostics: Diagnostics? = nil) {
     self.loader = loader
+    self.diagnostics = diagnostics
     scope = Scope(outer: outer)
+  }
+
+  private func emit(_ error: SemanticError) throws {
+    if let diagnostics {
+      diagnostics.error(error.message, at: error.location)
+    } else {
+      throw error
+    }
+  }
+
+  private func attempt(_ body: () throws -> Void) throws {
+    guard diagnostics != nil else {
+      try body()
+      return
+    }
+    do {
+      try body()
+    } catch let error as SemanticError {
+      try emit(error)
+    }
   }
 
   func resolve(_ syntax: ModuleSyntax) throws -> Module {
     let module = Module(name: syntax.name.name)
     moduleName = module.name
     for name in syntax.extends {
-      let extended = try scope.findModule(name.name) ?? loader.load(name.name, at: name.location)
+      let extended =
+        try scope.findModule(name.name)
+        ?? loader.load(name.name, at: name.location, importedIn: moduleName)
       if scope.findModule(name.name) == nil { dependencies[extended.name] = extended }
       module.extended.formUnion(extended.extended.union([extended.name]))
       module.instanceLimits.merge(extended.instanceLimits, uniquingKeysWith: min)
@@ -139,17 +212,21 @@ final class Resolver {
       module.assumptions += extended.assumptions
       module.theorems += extended.theorems
     }
-    for unit in syntax.units { try resolve(unit, in: module) }
+    for unit in syntax.units { try attempt { try resolve(unit, in: module) } }
     module.dependencies = dependencies
     let levels = LevelChecker()
-    try levels.check(module.definitions)
+    try attempt { try levels.check(module.definitions) }
     for (expression, location, assumption) in statements {
-      try levels.check(expression, at: location, assumption: assumption)
-      if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+      try attempt {
+        try levels.check(expression, at: location, assumption: assumption)
+        if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+      }
     }
     for (source, substitutions, location) in instances {
-      let limits = try levels.check(source, substitutions: substitutions, at: location)
-      module.instanceLimits.merge(limits, uniquingKeysWith: min)
+      try attempt {
+        let limits = try levels.check(source, substitutions: substitutions, at: location)
+        module.instanceLimits.merge(limits, uniquingKeysWith: min)
+      }
     }
     for (index, variable) in module.variables.enumerated() { variable.index = index }
     return module
@@ -167,15 +244,44 @@ final class Resolver {
   }
 
   private func declare(_ symbol: Symbol, isInherited: Bool = false) throws {
+    if Self.isBuiltin(symbol.name) {
+      try emit(
+        SemanticError(
+          message:
+            "Symbol \(symbol.name) is a built-in operator, and cannot be redefined.",
+          location: symbol.location))
+      return
+    }
     if let existing = scope.find(symbol.name), existing !== symbol {
       let isSameSource = existing.location == symbol.location && existing.location != .unknown
       let isRedefinition =
         existing.kind == .definition && symbol.kind == .definition && (isInherited || isSameSource)
-      guard isRedefinition || isSameSource else {
-        throw SemanticError(
-          message:
-            "Multiply-defined symbol '\(symbol.name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
-          location: symbol.location)
+      if !isRedefinition && !isSameSource {
+        let sameKind = existing.kind == symbol.kind && existing.arity == symbol.arity
+        if symbol.kind == .parameter || !sameKind {
+          try emit(
+            SemanticError(
+              message:
+                "Multiply-defined symbol '\(symbol.name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+              location: symbol.location))
+        } else {
+          let isFunction =
+            symbol.definition?.body.operation == .function
+            || symbol.definition?.body.operation == .recursiveFunction
+          if !isFunction {
+            diagnostics?.warning(
+              "Multiple declarations or definitions for symbol \(symbol.name).  \nThis duplicates the one at \(existing.location).",
+              at: symbol.location)
+          }
+          if symbol.kind == .definition {
+            let message =
+              isFunction
+              ? "Function name `\(symbol.name)' already defined or declared."
+              : "Operator \(symbol.name) already defined or declared."
+            try emit(SemanticError(message: message, location: symbol.location))
+          }
+        }
+        return
       }
     }
     scope.symbols[symbol.name] = symbol
@@ -210,13 +316,13 @@ final class Resolver {
         let symbol = Symbol(
           declaration.name, .constant, arity: declaration.arity, at: declaration.location)
         try declare(symbol)
-        module.constants.append(symbol)
+        if scope.symbols[symbol.name] === symbol { module.constants.append(symbol) }
       }
     case .variables(let names):
       for name in names {
         let symbol = Symbol(name.name, .variable, at: name.location)
         try declare(symbol)
-        module.variables.append(symbol)
+        if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
       }
     case .recursive(let declarations):
       for symbol in try declareRecursive(declarations) { module.definitions.append(symbol) }
@@ -256,7 +362,7 @@ final class Resolver {
         }
       }
     case .module(let syntax):
-      let resolver = Resolver(loader: loader, outer: scope)
+      let resolver = Resolver(loader: loader, outer: scope, diagnostics: diagnostics)
       let nested = try resolver.resolve(syntax)
       scope.modules[syntax.name.name] = nested
       module.nestedModules[syntax.name.name] = nested
@@ -317,6 +423,35 @@ final class Resolver {
 
   private func define(_ syntax: DefinitionSyntax) throws -> [Symbol] {
     let name = syntax.name.name
+    if scope.find(name) == nil, Self.isBuiltin(name) {
+      let isFunction = syntax.parameters.isEmpty && {
+        if case .function = syntax.body { return true }
+        return false
+      }()
+      if isFunction {
+        try emit(
+          SemanticError(
+            message: "Function name `\(name)' already defined or declared.",
+            location: syntax.location))
+      } else if case .instance = syntax.body {
+        try emit(
+          SemanticError(
+            message:
+              "Symbol \(name) is a built-in operator, and cannot be redefined.",
+            location: syntax.location))
+      } else {
+        try emit(
+          SemanticError(
+            message: "Operator \(name) already defined or declared.",
+            location: syntax.location))
+        try emit(
+          SemanticError(
+            message:
+              "Symbol \(name) is a built-in operator, and cannot be redefined.",
+            location: syntax.location))
+      }
+      return []
+    }
     if case .instance(let instance) = syntax.body {
       let instanceSymbol = Symbol(
         name, .definition, arity: syntax.parameters.count, at: syntax.location)
@@ -346,10 +481,12 @@ final class Resolver {
       definition.isRecursive, definition.body.operation == .name
     {
       guard definition.parameters.count == syntax.parameters.count else {
-        throw SemanticError(
-          message:
-            "The RECURSIVE declaration of `\(name)' and its definition have different arities",
-          location: syntax.name.location)
+        try emit(
+          SemanticError(
+            message:
+              "The RECURSIVE declaration of `\(name)' and its definition have different arities",
+            location: syntax.location))
+        return []
       }
       let resolved = try makeDefinition(syntax)
       existing.definition = resolved
@@ -384,7 +521,11 @@ final class Resolver {
           name: syntax.name.name, parameters: parameters, body: body, location: syntax.location,
           module: moduleName, isLocal: syntax.isLocal)
       case .instance:
-        throw SemanticError(message: "Unexpected INSTANCE", location: syntax.location)
+        try emit(SemanticError(message: "Unexpected INSTANCE", location: syntax.location))
+        return OperatorDefinition(
+          name: syntax.name.name, parameters: parameters,
+          body: Expression(.name, at: syntax.location), location: syntax.location,
+          module: moduleName, isLocal: syntax.isLocal)
       }
       try resolve(body)
       try validateValueContexts(body)
@@ -437,17 +578,21 @@ final class Resolver {
     location: Location
   ) throws -> [Symbol] {
     let name = syntax.module.name
-    let module = try scope.findModule(name) ?? loader.load(name, at: syntax.module.location)
+    let module =
+      try scope.findModule(name)
+      ?? loader.load(name, at: syntax.module.location, importedIn: moduleName)
     if scope.findModule(name) == nil { dependencies[module.name] = module }
     let declarations = module.constants + module.variables
     var given: [String: Expression] = [:]
     for substitution in syntax.substitutions {
       let target = substitution.name
       guard let declared = declarations.first(where: { $0.name == target.name }) else {
-        throw SemanticError(
-          message:
-            "Identifier '\(target.name)' is not a legal target of a substitution. \nA legal target must be a declared CONSTANT or VARIABLE in the module being instantiated. \n(Also, check for warnings about multiple declarations of this same identifier.)",
-          location: syntax.location)
+        try emit(
+          SemanticError(
+            message:
+              "Identifier '\(target.name)' is not a legal target of a substitution. \nA legal target must be a declared CONSTANT or VARIABLE in the module being instantiated. \n(Also, check for warnings about multiple declarations of this same identifier.)",
+            location: syntax.location))
+        continue
       }
       try resolve(substitution.expression)
       if given[target.name] != nil {
@@ -489,9 +634,10 @@ final class Resolver {
           substitutions.append((symbol, expression))
         }
       } else {
-        throw SemanticError(
-          message: "Substitution missing for symbol \(symbol.name) declared at \(symbol.location) \nand instantiated in module \(moduleName).",
-          location: syntax.location)
+        try emit(
+          SemanticError(
+            message: "Substitution missing for symbol \(symbol.name) declared at \(symbol.location) \nand instantiated in module \(moduleName).",
+            location: syntax.location))
       }
     }
     instances.append((module, substitutions, syntax.location))
@@ -538,32 +684,43 @@ final class Resolver {
       try resolveName(expression)
       return
     case .numeral:
-      expression.value = try parseNumeral(expression)
+      do {
+        expression.value = try parseNumeral(expression)
+      } catch let error as SemanticError {
+        try emit(error)
+      }
       return
     case .decimal:
-      throw SemanticError(
-        message: "TLC does not handle the decimal \(expression.text)", location: expression.location)
+      try emit(
+        SemanticError(
+          message: "TLC does not handle the decimal \(expression.text)",
+          location: expression.location))
+      return
     case .string:
       expression.value = .string(expression.text)
       return
     case .at:
       guard hasExceptBase else {
-        throw SemanticError(
-          message: "@ used where its meaning is not defined", location: expression.location)
+        try emit(
+          SemanticError(
+            message: "@ used where its meaning is not defined.", location: expression.location))
+        return
       }
       return
     case .lambda: return try resolveLambda(expression)
     case .letIn:
       try withScope {
         for unit in expression.units {
-          switch unit {
-          case .recursive(let declarations):
-            expression.definedSymbols += try declareRecursive(declarations)
-          case .definition(let definition): expression.definedSymbols += try define(definition)
-          default: break
+          try attempt {
+            switch unit {
+            case .recursive(let declarations):
+              expression.definedSymbols += try declareRecursive(declarations)
+            case .definition(let definition): expression.definedSymbols += try define(definition)
+            default: break
+            }
           }
         }
-        try resolve(expression.arguments[0])
+        try attempt { try resolve(expression.arguments[0]) }
       }
       return
     case .except: return try resolveExcept(expression)
@@ -592,17 +749,17 @@ final class Resolver {
     default: break
     }
     if expression.bounds.isEmpty {
-      for argument in expression.arguments { try resolve(argument) }
+      for argument in expression.arguments { try attempt { try resolve(argument) } }
     } else {
       for bound in expression.bounds {
-        if let domain = bound.domain { try resolve(domain) }
+        if let domain = bound.domain { try attempt { try resolve(domain) } }
       }
       try withScope {
         try declareBounds(expression.bounds)
-        for argument in expression.arguments { try resolve(argument) }
+        for argument in expression.arguments { try attempt { try resolve(argument) } }
       }
     }
-    if let other = expression.other { try resolve(other) }
+    if let other = expression.other { try attempt { try resolve(other) } }
   }
 
   private func parseNumeral(_ expression: Expression) throws -> Value {
@@ -628,7 +785,7 @@ final class Resolver {
   private func resolveLambda(_ expression: Expression) throws {
     try withScope {
       try declareBounds(expression.bounds)
-      try resolve(expression.arguments[0])
+      try attempt { try resolve(expression.arguments[0]) }
     }
     let body = expression.arguments[0]
     let symbol = Symbol(
@@ -642,16 +799,16 @@ final class Resolver {
   }
 
   private func resolveExcept(_ expression: Expression) throws {
-    try resolve(expression.arguments[0])
+    try attempt { try resolve(expression.arguments[0]) }
     let hadBase = hasExceptBase
     defer { hasExceptBase = hadBase }
     for update in expression.updates {
       hasExceptBase = hadBase
       for key in update.path {
-        try resolve(key)
+        try attempt { try resolve(key) }
       }
       hasExceptBase = true
-      try resolve(update.value)
+      try attempt { try resolve(update.value) }
     }
   }
 
@@ -706,10 +863,12 @@ final class Resolver {
       if let operation = Operation.builtins[name], arguments.isEmpty {
         return try resolveBuiltinArgument(expression, name, operation)
       }
-      throw SemanticError(
-        message: "Unknown operator: `\(name)'.", location: expression.location)
+      try emit(
+        SemanticError(
+          message: "Unknown operator: `\(name)'.", location: expression.location))
+      return
     }
-    for argument in arguments { try resolve(argument) }
+    for argument in arguments { try attempt { try resolve(argument) } }
     expression.operation = .apply
     expression.symbol = symbol
     guard symbol.arity == arguments.count else {
@@ -717,9 +876,14 @@ final class Resolver {
         expression.operation = .operatorArgument
         return
       }
-      throw SemanticError(
-        message: "The operator \(name) requires \(symbol.arity) arguments.",
-        location: expression.location)
+      let location =
+        expression.parts.last(where: { !$0.arguments.isEmpty })?.argumentLocation
+        ?? expression.location
+      try emit(
+        SemanticError(
+          message: "The operator \(name) requires \(symbol.arity) arguments.",
+          location: location))
+      return
     }
     let parameters = symbol.definition?.parameters ?? []
     expression.arguments = try arguments.enumerated().map { index, argument in
