@@ -3,8 +3,9 @@ import Foundation
 /// Bundled CommunityModules sources and their Java operator overrides.
 enum CommunityModules {
   static let names: Set<String> = [
-    "Bitwise", "CSV", "FiniteSetsExt", "Folds", "Functions", "IOUtils", "SequencesExt",
-    "UndirectedGraphs",
+    "BagsExt", "Bitwise", "CBOR", "CSV", "Combinatorics", "DyadicRationals", "FiniteSetsExt",
+    "Folds", "Functions", "GraphViz", "Graphs", "IOUtils", "Relation", "SequencesExt",
+    "Statistics", "SVG", "UndirectedGraphs", "VectorClocks",
   ]
 
   static func read(_ name: String) -> String? {
@@ -13,6 +14,7 @@ enum CommunityModules {
   }
 
   static func addBuiltins(to module: Module) -> Bool {
+    if CommunityOperators.addBuiltins(to: module) { return true }
     switch module.name {
     case "CSV":
       CSV.attach(to: module)
