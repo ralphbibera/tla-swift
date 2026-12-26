@@ -184,10 +184,7 @@ struct Config {
     switch token.kind {
     case .number:
       guard let number = Int32(token.text) else {
-        if token.text.hasPrefix("\\") {
-          throw Config.unexpected("java.lang.NumberFormatException", "For input string: \"\(token.text)\"")
-        }
-        throw ConfigError(Code.integerTooBig, token.text)
+        throw Config.unexpected("java.lang.NumberFormatException", "For input string: \"\(token.text)\"")
       }
       return .integer(number)
     case .string:
