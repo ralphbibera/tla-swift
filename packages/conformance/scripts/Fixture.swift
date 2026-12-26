@@ -44,6 +44,50 @@ private struct Fields {
     }
   }
 
+  func mapping(_ key: String) throws -> [(String, String?)]? {
+    guard let value = values[key] else { return nil }
+    var lines = value.components(separatedBy: "\n")
+    while lines.first == "" { lines.removeFirst() }
+    var entries: [(String, String?)] = []
+    var index = 0
+    while index < lines.count {
+      let line = lines[index]
+      if line.isEmpty || line.hasPrefix(" ") { index += 1; continue }
+      guard let colon = line.firstIndex(of: ":") else {
+        throw ReplayError("Invalid mapping for \(key)")
+      }
+      let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+      let rest = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+      index += 1
+      var body: [String] = []
+      while index < lines.count {
+        let candidate = lines[index]
+        if candidate.isEmpty {
+          body.append("")
+          index += 1
+          continue
+        }
+        guard candidate.hasPrefix(" ") else { break }
+        body.append(String(candidate.dropFirst(2)))
+        index += 1
+      }
+      if rest.hasPrefix("|") {
+        if rest == "|+" {
+          entries.append((name, body.joined(separator: "\n") + "\n"))
+        } else {
+          while body.last == "" { body.removeLast() }
+          let raw = body.joined(separator: "\n")
+          entries.append((name, rest == "|-" ? raw : raw + "\n"))
+        }
+      } else if rest == "null" || rest.isEmpty {
+        entries.append((name, nil))
+      } else {
+        entries.append((name, try decode(rest)))
+      }
+    }
+    return entries
+  }
+
   private func decode(_ value: String) throws -> String {
     if value.hasPrefix("\"") {
       let json = value.replacingOccurrences(of: "\\e", with: "\\u001b")
@@ -73,6 +117,7 @@ struct Replay {
   let includes: [String]
   let exitCode: Int32
   let transcript: String?
+  let files: [(String, String?)]
 }
 
 private let stateConfig = "INIT Init\nNEXT Next\nINVARIANT Inv\n"
@@ -128,7 +173,6 @@ func replays(in file: URL) throws -> [Replay] {
         ?? recordings.nested(name) ?? recordings.nested("all"),
       let code = Int32(try expected.scalar("exit"))
     else { throw ReplayError("Missing recorded exit for \(name)") }
-    guard expected.values["files"] == nil else { throw ReplayError("Recorded files unsupported") }
     var module = source
     if name != "model" {
       let addition = name == "assume" ? body : "VARIABLE conformance_state\n" + body
@@ -137,6 +181,7 @@ func replays(in file: URL) throws -> [Replay] {
     return try Replay(
       context: name, source: module, config: config + metadata.scalar("config"),
       args: metadata.list("args"), includes: metadata.list("includes"), exitCode: code,
-      transcript: flags.contains("exit-only") ? nil : expected.scalar("transcript"))
+      transcript: flags.contains("exit-only") ? nil : expected.scalar("transcript"),
+      files: try expected.mapping("files") ?? [])
   }
 }

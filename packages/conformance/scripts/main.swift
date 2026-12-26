@@ -107,6 +107,26 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
       )
     }
   }
+  for (path, expected) in replay.files {
+    let file = directory.appendingPathComponent(path)
+    let actual: String?
+    if !manager.fileExists(atPath: file.path) {
+      actual = nil
+    } else if path.hasSuffix(".bin") {
+      actual = (try? Data(contentsOf: file)).map(decodeValueFile)
+    } else {
+      actual = normalizeFile(
+        (try? String(contentsOf: file, encoding: .utf8)) ?? "", directory: directory)
+    }
+    if actual != expected {
+      let left = (expected ?? "null").components(separatedBy: "\n")
+      let right = (actual ?? "null").components(separatedBy: "\n")
+      let index = zip(left, right).prefix(while: ==).count
+      throw ReplayError(
+        "File \(path) line \(index + 1)\n- \(index < left.count ? left[index] : "<end>")\n+ \(index < right.count ? right[index] : "<end>")"
+      )
+    }
+  }
 }
 
 do {

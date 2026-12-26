@@ -80,3 +80,22 @@ func normalize(_ output: String, directory: URL, model: Bool) throws -> String {
   guard stack.isEmpty else { throw ReplayError("Incomplete tool message") }
   return entries.compactMap { $0 }.joined(separator: "\n")
 }
+
+
+func normalizeFile(_ text: String, directory: URL) -> String {
+  let directories = [directory.path, directory.path.replacingOccurrences(of: "^/private", with: "", options: .regularExpression)]
+  return text.components(separatedBy: "\n").map { line in
+    var cleaned = line
+    for directory in directories { cleaned = cleaned.replacingOccurrences(of: directory + "/", with: "") }
+    cleaned = cleaned
+      .replacingOccurrences(of: #"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"#, with: "<date>", options: .regularExpression)
+      .replacingOccurrences(of: #"\bVersion \d{4}\.\d\d\.\d\d\.\d{6}\b"#, with: "Version <build>", options: .regularExpression)
+      .replacingOccurrences(of: #"\bin (\d+h )?(\d+min )?\d+(s|ms)\b"#, with: "in <time>", options: .regularExpression)
+      .replacingOccurrences(of: #"\b(__DebuggerExpr__|__DebuggerModule__|_PossibleModule_|neg_prop_)\d+"#, with: "$1<id>", options: .regularExpression)
+      .replacingOccurrences(of: #"\b([\w.$]+)@[0-9a-f]{5,8}\b"#, with: "$1@<id>", options: .regularExpression)
+    if cleaned.range(of: #"^(\\\* Generated on ).+$"#, options: .regularExpression) != nil {
+      cleaned = cleaned.replacingOccurrences(of: #"^(\\\* Generated on ).+$"#, with: "$1<date>", options: .regularExpression)
+    }
+    return cleaned
+  }.joined(separator: "\n")
+}
