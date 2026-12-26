@@ -179,12 +179,12 @@ private func takeScanError() throws {
   }
 }
 
-private func isPragmaDefinition(_ definition: Defn) -> Bool {
+func isPragmaDefinition(_ definition: Defn) -> Bool {
   if case .bpragma = definition.kind { return true }
   return false
 }
 
-private func isOperatorDefinition(_ definition: Defn) -> Bool {
+func isOperatorDefinition(_ definition: Defn) -> Bool {
   if case .operator = definition.kind { return true }
   return false
 }
