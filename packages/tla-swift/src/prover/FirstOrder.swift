@@ -113,7 +113,7 @@ struct SplitQuantifier {
 
 func splitFirstBound(
   _ quantifier: String, _ bounds: [ObligationBound], _ body: Expr
-) -> SplitQuantifier {
+) throws -> SplitQuantifier {
   let first = bounds[0]
   var rest = Array(bounds.dropFirst())
   if let second = rest.first, case .ditto = second.domain {
@@ -123,10 +123,10 @@ func splitFirstBound(
   }
   if rest.isEmpty { return SplitQuantifier(first: first, inner: body) }
   let quantifierValue: ObligationQuantifier = quantifier == "Exists" ? .exists : .forall
-  let innerBounds = rest.map { other -> ObligationBound in
+  let innerBounds = try rest.map { other -> ObligationBound in
     if case .domain(let expression) = other.domain {
       var shifted = other
-      shifted.domain = .domain(shiftExpr(1, expression))
+      shifted.domain = .domain(try shiftExpr(1, expression))
       return shifted
     }
     return other

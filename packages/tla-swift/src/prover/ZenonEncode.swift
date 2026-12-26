@@ -123,7 +123,7 @@ private final class ZenonEncoder {
 
   func printQuant(_ quantifier: String, _ bounds: [ObligationBound], _ body: Expr) throws -> Doc {
     if bounds.isEmpty { return try printExpr(body) }
-    let split = splitFirstBound(quantifier, bounds, body)
+    let split = try splitFirstBound(quantifier, bounds, body)
     let isForall = quantifier == "Forall"
     switch split.first.domain {
     case .noDomain:

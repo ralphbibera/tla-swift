@@ -163,7 +163,7 @@ private final class IsabelleLemmaPrinter {
 
   func printQuant(_ quantifier: String, _ bounds: [ObligationBound], _ body: Expr) throws -> String {
     if bounds.isEmpty { return try formatExpr(body) }
-    let split = splitFirstBound(quantifier, bounds, body)
+    let split = try splitFirstBound(quantifier, bounds, body)
     let symbol = quantifier == "Forall" ? "\\<forall>" : "\\<exists>"
     switch split.first.domain {
     case .noDomain:

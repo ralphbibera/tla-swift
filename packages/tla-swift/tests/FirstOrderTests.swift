@@ -19,14 +19,14 @@ final class FirstOrderTests: XCTestCase {
     XCTAssertEqual(wrongArity?.message, "where")
   }
 
-  func testSplitFirstBoundMovesDittoDomainToInnerQuantifier() {
+  func testSplitFirstBoundMovesDittoDomainToInnerQuantifier() throws {
     let domain = Expr(.opaque("D"))
     let first = ObligationBound(
       name: "x", level: .constant, domain: .domain(domain), location: nil)
     let second = ObligationBound(
       name: "y", level: .constant, domain: .ditto, location: nil)
     let body = Expr(.ix(1))
-    let split = splitFirstBound("Forall", [first, second], body)
+    let split = try splitFirstBound("Forall", [first, second], body)
     XCTAssertEqual(split.first.name, "x")
     guard case .quant(let quantifier, let bounds, let innerBody) = split.inner.kind else {
       return XCTFail("expected quantifier")
