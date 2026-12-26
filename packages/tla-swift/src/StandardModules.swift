@@ -112,6 +112,7 @@ enum StandardModules {
     _ name: String, _ symbol: String, _ run: @escaping (Int32, Int32) -> Bool
   ) -> Entry {
     Entry(name: name, result: "IBoolValue", parameters: ["Value", "Value"]) { arguments in
+      for argument in arguments { try argument.normalizeDeeply() }
       var numbers: [Int32] = []
       for (position, argument) in zip(["first", "second"], arguments) {
         guard case .integer(let number) = argument else {
