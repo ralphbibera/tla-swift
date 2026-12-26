@@ -3,10 +3,14 @@ import Foundation
 final class CheckSession: @unchecked Sendable {
   @TaskLocal static var current = CheckSession(reporter: Reporter { _ in })
   let reporter: Reporter
+  let randomization: Randomization
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
 
-  init(reporter: Reporter) { self.reporter = reporter }
+  init(reporter: Reporter, seed: Int64 = 0) {
+    self.reporter = reporter
+    randomization = Randomization(seed: seed)
+  }
 }
 
 /// A string that compares by when it was first seen, as in TLC, not alphabetically.

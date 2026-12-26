@@ -3,6 +3,7 @@ import Foundation
 public struct CheckOptions {
   public var checksDeadlock = true
   public var continuesAfterViolation = false
+  public var seed: Int64 = 0
 
   public init() {}
 }
@@ -473,7 +474,7 @@ public enum ModelChecker {
     module name: String, config: String, options: CheckOptions, reporter: Reporter,
     readModule: @escaping (String) -> String?
   ) -> Int32 {
-    CheckSession.$current.withValue(CheckSession(reporter: reporter)) {
+    CheckSession.$current.withValue(CheckSession(reporter: reporter, seed: options.seed)) {
       check(name, config, options, reporter, readModule)
     }
   }

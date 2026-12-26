@@ -2,8 +2,9 @@ import Foundation
 import TLA
 
 private let usage = """
-  Usage: tla file.tla [-config file.cfg] [-tool] [-deadlock] [-continue] [-nowarning]
+  Usage: tla file.tla [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue] [-nowarning]
     -config     Use this configuration instead of the module's sibling .cfg file
+    -seed       Use this seed for the Randomization and RandomElement operators
     -tool       Emit TLC tool messages
     -deadlock   Disable deadlock checking
     -continue   Continue after a violation
@@ -31,6 +32,11 @@ private func run() -> Int32 {
         fail("Expected one configuration file after -config.\n\(usage)")
       }
       configPath = path
+    case "-seed":
+      guard let text = arguments.next(), let seed = Int64(text) else {
+        fail("Expected an integer seed after -seed.\n\(usage)")
+      }
+      options.seed = seed
     case "-tool": reporter.isToolMode = true
     case "-deadlock": options.checksDeadlock = false
     case "-continue": options.continuesAfterViolation = true

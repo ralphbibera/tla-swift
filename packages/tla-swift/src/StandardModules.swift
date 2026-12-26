@@ -320,6 +320,16 @@ enum StandardModules {
     },
   ]
 
+  private static let randomization: [String: Entry] = [
+    "RandomSubset": value("RandomSubset", 2) { arguments in
+      try CheckSession.current.randomization.randomSubset(arguments[0], arguments[1])
+    },
+    "RandomSetOfSubsets": value("RandomSetOfSubsets", 3) { arguments in
+      try CheckSession.current.randomization.randomSetOfSubsets(
+        arguments[0], arguments[1], arguments[2])
+    },
+  ]
+
   private static let toolbox: [String: Entry] = [
     "Print": value("Print", 2) { arguments in
       EvaluationError.reporter.line("\(arguments[0].printed)  \(arguments[1].printed)")
@@ -410,14 +420,7 @@ enum StandardModules {
       return .set(EnumeratedSet(functions, isNormalized: domain.isEmpty))
     },
     "RandomElement": value("RandomElement", 1) { arguments in
-      guard arguments[0].isEnumerable else {
-        throw EvaluationError.module(
-          Code.moduleApplyingToWrongValue, "RandomElement", "a finite set", arguments[0].printed)
-      }
-      guard let element = try arguments[0].enumerateNormalized().randomElement() else {
-        throw EvaluationError("Attempted to choose a random element of an empty set.")
-      }
-      return element
+      try CheckSession.current.randomization.randomElement(arguments[0])
     },
     "Any": constant("Any", .any),
   ]
@@ -431,8 +434,9 @@ enum StandardModules {
     }
     let modules: [String: [String: Entry]] = [
       "Naturals": getNumbers(greaterOrEqual: ">"), "Integers": integers, "Sequences": sequences,
-      "FiniteSets": finiteSets, "TLC": toolbox, "AnySet": ["ANY": constant("ANY", .any)],
-      "SequencesExt": sequencesExt, "Reals": ["Real": constant("Real", .reals)],
+      "FiniteSets": finiteSets, "TLC": toolbox, "Randomization": randomization,
+      "AnySet": ["ANY": constant("ANY", .any)], "SequencesExt": sequencesExt,
+      "Reals": ["Real": constant("Real", .reals)],
     ]
     var table: [String: [String: (String, Entry)]] = [:]
     for (module, entries) in modules { table[module] = entries.mapValues { (module, $0) } }
