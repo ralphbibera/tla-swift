@@ -618,6 +618,16 @@ private func run() -> Int32 {
   if arguments.first == "tlapm" {
     return Int32(runTlapm(Array(arguments.dropFirst())))
   }
+  if arguments.first == "same" {
+    let result = SameCommand.run(arguments: Array(arguments.dropFirst()))
+    if !result.stdout.isEmpty {
+      FileHandle.standardOutput.write(Data(result.stdout.utf8))
+    }
+    if !result.stderr.isEmpty {
+      FileHandle.standardError.write(Data(result.stderr.utf8))
+    }
+    return result.status
+  }
   do {
     var parsed = try parseCommandLine(arguments)
     for request in parsed.options.traceExports {
