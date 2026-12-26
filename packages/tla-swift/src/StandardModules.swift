@@ -483,6 +483,9 @@ enum StandardModules {
     case "duration":
       return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
     case "stats":
+      for name in ["worker", "duration", "generated", "diameter", "distinct", "initial", "queue"] {
+        _ = InternedString.get(name)
+      }
       return recorded([
         ("queue", .integer(Int32(session.queue))),
         ("distinct", .integer(Int32(session.distinct))),
@@ -493,13 +496,16 @@ enum StandardModules {
         ("worker", .integer(0)),
       ])
     case "config":
+      for name in ["install", "mode", "deadlock", "seed", "fingerprint", "worker"] {
+        _ = InternedString.get(name)
+      }
       return recorded([
         ("mode", .string("bfs")),
         ("deadlock", .bool(session.checkDeadlock)),
         ("worker", .integer(1)),
         ("seed", .string("4")),
         ("fingerprint", .string("-7992595565342442794")),
-        ("install", .string("unknown")),
+        ("install", .string("<install>")),
       ])
     case "all":
       let keys = session.registers.keys.sorted()
@@ -517,9 +523,9 @@ enum StandardModules {
       return session.specificationRecord ?? .emptyTuple
     case "revision":
       return recorded([
-        ("count", .integer(0)),
         ("timestamp", .integer(0)),
         ("date", .string("1970-01-01T00:00:00.000Z")),
+        ("count", .integer(0)),
         ("tag", .string("development")),
         ("calver", .string("1970.01.01.000000")),
       ])
