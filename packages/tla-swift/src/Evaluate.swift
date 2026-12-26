@@ -21,16 +21,6 @@ final class Evaluator {
   private static let stackLimit = UInt(
     bitPattern: pthread_get_stackaddr_np(pthread_self()))
     - UInt(pthread_get_stacksize_np(pthread_self()))
-#elseif os(Linux)
-  private static let stackLimit: UInt = {
-    var attributes = pthread_attr_t()
-    pthread_getattr_np(pthread_self(), &attributes)
-    defer { pthread_attr_destroy(&attributes) }
-    var address: UnsafeMutableRawPointer?
-    var size = 0
-    pthread_attr_getstack(&attributes, &address, &size)
-    return UInt(bitPattern: address) + UInt(size)
-  }()
 #else
   private static let stackLimit: UInt = 0
 #endif
