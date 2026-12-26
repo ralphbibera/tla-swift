@@ -77,7 +77,6 @@ final class CheckSession: @unchecked Sendable {
   var specificationRecord: Value?
   var checkDeadlock = true
   let seed: Int64
-  fileprivate let lock = NSLock()
 
   var expandValues = true
   var userFile: String?
