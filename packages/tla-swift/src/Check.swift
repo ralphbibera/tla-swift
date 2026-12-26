@@ -341,7 +341,7 @@ final class Checker {
       return reportLiveError(error)
     }
     self.liveChecker = live
-    let checking = live != nil && (options.lnCheck.lowercased() != "off" || live!.allSafety)
+    let checking = live != nil && (options.lnCheck.lowercased() != "off" || live!.hasSafety)
     if let code = checkAssumptions() { return code }
     session.checkerStarted = true
     reporter.report(Code.computingInit)
@@ -406,7 +406,7 @@ final class Checker {
             outDegrees[seen.count - seenBefore, default: 0] += 1
             throw error
           }
-          if let live, checking, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
+          if let live, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
             var chain: [Int] = []
             var current: Int? = index
             while let step = current {
@@ -1288,7 +1288,7 @@ final class Checker {
 
   private func checkLiveness(_ live: Liveness) throws -> Int {
     let branches = newLiveChecker?.solutions.count ?? live.branches
-    let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.allSafety
+    let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.hasSafety
     let prefix = branches > 1 ? "\(branches) branches of " : ""
     let start = Date()
     if !safetyLike {
@@ -1317,7 +1317,7 @@ final class Checker {
       states: entries.map(\.state), path: sequence, cycleStart: lasso.prefix.count)
     var path: [LiveStep] = []
     var full = sequence
-    if let first = lasso.cycle.first { full.append(first) }
+    if !safetyLike, let first = lasso.cycle.first { full.append(first) }
     for (offset, stateIndex) in full.enumerated() {
       if offset == 0 {
         path.append(LiveStep(stateIndex, nil))
