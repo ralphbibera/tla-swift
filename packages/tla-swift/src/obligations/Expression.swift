@@ -284,9 +284,12 @@ struct Hyp {
   var location: Locus?
 }
 
+final class SequentIdentity {}
+
 struct Sequent {
   var context: [Hyp]
   var active: Expr
+  var identity: SequentIdentity? = nil
 }
 
 enum ExprKind {
