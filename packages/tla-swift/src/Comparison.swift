@@ -24,6 +24,7 @@ extension Value {
       }
       return try set.compare(other) == 0
     case (_, .model(let model)):
+      if case .lambda = self { _ = try toFunction() }
       if isFunctionLike || isEnumerable { _ = try normalizedForComparison() }
       guard model.type == nil else {
         throw EvaluationError(
@@ -188,6 +189,7 @@ extension Value {
       }
       return try set.compare(other)
     case (_, .model(let model)):
+      if case .lambda = self { _ = try toFunction() }
       _ = try normalizedForComparison()
       guard model.type == nil else {
         throw EvaluationError(
