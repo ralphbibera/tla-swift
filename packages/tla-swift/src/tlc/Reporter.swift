@@ -307,7 +307,13 @@ extension Reporter {
     var text = String(format: "%.2g", value)
     text = text.replacingOccurrences(of: "e", with: "E")
     text = text.replacingOccurrences(of: "E+", with: "E")
-    if !text.contains(".") && !text.contains("E") { text += ".0" }
+    if !text.contains(".") {
+      if let marker = text.firstIndex(of: "E") {
+        text.insert(contentsOf: ".0", at: marker)
+      } else {
+        text += ".0"
+      }
+    }
     return text
   }
 }

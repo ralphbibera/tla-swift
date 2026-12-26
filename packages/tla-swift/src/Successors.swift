@@ -415,15 +415,9 @@ private final class Solver {
       throw error
     }
     guard case .bool(let isTrue) = result else {
-      if mode == .enabled {
-        throw EvaluationError(
-          Code.expectedExpressionInComputing2,
-          [mode.rawValue, "boolean", formula.location.description])
-      }
-      evaluator.dropLastTrace(formula.location)
       throw EvaluationError(
-        Code.expectedExpressionInComputing,
-        [mode.rawValue, "boolean", result.description, formula.location.description])
+        Code.expectedExpressionInComputing2,
+        [mode.rawValue, "boolean", formula.location.description])
     }
     return try isTrue ? proceed(pending) : true
   }

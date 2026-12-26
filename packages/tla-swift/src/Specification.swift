@@ -351,10 +351,7 @@ final class Specification {
         continue
       }
       guard getLevel(definition.body, nil) <= .state else {
-        let note = containsPrime(definition.body)
-          ? "\nNote that a bug can cause TLC to incorrectly report this error.\nIf you believe your TLA+ or PlusCal specification to be correct,\nplease check if this bug described in LevelNode.java starting at line 590ff affects you."
-          : ""
-        throw ConfigError(Code.invariantViolatedLevel, name, note)
+        throw ConfigError(Code.invariantViolatedLevel, name, "")
       }
       invariants.append((name, Action(definition.body, nil, definition)))
     }

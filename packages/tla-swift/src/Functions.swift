@@ -234,7 +234,7 @@ final class LambdaFunction {
       guard try domains[0].contains(argument) else {
         guard isStrict else { return nil }
         throw EvaluationError(
-          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
+          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)which is not in its domain.\n"
         )
       }
       if bounds[0].isTuple {
