@@ -45,9 +45,19 @@ enum SwiftSourceFunctionBody {
   case predicate(SwiftSourceExpr)
 }
 
+enum SwiftSourceFunctionTag: Equatable {
+  case always
+  case eventually
+  case alwaysEventually
+  case eventuallyAlways
+  case weakFair
+  case strongFair
+}
+
 struct SwiftSourceFunction {
   let name: String
   let body: SwiftSourceFunctionBody
+  let tag: SwiftSourceFunctionTag?
   let line: Int
   let column: Int
 }
@@ -75,11 +85,8 @@ private struct SwiftSourceDocTag {
 }
 
 struct SwiftSourceParser {
-  private static let livenessTags: Set<String> = [
-    "eventually", "alwaysEventually", "eventuallyAlways",
-  ]
   private static let knownTags: Set<String> = [
-    "always", "eventually", "alwaysEventually", "eventuallyAlways", "fair",
+    "always", "eventually", "alwaysEventually", "eventuallyAlways", "fair", "strongFair",
   ]
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
   private static let divisionOperators: Set<String> = ["/", "%", "/=", "%="]
@@ -260,19 +267,66 @@ struct SwiftSourceParser {
       }
     }
 
-    if returnType == .bool {
+    let isPredicate = returnType == .bool
+    let tag = try validateTag(alwaysTag, isPredicate: isPredicate)
+    if isPredicate {
       let expression = try parsePredicateBody()
       return SwiftSourceFunction(
-        name: name, body: .predicate(expression), line: nameToken.line, column: nameToken.column)
-    }
-    if let alwaysTag {
-      throw SwiftSourceError(
-        "@always requires a function returning Bool", line: alwaysTag.line,
-        column: alwaysTag.column)
+        name: name, body: .predicate(expression), tag: tag, line: nameToken.line,
+        column: nameToken.column)
     }
     let body = try parseBlock()
     return SwiftSourceFunction(
-      name: name, body: .action(body), line: nameToken.line, column: nameToken.column)
+      name: name, body: .action(body), tag: tag, line: nameToken.line, column: nameToken.column)
+  }
+
+  private func validateTag(
+    _ tag: SwiftSourceDocTag?, isPredicate: Bool
+  ) throws -> SwiftSourceFunctionTag? {
+    guard let tag else { return nil }
+    switch tag.name {
+    case "always":
+      guard isPredicate else {
+        throw SwiftSourceError(
+          "@always requires a function returning Bool", line: tag.line, column: tag.column)
+      }
+      return .always
+    case "eventually":
+      guard isPredicate else {
+        throw SwiftSourceError(
+          "@eventually requires a function returning Bool", line: tag.line, column: tag.column)
+      }
+      return .eventually
+    case "alwaysEventually":
+      guard isPredicate else {
+        throw SwiftSourceError(
+          "@alwaysEventually requires a function returning Bool", line: tag.line,
+          column: tag.column)
+      }
+      return .alwaysEventually
+    case "eventuallyAlways":
+      guard isPredicate else {
+        throw SwiftSourceError(
+          "@eventuallyAlways requires a function returning Bool", line: tag.line,
+          column: tag.column)
+      }
+      return .eventuallyAlways
+    case "fair":
+      guard !isPredicate else {
+        throw SwiftSourceError(
+          "@fair applies only to an action function", line: tag.line, column: tag.column)
+      }
+      return .weakFair
+    case "strongFair":
+      guard !isPredicate else {
+        throw SwiftSourceError(
+          "@strongFair applies only to an action function", line: tag.line, column: tag.column)
+      }
+      return .strongFair
+    default:
+      throw SwiftSourceError(
+        "unsupported doc tag @\(tag.name)", line: tag.line, column: tag.column)
+    }
   }
 
   private mutating func parsePredicateBody() throws -> SwiftSourceExpr {
@@ -429,16 +483,6 @@ struct SwiftSourceParser {
       guard Self.knownTags.contains(name) else {
         throw SwiftSourceError(
           "unsupported doc tag @\(name)", line: lineNumber, column: tagColumn)
-      }
-      if Self.livenessTags.contains(name) {
-        throw SwiftSourceError(
-          "liveness property @\(name) is not supported yet", line: lineNumber,
-          column: tagColumn)
-      }
-      if name == "fair" {
-        throw SwiftSourceError(
-          "liveness assumption @fair is not supported yet", line: lineNumber,
-          column: tagColumn)
       }
       let argument = String(characters[position...]).trimmingCharacters(in: .whitespaces)
       guard argument.isEmpty else {

@@ -150,22 +150,149 @@ final class SwiftSourceTests: XCTestCase {
       line: 3, column: 14, message: "function calls are not supported")
   }
 
-  func testRejectsLivenessAndUnknownTags() {
+  func testRejectsMisplacedAndUnknownTags() {
     assertError(
-      "var x: Int = 0\n/// @eventually\nfunc done() -> Bool { return x == 1 }\nfunc step() { x = 1 }\n",
-      line: 2, column: 5, message: "liveness property @eventually is not supported yet")
+      "var x: Int = 0\n/// @always\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "@always requires a function returning Bool")
     assertError(
-      "var x: Int = 0\n/// @alwaysEventually\nfunc done() -> Bool { return x == 1 }\nfunc step() { x = 1 }\n",
-      line: 2, column: 5, message: "liveness property @alwaysEventually is not supported yet")
+      "var x: Int = 0\n/// @eventually\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "@eventually requires a function returning Bool")
     assertError(
-      "var x: Int = 0\n/// @eventuallyAlways\nfunc done() -> Bool { return x == 1 }\nfunc step() { x = 1 }\n",
-      line: 2, column: 5, message: "liveness property @eventuallyAlways is not supported yet")
+      "var x: Int = 0\n/// @alwaysEventually\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "@alwaysEventually requires a function returning Bool")
     assertError(
-      "var x: Int = 0\n/// @fair\nfunc step() { x = 1 }\n",
-      line: 2, column: 5, message: "liveness assumption @fair is not supported yet")
+      "var x: Int = 0\n/// @eventuallyAlways\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "@eventuallyAlways requires a function returning Bool")
+    assertError(
+      "var x: Int = 0\n/// @fair\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "@fair applies only to an action function")
+    assertError(
+      "var x: Int = 0\n/// @strongFair\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "@strongFair applies only to an action function")
     assertError(
       "var x: Int = 0\n/// @tla.module Nope\nfunc step() { x = 1 }\n",
       line: 2, column: 5, message: "unsupported doc tag @tla.module")
+    assertError(
+      "var x: Int = 0\n/// @leadsTo other\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "unsupported doc tag @leadsTo")
+    assertError(
+      "var x: Int = 0\n/// @fair extra\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "doc tag @fair takes no argument")
+  }
+
+  private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
+    let moduleText = try contract.translate().module
+    var transcript = ""
+    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    return (contract, status, transcript, moduleText)
+  }
+
+  func testEventuallyPropertyAndFairness() throws {
+    let passing = """
+      var count: Int = 0
+      /// @fair
+      func increment() {
+        if count >= 3 { return }
+        count += 1
+      }
+      /// @eventually
+      func reachesThree() -> Bool { return count == 3 }
+      """
+    let (contract, status, transcript, moduleText) = try check(passing, module: "Eventually")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("reachesThree == <>((count = 3))"), moduleText)
+    XCTAssertTrue(moduleText.contains("Spec == Init /\\ [][Next]_vars /\\ WF_vars(increment)"), moduleText)
+    let config = try contract.translate().config
+    XCTAssertTrue(config.contains("SPECIFICATION Spec"), config)
+    XCTAssertTrue(config.contains("PROPERTY reachesThree"), config)
+
+    let withoutFairness = passing.replacingOccurrences(of: "/// @fair\n", with: "")
+    XCTAssertEqual(try check(withoutFairness, module: "NoFair").1, 13)
+
+    let unreachable = """
+      var count: Int = 0
+      /// @fair
+      func toggle() {
+        if count == 0 { count = 1 } else { count = 0 }
+      }
+      /// @eventually
+      func reachesTwo() -> Bool { return count == 2 }
+      """
+    XCTAssertEqual(try check(unreachable, module: "EventuallyFails").1, 13)
+  }
+
+  func testAlwaysEventuallyProperty() throws {
+    let passing = """
+      var count: Int = 0
+      /// @fair
+      func toggle() {
+        if count == 0 { count = 1 } else { count = 0 }
+      }
+      /// @alwaysEventually
+      func seesOne() -> Bool { return count == 1 }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "AlwaysEventually")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("seesOne == []<>((count = 1))"), moduleText)
+
+    let failing = """
+      var count: Int = 0
+      /// @fair
+      func toggle() {
+        if count == 0 { count = 1 } else { count = 0 }
+      }
+      /// @alwaysEventually
+      func reachesTwo() -> Bool { return count == 2 }
+      """
+    XCTAssertEqual(try check(failing, module: "AlwaysEventuallyFails").1, 13)
+  }
+
+  func testEventuallyAlwaysProperty() throws {
+    let passing = """
+      var count: Int = 0
+      /// @fair
+      func increment() {
+        if count >= 3 { return }
+        count += 1
+      }
+      /// @eventuallyAlways
+      func reachesThree() -> Bool { return count == 3 }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "EventuallyAlways")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("reachesThree == <>[]((count = 3))"), moduleText)
+
+    let failing = """
+      var count: Int = 0
+      /// @fair
+      func toggle() {
+        if count == 0 { count = 1 } else { count = 0 }
+      }
+      /// @eventuallyAlways
+      func one() -> Bool { return count == 1 }
+      """
+    XCTAssertEqual(try check(failing, module: "EventuallyAlwaysFails").1, 13)
+  }
+
+  func testStrongFairnessTranslation() throws {
+    let source = """
+      var count: Int = 0
+      /// @fair
+      func weak() {
+        if count < 1 { count += 1 }
+      }
+      /// @strongFair
+      func strong() {
+        count = 0
+      }
+      """
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Fairness")
+    let moduleText = try contract.translate().module
+    XCTAssertTrue(moduleText.contains("WF_vars(weak)"), moduleText)
+    XCTAssertTrue(moduleText.contains("SF_vars(strong)"), moduleText)
+    let (_, status, transcript, _) = try check(source, module: "FairnessCheck")
+    XCTAssertEqual(status, 0, transcript)
   }
 
   private func assertError(

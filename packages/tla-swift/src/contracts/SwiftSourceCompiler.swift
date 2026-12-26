@@ -9,8 +9,10 @@ import Foundation
 /// Doc tags follow the reference tla-ts vocabulary:
 /// - `@always` marks a Boolean predicate as an invariant (a Boolean predicate function is
 ///   also treated as an invariant without the tag).
-/// - `@eventually`, `@alwaysEventually`, `@eventuallyAlways` and `@fair` describe liveness
-///   properties and are rejected until liveness checking lands.
+/// - `@eventually`, `@alwaysEventually` and `@eventuallyAlways` make a Boolean predicate a
+///   temporal property.
+/// - `@fair` and `@strongFair` add weak or strong fairness for an action to the generated
+///   `Spec`.
 ///
 /// Function bodies support assignments (`=`, `+=`, `-=`, `*=`), local `let` bindings,
 /// `if`/`else` branches, leading `guard ... else { return }` preconditions and leading
@@ -98,6 +100,8 @@ public enum SwiftSourceCompiler {
 
     var actions: [ContractAction] = []
     var invariants: [String: ContractExpression] = [:]
+    var properties: [ContractProperty] = []
+    var fairness: [ContractFairness] = []
     var usedNames = variableNames
     for function in program.functions {
       usedNames.insert(function.name)
@@ -106,27 +110,58 @@ public enum SwiftSourceCompiler {
         let action = try compileAction(
           function, statements: statements, initialEnvironment: initialEnvironment)
         actions.append(action)
+        switch function.tag {
+        case .weakFair:
+          fairness.append(ContractFairness(function.name, kind: .weak))
+        case .strongFair:
+          fairness.append(ContractFairness(function.name, kind: .strong))
+        default:
+          break
+        }
       case .predicate(let expression):
         let type = try expressionType(
           expression, stateTypes: stateTypes, localTypes: [:], line: function.line,
           column: function.column)
         guard type == .bool else {
+          let role: String
+          switch function.tag {
+          case .eventually, .alwaysEventually, .eventuallyAlways:
+            role = "property"
+          default:
+            role = "invariant"
+          }
           throw SwiftSourceError(
-            "invariant '\(function.name)' must return Bool, found \(type.name)",
+            "\(role) '\(function.name)' must return Bool, found \(type.name)",
             line: function.line, column: function.column)
         }
         let resolved = try resolve(
           expression, in: initialEnvironment, line: function.line, column: function.column)
-        invariants[function.name] = resolved.contract()
+        switch function.tag {
+        case .eventually:
+          properties.append(
+            ContractProperty(
+              function.name, temporal: .eventually, condition: resolved.contract()))
+        case .alwaysEventually:
+          properties.append(
+            ContractProperty(
+              function.name, temporal: .alwaysEventually, condition: resolved.contract()))
+        case .eventuallyAlways:
+          properties.append(
+            ContractProperty(
+              function.name, temporal: .eventuallyAlways, condition: resolved.contract()))
+        default:
+          invariants[function.name] = resolved.contract()
+        }
       }
     }
 
-    let domainName = freshName("ModuleTypes", avoiding: usedNames.union(invariants.keys))
+    let domainName = freshName(
+      "ModuleTypes", avoiding: usedNames.union(invariants.keys).union(properties.map(\.name)))
     invariants[domainName] = domainInvariant(stateTypes)
 
     return Contract(
       name: moduleName, initial: initial, actions: actions, invariants: invariants,
-      checksDeadlock: false)
+      properties: properties, fairness: fairness, checksDeadlock: false)
   }
 
   private static func compileAction(

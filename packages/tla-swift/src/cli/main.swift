@@ -482,6 +482,7 @@ private func describe(_ error: ContractError) -> String {
   case .invalidName(let name): return "invalid TLA+ name '\(name)'"
   case .duplicateName(let name): return "duplicate TLA+ name '\(name)'"
   case .unknownVariable(let name): return "unknown variable '\(name)'"
+  case .unknownAction(let name): return "unknown action '\(name)'"
   case .nonconstantInitialValue(let name): return "initial value of '\(name)' is not constant"
   }
 }

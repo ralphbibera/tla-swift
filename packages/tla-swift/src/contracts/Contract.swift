@@ -73,7 +73,51 @@ public enum ContractError: Error, Equatable {
   case invalidName(String)
   case duplicateName(String)
   case unknownVariable(String)
+  case unknownAction(String)
   case nonconstantInitialValue(String)
+}
+
+public enum ContractTemporalOperator: Equatable {
+  case eventually
+  case alwaysEventually
+  case eventuallyAlways
+
+  var prefix: String {
+    switch self {
+    case .eventually: return "<>"
+    case .alwaysEventually: return "[]<>"
+    case .eventuallyAlways: return "<>[]"
+    }
+  }
+}
+
+public struct ContractProperty {
+  public let name: String
+  public let temporal: ContractTemporalOperator
+  public let condition: ContractExpression
+
+  public init(
+    _ name: String, temporal: ContractTemporalOperator, condition: ContractExpression
+  ) {
+    self.name = name
+    self.temporal = temporal
+    self.condition = condition
+  }
+}
+
+public enum ContractFairnessKind: Equatable {
+  case weak
+  case strong
+}
+
+public struct ContractFairness {
+  public let action: String
+  public let kind: ContractFairnessKind
+
+  public init(_ action: String, kind: ContractFairnessKind = .weak) {
+    self.action = action
+    self.kind = kind
+  }
 }
 
 /// A finite-state model whose initial assignments declare its state variables.
@@ -82,16 +126,21 @@ public struct Contract {
   public let initial: [String: ContractExpression]
   public let actions: [ContractAction]
   public let invariants: [String: ContractExpression]
+  public let properties: [ContractProperty]
+  public let fairness: [ContractFairness]
   public var checksDeadlock: Bool
 
   public init(
     name: String, initial: [String: ContractExpression], actions: [ContractAction],
-    invariants: [String: ContractExpression] = [:], checksDeadlock: Bool = true
+    invariants: [String: ContractExpression] = [:], properties: [ContractProperty] = [],
+    fairness: [ContractFairness] = [], checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
     self.actions = actions
     self.invariants = invariants
+    self.properties = properties
+    self.fairness = fairness
     self.checksDeadlock = checksDeadlock
   }
 
@@ -114,13 +163,17 @@ public struct Contract {
     guard !actions.isEmpty else { throw ContractError.missingActions }
     let variables = initial.keys.sorted()
     let checks = invariants.keys.sorted()
+    let actionNames = Set(actions.map(\.name))
     var declared = Set<String>()
-    for id in [name] + variables + actions.map(\.name) + checks {
+    for id in [name] + variables + actions.map(\.name) + checks + properties.map(\.name) {
       guard id.first?.isLetter == true,
         id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
         !Self.reserved.contains(id)
       else { throw ContractError.invalidName(id) }
       guard declared.insert(id).inserted else { throw ContractError.duplicateName(id) }
+    }
+    for fairness in fairness where !actionNames.contains(fairness.action) {
+      throw ContractError.unknownAction(fairness.action)
     }
     func render(_ expression: ContractExpression) throws -> String {
       if let unknown = expression.references.subtracting(variables).min() {
@@ -154,7 +207,37 @@ public struct Contract {
       sections.append("\(action.name) == " + terms.joined(separator: and))
     }
     sections.append("Next == " + actions.map(\.name).joined(separator: " \\/ "))
-    var config = ["INIT Init", "NEXT Next"]
+    var config: [String] = []
+    if properties.isEmpty && fairness.isEmpty {
+      config = ["INIT Init", "NEXT Next"]
+    } else {
+      var generated = declared
+      var suffix = 2
+      func fresh(_ base: String) -> String {
+        var candidate = base
+        while generated.contains(candidate) {
+          candidate = "\(base)\(suffix)"
+          suffix += 1
+        }
+        generated.insert(candidate)
+        return candidate
+      }
+      let varsName = fresh("vars")
+      let specName = fresh("Spec")
+      sections.append("\(varsName) == <<" + variables.joined(separator: ", ") + ">>")
+      var specTerms = ["Init", "[][Next]_\(varsName)"]
+      for fairness in fairness {
+        let operatorName = fairness.kind == .weak ? "WF" : "SF"
+        specTerms.append("\(operatorName)_\(varsName)(\(fairness.action))")
+      }
+      sections.append("\(specName) == " + specTerms.joined(separator: and))
+      config = ["SPECIFICATION \(specName)"]
+    }
+    for property in properties {
+      sections.append(
+        "\(property.name) == \(property.temporal.prefix)(\(try render(property.condition)))")
+      config.append("PROPERTY \(property.name)")
+    }
     for key in checks {
       sections.append("\(key) == \(try render(invariants[key]!))")
       config.append("INVARIANT \(key)")
