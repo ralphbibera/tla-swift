@@ -1871,7 +1871,7 @@ private func orderSortUnits(_ units: [OrderStaticUnit]) -> [OrderStaticUnit] {
 private final class OrderContexts {
   let moduleSet: OrderModuleSet
   private var contexts: [String: OrderSymbolTable] = [:]
-  private var staticCache: [String: [OrderStaticUnit]] = [:]
+  private var staticCache: [ObjectIdentifier: [OrderStaticUnit]] = [:]
 
   init(_ moduleSet: OrderModuleSet) { self.moduleSet = moduleSet }
 
@@ -1989,7 +1989,7 @@ private final class OrderContexts {
     -> [OrderStaticUnit]
   {
     if unit.tokens.length == 0 { return createStaticUnits(unit, module) }
-    let key = "\(ObjectIdentifier(unit).hashValue)"
+    let key = ObjectIdentifier(unit)
     if let cached = staticCache[key] { return cached }
     let units = createStaticUnits(unit, module)
     staticCache[key] = units
@@ -2010,7 +2010,7 @@ private final class OrderContexts {
   }
 
   private func putInstance(_ table: OrderSymbolTable, _ instance: OrderInstance) {
-    let prefix = instance.name == nil ? "" : "\(instance.name!)!"
+    let prefix = instance.name.map { "\($0)!" } ?? ""
     for entry in orderGetInstancedEntries(getContext(instance.module)) where !entry.isLocal {
       table.put(orderCreateEntry("\(prefix)\(entry.name)", entry.kind, instance.isLocal))
     }
