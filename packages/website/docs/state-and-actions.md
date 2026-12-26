@@ -1,135 +1,139 @@
 # State and actions
 
-A `.swift` file passed to `tla` is translated to a TLA+ module and checked in memory. This page describes the Swift subset the translator accepts today and how its pieces map to a model.
+This page shows which parts of a Swift file TLA-swift treats as state and which as actions. It also shows how a guard limits when an action runs.
 
-## A top-level variable is state
+## The model
 
-Each top-level `var` or `let` is a state variable. Its initial value must be a constant literal of one of three types:
-
-| Swift type | Initial example | TLA+ domain check |
-| --- | --- | --- |
-| `Int` | `var count: Int = 0` | `count \in Int` |
-| `Bool` | `var open: Bool = false` | `open \in BOOLEAN` |
-| `String` | `var mode: String = "idle"` | `mode \in STRING` |
-
-The type may be written or inferred from the initial value. A declared type that does not match the initial value is rejected with a file, line and column. A top-level `let` is state that cannot be assigned. Only `var` variables may be assigned inside actions.
-
-Declaring a single initial value gives one initial state. Every state variable is part of the state, and the checker prints all of them in a trace.
-
-The domains `Int`, `BOOLEAN` and `STRING` are not bounded ranges. A model is finite only when its guards keep the values finite. The counter in [Getting started](quickstart.md) is bounded by `if count >= 3 { return }`. A counter without a guard keeps producing new values and the run does not finish.
-
-## An action is a function that changes state
-
-A zero-argument function that returns nothing is an action. The checker executes every action from every reachable state. Each execution that changes a variable produces a successor state, and the checker explores that state in turn.
-
-Save this as `Guard.swift`:
+Save this as `Bank.swift`:
 
 ```swift
-var count: Int = 0
+var alice: Int = 1
+var bob: Int = 1
 
-func increment() {
-  guard count < 2 else { return }
-  count += 1
-}
-```
-
-```sh
-.build/debug/tla Guard.swift
-```
-
-```text
-Starting... (2026-12-26 20:59:23)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:59:23.
-Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 0.0
-3 states generated, 3 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 3.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
-```
-
-### Guards
-
-An action can be restricted with a guard. Two forms are accepted, and both must come before any other statement in the function:
-
-```swift
-guard count < 2 else { return }
-```
-
-```swift
-if count >= 2 { return }
-```
-
-The condition is conjoined with the action in the generated TLA+ module. When it is false, the action does not change state. Assignments in a branch after the guard are applied only when the action runs.
-
-### Statements and expressions
-
-The translator supports:
-
-- assignments with `=`, `+=`, `-=` and `*=`;
-- local `let` bindings inside a function;
-- `if` and `else` blocks, with values merged by condition when branches assign different values;
-- the ternary operator `condition ? a : b`;
-- integer, Boolean and string literals, state variables, local variables and parentheses;
-- `+`, `-`, `*`;
-- `==`, `!=`, `<`, `<=`, `>`, `>=`;
-- `&&`, `||`, `!`.
-
-Types are checked before the module is generated. For example, assigning a `Bool` to an `Int` variable, or using `&&` with an integer, is reported with the file, line and column. Division and remainder are rejected because Swift's integer division differs from TLA+'s `\div`.
-
-### Branching example
-
-Save this as `Walk.swift`:
-
-```swift
-var x: Int = 0
-var step: Int = 1
-
-func advance() {
-  if x > 2 { return }
-  let next = x + step
-  if next > 2 {
-    x = 0
+func transfer(toAlice: Bool) {
+  if toAlice && bob == 0 { return }
+  if !toAlice && alice == 0 { return }
+  if toAlice {
+    bob -= 1
+    alice += 1
   } else {
-    x = next
+    alice -= 1
+    bob += 1
   }
 }
 
-func flip() {
-  step = 3 - step
-}
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 ```
 
-```sh
-.build/debug/tla Walk.swift
+The file has two state variables, one action and one invariant. The sections below take them in turn.
+
+## A top-level let is state
+
+A state is one assignment of values to every state variable. Each top-level `var` or `let` is a state variable. Here a state is one pair of balances, such as `alice = 2, bob = 0`.
+
+Only a top-level `var` or `let` is state. A `let` inside a function is a local variable.
+
+A `var` or `let` with a value starts at that value. The model above has one initial state.
+
+A `var` without a value starts at every value of its type. This declaration gives 7 initial states, one for each integer from -3 to 3:
+
+```swift
+var slot: Int
+```
+
+Use this form when the code must work from any starting point.
+
+A top-level `let` is state that cannot be assigned. Assigning to it is rejected with a position:
+
+```text
+Error: Let2.swift:3:46: cannot assign to immutable state variable 'base'
+```
+
+## An exported function that changes state is an action
+
+An action is a top-level function that changes state and returns nothing. `transfer` is an action because it assigns to `alice` and `bob`. Every top-level function in the file is visible to the checker; Swift has no export keyword for this. A function that changes no state and returns nothing is still compiled as an action that makes no step.
+
+TLA-swift calls every action from every state it reaches. Each call that changes the state is a step. The step leads to a new state, and TLA-swift calls every action again from there.
+
+## Parameters take every value of their type
+
+TLA-swift calls an action with every value of its parameters' types. `transfer` has one `Bool` parameter with 2 values. That is 2 argument lists per state, shown in traces as `transfer(TRUE)` and `transfer(FALSE)`.
+
+You choose what the callers can do by choosing the types. `toAlice: Bool` says a caller moves one coin in one of two directions. [Types and bounds](/types-and-bounds) lists the values each type gets.
+
+Invariant and temporal functions cannot take parameters; a parameter on one is rejected with `function parameters are not supported for properties yet`.
+
+## A guard says when an action can run
+
+A guard is an early return at the top of an action:
+
+```swift
+if toAlice && bob == 0 { return }
+```
+
+The `guard` statement works too:
+
+```swift
+guard bob > 0 else { return }
+```
+
+A call that returns without changing state isn't a step. So the guard says when `transfer` can run. From `alice = 0, bob = 2`, every transfer to bob returns early and produces no new state. Guards must come before any other statement in the function:
+
+```text
+Error: Bank.swift:6:5: guard must appear before any other statement at the start of a function
+```
+
+## Run it
+
+```shell
+.build/debug/tla Bank.swift
 ```
 
 ```text
-Starting... (2026-12-26 20:57:57)
+Starting... (2026-12-26 21:36:44)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:57:57.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 21:36:44.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 2.3E-18
-13 states generated, 6 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 3.
+  calculated (optimistic):  val = 3.3E-19
+5 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
 ```
 
-Both functions are actions. `advance` is guarded by `if x > 2 { return }`, and `flip` moves `step` between 1 and 2, which keeps the model finite.
+The run finds 3 distinct states: `(1, 1)`, `(0, 2)` and `(2, 0)`. The two balances always add up to 2.
 
-## What is rejected
+## Remove the guard
 
-The translator reports Swift source errors as `path:line:column: message` and exits with status 255. Supported limits today include:
+Delete the two `if ... { return }` lines and run the file again. The run fails:
 
-- function parameters are not supported, for example `func increment(by: Int)` is rejected;
-- function calls are not translated; only the actions and invariant predicates in the file are checked;
-- arrays, dictionaries, tuples, optionals, enums and structs are not state types;
-- loops, `switch`, `return` in the middle of an action, division and remainder are not supported;
-- a local binding may not shadow a state variable;
-- a function can carry only one property doc tag, and fairness tags `@fair` and `@strongFair` apply only to actions. Temporal properties are described in [Temporal properties and fairness](temporal-properties.md).
+```text
+Error: Invariant noOverdraft is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ alice = 1
+/\ bob = 1
 
-See [Limits](limits.md) for the full list and for the TLA+ side of the checker.
+State 2: <transfer(FALSE) line 8, col 22 to line 8, col 137 of module BankBad>
+/\ alice = 0
+/\ bob = 2
+
+State 3: <transfer(FALSE) line 8, col 22 to line 8, col 137 of module BankBad>
+/\ alice = -1
+/\ bob = 3
+
+4 states generated, 4 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 3.
+```
+
+Without the guard, alice sends the same coin twice from a balance of 1. Each state names the call that produced it, with its argument.
+
+The line and column after each action name point into the generated TLA+ module, not your file. The action that returns early without changing state makes no step: a call whose branches do not fire is simply not a transition, exactly because the guard isolates it.
+
+## A state where no action runs
+
+A deadlock is a state where every action returns early. Not supported yet: TLA-swift does not report deadlock for a Swift file, because generated configurations set `CHECK_DEADLOCK FALSE`, and there is no flag to enable the check. A `.tla` module reports deadlock by default; see [Checking TLA+ files](/checking-tla).
+
+Next, read [Invariants](/invariants) to see how `noOverdraft` is checked in each of those 3 states.

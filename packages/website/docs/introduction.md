@@ -32,7 +32,7 @@ A test runs one sequence of calls that you chose. It passes if that sequence beh
 
 TLA-swift doesn't ask you for the sequence. It calls every action from every state it has reached. It tests each invariant in each new state. When an invariant returns `false`, TLA-swift prints the calls that led there.
 
-The search is exhaustive over the states the model can reach. Swift's `Int` is checked against all TLA+ integers, so a model stays finite only when its guards bound the values. A `number`-style fixed list of values per parameter is not available for Swift functions yet: function parameters are not supported. [Types and bounds](/types-and-bounds) lists every Swift type the translator accepts.
+The search is exhaustive over a bounded model. Bounded means each type has a small, fixed set of values. An `Int` takes the integers from -3 to 3, a `Bool` takes `true` and `false`, and a `String` takes `"", "a"` and `"b"`. [Types and bounds](/types-and-bounds) lists every type.
 
 To cover every integer, prove the file instead with `tla tlapm`. Proving is not supported yet in TLA-swift; the source tree contains a front end, but it is not wired into the `tla` command. [Proving TLA+](/proving) describes the status.
 

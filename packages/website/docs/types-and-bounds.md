@@ -1,3 +1,113 @@
 # Types and bounds
 
-Not written yet.
+This page lists the values TLA-swift tries for each Swift type and shows how to see them for your file. It also shows how to narrow a type with a guard.
+
+## The values each type gets
+
+TLA-swift needs a finite list of values for every action parameter and every state variable without a value. It takes the list from the type:
+
+| Swift type | Values | Count |
+| --- | --- | --- |
+| `Int` | The integers from -3 to 3 | 7 |
+| `Bool` | `true` and `false` | 2 |
+| `String` | `""`, `"a"` and `"b"` | 3 |
+| `[T]` | Every array of `T` values up to 3 long | 15 for `[Bool]` |
+| `(A, B)` tuple | Every combination of its elements' values | The product of the elements' counts |
+| `T?` | The values of `T` plus `Null` | 8 for `Int?` |
+| `Set<T>` | Every set of `T` values | 4 for `Set<Bool>` |
+| `[K: V]` dictionary | Every map from some of the `K` values to `V` values | 27 for `[String: Bool]` |
+| A struct | Every combination of its fields' values | The product of the fields' counts |
+| An enum | Each case | One per case |
+
+A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 for `Int`. State variables are held to their type's values by the generated `ModuleTypes` invariant, so a model that leaves the bounds fails that invariant.
+
+## Print the values for your file
+
+Not supported yet. There is no `-frame` flag that prints the generated TLA+ frame; the values show up when a state variable has no initial value, because the run reports every one of them as an initial state:
+
+```swift
+var xs: [Bool]
+```
+
+```text
+Finished computing initial states: 15 distinct states generated at 2026-12-26 21:38:42.
+```
+
+The 15 initial states are every `Bool` array up to length 3. A `var slot: Int` without a value gives 7 initial states, one per integer from -3 to 3.
+
+## A wide type finds cases you didn't plan for
+
+Take the transfer from [State and actions](/state-and-actions) and give it an `Int` amount:
+
+```swift
+var alice: Int = 1
+var bob: Int = 1
+
+func transfer(amount: Int) {
+  if alice < amount { return }
+  alice -= amount
+  bob += amount
+}
+
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
+```
+
+The run now fails in one step:
+
+```text
+Error: Invariant ModuleTypes is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ alice = 1
+/\ bob = 1
+
+State 2: <transfer(-3) line 8, col 21 to line 8, col 93 of module Wide>
+/\ alice = 4
+/\ bob = -2
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+```
+
+A transfer of -3 takes 3 from bob instead of giving to him. The guard doesn't stop it, because 1 is not less than -3. The run exits with status 12: `alice = 4` is also outside the `Int` bounds, so `ModuleTypes` fails too. A `Bool` parameter never allows this case.
+
+## Narrow a type with a union of literals
+
+Not supported yet. Swift has no literal-union parameter type in the translator, so there is no `amount: 1 | 2` form; a `Bool` choice or a guard is what narrows the values today.
+
+If a caller can pass any number, keep `Int` and fix the guard:
+
+```swift
+if amount <= 0 || alice < amount { return }
+```
+
+This run passes with 2 distinct states:
+
+```text
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+```
+
+## Types TLA-ts can't list
+
+Not supported yet. TLA-swift rejects a type it cannot give a finite domain to when it compiles the file, instead of skipping the function; every type in the table above has a domain.
+
+## Narrower bounds
+
+Not supported yet. Every parameter gets the full set of values for its type; there is no search mode that narrows the bounds, so a passing run always covers the values in the table above.
+
+## Changing the bounds
+
+The command has no flag that changes the range of `Int`, the three strings or the array length. The ranges are fixed at -3 to 3 for `Int`, `""`, `"a"` and `"b"` for `String`, and up to 3 for an array. To reach other values, model them as separate flags, as a `Bool` for each case you care about.
+
+## A result outside its declared type
+
+Not supported yet. There is no `-checkTypes` comparison. In Swift, an invariant is declared `-> Bool` and any other return type is rejected with `exported function 'sample' must return Void or Bool`.
+
+Next, read [Limits](/limits) to see what the bounds mean for a passing run.

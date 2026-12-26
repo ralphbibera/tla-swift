@@ -21,9 +21,9 @@ This file has one state variable, `count`, and one action, `increment`. TLA-swif
 
 ## Bounded types
 
-Not supported yet. TLA-ts calls an action with every value of its parameters' types; in TLA-swift today functions take no parameters, and each state variable is checked against its whole TLA+ domain (`Int`, `BOOLEAN` or `STRING`), so a model is finite only when its guards bound the values.
+TLA-swift calls an action with every value of its parameters' types. `toAlice: Bool` has two values, so TLA-swift tries `transfer(true)` and `transfer(false)` from each state.
 
-Each TLA+ domain is infinite, but a Swift model stays finite when its guards keep the values bounded. That is what makes the search finish. [Types and bounds](/types-and-bounds) describes the types the translator accepts.
+Each type has a fixed, finite set of values. A `Bool` has two. An `Int` takes the integers from -3 to 3. That bound is what makes the search finite. [Types and bounds](/types-and-bounds) has the full table.
 
 ## Invariants and traces
 
