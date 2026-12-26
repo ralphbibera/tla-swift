@@ -9,8 +9,8 @@ swift run conformance --timeout 5 /path/to/conformance/test/tlc/expressions
 ```
 
 The default input is `packages/conformance/test/tlc`. The four included fixtures
-are an unchanged smoke subset of the `tla-ts` TLC recordings (see
-`LICENSE-tla-ts`), not a full compatibility benchmark. Pass files or directories
+are an unchanged smoke subset of the `tla-ts` TLC recordings (see the root
+`LICENSE`), not a full compatibility benchmark. Pass files or directories
 to replay additional trusted fixtures. `--filter` matches a path substring;
 `--limit` counts contexts, not files. The default timeout is 30 seconds per run.
 

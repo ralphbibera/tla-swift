@@ -11,7 +11,7 @@ let package = Package(
   targets: [
     .target(
       name: "TLA", path: "packages/tla-swift",
-      exclude: ["src/cli", "src/tlc/LICENSE-tlaplus", "tests"], sources: ["src"],
+      exclude: ["src/cli", "tests"], sources: ["src"],
       resources: [.copy("modules")],
       swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(
