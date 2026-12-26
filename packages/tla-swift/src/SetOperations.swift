@@ -597,6 +597,7 @@ extension Value {
       return true
     case .interval(let interval):
       guard !interval.isEmpty else { return true }
+      _ = try interval.size()
       for number in interval.low...interval.high where try !body(.integer(number)) { return false }
       return true
     case .functionSet(let set):

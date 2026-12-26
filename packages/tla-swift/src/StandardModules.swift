@@ -66,10 +66,13 @@ enum StandardModules {
     let run = entry.1.run
     return { arguments in
       do {
-        for index in 0..<min(kinds.count, arguments.count)
-        where !kinds[index].matches(arguments[index]) {
-          throw EvaluationError(
-            "Cannot cast \(arguments[index].javaClassName) to \(types[index])")
+        let count = min(kinds.count, arguments.count)
+        if count > 0 {
+          for index in stride(from: count - 1, through: 0, by: -1)
+          where !kinds[index].matches(arguments[index]) {
+            throw EvaluationError(
+              "Cannot cast \(arguments[index].javaClassName) to \(types[index])")
+          }
         }
         return try run(arguments)
       } catch let error as EvaluationError where !error.isFromModule {
@@ -589,11 +592,7 @@ extension Value {
   func validateEnumerableForFormatting() throws {
     switch self {
     case .filtered(let set):
-      guard set.base.isEnumerable else {
-        throw EvaluationError(
-          "Attempted to enumerate { x \\in S : p(x) } when S:\n\(set.base.printed)\nis not enumerable"
-        )
-      }
+      if case .difference(let pair) = set.base, pair.left.isFunctionLike { break }
       try set.base.validateEnumerableForFormatting()
     case .difference(let pair):
       guard pair.left.isEnumerable else {
