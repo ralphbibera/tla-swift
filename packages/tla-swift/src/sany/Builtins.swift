@@ -83,3 +83,33 @@ let BUILTIN_OPERATORS: [BuiltinOperator] = [
 
 let BUILTIN_LOCATION = SanyLocation(
   file: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
+
+func createBuiltins(_ getId: () -> Int) -> [OpDefNode] {
+  BUILTIN_OPERATORS.map { builtin in
+    let id = getId()
+    let params: [FormalParamNode]? =
+      builtin.arity < 0
+      ? nil
+      : (0..<builtin.arity).map { index in
+        FormalParamNode(
+          id: getId(), name: "Formal_\(index)", arity: 0, location: nil)
+      }
+    let isLevelSet = builtin.maxLevels != nil && builtin.weights != nil
+    let isLeibnizArg = builtin.weights?.map { $0 > 0 }
+    let node = OpDefNode(
+      id: id, name: builtin.name, arity: builtin.arity, params: params, body: nil,
+      location: BUILTIN_LOCATION, module: nil)
+    node.defKind = .builtIn
+    node.levelChecked = isLevelSet ? 99 : 0
+    node.level = builtin.level
+    node.weights = builtin.arity < 0
+      ? Array((builtin.weights ?? []).prefix(1))
+      : (builtin.weights ?? [])
+    node.isLeibnizArg = isLevelSet ? isLeibnizArg : nil
+    node.isLeibniz = isLeibnizArg?.allSatisfy { $0 } ?? true
+    node.maxLevels = builtin.arity < 0
+      ? Array((builtin.maxLevels ?? []).prefix(1))
+      : (builtin.maxLevels ?? [])
+    return node
+  }
+}

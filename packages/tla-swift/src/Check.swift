@@ -1757,6 +1757,15 @@ public enum ModelChecker {
       if let source = rootSource, let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
       }
+      if ProcessInfo.processInfo.environment["TLA_SWIFT_SANY_GENERATOR"] == "1",
+        let source = rootSource,
+        let parsed = try? parseSanySpecification(source, loadModule: { module in
+          loadSource(module) ?? getSanyStandardModuleText(module)
+        })
+      {
+        let generated = generateSanySpecification(parsed)
+        if reportSanyMessages(generated.messages, reporter) { return 150 }
+      }
       let loaderRead: (String) -> String? = { module in
         loadSource(module) ?? StandardModules.read(module)
           ?? rootSource.flatMap { Parser.extractModule(source: $0, name: module) }
