@@ -61,6 +61,7 @@ final class Checker {
   private var position = 0
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
+  private var continuedViolation: Int?
   private var level = 1
   private var stateWriter: StateWriter?
   private var lastTrace: [(State, Action?)] = []
@@ -323,7 +324,11 @@ final class Checker {
           return reportLiveError(error)
         }
       }
-      if let code = checkPostconditions() { result = code }
+      if let code = checkPostconditions() {
+        result = code
+      } else if let code = continuedViolation {
+        result = code
+      }
     }
     if result == 0, let code = checkPossible() { result = code }
     if result == 0 {
@@ -497,34 +502,14 @@ final class Checker {
     if let index = fields.firstIndex(where: { $0.0 == "_format" }) {
       let format = fields.remove(at: index).1
       guard case .string(let text) = format else {
-        let kind = Self.javaValueClass(format)
         throw AliasPrintError(
-          message: """
-            TLC threw an unexpected exception.
-            This was probably caused by an error in the spec or model.
-            See the User Output or TLC Console for clues to what happened.
-            The exception was a java.lang.ClassCastException
-            : class \(kind) cannot be cast to class tlc2.value.impl.StringValue (\(kind) and tlc2.value.impl.StringValue are in unnamed module of loader 'app')
-            """
+          message:
+            "The _format field of the ALIAS \(aliasName) is \(format.description), but it must be a string."
         )
       }
       return (fields, text.text)
     }
     return (fields, nil)
-  }
-
-  private static func javaValueClass(_ value: Value) -> String {
-    switch value {
-    case .bool: return "tlc2.value.impl.BoolValue"
-    case .integer: return "tlc2.value.impl.IntValue"
-    case .string: return "tlc2.value.impl.StringValue"
-    case .model: return "tlc2.value.impl.ModelValue"
-    case .set, .interval: return "tlc2.value.impl.SetEnumValue"
-    case .tuple: return "tlc2.value.impl.TupleValue"
-    case .record: return "tlc2.value.impl.RecordValue"
-    case .function, .lambda: return "tlc2.value.impl.FcnRcdValue"
-    default: return "tlc2.value.impl.Value"
-    }
   }
 
   private func formatAlias(_ format: String, _ arguments: [String]) -> String? {
@@ -675,6 +660,7 @@ final class Checker {
       lastTrace = [(state, nil)]
       writeTraceBinaryOutput()
       if !options.continuesAfterViolation { throw Stop(code: Code.invariantViolatedInitial) }
+      continuedViolation = continuedViolation ?? Code.invariantViolatedInitial
     }
     for (name, action) in specification.impliedInitials where try !holds(action, state) {
       reporter.error(Code.propertyViolatedInitial, [name, describe(state)])
@@ -884,7 +870,10 @@ final class Checker {
       }
       reporter.error(violation, [name])
       reportBehavior(to: index, then: successor)
-      if options.continuesAfterViolation { return }
+      if options.continuesAfterViolation {
+        continuedViolation = continuedViolation ?? violation
+        return
+      }
       throw Stop(code: violation)
     }
   }
@@ -1100,8 +1089,16 @@ final class Checker {
       let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let next = number + 1 < steps.count ? steps[number + 1].0 : step.0
       let savedLevel = evaluator.traceLevel
+      let savedPrefix = evaluator.tracePrefix
+      let savedVariables = evaluator.traceVariables
       evaluator.traceLevel = number + 1
-      defer { evaluator.traceLevel = savedLevel }
+      evaluator.tracePrefix = steps.prefix(number + 1).map(\.0)
+      evaluator.traceVariables = specification.module.variables
+      defer {
+        evaluator.traceLevel = savedLevel
+        evaluator.tracePrefix = savedPrefix
+        evaluator.traceVariables = savedVariables
+      }
       do {
         let text: String
         if specification.aliasName == nil {

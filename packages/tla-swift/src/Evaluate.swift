@@ -32,6 +32,8 @@ final class Evaluator {
   }
   private var depth = 0
   var traceLevel: Int?
+  var tracePrefix: [State]?
+  var traceVariables: [Symbol]?
 
   func lookup(_ symbol: Symbol, _ context: Context?, stopsAtBranch: Bool = false) -> Binding? {
     if let found = context?.lookup(
@@ -212,6 +214,18 @@ final class Evaluator {
       if case .string(let key) = argument, key.text == "level" {
         return .integer(Int32(level))
       }
+    }
+    if symbol.name == "Trace", expression.arguments.isEmpty,
+      let prefix = tracePrefix, let variables = traceVariables
+    {
+      let values = prefix.map { item in
+        Value.record(
+          RecordValue(
+            names: variables.map { InternedString.get($0.name) },
+            values: variables.map { item[$0] ?? .model(ModelValue("null")) },
+            isNormalized: false))
+      }
+      return .tuple(TupleValue(values))
     }
     switch lookup(symbol, context, state) {
     case .value(let value):

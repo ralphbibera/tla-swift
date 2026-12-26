@@ -38,6 +38,19 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains(summary), output, file: file, line: line)
   }
 
+  func testContinueRecordsInvariantViolation() {
+    var options = CheckOptions()
+    options.continuesAfterViolation = true
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = IF x < 2 THEN x + 1 ELSE x
+      Inv == x = 0
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12, options: options)
+    XCTAssertTrue(output.contains("Invariant Inv is violated."), output)
+    XCTAssertFalse(output.contains("No error has been found"), output)
+  }
+
   func testAliasReplacesStatesAndReadsTLCGetLevel() {
     let output = check(
       #"""

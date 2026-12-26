@@ -249,7 +249,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       "-github", "-shared", "-checkDeadlock":
       break
     case "-difftrace":
-      state.options.isDiffTrace = true
+      state.options.diffTrace = true
     case "-frame", "-terse", "-view":
       break
     case "-deadlock":

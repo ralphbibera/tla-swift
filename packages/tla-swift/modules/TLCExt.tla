@@ -68,6 +68,8 @@ ToTrace(CE) ==
 
 -----------------------------------------------------------------------------
 
+Trace == <<>>
+
 TLCModelValue(str) ==
   (******************************************************************************)
   (* A model value is an unspecified value that TLC considers to be unequal to  *)
