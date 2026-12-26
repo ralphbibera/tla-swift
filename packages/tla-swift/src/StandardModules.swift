@@ -330,6 +330,53 @@ enum StandardModules {
     "Reverse": value("Reverse", 1) { try SequencesExt.reverse($0[0]) },
   ]
 
+  private static let transitiveClosure: [String: Entry] = [
+    "Warshall": value("Warshall", 1) { arguments in
+      let relation = arguments[0]
+      guard relation.isEnumerable else {
+        throw EvaluationError.module(
+          Code.moduleApplyingToWrongValue, "TransitiveClosure", "an enumerable set",
+          relation.printed)
+      }
+      _ = try relation.size()
+      let edges = try relation.enumerateNormalized()
+      var nodes: [Value] = []
+      var nodeIndices: [String: Int] = [:]
+      func nodeIndex(_ node: Value) throws -> Int {
+        let key = node.printed
+        if let index = nodeIndices[key] { return index }
+        nodes.append(node)
+        nodeIndices[key] = nodes.count - 1
+        return nodes.count - 1
+      }
+      var endpoints: [(Int, Int)] = []
+      for edge in edges {
+        guard let tuple = try edge.toTuple(), tuple.elements.count == 2 else {
+          throw EvaluationError.module(Code.moduleTransitiveClosure, edge.printed)
+        }
+        endpoints.append((try nodeIndex(tuple.elements[0]), try nodeIndex(tuple.elements[1])))
+      }
+      let count = nodes.count
+      var matrix = Array(
+        repeating: Array(repeating: false, count: count), count: count)
+      for (from, to) in endpoints { matrix[from][to] = true }
+      for middle in 0..<count {
+        for from in 0..<count where matrix[from][middle] {
+          for to in 0..<count where matrix[middle][to] {
+            matrix[from][to] = true
+          }
+        }
+      }
+      var result: [Value] = []
+      for from in 0..<count {
+        for to in 0..<count where matrix[from][to] {
+          result.append(.tuple(TupleValue([nodes[from], nodes[to]])))
+        }
+      }
+      return .set(EnumeratedSet(result, isNormalized: false))
+    }
+  ]
+
   private static let finiteSets: [String: Entry] = [
     "IsFiniteSet": value("IsFiniteSet", 1, result: "impl.BoolValue") {
       .bool(try $0[0].isFinite())
@@ -459,7 +506,7 @@ enum StandardModules {
       "Naturals": getNumbers(module: "Naturals"), "Integers": integers, "Sequences": sequences,
       "FiniteSets": finiteSets, "TLC": toolbox, "Randomization": randomization,
       "AnySet": ["ANY": constant("ANY", .any)], "SequencesExt": sequencesExt,
-      "Reals": ["Real": constant("Real", .reals)],
+      "TransitiveClosure": transitiveClosure, "Reals": ["Real": constant("Real", .reals)],
     ]
     var table: [String: [String: (String, Entry)]] = [:]
     for (module, entries) in modules { table[module] = entries.mapValues { (module, $0) } }
