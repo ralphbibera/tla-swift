@@ -873,8 +873,10 @@ struct Parser {
     let elements = try parseCommaList { try $0.parseExpression() }
     if takeIf(">>_") {
       guard elements.count == 1 else { return try fail(">>") }
-      return finish(
-        Expression(.angleAction, [elements[0], try parseSubscript()], at: .unknown), from: start)
+      let subscript_ = try parseSubscript()
+      let expression = Expression(.angleAction, [elements[0], subscript_], at: .unknown)
+      expression.location = locate(start).union(subscript_.location)
+      return Operand(expression: expression, span: expression.location)
     }
     try take(">>")
     return finish(Expression(.tuple, elements, at: .unknown), from: start)
@@ -990,8 +992,10 @@ struct Parser {
     }
     let first = try parseExpression()
     if takeIf("]_") {
-      return finish(
-        Expression(.squareAction, [first, try parseSubscript()], at: .unknown), from: start)
+      let subscript_ = try parseSubscript()
+      let expression = Expression(.squareAction, [first, subscript_], at: .unknown)
+      expression.location = locate(start).union(subscript_.location)
+      return Operand(expression: expression, span: expression.location)
     }
     if takeIf("->") || takeIf("→") {
       let range = try parseExpression()

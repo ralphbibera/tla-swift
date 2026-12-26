@@ -660,7 +660,7 @@ final class Resolver {
         created.builtin = { try builtin(Array($0.dropFirst(count))) }
       }
       let result = Symbol(
-        created.name, .definition, arity: created.parameters.count, at: symbol.location)
+        created.name, .definition, arity: created.parameters.count, at: location)
       result.definition = created
       result.instanceSource = symbol
       if parameters.isEmpty { result.replacement = symbol.replacement }

@@ -390,34 +390,55 @@ final class Action {
   let expression: Expression
   let context: Context?
   let definition: OperatorDefinition?
+  let parameters: [Value]
+  let name: String?
+  let labelLocation: Location?
 
-  init(_ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?) {
+  init(
+    _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?,
+    parameters: [Value] = [], name: String? = nil, labelLocation: Location? = nil
+  ) {
     self.expression = expression
     self.context = context
     self.definition = definition
+    self.parameters = parameters
+    self.name = name
+    self.labelLocation = labelLocation
   }
 
   /// How a trace names the step, such as `Next line 3, col 9 to line 3, col 12 of module M`.
   var label: String {
-    let location = expression.location.description
-    return definition.map { "\($0.name) \(location)" } ?? "Action \(location)"
+    let location = (labelLocation ?? expression.location).description
+    let args =
+      parameters.isEmpty ? "" : "(\(parameters.map(\.description).joined(separator: ",")))"
+    if let name { return "\(name)\(args) \(location)" }
+    return definition.map { "\($0.name)\(args) \(location)" } ?? "Action \(location)"
   }
 }
 
 extension Evaluator {
   /// Splits a next-state relation into the actions TLC reports separately.
   func splitActions(
-    _ formula: Expression, _ context: Context?, _ definition: OperatorDefinition?
+    _ formula: Expression, _ context: Context?, _ definition: OperatorDefinition?,
+    _ parameters: [Value] = [], _ name: String? = nil, _ labelLocation: Location? = nil
   ) -> [Action] {
-    let whole = [Action(formula, context, definition)]
+    let current = Action(
+      formula, context, definition, parameters: parameters, name: name,
+      labelLocation: labelLocation)
+    let whole = [current]
     switch formula.operation {
-    case .letIn, .label: return splitActions(formula.arguments[0], context, definition)
+    case .letIn, .label:
+      return splitActions(
+        formula.arguments[0], context, definition, parameters, name, labelLocation)
     case .or, .disjunctionList:
-      return formula.arguments.flatMap { splitActions($0, context, definition) }
+      return formula.arguments.flatMap {
+        splitActions($0, context, definition, parameters, name, labelLocation)
+      }
     case .boundedExists:
       var actions: [Action] = []
       let isExhausted = try? forEachContext(formula, context, nil, nil, []) {
-        actions += splitActions(formula.arguments[0], $0, definition)
+        actions += splitActions(
+          formula.arguments[0], $0, definition, parameters, name, labelLocation)
         return true
       }
       return isExhausted == nil || actions.isEmpty ? whole : actions
@@ -427,17 +448,25 @@ extension Evaluator {
       else { return whole }
       if formula.arguments.allSatisfy({ $0.level == .constant }) {
         var extended = context
+        var values: [Value] = []
         var hasFailed = false
         for (parameter, argument) in zip(called.parameters, formula.arguments) {
           if argument.operation == .operatorArgument {
             extended = Context(parameter, bind(argument, context), extended)
+            hasFailed = true
           } else if let value = try? evaluate(argument, context) {
             extended = Context(parameter, .value(value), extended)
+            values.append(value)
           } else {
             hasFailed = true
           }
         }
-        if !hasFailed { return splitActions(called.body, extended, called) }
+        if !hasFailed {
+          return splitActions(
+            called.body, extended, called, values,
+            symbol.instanceSource == nil ? called.name : symbol.name,
+            symbol.instanceSource == nil ? nil : symbol.location)
+        }
       }
       return [Action(formula, context, called)]
     default: return whole
