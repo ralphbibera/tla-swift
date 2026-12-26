@@ -79,6 +79,7 @@ final class Checker {
   private var continuedViolation: Int?
   private var possibleCounts: [Int] = []
   private var level = 1
+  private var initialCount = 0
   private var stateWriter: StateWriter?
   private var lastTrace: [(State, Action?)] = []
   private let coverage: Coverage?
@@ -279,7 +280,7 @@ final class Checker {
     session.distinct = seen.count
     session.queue = max(0, entries.count - position)
     session.diameter = generatedCount == 0 ? 0 : level
-    session.initial = entries.filter { $0.predecessor == nil }.count
+    session.initial = initialCount
   }
 
   /// Returns the code of the error found, or 0.
@@ -307,6 +308,7 @@ final class Checker {
     session.properties = [:]
     session.level = 0
     session.generated = 0
+    initialCount = 0
     session.distinct = 0
     session.queue = 0
     session.diameter = 1
@@ -874,6 +876,7 @@ final class Checker {
         let index = entries.count
         entries.append(
           Entry(state: state, predecessor: nil, action: nil, level: 1, fingerprint: fingerprint))
+        initialCount += 1
         if liveChecker != nil { transitions.append([]) }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
         for (index, (_, action)) in specification.possibleChecks.enumerated()
