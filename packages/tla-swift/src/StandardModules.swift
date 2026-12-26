@@ -637,7 +637,10 @@ enum StandardModules {
       CheckSession.current.line(arguments[0].printed)
       return .bool(true)
     },
-    "ToString": value("ToString", 1) { .string($0[0].description) },
+    "ToString": value("ToString", 1) { arguments in
+      try arguments[0].forceForFormatting()
+      return .string(arguments[0].description)
+    },
     "Assert": value("Assert", 2) { arguments in
       if case .bool(true) = arguments[0] { return arguments[0] }
       throw EvaluationError.module(Code.valueAssertFailed, arguments[1].printed)

@@ -148,6 +148,7 @@ enum Bags {
 
   private static func isABag(_ arguments: BuiltinArguments) throws -> Value {
     let value = try argument(arguments, 0, "IsABag")
+    if case .set = value { return .bool(false) }
     guard let function = try value.toFunction() else { return .bool(false) }
     return .bool(isBag(function))
   }
