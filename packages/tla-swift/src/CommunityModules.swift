@@ -19,6 +19,9 @@ enum CommunityModules {
     case "CSV":
       CSV.attach(to: module)
       return true
+    case "SVG":
+      SVG.attach(to: module)
+      return true
     default:
       return false
     }
