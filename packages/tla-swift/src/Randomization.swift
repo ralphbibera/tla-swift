@@ -289,6 +289,37 @@ final class Randomization: @unchecked Sendable {
     return (modulus, multiplier + 1)
   }
 
+
+  func someRandomElement(_ set: Value) throws -> Value? {
+    try withRandom { try Self.someRandomElement(set, &$0) }
+  }
+
+  static func someRandomElement(_ set: Value, _ random: inout JavaRandom) throws -> Value? {
+    if case .interval(let interval) = set {
+      let size = try interval.size()
+      guard size > 0 else { return nil }
+      let parameters = subsetParameters(size)
+      var index = Int64(random.nextInt(size))
+      let increment = Int64(random.nextPrime())
+      repeat {
+        index = (parameters.multiplier * index + increment) % parameters.modulus
+      } while index >= Int64(size)
+      return .integer(interval.low + Int32(index))
+    }
+    guard let enumerated = try set.toEnumeratedSet() else { return nil }
+    try enumerated.normalize()
+    let elements = enumerated.elements
+    let size = elements.count
+    guard size > 0 else { return nil }
+    let parameters = subsetParameters(size)
+    var index = Int64(random.nextInt(size))
+    let increment = Int64(random.nextPrime())
+    repeat {
+      index = (parameters.multiplier * index + increment) % parameters.modulus
+    } while index >= Int64(size)
+    return elements[Int(index)]
+  }
+
   private static func randomSubset(
     _ count: Value, _ set: Value, _ random: inout JavaRandom
   ) throws -> Value {
@@ -479,7 +510,7 @@ final class Randomization: @unchecked Sendable {
     try requireFiniteEnumerable(set, "third", name, "finite set")
     let size = try set.size()
     let bitLength = picks == 0 ? 0 : Int.bitWidth - picks.leadingZeroBitCount
-    if bitLength > size, size < 31, picks > (1 << size) {
+    if bitLength > size, (size < 31), picks > (1 << size) {
       throw EvaluationError.module(
         Code.moduleArgumentError, "first", name,
         "nonnegative integer that is smaller than the subset's size of 2^\(size)",

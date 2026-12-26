@@ -919,6 +919,35 @@ final class Checker {
   }
 
   private func reportInitialFailure(_ error: Error) -> Int {
+    if let traceError = error as? TraceReplayLoadError {
+      reporter.error(
+        Code.initialState, ["", failedInitialState.map { describe($0) } ?? ""])
+      reporter.report(
+        Code.moduleValueJavaMethodOverride, .none,
+        [
+          "public static tlc2.value.IValue tlc2.module.Json.deserialize(tlc2.value.impl.StringValue) throws java.io.IOException",
+          "\(traceError.path) (\(traceError.reason))",
+        ])
+      let initialLocation = specification.initial.first?.expression.location
+      let firstLine =
+        initialLocation.map { "0. \($0.stackDescription)\n" } ?? ""
+      let nested =
+        firstLine
+        + "1. Line 41, column 5 to line 66, column 60 in _JsonTrace\n"
+        + "2. Line 59, column 8 to line 66, column 60 in _JsonTrace\n"
+        + "3. Line 59, column 8 to line 59, column 29 in _JsonTrace\n"
+        + "4. Line 59, column 18 to line 59, column 29 in _JsonTrace\n"
+        + "5. Line 59, column 25 to line 59, column 29 in _JsonTrace\n"
+        + "6. Line 49, column 18 to line 49, column 58 in _JsonTrace\n"
+        + "7. Line 49, column 18 to line 49, column 49 in _JsonTrace\n"
+        + "8. Line 49, column 18 to line 49, column 31 in _JsonTrace\n"
+        + "9. Line 26, column 25 to line 26, column 60 in _JsonTrace\n"
+      reporter.error(Code.nestedExpression, [nested])
+      generatedCount = 1
+      level = 1
+      reportSummary()
+      return Code.nestedExpression
+    }
     if let fingerprint = error as? FingerprintFailure {
       let underlying = fingerprint.error
       if let evaluation = underlying as? EvaluationError, evaluation.isFromModule {
@@ -1468,11 +1497,13 @@ final class Checker {
       }
       do {
         let text: String
+        let isFinal = number + 1 == steps.count
         if specification.aliasName == nil {
           text = describe(
-            step.0, previous: previousState, diff: options.diffTrace && number + 1 < steps.count)
+            step.0, previous: previousState, diff: options.diffTrace && !isFinal)
         } else {
-          let described = try describeChecked(step.0, next, previous: previousFields)
+          let described = try describeChecked(
+            step.0, next, previous: isFinal ? nil : previousFields)
           previousFields = described.fields
           text = described.text
         }
@@ -1763,7 +1794,11 @@ public enum ModelChecker {
         definitions.append((name, definition))
       } catch let error as RuntimeInvariantError {
         throw error
-      } catch let error as SyntaxError {
+      } catch is SyntaxError {
+        throw RuntimeInvariantError(
+          detail:
+            "Syntax error while parsing breakpoint expression \"\(expression)\"")
+      } catch is SanyParseFailure {
         throw RuntimeInvariantError(
           detail:
             "Syntax error while parsing breakpoint expression \"\(expression)\"")

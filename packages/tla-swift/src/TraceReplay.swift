@@ -1,5 +1,10 @@
 import Foundation
 
+struct TraceReplayLoadError: Error {
+  let path: String
+  let reason: String
+}
+
 /// A trace loaded by `-loadTrace tlc` that constrains states by their level.
 struct TraceReplay {
   struct StateAtLevel {
@@ -11,15 +16,17 @@ struct TraceReplay {
   let variables: Set<String>
   let lassoLevel: Int
   private let jsonStates: [Int: [String: Any]]
+  private let loadError: TraceReplayLoadError?
 
   private init(
     states: [StateAtLevel], variables: Set<String>, lassoLevel: Int,
-    jsonStates: [Int: [String: Any]] = [:]
+    jsonStates: [Int: [String: Any]] = [:], loadError: TraceReplayLoadError? = nil
   ) {
     self.states = states
     self.variables = variables
     self.lassoLevel = lassoLevel
     self.jsonStates = jsonStates
+    self.loadError = loadError
   }
 
   static func load(path: String) throws -> TraceReplay {
@@ -73,7 +80,21 @@ struct TraceReplay {
   }
 
   static func loadJSON(path: String) throws -> TraceReplay {
-    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let data: Data
+    do {
+      data = try Data(contentsOf: URL(fileURLWithPath: path))
+    } catch {
+      let ns = error as NSError
+      let reason: String
+      switch ns.code {
+      case NSFileReadNoSuchFileError: reason = "No such file or directory"
+      case NSFileReadNoPermissionError: reason = "Permission denied"
+      default: reason = ns.localizedDescription
+      }
+      return TraceReplay(
+        states: [], variables: [], lassoLevel: 0,
+        loadError: TraceReplayLoadError(path: path, reason: reason))
+    }
     let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     guard let root,
       let counterexample = root["counterexample"] as? [String: Any],
@@ -119,6 +140,7 @@ struct TraceReplay {
   }
 
   func matches(_ state: State, level: Int, module: Module) throws -> Bool {
+    if let loadError { throw loadError }
     if !jsonStates.isEmpty {
       guard let expected = jsonStates[level] else { return true }
       for variable in module.variables {

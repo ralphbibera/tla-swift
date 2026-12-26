@@ -840,15 +840,17 @@ final class Simulator {
       let prime = random.nextPrime()
       var candidates: [(state: State, deferred: ((State) throws -> Void)?)] = []
       var chosenAction: Action?
+      let generator = options.mode == "generate" ? SuccessorGenerator() : nil
       for _ in 0..<actions.count {
         let action = actions[actionIndex]
         var produced: [(state: State, deferred: ((State) throws -> Void)?)] = []
         var failure: SimulationFailure?
+        generator?.kept = 0
         CheckSession.current.pendingDeferred = nil
         let previousAction = currentNode.action
         CheckSession.current.currentAction = previousAction
         do {
-          try evaluator.forEachSuccessor(of: currentState, action) { state in
+          try evaluator.forEachSuccessor(of: currentState, action, generator: generator) { state in
             CheckSession.current.currentAction = action
             CheckSession.current.level = currentLevel + 1
             guard state.isComplete else {
@@ -908,6 +910,10 @@ final class Simulator {
                 }
                 produced.append((state, CheckSession.current.pendingDeferred))
                 CheckSession.current.pendingDeferred = nil
+                if let generator {
+                  generator.kept += 1
+                  return true
+                }
               }
             } catch {
               if error is TooManyPossibleStatesError { throw error }

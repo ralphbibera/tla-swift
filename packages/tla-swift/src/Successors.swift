@@ -18,6 +18,10 @@ final class PendingFormula {
   }
 }
 
+final class SuccessorGenerator {
+  var kept = 0
+}
+
 extension Evaluator {
   func isEnabled(
     _ action: Expression, _ context: Context?, _ state: State?, pending: PendingFormula? = nil
@@ -40,9 +44,10 @@ extension Evaluator {
   }
 
   func forEachSuccessor(
-    of state: State, _ action: Action, _ body: @escaping (State) throws -> Bool
+    of state: State, _ action: Action, generator: SuccessorGenerator? = nil,
+    _ body: @escaping (State) throws -> Bool
   ) throws {
-    try Solver(self, .next, state, State(count: state.values.count), body)
+    try Solver(self, .next, state, State(count: state.values.count), body, generator: generator)
       .solve(action.expression, action.context, nil)
   }
 }
@@ -61,17 +66,19 @@ private final class Solver {
   private let current: State?
   private let solution: State
   private let emit: (State) throws -> Bool
+  private let generator: SuccessorGenerator?
   private var countedFormulas: [Expression] = []
 
   init(
     _ evaluator: Evaluator, _ mode: Mode, _ current: State?, _ solution: State,
-    _ emit: @escaping (State) throws -> Bool
+    _ emit: @escaping (State) throws -> Bool, generator: SuccessorGenerator? = nil
   ) {
     self.evaluator = evaluator
     self.mode = mode
     self.current = current
     self.solution = solution
     self.emit = emit
+    self.generator = generator
   }
 
   private var control: Control {
@@ -463,6 +470,11 @@ private final class Solver {
           ? "The right side of \\IN is not enumerable.\n\(formula.location)"
           : "In computing \(mode.rawValue), the right side of \\IN is not enumerable.\n\(formula.location)"
       )
+    }
+    if generator != nil,
+      let element = try CheckSession.current.randomization.someRandomElement(domain)
+    {
+      return try assign(element, to: variable, pending)
     }
     if let coverage = evaluator.coverage {
       if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
