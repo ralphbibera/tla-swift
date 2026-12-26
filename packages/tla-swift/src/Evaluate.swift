@@ -255,6 +255,9 @@ final class Evaluator {
       if definition.module == "TLCExt" && definition.name == "TLCEvalDefinition" {
         return try evaluateTlcDefinition(expression, context, state, next, control)
       }
+      if definition.module == "TLC" && definition.name == "TLCEval" {
+        return try evaluateTlcEval(expression, context, state, next, control)
+      }
       if let builtin = definition.builtin {
         return try builtin(builtinArguments(expression, context, state, next, control))
       }
@@ -370,6 +373,40 @@ final class Evaluator {
       throw overriddenError(method, inner)
     }
     return try evaluate(definition.body, context, state, next, control)
+  }
+
+
+  private func evaluateTlcEval(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> Value {
+    let method =
+      "public static tlc2.value.impl.Value tlc2.module.TLCEval.tlcEval(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)"
+    do {
+      guard expression.arguments.count == 1 else {
+        throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
+      }
+      guard var value = try Optional(
+        evaluate(expression.arguments[0], context, state, next, control))
+      else { throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)") }
+      switch value {
+      case .interval, .filtered, .union, .intersection, .difference, .bigUnion:
+        value = .set(try value.convertToCachedSet())
+      case .lambda(let lambda):
+        value = .function(try lambda.convert())
+      case .functionSet, .recordSet, .tupleSet, .powerset:
+        value = .set(try value.convertToCachedSet())
+      default:
+        try value.normalizeDeeply()
+      }
+      return value
+    } catch let error as EvaluationError where error.code != Code.moduleValueJavaMethodOverride {
+      throw EvaluationError(Code.moduleValueJavaMethodOverride, [method, error.message])
+    } catch let error as EvaluationError {
+      throw error
+    } catch {
+      throw EvaluationError(Code.moduleValueJavaMethodOverride, [method, "\(error)"])
+    }
   }
 
   private func evaluateAssertError(
