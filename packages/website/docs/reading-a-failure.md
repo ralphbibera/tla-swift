@@ -1,153 +1,149 @@
 # Reading a failure
 
-This page reads a failing run from top to bottom. The input is `examples/swift-source/Race.swift` from the repository:
+This page reads the output of a failing run on a Swift file from top to bottom. It covers which rule broke, the calls that led there, and the state after each call.
+
+## A model that oversells
+
+This model reserves stock for an order and ships it later:
 
 ```swift
-var value: Int = 0
-var leftRead: Int = 0
-var rightRead: Int = 0
-var leftPending: Bool = false
-var rightPending: Bool = false
-var leftBegan: Bool = false
-var rightBegan: Bool = false
-var writes: Int = 0
+var stock: Int = 2
+var reserved: Int = 0
+
+func reserve() {
+  if reserved == 3 { return }
+  reserved += 1
+}
+
+func ship() {
+  if reserved == 0 { return }
+  reserved -= 1
+  stock -= 1
+}
 
 /// @always
-func writesReflectValue() -> Bool {
-  return writes != 2 || value == 2
-}
-
-func beginLeft() {
-  if leftBegan { return }
-  leftBegan = true
-  leftRead = value
-  leftPending = true
-}
-
-func beginRight() {
-  if rightBegan { return }
-  rightBegan = true
-  rightRead = value
-  rightPending = true
-}
-
-func commitLeft() {
-  if !leftPending { return }
-  value = leftRead + 1
-  leftPending = false
-  writes += 1
-}
-
-func commitRight() {
-  if !rightPending { return }
-  value = rightRead + 1
-  rightPending = false
-  writes += 1
-}
+func stockIsNotNegative() -> Bool { return stock >= 0 }
 ```
 
-Run it:
+Save it as `Oversell.swift` and run it:
 
-```sh
-.build/debug/tla examples/swift-source/Race.swift
+```shell
+.build/debug/tla Oversell.swift
 ```
-
-The command exits with status 12:
 
 ```text
-Starting... (2026-12-26 20:51:49)
+Starting... (2026-12-26 21:32:21)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:51:49.
-Error: Invariant writesReflectValue is violated.
+Finished computing initial states: 1 distinct state generated at 2026-12-26 21:32:21.
+Error: Invariant stockIsNotNegative is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ leftBegan = FALSE
-/\ leftPending = FALSE
-/\ leftRead = 0
-/\ rightBegan = FALSE
-/\ rightPending = FALSE
-/\ rightRead = 0
-/\ value = 0
-/\ writes = 0
+/\ reserved = 0
+/\ stock = 2
 
-State 2: <beginLeft line 8, col 14 to line 8, col 202 of module Race>
-/\ leftBegan = TRUE
-/\ leftPending = TRUE
-/\ leftRead = 0
-/\ rightBegan = FALSE
-/\ rightPending = FALSE
-/\ rightRead = 0
-/\ value = 0
-/\ writes = 0
+State 2: <reserve line 8, col 12 to line 8, col 77 of module Oversell>
+/\ reserved = 1
+/\ stock = 2
 
-State 3: <beginRight line 10, col 15 to line 10, col 204 of module Race>
-/\ leftBegan = TRUE
-/\ leftPending = TRUE
-/\ leftRead = 0
-/\ rightBegan = TRUE
-/\ rightPending = TRUE
-/\ rightRead = 0
-/\ value = 0
-/\ writes = 0
+State 3: <reserve line 8, col 12 to line 8, col 77 of module Oversell>
+/\ reserved = 2
+/\ stock = 2
 
-State 4: <commitLeft line 12, col 15 to line 12, col 226 of module Race>
-/\ leftBegan = TRUE
-/\ leftPending = FALSE
-/\ leftRead = 0
-/\ rightBegan = TRUE
-/\ rightPending = TRUE
-/\ rightRead = 0
-/\ value = 1
-/\ writes = 1
+State 4: <reserve line 8, col 12 to line 8, col 77 of module Oversell>
+/\ reserved = 3
+/\ stock = 2
 
-State 5: <commitRight line 14, col 16 to line 14, col 229 of module Race>
-/\ leftBegan = TRUE
-/\ leftPending = FALSE
-/\ leftRead = 0
-/\ rightBegan = TRUE
-/\ rightPending = FALSE
-/\ rightRead = 0
-/\ value = 1
-/\ writes = 2
+State 5: <ship line 10, col 9 to line 10, col 79 of module Oversell>
+/\ reserved = 2
+/\ stock = 1
 
-12 states generated, 11 distinct states found, 3 states left on queue.
-The depth of the complete state graph search is 5.
+State 6: <ship line 10, col 9 to line 10, col 79 of module Oversell>
+/\ reserved = 1
+/\ stock = 0
+
+State 7: <ship line 10, col 9 to line 10, col 79 of module Oversell>
+/\ reserved = 0
+/\ stock = -1
+
+16 states generated, 12 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 7.
 ```
 
-## The error line
+The command exits with status 12.
+
+## The header
+
+The lines before the first `Error:` describe the run. The output keeps the format of TLC, the TLA+ model checker that TLA-swift reimplements. The times differ on each run.
+
+`Finished computing initial states: 1 distinct state` counts the starting states. A state variable without an initial value starts at every value of its type and gives more than one.
+
+## Which rule broke
+
+The first `Error:` line names the function that failed. Its wording tells you the kind of rule:
+
+| First error line | Meaning |
+| --- | --- |
+| `Invariant stockIsNotNegative is violated.` | The invariant returned `false` in the last state |
+| `Invariant ModuleTypes is violated.` | A state variable left its TLA+ bounds, such as an `Int` outside -3 to 3 |
+| `Temporal property finishes was violated.` | An `@eventually`, `@alwaysEventually`, `@eventuallyAlways` or `@leadsTo` property failed |
+| `Deadlock reached.` | No action can run in the last state. Reported for a `.tla` module by default |
+
+## The trace
+
+A trace is the list of states from the start to the failure. Read it as a list of calls:
+
+1. `State 1: <Initial predicate>` is the starting state.
+2. Each later state starts with the action that produced it. `<reserve ...>` means a call to `reserve`.
+3. The lines under it are the values of every state variable after that call.
+
+An action with parameters shows its arguments, such as `<increment(2) ...>`.
+
+Here the trace is three calls to `reserve` and three calls to `ship`. The `reserve` guard caps how many reservations exist but ignores that `stock` is only 2. Three reservations fit, then three shipments take `stock` from 2 to -1.
+
+The line and column after the action name point into the generated TLA+ module, not your file. The module is named after the source file. Use the action name and the arguments.
+
+## How values print
+
+State values print in TLA+ notation:
+
+- `true` and `false` print as `TRUE` and `FALSE`.
+- A string such as `"up"` prints as `"up"`.
+- An `Int` prints as a decimal integer.
+- An optional value with no value prints as `Null`.
+
+A model with more than one variable prints each on its own line after `/\`, in alphabetical order.
+
+## Traces that don't end
+
+A temporal property fails on a run that goes on forever, so its trace has one of two endings:
+
+- `State 3: Stuttering` means the run stays in the previous state forever.
+- `Back to state 1: <flap ...>` means that call returns to state 1, and the run loops.
+
+[Temporal properties](/temporal-properties) has a model for each.
+
+## The footer
+
+`16 states generated, 12 distinct states found, 1 states left on queue` counts the search up to the failure. States left on the queue mean the search stopped before it visited everything.
+
+## Fix it and run again
+
+Change the guard in `reserve` to count what is already reserved:
+
+```swift
+if reserved >= stock { return }
+```
+
+The run passes with 6 distinct states and exits with status 0:
 
 ```text
-Error: Invariant writesReflectValue is violated.
-```
-
-This names the invariant that returned `false`. Here the invariant reads `writes != 2 || value == 2`, so it fails when two writes have completed and `value` is not 2.
-
-## The behavior
-
-`The behavior up to this point is:` introduces the trace. Each `State` block is one state, and the first state is the initial predicate (`<Initial predicate>`), the values declared at the top of the file.
-
-Later states carry an action label. `State 2` was produced by `beginLeft`, `State 3` by `beginRight`, `State 4` by `commitLeft` and `State 5` by `commitRight`. The values after each label are the complete state after that action: every state variable is printed, not only the ones that changed. In a trace with several variables, each assignment is on its own `/\` line.
-
-The line and column numbers in the action label refer to the generated TLA+ module, not back to the Swift source. For a `.tla` input they refer to that module. The variable order in a state is alphabetical.
-
-The failure is visible in `State 5`:
-
-- `beginLeft` and `beginRight` both read `value = 0` into `leftRead` and `rightRead`.
-- `commitLeft` writes `value = 1` and completes one write.
-- `commitRight` also writes `0 + 1 = 1`, not `2`, and completes the second write. Now `writes = 2` and `value = 1`, so `writesReflectValue` is false.
-
-The two writers losing each other's update is exactly the race the invariant was written to catch. The trace is the sequence of calls that leads to it; nothing in the Swift file has to specify that sequence.
-
-## The summary
-
-```text
-12 states generated, 11 distinct states found, 3 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.3E-19
+7 states generated, 6 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
 ```
 
-- **States generated** counts transitions the checker evaluated, including ones that led to a state already seen.
-- **Distinct states found** counts unique states in the explored set.
-- **States left on queue** counts states that had not been expanded when the run stopped at the violation.
-- **Depth** is the length of the longest explored path from an initial state, which is the number of states in the trace here.
-
-A passing run prints `Model checking completed. No error has been found.` and exits 0. A deadlock prints `Error: Deadlock reached.` and exits 11; see [Checking TLA+ files](checking-tla.md) for that trace. Any non-zero exit means no conclusion for the states that were not explored.
+To find out why a passing run can still miss a bug, read [Limits](/limits).
