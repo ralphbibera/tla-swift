@@ -198,7 +198,7 @@ private final class LoadState {
         { "_a\(getUnique(self.counter))" },
         { scope, definition in expandInstance(pipeline, scope, definition) },
         onWarning,
-        AnonymizerOptions(isRecursionOpaque: options.isRecursionOpaque)),
+        isRecursionOpaque: options.isRecursionOpaque ?? false),
       simplify: createSimplifier(counter),
       salts: Counter(),
       latestModules: [:],
@@ -368,7 +368,7 @@ private func useModules<Result>(
   var results: [Result] = []
   for module in order {
     if module.isStandard == true { continue }
-    let result = normalize(pipeline, normalized, nil, module)
+    let result = normalize(pipeline, &normalized, nil, module)
     if module.isImportant { results.append(use(state.inputFiles, result)) }
   }
   return results
