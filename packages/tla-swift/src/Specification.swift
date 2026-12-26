@@ -338,8 +338,11 @@ final class Specification {
   private func applyConfig() throws {
     for name in config.names["INVARIANT"] ?? [] {
       if let symbol = symbols[name], case .value(let value) = symbol.replacement,
-        case .bool = value
+        case .bool(let isTrue) = value
       {
+        guard isTrue else {
+          throw ConfigError(Code.configIdHasValue, "invariant", name, value.description)
+        }
         EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, value.printed])
         continue
       }

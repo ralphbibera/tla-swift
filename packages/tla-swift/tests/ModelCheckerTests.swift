@@ -490,6 +490,16 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertFalse(output.contains("is violated"), output)
   }
 
+  func testConstantFalseInvariantDefinitionIsRejected() {
+    let output = check(
+      """
+      Init == x = 1
+      Next == UNCHANGED x
+      Inv == FALSE
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 151)
+    XCTAssertTrue(output.contains("The invariant of Inv is equal to FALSE"), output)
+  }
+
   func testDuplicateSetMembersInNextStateCountOnce() {
     let output = check(
       """
