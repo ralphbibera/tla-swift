@@ -46,9 +46,15 @@ final class Specification {
 
   private func applyConstants() throws {
     let root = try config.assignments(in: nil)
-    for constant in module.constants
-    where constant.replacement == nil && !root.contains(constant.name) {
-      throw ConfigError(Code.configValueNotAssignedToConstantParam, constant.name)
+    let unassigned = module.constants.filter {
+      $0.replacement == nil && !root.contains($0.name)
+    }
+    if let first = unassigned.first {
+      let name =
+        getConstantDeclarationOrder(module).first { candidate in
+          unassigned.contains { $0.name == candidate }
+        } ?? first.name
+      throw ConfigError(Code.configValueNotAssignedToConstantParam, name)
     }
     var modules: [String: Module] = [:]
     func collect(_ current: Module) {
@@ -789,5 +795,46 @@ final class Specification {
       }
       throw ConfigError(code, name, formula.location.description)
     }
+  }
+}
+
+private struct ConstantContextEntry {
+  var name: String
+  var kind: Symbol.Kind
+}
+
+private func getConstantDeclarationOrder(_ module: Module) -> [String] {
+  let table = JavaHashtable<ConstantContextEntry>()
+  for builtin in BUILTIN_OPERATORS.reversed() {
+    table.put(builtin.name, ConstantContextEntry(name: builtin.name, kind: .definition))
+  }
+  var entries:
+    [(isInherited: Bool, location: Location, index: Int, entry: ConstantContextEntry)] = []
+  func add(_ symbol: Symbol, _ kind: Symbol.Kind) {
+    entries.append(
+      (
+        symbol.location.module != module.name, symbol.location, entries.count,
+        ConstantContextEntry(name: symbol.name, kind: kind)
+      ))
+  }
+  for symbol in module.constants { add(symbol, .constant) }
+  for symbol in module.variables { add(symbol, .variable) }
+  for symbol in module.definitions { add(symbol, .definition) }
+  for (name, symbol) in module.theorems {
+    add(Symbol(name, .definition, at: symbol.location), .definition)
+  }
+  entries.sort { left, right in
+    if left.isInherited != right.isInherited { return left.isInherited }
+    if left.location.beginLine != right.location.beginLine {
+      return left.location.beginLine < right.location.beginLine
+    }
+    if left.location.beginColumn != right.location.beginColumn {
+      return left.location.beginColumn < right.location.beginColumn
+    }
+    return left.index < right.index
+  }
+  for entry in entries { table.put(entry.entry.name, entry.entry) }
+  return table.values.reversed().compactMap { entry in
+    entry.kind == .constant ? entry.name : nil
   }
 }
