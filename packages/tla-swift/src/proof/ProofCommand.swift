@@ -1,0 +1,210 @@
+import Foundation
+
+private let proofVersion = "b91fb6c"
+
+func proofError(_ text: String) {
+  FileHandle.standardError.write(Data((text + "\n").utf8))
+}
+
+private func parseInteger(_ text: String) -> Int? {
+  let negative = text.hasPrefix("-")
+  var digits = text.dropFirst(negative || text.hasPrefix("+") ? 1 : 0)
+  let radix = ["0x": 16, "0o": 8, "0b": 2, "0u": 10][digits.prefix(2).lowercased()]
+  if radix != nil { digits = digits.dropFirst(2) }
+  guard digits.first != "_", digits.first != "-", digits.first != "+",
+    let value = Int(digits.replacingOccurrences(of: "_", with: ""), radix: radix ?? 10)
+  else { return nil }
+  let signed = negative ? -value : value
+  let truncated = (signed << 1) >> 1
+  return radix == nil && truncated != signed ? nil : truncated
+}
+
+private func methodError(_ text: String) -> String? {
+  let methods = [
+    "auto", "blast", "force", "zenon", "smt", "z3", "cvc4", "cvc5", "yices",
+    "verit", "zipper", "spass", "tptp", "ls4", "fail",
+  ]
+  for method in text.components(separatedBy: ",") {
+    let parts = method.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+    if parts.count > 1, Scanner(string: String(parts[1])).scanDouble() == nil {
+      return "--method: bad timeout specification: not a number"
+    }
+    if !methods.contains(String(parts[0])) {
+      return "--method: unknown method \(String(reflecting: String(parts[0])))"
+    }
+  }
+  return nil
+}
+
+private func usageError(_ problem: String) -> Int {
+  let rows = ProofOption.all.map { option in
+    let doc = option.documentation
+    let prefix = doc.prefix { $0 != " " }
+    let cut = prefix.count + doc.dropFirst(prefix.count).prefix { $0 == " " }.count
+    return ("  \(option.name) \(doc.prefix(cut))", doc.dropFirst(cut), !doc.isEmpty)
+  }
+  let width = rows.map { $0.0.count }.max() ?? 0
+  var message = "tla tlapm: \(problem).\nUsage: tla tlapm <options> FILE ...\noptions are:\n"
+  for (prefix, rest, visible) in rows where visible {
+    message += prefix + String(repeating: " ", count: width - prefix.count) + rest + "\n"
+  }
+  proofError(message)
+  return 2
+}
+
+struct ProofArguments {
+  var files: [String] = []
+  var flags: [String: [String]] = [:]
+  var includes: [String] = []
+  var debug: [String] = []
+  var start = 0
+  var end = Int.max
+  var toolbox: Bool { has("--toolbox") || has("--line") }
+  var processing: Bool { !has("-N") && !has("--summary") }
+  func has(_ name: String) -> Bool { flags[name] != nil }
+  func value(_ name: String) -> String? { flags[name]?.first }
+  var workers: Int {
+    max(1, value("--threads").flatMap(parseInteger) ?? ProcessInfo.processInfo.activeProcessorCount)
+  }
+
+  mutating func parse(_ args: [String]) -> Int? {
+    var unsupported: String?
+    var iterator = args.makeIterator()
+    while let name = iterator.next() {
+      guard name.hasPrefix("-") else {
+        files.append(name)
+        continue
+      }
+      guard let option = ProofOption.all.first(where: { $0.name == name }) else {
+        return usageError("unknown option '\(name)'")
+      }
+      if name == "--version" {
+        print(proofVersion)
+        return 0
+      }
+      if !option.supported && unsupported == nil { unsupported = name }
+      var values: [String] = []
+      for type in option.values {
+        guard let value = iterator.next() else {
+          return usageError("option '\(name)' needs an argument")
+        }
+        if type == .int && parseInteger(value) == nil {
+          return usageError("wrong argument '\(value)'; option '\(name)' expects an integer")
+        }
+        if type == .float && Double(value.replacingOccurrences(of: "_", with: "")) == nil {
+          return usageError("wrong argument '\(value)'; option '\(name)' expects a float")
+        }
+        values.append(value)
+      }
+      flags[name] = values
+      switch name {
+      case "-I": includes.append(values[0])
+      case "--method":
+        if values[0] == "help" {
+          print(ProofOption.methodHelp)
+          return 0
+        }
+        if let error = methodError(values[0]) { return usageError(error) }
+      case "--threads" where (parseInteger(values[0]) ?? 0) < 0:
+        return usageError("--threads requires a positive argument")
+      case "--debug":
+        for flag in values[0].components(separatedBy: ",") {
+          if flag == "oldsmt" {
+            return usageError("--debug oldsmt: the old SMT encoding has been removed")
+          }
+          if flag.hasPrefix("-") {
+            debug.removeAll { $0 == flag.dropFirst() }
+          } else if !debug.contains(flag) {
+            debug.append(flag)
+          }
+        }
+      case "--toolbox", "--line":
+        start = parseInteger(values[0]) ?? 0
+        end = parseInteger(values.last!) ?? 0
+        if end == 0 { end = .max }
+      default: break
+      }
+    }
+    let rewrite = ["rwsetext", "rw", "rw+"]
+    let allowed =
+      rewrite + [
+        "tempfiles", "hidden", "alldefs", "disable_arithmetic",
+        "no_smt_set_extensionality", "smarter_types",
+      ]
+    if unsupported == nil && processing && has("--printallobs") { unsupported = "--printallobs" }
+    if unsupported == nil {
+      if debug.contains("smarter_types"), !debug.contains("disable_arithmetic"),
+        let flag = rewrite.last(where: debug.contains)
+      {
+        unsupported = "--debug smarter_types with --debug \(flag)"
+      } else if let flag = debug.first(where: { !allowed.contains($0) }) {
+        unsupported = "--debug \(flag)"
+      }
+    }
+    if let unsupported {
+      proofError("Error: tla tlapm does not support the tlapm option \(unsupported).")
+      return 1
+    }
+    return nil
+  }
+}
+
+private func quoteArgument(_ value: String) -> String {
+  if value.range(of: "^[+,./0-9:=@A-Z_a-z-]+$", options: .regularExpression) != nil { return value }
+  return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+private func runManager(_ executable: String, args: [String], toolbox: Bool) throws -> Int {
+  let task = Process()
+  task.executableURL = URL(fileURLWithPath: executable)
+  task.arguments = args
+  let output = Pipe()
+  if toolbox { task.standardOutput = output }
+  try task.run()
+  if toolbox {
+    var lines = 0
+    while true {
+      var data = output.fileHandleForReading.availableData
+      if data.isEmpty { break }
+      while lines < 5, let index = data.firstIndex(of: 10) {
+        data.removeSubrange(...index)
+        lines += 1
+      }
+      if lines == 5 { FileHandle.standardOutput.write(data) }
+    }
+  }
+  task.waitUntilExit()
+  return Int(task.terminationStatus)
+}
+
+public func runTlapm(_ args: [String]) -> Int {
+  var options = ProofArguments()
+  if let status = options.parse(args) { return status }
+  let environment = ProofEnvironment()
+  if options.has("--config") {
+    print(environment.configuration(options, version: proofVersion))
+    return 0
+  }
+  if options.files.isEmpty {
+    proofError(ProofOption.usage)
+    return 1
+  }
+  if options.toolbox {
+    let date = DateFormatter()
+    date.locale = Locale(identifier: "en_US_POSIX")
+    date.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    let command = (["tla", "tlapm"] + args).map(quoteArgument).joined(separator: " ")
+    let header =
+      "\n\\* TLAPM version \(proofVersion)\n\\* launched at \(date.string(from: Date())) with command line:\n\\* \(command)\n\n"
+    FileHandle.standardOutput.write(Data(header.utf8))
+  }
+  do {
+    if let manager = environment.manager {
+      return try runManager(manager, args: args, toolbox: options.toolbox)
+    }
+    return try inspectProofs(options)
+  } catch {
+    proofError("Error: \(error)")
+    return 3
+  }
+}
