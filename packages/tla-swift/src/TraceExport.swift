@@ -195,7 +195,7 @@ struct TraceExport {
     return .record(root)
   }
 
-  private func stateRecordValue(_ state: State) throws -> Value {
+  func stateRecordValue(_ state: State) throws -> Value {
     for variable in variables { _ = InternedString.get(variable.name) }
     var names: [InternedString] = []
     var values: [Value] = []

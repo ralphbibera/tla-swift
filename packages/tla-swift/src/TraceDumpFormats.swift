@@ -14,4 +14,13 @@ extension TraceExport {
       + "LOCAL INSTANCE TLC\n\n"
       + "CounterExample == \n\t\(counterexample.description)\n\n===="
   }
+
+  /// The module written by CommunityModules' `_TLCTracePlain`.
+  func tlcPlainText(path: String) throws -> String {
+    let moduleName = traceModuleName(path)
+    let states = try steps.map { try stateRecordValue($0.state).description }
+    return "---- MODULE \(moduleName) ----\n"
+      + "LOCAL INSTANCE TLC\n\n"
+      + "Trace == \n\t<<\(states.joined(separator: ", "))>>\n\n===="
+  }
 }
