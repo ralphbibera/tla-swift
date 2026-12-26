@@ -679,7 +679,7 @@ final class Resolver {
       if substitutions.isEmpty {
         body = definition.body
       } else {
-        body = Expression(.substitution, [definition.body], at: definition.body.location)
+        body = Expression(.substitution, [definition.body], at: location)
         body.substitutions = substitutions
       }
       let created = OperatorDefinition(
@@ -1059,34 +1059,70 @@ final class Resolver {
 
 
   private func selectSubexpression(_ expression: Expression) throws -> Expression? {
-    guard let selection = Subexpressions.trailingOperand(expression.parts) else { return nil }
-    let base = Expression(.name, at: expression.location)
-    base.parts = selection.base
-    let baseName = selection.base.map(\.name).joined(separator: "!")
-    if scope.find(baseName) != nil {
-      try resolveName(base)
-    } else if let inner = try selectSubexpression(base) {
-      try adopt(inner, into: base)
-      try validateValueContexts(base)
-    } else {
-      return nil
+    let parts = expression.parts
+    guard parts.count > 1 else { return nil }
+    var prefixCount = 0
+    for count in stride(from: parts.count - 1, through: 1, by: -1) {
+      let name = parts.prefix(count).map(\.name).joined(separator: "!")
+      if scope.find(name) != nil {
+        prefixCount = count
+        break
+      }
     }
+    guard prefixCount > 0 else { return nil }
+    let base = Expression(.name, at: expression.location)
+    base.parts = Array(parts.prefix(prefixCount))
+    try resolveName(base)
     guard let symbol = base.symbol, let definition = symbol.definition,
       !definition.isRecursive
     else { return nil }
-    var body = definition.body
-    var substitutions = body.substitutions
-    if body.operation == .substitution {
-      body = body.arguments[0]
-    }
-    guard let selected = Subexpressions.operand(of: body, index: selection.index) else {
-      return nil
+    var current = definition.body
+    var substitutions: [(Symbol, Expression)] = []
+    if current.operation == .substitution {
+      substitutions.append(contentsOf: current.substitutions)
+      current = current.arguments[0]
     }
     if !base.arguments.isEmpty, base.arguments.count == definition.parameters.count {
       substitutions =
         zip(definition.parameters, base.arguments).map { ($0, $1) } + substitutions
     }
-    let wrapped = Expression(.substitution, [selected], at: selected.location)
+    var selectors = Array(parts.dropFirst(prefixCount))
+    while !selectors.isEmpty {
+      let part = selectors.removeFirst()
+      if let index = Subexpressions.isOperandName(part.name) {
+        guard let selected = Subexpressions.plainOperand(of: current, index: index) else {
+          return nil
+        }
+        current = selected
+      } else if part.name == "<<" {
+        guard let selected = Subexpressions.plainOperand(of: current, index: 1) else {
+          return nil
+        }
+        current = selected
+      } else if part.name == ">>" {
+        let body = Subexpressions.unwrap(current).body
+        guard let selected = Subexpressions.plainOperand(of: current, index: body.arguments.count)
+        else { return nil }
+        current = selected
+      } else if part.name == ":" {
+        current = Subexpressions.unwrap(current).body
+      } else if let label = Subexpressions.findLabel(current, named: part.name) {
+        current = label
+      } else if let local = Subexpressions.findLetDefinition(current, named: part.name),
+        let localDefinition = local.definition
+      {
+        current = localDefinition.body
+        if !part.arguments.isEmpty,
+          part.arguments.count == localDefinition.parameters.count
+        {
+          substitutions =
+            zip(localDefinition.parameters, part.arguments).map { ($0, $1) } + substitutions
+        }
+      } else {
+        return nil
+      }
+    }
+    let wrapped = Expression(.substitution, [current], at: definition.location)
     wrapped.substitutions = substitutions
     return wrapped
   }
