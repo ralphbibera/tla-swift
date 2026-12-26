@@ -13,13 +13,14 @@ public struct SimulationOptions {
   public var diffTrace: Bool = false
   public var scheduler: String = "random"
   public var actionStatistics: ActionStatistics? = nil
+  public var mode: String = "simulate"
 
   public init(
     seed: Int64 = 0, traceDepth: Int = 100, traceLimit: Int = Int.max, aril: Int = 0,
     checksDeadlock: Bool = true, continuesAfterViolation: Bool = false,
     behaviorFile: String? = nil, constantPostconditions: [String] = [],
     diffTrace: Bool = false, scheduler: String = "random",
-    actionStatistics: ActionStatistics? = nil
+    actionStatistics: ActionStatistics? = nil, mode: String = "simulate"
   ) {
     self.seed = seed
     self.traceDepth = traceDepth
@@ -32,6 +33,7 @@ public struct SimulationOptions {
     self.diffTrace = diffTrace
     self.scheduler = scheduler
     self.actionStatistics = actionStatistics
+    self.mode = mode
   }
 }
 
@@ -209,6 +211,7 @@ final class Simulator {
       kind: options.scheduler, actions: specification.actions, evaluator: evaluator,
       reward: specification.rlReward)
     CheckSession.current.reseedRandomByState = false
+    CheckSession.current.configMode = options.mode
   }
 
   func run() -> SimulationResult {

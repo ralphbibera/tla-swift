@@ -78,6 +78,7 @@ final class CheckSession: @unchecked Sendable {
   var counterexampleRecord: RecordValue?
   var specificationRecord: Value?
   var checkDeadlock = true
+  var configMode = "bfs"
   let seed: Int64
   var dynamicVersion: UInt64 = 0
 

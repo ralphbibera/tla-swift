@@ -500,7 +500,7 @@ enum StandardModules {
         _ = InternedString.get(name)
       }
       return recorded([
-        ("mode", .string("bfs")),
+        ("mode", .string(session.configMode)),
         ("deadlock", .bool(session.checkDeadlock)),
         ("worker", .integer(1)),
         ("seed", .string("4")),

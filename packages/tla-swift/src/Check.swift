@@ -27,6 +27,7 @@ public struct CheckOptions {
   /// TLC's `-coverage`, in minutes. Nil disables coverage counting.
   public var coverage: Int?
   public var isSimulation = false
+  public var simulationMode = "simulate"
   public var simulationDepth = 100
   public var simulationTraceCount: Int64 = Int64.max
   public var simulationAril: Int64 = 0
@@ -528,8 +529,13 @@ final class Checker {
 
   private func checkPostconditions() -> Int? {
     let savedLevel = evaluator.traceLevel
+    let savedSessionLevel = CheckSession.current.level
     evaluator.traceLevel = 0
-    defer { evaluator.traceLevel = savedLevel }
+    CheckSession.current.level = 0
+    defer {
+      evaluator.traceLevel = savedLevel
+      CheckSession.current.level = savedSessionLevel
+    }
     CheckSession.current.stats = TLCStats(
       generated: generatedCount, distinct: seen.count,
       initial: entries.filter { $0.predecessor == nil }.count, diameter: level,
@@ -554,7 +560,6 @@ final class Checker {
       return 255
     }
     let session = CheckSession.current
-    session.level = max(session.level, level)
     syncSession()
     for condition in specification.postconditions {
       let location = condition.body.location.description
@@ -1897,7 +1902,7 @@ public enum ModelChecker {
           continuesAfterViolation: options.continuesAfterViolation,
           behaviorFile: options.simulationFile,
           diffTrace: options.diffTrace, scheduler: options.simulationScheduler,
-          actionStatistics: options.simulationActionStatistics)
+          actionStatistics: options.simulationActionStatistics, mode: options.simulationMode)
         for name in config.names["POSTCONDITION"] ?? [] {
           if let symbol = specification.module.symbols.first(where: { $0.name == name }),
             case .value = symbol.replacement

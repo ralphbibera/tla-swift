@@ -550,6 +550,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
   }
   if state.mode == "simulate" || state.mode == "generate" {
     state.options.isSimulation = true
+    state.options.simulationMode = state.mode
     state.options.simulationDepth = Int(state.depth)
     state.options.simulationAril = state.aril
   }
