@@ -234,8 +234,9 @@ final class InfiniteSet {
       }
     }
     if case .model = other { return 1 }
-    throw EvaluationError.module(
-      Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+    throw EvaluationError(
+      "Attempted to compare overridden value \(Value.infinite(self).printed) with non-overridden value:\n\(other.printed)"
+    )
   }
 }
 
