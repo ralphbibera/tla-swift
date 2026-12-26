@@ -17,6 +17,7 @@ final class CheckSession: @unchecked Sendable {
   var fingerprintState: ((State) throws -> UInt64)?
   var reseedRandomByState = true
   var defaultSeedWasChosen = false
+  var isStopped = false
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
 

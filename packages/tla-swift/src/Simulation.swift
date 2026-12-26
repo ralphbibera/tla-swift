@@ -11,12 +11,13 @@ public struct SimulationOptions {
   public var behaviorFile: String? = nil
   public var constantPostconditions: [String] = []
   public var diffTrace: Bool = false
+  public var scheduler: String = "random"
 
   public init(
     seed: Int64 = 0, traceDepth: Int = 100, traceLimit: Int = Int.max, aril: Int = 0,
     checksDeadlock: Bool = true, continuesAfterViolation: Bool = false,
     behaviorFile: String? = nil, constantPostconditions: [String] = [],
-    diffTrace: Bool = false
+    diffTrace: Bool = false, scheduler: String = "random"
   ) {
     self.seed = seed
     self.traceDepth = traceDepth
@@ -27,6 +28,7 @@ public struct SimulationOptions {
     self.behaviorFile = behaviorFile
     self.constantPostconditions = constantPostconditions
     self.diffTrace = diffTrace
+    self.scheduler = scheduler
   }
 }
 
@@ -57,6 +59,113 @@ private struct SimulationNode {
   let level: Int
 }
 
+private enum SimulationSchedulerKind: String {
+  case random, rl, rlaction
+}
+
+private enum SimulationSchedulerKey: Hashable {
+  case state(UInt64)
+  case action(Int)
+}
+
+private final class SimulationScheduler {
+  private static let alpha = 0.3
+  private static let gamma = 0.7
+  private static let fallbackReward = -10.0
+
+  private let kind: SimulationSchedulerKind
+  private let actions: [Action]
+  private let evaluator: Evaluator
+  private let reward: OperatorDefinition?
+  private var actionIndices: [ObjectIdentifier: Int] = [:]
+  private var qualities: [[SimulationSchedulerKey: Double]]
+
+  init(
+    kind: String, actions: [Action], evaluator: Evaluator, reward: OperatorDefinition?
+  ) {
+    self.kind = SimulationSchedulerKind(rawValue: kind) ?? .random
+    self.actions = actions
+    self.evaluator = evaluator
+    self.reward = reward
+    qualities = Array(repeating: [:], count: actions.count)
+    for (index, action) in actions.enumerated() {
+      actionIndices[ObjectIdentifier(action)] = index
+    }
+  }
+
+  private func actionIndex(_ action: Action?) -> Int {
+    guard let action, let index = actionIndices[ObjectIdentifier(action)] else { return -1 }
+    return index
+  }
+
+  private func key(state: State, action: Action?) -> SimulationSchedulerKey {
+    switch kind {
+    case .rl: return .state((try? state.getFingerprint()) ?? 0)
+    case .rlaction: return .action(actionIndex(action))
+    case .random: return .state(0)
+    }
+  }
+
+  private func evaluatedReward(previous: State?, next: State) throws -> Double {
+    guard let reward else { return Self.fallbackReward }
+    let value = try evaluator.evaluate(reward.body, nil, previous, next)
+    guard case .integer(let number) = value else {
+      throw EvaluationError(Code.expectedValue, ["integer", reward.body.location.description])
+    }
+    return Double(number)
+  }
+
+  func getNextActionIndex(for node: SimulationNode, random: inout Randomization.JavaRandom) -> Int {
+    if kind == .random || actions.isEmpty {
+      return Int(random.nextDouble() * Double(actions.count))
+    }
+    let qualityKey = key(state: node.state, action: node.action)
+    for index in qualities.indices where qualities[index][qualityKey] == nil {
+      qualities[index][qualityKey] = 0
+    }
+    let weights = qualities.indices.map { exp(qualities[$0][qualityKey] ?? 0) }
+    let total = weights.reduce(0, +)
+    let ranked = weights.enumerated().map { (index: $0.offset, weight: $0.element / total) }
+      .sorted { left, right in
+        if left.weight == right.weight { return left.index < right.index }
+        return left.weight > right.weight
+      }
+    let threshold = random.nextDouble()
+    var cumulative = 0.0
+    for item in ranked {
+      cumulative += item.weight
+      if cumulative >= threshold { return item.index }
+    }
+    return ranked.last?.index ?? 0
+  }
+
+  func markDisabled(
+    _ index: Int, for node: SimulationNode, previous: State?
+  ) throws {
+    if kind == .random { return }
+    if kind == .rlaction { _ = try evaluatedReward(previous: previous, next: node.state) }
+    qualities[index][key(state: node.state, action: node.action)] = -Double.greatestFiniteMagnitude
+  }
+
+  func learnTrace(_ nodes: [SimulationNode]) throws {
+    guard kind == .rl, nodes.count > 1 else { return }
+    for position in stride(from: nodes.count - 1, through: 1, by: -1) {
+      let node = nodes[position]
+      let qualityKey = key(state: node.state, action: node.action)
+      let maxQuality = qualities.map { $0[qualityKey] ?? -Double.greatestFiniteMagnitude }.max()
+        ?? -Double.greatestFiniteMagnitude
+      let index = actionIndex(node.action)
+      guard index >= 0 else { continue }
+      let predecessorKey = key(state: nodes[position - 1].state, action: nodes[position - 1].action)
+      let previous = qualities[index][predecessorKey] ?? 0
+      let rewardValue = try evaluatedReward(
+        previous: nodes[position - 1].state, next: node.state)
+      qualities[index][predecessorKey] =
+        (1 - Self.alpha) * previous + Self.alpha * (rewardValue + Self.gamma * maxQuality)
+    }
+  }
+}
+
 private struct SimulationFailure {
   let code: Int
   let trace: [SimulationNode]
@@ -64,6 +173,7 @@ private struct SimulationFailure {
   let showsBehavior: Bool
   var fatal: Bool = false
   var body: String? = nil
+  var skipsSummary: Bool = false
 }
 
 private enum SimulationTraceOutcome {
@@ -81,6 +191,7 @@ final class Simulator {
   private var initEvaluationError = false
   private var visitedStates: [State] = []
   private var live: Liveness? = nil
+  private let scheduler: SimulationScheduler
 
   init(_ specification: Specification, _ options: SimulationOptions, _ reporter: Reporter) {
     self.specification = specification
@@ -88,6 +199,9 @@ final class Simulator {
     self.options = options
     self.reporter = reporter
     statistics = SimulationStatistics(seed: options.seed, aril: options.aril)
+    scheduler = SimulationScheduler(
+      kind: options.scheduler, actions: specification.actions, evaluator: evaluator,
+      reward: specification.rlReward)
     CheckSession.current.reseedRandomByState = false
   }
 
@@ -168,6 +282,14 @@ final class Simulator {
           return SimulationResult(
             errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
         }
+        do {
+          try scheduler.learnTrace(nodes)
+        } catch {
+          let failure = schedulerFailure(error, trace: nodes)
+          simulationFailure = failure
+          more = false
+          continue
+        }
         if let behaviorFile = options.behaviorFile {
           writeBehaviorFile(nodes, prefix: behaviorFile, index: statistics.traces - 1)
         }
@@ -198,7 +320,7 @@ final class Simulator {
       _ = printFailure(failure)
       let progress = failure.code == Code.stateNotCompletelySpecifiedNext
         ? max(1, options.traceLimit) : statistics.traces
-      if failure.code == Code.moduleValueJavaMethodOverride {
+      if failure.code == Code.moduleValueJavaMethodOverride || failure.skipsSummary {
         reportProgress(number: progress)
         return SimulationResult(
           errorCode: failure.code, statistics: statistics, trace: visibleTrace(lastTrace))
@@ -445,6 +567,9 @@ final class Simulator {
     ]
     var step = 0
     while step < maxDepth {
+      if CheckSession.current.isStopped {
+        return .success(nodes, min(maxDepth, currentLevel))
+      }
       let actions = specification.actions
       guard !actions.isEmpty else {
         if options.checksDeadlock {
@@ -454,7 +579,8 @@ final class Simulator {
         }
         break
       }
-      var actionIndex = Int(random.nextDouble() * Double(actions.count))
+      let currentNode = nodes[nodes.count - 1]
+      var actionIndex = scheduler.getNextActionIndex(for: currentNode, random: &random)
       let prime = random.nextPrime()
       var candidates: [State] = []
       var chosenAction: Action?
@@ -549,6 +675,13 @@ final class Simulator {
           chosenAction = action
           break
         }
+        do {
+          try scheduler.markDisabled(
+            actionIndex, for: currentNode,
+            previous: nodes.count > 1 ? nodes[nodes.count - 2].state : nil)
+        } catch {
+          return .failure(schedulerFailure(error, trace: nodes))
+        }
         actionIndex = (actionIndex + prime) % actions.count
       }
       if candidates.isEmpty {
@@ -567,6 +700,9 @@ final class Simulator {
         SimulationNode(state: currentState, action: chosenAction, level: currentLevel))
       step += 1
     }
+    if CheckSession.current.isStopped {
+      return .success(nodes, min(maxDepth, currentLevel))
+    }
     return .success(nodes, min(maxDepth, currentLevel))
   }
 
@@ -584,6 +720,15 @@ final class Simulator {
     return SimulationFailure(
       code: Code.general, trace: trace, parameters: [Self.describe(error)],
       showsBehavior: !trace.isEmpty, fatal: true)
+  }
+
+  private func schedulerFailure(_ error: Error, trace: [SimulationNode]) -> SimulationFailure {
+    if let error = error as? EvaluationError, error.code == Code.expectedValue {
+      return SimulationFailure(
+        code: error.code, trace: trace, parameters: error.parameters, showsBehavior: true,
+        fatal: true, skipsSummary: true)
+    }
+    return simulationFailure(error, trace: trace)
   }
 
   private func printFailure(_ failure: SimulationFailure) -> [SimulationStep] {

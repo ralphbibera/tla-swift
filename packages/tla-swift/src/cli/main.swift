@@ -428,6 +428,14 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
             state.options.simulationFile = option.replacingOccurrences(of: "file=", with: "")
           }
         }
+        for option in options where option.hasPrefix("sched=") {
+          let scheduler = String(option.dropFirst("sched=".count))
+          if scheduler == "rl" {
+            state.options.simulationScheduler = "rl"
+          } else if scheduler == "rlaction" && state.options.simulationScheduler != "rl" {
+            state.options.simulationScheduler = "rlaction"
+          }
+        }
         if let traceCount { state.options.simulationTraceCount = traceCount }
         if traceCount == nil && options.contains(where: { $0.hasPrefix("file=") }) {
           throw reject("Error: You need to specify a 'num' argument when using the 'file' argument, for example: '\"num=5,file=test.txt\"'.")
