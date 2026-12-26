@@ -149,6 +149,10 @@ final class Evaluator {
   }
 
   /// Runs `body` one level deeper, recording `location` for the error trace.
+  func dropLastTrace(_ location: Location) {
+    if trace.last == location { trace.removeLast() }
+  }
+
   func nest<Result>(_ location: Location, _ body: () throws -> Result) throws -> Result {
     depth += 1
     defer { depth -= 1 }
