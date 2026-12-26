@@ -136,7 +136,7 @@ private final class LoadState {
       fatalError("No tokens in file")
     }
     let pragmas = createPragmas(input.file)
-    let module: SourceASTModule
+    let module: SyntaxModule
     do {
       module = try parseObligationSource(source, pragmas, isMain)
     } catch {
@@ -212,9 +212,10 @@ private let moduleHeader = try! NSRegularExpression(pattern: "----")
 
 private func parseObligationSource(
   _ source: String, _ pragmas: Pragmas, _ isMain: Bool
-) throws -> SourceASTModule {
-  // The source parser port is supplied by the syntax module.
-  fatalError("parseObligationSource not wired")
+) throws -> SyntaxModule {
+  _ = pragmas
+  _ = isMain
+  return try parseModule(source)
 }
 
 private func createPrinted(
