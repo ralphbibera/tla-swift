@@ -30,6 +30,9 @@ final class ModelCheckerTests: XCTestCase {
     func normalized(_ text: String) -> String {
       text.replacingOccurrences(
         of: #"\(?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)?"#, with: "(time)",
+        options: .regularExpression
+      ).replacingOccurrences(
+        of: #"__DebuggerExpr__\d+"#, with: "__DebuggerExpr__(time)",
         options: .regularExpression)
     }
     let baseline = run(1)
