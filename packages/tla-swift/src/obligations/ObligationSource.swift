@@ -1,139 +1,139 @@
 import Foundation
 
-final class SanyLocation {
+final class SourceASTLocation {
   var line: Int
   var column: Int
-  var range: SanyRange?
-  init(line: Int, column: Int, range: SanyRange? = nil) {
+  var range: SourceASTRange?
+  init(line: Int, column: Int, range: SourceASTRange? = nil) {
     self.line = line
     self.column = column
     self.range = range
   }
 }
 
-final class SanyRange {
+final class SourceASTRange {
   var module: String
-  var start: SanyLocation
-  var end: SanyLocation
-  init(module: String, start: SanyLocation, end: SanyLocation) {
+  var start: SourceASTLocation
+  var end: SourceASTLocation
+  init(module: String, start: SourceASTLocation, end: SourceASTLocation) {
     self.module = module
     self.start = start
     self.end = end
   }
 }
 
-final class SanyExpression {
+final class SourceASTExpression {
   enum Kind {
     case number(value: Double, text: String?)
     case decimal(text: String)
     case string(String)
     case identifier(String)
-    case apply(operator: String, args: [SanyExpression], argumentCounts: [Int]?)
+    case apply(operator: String, args: [SourceASTExpression], argumentCounts: [Int]?)
     case operatorReference(String)
-    case lambda(params: [String], body: SanyExpression)
-    case junction(isAnd: Bool, operands: [SanyExpression], isBulleted: Bool)
-    case prime(SanyExpression)
-    case unchanged(SanyExpression)
-    case enabled(SanyExpression)
-    case ifExpr(condition: SanyExpression, consequent: SanyExpression, alternative: SanyExpression)
-    case caseExpr(arms: [(condition: SanyExpression, body: SanyExpression)], other: SanyExpression?)
-    case letExpr(definitions: [SanyDefinition], instances: [SanyDefinition], body: SanyExpression)
-    case quantifier(isForall: Bool, bounds: [SanyBound], body: SanyExpression)
+    case lambda(params: [String], body: SourceASTExpression)
+    case junction(isAnd: Bool, operands: [SourceASTExpression], isBulleted: Bool)
+    case prime(SourceASTExpression)
+    case unchanged(SourceASTExpression)
+    case enabled(SourceASTExpression)
+    case ifExpr(condition: SourceASTExpression, consequent: SourceASTExpression, alternative: SourceASTExpression)
+    case caseExpr(arms: [(condition: SourceASTExpression, body: SourceASTExpression)], other: SourceASTExpression?)
+    case letExpr(definitions: [SourceASTDefinition], instances: [SourceASTDefinition], body: SourceASTExpression)
+    case quantifier(isForall: Bool, bounds: [SourceASTBound], body: SourceASTExpression)
     case unboundedQuantifier(
-      isForall: Bool, names: [String], isTemporal: Bool, body: SanyExpression)
-    case choose(pattern: SanyBoundPattern, set: SanyExpression?, body: SanyExpression)
-    case setEnumeration([SanyExpression])
-    case setFilter(bound: SanyBound, predicate: SanyExpression)
-    case setMap(expression: SanyExpression, bounds: [SanyBound])
-    case tuple([SanyExpression])
-    case functionConstruction(bounds: [SanyBound], body: SanyExpression)
-    case functionSet(domain: SanyExpression, range: SanyExpression)
-    case record(isSet: Bool, fields: [(name: String, value: SanyExpression)])
-    case except(function: SanyExpression, updates: [SanyExceptUpdate])
+      isForall: Bool, names: [String], isTemporal: Bool, body: SourceASTExpression)
+    case choose(pattern: SourceASTBoundPattern, set: SourceASTExpression?, body: SourceASTExpression)
+    case setEnumeration([SourceASTExpression])
+    case setFilter(bound: SourceASTBound, predicate: SourceASTExpression)
+    case setMap(expression: SourceASTExpression, bounds: [SourceASTBound])
+    case tuple([SourceASTExpression])
+    case functionConstruction(bounds: [SourceASTBound], body: SourceASTExpression)
+    case functionSet(domain: SourceASTExpression, range: SourceASTExpression)
+    case record(isSet: Bool, fields: [(name: String, value: SourceASTExpression)])
+    case except(function: SourceASTExpression, updates: [SourceASTExceptUpdate])
     case exceptAt
     case enabledVariable
-    case functionApplication(function: SanyExpression, args: [SanyExpression])
+    case functionApplication(function: SourceASTExpression, args: [SourceASTExpression])
     case bracket
-    case fieldAccess(record: SanyExpression, field: String)
-    case product([SanyExpression])
-    case always(SanyExpression)
-    case eventually(SanyExpression)
-    case boxAction(action: SanyExpression, subscript: SanyExpression)
-    case angleAction(action: SanyExpression, subscript: SanyExpression)
-    case fairness(isWeak: Bool, subscript: SanyExpression, action: SanyExpression)
-    case label(name: String, params: [String], head: SanyRange?, body: SanyExpression)
-    case selection(SanyExpression)
-    case subexpression(selectors: [SanySelector])
+    case fieldAccess(record: SourceASTExpression, field: String)
+    case product([SourceASTExpression])
+    case always(SourceASTExpression)
+    case eventually(SourceASTExpression)
+    case boxAction(action: SourceASTExpression, subscript: SourceASTExpression)
+    case angleAction(action: SourceASTExpression, subscript: SourceASTExpression)
+    case fairness(isWeak: Bool, subscript: SourceASTExpression, action: SourceASTExpression)
+    case label(name: String, params: [String], head: SourceASTRange?, body: SourceASTExpression)
+    case selection(SourceASTExpression)
+    case subexpression(selectors: [SourceASTSelector])
   }
 
   var kind: Kind
-  var location: SanyLocation
-  init(_ kind: Kind, location: SanyLocation) {
+  var location: SourceASTLocation
+  init(_ kind: Kind, location: SourceASTLocation) {
     self.kind = kind
     self.location = location
   }
 }
 
-enum SanySelector {
-  case name(name: String, args: [SanyExpression])
+enum SourceASTSelector {
+  case name(name: String, args: [SourceASTExpression])
   case operand(String)
-  case bound(args: [SanyExpression])
+  case bound(args: [SourceASTExpression])
   case at
   case colon
 }
 
-struct SanyBoundPattern {
+struct SourceASTBoundPattern {
   var isTuple: Bool
   var name: String
   var names: [String]
-  var ranges: [SanyRange]?
+  var ranges: [SourceASTRange]?
 }
 
-struct SanyBound {
-  var pattern: SanyBoundPattern
-  var set: SanyExpression
+struct SourceASTBound {
+  var pattern: SourceASTBoundPattern
+  var set: SourceASTExpression
 }
 
-struct SanyOperatorParam {
+struct SourceASTOperatorParam {
   var name: String
   var arity: Int
-  var location: SanyLocation?
+  var location: SourceASTLocation?
 }
 
-struct SanyExceptUpdate {
-  var path: [SanyExceptPoint]
-  var value: SanyExpression
+struct SourceASTExceptUpdate {
+  var path: [SourceASTExceptPoint]
+  var value: SourceASTExpression
 }
 
-enum SanyExceptPoint {
+enum SourceASTExceptPoint {
   case field(String)
-  case index(args: [SanyExpression])
+  case index(args: [SourceASTExpression])
 }
 
-final class SanyDefinition {
+final class SourceASTDefinition {
   enum Kind {
-    case `operator`(params: [SanyOperatorParam], body: SanyExpression)
-    case function(bounds: [SanyBound], body: SanyExpression)
-    case instance(SanyInstance)
+    case `operator`(params: [SourceASTOperatorParam], body: SourceASTExpression)
+    case function(bounds: [SourceASTBound], body: SourceASTExpression)
+    case instance(SourceASTInstance)
   }
 
   var name: String?
   var kind: Kind
-  var location: SanyLocation
+  var location: SourceASTLocation
   var isLocal: Bool
-  var params: [SanyOperatorParam] {
+  var params: [SourceASTOperatorParam] {
     if case .operator(let params, _) = kind { return params }
     return []
   }
-  var body: SanyExpression {
+  var body: SourceASTExpression {
     switch kind {
     case .operator(_, let body), .function(_, let body): return body
-    case .instance: return SanyExpression(.identifier(""), location: location)
+    case .instance: return SourceASTExpression(.identifier(""), location: location)
     }
   }
 
   init(
-    name: String?, kind: Kind, location: SanyLocation, isLocal: Bool = false
+    name: String?, kind: Kind, location: SourceASTLocation, isLocal: Bool = false
   ) {
     self.name = name
     self.kind = kind
@@ -142,20 +142,20 @@ final class SanyDefinition {
   }
 }
 
-final class SanyInstance {
+final class SourceASTInstance {
   var name: String?
   var module: String
-  var params: [SanyOperatorParam]
-  var substitutions: [(name: String, nameRange: SanyRange, expression: SanyExpression)]
-  var definitionRange: SanyRange?
-  var instanceRange: SanyRange
-  var location: SanyLocation
+  var params: [SourceASTOperatorParam]
+  var substitutions: [(name: String, nameRange: SourceASTRange, expression: SourceASTExpression)]
+  var definitionRange: SourceASTRange?
+  var instanceRange: SourceASTRange
+  var location: SourceASTLocation
   var isLocal: Bool
 
   init(
-    name: String?, module: String, params: [SanyOperatorParam],
-    substitutions: [(name: String, nameRange: SanyRange, expression: SanyExpression)],
-    definitionRange: SanyRange?, instanceRange: SanyRange, location: SanyLocation,
+    name: String?, module: String, params: [SourceASTOperatorParam],
+    substitutions: [(name: String, nameRange: SourceASTRange, expression: SourceASTExpression)],
+    definitionRange: SourceASTRange?, instanceRange: SourceASTRange, location: SourceASTLocation,
     isLocal: Bool
   ) {
     self.name = name
@@ -169,17 +169,17 @@ final class SanyInstance {
   }
 }
 
-final class SanyNewSymbol {
+final class SourceASTNewSymbol {
   var name: String
   var arity: Int
   var isVariable: Bool
   var level: ObligationLevel
-  var set: SanyExpression?
-  var location: SanyLocation
+  var set: SourceASTExpression?
+  var location: SourceASTLocation
 
   init(
     name: String, arity: Int, isVariable: Bool, level: ObligationLevel,
-    set: SanyExpression?, location: SanyLocation
+    set: SourceASTExpression?, location: SourceASTLocation
   ) {
     self.name = name
     self.arity = arity
@@ -190,15 +190,15 @@ final class SanyNewSymbol {
   }
 }
 
-final class SanyAssumeProve {
-  var label: (name: String, location: SanyLocation)?
-  var assumptions: [SanyAssumption]
-  var conclusion: SanyExpression
-  var location: SanyLocation
+final class SourceASTAssumeProve {
+  var label: (name: String, location: SourceASTLocation)?
+  var assumptions: [SourceASTAssumption]
+  var conclusion: SourceASTExpression
+  var location: SourceASTLocation
 
   init(
-    label: (name: String, location: SanyLocation)?, assumptions: [SanyAssumption],
-    conclusion: SanyExpression, location: SanyLocation
+    label: (name: String, location: SourceASTLocation)?, assumptions: [SourceASTAssumption],
+    conclusion: SourceASTExpression, location: SourceASTLocation
   ) {
     self.label = label
     self.assumptions = assumptions
@@ -207,46 +207,46 @@ final class SanyAssumeProve {
   }
 }
 
-enum SanyAssumption {
-  case newSymbol(SanyNewSymbol)
-  case expression(SanyExpression)
-  case assumeProve(SanyAssumeProve)
+enum SourceASTAssumption {
+  case newSymbol(SourceASTNewSymbol)
+  case expression(SourceASTExpression)
+  case assumeProve(SourceASTAssumeProve)
 }
 
-enum SanyFact {
-  case expression(SanyExpression)
+enum SourceASTFact {
+  case expression(SourceASTExpression)
   case moduleFact(String)
 }
 
-final class SanyStepBody {
+final class SourceASTStepBody {
   enum Kind {
-    case use(isOnly: Bool, use: SanyUseOrHide)
-    case hide(SanyUseOrHide)
+    case use(isOnly: Bool, use: SourceASTUseOrHide)
+    case hide(SourceASTUseOrHide)
     case instance
-    case define([SanyDefinition])
-    case have(SanyExpression)
-    case take(names: [String], bounds: [SanyBound])
-    case witness([SanyExpression])
-    case pick(names: [String], bounds: [SanyBound], body: SanyExpression)
-    case `case`(SanyExpression)
-    case assert(statement: SanyStatement, isSuffices: Bool)
+    case define([SourceASTDefinition])
+    case have(SourceASTExpression)
+    case take(names: [String], bounds: [SourceASTBound])
+    case witness([SourceASTExpression])
+    case pick(names: [String], bounds: [SourceASTBound], body: SourceASTExpression)
+    case `case`(SourceASTExpression)
+    case assert(statement: SourceASTStatement, isSuffices: Bool)
     case qed
   }
   var kind: Kind
   init(_ kind: Kind) { self.kind = kind }
 }
 
-final class SanyUseOrHide {
+final class SourceASTUseOrHide {
   var isOnly: Bool
-  var facts: [SanyFact]
-  var defs: [SanyFact]
-  var keywordRange: SanyRange
-  var defRanges: [SanyRange]
-  var location: SanyLocation
+  var facts: [SourceASTFact]
+  var defs: [SourceASTFact]
+  var keywordRange: SourceASTRange
+  var defRanges: [SourceASTRange]
+  var location: SourceASTLocation
 
   init(
-    isOnly: Bool, facts: [SanyFact], defs: [SanyFact], keywordRange: SanyRange,
-    defRanges: [SanyRange], location: SanyLocation
+    isOnly: Bool, facts: [SourceASTFact], defs: [SourceASTFact], keywordRange: SourceASTRange,
+    defRanges: [SourceASTRange], location: SourceASTLocation
   ) {
     self.isOnly = isOnly
     self.facts = facts
@@ -257,21 +257,21 @@ final class SanyUseOrHide {
   }
 }
 
-final class SanyStatement {
+final class SourceASTStatement {
   enum Kind {
-    case expression(SanyExpression)
-    case assumeProve(SanyAssumeProve)
+    case expression(SourceASTExpression)
+    case assumeProve(SourceASTAssumeProve)
   }
   var kind: Kind
   init(_ kind: Kind) { self.kind = kind }
 }
 
-final class SanyProofStep {
+final class SourceASTProofStep {
   var token: String
-  var head: SanyRange
-  var body: SanyStepBody
-  var proof: SanyProof?
-  init(token: String, head: SanyRange, body: SanyStepBody, proof: SanyProof?) {
+  var head: SourceASTRange
+  var body: SourceASTStepBody
+  var proof: SourceASTProof?
+  init(token: String, head: SourceASTRange, body: SourceASTStepBody, proof: SourceASTProof?) {
     self.token = token
     self.head = head
     self.body = body
@@ -279,46 +279,46 @@ final class SanyProofStep {
   }
 }
 
-final class SanyProof {
+final class SourceASTProof {
   enum Kind {
-    case obvious(keyword: SanyRange)
-    case omitted(keyword: SanyRange)
-    case by(use: SanyUseOrHide)
-    case steps([SanyProofStep])
+    case obvious(keyword: SourceASTRange)
+    case omitted(keyword: SourceASTRange)
+    case by(use: SourceASTUseOrHide)
+    case steps([SourceASTProofStep])
   }
   var kind: Kind
   init(_ kind: Kind) { self.kind = kind }
 }
 
-struct SanyDeclaration {
+struct SourceASTDeclaration {
   var name: String
   var arity: Int
-  var location: SanyLocation
+  var location: SourceASTLocation
 }
 
-enum SanyModuleUnit {
-  case constants([SanyDeclaration], SanyLocation)
-  case recursives([SanyDeclaration], SanyLocation)
-  case variables([SanyDeclaration], SanyLocation)
-  case definition(SanyDefinition, SanyLocation)
-  case instance(SanyInstance, SanyLocation)
-  case assumption(name: String?, expression: SanyExpression, location: SanyLocation)
+enum SourceASTModuleUnit {
+  case constants([SourceASTDeclaration], SourceASTLocation)
+  case recursives([SourceASTDeclaration], SourceASTLocation)
+  case variables([SourceASTDeclaration], SourceASTLocation)
+  case definition(SourceASTDefinition, SourceASTLocation)
+  case instance(SourceASTInstance, SourceASTLocation)
+  case assumption(name: String?, expression: SourceASTExpression, location: SourceASTLocation)
   case theorem(
-    name: String?, statement: SanyStatement, proof: SanyProof?, location: SanyLocation)
-  case use(SanyUseOrHide)
-  case module(SanyModule)
+    name: String?, statement: SourceASTStatement, proof: SourceASTProof?, location: SourceASTLocation)
+  case use(SourceASTUseOrHide)
+  case module(SourceASTModule)
 }
 
-final class SanyModule {
+final class SourceASTModule {
   var name: String
   var extendees: [String]
-  var extendeeRanges: [SanyRange]
-  var units: [SanyModuleUnit]
-  var location: SanyLocation
+  var extendeeRanges: [SourceASTRange]
+  var units: [SourceASTModuleUnit]
+  var location: SourceASTLocation
 
   init(
-    name: String, extendees: [String], extendeeRanges: [SanyRange],
-    units: [SanyModuleUnit], location: SanyLocation
+    name: String, extendees: [String], extendeeRanges: [SourceASTRange],
+    units: [SourceASTModuleUnit], location: SourceASTLocation
   ) {
     self.name = name
     self.extendees = extendees
@@ -383,19 +383,19 @@ private struct SourceConverter {
 
   var file: String { pragmas.file }
 
-  func getRangeLocus(_ range: SanyRange) -> Locus {
+  func getRangeLocus(_ range: SourceASTRange) -> Locus {
     Locus(
       file: file, startLine: range.start.line, startColumn: range.start.column,
       endLine: range.end.line, endColumn: range.end.column + 1)
   }
 
-  func getPointLocus(_ location: SanyLocation, _ length: Int) -> Locus {
+  func getPointLocus(_ location: SourceASTLocation, _ length: Int) -> Locus {
     Locus(
       file: file, startLine: location.line, startColumn: location.column, endLine: location.line,
       endColumn: location.column + length)
   }
 
-  func getLocus(_ location: SanyLocation) -> Locus {
+  func getLocus(_ location: SourceASTLocation) -> Locus {
     if let range = location.range { return getRangeLocus(range) }
     return getPointLocus(location, 1)
   }
@@ -445,7 +445,7 @@ private struct SourceConverter {
     return Expr(.bang(expression, selectors), location: location)
   }
 
-  func convertBounds(_ bounds: [SanyBound], _ isExcept: Bool) -> [ObligationBound] {
+  func convertBounds(_ bounds: [SourceASTBound], _ isExcept: Bool) -> [ObligationBound] {
     bounds.enumerated().map { index, bound in
       if bound.pattern.isTuple {
         fatalError("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
@@ -459,11 +459,11 @@ private struct SourceConverter {
     }
   }
 
-  func hasSameSetAsPrevious(_ bounds: [SanyBound], _ index: Int) -> Bool {
+  func hasSameSetAsPrevious(_ bounds: [SourceASTBound], _ index: Int) -> Bool {
     index > 0 && bounds[index - 1].set === bounds[index].set
   }
 
-  func getTuplyBounds(_ bounds: [SanyBound], _ isExcept: Bool) -> [TuplyBound] {
+  func getTuplyBounds(_ bounds: [SourceASTBound], _ isExcept: Bool) -> [TuplyBound] {
     bounds.enumerated().map { index, bound in
       let domain = convertExpression(bound.set, isExcept)
       if bound.pattern.isTuple {
@@ -475,11 +475,11 @@ private struct SourceConverter {
     }
   }
 
-  func hasTuple(_ bounds: [SanyBound]) -> Bool {
+  func hasTuple(_ bounds: [SourceASTBound]) -> Bool {
     bounds.contains { $0.pattern.isTuple }
   }
 
-  func convertStepBounds(_ names: [String], _ bounds: [SanyBound]) -> [ObligationBound] {
+  func convertStepBounds(_ names: [String], _ bounds: [SourceASTBound]) -> [ObligationBound] {
     if hasTuple(bounds) {
       fatalError("Unexpected tuple declaration: use instead the class `P_visit.map_concrete`")
     }
@@ -494,9 +494,9 @@ private struct SourceConverter {
     return expanded
   }
 
-  func convertExpression(_ expression: SanyExpression, _ isExcept: Bool) -> Expr {
+  func convertExpression(_ expression: SourceASTExpression, _ isExcept: Bool) -> Expr {
     let location = getLocus(expression.location)
-    func recurse(_ inner: SanyExpression) -> Expr { convertExpression(inner, isExcept) }
+    func recurse(_ inner: SourceASTExpression) -> Expr { convertExpression(inner, isExcept) }
     func applyUnary(_ builtin: ObligationBuiltin, _ operand: Expr) -> Expr {
       Expr(
         .apply(Expr(.internal(builtin)), [operand]), location: location)
@@ -723,7 +723,7 @@ private struct SourceConverter {
     }
   }
 
-  func convertInstance(_ instance: SanyInstance) -> InstanceDefinition {
+  func convertInstance(_ instance: SourceASTInstance) -> InstanceDefinition {
     InstanceDefinition(
       args: instance.params.map(\.name), module: instance.module,
       substitutions: instance.substitutions.map { substitution in
@@ -736,7 +736,7 @@ private struct SourceConverter {
       instanceLocation: getRangeLocus(instance.instanceRange))
   }
 
-  func convertDefinition(_ definition: SanyDefinition, _ isExcept: Bool = false) -> Defn {
+  func convertDefinition(_ definition: SourceASTDefinition, _ isExcept: Bool = false) -> Defn {
     let location = getLocus(definition.location)
     if case .instance(let instance) = definition.kind {
       guard let name = definition.name else {
@@ -785,7 +785,7 @@ private struct SourceConverter {
     return getOperatorDefinition(name, operatorBody, location)
   }
 
-  func convertNewSymbol(_ symbol: SanyNewSymbol) -> Hyp {
+  func convertNewSymbol(_ symbol: SourceASTNewSymbol) -> Hyp {
     let location = getLocus(symbol.location)
     if symbol.isVariable {
       return Hyp(kind: .flex(symbol.name), location: location)
@@ -798,7 +798,7 @@ private struct SourceConverter {
       location: location)
   }
 
-  func convertSequent(_ statement: SanyStatement) -> Sequent {
+  func convertSequent(_ statement: SourceASTStatement) -> Sequent {
     guard case .assumeProve(let assumeProve) = statement.kind else {
       if case .expression(let expression) = statement.kind {
         return Sequent(context: [], active: convertExpression(expression, false))
@@ -812,7 +812,7 @@ private struct SourceConverter {
         case .assumeProve(let nested):
           let expression = getLabeled(
             Expr(
-              .sequent(convertSequent(SanyStatement(.assumeProve(nested)))),
+              .sequent(convertSequent(SourceASTStatement(.assumeProve(nested)))),
               location: getLocus(nested.location)),
             nested.label)
           return getFact(expression, .visible, .now, expression.location)
@@ -825,7 +825,7 @@ private struct SourceConverter {
   }
 
   func getLabeled(
-    _ expression: Expr, _ label: (name: String, location: SanyLocation)?
+    _ expression: Expr, _ label: (name: String, location: SourceASTLocation)?
   ) -> Expr {
     guard let label else { return expression }
     return Expr(
@@ -833,7 +833,7 @@ private struct SourceConverter {
       location: getLocus(label.location))
   }
 
-  func convertFactLabel(_ expression: SanyExpression) -> Expr {
+  func convertFactLabel(_ expression: SourceASTExpression) -> Expr {
     if case .label(let name, let params, _, let body) = expression.kind, params.isEmpty {
       return getLabeled(
         convertExpression(body, false),
@@ -842,7 +842,7 @@ private struct SourceConverter {
     return convertExpression(expression, false)
   }
 
-  func convertFact(_ fact: SanyFact) -> Expr {
+  func convertFact(_ fact: SourceASTFact) -> Expr {
     switch fact {
     case .moduleFact:
       fatalError("MODULE facts in proof obligations are not supported")
@@ -855,7 +855,7 @@ private struct SourceConverter {
     }
   }
 
-  func convertDef(_ fact: SanyFact) -> UseDef {
+  func convertDef(_ fact: SourceASTFact) -> UseDef {
     switch fact {
     case .moduleFact(let name):
       return UseDef(kind: .dvar(name), location: nil)
@@ -872,7 +872,7 @@ private struct SourceConverter {
     }
   }
 
-  func convertUsable(_ use: SanyUseOrHide) -> Usable {
+  func convertUsable(_ use: SourceASTUseOrHide) -> Usable {
     Usable(facts: use.facts.map(convertFact), defs: use.defs.map(convertDef))
   }
 
@@ -888,7 +888,7 @@ private struct SourceConverter {
   }
 
   func convertProof(
-    _ proof: SanyProof?, _ level: Int, _ enclosing: Locus?
+    _ proof: SourceASTProof?, _ level: Int, _ enclosing: Locus?
   ) -> Proof {
     guard let proof else {
       return Proof(.omitted(.implicit), props: ProofProps(location: enclosing))
@@ -947,13 +947,13 @@ private struct SourceConverter {
     }
   }
 
-  func getUseLocus(_ use: SanyUseOrHide) -> Locus? {
+  func getUseLocus(_ use: SourceASTUseOrHide) -> Locus? {
     mergeLoci(
       getRangeLocus(use.keywordRange),
       use.defRanges.last.map(getRangeLocus))
   }
 
-  func convertStep(_ step: SanyProofStep, _ number: StepNumber, _ level: Int) -> Step {
+  func convertStep(_ step: SourceASTProofStep, _ number: StepNumber, _ level: Int) -> Step {
     let head = getRangeLocus(step.head)
     let body = step.body
     func withProof(_ make: (Proof) -> StepKind) -> Step {
@@ -1017,7 +1017,7 @@ private struct SourceConverter {
     }
   }
 
-  func convertModule(_ module: SanyModule) -> Mule {
+  func convertModule(_ module: SourceASTModule) -> Mule {
     Mule(
       name: module.name,
       extendees: module.extendees,
@@ -1029,7 +1029,7 @@ private struct SourceConverter {
       location: getLocus(module.location))
   }
 
-  func convertUnit(_ unit: SanyModuleUnit) -> ModuleUnit {
+  func convertUnit(_ unit: SourceASTModuleUnit) -> ModuleUnit {
     switch unit {
     case .constants(let declarations, let location):
       return ModuleUnit(
@@ -1055,7 +1055,7 @@ private struct SourceConverter {
           kind: .anoninst(instance: convertInstance(instance), isLocal: instance.isLocal),
           location: locus)
       }
-      let definition = SanyDefinition(
+      let definition = SourceASTDefinition(
         name: instance.name, kind: .instance(instance), location: instance.location,
         isLocal: instance.isLocal)
       return ModuleUnit(
@@ -1113,7 +1113,7 @@ private struct SourceConverter {
 
 func createModuleConverter(
   _ pragmas: Pragmas, _ text: String, _ counter: Counter, _ isExpandingTuples: Bool
-) -> (SanyModule) -> Mule {
+) -> (SourceASTModule) -> Mule {
   let converter = SourceConverter(pragmas, text, counter, isExpandingTuples)
   return converter.convertModule
 }

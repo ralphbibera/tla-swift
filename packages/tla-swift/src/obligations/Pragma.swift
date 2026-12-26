@@ -18,7 +18,7 @@ struct OldMethod {
 
 typealias PragmaSettings = [PragmaSetting]
 
-struct SanyToken {
+struct SourceASTToken {
   var text: String
   var location: Locus?
 }
@@ -27,7 +27,7 @@ final class Pragmas {
   let file: String
   var settings: [ObjectIdentifier: [[PragmaSetting]]] = [:]
   var methods: [ObjectIdentifier: OldMethod] = [:]
-  var suppressions: [ObjectIdentifier: SanyToken] = [:]
+  var suppressions: [ObjectIdentifier: SourceASTToken] = [:]
 
   init(file: String) { self.file = file }
 }
