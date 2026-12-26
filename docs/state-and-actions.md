@@ -130,6 +130,6 @@ The translator reports Swift source errors as `path:line:column: message` and ex
 - arrays, dictionaries, tuples, optionals, enums and structs are not state types;
 - loops, `switch`, `return` in the middle of an action, division and remainder are not supported;
 - a local binding may not shadow a state variable;
-- liveness doc tags such as `@eventually` and `@fair` are rejected.
+- a function can carry only one property doc tag, and fairness tags `@fair` and `@strongFair` apply only to actions. Temporal properties are described in [Temporal properties and fairness](temporal-properties.md).
 
 See [Limits](limits.md) for the full list and for the TLA+ side of the checker.

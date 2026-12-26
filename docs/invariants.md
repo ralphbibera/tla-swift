@@ -48,5 +48,5 @@ The exit status is 12 for an invariant violation and 11 for a deadlock. A passin
 
 - Invariants cannot take parameters, because functions in the Swift subset cannot.
 - Invariants can only read `Int`, `Bool` and `String` state variables. There are no collection-valued state variables yet.
-- Liveness doc tags (`@eventually`, `@alwaysEventually`, `@eventuallyAlways`, `@fair`) are rejected with a file, line and column. Only safety invariants are checked from Swift source.
+- Invariants are safety properties. Functions tagged `/// @eventually`, `/// @alwaysEventually` or `/// @eventuallyAlways` are checked as temporal properties instead; see [Temporal properties and fairness](temporal-properties.md).
 - For TLA+ modules, invariants come from the `.cfg` file (`INVARIANT` or `INVARIANTS`). See [Checking TLA+ files](checking-tla.md).

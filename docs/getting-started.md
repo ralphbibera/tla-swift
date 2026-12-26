@@ -6,25 +6,9 @@ This page builds the package from source, checks a Swift file, reads the failure
 
 ```sh
 swift build -j 2
-.build/debug/tla --help
 ```
 
-The `--help` output lists the options the command accepts:
-
-```text
-Usage: tla file.tla|file.swift [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue]
-    [-nowarning] [-dfid depth]
-  -config     Use this configuration instead of the module's sibling .cfg file
-  -seed       Use this seed for the Randomization and RandomElement operators
-  -tool       Emit TLC tool messages
-  -deadlock   Disable deadlock checking
-  -continue   Continue after a violation
-  -nowarning  Suppress warnings
-  -dfid       Check depth first with the given maximum depth
-
-A .swift file is compiled to TLA+ and checked in memory. Swift source errors are
-reported with file, line and column.
-```
+Run `.build/debug/tla -h` to print the command's TLC-style usage text. The options covered in this guide are described in [CLI reference](cli.md).
 
 ## Write a counter that fails
 

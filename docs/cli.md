@@ -5,25 +5,14 @@ The command is `tla`. It checks a TLA+ module or a Swift source file. Everything
 ## Usage
 
 ```text
-Usage: tla file.tla|file.swift [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue]
-    [-nowarning] [-dfid depth]
-  -config     Use this configuration instead of the module's sibling .cfg file
-  -seed       Use this seed for the Randomization and RandomElement operators
-  -tool       Emit TLC tool messages
-  -deadlock   Disable deadlock checking
-  -continue   Continue after a violation
-  -nowarning  Suppress warnings
-  -dfid       Check depth first with the given maximum depth
-
-A .swift file is compiled to TLA+ and checked in memory. Swift source errors are
-reported with file, line and column.
+tla <file.tla|file.swift> [options]
 ```
 
-`-h`, `-help` and `--help` print this text and exit 0. Options may appear before or after the file argument.
+Options may appear before or after the file argument. To print help, use `-h` or `-help`; both print the TLC-style usage text and exit with status 1. `--help` is not accepted and fails as an unrecognized option. An unknown option prints `Error: Error: unrecognized option: <option>` followed by the TLC usage line and exits with status 1.
+
+The command takes one input file. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
 
 ## File arguments
-
-The command takes exactly one file:
 
 | Argument | What is checked |
 | --- | --- |
@@ -35,6 +24,8 @@ For a TLA+ module, a configuration file is required. Without `-config`, the defa
 
 ## Options
 
+These options change how the check runs:
+
 | Option | Description |
 | --- | --- |
 | `-config <file>` | Use this configuration instead of the sibling `.cfg`. A `.cfg` suffix is added when missing |
@@ -44,6 +35,31 @@ For a TLA+ module, a configuration file is required. Without `-config`, the defa
 | `-continue` | Continue after an invariant violation instead of stopping |
 | `-nowarning` | Suppress warnings |
 | `-dfid <depth>` | Check depth first, up to the given maximum depth |
+| `-dump <file>` | Write the reached states to a file |
+| `-fp <n>` | Choose the fingerprint polynomial by index |
+
+The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet; for example, the checker still runs in one process when `-workers` is passed.
+
+## Examples
+
+### Passing check
+
+```sh
+.build/debug/tla examples/swift-source/Counter.swift
+```
+
+```text
+Starting... (2026-12-26 20:51:49)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-26 20:51:49.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 6.5E-19
+7 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+```
 
 ### Depth-first example
 
@@ -54,7 +70,7 @@ The `Lamp.tla` model from [Checking TLA+ files](checking-tla.md) has two states 
 ```
 
 ```text
-Starting... (2026-12-26 20:53:42)
+Starting... (2026-12-26 21:02:30)
 Finished computing initial states: 1 states generated, with 1 of them distinct.
 Starting level 2: 1 states generated, 1 distinct states found.
 Progress: 2 states generated, 2 distinct states found.
@@ -71,16 +87,29 @@ Invariant LampOff is violated.
 @!@!@ENDMSG 2110 @!@!@
 ```
 
+### Dumping states
+
+`-dump Lamp.dump Lamp.tla` runs the check and writes the visited states to `Lamp.dump`:
+
+```text
+State 1:
+lamp = "off"
+
+State 2:
+lamp = "on"
+```
+
 ## Exit status
 
 | Status | Meaning | Example |
 | --- | --- | --- |
 | 0 | The check completed with no error | A passing Swift file or TLA+ module |
-| 1 | A command-line option has a bad value | `-dfid x` |
+| 1 | A command-line usage error | Missing input file, unknown option, `-dfid x`, `-h` |
 | 11 | Deadlock reached | A state with no outgoing action |
 | 12 | Invariant violated | A Swift `@always` function or a `.cfg` `INVARIANT` returns false |
+| 13 | Temporal property violated | A Swift `@eventually` function or a `.cfg` `PROPERTY` fails |
 | 150 | The module could not be read or had semantic errors | Missing `.tla` file, unknown operator |
 | 151 | The configuration could not be read | Missing `.cfg` file |
-| 255 | Command-line usage error or a Swift source error | Missing module argument, `Param.swift:3:16: function parameters are not supported` |
+| 255 | A Swift source error or unsupported option combination | `Param.swift:3:16: function parameters are not supported` |
 
-Errors are written to standard error and model-checking output to standard output. A malformed option value prints the TLC usage line after the error.
+Model-checking output and usage errors are printed to standard output; some read failures are written to standard error.

@@ -61,7 +61,7 @@ You need a Swift 6 toolchain. The package uses `swift-tools-version: 6.0`, decla
 git clone https://github.com/ralphbibera/tla-swift
 cd tla-swift
 swift build -j 2
-.build/debug/tla --help
+.build/debug/tla examples/swift-source/Counter.swift
 swift test
 ```
 
@@ -80,6 +80,7 @@ The package also exposes the `TLA` library product, which contains `ModelChecker
 - [Getting started](docs/getting-started.md)
 - [State and actions](docs/state-and-actions.md)
 - [Invariants](docs/invariants.md)
+- [Temporal properties and fairness](docs/temporal-properties.md)
 - [Reading a failure](docs/reading-a-failure.md)
 - [CLI reference](docs/cli.md)
 - [Checking TLA+ files](docs/checking-tla.md)
@@ -89,7 +90,7 @@ The package also exposes the `TLA` library product, which contains `ModelChecker
 
 These are the main gaps today; [docs/limits.md](docs/limits.md) has the details.
 
-- Swift source support is a small subset. Functions cannot take parameters, state variables are limited to `Int`, `Bool` and `String`, and collections, division, loops and liveness annotations are rejected.
+- Swift source support is a small subset. Functions cannot take parameters, state variables are limited to `Int`, `Bool` and `String`, and collections, division and loops are rejected. Temporal properties and fairness are supported with doc tags (`@eventually`, `@alwaysEventually`, `@eventuallyAlways`, `@fair`, `@strongFair`); see [Temporal properties](docs/temporal-properties.md).
 - Swift state variables are not bounded automatically. A model with an unguarded counter has an infinite state space and will not finish.
 - TLA+ checking covers much of the language and the bundled standard modules, but not all of it. Some recorded TLC behavior still differs or is unsupported.
 - The `tla` command implements only the options listed in [the CLI reference](docs/cli.md).
