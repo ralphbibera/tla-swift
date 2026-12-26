@@ -51,17 +51,30 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
   }
 }
 
+/// A formal action parameter and the finite set of values it ranges over.
+public struct ContractActionParameter {
+  public let name: String
+  public let domain: String
+
+  public init(_ name: String, domain: String) {
+    self.name = name
+    self.domain = domain
+  }
+}
+
 /// A guarded simultaneous assignment. Omitted variables retain their previous values.
 public struct ContractAction {
   public let name: String
+  public let parameters: [ContractActionParameter]
   public let condition: ContractExpression
   public let updates: [String: ContractExpression]
 
   public init(
-    _ name: String, when condition: ContractExpression = true,
-    updates: [String: ContractExpression]
+    _ name: String, parameters: [ContractActionParameter] = [],
+    when condition: ContractExpression = true, updates: [String: ContractExpression]
   ) {
     self.name = name
+    self.parameters = parameters
     self.condition = condition
     self.updates = updates
   }
@@ -182,14 +195,22 @@ public struct Contract {
     for fairness in fairness where !actionNames.contains(fairness.action) {
       throw ContractError.unknownAction(fairness.action)
     }
-    func render(_ expression: ContractExpression) throws -> String {
+    func render(_ expression: ContractExpression, allowing parameters: Set<String> = [])
+      throws -> String
+    {
       let references = Set(expression.references.map { reference in
         reference.hasSuffix("'") ? String(reference.dropLast()) : reference
       })
-      if let unknown = references.subtracting(variables).min() {
+      if let unknown = references.subtracting(variables).subtracting(parameters).min() {
         throw ContractError.unknownVariable(unknown)
       }
       return expression.text
+    }
+    func quantifiedCall(_ action: ContractAction) -> String {
+      guard !action.parameters.isEmpty else { return action.name }
+      let bounds = action.parameters.map { "\($0.name) \\in \($0.domain)" }
+      let args = action.parameters.map(\.name).joined(separator: ", ")
+      return "\\E " + bounds.joined(separator: ", ") + " : \(action.name)(\(args))"
     }
     let assignments = try variables.map { key -> String in
       if let domain = initialDomains[key] {
@@ -211,21 +232,48 @@ public struct Contract {
       "VARIABLES " + variables.joined(separator: ", "),
       "Init == " + assignments.joined(separator: and),
     ]
+    var stepNames: [String: String] = [:]
     for action in actions {
       if let unknown = Set(action.updates.keys).subtracting(variables).min() {
         throw ContractError.unknownVariable(unknown)
       }
-      var terms = [try render(action.condition)]
+      var parameterNames = Set<String>()
+      for parameter in action.parameters {
+        guard parameter.name.first?.isLetter == true,
+          parameter.name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
+          !Self.reserved.contains(parameter.name)
+        else { throw ContractError.invalidName(parameter.name) }
+        guard parameterNames.insert(parameter.name).inserted,
+          !declared.contains(parameter.name)
+        else { throw ContractError.duplicateName(parameter.name) }
+      }
+      var terms = [try render(action.condition, allowing: parameterNames)]
       for key in variables {
         if let value = action.updates[key] {
-          terms.append("\(key)' = \(try render(value))")
+          terms.append("\(key)' = \(try render(value, allowing: parameterNames))")
         } else {
           terms.append("UNCHANGED \(key)")
         }
       }
-      sections.append("\(action.name) == " + terms.joined(separator: and))
+      let signature =
+        action.parameters.isEmpty
+        ? action.name
+        : "\(action.name)(\(action.parameters.map(\.name).joined(separator: ", ")))"
+      sections.append("\(signature) == " + terms.joined(separator: and))
+      if !action.parameters.isEmpty {
+        var stepName = "\(action.name)Step"
+        var suffix = 2
+        while declared.contains(stepName) {
+          stepName = "\(action.name)Step\(suffix)"
+          suffix += 1
+        }
+        declared.insert(stepName)
+        stepNames[action.name] = stepName
+        sections.append("\(stepName) == \(quantifiedCall(action))")
+      }
     }
-    sections.append("Next == " + actions.map(\.name).joined(separator: " \\/ "))
+    sections.append(
+      "Next == " + actions.map(quantifiedCall).joined(separator: " \\/ "))
     var config = modelValues.map { "CONSTANT \($0) = \($0)" }
     var varsName: String?
     if properties.isEmpty && fairness.isEmpty {
@@ -249,7 +297,8 @@ public struct Contract {
       var specTerms = ["Init", "[][Next]_\(actionVars)"]
       for fairness in fairness {
         let operatorName = fairness.kind == .weak ? "WF" : "SF"
-        specTerms.append("\(operatorName)_\(actionVars)(\(fairness.action))")
+        specTerms.append(
+          "\(operatorName)_\(actionVars)(\(stepNames[fairness.action] ?? fairness.action))")
       }
       sections.append("\(specName) == " + specTerms.joined(separator: and))
       config.append("SPECIFICATION \(specName)")

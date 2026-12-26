@@ -143,8 +143,8 @@ final class SwiftSourceTests: XCTestCase {
       "import Foundation\nvar x: Int = 0\n",
       line: 1, column: 1, message: "unsupported top-level declaration 'import'")
     assertError(
-      "var x: Int = 0\nfunc step(a: Int) {}\n",
-      line: 2, column: 6, message: "function parameters are not supported yet")
+      "var x: Int = 0\nfunc step(x: Int) {}\n",
+      line: 2, column: 6, message: "parameter 'x' shadows a state variable")
     assertError(
       "var x: Int = 0\nfunc step() {\n  let y = foo()\n  x = 1\n}\n",
       line: 3, column: 7, message: "unknown function 'foo'")
@@ -470,6 +470,42 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("SF_vars(strong)"), moduleText)
     let (_, status, transcript, _) = try check(source, module: "FairnessCheck")
     XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testActionParameters() throws {
+    let passing = """
+      var count: Int = 0
+      func add(by amount: Int) {
+        if count + amount <= 3 && count + amount >= -3 { count += amount }
+      }
+      func bounded() -> Bool { return count >= -3 && count <= 3 }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "ActionParameters")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("add(amount) =="), moduleText)
+    XCTAssertTrue(
+      moduleText.contains("Next == \\E amount \\in -3..3 : add(amount)"), moduleText)
+
+    let fairSource = """
+      var count: Int = 0
+      /// @fair
+      func set(to value: Int) { count = value }
+      func nonNegative() -> Bool { return count >= 0 }
+      """
+    let fairContract = try SwiftSourceCompiler.compile(
+      source: fairSource, moduleName: "ActionParametersFair")
+    let fairModule = try fairContract.translate().module
+    XCTAssertTrue(
+      fairModule.contains("setStep == \\E value \\in -3..3 : set(value)"), fairModule)
+    XCTAssertTrue(fairModule.contains("WF_vars(setStep)"), fairModule)
+
+    let failing = """
+      var count: Int = 0
+      func add(by amount: Int) {
+        count += amount
+      }
+      """
+    XCTAssertEqual(try check(failing, module: "ActionParametersFail").1, 12)
   }
 
   private func assertError(

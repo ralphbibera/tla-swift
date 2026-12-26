@@ -4,7 +4,8 @@ import Foundation
 ///
 /// The compiler reads top-level `let`/`var` state variables with constant initial values,
 /// top-level functions and `///` doc tags. Exported functions returning `Void` (or with no
-/// return type) are actions; exported functions returning `Bool` are invariants. Functions
+/// return type) are actions and may take typed parameters; exported functions returning `Bool`
+/// are invariants. Functions
 /// declared `private` or `fileprivate` are helpers whose calls are inlined into their
 /// callers.
 ///
@@ -198,13 +199,9 @@ public enum SwiftSourceCompiler {
           }
         }
       } else if function.returnType == nil {
-        guard function.parameters.isEmpty else {
-          throw SwiftSourceError(
-            "function parameters are not supported yet", line: function.line,
-            column: function.column)
-        }
         let action = try compileAction(
-          function, statements: function.body, initialEnvironment: initialEnvironment)
+          function, statements: function.body, initialEnvironment: initialEnvironment,
+          program: program)
         actions.append(action)
         switch tagName {
         case "fair":
@@ -225,7 +222,10 @@ public enum SwiftSourceCompiler {
       "ModuleTypes", avoiding: usedNames.union(invariants.keys).union(properties.map(\.name)))
     invariants[domainName] = domainInvariant(stateDomains)
 
-    let modelValues = stateDomains.values.contains(where: { $0.contains("Null") }) ? ["Null"] : []
+    let usesNull =
+      stateDomains.values.contains(where: { $0.contains("Null") })
+      || actions.contains { action in action.parameters.contains { $0.domain.contains("Null") } }
+    let modelValues = usesNull ? ["Null"] : []
     return Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
       invariants: invariants, properties: properties, fairness: fairness,
@@ -268,9 +268,29 @@ public enum SwiftSourceCompiler {
 
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
-    initialEnvironment: Environment
+    initialEnvironment: Environment, program: SwiftSourceProgram
   ) throws -> ContractAction {
     var environment = initialEnvironment
+    var actionParameters: [ContractActionParameter] = []
+    var parameterNames = Set<String>()
+    for parameter in function.parameters {
+      guard environment.stateTypes[parameter.name] == nil else {
+        throw SwiftSourceError(
+          "parameter '\(parameter.name)' shadows a state variable", line: function.line,
+          column: function.column)
+      }
+      guard parameterNames.insert(parameter.name).inserted else {
+        throw SwiftSourceError(
+          "duplicate parameter '\(parameter.name)'", line: function.line,
+          column: function.column)
+      }
+      let parameterDomain = try domain(
+        of: parameter.type, in: program, line: function.line, column: function.column)
+      actionParameters.append(
+        ContractActionParameter(parameter.name, domain: parameterDomain))
+      environment.locals[parameter.name] = .variable(parameter.name)
+      environment.localTypes[parameter.name] = parameter.type
+    }
     var guards: [SwiftSourceExpr] = []
     try compileStatements(
       statements, environment: &environment, allowGuards: true, guards: &guards, depth: 0)
@@ -294,7 +314,8 @@ public enum SwiftSourceCompiler {
       }
     }
 
-    return ContractAction(function.name, when: condition, updates: updates)
+    return ContractAction(
+      function.name, parameters: actionParameters, when: condition, updates: updates)
   }
 
   private static func compileStatements(
