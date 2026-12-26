@@ -34,17 +34,42 @@ enum StandardModules {
     let run: Builtin
   }
 
+  private enum ParameterKind {
+    case any
+    case integer
+    case boolean
+
+    func matches(_ value: Value) -> Bool {
+      switch self {
+      case .any: return true
+      case .integer:
+        if case .integer = value { return true }
+        return false
+      case .boolean:
+        if case .bool = value { return true }
+        return false
+      }
+    }
+  }
+
   private static func wrap(_ entry: (String, Entry)) -> Builtin {
     let types = entry.1.parameters.map { "tlc2.value.impl.\($0)" }
+    let kinds = entry.1.parameters.map { parameter -> ParameterKind in
+      switch parameter {
+      case "IntValue": return .integer
+      case "IBoolValue": return .boolean
+      default: return .any
+      }
+    }
     let method =
       "public static tlc2.value.\(entry.1.result) tlc2.module.\(entry.0).\(entry.1.name)(\(types.joined(separator: ",")))"
     let run = entry.1.run
     return { arguments in
       do {
-        for (type, argument) in zip(types, arguments)
-        where type != "tlc2.value.impl.Value" && argument.javaClassName != type {
+        for index in 0..<min(kinds.count, arguments.count)
+        where !kinds[index].matches(arguments[index]) {
           throw EvaluationError(
-            "Cannot cast \(argument.javaClassName) to \(type)")
+            "Cannot cast \(arguments[index].javaClassName) to \(types[index])")
         }
         return try run(arguments)
       } catch let error as EvaluationError where !error.isFromModule {
