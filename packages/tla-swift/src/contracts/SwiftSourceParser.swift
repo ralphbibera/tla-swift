@@ -56,6 +56,30 @@ struct SwiftSourceStruct {
   let column: Int
 }
 
+struct SwiftSourceClassField {
+  let name: String
+  let declaredType: SwiftSourceType?
+  let initial: SwiftSourceExpr?
+  let line: Int
+  let column: Int
+}
+
+struct SwiftSourceClassInitializer {
+  let parameters: [SwiftSourceParameter]
+  let body: [SwiftSourceStatement]
+  let line: Int
+  let column: Int
+}
+
+struct SwiftSourceClass {
+  let name: String
+  let fields: [SwiftSourceClassField]
+  let initializers: [SwiftSourceClassInitializer]
+  let methods: [SwiftSourceFunction]
+  let line: Int
+  let column: Int
+}
+
 struct SwiftSourceStateVariable {
   let name: String
   let isMutable: Bool
@@ -87,6 +111,7 @@ struct SwiftSourceProgram {
   let functions: [SwiftSourceFunction]
   let enums: [SwiftSourceEnum]
   let structs: [SwiftSourceStruct]
+  let classes: [SwiftSourceClass]
 }
 
 struct SwiftSourceSwitchCase {
@@ -199,6 +224,7 @@ struct SwiftSourceParser {
     var functionNames = Set<String>()
     var enums: [SwiftSourceEnum] = []
     var structs: [SwiftSourceStruct] = []
+    var classes: [SwiftSourceClass] = []
     var typeNames = Set<String>()
 
     while true {
@@ -218,6 +244,9 @@ struct SwiftSourceParser {
       }
       if matchSymbol(";") { continue }
 
+      if isKeyword("final"), case .identifier("class") = peek(1).kind {
+        advance()
+      }
       var isPrivate = false
       if case .identifier(let modifier) = current.kind,
         modifier == "private" || modifier == "fileprivate"
@@ -289,13 +318,27 @@ struct SwiftSourceParser {
             column: declaration.column)
         }
         structs.append(declaration)
+      case "class":
+        if let tag = pendingTags.first {
+          throw SwiftSourceError(
+            "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
+        }
+        pendingTags.removeAll()
+        let declaration = try parseClass()
+        guard typeNames.insert(declaration.name).inserted else {
+          throw SwiftSourceError(
+            "duplicate type '\(declaration.name)'", line: declaration.line,
+            column: declaration.column)
+        }
+        classes.append(declaration)
       default:
         throw error("unsupported top-level declaration '\(keyword)'", at: current)
       }
     }
 
     return SwiftSourceProgram(
-      variables: variables, functions: functions, enums: enums, structs: structs)
+      variables: variables, functions: functions, enums: enums, structs: structs,
+      classes: classes)
   }
 
   private mutating func parseStateVariable() throws -> SwiftSourceStateVariable {
@@ -462,6 +505,123 @@ struct SwiftSourceParser {
     return SwiftSourceEnum(
       name: name, cases: cases, isSymmetric: isSymmetric, line: nameToken.line,
       column: nameToken.column)
+  }
+
+  private mutating func parseClass() throws -> SwiftSourceClass {
+    advance()
+    let (name, nameToken) = try expectIdentifier("class name")
+    if matchSymbol(":") {
+      _ = try parseTypeAnnotation("superclass")
+    }
+    try expectSymbol("{")
+    var fields: [SwiftSourceClassField] = []
+    var methods: [SwiftSourceFunction] = []
+    var initializers: [SwiftSourceClassInitializer] = []
+    var seen = Set<String>()
+    while true {
+      if matchSymbol("}") { break }
+      if matchSymbol(";") { continue }
+      if case .docComment = current.kind {
+        throw error("doc comments in classes are not supported", at: current)
+      }
+      if case .identifier(let modifier) = current.kind,
+        modifier == "private" || modifier == "fileprivate"
+      {
+        advance()
+      }
+      guard case .identifier(let keyword) = current.kind else {
+        throw error("unsupported class member \(current.kind.description)", at: current)
+      }
+      switch keyword {
+      case "var", "let":
+        advance()
+        let (fieldName, fieldToken) = try expectIdentifier("field name")
+        guard seen.insert(fieldName).inserted else {
+          throw error("duplicate class field '\(fieldName)'", at: fieldToken)
+        }
+        var declaredType: SwiftSourceType?
+        if matchSymbol(":") {
+          declaredType = try parseTypeAnnotation("field type")
+        }
+        var initial: SwiftSourceExpr?
+        if matchSymbol("=") {
+          initial = try parseExpression()
+        }
+        guard declaredType != nil || initial != nil else {
+          throw error("class field '\(fieldName)' needs a type or an initial value", at: fieldToken)
+        }
+        fields.append(
+          SwiftSourceClassField(
+            name: fieldName, declaredType: declaredType, initial: initial,
+            line: fieldToken.line, column: fieldToken.column))
+      case "init":
+        let token = advance()
+        let parameters = try parseParameterList()
+        let body = try parseBlock()
+        initializers.append(
+          SwiftSourceClassInitializer(
+            parameters: parameters, body: body, line: token.line, column: token.column))
+      case "func":
+        advance()
+        let (methodName, methodToken) = try expectIdentifier("method name")
+        let method = try parseClassMethod(name: methodName, nameToken: methodToken)
+        methods.append(method)
+      default:
+        throw error("unsupported class member '\(keyword)'", at: current)
+      }
+    }
+    return SwiftSourceClass(
+      name: name, fields: fields, initializers: initializers, methods: methods,
+      line: nameToken.line, column: nameToken.column)
+  }
+
+  private mutating func parseParameterList() throws -> [SwiftSourceParameter] {
+    try expectSymbol("(")
+    var parameters: [SwiftSourceParameter] = []
+    if !matchSymbol(")") {
+      while true {
+        let (first, firstToken) = try expectIdentifier("parameter name")
+        let label: String?
+        let parameterName: String
+        if case .identifier(let second) = current.kind {
+          advance()
+          label = first == "_" ? nil : first
+          parameterName = second
+        } else {
+          guard first != "_" else {
+            throw error("expected parameter name after '_'", at: firstToken)
+          }
+          label = first
+          parameterName = first
+        }
+        try expectSymbol(":")
+        let type = try parseTypeAnnotation("parameter type")
+        parameters.append(
+          SwiftSourceParameter(label: label, name: parameterName, type: type))
+        if matchSymbol(",") { continue }
+        try expectSymbol(")")
+        break
+      }
+    }
+    return parameters
+  }
+
+  private mutating func parseClassMethod(
+    name: String, nameToken: SwiftSourceToken
+  ) throws -> SwiftSourceFunction {
+    let parameters = try parseParameterList()
+    var returnType: SwiftSourceType?
+    if matchSymbol("->") {
+      if isKeyword("Void") {
+        advance()
+      } else {
+        returnType = try parseTypeAnnotation("return type")
+      }
+    }
+    let body = try parseBlock()
+    return SwiftSourceFunction(
+      name: name, parameters: parameters, returnType: returnType, body: body, tag: nil,
+      isPrivate: false, line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseStruct() throws -> SwiftSourceStruct {
@@ -969,7 +1129,7 @@ struct SwiftSourceParser {
         advance()
         expression = .nilLiteral
       } else {
-        if Self.keywords.contains(name)
+        if (Self.keywords.contains(name) && name != "self")
           || ["Int", "Bool", "String", "Set", "Optional", "Array", "Dictionary"].contains(name)
         {
           throw error("unexpected keyword '\(name)' in expression", at: token)

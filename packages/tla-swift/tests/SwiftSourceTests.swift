@@ -556,6 +556,51 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(failingStatus, 13, failingTranscript)
   }
 
+  func testClassInstanceStoredAsRecordStateVariable() throws {
+    let passing = """
+      final class Account {
+        var balance: Int = 2
+
+        func withdraw(amount: Int) {
+          self.balance -= amount
+        }
+      }
+
+      var account = Account()
+
+      func withdraw(amount: Int) {
+        if amount < 1 || amount > 2 { return }
+        if account.balance < amount { return }
+        account.withdraw(amount: amount)
+      }
+
+      func noOverdraft() -> Bool { return account.balance >= 0 }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "ClassPass")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("account = [balance |-> 2]"), moduleText)
+
+    let failing = """
+      final class Account {
+        var balance: Int = 2
+
+        func withdraw(amount: Int) {
+          self.balance -= amount
+        }
+      }
+
+      var account = Account()
+
+      func withdraw(amount: Int) {
+        if amount < 1 || amount > 2 { return }
+        account.withdraw(amount: amount)
+      }
+
+      func noOverdraft() -> Bool { return account.balance >= 0 }
+      """
+    XCTAssertEqual(try check(failing, module: "ClassFails").1, 12)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
