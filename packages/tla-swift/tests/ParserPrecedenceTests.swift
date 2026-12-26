@@ -1,0 +1,56 @@
+import XCTest
+@testable import TLA
+
+final class ParserPrecedenceTests: XCTestCase {
+  private func parseBody(_ expression: String) throws -> TLA.Expression {
+    let source = "---- MODULE Probe ----\nV == \(expression)\n====\n"
+    let modules = try Parser.parseFile(source)
+    let definition = modules[0].units.compactMap { unit -> DefinitionSyntax? in
+      if case .definition(let definition) = unit { return definition }
+      return nil
+    }.first!
+    guard case .expression(let body) = definition.body else {
+      throw SyntaxError(message: "Expected expression", line: 1, column: 1)
+    }
+    return body
+  }
+
+  private func assertConflict(_ expression: String, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertThrowsError(try parseBody(expression), file: file, line: line) { error in
+      XCTAssertTrue(
+        "\(error)".contains("Precedence conflict"), "Unexpected error: \(error)", file: file, line: line)
+    }
+  }
+
+  func testUnaryMinusAsApplicationArgumentParses() throws {
+    let body = try parseBody("F(-1, -x)")
+    XCTAssertEqual(body.operation, .name)
+    let arguments = body.parts[0].arguments
+    XCTAssertEqual(arguments.count, 2)
+    XCTAssertEqual(arguments[0].parts[0].name, "-.")
+    XCTAssertEqual(arguments[0].parts[0].arguments[0].operation, .numeral)
+    XCTAssertEqual(arguments[1].parts[0].name, "-.")
+    XCTAssertEqual(arguments[1].parts[0].arguments[0].parts[0].name, "x")
+  }
+
+  func testMixedSamePrecedenceOperatorsConflict() {
+    assertConflict("x + y ++ z")
+    assertConflict("x \\cup y \\cap z")
+  }
+
+  func testNegationAfterTighterInfixConflicts() {
+    assertConflict("x * -1")
+    assertConflict("x ^ -1")
+  }
+
+  func testNonfixOperatorApplicationParses() throws {
+    let body = try parseBody("\\cap({1}, {1})")
+    XCTAssertEqual(body.operation, .intersection)
+    XCTAssertEqual(body.arguments.count, 2)
+  }
+
+  func testMinusDotIsNotAnExpressionPrefix() {
+    XCTAssertThrowsError(try parseBody("-. x"))
+    XCTAssertNoThrow(try parseBody("-.(x)"))
+  }
+}

@@ -328,13 +328,11 @@ struct Parser {
       try take("_")
       return OperatorDeclaration(name: name, arity: 2, location: span(from: start))
     }
-    if token.kind == .symbol, let info = Operators.table[getPrefixName(token.text)],
-      info.fixity == .prefix
-    {
-      let name = getPrefixName(token.text)
+    let prefixName = Operators.canonical(token.text)
+    if token.kind == .symbol, let info = Operators.table[prefixName], info.fixity == .prefix {
       index += 1
       try take("_")
-      return OperatorDeclaration(name: name, arity: 1, location: span(from: start))
+      return OperatorDeclaration(name: prefixName, arity: 1, location: span(from: start))
     }
     let name = try takeIdentifier().name
     var arity = 0
@@ -375,8 +373,10 @@ struct Parser {
     var parameters: [OperatorDeclaration] = []
     var functionBounds: [Bound]?
     var name: Identifier
-    if token.kind == .symbol, Operators.table[getPrefixName(token.text)]?.fixity == .prefix {
-      name = Identifier(name: getPrefixName(token.text), location: locate(token))
+    if token.kind == .symbol, let info = Operators.table[Operators.canonical(token.text)],
+      info.fixity == .prefix
+    {
+      name = Identifier(name: Operators.canonical(token.text), location: locate(token))
       index += 1
       let parameter = try takeIdentifier()
       parameters = [
@@ -487,8 +487,7 @@ struct Parser {
           return
         } else if incoming.fixity == .infix, top.info.fixity == .infix,
           top.info.isLeftAssociative, incoming.isLeftAssociative, top.info.low == incoming.low,
-          top.info.high == incoming.high,
-          top.name == name || !["\\land", "\\lor"].contains(name)
+          top.info.high == incoming.high, top.name == name
         {
           reduce()
         } else {
@@ -500,7 +499,7 @@ struct Parser {
     }
 
     while true {
-      if !isBlocked, token.kind == .symbol || token.kind == .identifier {
+      if !isBlocked, token.kind == .symbol || token.kind == .identifier, token.text != "-." {
         let name = getPrefixName(token.text)
         if let info = Operators.table[name], info.fixity == .prefix, !isOperatorName {
           operators.append(PendingOperator(name: name, info: info, location: locate(token)))
@@ -558,6 +557,11 @@ struct Parser {
       try reduceOperators(before: info, named: name)
       operators.append(PendingOperator(name: name, info: info, location: locate(token)))
       index += 1
+      if info.low > 120, token.kind == .symbol, token.text == "-" {
+        throw SyntaxError(
+          message: "Precedence conflict between ops \(name) and -.", line: token.line,
+          column: token.column)
+      }
     }
     while !operators.isEmpty { reduce() }
     return operands[0]
@@ -587,9 +591,13 @@ struct Parser {
   private mutating func parseArgument() throws -> Expression {
     if token.kind == .symbol || ["SUBSET", "UNION", "DOMAIN", "ENABLED", "UNCHANGED"].contains(token.text) {
       let following = next
+      let afterFollowing = tokens[min(index + 2, tokens.count - 1)]
       let name = token.text == "-." ? "-." : Operators.canonical(token.text)
       let endsArgument =
-        following.kind != .symbol || [",", ")", "\\land", "/\\", "\\/", "<-"].contains(following.text)
+        [.endOfFile, .moduleEnd, .separator].contains(following.kind)
+        || [",", ")", "\\land", "/\\", "\\/", "<-"].contains(following.text)
+        || (following.kind == .identifier && Self.reserved.contains(following.text))
+        || (following.kind == .identifier && afterFollowing.text == "==")
       if Operators.table[name] != nil, !isBlocked, endsArgument,
         Operators.table[name]?.fixity != .prefix || [",", ")"].contains(following.text)
       {
@@ -780,6 +788,17 @@ struct Parser {
 
   private mutating func parseSymbol(_ start: Token) throws -> Operand {
     let name = Operators.canonical(start.text)
+    if let info = Operators.table[name], next.text == "(", start.text != "/\\",
+      start.text != "\\/"
+    {
+      index += 1
+      try take("(")
+      let arguments = try parseCommaList { try $0.parseArgument() }
+      try take(")")
+      let span = span(from: start)
+      let pending = PendingOperator(name: name, info: info, location: locate(start))
+      return Operand(expression: makeApplication(pending, arguments, span), span: span)
+    }
     switch name {
     case "\\land", "\\lor":
       return try parseJunctionList()
