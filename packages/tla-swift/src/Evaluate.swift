@@ -221,6 +221,13 @@ final class Evaluator {
       if case .string(let key) = argument, key.text == "level" {
         return .integer(Int32(traceLevel ?? 0))
       }
+      if case .string(let key) = argument, key.text == "config" {
+        return .record(
+          RecordValue(
+            names: [InternedString.get("mode")],
+            values: [.string(InternedString.get("bfs"))],
+            isNormalized: true))
+      }
     }
     if symbol.name == "Trace", expression.arguments.isEmpty,
       let prefix = tracePrefix, let variables = traceVariables

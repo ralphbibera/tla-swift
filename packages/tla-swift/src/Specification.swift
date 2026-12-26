@@ -635,9 +635,7 @@ final class Specification {
       }
       let value = try evaluator.evaluate(view.body, nil, target, nil, [])
       try value.normalizeDeeply()
-      var fingerprint = Fingerprint()
-      try fingerprint.add(value)
-      return fingerprint.value
+      return try FP64.valueFingerprint(value, polynomialIndex: polynomialIndex)
     }
     if let symmetry { return try symmetry.canonicalFingerprint(state) }
     return try state.getFingerprint(polynomialIndex: polynomialIndex)

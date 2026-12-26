@@ -455,7 +455,12 @@ final class DepthFirstChecker {
     var isNoLeaf = true
     let wasTracing = evaluator.isTracing
     evaluator.isTracing = true
-    defer { if !wasTracing { evaluator.isTracing = false } }
+    let savedLevel = evaluator.traceLevel
+    evaluator.traceLevel = depth + 1
+    defer {
+      if !wasTracing { evaluator.isTracing = false }
+      evaluator.traceLevel = savedLevel
+    }
     for action in specification.actions {
       var states: [State] = []
       do {
@@ -694,9 +699,11 @@ final class DepthFirstChecker {
     let signed = fingerprints.map { Int64(bitPattern: $0) }.sorted()
     if signed.count > 1 {
       for index in 1..<signed.count {
-        let gap =
-          UInt64(bitPattern: signed[index]) &- UInt64(bitPattern: signed[index - 1])
-        if gap <= longMax && gap < minimum { minimum = gap }
+        let (difference, overflow) = signed[index].subtractingReportingOverflow(signed[index - 1])
+        if !overflow {
+          let gap = UInt64(difference)
+          if gap <= longMax && gap < minimum { minimum = gap }
+        }
       }
     }
     var ranges: [UInt64: (min: Int64, max: Int64)] = [:]
