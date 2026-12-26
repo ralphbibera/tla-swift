@@ -20,8 +20,8 @@ extension Value {
     case (.infinite(let set), _):
       if case .infinite = other {
         if case .any = set.kind {
-          throw EvaluationError(
-            "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+          throw EvaluationError.module(
+            Code.moduleCompareValue, Value.infinite(set).printed, other.printed)
         }
         return try set.compare(other) == 0
       }
@@ -213,8 +213,8 @@ extension Value {
     case (.infinite(let set), _):
       if case .infinite = other {
         if case .any = set.kind {
-          throw EvaluationError(
-            "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+          throw EvaluationError.module(
+            Code.moduleCompareValue, Value.infinite(set).printed, other.printed)
         }
         return try set.compare(other)
       }
