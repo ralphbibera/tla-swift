@@ -1,10 +1,9 @@
-tla-swift — Modified MIT License for original contributions
+Swift port of tla-ts (https://github.com/aidenybai/tla-ts)
 
-The terms below apply to Ralph Bibera's original contributions. Material
-from tla-ts remains subject to LICENSE-tla-ts. For TLA+ standard modules
-and material from TLC and SANY, see packages/tla-swift/src/tlc/LICENSE-tlaplus.
+Modified MIT License
 
-Copyright (c) 2026 Ralph Bibera
+Copyright (c) 2026 Aiden Bai (original TypeScript implementation)
+Copyright (c) 2026 Ralph Bibera (Swift port)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -25,8 +24,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Our only modification is that the following uses require prior written
-permission from the copyright holder. To request permission, contact
-Ralph Bibera via https://github.com/ralphbibera.
+permission from the copyright holders. To request permission, contact
+aiden@million.dev for the original work and Ralph Bibera
+(https://github.com/ralphbibera) for the Swift port.
 
 1. Using the Software, its source code, or any derivative works thereof, in
    whole or in part, as training, fine-tuning, or evaluation data, or as input
@@ -36,3 +36,7 @@ Ralph Bibera via https://github.com/ralphbibera.
 2. Selling the Software, or offering it to third parties as a paid, hosted, or
    managed product or service (including any commercial API or SaaS offering)
    whose value derives entirely or substantially from the Software.
+
+The unmodified tla-ts license is in LICENSE-tla-ts. The TLA+ standard modules
+and material from TLC and SANY are under their own license, in
+packages/tla-swift/src/tlc/LICENSE-tlaplus.
