@@ -61,7 +61,6 @@ private let dumpedTraceFormats: Set<String> = [
 ]
 
 private let dumpedTraceCommunityModules: [String: (format: String, module: String)] = [
-  "tlctespec": ("tlcTESpec", "IOUtils"),
   "tlcaction": ("tlcaction", "IOUtils"),
   "cbor": ("cbor", "CBOR"),
 ]
