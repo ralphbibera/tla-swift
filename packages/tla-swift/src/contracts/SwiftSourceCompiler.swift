@@ -119,6 +119,11 @@ public enum SwiftSourceCompiler {
         function.tag == .eventually || function.tag == .alwaysEventually
         || function.tag == .eventuallyAlways
       if function.returnType == .bool || isPropertyTag {
+        if containsStateMutation(function.body) {
+          throw SwiftSourceError(
+            "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
+            line: function.line, column: function.column)
+        }
         let expression = try predicateExpression(function)
         let type = try expressionType(
           expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
@@ -178,6 +183,24 @@ public enum SwiftSourceCompiler {
     return Contract(
       name: moduleName, initial: initial, actions: actions, invariants: invariants,
       properties: properties, fairness: fairness, checksDeadlock: false)
+  }
+
+  private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .assign:
+        return true
+      case .branch(_, let thenStatements, let otherwiseStatements, _, _):
+        if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
+          return true
+        }
+      case .call:
+        return true
+      default:
+        break
+      }
+    }
+    return false
   }
 
   private static func predicateExpression(_ function: SwiftSourceFunction) throws -> SwiftSourceExpr {

@@ -225,6 +225,39 @@ final class SwiftSourceTests: XCTestCase {
       line: 3, column: 15, message: "function 'id' takes 1 argument(s), found 0")
   }
 
+
+  func testUntaggedBoolFunctionIsInvariant() throws {
+    let passing = """
+      var count: Int = 0
+      func step() {
+        if count >= 2 { return }
+        count += 1
+      }
+      func small() -> Bool { return count < 3 }
+      """
+    let (contract, status, transcript, moduleText) = try check(passing, module: "Invariant")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("small =="), moduleText)
+    let config = try contract.translate().config
+    XCTAssertTrue(config.contains("INVARIANT small"), config)
+
+    let failing = """
+      var count: Int = 0
+      func step() {
+        count += 1
+      }
+      func small() -> Bool { return count < 2 }
+      """
+    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "InvariantFails")
+    XCTAssertEqual(failingStatus, 12, failingTranscript)
+    XCTAssertTrue(failingTranscript.contains("Invariant small is violated."), failingTranscript)
+
+    assertError(
+      "var x: Int = 0\nfunc mixed() -> Bool {\n  x = 1\n  return true\n}\n",
+      line: 2, column: 6,
+      message: "returns Bool and changes state")
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
