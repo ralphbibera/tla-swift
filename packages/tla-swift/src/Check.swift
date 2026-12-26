@@ -453,6 +453,10 @@ final class Checker {
     try evaluator.forEachInitialState(
       specification.initial, variableCount: specification.module.variables.count
     ) { state in
+      if self.generatedCount > 1 && (self.generatedCount & (self.generatedCount - 1)) == 0 {
+        self.reporter.report(
+          Code.computingInitProgress, .none, [String(self.generatedCount)])
+      }
       self.generatedCount += 1
       if let coverage = self.coverage, let action = self.specification.initial.first,
         let node = self.coverageNode(.initial, action.expression)
