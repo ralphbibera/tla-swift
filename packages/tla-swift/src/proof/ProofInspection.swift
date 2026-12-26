@@ -384,7 +384,7 @@ private final class ProofSource {
             step = ProofSpan(token, tokens[stop - 1])
             let body = tokens[(cursor + 1)..<stop]
             if body.first?.text == "QED" { qedLabels.insert(String(token.text.reversed().drop { $0 == "." }.reversed())) }
-            if body.first?.text == "TAKE", let colon = active.firstIndex(of: ":") {
+            if body.first?.text == "TAKE" {
               let level = token.text.prefix { $0 != ">" } + ">"
               let label = "\(level)_a\(unitIndex + 2)"
               let cited = assumptions + [label + " "]
@@ -394,28 +394,64 @@ private final class ProofSource {
               }
               let declaration = body.count > 1
                 ? text(body[body.startIndex + 1], tokens[stop - 1]) : ""
-              if !declaration.isEmpty { assumptions.append("NEW CONSTANT " + declaration) }
-              let header = String(active[..<colon])
-              let bodyGoal = String(active[active.index(after: colon)...])
-                .trimmingCharacters(in: .whitespaces)
-              var boundNames: [String] = []
-              let withoutQuantifier = header
-                .replacingOccurrences(of: "\\A", with: "")
-                .replacingOccurrences(of: "\\E", with: "")
-                .replacingOccurrences(of: "\\forall", with: "")
-                .replacingOccurrences(of: "\\exists", with: "")
-                .trimmingCharacters(in: .whitespaces)
-              if let inRange = withoutQuantifier.range(of: "\\in") {
-                boundNames = withoutQuantifier[..<inRange.lowerBound]
-                  .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+              let declarationParts = declaration.components(separatedBy: "\\in")
+              let newNames = (declarationParts.first ?? "")
+                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+              let domainSuffix = declarationParts.count > 1
+                ? " \\in " + declarationParts.dropFirst().joined(separator: "\\in")
+                  .trimmingCharacters(in: .whitespaces) : ""
+              if domainSuffix.isEmpty {
+                for name in newNames { assumptions.append("NEW CONSTANT " + name) }
+              } else if newNames.count == 1 {
+                assumptions.append("NEW CONSTANT " + newNames[0] + domainSuffix)
               } else {
-                boundNames = withoutQuantifier.split(separator: ",")
-                  .map { $0.trimmingCharacters(in: .whitespaces) }
+                for name in newNames { assumptions.append("NEW CONSTANT " + name + domainSuffix) }
               }
-              let newNames = declaration.components(separatedBy: "\\in").first?
-                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } ?? []
-              var substituted = bodyGoal
-              for (old, new) in zip(boundNames, newNames) where !old.isEmpty && !new.isEmpty {
+              var remaining = active
+              var substitutions: [(String, String)] = []
+              var nameIndex = 0
+              while nameIndex < newNames.count {
+                let stripped = stripOuterParentheses(remaining)
+                guard stripped.hasPrefix("\\A ") || stripped.hasPrefix("\\exists ")
+                  || stripped.hasPrefix("\\forall ") || stripped.hasPrefix("\\exists ")
+                else { break }
+                let quantifierLength = stripped.hasPrefix("\\exists ") ? 8
+                  : stripped.hasPrefix("\\forall ") ? 8 : 3
+                let characters = Array(stripped)
+                var depth = 0
+                var colon: Int?
+                for (index, character) in characters.enumerated() {
+                  if "([{".contains(character) { depth += 1 }
+                  if ")]}".contains(character) { depth = max(0, depth - 1) }
+                  if depth == 0 && character == ":" { colon = index; break }
+                }
+                guard let colon else { break }
+                let header = String(characters[quantifierLength..<colon])
+                  .trimmingCharacters(in: .whitespaces)
+                let headerParts = header.components(separatedBy: "\\in")
+                var variables = headerParts[0].split(separator: ",")
+                  .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                let domain = headerParts.count > 1
+                  ? " \\in " + headerParts.dropFirst().joined(separator: "\\in")
+                    .trimmingCharacters(in: .whitespaces) : ""
+                var consumed: [String] = []
+                while nameIndex < newNames.count && !variables.isEmpty {
+                  let old = variables.removeFirst()
+                  substitutions.append((old, newNames[nameIndex]))
+                  consumed.append(old)
+                  nameIndex += 1
+                }
+                let quantifier = String(characters[0..<quantifierLength]).trimmingCharacters(in: .whitespaces)
+                let inner = String(characters[(colon + 1)...]).trimmingCharacters(in: .whitespaces)
+                if variables.isEmpty {
+                  remaining = inner
+                } else {
+                  remaining = "\(quantifier) \(variables.joined(separator: ", "))\(domain) : \(inner)"
+                }
+              }
+              var substituted = stripOuterParentheses(remaining)
+              for (old, new) in substitutions {
                 substituted = substituted.replacingOccurrences(
                   of: "\\b" + NSRegularExpression.escapedPattern(for: old) + "\\b",
                   with: new, options: .regularExpression)
@@ -873,7 +909,9 @@ private func validateReferences(
         "\(referenceSpan(source, operatorToken, selector))\nError: Operator \"\(operatorToken.text)\" not found"
       return abnormalFailure(options, "Expr.Anon: 1NUM", notes: [note])
     }
-    if selector.kind == .identifier && !labels.contains(selector.text) {
+    if selector.kind == .identifier && !labels.contains(selector.text)
+      && selector.text.first?.isUppercase != true
+    {
       let location = referenceSpan(source, operatorToken, selector)
       let notes = [
         "\(location)\nError: Could not find label \(selector.text)",
