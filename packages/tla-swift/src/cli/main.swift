@@ -575,9 +575,8 @@ private func run() -> Int32 {
         let metadir = module.deletingLastPathComponent().appendingPathComponent("states").path
         dumpPath = dumpPath.replacingOccurrences(of: "${metadir}", with: metadir)
         parsed.options.dumpPath = dumpPath
+        try? FileManager.default.createDirectory(atPath: metadir, withIntermediateDirectories: true)
       }
-      let parent = URL(fileURLWithPath: dumpPath).deletingLastPathComponent()
-      try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
       guard FileManager.default.createFile(atPath: dumpPath, contents: nil) else {
         print("Error: Unable to write to file \(dumpPath)")
         commandLineFail(
