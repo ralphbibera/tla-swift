@@ -658,7 +658,7 @@ final class Resolver {
       }
       let created = OperatorDefinition(
         name: prefix + definition.name, parameters: parameters + definition.parameters, body: body,
-        location: definition.location, module: definition.module, isLocal: isLocal)
+        location: location, module: definition.module, isLocal: isLocal)
       created.isRecursive = definition.isRecursive
       if let builtin = definition.builtin {
         let count = parameters.count
@@ -863,7 +863,7 @@ final class Resolver {
       return
     }
     guard let symbol = scope.find(name) else {
-      if arguments.isEmpty, let selected = subexpression(expression) {
+      if let selected = try selectSubexpression(expression) {
         return try adopt(selected, into: expression)
       }
       if let operation = Operation.builtins[name], arguments.isEmpty {
@@ -961,22 +961,37 @@ final class Resolver {
   }
 
 
-  private func subexpression(_ expression: Expression) -> Expression? {
-    guard expression.parts.count > 1, let part = expression.parts.last,
-      let index = Int(part.name), index > 0
-    else { return nil }
-    let base = expression.parts.dropLast().map(\.name).joined(separator: "!")
-    guard let symbol = scope.find(base), symbol.arity == 0,
-      let body = symbol.definition?.body
-    else { return nil }
-    let elements: [Expression]
-    switch body.operation {
-    case .and, .conjunctionList, .or, .disjunctionList:
-      elements = body.arguments
-    default:
+  private func selectSubexpression(_ expression: Expression) throws -> Expression? {
+    guard let selection = Subexpressions.trailingOperand(expression.parts) else { return nil }
+    let base = Expression(.name, at: expression.location)
+    base.parts = selection.base
+    let baseName = selection.base.map(\.name).joined(separator: "!")
+    if scope.find(baseName) != nil {
+      try resolveName(base)
+    } else if let inner = try selectSubexpression(base) {
+      try adopt(inner, into: base)
+      try validateValueContexts(base)
+    } else {
       return nil
     }
-    return index <= elements.count ? elements[index - 1] : nil
+    guard let symbol = base.symbol, let definition = symbol.definition,
+      !definition.isRecursive
+    else { return nil }
+    var body = definition.body
+    var substitutions = body.substitutions
+    if body.operation == .substitution {
+      body = body.arguments[0]
+    }
+    guard let selected = Subexpressions.operand(of: body, index: selection.index) else {
+      return nil
+    }
+    if !base.arguments.isEmpty, base.arguments.count == definition.parameters.count {
+      substitutions =
+        zip(definition.parameters, base.arguments).map { ($0, $1) } + substitutions
+    }
+    let wrapped = Expression(.substitution, [selected], at: selected.location)
+    wrapped.substitutions = substitutions
+    return wrapped
   }
 
   private func adopt(_ source: Expression, into target: Expression) throws {
