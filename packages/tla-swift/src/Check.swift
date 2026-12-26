@@ -19,6 +19,11 @@ public struct CheckOptions {
   public var diffTrace = false
   /// TLC's `-coverage`, in minutes. Nil disables coverage counting.
   public var coverage: Int?
+  public var isSimulation = false
+  public var simulationDepth = 100
+  public var simulationTraceCount: Int64 = Int64.max
+  public var simulationAril: Int64 = 0
+  public var simulationFile: String?
 
   public init() {}
 }
@@ -942,6 +947,13 @@ public enum ModelChecker {
       }
       reporter.report(Code.starting)
       let specification = try Specification(module: module, config: config)
+      if options.isSimulation {
+        let simulation = SimulationOptions(
+          seed: options.seed, traceDepth: options.simulationDepth,
+          traceLimit: Int(clamping: options.simulationTraceCount),
+          aril: Int(clamping: options.simulationAril), checksDeadlock: options.checksDeadlock)
+        return ExitStatus.get(for: Simulator(specification, simulation, reporter).run().errorCode)
+      }
       if let depth = options.depthFirstDepth {
         let branches = specification.temporals.count + specification.impliedTemporals.count
         if branches > 0 {
