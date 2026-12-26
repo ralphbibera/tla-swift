@@ -42,6 +42,10 @@ enum CSV {
   }
 
   static func writeRecord(_ arguments: [Value]) throws -> Value {
+    try writeRecord(BuiltinArguments(arguments))
+  }
+
+  static func writeRecord(_ arguments: BuiltinArguments) throws -> Value {
     let path = try stringArgument(arguments[3])
     let headers = try boolArgument(arguments[2])
     let delimiter = try stringArgument(arguments[1])
@@ -60,6 +64,10 @@ enum CSV {
   }
 
   static func write(_ arguments: [Value]) throws -> Value {
+    try write(BuiltinArguments(arguments))
+  }
+
+  static func write(_ arguments: BuiltinArguments) throws -> Value {
     let path = try stringArgument(arguments[2])
     let parameter = arguments[1]
     let template = try stringArgument(arguments[0])
@@ -71,6 +79,10 @@ enum CSV {
   }
 
   static func read(_ arguments: [Value]) throws -> Value {
+    try read(BuiltinArguments(arguments))
+  }
+
+  static func read(_ arguments: BuiltinArguments) throws -> Value {
     let path = try stringArgument(arguments[2])
     let delimiter = try stringArgument(arguments[1])
     let columns = try sequenceElements(arguments[0], name: "CSVRead")
@@ -94,6 +106,10 @@ enum CSV {
   }
 
   static func records(_ arguments: [Value]) throws -> Value {
+    try records(BuiltinArguments(arguments))
+  }
+
+  static func records(_ arguments: BuiltinArguments) throws -> Value {
     let path = try stringArgument(arguments[0])
     let lines = try readLines(path: path, recordsStyle: true)
     guard let count = Int32(exactly: lines.count) else {

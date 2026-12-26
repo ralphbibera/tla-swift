@@ -17,7 +17,7 @@ final class BagsTests: XCTestCase {
       XCTFail("Missing Bags operator \(name)")
       return .bool(false)
     }
-    return try builtin(arguments)
+    return try builtin(BuiltinArguments(arguments))
   }
 
   private func assertValue(

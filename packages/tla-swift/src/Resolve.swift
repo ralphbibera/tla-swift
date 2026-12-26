@@ -688,7 +688,7 @@ final class Resolver {
       created.isRecursive = definition.isRecursive
       if let builtin = definition.builtin {
         let count = parameters.count
-        created.builtin = { try builtin(Array($0.dropFirst(count))) }
+        created.builtin = { try builtin(BuiltinArguments(Array($0.dropFirst(count)))) }
       }
       let result = Symbol(
         created.name, .definition, arity: created.parameters.count, at: location)

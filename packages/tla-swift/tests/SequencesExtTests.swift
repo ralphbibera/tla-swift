@@ -463,7 +463,7 @@ final class SequencesExtTests: XCTestCase {
 
   private func seq(_ elements: Value...) -> Value { .tuple(TupleValue(elements)) }
 
-  private func operation(_ body: @escaping ([Value]) throws -> Value) -> Value {
+  private func operation(_ body: @escaping (BuiltinArguments) throws -> Value) -> Value {
     let definition = OperatorDefinition(
       name: "Test",
       parameters: [Symbol("x", .parameter, at: .unknown)],

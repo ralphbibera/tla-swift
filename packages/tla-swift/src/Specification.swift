@@ -122,7 +122,7 @@ final class Specification {
             isLocal: true)
           forwarded.isRecursive = definition.isRecursive
           if let builtin = definition.builtin {
-            forwarded.builtin = { try builtin(Array($0.dropFirst(prefix))) }
+            forwarded.builtin = { try builtin(BuiltinArguments(Array($0.dropFirst(prefix)))) }
           }
           wrapper.definition = forwarded
           symbol.replacement = .symbol(wrapper)
@@ -164,7 +164,7 @@ final class Specification {
       }
       let value =
         definition.builtin != nil
-        ? try? definition.builtin!([]) : try? evaluator.evaluate(definition.body)
+        ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
       guard let value, case .bool = value else { continue }
       try? value.normalizeDeeply()
       symbol.replacement = .value(value)

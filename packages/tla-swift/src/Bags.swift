@@ -69,7 +69,7 @@ enum Bags {
     }
   }
 
-  private static func argument(_ arguments: [Value], _ index: Int, _ name: String) throws -> Value {
+  private static func argument(_ arguments: BuiltinArguments, _ index: Int, _ name: String) throws -> Value {
     guard arguments.indices.contains(index) else {
       throw EvaluationError("\(name) expects a value as argument \(index + 1)")
     }
@@ -127,7 +127,7 @@ enum Bags {
     return nil
   }
 
-  private static func getCount(_ arguments: [Value], _ name: String) throws -> Int32? {
+  private static func getCount(_ arguments: BuiltinArguments, _ name: String) throws -> Int32? {
     let element = try argument(arguments, 0, name)
     let bag = try argument(arguments, 1, name)
     guard let function = try bag.toFunction() else {
@@ -142,17 +142,17 @@ enum Bags {
     return nil
   }
 
-  private static func emptyBagOperator(_ arguments: [Value]) throws -> Value {
+  private static func emptyBagOperator(_ arguments: BuiltinArguments) throws -> Value {
     emptyBag
   }
 
-  private static func isABag(_ arguments: [Value]) throws -> Value {
+  private static func isABag(_ arguments: BuiltinArguments) throws -> Value {
     let value = try argument(arguments, 0, "IsABag")
     guard let function = try value.toFunction() else { return .bool(false) }
     return .bool(isBag(function))
   }
 
-  private static func bagCardinality(_ arguments: [Value]) throws -> Value {
+  private static func bagCardinality(_ arguments: BuiltinArguments) throws -> Value {
     let value = try argument(arguments, 0, "BagCardinality")
     guard let function = try value.toFunction() else {
       throw EvaluationError.module(
@@ -172,16 +172,16 @@ enum Bags {
     return .integer(Int32(total))
   }
 
-  private static func bagIn(_ arguments: [Value]) throws -> Value {
+  private static func bagIn(_ arguments: BuiltinArguments) throws -> Value {
     let count = try getCount(arguments, "BagIn")
     return .bool(count.map { $0 > 0 } ?? false)
   }
 
-  private static func copiesIn(_ arguments: [Value]) throws -> Value {
+  private static func copiesIn(_ arguments: BuiltinArguments) throws -> Value {
     .integer(try getCount(arguments, "CopiesIn") ?? 0)
   }
 
-  private static func bagCup(_ arguments: [Value]) throws -> Value {
+  private static func bagCup(_ arguments: BuiltinArguments) throws -> Value {
     let leftValue = try argument(arguments, 0, "(+)")
     let rightValue = try argument(arguments, 1, "(+)")
     let leftFunction = try leftValue.toFunction()
@@ -208,7 +208,7 @@ enum Bags {
     return .function(FunctionValue(domain: keys, values: counts, isNormalized: false))
   }
 
-  private static func bagDiff(_ arguments: [Value]) throws -> Value {
+  private static func bagDiff(_ arguments: BuiltinArguments) throws -> Value {
     let leftValue = try argument(arguments, 0, "(-)")
     let rightValue = try argument(arguments, 1, "(-)")
     guard let left = try leftValue.toFunction() else {
@@ -249,7 +249,7 @@ enum Bags {
       FunctionValue(domain: keys, values: counts, isNormalized: left.isNormalized))
   }
 
-  private static func bagUnion(_ arguments: [Value]) throws -> Value {
+  private static func bagUnion(_ arguments: BuiltinArguments) throws -> Value {
     let set = try argument(arguments, 0, "BagUnion")
     guard set.isEnumerable else {
       throw EvaluationError.module(
@@ -274,7 +274,7 @@ enum Bags {
     return .function(FunctionValue(domain: keys, values: counts, isNormalized: false))
   }
 
-  private static func sqSubseteq(_ arguments: [Value]) throws -> Value {
+  private static func sqSubseteq(_ arguments: BuiltinArguments) throws -> Value {
     let leftValue = try argument(arguments, 0, "\\sqsubseteq")
     let rightValue = try argument(arguments, 1, "\\sqsubseteq")
     guard let left = try leftValue.toFunction() else {
@@ -305,7 +305,7 @@ enum Bags {
     return .bool(true)
   }
 
-  private static func bagOfAll(_ arguments: [Value]) throws -> Value {
+  private static func bagOfAll(_ arguments: BuiltinArguments) throws -> Value {
     guard arguments.indices.contains(0), case .operation(let operation) = arguments[0] else {
       throw EvaluationError.module(
         Code.moduleArgumentErrorAn, "first", "BagOfAll", "operator",
@@ -330,7 +330,7 @@ enum Bags {
     return .function(FunctionValue(domain: keys, values: counts, isNormalized: false))
   }
 
-  private static func bagToSet(_ arguments: [Value]) throws -> Value {
+  private static func bagToSet(_ arguments: BuiltinArguments) throws -> Value {
     let value = try argument(arguments, 0, "BagToSet")
     guard let function = try value.toFunction() else {
       throw EvaluationError.module(
@@ -340,7 +340,7 @@ enum Bags {
     return function.domainValue
   }
 
-  private static func setToBag(_ arguments: [Value]) throws -> Value {
+  private static func setToBag(_ arguments: BuiltinArguments) throws -> Value {
     let value = try argument(arguments, 0, "SetToBag")
     guard value.isEnumerable else {
       throw EvaluationError.module(

@@ -322,7 +322,7 @@ final class CSVTests: XCTestCase {
       XCTFail("Missing CSVWrite builtin")
       return
     }
-    XCTAssertThrowsError(try builtin([str("%d"), tuple([int(1)]), str(path)])) { error in
+    XCTAssertThrowsError(try builtin(BuiltinArguments([str("%d"), tuple([int(1)]), str(path)]))) { error in
       let message = (error as? EvaluationError)?.message ?? ""
       XCTAssertTrue(
         message.contains(
@@ -330,7 +330,7 @@ final class CSVTests: XCTestCase {
         ), message)
       XCTAssertTrue(message.contains("d != java.lang.String"), message)
     }
-    XCTAssertThrowsError(try builtin([str("%s"), int(5), str(path)])) { error in
+    XCTAssertThrowsError(try builtin(BuiltinArguments([str("%s"), int(5), str(path)]))) { error in
       let message = (error as? EvaluationError)?.message ?? ""
       XCTAssertEqual(
         message, "The argument of CSVWrite should be a sequence, but instead it is:\n5")

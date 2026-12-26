@@ -32,7 +32,67 @@ final class Symbol: Hashable {
   func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
-typealias Builtin = ([Value]) throws -> Value
+struct BuiltinArguments: RandomAccessCollection {
+  private let storage: [Value]?
+  private let first: Value?
+  private let second: Value?
+  private let third: Value?
+  private let length: Int
+
+  var startIndex: Int { 0 }
+  var endIndex: Int { length }
+
+  init() {
+    storage = nil
+    first = nil
+    second = nil
+    third = nil
+    length = 0
+  }
+
+  init(_ first: Value) {
+    storage = nil
+    self.first = first
+    second = nil
+    third = nil
+    length = 1
+  }
+
+  init(_ first: Value, _ second: Value) {
+    storage = nil
+    self.first = first
+    self.second = second
+    third = nil
+    length = 2
+  }
+
+  init(_ first: Value, _ second: Value, _ third: Value) {
+    storage = nil
+    self.first = first
+    self.second = second
+    self.third = third
+    length = 3
+  }
+
+  init(_ values: [Value]) {
+    storage = values
+    first = nil
+    second = nil
+    third = nil
+    length = values.count
+  }
+
+  subscript(index: Int) -> Value {
+    if let storage { return storage[index] }
+    switch index {
+    case 0: return first!
+    case 1: return second!
+    default: return third!
+    }
+  }
+}
+
+typealias Builtin = (BuiltinArguments) throws -> Value
 
 final class OperatorDefinition {
   let name: String

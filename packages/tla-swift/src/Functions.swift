@@ -323,6 +323,10 @@ final class OperatorValue {
   }
 
   func apply(_ arguments: [Value], control: Control) throws -> Value {
+    try apply(BuiltinArguments(arguments), control: control)
+  }
+
+  func apply(_ arguments: BuiltinArguments, control: Control) throws -> Value {
     guard arguments.count == definition.parameters.count else {
       throw EvaluationError(
         "Applying the operator \(Value.operation(self).printed) with wrong number of arguments.")

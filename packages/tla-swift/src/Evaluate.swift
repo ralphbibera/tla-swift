@@ -210,8 +210,7 @@ final class Evaluator {
     case .value(let value):
       guard case .operation(let operation) = value else { return value }
       return try operation.apply(
-        expression.arguments.map { try evaluateArgument($0, context, state, next, control) },
-        control: control)
+        builtinArguments(expression, context, state, next, control), control: control)
     case .lazy(let lazy):
       guard next != nil else {
         return try evaluate(lazy.expression, lazy.context, state, nil, control)
@@ -220,8 +219,7 @@ final class Evaluator {
     case .symbol(let found):
       guard let definition = found.definition else { break }
       if let builtin = definition.builtin {
-        return try builtin(
-          expression.arguments.map { try evaluateArgument($0, context, state, next, control) })
+        return try builtin(builtinArguments(expression, context, state, next, control))
       }
       return try evaluate(
         definition.body, bindParameters(definition, expression.arguments, context), state, next,
@@ -234,6 +232,36 @@ final class Evaluator {
     }
     throw EvaluationError(
       Code.configUndefinedOrNoOperator, [symbol.name, expression.location.description])
+  }
+
+  private func builtinArguments(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
+  ) throws -> BuiltinArguments {
+    let arguments = expression.arguments
+    switch arguments.count {
+    case 0:
+      return BuiltinArguments()
+    case 1:
+      return BuiltinArguments(
+        try evaluateArgument(arguments[0], context, state, next, control))
+    case 2:
+      let first = try evaluateArgument(arguments[0], context, state, next, control)
+      let second = try evaluateArgument(arguments[1], context, state, next, control)
+      return BuiltinArguments(first, second)
+    case 3:
+      let first = try evaluateArgument(arguments[0], context, state, next, control)
+      let second = try evaluateArgument(arguments[1], context, state, next, control)
+      let third = try evaluateArgument(arguments[2], context, state, next, control)
+      return BuiltinArguments(first, second, third)
+    default:
+      var values: [Value] = []
+      values.reserveCapacity(arguments.count)
+      for argument in arguments {
+        values.append(try evaluateArgument(argument, context, state, next, control))
+      }
+      return BuiltinArguments(values)
+    }
   }
 
   private func evaluateArgument(
