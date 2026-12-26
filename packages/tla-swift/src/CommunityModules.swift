@@ -2,7 +2,10 @@ import Foundation
 
 /// Bundled CommunityModules sources and their Java operator overrides.
 enum CommunityModules {
-  static let names: Set<String> = ["CSV"]
+  static let names: Set<String> = [
+    "Bitwise", "CSV", "FiniteSetsExt", "Folds", "Functions", "IOUtils", "SequencesExt",
+    "UndirectedGraphs",
+  ]
 
   static func read(_ name: String) -> String? {
     guard names.contains(name) else { return nil }

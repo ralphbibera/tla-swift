@@ -337,6 +337,26 @@ final class CSVTests: XCTestCase {
     }
   }
 
+  func testBundledCSVModuleRunsThroughReadModuleFallback() throws {
+    let path = temporaryPath()
+    let source = """
+      ---- MODULE CSVLoad ----
+      EXTENDS Integers, CSV
+      ASSUME CSVWrite("%1$s %2$s", <<7, "ok">>, "\(path)")
+      ====
+      """
+    var output = ""
+    let result = ModelChecker.run(
+      module: "CSVLoad", config: "", options: .init(), reporter: Reporter { output += $0 }
+    ) { name in
+      name == "CSVLoad" ? source : nil
+    }
+    XCTAssertEqual(result, 0, output)
+    XCTAssertEqual(fileText(path), "7 \"ok\"\n")
+    XCTAssertNotNil(try ModuleLoader { StandardModules.read($0) }.load("Functions"))
+    XCTAssertNotNil(try ModuleLoader { StandardModules.read($0) }.load("SequencesExt"))
+  }
+
   func testWriteFormattingErrorsMatchJavaFormat() {
     let path = temporaryPath()
     let cases: [(String, [Value], String)] = [
