@@ -12,6 +12,8 @@ public struct CheckOptions {
   public var dumpDotColorize = false
   public var dumpDotActionLabels = false
   public var dumpDotSnapshot = false
+  public var lnCheck = "default"
+  public var diffTrace = false
 
   public init() {}
 }
@@ -38,6 +40,7 @@ final class Checker {
   private var entries: [Entry] = []
   private var transitions: [[LiveStep]] = []
   private let specName: String?
+  private var liveChecker: Liveness?
   private var position = 0
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
@@ -57,20 +60,21 @@ final class Checker {
     let live: Liveness?
     do {
       live = specification.impliedTemporals.isEmpty ? nil : try Liveness(specification)
-      if let live {
-        reporter.report(Code.liveImplied, .none, [String(live.branches)])
-        if !specification.constraints.isEmpty || !specification.actionConstraints.isEmpty {
-          reporter.warn(Code.featureLivenessConstraints, [])
-        }
-      }
+      if let live { reporter.report(Code.liveImplied, .none, [String(live.branches)]) }
     } catch {
       return reportLiveError(error)
     }
+    self.liveChecker = live
+    let checking = live != nil && (options.lnCheck.lowercased() != "off" || live!.allSafety)
     if let code = checkAssumptions() { return code }
     reporter.report(Code.computingInit)
     do {
       try findInitialStates()
     } catch let stop as Stop {
+      if stop.code == Code.configUndefinedOrNoOperator {
+        reportSummary()
+        return stop.code
+      }
       return stop.code
     } catch {
       return reportInitialFailure(error)
@@ -97,11 +101,49 @@ final class Checker {
         position += 1
         level = max(level, entries[index].level)
         let before = entries.count
-        if live != nil { transitions.append([LiveStep(index, nil)]) }
         try expand(index)
         outDegrees[entries.count - before, default: 0] += 1
+        if let live, checking, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
+          var chain: [Int] = []
+          var current: Int? = index
+          while let step = current {
+            chain.append(step)
+            current = entries[step].predecessor
+          }
+          chain.reverse()
+          let states = entries.map(\.state)
+          func path(upTo end: Int) -> [LiveStep] {
+            var result = chain.prefix(end + 1).enumerated().map { offset, state in
+              LiveStep(state, offset == 0 ? nil : entries[state].action)
+            }
+            result.append(LiveStep(chain[end], nil))
+            return result
+          }
+          if let names = try live.safetyViolations(
+            path: path(upTo: chain.count - 1), loop: chain.count, states: states)
+          {
+            var earliest = chain.count - 1
+            var earliestNames = names
+            for end in 0..<earliest {
+              if let candidate = try live.safetyViolations(
+                path: path(upTo: end), loop: end + 1, states: states)
+              {
+                earliest = end
+                earliestNames = candidate
+                break
+              }
+            }
+            let witness = Liveness.Witness(
+              names: earliestNames, path: Array(path(upTo: earliest).dropLast()),
+              loop: earliest)
+            reportTemporalWitness(witness, live, safetyLike: true)
+            throw Stop(code: Code.invariantViolatedBehavior)
+          }
+        }
       }
-      if let live { result = try checkLiveness(live) }
+      if let live, checking {
+        result = try checkLiveness(live)
+      }
     } catch let stop as Stop {
       result = stop.code
     } catch {
@@ -220,6 +262,19 @@ final class Checker {
     }.joined()
   }
 
+  private func describe(
+    _ state: State, previous: State?, diff: Bool
+  ) -> String {
+    guard diff, let previous else { return describe(state) }
+    let changed = specification.module.variables.filter { variable in
+      state[variable]?.printed != previous[variable]?.printed
+    }
+    guard !changed.isEmpty else { return describe(state) }
+    return changed.map { variable in
+      "/\\ \(variable.name) = \(state[variable]?.printed ?? "null")\n"
+    }.joined()
+  }
+
   // MARK: Initial states
 
   private var failedInitialState: State?
@@ -249,10 +304,21 @@ final class Checker {
       isSeen = seen[fingerprint] != nil
       if !isSeen {
         seen[fingerprint] = entries.count
+        let index = entries.count
         entries.append(Entry(state: state, predecessor: nil, action: nil, level: 1))
+        if liveChecker != nil { transitions.append([LiveStep(index, nil)]) }
       }
     }
     guard !isSeen || forcesChecks else { return }
+    if let liveChecker {
+      do {
+        try liveChecker.evaluateInitial(state)
+      } catch let error as EvaluationError {
+        reporter.line(reporter.wrap(Code.initialState, .error, "While working on the initial state:\n\(describe(state))"))
+        reporter.report(error.code, .none, error.parameters ?? [])
+        throw Stop(code: error.code)
+      }
+    }
     for (name, action) in specification.invariants where try !holds(action, state) {
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
       writeTraceExports([(state, nil)])
@@ -368,8 +434,10 @@ final class Checker {
       specification.impliedActions, current.state, state, action, from: index,
       violation: Code.actionPropertyViolatedBehavior, failure: Code.actionPropertyEvaluationFailed)
     if newIndex != nil {
+      let added = entries.count
       entries.append(
         Entry(state: state, predecessor: index, action: action, level: current.level + 1))
+      if liveChecker != nil { transitions.append([LiveStep(added, nil)]) }
     }
     if let targetIndex {
       graphEdges.append((from: index, to: targetIndex, action: action))
@@ -449,25 +517,37 @@ final class Checker {
   }
 
   private func checkLiveness(_ live: Liveness) throws -> Int {
+    let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.allSafety
     let prefix = live.branches > 1 ? "\(live.branches) branches of " : ""
-    reporter.report(Code.checkingTemporalProperties, .none, ["complete", String(entries.count * live.branches), prefix])
     let start = Date()
+    if !safetyLike {
+      reporter.report(Code.checkingTemporalProperties, .none, ["complete", String(entries.count * live.branches), prefix])
+    }
     defer {
-      reporter.report(Code.checkingTemporalPropertiesEnd, .none, ["\(Int(-start.timeIntervalSinceNow * 1000))ms"])
+      if !safetyLike {
+        reporter.report(Code.checkingTemporalPropertiesEnd, .none, ["\(Int(-start.timeIntervalSinceNow * 1000))ms"])
+      }
     }
     let initial = entries.indices.filter { entries[$0].predecessor == nil }
     guard let witness = try live.check(entries.map(\.state), transitions, initial) else { return 0 }
+    if safetyLike {
+      reportTemporalWitness(witness, live, safetyLike: true)
+      return Code.invariantViolatedBehavior
+    }
     reporter.error(Code.temporalPropertyViolated, witness.names)
     reporter.error(Code.counterExample)
     for (index, step) in witness.path.dropLast().enumerated() {
       let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
-      reporter.report(Code.statePrint2, .state, [String(index + 1), label, describe(entries[step.state].state)])
+      let previous = index > 0 ? entries[witness.path[index - 1].state].state : nil
+      reporter.report(Code.statePrint2, .state, [String(index + 1), label, describe(entries[step.state].state, previous: previous, diff: options.diffTrace)])
     }
     if let action = witness.path.last?.action {
       reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])
     } else {
       reporter.report(Code.statePrint3, .state, [String(witness.path.count)])
-      if specification.temporals.isEmpty {
+      if specification.temporals.isEmpty,
+        witness.names.contains(where: { live.hasBox($0) })
+      {
         if let specName, let definition = specification.module.definitions.first(where: { $0.name == specName })?.definition {
           reporter.warn(Code.configNoFairnessButLiveProperty, [specName, definition.location.description])
         } else if specName == nil {
@@ -481,6 +561,23 @@ final class Checker {
       return Code.invariantViolatedBehavior
     }
     return Code.temporalPropertyViolated
+  }
+
+
+  private func reportTemporalWitness(
+    _ witness: Liveness.Witness, _ live: Liveness, safetyLike: Bool
+  ) {
+    reporter.error(Code.temporalPropertyViolated, witness.names)
+    reporter.error(Code.counterExample)
+    let steps = safetyLike ? witness.path : Array(witness.path.dropLast())
+    for (index, step) in steps.enumerated() {
+      let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      let previous = index > 0 ? entries[witness.path[index - 1].state].state : nil
+      reporter.report(
+        Code.statePrint2, .state,
+        [String(index + 1), label,
+         describe(entries[step.state].state, previous: previous, diff: options.diffTrace)])
+    }
   }
 
   private func reportIncomplete(_ state: State, _ action: Action) {

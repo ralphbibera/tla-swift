@@ -21,14 +21,70 @@ final class Liveness {
   private var violations: [Int] = []
   private var recurring: [Int: Int] = [:]
   private var safety: [Bool] = []
+  private var boxed: [Bool] = []
   private var depth = 0
   var branches: Int { violations.count }
+  var allSafety: Bool { !violations.isEmpty && safety.allSatisfy { $0 } }
+  var hasSafety: Bool { safety.contains(true) }
+
+  private func same(_ left: Expression, _ right: Expression) -> Bool {
+    guard left.operation == right.operation,
+      left.symbol === right.symbol,
+      left.text == right.text,
+      String(describing: left.value) == String(describing: right.value),
+      left.arguments.count == right.arguments.count
+    else { return false }
+    return zip(left.arguments, right.arguments).allSatisfy { same($0, $1) }
+  }
+
+
+  func evaluateInitial(_ state: State) throws {
+    for id in formulas.indices {
+      guard case .predicate(let expr, let context, _) = formulas[id],
+        spec.getLevel(expr, context) == .state
+      else { continue }
+      _ = try spec.evaluator.evaluateBoolean(expr, context, state, State(count: state.values.count)) { _ in
+        EvaluationError(Code.liveStatePredicateNonBool, [])
+      }
+    }
+  }
 
   func isSafety(_ name: String) -> Bool {
     guard let index = spec.impliedTemporals.firstIndex(where: { $0.name == name }) else {
       return false
     }
     return index < safety.count ? safety[index] : false
+  }
+
+  func hasBox(_ name: String) -> Bool {
+    guard let index = spec.impliedTemporals.firstIndex(where: { $0.name == name }) else {
+      return false
+    }
+    return index < boxed.count ? boxed[index] : false
+  }
+
+  private func containsBox(_ expr: Expression, _ context: Context?, _ depth: Int = 0) -> Bool {
+    guard depth < 96 else { return false }
+    switch expr.operation {
+    case .always, .leadsTo, .guarantees, .weakFairness, .strongFairness: return true
+    case .letIn:
+      return containsBox(expr.arguments[0], spec.evaluator.bindDefinitions(expr, context), depth + 1)
+    case .substitution:
+      return containsBox(expr.arguments[0], spec.evaluator.bindSubstitutions(expr, context), depth + 1)
+    case .apply:
+      guard let symbol = expr.symbol else { return false }
+      switch spec.evaluator.lookup(symbol, context) {
+      case .lazy(let lazy):
+        return containsBox(lazy.expression, lazy.context, depth + 1)
+      case .symbol(let found):
+        guard let def = found.definition, def.builtin == nil else { return false }
+        if def.isRecursive && def.body.operation != .ifThenElse { return false }
+        return containsBox(def.body, spec.evaluator.bindParameters(def, expr.arguments, context), depth + 1)
+      default: return false
+      }
+    default:
+      return expr.arguments.contains { containsBox($0, context, depth + 1) }
+    }
   }
 
   private func isSafety(
@@ -41,7 +97,17 @@ final class Liveness {
     switch expr.operation {
     case .always, .label, .not: return isSafety(args[0], context, depth + 1)
     case .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness: return false
-    case .and, .conjunctionList, .or, .disjunctionList, .implies: return argsSafety()
+    case .and, .conjunctionList:
+      let always = args.compactMap { argument -> Expression? in
+        argument.operation == .always ? argument.arguments[0] : nil
+      }
+      return args.allSatisfy { argument in
+        if argument.operation == .eventually {
+          return always.contains { same($0, argument.arguments[0]) }
+        }
+        return isSafety(argument, context, depth + 1)
+      }
+    case .or, .disjunctionList, .implies: return argsSafety()
     case .ifThenElse: return argsSafety()
     case .letIn:
       return isSafety(args[0], spec.evaluator.bindDefinitions(expr, context), depth + 1)
@@ -74,6 +140,7 @@ final class Liveness {
     for (_, action) in spec.impliedTemporals {
       violations.append(try compile(action.expression, action.context, true))
       safety.append(isSafety(action.expression, action.context))
+      boxed.append(containsBox(action.expression, action.context))
     }
     for root in requirements + violations { try validate(root) }
     if try requirements.contains(where: { try constant($0) == false })
@@ -322,9 +389,29 @@ final class Liveness {
     let postponed: Set<Int>
   }
 
-  func check(_ states: [State], _ steps: [[LiveStep]], _ initial: [Int]) throws -> Witness? {
+  func safetyViolations(
+    path: [LiveStep], loop: Int, states: [State]
+  ) throws -> [String]? {
+    var names: [String] = []
+    for index in violations.indices where index < safety.count && safety[index] {
+      if try truth(violations[index], path, loop, states)[0] {
+        let name = spec.impliedTemporals[index].name
+        if !names.contains(name) { names.append(name) }
+      }
+    }
+    return names.isEmpty ? nil : names
+  }
+
+  func checkSafety(_ states: [State], _ steps: [[LiveStep]], _ initial: [Int]) throws -> Witness? {
+    try check(states, steps, initial, safetyOnly: true)
+  }
+
+  func check(
+    _ states: [State], _ steps: [[LiveStep]], _ initial: [Int], safetyOnly: Bool = false
+  ) throws -> Witness? {
     var best: Witness?
     for (index, violation) in violations.enumerated() {
+      if safetyOnly && (index >= safety.count || !safety[index]) { continue }
       let roots = initial.map { Node(state: $0, obligations: requirements + [violation]) }
       var nodes = roots
       var indices = Dictionary(uniqueKeysWithValues: roots.enumerated().map { ($1, $0) })
@@ -376,13 +463,23 @@ final class Liveness {
         for edge in prefix.reversed() where edge.action != nil {
           path.append(LiveStep(nodes[edge.to].state, edge.action))
         }
-        let loop = path.count - 1
+        var loop = path.count - 1
         for edge in cycle where edge.action != nil {
           path.append(LiveStep(nodes[edge.to].state, edge.action))
         }
         if path.count == loop + 1 { path.append(LiveStep(path[loop].state, nil)) }
+        var first: [Int: Int] = [:]
+        for (index, step) in path.enumerated() {
+          if let previous = first[step.state] {
+            path = Array(path.prefix(index + 1))
+            loop = previous
+            break
+          }
+          first[step.state] = index
+        }
         var names: [String] = []
         for (other, root) in violations.enumerated() {
+          if safetyOnly && (other >= safety.count || !safety[other]) { continue }
           if try other == index || truth(root, path, loop, states)[0] {
             let name = spec.impliedTemporals[other].name
             if !names.contains(name) { names.append(name) }
@@ -422,7 +519,7 @@ final class Liveness {
         }
       }
       let start = component.min()!
-      if let best, best[0].from < start { continue }
+      if let best, best[0].from > start { continue }
       let edges = component.sorted().flatMap { graph[$0].filter { component.contains($0.to) } }
       guard let first = edges.first else { continue }
       var required = [first]

@@ -11,6 +11,8 @@ private let usage = """
     -continue   Continue after a violation
     -nowarning  Suppress warnings
     -dfid       Check depth first with the given maximum depth
+    -lncheck V  Set the liveness checking mode
+    -difftrace  Print only changed variables in traces
 
   A .swift file is compiled to TLA+ and checked in memory. Swift source errors are
   reported with file, line and column.
@@ -242,7 +244,9 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     case "-modelcheck", "-cleanup", "-gzip", "-debug", "-strictThrows", "-checkTypes",
       "-github", "-shared", "-checkDeadlock":
       break
-    case "-difftrace", "-frame", "-terse", "-view":
+    case "-difftrace":
+      state.options.diffTrace = true
+    case "-frame", "-terse", "-view":
       break
     case "-deadlock":
       state.options.checksDeadlock = false
@@ -304,7 +308,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       _ = text
     case "-lncheck":
       guard let text = take() else { throw reject("Error: expect a strategy such as final for -lncheck option.") }
-      _ = text
+      state.options.lnCheck = text
     case "-userFile":
       guard let text = take() else { throw reject("Error: need to specify the full qualified file.") }
       guard FileManager.default.createFile(atPath: text, contents: nil) else {
