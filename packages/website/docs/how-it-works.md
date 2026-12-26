@@ -1,3 +1,119 @@
-# How it works
+# How TLA-swift works
 
-Not written yet.
+TLA-swift translates Swift to a TLA+ module, then checks that module with its own Swift port of TLC. This page follows one counter through each stage and shows the generated TLA+.
+
+## The pipeline
+
+1. `tla counter.swift` reads the Swift file with the translator in `SwiftSourceCompiler`.
+2. The translator writes a TLA+ module and a TLC configuration for it in memory.
+3. The checker parses the module, computes the initial states and searches every state the actions reach.
+4. The checker prints the result in TLC's format and sets the exit code.
+
+`tla Spec.tla` starts at step 3 with your own module and configuration. `tla tlapm Module.tla` hands a TLA+ module to an installed TLAPS `tlapm`, as described at the end of this page.
+
+## From Swift to TLA+
+
+This is the counter without a guard:
+
+```swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+}
+
+func small() -> Bool { return count < 3 }
+```
+
+The top-level `var` is the variable. The function that changes it is the action, and the Boolean function is the invariant. `SwiftSourceCompiler.translate` returns this TLA+ module:
+
+```tla
+---- MODULE Counter ----
+EXTENDS Integers, Sequences, FiniteSets
+
+VARIABLES count
+
+Init == count = 0
+
+increment == TRUE /\ count' = (count + 1)
+
+Next == increment
+
+ModuleTypes == (count \in -3..3)
+
+small == (count < 3)
+
+====
+```
+
+The CLI has no option that prints this module. Use `SwiftSourceCompiler.translate` from the [API](/api), or read the file the translator accepts in [State and actions](/state-and-actions).
+
+The matching configuration is:
+
+```text
+INIT Init
+NEXT Next
+INVARIANT ModuleTypes
+INVARIANT small
+CHECK_DEADLOCK FALSE
+```
+
+`ModuleTypes` is the range the translator gives each state variable. `Int` becomes `-3..3`, `Bool` becomes `BOOLEAN`, and `String` becomes `{"", "a", "b"}`. The ranges are part of the model, so a state where `count` leaves `-3..3` is reported as a violation of `ModuleTypes`.
+
+## The generated module
+
+The translator has no JavaScript runtime and no heap. Every state variable is an ordinary TLA+ variable, and every Swift action becomes one TLA+ action. `increment` assigns `count + 1` directly; there is no interpreter operator to look up.
+
+The module has one operator per Swift function, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the module is 16 lines long.
+
+## Checking the module
+
+The checker is a port of TLC and of SANY, the TLA+ parser. A Swift run prints each stage as it starts:
+
+| Output line | Stage |
+| --- | --- |
+| `Starting... (2026-12-26 22:22:12)` | Names the time the search starts |
+| `Computing initial states...` | Evaluates the initial-state formula |
+| `Finished computing initial states: 1 distinct state generated at ...` | Reports the initial states found |
+| `Error: Invariant small is violated.` | Names the first invariant that returned `false` |
+| `4 states generated, 4 distinct states found, 0 states left on queue.` | Reports the counts when the search ends |
+| `The depth of the complete state graph search is 4.` | Reports the search depth |
+| `Model checking completed. No error has been found.` | A passing run |
+
+The checker checks each invariant on each new state. At the first failure it stops and prints the trace from the initial state:
+
+```text
+Starting... (2026-12-26 22:22:12)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-26 22:22:12.
+Error: Invariant small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <increment line 8, col 14 to line 8, col 41 of module Counter>
+count = 1
+
+State 3: <increment line 8, col 14 to line 8, col 41 of module Counter>
+count = 2
+
+State 4: <increment line 8, col 14 to line 8, col 41 of module Counter>
+count = 3
+
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+```
+
+The exit code for this run is 12. The line and column in the `State` headers point into the generated TLA+ module, not into the Swift file.
+
+The checker runs one search in one process. `-workers` is accepted for compatibility but does not start worker threads yet.
+
+## Proving a module
+
+`tla tlapm Module.tla` runs the `tlapm` program from an installed TLAPS on the TLA+ module. It does not translate or prove Swift source files; there is no `tla tlapm file.swift` path. `tla tlapm --config` prints which provers it finds on your machine.
+
+[Proving](/proving) covers the command and its limits. No stage of a check or a proof starts a JVM.
+
+## Next step
+
+[Compatibility with TLC and tlapm](/tlc-compatibility) covers how closely the ports follow the reference tools. [Benchmarks](/benchmarks) has the measured timings.
