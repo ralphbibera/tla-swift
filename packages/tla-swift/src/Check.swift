@@ -153,11 +153,19 @@ final class Checker {
     coverageNodes[kind]?[ObjectIdentifier(expression)]
   }
 
+  private func withoutCoverage<Result>(_ body: () throws -> Result) rethrows -> Result {
+    let saved = evaluator.coverage
+    evaluator.coverage = nil
+    defer { evaluator.coverage = saved }
+    return try body()
+  }
+
   /// Returns the code of the error found, or 0.
   func run() -> Int {
     let live: Liveness?
     do {
-      live = specification.impliedTemporals.isEmpty ? nil : try Liveness(specification)
+      live = specification.impliedTemporals.isEmpty
+        ? nil : try withoutCoverage { try Liveness(specification) }
       if let live { reporter.report(Code.liveImplied, .none, [String(live.branches)]) }
     } catch {
       return reportLiveError(error)
@@ -657,7 +665,11 @@ final class Checker {
       }
     }
     let initial = entries.indices.filter { entries[$0].predecessor == nil }
-    guard let witness = try live.check(entries.map(\.state), transitions, initial) else { return 0 }
+    guard
+      let witness = try withoutCoverage({
+        try live.check(entries.map(\.state), transitions, initial)
+      })
+    else { return 0 }
     if safetyLike {
       reportTemporalWitness(witness, live, safetyLike: true)
       return Code.invariantViolatedBehavior
