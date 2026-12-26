@@ -335,6 +335,10 @@ final class Checker {
   }
 
   private func checkPostconditions() -> Int? {
+    CheckSession.current.stats = TLCStats(
+      generated: generatedCount, distinct: seen.count,
+      initial: entries.filter { $0.predecessor == nil }.count, diameter: level,
+      queue: max(0, entries.count - position))
     for condition in specification.postconditions {
       let location = condition.body.location.description
       do {

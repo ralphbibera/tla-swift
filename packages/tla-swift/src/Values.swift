@@ -1,9 +1,18 @@
 import Foundation
 
+struct TLCStats {
+  var generated = 0
+  var distinct = 0
+  var initial = 0
+  var diameter = 0
+  var queue = 0
+}
+
 final class CheckSession: @unchecked Sendable {
   @TaskLocal static var current = CheckSession(reporter: Reporter { _ in })
   let reporter: Reporter
   let randomization: Randomization
+  var stats = TLCStats()
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
 

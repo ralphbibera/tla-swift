@@ -145,9 +145,21 @@ final class Specification {
   }
 
   /// Computes constant definitions once. One that fails is left to fail where it is used.
+  private func usesCheckerRuntime(_ expression: Expression) -> Bool {
+    if expression.symbol?.name == "TLCGet" { return true }
+    if expression.arguments.contains(where: usesCheckerRuntime) { return true }
+    if expression.bounds.contains(where: { $0.domain.map(usesCheckerRuntime) ?? false }) {
+      return true
+    }
+    if let other = expression.other, usesCheckerRuntime(other) { return true }
+    return false
+  }
+
   private func evaluateConstants() {
     for symbol in module.definitions where symbol.arity == 0 && symbol.replacement == nil {
-      guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant else {
+      guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant,
+        !usesCheckerRuntime(definition.body)
+      else {
         continue
       }
       let value =
