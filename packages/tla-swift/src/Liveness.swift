@@ -1,5 +1,11 @@
 import Foundation
 
+struct TemporalWitness {
+  let names: [String]
+  let path: [LiveStep]
+  let loop: Int
+}
+
 struct LiveTemporalProperty {
   let name: String
   let expression: Expression

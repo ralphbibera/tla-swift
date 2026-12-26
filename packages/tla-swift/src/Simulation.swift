@@ -193,7 +193,7 @@ final class Simulator {
   private var statistics: SimulationStatistics
   private var initEvaluationError = false
   private var visitedStates: [State] = []
-  private var live: Liveness? = nil
+  private var live: LiveLivenessChecker? = nil
   private var actionFlowActions: [ActionFlowAction] = []
   private var initActionCount = 0
   private var actionFlowStats: [Double] = []
@@ -224,9 +224,15 @@ final class Simulator {
     }
     if !specification.impliedTemporals.isEmpty || !specification.temporals.isEmpty {
       do {
-        let checker = try Liveness(specification)
+        let properties = specification.impliedTemporals.map {
+          LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
+        }
+        let temporals = specification.temporals.map {
+          LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
+        }
+        let checker = try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
         live = checker
-        reporter.report(Code.liveImplied, .none, [String(checker.branches)])
+        reporter.report(Code.liveImplied, .none, [String(checker.solutions.count)])
       } catch let error as ConfigError {
         reporter.error(error.code, error.parameters)
         return SimulationResult(errorCode: error.code, statistics: statistics, trace: [])
@@ -368,6 +374,7 @@ final class Simulator {
   private func checkLivenessTrace(_ nodes: [SimulationNode]) -> Int? {
     guard let live else { return nil }
     var states: [State] = []
+    var fingerprints: [UInt64] = []
     var indices: [UInt64: Int] = [:]
     var transitions: [[LiveStep]] = []
     var previous: Int?
@@ -380,6 +387,7 @@ final class Simulator {
         index = states.count
         indices[fingerprint] = index
         states.append(node.state)
+        fingerprints.append(fingerprint)
         transitions.append([])
       }
       if let previous {
@@ -395,7 +403,27 @@ final class Simulator {
       }
       previous = index
     }
-    guard let witness = try? live.check(states, transitions, [0]) else { return nil }
+    guard let lasso = try? live.findViolation(
+      states: states, fingerprints: fingerprints, transitions: transitions, initial: [0])
+    else { return nil }
+    let sequence = lasso.prefix + lasso.cycle
+    let names = (try? live.getViolatedProperties(
+      states: states, path: sequence, cycleStart: lasso.prefix.count)) ?? []
+    var path: [LiveStep] = []
+    var full = sequence
+    if let first = lasso.cycle.first { full.append(first) }
+    for (offset, stateIndex) in full.enumerated() {
+      if offset == 0 {
+        path.append(LiveStep(stateIndex, nil))
+      } else {
+        let previous = full[offset - 1]
+        let action = transitions[previous].first(where: {
+          $0.state == stateIndex && $0.action != nil
+        })?.action
+        path.append(LiveStep(stateIndex, action))
+      }
+    }
+    let witness = TemporalWitness(names: names, path: path, loop: lasso.prefix.count)
     reporter.error(Code.temporalPropertyViolated, witness.names)
     reporter.error(Code.counterExample)
     for (offset, step) in witness.path.dropLast().enumerated() {
