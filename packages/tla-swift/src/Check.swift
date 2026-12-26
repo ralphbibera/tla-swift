@@ -478,8 +478,14 @@ final class Checker {
     }
     var isSeen = false
     if try isInModel(state) {
-      let fingerprint = try specification.fingerprint(
-        of: state, polynomialIndex: options.fingerprintPolynomial)
+      let fingerprint: UInt64
+      do {
+        fingerprint = try specification.fingerprint(
+          of: state, polynomialIndex: options.fingerprintPolynomial)
+      } catch {
+        if evaluator.isTracing { throw error }
+        throw FingerprintFailure(error: error)
+      }
       isSeen = seen[fingerprint] != nil
       if !isSeen {
         seen[fingerprint] = entries.count
@@ -512,6 +518,26 @@ final class Checker {
   }
 
   private func reportInitialFailure(_ error: Error) -> Int {
+    if let fingerprint = error as? FingerprintFailure {
+      let underlying = fingerprint.error
+      if let evaluation = underlying as? EvaluationError, evaluation.isFromModule {
+        reporter.error(evaluation.code, evaluation.parameters ?? [])
+      } else {
+        reporter.error(Code.general, [Self.describe(underlying)])
+      }
+      evaluator.isTracing = true
+      var reason = Self.describe(underlying)
+      do {
+        try findInitialStates(forcesChecks: true)
+      } catch let retraced as EvaluationError {
+        reason = retraced.message
+      } catch {}
+      reportFingerprintTrace(reason)
+      evaluator.isTracing = false
+      generatedCount = 0
+      reportSummary()
+      return Code.fingerprintException
+    }
     if let evaluation = error as? EvaluationError, evaluation.isFromModule {
       reporter.error(Code.general)
       reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
@@ -571,7 +597,12 @@ final class Checker {
           self.reportBehavior(to: index, then: (state, action))
           throw Stop(code: Code.stateNotCompletelySpecifiedNext)
         }
-        try self.check(state, action, from: index, current)
+        do {
+          try self.check(state, action, from: index, current)
+        } catch let failure as FingerprintFailure {
+          if !isRepeat { self.generatedCount -= 1 }
+          throw failure
+        }
         return true
       }
       track(nil)
@@ -598,8 +629,14 @@ final class Checker {
     var targetIndex: Int?
     var successorFingerprint: UInt64?
     if inModel {
-      let fingerprint = try specification.fingerprint(
-        of: state, polynomialIndex: options.fingerprintPolynomial)
+      let fingerprint: UInt64
+      do {
+        fingerprint = try specification.fingerprint(
+          of: state, polynomialIndex: options.fingerprintPolynomial)
+      } catch {
+        if evaluator.isTracing { throw error }
+        throw FingerprintFailure(error: error)
+      }
       successorFingerprint = fingerprint
       isUnseen = seen[fingerprint] == nil
       if isUnseen {
@@ -688,6 +725,9 @@ final class Checker {
   }
 
   private func failToExpand(_ index: Int, _ successor: (State, Action)?, _ error: Error) throws {
+    if let fingerprint = error as? FingerprintFailure {
+      try reportFingerprintFailure(fingerprint.error, index: index, then: successor)
+    }
     guard let error = error as? EvaluationError else {
       reporter.error(Code.systemStackOverflow, [])
       reportBehavior(to: index, then: successor)
@@ -710,6 +750,40 @@ final class Checker {
     }
     reportBehavior(to: index, then: successor)
     try retrace(index, fallback: error.isFromModule ? error.code : Code.general)
+  }
+
+  private func reportFingerprintFailure(
+    _ error: Error, index: Int, then successor: (State, Action)?
+  ) throws -> Never {
+    let evaluation = error as? EvaluationError
+    if let evaluation, evaluation.isFromModule {
+      reporter.error(evaluation.code, evaluation.parameters ?? [])
+    } else {
+      reporter.error(Code.general, [Self.describe(error)])
+    }
+    reportBehavior(to: index, then: nil)
+    evaluator.isTracing = true
+    var reason = Self.describe(error)
+    do {
+      try expand(index, isRepeat: true) { _ in }
+    } catch let retraced as EvaluationError {
+      reason = retraced.message
+    } catch {}
+    reportFingerprintTrace(reason)
+    evaluator.isTracing = false
+    throw Stop(code: Code.fingerprintException)
+  }
+
+  private func reportFingerprintTrace(_ reason: String) {
+    var previous: Location?
+    var lines: [String] = []
+    for location in evaluator.trace where location != previous {
+      lines.append("\(lines.count). \(location.stackDescription)\n")
+      previous = location
+    }
+    reporter.error(
+      Code.fingerprintException,
+      [lines.isEmpty ? "    The error call stack is empty.\n" : lines.joined() + "\n", reason])
   }
 
   /// Expands a state again to report the expressions around its error.

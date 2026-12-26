@@ -124,15 +124,17 @@ final class LambdaFunction {
   let bounds: [Bound]
   let domains: [Value]
   let closure: Closure
+  let location: Location?
   private(set) var updates: [Update] = []
   private(set) var converted: FunctionValue?
   /// The context of the body, which for a recursive function also binds its own name.
   private(set) var context: Context?
 
-  init(bounds: [Bound], domains: [Value], closure: Closure) {
+  init(bounds: [Bound], domains: [Value], closure: Closure, location: Location? = nil) {
     self.bounds = bounds
     self.domains = domains
     self.closure = closure
+    self.location = location
     context = closure.context
   }
 
@@ -141,7 +143,7 @@ final class LambdaFunction {
   }
 
   func adding(_ update: Update) -> LambdaFunction {
-    let copy = LambdaFunction(bounds: bounds, domains: domains, closure: closure)
+    let copy = LambdaFunction(bounds: bounds, domains: domains, closure: closure, location: location)
     copy.context = context
     copy.updates = updates + [update]
     return copy
@@ -295,6 +297,9 @@ final class LambdaFunction {
   private func evaluateBase(_ argument: Value) throws -> Value {
     guard let context = try bind(argument, isStrict: true) else {
       throw EvaluationError("The value \(argument) is not in the function's domain.")
+    }
+    if let location {
+      return try closure.evaluator.nest(location) { try closure.evaluate(in: context) }
     }
     return try closure.evaluate(in: context)
   }

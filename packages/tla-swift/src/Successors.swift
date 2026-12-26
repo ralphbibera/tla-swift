@@ -74,7 +74,9 @@ private final class Solver {
     self.emit = emit
   }
 
-  private var control: Control { mode == .enabled ? .enabled : [] }
+  private var control: Control {
+    mode == .enabled ? .enabled : mode == .next ? .keepsLazy : []
+  }
   private var state: State? { mode == .initial ? solution : current }
   private var next: State? { mode == .initial ? nil : solution }
 
@@ -369,8 +371,13 @@ private final class Solver {
   private func solveFunctionApply(
     _ formula: Expression, _ context: Context?, _ pending: PendingFormula?
   ) throws -> Bool {
-    let function = try evaluate(
-      formula.arguments[0], context, mode == .initial ? [] : .keepsLazy)
+    let function: Value
+    do {
+      function = try evaluate(
+        formula.arguments[0], context, mode == .initial ? [] : .keepsLazy)
+    } catch {
+      throw FingerprintFailure(error: error)
+    }
     guard function.isFunctionLike else {
       throw EvaluationError(
         "In computing \(mode.rawValue), a non-function (\(function.kindDescription)) was applied as a function.\n\(formula.location)"
@@ -384,10 +391,22 @@ private final class Solver {
       if match.replacement == nil, match.suffixes.isEmpty,
         let extended = try lambda.bind(argument, isStrict: true)
       {
-        return try solve(lambda.closure.body, extended, pending)
+        do {
+          return try solve(lambda.closure.body, extended, pending)
+        } catch {
+          throw FingerprintFailure(error: error)
+        }
       }
     }
-    let result = try function.apply(argument, control: control)
+    let result: Value
+    do {
+      result = try evaluator.nest(formula.arguments[0].location) {
+        try function.apply(argument, control: control)
+      }
+    } catch {
+      if function.isFunctionLike { throw FingerprintFailure(error: error) }
+      throw error
+    }
     guard case .bool(let isTrue) = result else {
       if mode == .enabled {
         throw EvaluationError(

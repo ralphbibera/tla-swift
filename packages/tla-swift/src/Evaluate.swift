@@ -446,7 +446,8 @@ final class Evaluator {
       }
       let lambda = LambdaFunction(
         bounds: expression.bounds, domains: domains,
-        closure: Closure(self, arguments[0], context, state, next, control))
+        closure: Closure(self, arguments[0], context, state, next, control),
+        location: expression.location)
       if expression.operation == .recursiveFunction {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)

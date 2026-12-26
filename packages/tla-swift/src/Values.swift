@@ -179,6 +179,10 @@ extension Value {
   var printed: String { PrettyPrinter.format(description) }
 }
 
+struct FingerprintFailure: Error {
+  let error: Error
+}
+
 struct EvaluationError: Error {
   let code: Int
   let parameters: [String]?
