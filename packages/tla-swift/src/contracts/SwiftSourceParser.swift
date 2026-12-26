@@ -46,21 +46,12 @@ struct SwiftSourceParameter {
   let type: SwiftSourceType
 }
 
-enum SwiftSourceFunctionTag: Equatable {
-  case always
-  case eventually
-  case alwaysEventually
-  case eventuallyAlways
-  case weakFair
-  case strongFair
-}
-
 struct SwiftSourceFunction {
   let name: String
   let parameters: [SwiftSourceParameter]
   let returnType: SwiftSourceType?
   let body: [SwiftSourceStatement]
-  let tag: SwiftSourceFunctionTag?
+  let tag: SwiftSourceTag?
   let isPrivate: Bool
   let line: Int
   let column: Int
@@ -84,16 +75,7 @@ indirect enum SwiftSourceStatement {
   case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
 }
 
-private struct SwiftSourceDocTag {
-  let name: String
-  let line: Int
-  let column: Int
-}
-
 struct SwiftSourceParser {
-  private static let knownTags: Set<String> = [
-    "always", "eventually", "alwaysEventually", "eventuallyAlways", "fair", "strongFair",
-  ]
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
   private static let divisionOperators: Set<String> = ["/", "%", "/=", "%="]
   private static let keywords: Set<String> = [
@@ -105,7 +87,7 @@ struct SwiftSourceParser {
 
   private let tokens: [SwiftSourceToken]
   private var index = 0
-  private var pendingTags: [SwiftSourceDocTag] = []
+  private var pendingTags: [SwiftSourceTag] = []
 
   init(tokens: [SwiftSourceToken]) {
     self.tokens = tokens
@@ -170,7 +152,8 @@ struct SwiftSourceParser {
     while true {
       if case .docComment(let content) = current.kind {
         pendingTags.append(
-          contentsOf: try parseTags(content, line: current.line, column: current.column))
+          contentsOf: try SwiftSourceTags.parse(
+            content, line: current.line, column: current.column))
         advance()
         continue
       }
@@ -273,7 +256,7 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseFunction(
-    tag: SwiftSourceDocTag?, isPrivate: Bool
+    tag: SwiftSourceTag?, isPrivate: Bool
   ) throws -> SwiftSourceFunction {
     advance()
     let (name, nameToken) = try expectIdentifier("function name")
@@ -325,48 +308,22 @@ struct SwiftSourceParser {
   }
 
   private func validateTag(
-    _ tag: SwiftSourceDocTag?, isPredicate: Bool
-  ) throws -> SwiftSourceFunctionTag? {
+    _ tag: SwiftSourceTag?, isPredicate: Bool
+  ) throws -> SwiftSourceTag? {
     guard let tag else { return nil }
     switch tag.name {
-    case "always":
+    case "always", "eventually", "alwaysEventually", "eventuallyAlways":
       guard isPredicate else {
         throw SwiftSourceError(
-          "@always requires a function returning Bool", line: tag.line, column: tag.column)
+          "@\(tag.name) requires a function returning Bool", line: tag.line, column: tag.column)
       }
-      return .always
-    case "eventually":
-      guard isPredicate else {
-        throw SwiftSourceError(
-          "@eventually requires a function returning Bool", line: tag.line, column: tag.column)
-      }
-      return .eventually
-    case "alwaysEventually":
-      guard isPredicate else {
-        throw SwiftSourceError(
-          "@alwaysEventually requires a function returning Bool", line: tag.line,
-          column: tag.column)
-      }
-      return .alwaysEventually
-    case "eventuallyAlways":
-      guard isPredicate else {
-        throw SwiftSourceError(
-          "@eventuallyAlways requires a function returning Bool", line: tag.line,
-          column: tag.column)
-      }
-      return .eventuallyAlways
-    case "fair":
+      return tag
+    case "fair", "strongFair":
       guard !isPredicate else {
         throw SwiftSourceError(
-          "@fair applies only to an action function", line: tag.line, column: tag.column)
+          "@\(tag.name) applies only to an action function", line: tag.line, column: tag.column)
       }
-      return .weakFair
-    case "strongFair":
-      guard !isPredicate else {
-        throw SwiftSourceError(
-          "@strongFair applies only to an action function", line: tag.line, column: tag.column)
-      }
-      return .strongFair
+      return tag
     default:
       throw SwiftSourceError(
         "unsupported doc tag @\(tag.name)", line: tag.line, column: tag.column)
@@ -495,50 +452,7 @@ struct SwiftSourceParser {
     return .guardCondition(condition, line: keyword.line, column: keyword.column)
   }
 
-  private mutating func parseTags(
-    _ content: String, line startLine: Int, column startColumn: Int
-  ) throws -> [SwiftSourceDocTag] {
-    var tags: [SwiftSourceDocTag] = []
-    for (offset, rawLine) in content.split(separator: "\n", omittingEmptySubsequences: false)
-      .enumerated()
-    {
-      let lineNumber = startLine + offset
-      let leading = rawLine.prefix { $0 == " " || $0 == "\t" }.count
-      let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-      guard trimmed.hasPrefix("@") else { continue }
-      let tagColumn = (offset == 0 ? startColumn + 4 + leading : leading + 1)
-      let characters = Array(trimmed)
-      var position = 1
-      var name = ""
-      while position < characters.count,
-        Self.isTagNameCharacter(characters[position])
-      {
-        name.append(characters[position])
-        position += 1
-      }
-      guard !name.isEmpty else {
-        throw SwiftSourceError("malformed doc tag", line: lineNumber, column: tagColumn)
-      }
-      guard Self.knownTags.contains(name) else {
-        throw SwiftSourceError(
-          "unsupported doc tag @\(name)", line: lineNumber, column: tagColumn)
-      }
-      let argument = String(characters[position...]).trimmingCharacters(in: .whitespaces)
-      guard argument.isEmpty else {
-        throw SwiftSourceError(
-          "doc tag @\(name) takes no argument", line: lineNumber, column: tagColumn)
-      }
-      tags.append(SwiftSourceDocTag(name: name, line: lineNumber, column: tagColumn))
-    }
-    return tags
-  }
-
-  private static func isTagNameCharacter(_ character: Character) -> Bool {
-    character == "_" || character == "." || character == "-"
-      || (character.isASCII && (character.isLetter || character.isNumber))
-  }
-
-  private mutating func consumePendingTags() throws -> SwiftSourceDocTag? {
+  private mutating func consumePendingTags() throws -> SwiftSourceTag? {
     let tags = pendingTags
     pendingTags.removeAll()
     guard tags.count <= 1 else {

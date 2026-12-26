@@ -126,9 +126,10 @@ public enum SwiftSourceCompiler {
     var usedNames = variableNames
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
+      let tagName = function.tag?.name
       let isPropertyTag =
-        function.tag == .eventually || function.tag == .alwaysEventually
-        || function.tag == .eventuallyAlways
+        tagName == "eventually" || tagName == "alwaysEventually"
+        || tagName == "eventuallyAlways"
       if function.returnType == .bool || isPropertyTag {
         if containsStateMutation(function.body) {
           throw SwiftSourceError(
@@ -148,15 +149,15 @@ public enum SwiftSourceCompiler {
         var environment = initialEnvironment
         let resolved = try resolve(
           expression, in: &environment, line: function.line, column: function.column)
-        switch function.tag {
-        case .eventually:
+        switch tagName {
+        case "eventually":
           properties.append(
             ContractProperty(function.name, temporal: .eventually, condition: resolved.contract()))
-        case .alwaysEventually:
+        case "alwaysEventually":
           properties.append(
             ContractProperty(
               function.name, temporal: .alwaysEventually, condition: resolved.contract()))
-        case .eventuallyAlways:
+        case "eventuallyAlways":
           properties.append(
             ContractProperty(
               function.name, temporal: .eventuallyAlways, condition: resolved.contract()))
@@ -172,10 +173,10 @@ public enum SwiftSourceCompiler {
         let action = try compileAction(
           function, statements: function.body, initialEnvironment: initialEnvironment)
         actions.append(action)
-        switch function.tag {
-        case .weakFair:
+        switch tagName {
+        case "fair":
           fairness.append(ContractFairness(function.name, kind: .weak))
-        case .strongFair:
+        case "strongFair":
           fairness.append(ContractFairness(function.name, kind: .strong))
         default:
           break

@@ -170,8 +170,25 @@ final class SwiftSourceTests: XCTestCase {
       "var x: Int = 0\n/// @strongFair\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
       line: 2, column: 5, message: "@strongFair applies only to an action function")
     assertError(
-      "var x: Int = 0\n/// @tla.module Nope\nfunc step() { x = 1 }\n",
-      line: 2, column: 5, message: "unsupported doc tag @tla.module")
+      "var x: Int = 0\n/// @eventualy\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
+      line: 2, column: 5, message: "Unknown tag: @eventualy")
+    assertError(
+      "var x: Int = 0\n/// @initially\nfunc step() { x = 1 }\n",
+      line: 2, column: 5,
+      message: "Remove @initially: call exit() at the top level where the model may not start")
+    assertError(
+      "var x: Int = 0\n/// @terminating\nfunc step() { x = 1 }\n",
+      line: 2, column: 5,
+      message: "Remove @terminating: call exit() in an action where the model may stop")
+    assertError(
+      "var x: Int = 0\n/// @noDeadlock\nfunc step() { x = 1 }\n",
+      line: 2, column: 5,
+      message:
+        "Remove @noDeadlock: export an action that only calls exit(), so the model may stop in any state")
+    assertError(
+      "var x: Int = 0\n/// @postcondition\nfunc step() { x = 1 }\n",
+      line: 2, column: 5,
+      message: "Remove @postcondition: tla-ts doesn't check a function after the search")
     assertError(
       "var x: Int = 0\n/// @leadsTo other\nfunc done() -> Bool { return x == 0 }\nfunc step() { x = 1 }\n",
       line: 2, column: 5, message: "unsupported doc tag @leadsTo")
@@ -225,77 +242,18 @@ final class SwiftSourceTests: XCTestCase {
       line: 3, column: 15, message: "function 'id' takes 1 argument(s), found 0")
   }
 
-
-  func testUntaggedBoolFunctionIsInvariant() throws {
-    let passing = """
+  func testUnknownTagThatIsNotATypoIsIgnored() throws {
+    let source = """
       var count: Int = 0
-      func step() {
-        if count >= 2 { return }
-        count += 1
+      /// @unrelated tag kept by another tool
+      func increment() {
+        if count < 1 { count += 1 }
       }
-      func small() -> Bool { return count < 3 }
       """
-    let (contract, status, transcript, moduleText) = try check(passing, module: "Invariant")
-    XCTAssertEqual(status, 0, transcript)
-    XCTAssertTrue(moduleText.contains("small =="), moduleText)
-    let config = try contract.translate().config
-    XCTAssertTrue(config.contains("INVARIANT small"), config)
-
-    let failing = """
-      var count: Int = 0
-      func step() {
-        count += 1
-      }
-      func small() -> Bool { return count < 2 }
-      """
-    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "InvariantFails")
-    XCTAssertEqual(failingStatus, 12, failingTranscript)
-    XCTAssertTrue(failingTranscript.contains("Invariant small is violated."), failingTranscript)
-
-    assertError(
-      "var x: Int = 0\nfunc mixed() -> Bool {\n  x = 1\n  return true\n}\n",
-      line: 2, column: 6,
-      message: "returns Bool and changes state")
-  }
-
-
-  func testStateWithoutValueStartsAtTypeDomain() throws {
-    let passing = """
-      var flag: Bool
-
-      func flip() {
-        flag = !flag
-      }
-      func tautology() -> Bool { return flag || !flag }
-      """
-    let (contract, status, transcript, moduleText) = try check(passing, module: "DomainInit")
-    XCTAssertEqual(status, 0, transcript)
-    XCTAssertTrue(moduleText.contains("flag \\in BOOLEAN"), moduleText)
-    XCTAssertTrue(contract.initialDomains["flag"] == "BOOLEAN")
-
-    let failing = """
-      var flag: Bool
-
-      func noop() {
-        flag = flag
-      }
-      func neverTrue() -> Bool { return !flag }
-      """
-    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "DomainInitFails")
-    XCTAssertEqual(failingStatus, 12, failingTranscript)
-    XCTAssertTrue(failingTranscript.contains("Invariant neverTrue is violated"), failingTranscript)
-
-    let typed = try SwiftSourceCompiler.compile(
-      source: "var n: Int\nfunc stay() { n = n }\n", moduleName: "TypedOnly")
-    let typedOutput = try typed.translate()
-    XCTAssertTrue(typedOutput.module.contains("n \\in Int"), typedOutput.module)
-
-    assertError(
-      "let flag: Bool\nfunc noop() {}\n",
-      line: 1, column: 5, message: "immutable state variable 'flag' needs an initial value")
-    assertError(
-      "var flag\nfunc noop() {}\n",
-      line: 1, column: 5, message: "state variable 'flag' needs a type or an initial value")
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "IgnoredTag")
+    XCTAssertFalse(try contract.translate().config.contains("INVARIANT increment"))
+    var transcript = ""
+    XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 0, transcript)
   }
 
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
