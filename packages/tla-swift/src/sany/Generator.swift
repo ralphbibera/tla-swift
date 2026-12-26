@@ -211,7 +211,7 @@ func generateSanySpecification(
         processTheorem(generation, unit.theorem!)
       case .use:
         checkRecursiveSection(generation, unit.use!.location, "A USE or HIDE")
-        currentModule.topLevel.append(generateUseOrHide(generation, unit.use!))
+        currentModule.topLevel.append(.useOrHide(generateUseOrHide(generation, unit.use!)))
       case .module:
         let inner = generateModule(
           unit.module!, file, currentModule,
