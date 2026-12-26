@@ -198,7 +198,7 @@ final class Checker {
     }
     var isSeen = false
     if try isInModel(state) {
-      let fingerprint = try state.getFingerprint()
+      let fingerprint = try specification.fingerprint(of: state)
       isSeen = seen[fingerprint] != nil
       if !isSeen {
         seen[fingerprint] = entries.count
@@ -290,7 +290,7 @@ final class Checker {
       }
     var newIndex: Int?
     if isInModel {
-      let fingerprint = try state.getFingerprint()
+      let fingerprint = try specification.fingerprint(of: state)
       isUnseen = seen[fingerprint] == nil
       if isUnseen {
         newIndex = entries.count

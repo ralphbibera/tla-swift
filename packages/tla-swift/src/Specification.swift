@@ -16,6 +16,7 @@ final class Specification {
   private(set) var constraints: [OperatorDefinition] = []
   private(set) var actionConstraints: [OperatorDefinition] = []
   private(set) var postconditions: [OperatorDefinition] = []
+  private(set) var symmetry: SymmetryGroup?
   private var specification: OperatorDefinition?
   private var symbols: [String: Symbol] = [:]
 
@@ -276,6 +277,36 @@ final class Specification {
       try find("post condition", $0)
     }
     if let next { actions = evaluator.splitActions(next.expression, next.context, next.definition) }
+    if let name = config["SYMMETRY"] { try applySymmetry(name) }
+  }
+
+  private func applySymmetry(_ name: String) throws {
+    guard let symbol = symbols[name] else {
+      throw ConfigError(Code.configSpecifiedNotDefined, "symmetry function", name)
+    }
+    guard symbol.kind == .definition, let definition = symbol.definition else {
+      throw ConfigError(
+        Code.general, "The symmetry function \(name) must specify a set of permutations.")
+    }
+    let value: Value
+    do {
+      value = try evaluator.evaluate(definition.body)
+    } catch let error as EvaluationError {
+      throw ConfigError(Code.general, error.message)
+    }
+    do {
+      symmetry = try SymmetryGroup(symmetrySet: value)
+    } catch let error as EvaluationError {
+      throw ConfigError(Code.general, error.message)
+    }
+    if !temporals.isEmpty || !impliedTemporals.isEmpty {
+      EvaluationError.reporter.warn(Code.featureUnsupportedLivenessSymmetry, [])
+    }
+  }
+
+  func fingerprint(of state: State) throws -> UInt64 {
+    if let symmetry { return try symmetry.canonicalFingerprint(state) }
+    return try state.getFingerprint()
   }
 
   private enum Unfolded {
