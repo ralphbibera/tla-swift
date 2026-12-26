@@ -350,6 +350,15 @@ final class Specification {
         EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
         continue
       }
+      if getLevel(definition.body, nil) == .constant,
+        case .bool(let isTrue) = try evaluator.evaluate(definition.body, nil, nil, nil, [])
+      {
+        if isTrue {
+          EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
+          continue
+        }
+        throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
+      }
       guard getLevel(definition.body, nil) <= .state else {
         throw ConfigError(Code.invariantViolatedLevel, name, "")
       }

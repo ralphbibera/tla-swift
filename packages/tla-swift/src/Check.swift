@@ -721,12 +721,12 @@ final class Checker {
   private func describeChecked(
     _ state: State, _ next: State? = nil, previous: [(String, Value)]? = nil
   ) throws -> (text: String, fields: [(String, Value)]?) {
-    if options.useView, let view = specification.view,
-      let value = try? evaluator.evaluate(view.body, nil, state, nil, [])
-    {
-      return (value.printed + "\n", nil)
-    }
     guard let output = try aliasOutput(state, next) else {
+      if options.useView, let view = specification.view,
+        let value = try? evaluator.evaluate(view.body, nil, state, nil, [])
+      {
+        return (value.printed + "\n", nil)
+      }
       return (describeBase(state), nil)
     }
     if let format = output.format {
