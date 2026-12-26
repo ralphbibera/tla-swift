@@ -350,7 +350,7 @@ extension Value {
     case .bigUnion(let set):
       guard set.base.isEnumerable else {
         throw EvaluationError(
-          "Attempted to check if the nonenumerable set:\n\(printed)\nis a finite set.")
+          "Attempted to check if the nonenumerable set:\nUNION(\(set.base.printed))\nis a finite set.")
       }
       for member in try set.base.enumerate() where try !member.isFinite() { return false }
       return true
@@ -473,7 +473,7 @@ extension Value {
     case .bigUnion(let set):
       guard set.base.isEnumerable else {
         throw EvaluationError(
-          "Attempted to check if:\n \(element.printed)\nis an element of the non-enumerable set:\n \(printed)"
+          "Attempted to check if:\n \(element.printed)\nis an element of the non-enumerable set:\n UNION(\(set.base.printed))"
         )
       }
       return try !set.base.forEachElement { try !$0.contains(element) }
@@ -578,7 +578,8 @@ extension Value {
     case .bigUnion(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       guard set.base.isEnumerable else {
-        throw EvaluationError("Attempted to enumerate the nonenumerable set:\n\(printed)")
+        throw EvaluationError(
+          "Attempted to enumerate the nonenumerable set:\nUNION(\(set.base.printed))")
       }
       var isFirst = true
       return try set.base.forEachElement { member in
@@ -586,7 +587,7 @@ extension Value {
           throw EvaluationError(
             isFirst
               ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
-              : "Attempted to enumerate the nonenumerable set:\n\(member.printed)\nwhen enumerating:\n\(printed)"
+              : "Attempted to enumerate the nonenumerable set:\n\(member.printed)\nwhen enumerating:\nUNION(\(set.base.printed))"
           )
         }
         isFirst = false
