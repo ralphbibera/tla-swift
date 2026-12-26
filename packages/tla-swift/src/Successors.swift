@@ -351,6 +351,11 @@ private final class Solver {
       switch evaluator.lookup(symbol, context) {
       case .symbol(let found):
         if let definition = found.definition, definition.builtin == nil {
+          if definition.parameters.isEmpty, definition.body.level == .constant {
+            let value = try evaluate(formula, context)
+            adjustConditionCount(formula, value)
+            return try check(value, formula, pending)
+          }
           return try solve(
             definition.body,
             evaluator.bindParameters(definition, formula.arguments, context), pending)

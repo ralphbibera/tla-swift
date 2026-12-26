@@ -103,13 +103,15 @@ final class Evaluator {
     case .label:
       return findVariable(expression.arguments[0], context, stopsAtBranch: stopsAtBranch)
     case .apply:
-      guard let symbol = expression.symbol, symbol.arity == 0 else { return nil }
+      guard let symbol = expression.symbol else { return nil }
       switch lookup(symbol, context, stopsAtBranch: stopsAtBranch) {
       case .lazy(let lazy):
         return findVariable(lazy.expression, lazy.context, stopsAtBranch: stopsAtBranch)
       case .symbol(let found):
         guard let definition = found.definition, !definition.isRecursive else { return nil }
-        return findVariable(definition.body, context, stopsAtBranch: stopsAtBranch)
+        return findVariable(
+          definition.body, bindParameters(definition, expression.arguments, context),
+          stopsAtBranch: stopsAtBranch)
       case .value: return nil
       case nil: return symbol.kind == .variable ? symbol : nil
       }

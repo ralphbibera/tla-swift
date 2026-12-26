@@ -265,8 +265,14 @@ final class Checker {
         position += 1
         level = max(level, entries[index].level)
         let before = entries.count
-        try expand(index)
-        outDegrees[entries.count - before, default: 0] += 1
+        let seenBefore = seen.count
+        do {
+          try expand(index)
+          outDegrees[entries.count - before, default: 0] += 1
+        } catch {
+          outDegrees[seen.count - seenBefore, default: 0] += 1
+          throw error
+        }
         if let live, checking, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
           var chain: [Int] = []
           var current: Int? = index
@@ -335,7 +341,9 @@ final class Checker {
       reportSuccess()
     } else {
       reportCoverage()
-      reportSummary()
+      reportSummary(
+        reportsOutdegree: options.continuesAfterViolation
+          && result == Code.invariantEvaluationFailed)
     }
     writeTraceSpecOutput()
     return result
@@ -643,7 +651,7 @@ final class Checker {
         let index = entries.count
         entries.append(
           Entry(state: state, predecessor: nil, action: nil, level: 1, fingerprint: fingerprint))
-        if liveChecker != nil { transitions.append([LiveStep(index, nil)]) }
+        if liveChecker != nil { transitions.append([]) }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
       }
     }
@@ -726,6 +734,9 @@ final class Checker {
     var successor: (State, Action)?
     do {
       try expand(index, isRepeat: false) { successor = $0 }
+      if liveChecker != nil, transitions[index].isEmpty {
+        transitions[index].append(LiveStep(index, nil))
+      }
     } catch let stop as Stop {
       throw stop
     } catch {
@@ -798,7 +809,7 @@ final class Checker {
         seen[fingerprint] = newIndex
       }
       targetIndex = seen[fingerprint]
-      if !transitions.isEmpty, let target = targetIndex, target != index {
+      if !transitions.isEmpty, let target = targetIndex {
         transitions[index].append(LiveStep(target, action))
       }
       if let fingerprintValue = successorFingerprint {
@@ -832,7 +843,7 @@ final class Checker {
         Entry(
           state: state, predecessor: index, action: action, level: current.level + 1,
           fingerprint: successorFingerprint ?? 0))
-      if liveChecker != nil { transitions.append([LiveStep(added, nil)]) }
+      if liveChecker != nil { transitions.append([]) }
     }
   }
 
@@ -1254,6 +1265,10 @@ final class Checker {
         distinct: entries.count, generated: generatedCount, fingerprints: Array(seen.keys)))
     reportCoverage()
     reportSummary()
+    reportOutdegree()
+  }
+
+  private func reportOutdegree() {
     let degrees = outDegrees.keys.sorted()
     guard let minimum = degrees.first, let maximum = degrees.last else { return }
     let count = outDegrees.values.reduce(0, +)
@@ -1274,12 +1289,13 @@ final class Checker {
     CoverageOutputFormatter(timestamp: Reporter.timestamp).write(report, to: reporter)
   }
 
-  private func reportSummary() {
+  private func reportSummary(reportsOutdegree: Bool = false) {
     reporter.report(
       Code.stats, .none,
       [String(generatedCount), String(seen.count), String(entries.count - position)])
     reporter.report(
       Code.searchDepth, .none, [String(generatedCount == 0 ? 0 : level)])
+    if reportsOutdegree { reportOutdegree() }
   }
 }
 
