@@ -90,6 +90,16 @@ struct Parser {
     return Identifier(name: tokens[index - 1].text, location: previousLocation)
   }
 
+  private mutating func takeModuleIdentifier() throws -> Identifier {
+    guard token.kind == .identifier, !isBlocked,
+      !Self.reserved.contains(token.text) || token.text != "IF"
+    else {
+      return try fail("identifier")
+    }
+    index += 1
+    return Identifier(name: tokens[index - 1].text, location: previousLocation)
+  }
+
   private mutating func parseCommaList<Element>(
     _ parse: (inout Parser) throws -> Element
   ) rethrows -> [Element] {
@@ -115,12 +125,12 @@ struct Parser {
     index += 1
     try take("MODULE")
     let nameToken = token
-    let name = try takeIdentifier().name
+    let name = try takeModuleIdentifier().name
     if outerName.isEmpty { moduleName = name }
     let identifier = Identifier(name: name, location: locate(nameToken))
     guard token.kind == .separator else { return try fail("----") }
     index += 1
-    let extends = takeIf("EXTENDS") ? try parseCommaList { try $0.takeIdentifier() } : []
+    let extends = takeIf("EXTENDS") ? try parseCommaList { try $0.takeModuleIdentifier() } : []
     var units: [Unit] = []
     while token.kind != .moduleEnd {
       if token.kind == .separator {
@@ -349,7 +359,7 @@ struct Parser {
 
   private mutating func parseInstance() throws -> InstanceSyntax {
     let start = try take("INSTANCE")
-    let module = try takeIdentifier()
+    let module = try takeModuleIdentifier()
     var substitutions: [(name: Identifier, expression: Expression)] = []
     if takeIf("WITH") {
       substitutions = try parseCommaList { parser in

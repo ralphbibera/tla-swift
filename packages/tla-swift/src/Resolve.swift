@@ -51,6 +51,12 @@ final class ModuleLoader {
     guard let syntax = try Parser.parseFile(source).first else {
       throw SemanticError(message: "Module \(name) is empty", location: location)
     }
+    guard syntax.name.name == name else {
+      throw SemanticError(
+        message:
+          "File name '\(name)' does not match the name '\(syntax.name.name)' of the top level module it contains.",
+        location: .unknown)
+    }
     let module = try Resolver(loader: self, outer: nil).resolve(syntax)
     StandardModules.addBuiltins(to: module)
     modules[name] = module
