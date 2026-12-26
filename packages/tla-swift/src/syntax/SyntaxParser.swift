@@ -28,9 +28,7 @@ final class SyntaxParseError: Error, CustomStringConvertible {
   var description: String { message }
 }
 
-// Hooks for the SANY generator's parse-error and definition-entry checks.
-func getSanyParseError(_ source: String) -> String? { nil }
-
+// Hook for the SANY generator's definition-entry checks.
 func getDefEntryErrors(
   _ source: String, _ moduleName: String, _ expression: SyntaxExpression
 ) -> [SyntaxDefEntryError] { [] }
