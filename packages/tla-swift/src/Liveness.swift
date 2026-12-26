@@ -200,7 +200,12 @@ func liveHoldsAction(
   _ atom: LiveExpr, _ state: State, _ next: State, _ spec: Specification
 ) throws -> Bool {
   switch atom.kind {
-  case .action(let expression, _, _, let context, _):
+  case .action(let expression, let subscriptExpr, _, let context, _):
+    if let subscriptExpr {
+      let before = try spec.evaluator.evaluate(subscriptExpr, context, state, nil, [])
+      let after = try spec.evaluator.evaluate(subscriptExpr, context, next, nil, [])
+      if before.description == after.description { return false }
+    }
     return try spec.evaluator.evaluateBoolean(expression, context, state, next) { _ in
       EvaluationError(Code.liveEncounteredNonboolPredicate, [])
     }
