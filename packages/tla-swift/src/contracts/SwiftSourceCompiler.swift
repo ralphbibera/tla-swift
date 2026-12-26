@@ -261,7 +261,7 @@ public enum SwiftSourceCompiler {
         }
       case .switchStatement(_, let cases, _, _):
         if cases.contains(where: { containsStateMutation($0.body) }) { return true }
-      case .block(let statements):
+      case .block(let statements), .forLoop(_, _, _, _, let statements, _, _):
         if containsStateMutation(statements) { return true }
       default:
         break
@@ -407,13 +407,21 @@ public enum SwiftSourceCompiler {
           expected: declaredType ?? valueType)
       case .assign(let name, let operation, let value, let line, let column):
         sawStatement = true
-        guard let variableType = environment.stateTypes[name] else {
+        let variableType: SwiftSourceType
+        let isStateVariable: Bool
+        if let stateType = environment.stateTypes[name] {
+          guard environment.mutableVariables.contains(name) else {
+            throw SwiftSourceError(
+              "cannot assign to immutable state variable '\(name)'", line: line, column: column)
+          }
+          variableType = stateType
+          isStateVariable = true
+        } else if let localType = environment.localTypes[name] {
+          variableType = localType
+          isStateVariable = false
+        } else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(name)'", line: line, column: column)
-        }
-        guard environment.mutableVariables.contains(name) else {
-          throw SwiftSourceError(
-            "cannot assign to immutable state variable '\(name)'", line: line, column: column)
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
@@ -434,11 +442,18 @@ public enum SwiftSourceCompiler {
         }
         let rhs = try resolve(
           value, in: &environment, line: line, column: column, expected: variableType)
+        let updated: SwiftSourceExpr
         if operation == "=" {
-          environment.state[name] = rhs
+          updated = rhs
         } else {
-          environment.state[name] = .binary(
-            String(operation.dropLast()), environment.state[name]!, rhs)
+          let current =
+            isStateVariable ? environment.state[name]! : environment.locals[name]!
+          updated = .binary(String(operation.dropLast()), current, rhs)
+        }
+        if isStateVariable {
+          environment.state[name] = updated
+        } else {
+          environment.locals[name] = updated
         }
       case .assignPath(
         let base, let path, let operation, let value, let line, let column):
@@ -766,6 +781,30 @@ public enum SwiftSourceCompiler {
         try compileStatements(
           blockStatements, environment: &environment, allowGuards: allowGuards, guards: &guards,
           depth: depth)
+      case .forLoop(
+        let variable, let lower, let upper, let inclusive, let body, let line, let column):
+        sawStatement = true
+        guard environment.stateTypes[variable] == nil else {
+          throw SwiftSourceError(
+            "loop variable '\(variable)' shadows a state variable", line: line, column: column)
+        }
+        guard environment.localTypes[variable] == nil else {
+          throw SwiftSourceError(
+            "duplicate local binding '\(variable)'", line: line, column: column)
+        }
+        let lowerValue = try constantInt(lower, line: line, column: column)
+        let upperValue = try constantInt(upper, line: line, column: column)
+        let end = inclusive ? upperValue : upperValue - 1
+        if lowerValue <= end {
+          for value in lowerValue...end {
+            environment.locals[variable] = .integer(value)
+            environment.localTypes[variable] = .int
+            try compileStatements(
+              body, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
+          }
+        }
+        environment.locals.removeValue(forKey: variable)
+        environment.localTypes.removeValue(forKey: variable)
       case .returnVoid(let line, let column):
         throw SwiftSourceError(
           "return is only supported as a guard at the start of a function", line: line,
@@ -799,6 +838,20 @@ public enum SwiftSourceCompiler {
         merged.state[name] = .choose(condition, before, elseValue)
       } else {
         merged.state[name] = .choose(condition, thenValue, elseValue)
+      }
+    }
+    for name in environment.localTypes.keys {
+      guard let before = environment.locals[name], let thenValue = then.locals[name],
+        let elseValue = otherwise.locals[name]
+      else { continue }
+      if thenValue == elseValue {
+        merged.locals[name] = thenValue
+      } else if elseValue == before {
+        merged.locals[name] = .choose(condition, thenValue, before)
+      } else if thenValue == before {
+        merged.locals[name] = .choose(condition, before, elseValue)
+      } else {
+        merged.locals[name] = .choose(condition, thenValue, elseValue)
       }
     }
     return merged
@@ -1642,6 +1695,40 @@ public enum SwiftSourceCompiler {
       .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast,
       .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains, .setContains:
       return expression
+    }
+  }
+
+  private static func constantInt(
+    _ expression: SwiftSourceExpr, line: Int, column: Int
+  ) throws -> Int32 {
+    switch expression {
+    case .integer(let value):
+      return value
+    case .negate(let inner):
+      let value = try constantInt(inner, line: line, column: column)
+      guard value != Int32.min else {
+        throw SwiftSourceError("integer overflow", line: line, column: column)
+      }
+      return -value
+    case .binary(let operation, let lhs, let rhs):
+      let left = try constantInt(lhs, line: line, column: column)
+      let right = try constantInt(rhs, line: line, column: column)
+      let result: (partialValue: Int32, overflow: Bool)
+      switch operation {
+      case "+": result = left.addingReportingOverflow(right)
+      case "-": result = left.subtractingReportingOverflow(right)
+      case "*": result = left.multipliedReportingOverflow(by: right)
+      default:
+        throw SwiftSourceError(
+          "for loop bounds must be constant integer expressions", line: line, column: column)
+      }
+      guard !result.overflow else {
+        throw SwiftSourceError("integer overflow", line: line, column: column)
+      }
+      return result.partialValue
+    default:
+      throw SwiftSourceError(
+        "for loop bounds must be constant integer expressions", line: line, column: column)
     }
   }
 

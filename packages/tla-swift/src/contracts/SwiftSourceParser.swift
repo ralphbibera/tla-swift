@@ -108,6 +108,9 @@ indirect enum SwiftSourceStatement {
   case switchStatement(
     value: SwiftSourceExpr, cases: [SwiftSourceSwitchCase], line: Int, column: Int)
   case block([SwiftSourceStatement])
+  case forLoop(
+    variable: String, lower: SwiftSourceExpr, upper: SwiftSourceExpr, inclusive: Bool,
+    body: [SwiftSourceStatement], line: Int, column: Int)
   case returnVoid(line: Int, column: Int)
   case returnExpression(SwiftSourceExpr, line: Int, column: Int)
   case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
@@ -564,7 +567,7 @@ struct SwiftSourceParser {
     case "let":
       return try parseLocalBinding()
     case "var":
-      throw error("mutable local variables are not supported", at: current)
+      return try parseLocalBinding()
     case "if":
       return try parseIf()
     case "guard":
@@ -581,7 +584,9 @@ struct SwiftSourceParser {
       return .returnExpression(value, line: token.line, column: token.column)
     case "switch":
       return try parseSwitch()
-    case "for", "while", "repeat", "do", "defer", "break", "continue", "throw",
+    case "for":
+      return try parseForStatement()
+    case "while", "repeat", "do", "defer", "break", "continue", "throw",
       "try", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
@@ -656,6 +661,29 @@ struct SwiftSourceParser {
       }
       throw error("unsupported statement starting with '\(keyword)'", at: current)
     }
+  }
+
+  private mutating func parseForStatement() throws -> SwiftSourceStatement {
+    let keyword = advance()
+    let (variable, _) = try expectIdentifier("loop variable")
+    guard isKeyword("in") else {
+      throw error("for loop must use 'in'", at: current)
+    }
+    advance()
+    let lower = try parseExpression()
+    let inclusive: Bool
+    if matchSymbol("...") {
+      inclusive = true
+    } else if matchSymbol("..<") {
+      inclusive = false
+    } else {
+      throw error("for loop must iterate a range", at: current)
+    }
+    let upper = try parseExpression()
+    let body = try parseBlock()
+    return .forLoop(
+      variable: variable, lower: lower, upper: upper, inclusive: inclusive, body: body,
+      line: keyword.line, column: keyword.column)
   }
 
   private mutating func parseLocalBinding() throws -> SwiftSourceStatement {

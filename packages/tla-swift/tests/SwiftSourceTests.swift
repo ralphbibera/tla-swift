@@ -637,6 +637,26 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertNotEqual(try check(outOfRange, module: "CollectionOutOfRange").1, 0)
   }
 
+  func testMutableLocalsAndForLoops() throws {
+    let passing = """
+      var count: Int = 0
+      func sum() {
+        var total = 0
+        for i in 0...2 {
+          total += i
+        }
+        count = total
+      }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "ForLoops")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("(((0 + 0) + 1) + 2)"), moduleText)
+
+    assertError(
+      "var count: Int = 0\nfunc bad() {\n  for i in 0...count { count = 1 }\n}\n",
+      line: 3, column: 3, message: "for loop bounds must be constant integer expressions")
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line
