@@ -53,7 +53,7 @@ func getDefineHyp(_ definition: Defn) -> Hyp {
   return hyp
 }
 
-private enum AssertionStep {
+enum AssertionStep {
   case assert(Step)
   case suffices(Step)
 
@@ -83,13 +83,13 @@ private enum AssertionStep {
   }
 }
 
-private struct ProvedAssertion {
+struct ProvedAssertion {
   var context: [Hyp]
   var active: Expr
   var time: ObligationTime
 }
 
-private func proveAssertion(_ context: [Hyp], _ step: AssertionStep, _ time: ObligationTime)
+func proveAssertion(_ context: [Hyp], _ step: AssertionStep, _ time: ObligationTime)
   -> ProvedAssertion
 {
   let assertion = step.step
@@ -125,12 +125,12 @@ private func getAssertionFact(_ step: AssertionStep, _ time: ObligationTime) -> 
     Expr(.ix(1), location: step.step.location), visibility, time, step.step.location)
 }
 
-private struct UsedAssertion {
+struct UsedAssertion {
   var context: [Hyp]
   var active: Expr
 }
 
-private func useAssertion(
+func useAssertion(
   _ context: [Hyp], _ goal: Expr, _ step: AssertionStep, _ time: ObligationTime
 ) -> UsedAssertion {
   var newContext = context
@@ -564,4 +564,18 @@ func createGenerator(
 ) -> ObligationGenerator {
   ObligationGenerator(
     inputFiles: inputFiles, lines: lines, onWarning: onWarning, keepSequent: keepSequent)
+}
+
+func proveAssertion(
+  _ context: [Hyp], _ step: Step, _ time: ObligationTime
+) throws -> ProvedAssertion {
+  guard let assertion = assertionStep(step) else { throw TlaProofError("not an assertion") }
+  return proveAssertion(context, assertion, time)
+}
+
+func useAssertion(
+  _ context: [Hyp], _ goal: Expr, _ step: Step, _ time: ObligationTime
+) throws -> UsedAssertion {
+  guard let assertion = assertionStep(step) else { throw TlaProofError("not an assertion") }
+  return useAssertion(context, goal, assertion, time)
 }

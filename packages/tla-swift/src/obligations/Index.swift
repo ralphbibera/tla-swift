@@ -1,6 +1,6 @@
 import Foundation
 
-struct ObligationSource {
+struct ObligationInput {
   var file: String
   var source: String
 }
@@ -129,7 +129,7 @@ private final class LoadState {
   }
 
   func loadMule(
-    _ input: ObligationSource, _ isMain: Bool, _ errorPrefix: String
+    _ input: ObligationInput, _ isMain: Bool, _ errorPrefix: String
   ) -> Mule {
     let source = input.source.replacingOccurrences(of: "\r\n?", with: "\n", options: .regularExpression)
     guard moduleHeader.firstMatch(in: source, range: NSRange(location: 0, length: source.utf16.count)) != nil else {
@@ -151,7 +151,7 @@ private final class LoadState {
     return copy
   }
 
-  func loadModuleDependencies(_ loadModule: (String) -> ObligationSource?) {
+  func loadModuleDependencies(_ loadModule: (String) -> ObligationInput?) {
     var queue = modules.values.sorted { compareNames($0.name, $1.name) }
     var requested: [String: Locus?] = [:]
     var requestedOrder: [String] = []
@@ -344,8 +344,8 @@ private final class SliceReader {
 }
 
 private func useModules<Result>(
-  _ mains: [ObligationSource],
-  _ loadModule: (String) -> ObligationSource?,
+  _ mains: [ObligationInput],
+  _ loadModule: (String) -> ObligationInput?,
   _ options: ObligationOptions,
   _ use: (Set<String>, Mule) -> Result
 ) -> [Result] {
@@ -375,8 +375,8 @@ private func useModules<Result>(
 }
 
 func getObligations(
-  _ mains: [ObligationSource],
-  _ loadModule: @escaping (String) -> ObligationSource?,
+  _ mains: [ObligationInput],
+  _ loadModule: @escaping (String) -> ObligationInput?,
   _ options: ObligationOptions = ObligationOptions()
 ) -> [ModuleObligations] {
   useModules(mains, loadModule, options) { inputFiles, module in
