@@ -630,8 +630,10 @@ final class Specification {
   }
 
   private func addProperty(
-    _ name: String, _ expression: Expression, _ context: Context?
+    _ name: String, _ expression: Expression, _ context: Context?,
+    propertyName: String? = nil
   ) throws {
+    let propertyName = propertyName ?? name
     var name = name
     let unfolded = try unfold(expression, context, nil)
     if case .formula(_, _, let owner?) = unfolded { name = owner.name }
@@ -639,13 +641,14 @@ final class Specification {
     switch formula.operation {
     case .and, .conjunctionList:
       for argument in formula.arguments {
-        try addProperty(argument.location.description, argument, inner)
+        try addProperty(
+          argument.location.description, argument, inner, propertyName: propertyName)
       }
       return
     case .implies:
       let left = formula.arguments[0]
       if let specification, left.symbol?.definition === specification {
-        return try addProperty(name, formula.arguments[1], inner)
+        return try addProperty(name, formula.arguments[1], inner, propertyName: propertyName)
       }
     case .boundedForall:
       if getLevel(formula, inner) == .temporal {
@@ -658,7 +661,8 @@ final class Specification {
           guard !contexts.isEmpty else { throw ConfigError(Code.liveFormulaTautology) }
           let body = formula.arguments[0]
           for extended in contexts {
-            try addProperty(body.location.description, body, extended)
+            try addProperty(
+              body.location.description, body, extended, propertyName: propertyName)
           }
           return
         }
@@ -673,14 +677,14 @@ final class Specification {
         }
         invariants.append((name, Action(body, inner, nil)))
       } else {
-        impliedTemporals.append((name, Action(formula, inner, nil)))
+        impliedTemporals.append((propertyName, Action(formula, inner, nil)))
       }
       return
     default: break
     }
     switch getLevel(formula, inner) {
     case .constant, .state: impliedInitials.append((name, Action(formula, inner, nil)))
-    case .temporal: impliedTemporals.append((name, Action(formula, inner, nil)))
+    case .temporal: impliedTemporals.append((propertyName, Action(formula, inner, nil)))
     case .action:
       let code: Int
       switch formula.operation {
