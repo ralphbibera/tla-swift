@@ -439,14 +439,23 @@ final class Resolver {
     _ name: Identifier, _ expression: Expression, _ location: Location
   ) throws {
     if let existing = scope.find(name.name), existing.kind == .definition {
-      loader.addWarning(
-        SemanticWarning(
+      if existing.isTheoremOrAssumption {
+        loader.addWarning(
+          SemanticWarning(
+            message:
+              "Multiple declarations or definitions for symbol \(name.name).  \nThis duplicates the one at \(existing.location).",
+            location: location))
+        return
+      }
+      try emit(
+        SemanticError(
           message:
-            "Multiple declarations or definitions for symbol \(name.name).  \nThis duplicates the one at \(existing.location).",
+            "Multiply-defined symbol '\(name.name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
           location: location))
       return
     }
     let symbol = Symbol(name.name, .definition, at: location)
+    symbol.isTheoremOrAssumption = true
     symbol.definition = OperatorDefinition(
       name: name.name, parameters: [], body: expression, location: location, module: moduleName,
       isLocal: false)

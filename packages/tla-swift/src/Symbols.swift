@@ -13,6 +13,7 @@ final class Symbol: Hashable {
   let location: Location
   var definition: OperatorDefinition?
   var instanceSource: Symbol?
+  var isTheoremOrAssumption = false
   /// The position of a variable in a state.
   var index = -1
   /// What the config file or a built-in module puts in place of this symbol.
