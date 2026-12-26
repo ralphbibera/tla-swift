@@ -24,6 +24,7 @@ Before you implement anything, read the matching tla-ts source file. When it lea
 
 ## Verifying changes
 
+- Run `sh scripts/setup.sh` once per clone; the hooks check commit messages, staged changes and pushes.
 - While you edit, run `swift build` and `swift test --filter <YourTests>`.
 - Before a push: rebase on `origin/main`, run `swift build` again, then your own tests and the conformance folder you changed.
 - Never push code that does not compile, and never weaken a test to make it pass.

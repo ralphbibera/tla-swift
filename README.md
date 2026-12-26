@@ -99,6 +99,8 @@ swift test
 
 The example sources live in `examples/swift-source`: `Counter.swift` passes, and `Race.swift` fails its invariant with status 12.
 
+Run `sh scripts/setup.sh` once per clone to install the commit, staged-change and push hooks.
+
 The docs site is a VitePress app in `packages/website`. It needs Node 24:
 
 ```shell
