@@ -816,6 +816,7 @@ extension Value {
       for value in record.values { try value.forceForFormatting() }
       record.normalize()
     case .function(let function):
+      for domain in function.domain { try domain.forceForFormatting() }
       for value in function.values { try value.forceForFormatting() }
       try function.normalize()
     case .lambda(let lambda):

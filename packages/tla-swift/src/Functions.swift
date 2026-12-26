@@ -435,6 +435,7 @@ extension Value {
   func apply(_ argument: Value, control: Control = []) throws -> Value {
     switch self {
     case .tuple(let tuple):
+      try argument.normalizeDeeply()
       guard case .integer(let index) = argument else {
         throw EvaluationError(
           "Attempted to access tuple at a non integral index: \(argument.printed)")
@@ -472,6 +473,7 @@ extension Value {
   func select(_ argument: Value) throws -> Value? {
     switch self {
     case .tuple(let tuple):
+      try argument.normalizeDeeply()
       guard case .integer(let index) = argument else {
         throw EvaluationError(
           "Attempted to access tuple at a non integral index: \(argument.printed)")
@@ -486,6 +488,7 @@ extension Value {
     case .function(let function): return try function.select(argument)
     case .lambda(let lambda): return try lambda.select(argument)
     default:
+      try normalizeDeeply()
       throw EvaluationError("Attempted to apply EXCEPT construct to the value \(printed).")
     }
   }
