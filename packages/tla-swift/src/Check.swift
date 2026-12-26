@@ -1010,8 +1010,7 @@ final class Checker {
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
     CheckSession.current.level = current.level
-    CheckSession.current.trace = traceFields(to: index) + [fields(state)]
-    CheckSession.current.stateFields = fields(state)
+    CheckSession.current.traceView = TraceView(checker: self, base: index, pending: state)
     var isUnseen = true
     var excludedConstraints: [String] = []
     CheckSession.current.level = current.level + 1

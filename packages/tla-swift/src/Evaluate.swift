@@ -313,7 +313,7 @@ final class Evaluator {
           isNormalized: false))
     }
     if session.evalState == nil {
-      if session.trace.isEmpty {
+      if session.traceView == nil {
         return .tuple(TupleValue([record([])]))
       }
       let missing = session.variableNames
@@ -324,8 +324,8 @@ final class Evaluator {
         "public static tlc2.value.impl.TupleValue tlc2.module.TLCExt.getTrace(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel) throws java.io.IOException"
       throw overriddenError(method, inner)
     }
-    if !session.trace.isEmpty {
-      return .tuple(TupleValue(session.trace.map(record)))
+    if let trace = session.traceView?.fields(), !trace.isEmpty {
+      return .tuple(TupleValue(trace.map(record)))
     }
     if let state = session.evalState {
       var fields: [(String, Value)] = []
