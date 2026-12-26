@@ -150,7 +150,7 @@ func getUnitHyps(_ unit: ModuleUnit) -> [Hyp] {
     }
     return [getFact(expression, .hidden, .always, location)]
   case .theorem(let name, let sequent, let axiomCount, _):
-    let shifted = substituteSequent(
+    let shifted = try! substituteSequent(
       shift(-axiomCount),
       Sequent(
         context: Array(sequent.context.dropFirst(axiomCount)), active: sequent.active))
@@ -162,7 +162,7 @@ func getUnitHyps(_ unit: ModuleUnit) -> [Hyp] {
   case .mutate(let mode, let usable):
     if mode == .use {
       return usable.facts.enumerated().map { index, fact in
-        getFact(shiftExpr(index, fact), .visible, .always, location)
+        getFact(try! shiftExpr(index, fact), .visible, .always, location)
       }
     }
     return []
@@ -500,13 +500,13 @@ func compareNames(_ left: String, _ right: String) -> Bool {
 
 private func substituteUsable(_ substitution: Substitution, _ usable: Usable) -> Usable {
   Usable(
-    facts: substituteExprs(substitution, usable.facts),
+    facts: try! substituteExprs(substitution, usable.facts),
     defs: usable.defs.map { definition in
       switch definition.kind {
       case .dvar:
         return definition
       case .dx(let index):
-        let substituted = substituteExpr(substitution, Expr(.ix(index)))
+        let substituted = try! substituteExpr(substitution, Expr(.ix(index)))
         guard case .ix(let newIndex) = substituted.kind else {
           fatalError("substitution produced bad definition")
         }
@@ -523,18 +523,18 @@ func substituteUnit(_ substitution: Substitution, _ unit: ModuleUnit) -> ModuleU
   case .constants, .recursives, .variables:
     return unit
   case .definition(let definition, let whereDefined, let visibility, let isLocal):
-    let substituted = substituteDefn(substitution, definition)
+    let substituted = try! substituteDefn(substitution, definition)
     return ModuleUnit(
       kind: .definition(
         definition: substituted, whereDefined: whereDefined, visibility: visibility,
         isLocal: isLocal),
       location: unit.location)
   case .axiom(let name, let expression):
-    let substituted = substituteExpr(substitution, expression)
+    let substituted = try! substituteExpr(substitution, expression)
     if substituted === expression { return unit }
     return ModuleUnit(kind: .axiom(name: name, expression: substituted), location: unit.location)
   case .theorem(let name, let sequent, let axiomCount, let proof):
-    let substituted = substituteSequent(substitution, sequent)
+    let substituted = try! substituteSequent(substitution, sequent)
     return ModuleUnit(
       kind: .theorem(name: name, sequent: substituted, axiomCount: axiomCount, proof: proof),
       location: unit.location)
@@ -551,7 +551,7 @@ func substituteUnit(_ substitution: Substitution, _ unit: ModuleUnit) -> ModuleU
     var copy = instance
     copy.substitutions = instance.substitutions.map { entry in
       var next = entry
-      next.expression = substituteExpr(substitution, entry.expression)
+      next.expression = try! substituteExpr(substitution, entry.expression)
       return next
     }
     return ModuleUnit(kind: .anoninst(instance: copy, isLocal: isLocal), location: unit.location)
@@ -589,5 +589,5 @@ func bindTheoremName(
           location: location),
         .proof(.always), .visible, false, location)
     ],
-    sequent: substituteSequent(shift(1), sequent))
+    sequent: try! substituteSequent(shift(1), sequent))
 }
