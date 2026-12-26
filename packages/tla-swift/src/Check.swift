@@ -81,10 +81,12 @@ final class Checker {
   }
 
   private func definitionHead(_ definition: OperatorDefinition) -> Location? {
-    for symbol in specification.module.definitions where symbol.definition === definition {
-      return symbol.location
-    }
-    return nil
+    let location = definition.location
+    guard location.beginLine > 0 else { return nil }
+    return Location(
+      module: location.module, beginLine: location.beginLine,
+      beginColumn: location.beginColumn, endLine: location.beginLine,
+      endColumn: location.beginColumn + max(definition.name.count, 1) - 1)
   }
 
   private func relationLabel(name: String, definition: OperatorDefinition?) -> String {
