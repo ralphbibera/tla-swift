@@ -438,4 +438,36 @@ final class ModelCheckerTests: XCTestCase {
       """, config: "INIT Init\nNEXT Next")
     assertSummary(output, generated: 2, distinct: 1, depth: 1)
   }
+
+  func testNonBooleanConjunctReportsExpectedExpression() {
+    let output = check(
+      """
+      Init == x = 0 /\\ 3
+      Next == x' = x
+      """, status: 75, tool: true)
+    XCTAssertTrue(
+      output.contains("In computing initial states, TLC expected a boolean expression,\nbut instead found 3.\n3"),
+      output)
+  }
+
+  func testNonBooleanAssumptionIsNamedByOrdinal() {
+    let output = check(
+      """
+      ASSUME 1
+      Init == x = 0
+      Next == x' = x
+      """, status: 10, tool: true)
+    XCTAssertTrue(output.contains("Evaluating assumption 1 failed."), output)
+  }
+
+  func testPostconditionReadsTLCGetStats() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = x
+      Post == TLCGet("stats").distinct = 99
+      """, config: "INIT Init\nNEXT Next\nPOSTCONDITION Post", status: 10, tool: true)
+    XCTAssertTrue(output.contains("Postcondition Post at line 6,"), output)
+    XCTAssertTrue(output.contains("is false."), output)
+  }
 }
