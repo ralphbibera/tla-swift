@@ -787,7 +787,7 @@ enum StandardModules {
       "Naturals": getNumbers(module: "Naturals"), "Integers": integers, "Sequences": sequences,
       "FiniteSets": finiteSets, "TLC": toolbox, "Randomization": randomization,
       "AnySet": ["ANY": constant("ANY", .any)], "SequencesExt": sequencesExt,
-      "TransitiveClosure": transitiveClosure, "Reals": ["Real": constant("Real", .reals)],
+      "TransitiveClosure": transitiveClosure,
       "TLCExt": tlcext,
     ]
     var table: [String: [String: (String, Entry)]] = [:]
