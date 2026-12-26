@@ -15,8 +15,8 @@ Every page of the docs as Markdown.
 - [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds.md): Not written yet.
 - [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties.md): Doc comment tags state rules about steps, state-space reduction, and the future, such as `@always`, `@eventually`, `@fair`, `@view`, `@symmetric`, and `@refines`.
 - [Reading a failure](https://ralphbibera.github.io/tla-swift/reading-a-failure.md): This page reads the output of a failing run on a Swift file from top to bottom. It covers which rule broke, the calls that led there, and the state after each call.
-- [Separate models](https://ralphbibera.github.io/tla-swift/separate-models.md): Not written yet.
-- [Limits](https://ralphbibera.github.io/tla-swift/limits.md): This project is a Swift port of [tla-ts](https://github.com/aidenybai/tla-ts) in progress. It implements a real model checker and a real Swift-to-TLA translator, but it does not match tla-ts or TLC in
+- [Separate models](https://ralphbibera.github.io/tla-swift/separate-models.md): This page shows how TLA-ts keeps a model in its own `[name].tla.ts` file and imports the code under test into it. TLA-swift reads a single Swift file, so the sections about importing code, classes and
+- [Limits](https://ralphbibera.github.io/tla-swift/limits.md): A passing run leaves four things unsaid. This page covers bugs outside the bounds, models too large to search, code TLA-swift doesn't translate, and rules you never wrote down.
 - [Checking TLA+ files](https://ralphbibera.github.io/tla-swift/checking-tla.md): The same `tla` command checks a TLA+ module with a TLC configuration file. This page writes a small module, checks it, breaks its invariant, and reaches a deadlock.
 - [Proving](https://ralphbibera.github.io/tla-swift/proving.md): Not written yet.
 - [TLC compatibility](https://ralphbibera.github.io/tla-swift/tlc-compatibility.md): Not written yet.
