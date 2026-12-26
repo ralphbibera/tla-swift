@@ -1,7 +1,7 @@
 import XCTest
 @testable import TLA
 
-final class ConfigParityTests: XCTestCase {
+final class ConfigurationTests: XCTestCase {
   func testUnderscoredKeywordsAndDuplicates() throws {
     let parsed = try Config.parse(
       "INIT Init\nNEXT Next\n_PERIODIC P\n_RL_REWARD R\n_POSSIBLE Q\n")
