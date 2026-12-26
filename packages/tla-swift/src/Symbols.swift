@@ -12,7 +12,7 @@ final class Symbol: Hashable {
   let name: String
   let kind: Kind
   let arity: Int
-  let location: Location
+  var location: Location
   var definition: OperatorDefinition?
   var instanceSource: Symbol?
   var isTheoremOrAssumption = false

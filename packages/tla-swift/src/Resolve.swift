@@ -205,6 +205,8 @@ final class Resolver {
   private var dependencies: [String: Module] = [:]
   private var hasExceptBase = false
   private var recursiveSymbols: [Symbol] = []
+  private var recursiveLevels: [ObjectIdentifier: Int] = [:]
+  private var scopeLevel = 0
   private var statements: [(Expression, Location, Bool)] = []
   private var instances: [(Module, [(symbol: Symbol, expression: Expression)], Location)] = []
 
@@ -409,9 +411,27 @@ final class Resolver {
     return true
   }
 
+  private func checkRecursiveSection(_ location: Location, _ type: String) throws {
+    let hasPending = recursiveSymbols.contains {
+      recursiveLevels[ObjectIdentifier($0)] == scopeLevel && $0.definition?.body.operation == .name
+    }
+    guard hasPending else { return }
+    try emit(
+      SemanticError(
+        message: "\(type) may not appear within a recursive definition section.",
+        location: location))
+  }
+
   private func resolve(_ unit: Unit, in module: Module) throws {
     switch unit {
     case .constants(let declarations):
+      if let first = declarations.first?.location, let last = declarations.last?.location {
+        let location = Location(
+          module: first.module, beginLine: first.beginLine,
+          beginColumn: max(1, first.beginColumn - 10), endLine: last.endLine,
+          endColumn: last.endColumn)
+        try checkRecursiveSection(location, "A declaration")
+      }
       for declaration in declarations {
         let symbol = Symbol(
           declaration.name, .constant, arity: declaration.arity, at: declaration.location)
@@ -419,6 +439,13 @@ final class Resolver {
         if scope.symbols[symbol.name] === symbol { module.constants.append(symbol) }
       }
     case .variables(let names):
+      if let first = names.first?.location, let last = names.last?.location {
+        let location = Location(
+          module: first.module, beginLine: first.beginLine,
+          beginColumn: max(1, first.beginColumn - 10), endLine: last.endLine,
+          endColumn: last.endColumn)
+        try checkRecursiveSection(location, "A VARIABLE declaration")
+      }
       for name in names {
         let symbol = Symbol(name.name, .variable, at: name.location)
         try declare(symbol)
@@ -437,6 +464,7 @@ final class Resolver {
         if try declareInstance(symbol) { module.definitions.append(symbol) }
       }
     case .assumption(let name, let expression, let isAxiom, let location):
+      try checkRecursiveSection(location, "An ASSUME")
       try resolve(expression)
       statements.append((expression, location, true))
       module.assumptions.append((name?.name, expression, isAxiom))
@@ -450,6 +478,7 @@ final class Resolver {
       }
     case .theorem(let name, let expression, let location):
       guard let expression else { return }
+      try checkRecursiveSection(location, "A THEOREM")
       try resolve(expression)
       statements.append((expression, location, false))
       if let name {
@@ -464,6 +493,7 @@ final class Resolver {
         }
       }
     case .module(let syntax):
+      try checkRecursiveSection(syntax.location, "A MODULE ")
       let resolver = Resolver(loader: loader, outer: scope, diagnostics: diagnostics)
       let nested = try resolver.resolve(syntax)
       scope.modules[syntax.name.name] = nested
@@ -512,7 +542,29 @@ final class Resolver {
         module: moduleName, isLocal: false)
       definition.isRecursive = true
       symbol.definition = definition
-      try declare(symbol)
+      if Self.isBuiltin(symbol.name) {
+        try emit(
+          SemanticError(
+            message: "Symbol \(symbol.name) is a built-in operator, and cannot be redefined.",
+            location: symbol.location))
+      } else if let existing = scope.find(symbol.name), existing !== symbol {
+        if symbolClass(existing) == symbolClass(symbol) && existing.arity == symbol.arity {
+          loader.addWarning(
+            SemanticWarning(
+              message:
+                "Multiple declarations or definitions for symbol \(symbol.name).  \nThis duplicates the one at \(existing.location).",
+              location: symbol.location))
+        } else {
+          try emit(
+            SemanticError(
+              message:
+                "Multiply-defined symbol '\(symbol.name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+              location: symbol.location))
+        }
+      } else {
+        scope.symbols[symbol.name] = symbol
+      }
+      recursiveLevels[ObjectIdentifier(symbol)] = scopeLevel
       return symbol
     }
   }
@@ -570,6 +622,17 @@ final class Resolver {
       }
       return []
     }
+    if case .instance = syntax.body, let existing = scope.find(name),
+      let definition = existing.definition, definition.isRecursive,
+      definition.body.operation == .name
+    {
+      try emit(
+        SemanticError(
+          message:
+            "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+          location: syntax.location))
+      return []
+    }
     if case .instance(let instance) = syntax.body {
       let instanceSymbol = Symbol(
         name, .definition, arity: syntax.parameters.count, at: syntax.location)
@@ -596,18 +659,37 @@ final class Resolver {
       }
       return accepted
     }
-    if let existing = scope.symbols[name], let definition = existing.definition,
+    if let existing = scope.find(name), let definition = existing.definition,
       definition.isRecursive, definition.body.operation == .name
     {
-      if case .function = syntax.body {
+      let isFunction: Bool
+      if case .function = syntax.body { isFunction = true } else { isFunction = false }
+      if recursiveLevels[ObjectIdentifier(existing)] != scopeLevel {
+        if !isFunction {
+          loader.addWarning(
+            SemanticWarning(
+              message:
+                "Multiple declarations or definitions for symbol \(name).  \nThis duplicates the one at \(existing.location).",
+              location: syntax.location))
+        }
         try emit(
           SemanticError(
             message:
-              "Function \(name) has operator arguments in its RECURSIVE declaration.",
+              "\(isFunction ? "Recursive function" : "Recursive operator") \(name) defined at wrong LET/IN level.",
             location: syntax.location))
+        if case .function(let bounds, let expression) = syntax.body {
+          try? withScope {
+            for bound in bounds {
+              if let domain = bound.domain { try resolve(domain) }
+            }
+            try resolve(expression)
+          }
+        }
         return []
       }
-      guard definition.parameters.count == syntax.parameters.count else {
+      guard definition.parameters.count == syntax.parameters.count,
+        (syntax.parameters.last?.arity ?? 0) == 0
+      else {
         try emit(
           SemanticError(
             message:
@@ -617,6 +699,7 @@ final class Resolver {
         return []
       }
       let resolved = try makeDefinition(syntax)
+      existing.location = syntax.location
       existing.definition = resolved
       resolved.isRecursive = true
       return []
@@ -851,12 +934,16 @@ final class Resolver {
       return
     case .lambda: return try resolveLambda(expression)
     case .letIn:
+      scopeLevel += 1
+      defer { scopeLevel -= 1 }
       try withScope {
         for unit in expression.units {
           try attempt {
             switch unit {
             case .recursive(let declarations):
-              expression.definedSymbols += try declareRecursive(declarations)
+              let symbols = try declareRecursive(declarations)
+              recursiveSymbols += symbols
+              expression.definedSymbols += symbols
             case .definition(let definition): expression.definedSymbols += try define(definition)
             default: break
             }
@@ -1070,9 +1157,13 @@ final class Resolver {
             location: expression.location))
         return
       }
+      let unknownLocation =
+        expression.parts.count == 1 && !(expression.parts.first?.arguments.isEmpty ?? true)
+        ? (expression.parts.first?.location ?? expression.location)
+        : expression.location
       try emit(
         SemanticError(
-          message: "Unknown operator: `\(name)'.", location: expression.location))
+          message: "Unknown operator: `\(name)'.", location: unknownLocation))
       return
     }
     for argument in arguments { try attempt { try resolve(argument) } }
