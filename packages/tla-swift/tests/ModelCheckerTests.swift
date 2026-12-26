@@ -487,6 +487,7 @@ final class ModelCheckerTests: XCTestCase {
       """, config: "INIT Init\nNEXT Next\nINVARIANT Inv")
     XCTAssertTrue(output.contains("distinct states found"), output)
     XCTAssertTrue(output.contains("constant-level formula"), output)
+    XCTAssertFalse(output.contains("is violated"), output)
   }
 
   func testDuplicateSetMembersInNextStateCountOnce() {
@@ -528,5 +529,42 @@ final class ModelCheckerTests: XCTestCase {
       """, config: "INIT Init\nNEXT Next\nPOSTCONDITION Post", status: 10, tool: true)
     XCTAssertTrue(output.contains("Postcondition Post at line 6,"), output)
     XCTAssertTrue(output.contains("is false."), output)
+  }
+
+  func testRuntimeInvariantFromCommandLineChecksSyntheticExpression() {
+    var options = CheckOptions()
+    options.runtimeInvariants = ["x < 1"]
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      """, status: 12, options: options)
+    XCTAssertTrue(output.contains("Invariant __DebuggerExpr__"), output)
+    XCTAssertTrue(output.contains("is violated."), output)
+  }
+
+  func testRuntimeInvariantLevelUsesCurrentTLCLevel() {
+    var options = CheckOptions()
+    options.runtimeInvariants = [
+      "LET _T == INSTANCE TLC _N == INSTANCE Naturals IN _N!<(_T!TLCGet(\"level\"), 2)"
+    ]
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      """, status: 12, options: options)
+    XCTAssertTrue(output.contains("Invariant __DebuggerExpr__"), output)
+    assertSummary(output, generated: 2, distinct: 2, depth: 2)
+  }
+
+  func testRuntimeInvariantParseFailureStopsWithParsingStatus() {
+    var options = CheckOptions()
+    options.runtimeInvariants = ["nope = 1"]
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = x
+      """, status: 150, options: options)
+    XCTAssertTrue(output.contains("Semantic error while parsing breakpoint expression"), output)
   }
 }

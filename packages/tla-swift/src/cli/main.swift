@@ -392,6 +392,8 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       guard parseJavaInt(text) != nil else {
         throw reject("Error: An integer for -invlevel required. But encountered \(text)")
       }
+      state.invariants.append(
+        "LET _T == INSTANCE TLC _N == INSTANCE Naturals IN _N!<(_T!TLCGet(\"level\"), \(text))")
     case "-debugger":
       if let next = args.indices.contains(index) ? args[index] : nil,
         ["port=", "nosuspend", "nohalt", "suspend", "halt"].contains(where: { next.contains($0) })
@@ -710,6 +712,7 @@ private func run() -> Int32 {
       configuration = text
     }
     let directory = module.deletingLastPathComponent()
+    parsed.options.runtimeInvariants = parsed.invariants
     return ModelChecker.run(
       module: base.lastPathComponent, config: configuration, options: options,
       reporter: reporter

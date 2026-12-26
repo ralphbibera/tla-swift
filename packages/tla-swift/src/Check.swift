@@ -32,6 +32,7 @@ public struct CheckOptions {
   public var simulationScheduler = "random"
   public var loadTraceFormat: String?
   public var loadTracePath: String?
+  public var runtimeInvariants: [String] = []
 
   public init() {}
 }
@@ -676,6 +677,9 @@ final class Checker {
         throw Stop(code: error.code)
       }
     }
+    let previousLevel = CheckSession.current.tlcLevel
+    CheckSession.current.tlcLevel = 1
+    defer { CheckSession.current.tlcLevel = previousLevel }
     for (name, action) in specification.invariants where try !holds(action, state) {
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
       writeTraceExports([(state, nil)])
@@ -866,6 +870,9 @@ final class Checker {
       }
     }
     if isUnseen {
+      let previousLevel = CheckSession.current.tlcLevel
+      CheckSession.current.tlcLevel = Int32(current.level + 1)
+      defer { CheckSession.current.tlcLevel = previousLevel }
       try check(
         specification.invariants, state, nil, action, from: index,
         violation: Code.invariantViolatedBehavior, failure: Code.invariantEvaluationFailed)
@@ -1359,6 +1366,10 @@ final class Checker {
 }
 
 public enum ModelChecker {
+  private struct RuntimeInvariantError: Error {
+    let detail: String
+  }
+
   public static func reportConfigReadError(_ path: String, _ reporter: Reporter) -> Int32 {
     reporter.error(Code.cfgErrorReadingFile, [path, "File not found."])
     return ExitStatus.get(for: Code.cfgErrorReadingFile)
@@ -1387,6 +1398,70 @@ public enum ModelChecker {
     reporter.line("Could not parse module \(name) from file \(name).tla")
     reporter.error(Code.parsingFailed)
     return 150
+  }
+
+  private static func runtimeInvariantDefinitions(
+    _ module: Module, _ expressions: [String], _ readModule: @escaping (String) -> String?
+  ) throws -> [(name: String, definition: OperatorDefinition)] {
+    guard !expressions.isEmpty else { return [] }
+    var sources: [String: String] = [:]
+    let runtimeLoader = ModuleLoader(
+      readModule: { sources[$0] ?? readModule($0) ?? StandardModules.read($0) },
+      diagnostics: nil)
+    runtimeLoader.register(module)
+    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+    var definitions: [(name: String, definition: OperatorDefinition)] = []
+    for (index, expression) in expressions.enumerated() {
+      if let symbol = module.definitions.first(where: {
+        $0.name == expression && $0.definition?.builtin == nil
+      }), let definition = symbol.definition {
+        definitions.append((expression, definition))
+        continue
+      }
+      let id = stamp + Int64(index)
+      let moduleName = "__DebuggerModule__\(id)"
+      let name = "__DebuggerExpr__\(id)"
+      let source = """
+        ---- MODULE \(moduleName) ----
+        EXTENDS \(module.name)
+
+        \(name) == \(expression)
+        ====
+        """
+      sources[moduleName] = source
+      do {
+        let synthetic = try runtimeLoader.load(moduleName)
+        guard let symbol = synthetic.definitions.first(where: { $0.name == name }),
+          let definition = symbol.definition
+        else {
+          throw RuntimeInvariantError(
+            detail:
+              "Unknown location\n\nSemantic error while parsing breakpoint expression \"\(expression)\"")
+        }
+        if definition.body.level == .temporal {
+          throw RuntimeInvariantError(
+            detail:
+              "Unknown location\n\nDebug expressions must be action-level or below; actual level: \(Level.temporal.rawValue) (Temporal) while parsing breakpoint expression \"\(expression)\"")
+        }
+        definitions.append((name, definition))
+      } catch let error as RuntimeInvariantError {
+        throw error
+      } catch let error as SyntaxError {
+        throw RuntimeInvariantError(
+          detail:
+            "Syntax error while parsing breakpoint expression \"\(expression)\"")
+      } catch let error as SemanticError {
+        let reason = error.message.contains("Level error") ? "Level-checking error" : "Semantic error"
+        throw RuntimeInvariantError(
+          detail:
+            "Unknown location\n\n\(reason) while parsing breakpoint expression \"\(expression)\"")
+      } catch {
+        throw RuntimeInvariantError(
+          detail:
+            "Unknown location\n\nSemantic error while parsing breakpoint expression \"\(expression)\"")
+      }
+    }
+    return definitions
   }
 
   private static func check(
@@ -1441,7 +1516,10 @@ public enum ModelChecker {
         return 150
       }
       reporter.report(Code.starting)
-      let specification = try Specification(module: module, config: config)
+      let runtimeInvariants = try runtimeInvariantDefinitions(
+        module, options.runtimeInvariants, readModule)
+      let specification = try Specification(
+        module: module, config: config, runtimeInvariants: runtimeInvariants)
       if options.isSimulation {
         var simulation = SimulationOptions(
           seed: options.seed, traceDepth: options.simulationDepth,
@@ -1480,6 +1558,9 @@ public enum ModelChecker {
         for: Checker(
           specification, options, reporter, specName: config["SPECIFICATION"]
         ).run())
+    } catch let error as RuntimeInvariantError {
+      reporter.runtimeInvariantParseFailure(error.detail)
+      return 150
     } catch let error as ConfigError {
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)

@@ -18,6 +18,7 @@ final class CheckSession: @unchecked Sendable {
   var reseedRandomByState = true
   var defaultSeedWasChosen = false
   var isStopped = false
+  var tlcLevel: Int32 = 0
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
   fileprivate var modelValues: [ModelValue] = []

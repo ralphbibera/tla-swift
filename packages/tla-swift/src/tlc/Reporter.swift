@@ -37,6 +37,19 @@ public final class Reporter {
     line(wrap(Code.wrongCommandlineParamsTLC, .error, format(Code.wrongCommandlineParamsTLC, [message])))
   }
 
+  func runtimeInvariantParseFailure(_ detail: String) {
+    let lineTwo = "Parsing or semantic analysis failed." + detail
+    if isToolMode {
+      line("@!@!@STARTMSG \(Code.parsingFailed2):1 @!@!@")
+      line("Parsing or semantic analysis failed.@!@!@STARTMSG \(Code.parsingFailed2):0 @!@!@")
+      line(lineTwo)
+      line("@!@!@ENDMSG \(Code.parsingFailed2) @!@!@")
+      line("@!@!@ENDMSG \(Code.parsingFailed2) @!@!@")
+    } else {
+      line("Error: Parsing or semantic analysis failed." + lineTwo)
+    }
+  }
+
   public static func exitStatus(for code: Int) -> Int32 {
     ExitStatus.get(for: code)
   }

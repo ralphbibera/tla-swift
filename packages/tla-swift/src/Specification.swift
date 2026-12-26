@@ -5,6 +5,7 @@ final class Specification {
   let module: Module
   let evaluator = Evaluator()
   private let config: Config
+  private let runtimeInvariants: [(name: String, definition: OperatorDefinition)]
   private(set) var initial: [Action] = []
   private(set) var next: Action?
   private(set) var actions: [Action] = []
@@ -26,9 +27,13 @@ final class Specification {
   private var symbols: [String: Symbol] = [:]
   var aliasName: String? { config["ALIAS"] }
 
-  init(module: Module, config: Config) throws {
+  init(
+    module: Module, config: Config,
+    runtimeInvariants: [(name: String, definition: OperatorDefinition)] = []
+  ) throws {
     self.module = module
     self.config = config
+    self.runtimeInvariants = runtimeInvariants
     for symbol in module.symbols { symbols[symbol.name] = symbol }
     try applyConstants()
     evaluateConstants()
@@ -285,6 +290,12 @@ final class Specification {
 
   private func applyConfig() throws {
     for name in config.names["INVARIANT"] ?? [] {
+      if let symbol = symbols[name], case .value(let value) = symbol.replacement,
+        case .bool = value
+      {
+        EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, value.printed])
+        continue
+      }
       guard let definition = try find("invariant", name) else {
         EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
         continue
@@ -295,6 +306,9 @@ final class Specification {
           : ""
         throw ConfigError(Code.invariantViolatedLevel, name, note)
       }
+      invariants.append((name, Action(definition.body, nil, definition)))
+    }
+    for (name, definition) in runtimeInvariants {
       invariants.append((name, Action(definition.body, nil, definition)))
     }
     if let name = config["SPECIFICATION"] {

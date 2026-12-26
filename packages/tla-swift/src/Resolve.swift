@@ -75,6 +75,8 @@ final class ModuleLoader {
     }
   }
 
+  func register(_ module: Module) { modules[module.name] = module }
+
   func load(
     _ name: String, at location: Location = .unknown, importedIn importer: String? = nil
   ) throws -> Module {
