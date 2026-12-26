@@ -1273,6 +1273,45 @@ final class Checker {
     reporter.error(Code.stateNotCompletelySpecifiedNext, parameters)
   }
 
+  private func replayCoverage(_ steps: [(State, Action?)]) {
+    guard let coverage, !steps.isEmpty else { return }
+    if let initial = specification.initial.first {
+      coverage.count(initial.expression)
+      if let node = coverageNode(.initial, initial.expression) {
+        coverage.tree.add(primary: 1, to: node)
+      }
+    }
+    for index in steps.indices.dropFirst() {
+      guard let action = steps[index].1 else { continue }
+      let previous = steps[index - 1].0
+      let state = steps[index].0
+      _ = try? evaluator.evaluate(action.expression, action.context, previous, state, [])
+      if let rhs = primedRightHandSide(action.expression) {
+        _ = try? evaluator.evaluate(rhs, action.context, previous, nil, [])
+      }
+      if let node = coverageNode(.next, action.expression) {
+        coverage.tree.add(primary: 2, to: node)
+      }
+    }
+  }
+
+  private func primedRightHandSide(_ expression: Expression) -> Expression? {
+    switch expression.operation {
+    case .label:
+      return expression.arguments.first.flatMap(primedRightHandSide)
+    case .equal:
+      if expression.arguments.count == 2, expression.arguments[0].operation == .prime {
+        return expression.arguments[1]
+      }
+    default:
+      break
+    }
+    for argument in expression.arguments {
+      if let rhs = primedRightHandSide(argument) { return rhs }
+    }
+    return expression.other.flatMap(primedRightHandSide)
+  }
+
   private func reportBehavior(to index: Int, then successor: (State, Action)?) {
     var path: [Int] = []
     var current: Int? = index
@@ -1282,6 +1321,7 @@ final class Checker {
     }
     var steps = path.reversed().map { (entries[$0].state, entries[$0].action) }
     if let successor { steps.append((successor.0, successor.1)) }
+    replayCoverage(steps)
     lastTrace = steps
     reporter.error(Code.behaviorUpToThisPoint)
     var previousFields: [(String, Value)]?
