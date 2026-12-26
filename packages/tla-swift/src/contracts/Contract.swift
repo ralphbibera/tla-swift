@@ -42,6 +42,8 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func implies(_ consequence: Self) -> Self { binary("=>", consequence) }
 
+  public func isIn(_ set: String) -> Self { Self("(\(text) \\in \(set))", references: references) }
+
   public func choose(then yes: Self, else no: Self) -> Self {
     Self(
       "(IF \(text) THEN \(yes.text) ELSE \(no.text))",
