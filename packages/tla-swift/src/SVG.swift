@@ -151,7 +151,7 @@ enum SVG {
     return number
   }
 
-  private static func ringNetwork(_ arguments: [Value]) throws -> Value {
+  private static func ringNetwork(_ arguments: BuiltinArguments) throws -> Value {
     let cx = try getInteger(arguments[0])
     let cy = try getInteger(arguments[1])
     let radius = try getInteger(arguments[2])
@@ -163,7 +163,7 @@ enum SVG {
       Double(cy) + Double(radius) * sin(angle))
   }
 
-  private static func pointOnLine(_ arguments: [Value]) throws -> Value {
+  private static func pointOnLine(_ arguments: BuiltinArguments) throws -> Value {
     let segment = try getInteger(arguments[2])
     let end = try getPoint(arguments[1])
     let start = try getPoint(arguments[0])
