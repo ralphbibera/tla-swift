@@ -8,10 +8,15 @@ public struct SimulationOptions {
   public var aril: Int = 0
   public var checksDeadlock: Bool = true
   public var continuesAfterViolation: Bool = false
+  public var behaviorFile: String? = nil
+  public var constantPostconditions: [String] = []
+  public var diffTrace: Bool = false
 
   public init(
     seed: Int64 = 0, traceDepth: Int = 100, traceLimit: Int = Int.max, aril: Int = 0,
-    checksDeadlock: Bool = true, continuesAfterViolation: Bool = false
+    checksDeadlock: Bool = true, continuesAfterViolation: Bool = false,
+    behaviorFile: String? = nil, constantPostconditions: [String] = [],
+    diffTrace: Bool = false
   ) {
     self.seed = seed
     self.traceDepth = traceDepth
@@ -19,6 +24,9 @@ public struct SimulationOptions {
     self.aril = aril
     self.checksDeadlock = checksDeadlock
     self.continuesAfterViolation = continuesAfterViolation
+    self.behaviorFile = behaviorFile
+    self.constantPostconditions = constantPostconditions
+    self.diffTrace = diffTrace
   }
 }
 
@@ -71,6 +79,8 @@ final class Simulator {
   private let reporter: Reporter
   private var statistics: SimulationStatistics
   private var initEvaluationError = false
+  private var visitedStates: [State] = []
+  private var live: Liveness? = nil
 
   init(_ specification: Specification, _ options: SimulationOptions, _ reporter: Reporter) {
     self.specification = specification
@@ -83,6 +93,19 @@ final class Simulator {
   func run() -> SimulationResult {
     if let code = checkAssumptions() {
       return SimulationResult(errorCode: code, statistics: statistics, trace: [])
+    }
+    if !specification.impliedTemporals.isEmpty || !specification.temporals.isEmpty {
+      do {
+        let checker = try Liveness(specification)
+        live = checker
+        reporter.report(Code.liveImplied, .none, [String(checker.branches)])
+      } catch let error as ConfigError {
+        reporter.error(error.code, error.parameters)
+        return SimulationResult(errorCode: error.code, statistics: statistics, trace: [])
+      } catch {
+        reporter.error(Code.general, [Self.describe(error)])
+        return SimulationResult(errorCode: Code.general, statistics: statistics, trace: [])
+      }
     }
     reporter.report(Code.modeSimulation, .none, [String(options.seed), "1", ""])
     let (initials, initialFailure) = findInitialStates()
@@ -110,6 +133,12 @@ final class Simulator {
     }
     let plural = initials.count == 1 ? "" : "s"
     reporter.report(Code.initGenerated1, .none, [String(initials.count), plural])
+    if let name = options.constantPostconditions.first {
+      return finishInitial(
+        SimulationFailure(
+          code: Code.configIdMustNotBeConstant, trace: [],
+          parameters: ["post condition", name], showsBehavior: false))
+    }
     var master = Randomization.JavaRandom(seed: options.seed)
     if options.aril > 0 {
       for _ in 0..<options.aril { _ = master.nextDouble() }
@@ -131,6 +160,16 @@ final class Simulator {
       case .success(let nodes, let length):
         lastTrace = nodes
         recordTraceLength(length)
+        if let code = checkLivenessTrace(nodes), code != 0 {
+          reportProgress()
+          reportSummary()
+          reportProgress()
+          return SimulationResult(
+            errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
+        }
+        if let behaviorFile = options.behaviorFile {
+          writeBehaviorFile(nodes, prefix: behaviorFile, index: statistics.traces - 1)
+        }
       case .failure(let failure):
         lastTrace = failure.trace
         if options.continuesAfterViolation && !failure.fatal {
@@ -157,15 +196,17 @@ final class Simulator {
     }
     if let failure = simulationFailure {
       _ = printFailure(failure)
+      let progress = failure.code == Code.stateNotCompletelySpecifiedNext
+        ? max(1, options.traceLimit) : statistics.traces
       if failure.code == Code.moduleValueJavaMethodOverride {
-        reportProgress()
+        reportProgress(number: progress)
         return SimulationResult(
           errorCode: failure.code, statistics: statistics, trace: visibleTrace(lastTrace))
       }
-      reportProgress()
+      reportProgress(number: progress)
       reportSummary()
       let postcondition = checkPostconditions()
-      reportProgress()
+      reportProgress(number: progress)
       let code = postcondition.map { combine(failure.code, $0) } ?? failure.code
       return SimulationResult(
         errorCode: code, statistics: statistics, trace: visibleTrace(lastTrace))
@@ -175,11 +216,88 @@ final class Simulator {
       return SimulationResult(
         errorCode: postcondition, statistics: statistics, trace: visibleTrace(lastTrace))
     }
+    if let possible = checkPossible() {
+      reportProgress()
+      return SimulationResult(
+        errorCode: possible, statistics: statistics, trace: visibleTrace(lastTrace))
+    }
     reportProgress()
     reportProgress()
     reportSummary()
     return SimulationResult(
       errorCode: 0, statistics: statistics, trace: visibleTrace(lastTrace))
+  }
+
+
+  private func checkLivenessTrace(_ nodes: [SimulationNode]) -> Int? {
+    guard let live else { return nil }
+    var states: [State] = []
+    var indices: [UInt64: Int] = [:]
+    var transitions: [[LiveStep]] = []
+    var previous: Int?
+    for node in nodes {
+      let fingerprint = (try? node.state.getFingerprint()) ?? 0
+      let index: Int
+      if let existing = indices[fingerprint] {
+        index = existing
+      } else {
+        index = states.count
+        indices[fingerprint] = index
+        states.append(node.state)
+        transitions.append([])
+      }
+      if let previous {
+        if previous == index {
+          if !transitions[previous].contains(where: { $0.state == index && $0.action == nil }) {
+            transitions[previous].append(LiveStep(index, nil))
+          }
+        } else if !transitions[previous].contains(where: {
+          $0.state == index && $0.action === node.action
+        }) {
+          transitions[previous].append(LiveStep(index, node.action))
+        }
+      }
+      previous = index
+    }
+    guard let witness = try? live.check(states, transitions, [0]) else { return nil }
+    reporter.error(Code.temporalPropertyViolated, witness.names)
+    reporter.error(Code.counterExample)
+    for (offset, step) in witness.path.dropLast().enumerated() {
+      let action = step.action ?? (offset == 0 ? nodes.first?.action : nil)
+      let label = action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      reporter.report(
+        Code.statePrint2, .state,
+        [String(offset + 1), label, describe(states[step.state])])
+    }
+    if let action = witness.path.last?.action {
+      reporter.report(
+        Code.backToState, reporter.isToolMode ? .state : .none,
+        [String(witness.loop + 1), "<\(action.label)>"])
+    } else {
+      reporter.report(Code.statePrint3, .state, [String(witness.path.count)])
+    }
+    return Code.temporalPropertyViolated
+  }
+
+  private func checkPossible() -> Int? {
+    guard !specification.possibleChecks.isEmpty else { return nil }
+    var counts: [Int] = []
+    var failed: [(name: String, location: String)] = []
+    for (name, action) in specification.possibleChecks {
+      var count = 0
+      for state in visitedStates where (try? holds(action, state)) == true { count += 1 }
+      counts.append(count)
+      if count == 0 { failed.append((name, action.expression.location.description)) }
+    }
+    guard !failed.isEmpty else { return nil }
+    reporter.line(
+      "["
+        + zip(specification.possibleChecks, counts).map { "\($0.0.name) |-> \($0.1)" }
+        .joined(separator: ", ") + "]")
+    for (name, location) in failed {
+      reporter.error(Code.possibleUnwitnessed, [name, location])
+    }
+    return Code.possibleUnwitnessed
   }
 
   private func finishInitial(_ failure: SimulationFailure) -> SimulationResult {
@@ -251,6 +369,39 @@ final class Simulator {
     return (initials, failure)
   }
 
+
+  private func writeBehaviorFile(_ nodes: [SimulationNode], prefix: String, index: Int) {
+    let name = "\(prefix)_0_\(index)"
+    var text = "---------------- MODULE \(name) -----------------\n"
+    for (position, step) in visibleTrace(nodes).enumerated() {
+      if let action = step.action { text += "\\* <\(action.label)>\n" }
+      text += "STATE_\(position + 1) == \n\(describe(step.state))\n\n"
+    }
+    text += "=================================================\n"
+    try? text.write(toFile: name, atomically: true, encoding: .utf8)
+  }
+
+
+  private func describeChanges(from previous: State, to current: State) -> String {
+    let variables = specification.module.variables
+    let prefix = variables.count == 1 ? "" : "/\\ "
+    var lines: [String] = []
+    for variable in variables {
+      let before = previous[variable]
+      let after = current[variable]
+      let equal: Bool
+      if let before, let after {
+        equal = (try? before.isEqual(to: after)) ?? false
+      } else {
+        equal = before == nil && after == nil
+      }
+      if !equal {
+        lines.append("\(prefix)\(variable.name) = \(after?.printed ?? "null")\n")
+      }
+    }
+    return lines.isEmpty ? describe(current) : lines.joined()
+  }
+
   private func nestedText(_ error: Error) -> String {
     if let error = error as? EvaluationError, error.isFromModule {
       return "\(error.code):0 \(reporter.format(error.code, error.parameters ?? []))"
@@ -274,6 +425,7 @@ final class Simulator {
   ) -> SimulationTraceOutcome {
     let initialIndex = Int(random.nextDouble() * Double(initials.count))
     var currentState = initials[initialIndex]
+    visitedStates.append(currentState)
     var currentLevel = 1
     var nodes = [
       SimulationNode(state: currentState, action: initialAction, level: currentLevel)
@@ -396,6 +548,7 @@ final class Simulator {
       }
       let chosenIndex = Int(random.nextDouble() * Double(candidates.count))
       currentState = candidates[chosenIndex]
+      visitedStates.append(currentState)
       currentLevel += 1
       nodes.append(
         SimulationNode(state: currentState, action: chosenAction, level: currentLevel))
@@ -437,8 +590,14 @@ final class Simulator {
         reporter.error(Code.behaviorUpToThisPoint)
         for (number, step) in trace.enumerated() {
           let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+          let text: String
+          if options.diffTrace, number > 0 {
+            text = describeChanges(from: trace[number - 1].state, to: step.state)
+          } else {
+            text = describe(step.state)
+          }
           reporter.report(
-            Code.statePrint2, .state, [String(number + 1), label, describe(step.state)])
+            Code.statePrint2, .state, [String(number + 1), label, text])
         }
       }
     }

@@ -913,8 +913,11 @@ public enum ModelChecker {
   ) -> Int32 {
     var options = options
     do {
-      let config = try Config.parse(config)
-      if let checksDeadlock = config.checksDeadlock { options.checksDeadlock = options.checksDeadlock && checksDeadlock }
+      var config = try Config.parse(config)
+      if let checksDeadlock = config.checksDeadlock {
+        options.checksDeadlock = options.checksDeadlock && checksDeadlock
+      }
+      if options.isSimulation { config.names["VIEW"] = nil }
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(
         readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
@@ -948,11 +951,20 @@ public enum ModelChecker {
       reporter.report(Code.starting)
       let specification = try Specification(module: module, config: config)
       if options.isSimulation {
-        let simulation = SimulationOptions(
+        var simulation = SimulationOptions(
           seed: options.seed, traceDepth: options.simulationDepth,
           traceLimit: Int(clamping: options.simulationTraceCount),
           aril: Int(clamping: options.simulationAril), checksDeadlock: options.checksDeadlock,
-          continuesAfterViolation: options.continuesAfterViolation)
+          continuesAfterViolation: options.continuesAfterViolation,
+          behaviorFile: options.simulationFile,
+          diffTrace: options.diffTrace)
+        for name in config.names["POSTCONDITION"] ?? [] {
+          if let symbol = specification.module.symbols.first(where: { $0.name == name }),
+            case .value = symbol.replacement
+          {
+            simulation.constantPostconditions.append(name)
+          }
+        }
         return ExitStatus.get(for: Simulator(specification, simulation, reporter).run().errorCode)
       }
       if let depth = options.depthFirstDepth {

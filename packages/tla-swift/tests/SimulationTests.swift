@@ -298,4 +298,121 @@ final class SimulationTests: XCTestCase {
     XCTAssertEqual(result.errorCode, 2110, output)
     XCTAssertEqual(values(result, "x", in: specification), [0, 1, 2, 3])
   }
+
+  func testContinueModeRunsAllTracesAndReturnsZero() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x + 1
+      Inv == x < 2
+      ====
+      """
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next\nINVARIANT Inv",
+      SimulationOptions(
+        seed: 4, traceDepth: 5, traceLimit: 2, continuesAfterViolation: true))
+    XCTAssertEqual(result.errorCode, 0, output)
+    XCTAssertEqual(output.components(separatedBy: "Invariant Inv is violated.").count - 1, 2)
+    XCTAssertEqual(result.statistics.traces, 2)
+  }
+
+  func testUnboundedDepthPrintsOnlyTheErrorState() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x + 1
+      Inv == x < 2
+      ====
+      """
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next\nINVARIANT Inv",
+      SimulationOptions(seed: 4, traceDepth: -1, traceLimit: 1))
+    XCTAssertEqual(result.errorCode, 2110, output)
+    XCTAssertTrue(output.contains("The error state is:"), output)
+    XCTAssertTrue(output.contains("x = 2"), output)
+  }
+
+  func testBehaviorFileMatchesTLCModuleFormat() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      ====
+      """
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let prefix = directory.appendingPathComponent("trace").path
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next",
+      SimulationOptions(seed: 4, traceDepth: 2, traceLimit: 1, behaviorFile: prefix))
+    XCTAssertEqual(result.errorCode, 0, output)
+    let text = try String(contentsOfFile: prefix + "_0_0", encoding: .utf8)
+    XCTAssertTrue(text.hasPrefix("---------------- MODULE \(prefix)_0_0 -----------------\n"), text)
+    XCTAssertTrue(text.contains("STATE_1 == \nx = 0\n"), text)
+    XCTAssertTrue(text.hasSuffix("=================================================\n"), text)
+  }
+
+  func testDiffTracePrintsOnlyChangedVariables() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLES x, y
+      Init == x = 0 /\\ y = 0
+      Move == x' = x + 1 /\\ y' = y
+      Stay == x' = x /\\ y' = y
+      Next == Move \\/ Stay
+      Inv == x < 2
+      ====
+      """
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next\nINVARIANT Inv",
+      SimulationOptions(seed: 4, traceDepth: 5, traceLimit: 1, diffTrace: true))
+    XCTAssertEqual(result.errorCode, 2110, output)
+    XCTAssertEqual(output.components(separatedBy: "y = 0").count - 1, 1, output)
+    XCTAssertTrue(output.contains("/\\ x = 1"), output)
+  }
+
+  func testTemporalPropertyViolationUsesLiveness() throws {
+    let source = """
+      ---- MODULE Sim ----
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Spec == Init /\\ [][Next]_x
+      Prop == <>(x = 1)
+      ====
+      """
+    let (_, result, output) = try simulate(
+      source, "SPECIFICATION Spec\nPROPERTY Prop",
+      SimulationOptions(seed: 4, traceDepth: 3, traceLimit: 1))
+    XCTAssertEqual(result.errorCode, 2116, output)
+    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+    XCTAssertTrue(output.contains("Stuttering"), output)
+  }
+
+  func testUnwitnessedPossiblePredicateFails() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      Pred == x = 9
+      ====
+      """
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next\n_POSSIBLE Pred",
+      SimulationOptions(seed: 4, traceDepth: 3, traceLimit: 1))
+    XCTAssertEqual(result.errorCode, 2780, output)
+    XCTAssertTrue(output.contains("was never witnessed"), output)
+  }
+
 }

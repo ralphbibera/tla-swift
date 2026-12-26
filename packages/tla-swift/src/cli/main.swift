@@ -404,16 +404,18 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         let options = args[index].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
         index += 1
         var traceCount: Int64?
-        if let file = options.last(where: { $0.hasPrefix("file=") }) {
-          _ = file.replacingOccurrences(of: "file=", with: "")
-        }
-        for option in options where option.hasPrefix("num=") {
-          let count = option.replacingOccurrences(of: "num=", with: "")
-          traceCount = parseJavaLong(count)
-          if traceCount == nil {
-            throw CLIParseError.uncaught("java.lang.NumberFormatException: For input string: \"\(count)\"")
+        for option in options {
+          if option.hasPrefix("num=") {
+            let count = option.replacingOccurrences(of: "num=", with: "")
+            traceCount = parseJavaLong(count)
+            if traceCount == nil {
+              throw CLIParseError.uncaught("java.lang.NumberFormatException: For input string: \"\(count)\"")
+            }
+          } else if option.hasPrefix("file=") {
+            state.options.simulationFile = option.replacingOccurrences(of: "file=", with: "")
           }
         }
+        if let traceCount { state.options.simulationTraceCount = traceCount }
         if traceCount == nil && options.contains(where: { $0.hasPrefix("file=") }) {
           throw reject("Error: You need to specify a 'num' argument when using the 'file' argument, for example: '\"num=5,file=test.txt\"'.")
         }
@@ -500,6 +502,11 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
   }
   state.suppressedCodes = suppressedTLC.map { Int($0) } + suppressedSANY.map { Int($0) }
   state.errorCodes = errorTLC.map { Int($0) } + errorSANY.map { Int($0) }
+  if state.mode == "simulate" || state.mode == "generate" {
+    state.options.isSimulation = true
+    state.options.simulationDepth = Int(state.depth)
+    state.options.simulationAril = state.aril
+  }
   return state
 }
 
