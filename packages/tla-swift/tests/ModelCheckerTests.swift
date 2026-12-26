@@ -38,6 +38,52 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains(summary), output, file: file, line: line)
   }
 
+  func testAliasReplacesStatesAndReadsTLCGetLevel() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = x + 1
+      Inv == x < 2
+      A == [n |-> x, l |-> TLCGet("level")]
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nALIAS A", status: 12)
+    XCTAssertTrue(
+      output.contains(
+        """
+        State 1: <Initial predicate>
+        /\\ n = 0
+        /\\ l = 1
+        """), output)
+    XCTAssertTrue(output.contains("State 3: <Next "), output)
+    XCTAssertTrue(output.contains("/\\ n = 2\n/\\ l = 3"), output)
+  }
+
+  func testConstantAliasFallsBackWithAliasError() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = x + 1
+      Inv == x < 2
+      A == [constant |-> 1]
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nALIAS A", status: 12)
+    XCTAssertTrue(output.contains("_ALIASEvalError"), output)
+    XCTAssertTrue(output.contains("cannot be a constant"), output)
+  }
+
+  func testDiffTraceOnlyPrintsChangedAliasFields() {
+    var options = CheckOptions()
+    options.diffTrace = true
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = x + 1
+      Inv == x < 2
+      A == [same |-> 1, now |-> x]
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nALIAS A", status: 12,
+      options: options)
+    XCTAssertTrue(output.contains("/\\ same = 1\n/\\ now = 0"), output)
+    XCTAssertFalse(output.contains("/\\ same = 1\n/\\ now = 1"), output)
+  }
+
   func testBranchingCycleCountsEveryEdgeButExpandsEachStateOnce() {
     let output = check(
       #"""

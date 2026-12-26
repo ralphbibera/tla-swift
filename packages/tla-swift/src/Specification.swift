@@ -22,6 +22,7 @@ final class Specification {
   private(set) var possibleChecks: [Check] = []
   private var specification: OperatorDefinition?
   private var symbols: [String: Symbol] = [:]
+  var aliasName: String? { config["ALIAS"] }
 
   init(module: Module, config: Config) throws {
     self.module = module
@@ -175,6 +176,9 @@ final class Specification {
   func getLevel(_ expression: Expression, _ context: Context?) -> Level {
     var visited: Set<Symbol> = []
     func visit(_ expression: Expression, _ context: Context?) -> Level {
+      if let name = expression.symbol?.name, name == "TLCGet" || name == "Trace" {
+        return .state
+      }
       switch expression.operation {
       case .always, .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness,
         .temporalExists, .temporalForall:
@@ -221,6 +225,30 @@ final class Specification {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
     }
     return symbol
+  }
+
+  /// Resolves the trace alias when TLC prints a state, not while reading the config.
+  func traceAliasDefinition() throws -> OperatorDefinition? {
+    guard let name = aliasName else { return nil }
+    guard let symbol = symbols[name] else {
+      throw ConfigError(Code.configSpecifiedNotDefined, "alias", name)
+    }
+    guard symbol.arity == 0 else {
+      throw ConfigError(Code.configIdRequiresNoArg, "alias", name)
+    }
+    guard symbol.kind != .constant else {
+      throw ConfigError(Code.configIdMustNotBeConstant, "alias", name)
+    }
+    let definition: OperatorDefinition?
+    if case .symbol(let target) = symbol.replacement {
+      definition = target.definition
+    } else {
+      definition = symbol.definition
+    }
+    guard let definition, getLevel(definition.body, nil) != .constant else {
+      throw ConfigError(Code.configIdMustNotBeConstant, "alias", name)
+    }
+    return definition
   }
 
   private func find(_ kind: String, _ name: String) throws -> OperatorDefinition? {

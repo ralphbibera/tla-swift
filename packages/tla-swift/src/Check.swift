@@ -433,24 +433,166 @@ final class Checker {
     }
   }
 
-  private func describe(_ state: State) -> String {
-    if let alias = specification.alias,
-      let value = try? evaluator.evaluate(alias.body, nil, state, nil, []),
-      let record = try? value.toRecord()
-    {
-      record.normalize()
-      if !record.names.isEmpty {
-        let prefix = record.names.count == 1 ? "" : "/\\ "
-        return zip(record.names, record.values).map { name, item in
-          "\(prefix)\(name.text) = \(item.printed)\n"
-        }.joined()
+  private struct AliasPrintError: Error {
+    let message: String
+  }
+
+  private func stateFields(_ state: State) -> [(String, Value)] {
+    specification.module.variables.map { variable in
+      (variable.name, state[variable] ?? .model(ModelValue("null")))
+    }
+  }
+
+  private func describeBase(_ state: State) -> String {
+    let fields = stateFields(state)
+    let prefix = fields.count == 1 ? "" : "/\\ "
+    return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
+  }
+
+  private func aliasFailure(_ error: Error, _ state: State) -> [(String, Value)] {
+    let message: String
+    if let configError = error as? ConfigError {
+      message = EvaluationError(configError.code, configError.parameters).message
+    } else if let evaluationError = error as? EvaluationError {
+      message = evaluationError.message
+    } else {
+      message = "\(error)"
+    }
+    return stateFields(state) + [("_ALIASEvalError", .string(message))]
+  }
+
+  private func aliasOutput(
+    _ state: State, _ next: State?
+  ) throws -> (fields: [(String, Value)], format: String?)? {
+    guard let aliasName = specification.aliasName else { return nil }
+    let value: Value
+    do {
+      guard let definition = try specification.traceAliasDefinition() else { return nil }
+      value = try evaluator.evaluate(definition.body, nil, state, next)
+    } catch let error as ConfigError {
+      return (aliasFailure(error, state), nil)
+    } catch let error as EvaluationError {
+      return (aliasFailure(error, state), nil)
+    } catch {
+      return (aliasFailure(error, state), nil)
+    }
+    var fields: [(String, Value)] = []
+    switch value {
+    case .record(let record):
+      for (name, item) in zip(record.names, record.values) {
+        fields.append((name.text, item))
+      }
+    case .function(let function):
+      guard function.interval == nil else { return nil }
+      let keys = function.domainElements
+      let values = function.values
+      guard keys.count == values.count else { return nil }
+      for (key, item) in zip(keys, values) {
+        guard case .string(let name) = key else { return nil }
+        fields.append((name.text, item))
+      }
+    default:
+      return nil
+    }
+    if let index = fields.firstIndex(where: { $0.0 == "_format" }) {
+      let format = fields.remove(at: index).1
+      guard case .string(let text) = format else {
+        let kind = Self.javaValueClass(format)
+        throw AliasPrintError(
+          message: """
+            TLC threw an unexpected exception.
+            This was probably caused by an error in the spec or model.
+            See the User Output or TLC Console for clues to what happened.
+            The exception was a java.lang.ClassCastException
+            : class \(kind) cannot be cast to class tlc2.value.impl.StringValue (\(kind) and tlc2.value.impl.StringValue are in unnamed module of loader 'app')
+            """
+        )
+      }
+      return (fields, text.text)
+    }
+    return (fields, nil)
+  }
+
+  private static func javaValueClass(_ value: Value) -> String {
+    switch value {
+    case .bool: return "tlc2.value.impl.BoolValue"
+    case .integer: return "tlc2.value.impl.IntValue"
+    case .string: return "tlc2.value.impl.StringValue"
+    case .model: return "tlc2.value.impl.ModelValue"
+    case .set, .interval: return "tlc2.value.impl.SetEnumValue"
+    case .tuple: return "tlc2.value.impl.TupleValue"
+    case .record: return "tlc2.value.impl.RecordValue"
+    case .function, .lambda: return "tlc2.value.impl.FcnRcdValue"
+    default: return "tlc2.value.impl.Value"
+    }
+  }
+
+  private func formatAlias(_ format: String, _ arguments: [String]) -> String? {
+    var result = ""
+    var index = format.startIndex
+    var argument = 0
+    while index < format.endIndex {
+      let character = format[index]
+      if character != "%" {
+        result.append(character)
+        index = format.index(after: index)
+        continue
+      }
+      index = format.index(after: index)
+      guard index < format.endIndex else { return nil }
+      let code = format[index]
+      index = format.index(after: index)
+      switch code {
+      case "%": result.append("%")
+      case "n": result.append("\n")
+      case "s", "S":
+        guard argument < arguments.count else { return nil }
+        let text = arguments[argument]
+        result += code == "S" ? text.uppercased() : text
+        argument += 1
+      default: return nil
       }
     }
-    let variables = specification.module.variables
-    let prefix = variables.count == 1 ? "" : "/\\ "
-    return variables.map { variable in
-      "\(prefix)\(variable.name) = \(state[variable]?.printed ?? "null")\n"
-    }.joined()
+    return result
+  }
+
+  private func describeChecked(
+    _ state: State, _ next: State? = nil, previous: [(String, Value)]? = nil
+  ) throws -> (text: String, fields: [(String, Value)]?) {
+    guard let output = try aliasOutput(state, next) else {
+      return (describeBase(state), nil)
+    }
+    if let format = output.format {
+      var text = ""
+      for field in output.fields {
+        guard let piece = formatAlias(format, [field.0, field.1.printed]) else {
+          throw AliasPrintError(
+            message:
+              "The _format field of the ALIAS \(specification.aliasName ?? "") is \(Value.string(format)), but it must format two strings, the name and the value of a field."
+          )
+        }
+        text += piece
+      }
+      return (text, nil)
+    }
+    let isDiff = options.diffTrace && previous != nil
+    let fields: [(String, Value)]
+    if isDiff, let previous {
+      fields = output.fields.filter { field in
+        if field.0 == "_ALIASEvalError" { return true }
+        return !previous.contains { old in
+          old.0 == field.0 && ((try? old.1.isEqual(to: field.1)) ?? false)
+        }
+      }
+    } else {
+      fields = output.fields
+    }
+    let prefix = isDiff || fields.count > 1 ? "/\\ " : ""
+    return (fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined(), fields)
+  }
+
+  private func describe(_ state: State, _ next: State? = nil) -> String {
+    (try? describeChecked(state, next).text) ?? describeBase(state)
   }
 
   private func describe(
@@ -952,10 +1094,33 @@ final class Checker {
     if let successor { steps.append((successor.0, successor.1)) }
     lastTrace = steps
     reporter.error(Code.behaviorUpToThisPoint)
+    var previousFields: [(String, Value)]?
+    var previousState: State?
     for (number, step) in steps.enumerated() {
       let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
-      reporter.report(
-        Code.statePrint2, .state, [String(number + 1), label, describe(step.0)])
+      let next = number + 1 < steps.count ? steps[number + 1].0 : step.0
+      let savedLevel = evaluator.traceLevel
+      evaluator.traceLevel = number + 1
+      defer { evaluator.traceLevel = savedLevel }
+      do {
+        let text: String
+        if specification.aliasName == nil {
+          text = describe(step.0, previous: previousState, diff: options.diffTrace)
+        } else {
+          let described = try describeChecked(step.0, next, previous: previousFields)
+          previousFields = described.fields
+          text = described.text
+        }
+        previousState = step.0
+        reporter.report(
+          Code.statePrint2, .state, [String(number + 1), label, text])
+      } catch let error as AliasPrintError {
+        reporter.error(Code.general, [error.message])
+        return
+      } catch {
+        reporter.error(Code.general, [Self.describe(error)])
+        return
+      }
     }
     writeTraceExports(steps)
     writeTraceBinaryOutput()

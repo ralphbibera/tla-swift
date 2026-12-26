@@ -31,6 +31,7 @@ final class Evaluator {
     }
   }
   private var depth = 0
+  var traceLevel: Int?
 
   func lookup(_ symbol: Symbol, _ context: Context?, stopsAtBranch: Bool = false) -> Binding? {
     if let found = context?.lookup(
@@ -205,6 +206,12 @@ final class Evaluator {
   ) throws -> Value {
     guard let symbol = expression.symbol else {
       throw EvaluationError("Attempted to evaluate an expression that cannot be evaluated.\n\(expression.location)")
+    }
+    if symbol.name == "TLCGet", expression.arguments.count == 1, let level = traceLevel {
+      let argument = try evaluate(expression.arguments[0], context, state, next, control)
+      if case .string(let key) = argument, key.text == "level" {
+        return .integer(Int32(level))
+      }
     }
     switch lookup(symbol, context, state) {
     case .value(let value):
