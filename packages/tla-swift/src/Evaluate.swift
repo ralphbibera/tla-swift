@@ -125,6 +125,20 @@ final class Evaluator {
     }
   }
 
+  /// Evaluates an independent check so an error trace starts at that check instead of the
+  /// next-state evaluation that yielded its successor.
+  func withOwnTrace<Result>(_ body: () throws -> Result) rethrows -> Result {
+    let saved = trace
+    trace = []
+    do {
+      let result = try body()
+      trace = saved
+      return result
+    } catch {
+      throw error
+    }
+  }
+
   /// Runs `body` one level deeper, recording `location` for the error trace.
   func nest<Result>(_ location: Location, _ body: () throws -> Result) throws -> Result {
     depth += 1

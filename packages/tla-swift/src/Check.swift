@@ -310,12 +310,14 @@ final class Checker {
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
     var isUnseen = true
-    let isInModel = try isInModel(state)
-      && specification.actionConstraints.allSatisfy {
-        try holds(Action($0.body, nil, $0), current.state, state)
-      }
+    let inModel = try evaluator.withOwnTrace {
+      try isInModel(state)
+        && specification.actionConstraints.allSatisfy {
+          try holds(Action($0.body, nil, $0), current.state, state)
+        }
+    }
     var newIndex: Int?
-    if isInModel {
+    if inModel {
       let fingerprint = try specification.fingerprint(of: state)
       isUnseen = seen[fingerprint] == nil
       if isUnseen {
@@ -326,6 +328,9 @@ final class Checker {
         transitions[index].append(LiveStep(target, action))
       }
     }
+    if inModel && isUnseen {
+      level = max(level, current.level + 1)
+    }
     if isUnseen {
       try check(
         specification.invariants, state, nil, action, from: index,
@@ -335,10 +340,8 @@ final class Checker {
       specification.impliedActions, current.state, state, action, from: index,
       violation: Code.actionPropertyViolatedBehavior, failure: Code.actionPropertyEvaluationFailed)
     if newIndex != nil {
-      let nextLevel = current.level + 1
-      level = max(level, nextLevel)
       entries.append(
-        Entry(state: state, predecessor: index, action: action, level: nextLevel))
+        Entry(state: state, predecessor: index, action: action, level: current.level + 1))
     }
   }
 
@@ -349,14 +352,13 @@ final class Checker {
     for (name, formula) in checks {
       let successor = (next ?? state, action)
       do {
-        guard try !holds(formula, state, next) else { continue }
+        guard try !evaluator.withOwnTrace({ try holds(formula, state, next) }) else { continue }
       } catch {
         if evaluator.isTracing { throw error }
         reporter.error(failure, [name, Self.describe(error)])
         reportBehavior(to: index, then: successor)
         try retrace(index, fallback: failure)
       }
-      level = max(level, entries[index].level + 1)
       reporter.error(violation, [name])
       reportBehavior(to: index, then: successor)
       if options.continuesAfterViolation { return }
