@@ -1,52 +1,97 @@
-# Invariants
+# Invariants and checks
 
-An invariant is a property that must hold in every reachable state. In a Swift source file, a zero-argument function that returns `Bool` is an invariant. The checker evaluates it in the initial state and in every state it reaches. The first state where the function returns `false` fails the run with exit status 12.
+TLA-swift evaluates an invariant in every state. An invariant must return `true`, and a function that changes state cannot be an invariant.
 
-## Writing an invariant
+## An invariant must return true in every state
+
+An invariant is a function that takes no parameters and returns a `Bool`. TLA-swift calls it in every state it reaches. The run fails in the first state where the function returns `false`.
+
+This is the counter from [Check your first file](/quickstart) without its guard:
 
 ```swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+}
+
 /// @always
-func nonNegative() -> Bool { return count >= 0 }
+func small() -> Bool { return count < 3 }
 ```
 
-The `/// @always` doc comment names the invariant explicitly. A Boolean zero-argument function is also treated as an invariant without the tag; adding the tag makes the intent visible and is checked by the compiler.
-
-An invariant reads state and returns a value. It must return `Bool`; a function returning `Int` or `String` is rejected with a file, line and column. The body of an invariant is a single `return` expression. An assignment inside a Boolean function is rejected with a position, because that function is compiled as an invariant predicate, not as an action.
-
-Invariant names must be valid TLA+ identifiers and must not collide with TLA+ keywords or with each other. Each declared invariant is added to the generated configuration and checked by the model checker.
-
-## What the checker adds
-
-Every Swift model gets one extra invariant named `ModuleTypes` (or `ModuleTypes2` if that name is taken). It checks that each state variable is in its TLA+ domain:
-
-```tla
-ModuleTypes == (count \in Int) /\ (flag \in BOOLEAN)
-```
-
-A generated model also sets `CHECK_DEADLOCK FALSE`, so a reachable state with no outgoing action is not reported as a deadlock. This matches the model shape where an action that returns early simply does not advance the state.
-
-## What a violation looks like
-
-The output from [Getting started](quickstart.md) shows the shape:
+`small` is the invariant. It reads state and changes nothing. A function that returns a `Bool` and assigns to a state variable, even one it sets back before it returns, could be an action or an invariant. TLA-swift stops at it and says so:
 
 ```text
-Error: Invariant belowThree is violated.
+Error: mut.swift:4:6: function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state
+```
+
+The name of the file is whatever you saved it as. The run exits with status 255.
+
+Check the counter with `.build/debug/tla counter.swift`. The run fails. The output from the first `Error:` line is:
+
+```text
+Error: Invariant small is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 8, col 14 to line 8, col 41 of module Counter>
+State 2: <increment line 8, col 14 to line 8, col 41 of module counter>
 count = 1
-...
+
+State 3: <increment line 8, col 14 to line 8, col 41 of module counter>
+count = 2
+
+State 4: <increment line 8, col 14 to line 8, col 41 of module counter>
+count = 3
+
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
 ```
 
-The first line names the invariant that returned `false`. The states below it are the shortest trace the checker found, starting from an initial state. The action label names the function that produced the next state and gives its location in the generated TLA+ module. `Race.swift` in the examples directory fails in the same way; [Reading a failure](reading-a-failure.md) walks through that trace.
+The first line names the invariant. State 4 is the state where it returned `false`. The command exits with status 12.
 
-The exit status is 12 for an invariant violation and 11 for a deadlock. A passing run prints `Model checking completed. No error has been found.` and exits 0.
+## The passing run
 
-## Limits
+Put the guard back as the first line of `increment`:
 
-- Invariants cannot take parameters, because functions in the Swift subset cannot.
-- Invariants can only read `Int`, `Bool` and `String` state variables. There are no collection-valued state variables yet.
-- Invariants are safety properties. Functions tagged `/// @eventually`, `/// @alwaysEventually` or `/// @eventuallyAlways` are checked as temporal properties instead; see [Temporal properties and fairness](temporal-properties.md).
-- For TLA+ modules, invariants come from the `.cfg` file (`INVARIANT` or `INVARIANTS`). See [Checking TLA+ files](checking-tla.md).
+```swift
+if count >= 2 { return }
+```
+
+Run the file again:
+
+```text
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+```
+
+`small` returned `true` in all 3 states. The command exits with status 0.
+
+## A check must not throw
+
+Not supported yet. TLA-ts calls a function that returns any value other than a boolean in every state and fails if it throws; in TLA-swift every exported function must return `Void` or `Bool`, so any other function is rejected with a file, line and column:
+
+```text
+Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
+```
+
+## Errors you throw yourself
+
+Not supported yet. The Swift translator reads a small straight-line subset and rejects `throws` at parse time:
+
+```text
+Error: thr.swift:2:18: expected '{', found 'throws'
+```
+
+An action that returns nothing and changes state works today; error handling inside a model does not.
+
+## Write the invariant first
+
+A passing run only says that the invariants you wrote held. It says nothing about a rule you didn't write down. State the rule your code must keep as a function before you trust a pass.
+
+An invariant looks at one state at a time. To state a rule about a step or about the future, read [Temporal properties](/temporal-properties).
