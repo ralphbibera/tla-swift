@@ -38,6 +38,8 @@ final class InternedString: Hashable, @unchecked Sendable {
 
   func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 
+  var token: Int { rank }
+
   func compare(_ other: InternedString) -> Int { rank - other.rank }
 }
 
