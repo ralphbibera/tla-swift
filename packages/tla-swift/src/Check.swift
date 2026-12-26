@@ -57,6 +57,7 @@ final class Checker {
   private var transitions: [[LiveStep]] = []
   private let specName: String?
   private var liveChecker: Liveness?
+  private var newLiveChecker: LiveLivenessChecker?
   private var position = 0
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
@@ -199,7 +200,20 @@ final class Checker {
     do {
       live = specification.impliedTemporals.isEmpty
         ? nil : try withoutCoverage { try Liveness(specification) }
-      if let live { reporter.report(Code.liveImplied, .none, [String(live.branches)]) }
+      if !specification.impliedTemporals.isEmpty {
+        let properties = specification.impliedTemporals.map {
+          LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
+        }
+        let temporals = specification.temporals.map {
+          LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
+        }
+        newLiveChecker = try withoutCoverage {
+          try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
+        }
+      }
+      if let live {
+        reporter.report(Code.liveImplied, .none, [String(newLiveChecker?.solutions.count ?? live.branches)])
+      }
     } catch {
       return reportLiveError(error)
     }
@@ -822,11 +836,12 @@ final class Checker {
   }
 
   private func checkLiveness(_ live: Liveness) throws -> Int {
+    let branches = newLiveChecker?.solutions.count ?? live.branches
     let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.allSafety
-    let prefix = live.branches > 1 ? "\(live.branches) branches of " : ""
+    let prefix = branches > 1 ? "\(branches) branches of " : ""
     let start = Date()
     if !safetyLike {
-      reporter.report(Code.checkingTemporalProperties, .none, ["complete", String(entries.count * live.branches), prefix])
+      reporter.report(Code.checkingTemporalProperties, .none, ["complete", String(entries.count * branches), prefix])
     }
     defer {
       if !safetyLike {
@@ -840,7 +855,7 @@ final class Checker {
     let temporals = specification.temporals.map {
       LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
     }
-    let liveChecker = try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
+    let liveChecker = try newLiveChecker ?? LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
     let fingerprints = try entries.map { try specification.fingerprint(of: $0.state, polynomialIndex: options.fingerprintPolynomial) }
     guard let lasso = try withoutCoverage({
       try liveChecker.findViolation(
@@ -888,10 +903,12 @@ final class Checker {
       }
     }
     if specification.temporals.isEmpty,
+      !witness.names.isEmpty,
       witness.names.allSatisfy({ live.isSafety($0) })
     {
       return Code.invariantViolatedBehavior
     }
+    _ = checkPostconditions()
     return Code.temporalPropertyViolated
   }
 

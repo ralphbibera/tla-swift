@@ -836,7 +836,10 @@ final class LiveLivenessChecker {
     let builder = LiveGraphBuilder(
       solutions: solutions, spec: spec, states: states, fingerprints: fingerprints, transitions: transitions)
     for index in initial { try builder.addInitialState(index) }
-    for index in states.indices { try builder.addState(index) }
+    for index in states.indices {
+      try builder.addState(index)
+      if builder.behaviors.contains(where: { $0.errorNode != nil }) { break }
+    }
     if ProcessInfo.processInfo.environment["LIVE_DEBUG"] != nil {
       FileHandle.standardError.write(Data("LIVE solutions=\(solutions.count) states=\(states.count) behaviors=\(builder.behaviors.count)\n".utf8))
       for b in builder.behaviors {
@@ -849,6 +852,9 @@ final class LiveLivenessChecker {
         }
         for (ni,n) in b.nodeStates.enumerated() {
           let start = b.edgeStarts[ni]
+          if b.solution.tableau == nil {
+            FileHandle.standardError.write(Data("  plain node \(ni) state=\(n) val=\(states[n].values.first.map { String(describing: $0) } ?? "-") fp=\(fingerprints[n])\n".utf8))
+          }
           let acts = (0..<b.edgeCounts[ni]).map { String(describing: b.edgeActions[start + $0]) }
           FileHandle.standardError.write(Data("  node \(ni) state=\(n) tab=\(b.nodeTableaux[ni]) edges=\(b.nodeSuccessors(ni).map{String($0)}) acts=\(acts)\n".utf8))
         }
