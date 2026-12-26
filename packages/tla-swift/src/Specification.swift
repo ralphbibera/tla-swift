@@ -29,35 +29,105 @@ final class Specification {
   }
 
   private func applyConstants() throws {
-    for constant in config.constants {
-      guard let symbol = symbols[constant.name] else {
-        throw ConfigError(Code.configIdDoesNotAppearInSpec, constant.name)
-      }
-      guard constant.arguments.isEmpty else {
-        throw ConfigError(Code.configWrongSubstitutionNumberOfArgs, constant.name, constant.name)
-      }
-      symbol.replacement = .value(constant.value)
-    }
-    let overridden = Set(config.overrides.filter { $0.module == nil }.map(\.name))
+    let root = try config.assignments(in: nil)
     for constant in module.constants
-    where constant.replacement == nil && !overridden.contains(constant.name) {
+    where constant.replacement == nil && !root.contains(constant.name) {
       throw ConfigError(Code.configValueNotAssignedToConstantParam, constant.name)
     }
-    for override in config.overrides where override.module == nil {
-      guard let symbol = symbols[override.name] else {
-        throw ConfigError(Code.configIdDoesNotAppearInSpec, override.name)
+    var modules: [String: Module] = [:]
+    func collect(_ current: Module) {
+      guard modules[current.name] == nil else { return }
+      modules[current.name] = current
+      for dependency in current.dependencies.values { collect(dependency) }
+    }
+    collect(module)
+    var scoped: [Symbol: Config.Assignments] = [:]
+    func validate(_ entries: Config.Assignments, _ candidates: [Symbol]) throws {
+      for symbol in candidates {
+        guard let name = entries.targets[symbol.name] else { continue }
+        guard entries.targets[name] == nil else {
+          throw ConfigError(Code.configRhsIdAppearedAfterLhsId, name)
+        }
+        guard let target = symbols[name], target.kind != .variable else {
+          throw ConfigError(Code.configWrongSubstitution, symbol.name, name)
+        }
+        if root.values[name] == nil, root.tables[name] == nil, target.arity != symbol.arity {
+          throw ConfigError(Code.configWrongSubstitutionNumberOfArgs, symbol.name, name)
+        }
       }
-      guard !overridden.contains(override.target) else {
-        throw ConfigError(Code.configRhsIdAppearedAfterLhsId, override.target)
+      for name in entries.targets.keys where !candidates.contains(where: { $0.name == name }) {
+        throw ConfigError(Code.configIdDoesNotAppearInSpec, name)
       }
-      guard let target = symbols[override.target] else {
-        throw ConfigError(Code.configWrongSubstitution, override.name, override.target)
+    }
+    let candidates = module.constants + module.definitions
+    try validate(root, candidates)
+    let scopes = Set(config.constants.compactMap(\.module) + config.overrides.compactMap(\.module))
+    for name in scopes.sorted() {
+      let entries = try config.assignments(in: name)
+      guard let owner = modules[name] else {
+        if !entries.targets.isEmpty { throw ConfigError(Code.noModules, name) }
+        continue
       }
-      guard target.arity == symbol.arity else {
-        throw ConfigError(
-          Code.configWrongSubstitutionNumberOfArgs, override.name, override.target)
+      try validate(entries, owner.definitions)
+      for symbol in owner.definitions where entries.contains(symbol.name) {
+        if entries.targets[symbol.name] != nil || symbol.definition?.builtin == nil {
+          scoped[symbol] = entries
+        }
       }
-      symbol.replacement = target.replacement ?? .symbol(target)
+    }
+    let plain = Set(candidates.filter { root.contains($0.name) })
+    let all = Set(modules.values.flatMap(\.definitions) + module.constants)
+    for symbol in all {
+      var source = symbol
+      while !plain.contains(symbol), scoped[source] == nil, let original = source.instanceSource {
+        source = original
+      }
+      guard let entries = plain.contains(symbol) ? root : scoped[source] else { continue }
+      let name = source.name
+      let target = entries.targets[name]
+      let assignments = target == nil ? entries : root
+      let key = target ?? name
+      let prefix = symbol.arity - source.arity
+      if let rows = assignments.tables[key] {
+        let table = Symbol(symbol.name, .definition, arity: symbol.arity, at: symbol.location)
+        let parameters = symbol.definition?.parameters ?? (0..<symbol.arity).map {
+          Symbol("arg\($0)", .parameter, at: symbol.location)
+        }
+        table.definition = OperatorDefinition(
+          name: symbol.name, parameters: parameters, body: Expression(.name, at: symbol.location),
+          location: symbol.location, module: module.name, isLocal: true)
+        table.definition?.builtin = Config.table(rows, dropping: prefix)
+        symbol.replacement = .symbol(table)
+      } else if let value = assignments.values[key] {
+        symbol.replacement = .value(value)
+      } else if let target, let replacement = symbols[target] {
+        if prefix > 0, let definition = replacement.definition, let copy = symbol.definition {
+          let wrapper = Symbol(symbol.name, .definition, arity: symbol.arity, at: symbol.location)
+          let forwarded = OperatorDefinition(
+            name: symbol.name, parameters: copy.parameters.prefix(prefix) + definition.parameters,
+            body: definition.body, location: definition.location, module: definition.module,
+            isLocal: true)
+          forwarded.isRecursive = definition.isRecursive
+          if let builtin = definition.builtin {
+            forwarded.builtin = { try builtin(Array($0.dropFirst(prefix))) }
+          }
+          wrapper.definition = forwarded
+          symbol.replacement = .symbol(wrapper)
+        } else {
+          symbol.replacement = .symbol(replacement)
+        }
+      }
+    }
+    for constant in module.constants where constant.arity == 0 {
+      guard case .symbol(let target) = constant.replacement, let definition = target.definition,
+        definition.builtin == nil, getLevel(definition.body, nil) > .constant
+      else { continue }
+      do {
+        constant.replacement = .value(try evaluator.evaluate(definition.body))
+      } catch {
+        let detail = (error as? EvaluationError).map { " - specifically: " + $0.message } ?? ""
+        throw ConfigError(Code.configSubstitutionNonConstant, constant.name, target.name, detail)
+      }
     }
   }
 
@@ -168,7 +238,7 @@ final class Specification {
       if case .value(let value) = symbol.replacement {
         throw ConfigError(Code.configIdHasValue, "value", name, value.description)
       }
-      guard symbol.arity == 0, let definition = symbol.definition else {
+      guard symbol.arity == 0, let definition = try find("name", name) else {
         throw ConfigError(Code.configIdRequiresNoArg, name)
       }
       specification = definition

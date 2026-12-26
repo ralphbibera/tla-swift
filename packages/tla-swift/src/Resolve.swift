@@ -11,6 +11,7 @@ final class Module {
   var assumptions: [(name: String?, expression: Expression, isAxiom: Bool)] = []
   var theorems: [(name: String, symbol: Symbol)] = []
   var extended: Set<String> = []
+  var dependencies: [String: Module] = [:]
 
   init(name: String) { self.name = name }
 
@@ -62,6 +63,7 @@ final class Resolver {
   private let loader: ModuleLoader
   private var scope: Scope
   private var moduleName = ""
+  private var dependencies: [String: Module] = [:]
   private var hasExceptBase = false
 
   private static let constants: [String: Value] = [
@@ -80,6 +82,7 @@ final class Resolver {
     moduleName = module.name
     for name in syntax.extends {
       let extended = try scope.findModule(name.name) ?? loader.load(name.name, at: name.location)
+      if scope.findModule(name.name) == nil { dependencies[extended.name] = extended }
       module.extended.formUnion(extended.extended.union([extended.name]))
       for symbol in extended.symbols where symbol.definition?.isLocal != true {
         guard scope.symbols[symbol.name] !== symbol else { continue }
@@ -94,6 +97,7 @@ final class Resolver {
       module.theorems += extended.theorems
     }
     for unit in syntax.units { try resolve(unit, in: module) }
+    module.dependencies = dependencies
     for (index, variable) in module.variables.enumerated() { variable.index = index }
     return module
   }
@@ -153,6 +157,7 @@ final class Resolver {
     case .module(let syntax):
       let resolver = Resolver(loader: loader, outer: scope)
       scope.modules[syntax.name.name] = try resolver.resolve(syntax)
+      dependencies.merge(resolver.dependencies) { existing, _ in existing }
     }
   }
 
@@ -280,6 +285,7 @@ final class Resolver {
   ) throws -> [Symbol] {
     let name = syntax.module.name
     let module = try scope.findModule(name) ?? loader.load(name, at: syntax.module.location)
+    if scope.findModule(name) == nil { dependencies[module.name] = module }
     var given: [String: Expression] = [:]
     for substitution in syntax.substitutions {
       let target = substitution.name
@@ -335,6 +341,7 @@ final class Resolver {
       let result = Symbol(
         created.name, .definition, arity: created.parameters.count, at: symbol.location)
       result.definition = created
+      result.instanceSource = symbol
       if parameters.isEmpty { result.replacement = symbol.replacement }
       return result
     }
