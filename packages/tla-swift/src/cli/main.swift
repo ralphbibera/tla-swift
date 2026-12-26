@@ -160,6 +160,10 @@ private struct ParsedCommandLine {
   var postConditions: [String] = []
   var userFile: String?
   var metadir: String?
+  var traceSpecOutput: String?
+  var traceSpecForced = false
+  var traceSpecDisabled = false
+  var traceBinaryDisabled = false
   var recoverDirectory: String?
   var workers: Int?
   var dfidDepth: Int32?
@@ -305,7 +309,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       state.metadir = text
     case "-teSpecOutDir":
       guard let text = take() else { throw reject("Error: expected a path for -teSpecOutDir option.") }
-      _ = text
+      state.traceSpecOutput = text
     case "-lncheck":
       guard let text = take() else { throw reject("Error: expect a strategy such as final for -lncheck option.") }
       state.options.lnCheck = text
@@ -393,9 +397,16 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         index += 1
       }
     case "-generateSpecTE":
+      state.traceSpecForced = true
       if args.indices.contains(index) && args[index] == "nomonolith" { index += 1 }
-    case "-noGenerateSpecTE", "-noTE", "-noGenerateSpecTEBin", "-noTEBin":
-      break
+    case "-noGenerateSpecTE":
+      state.traceSpecDisabled = true
+    case let noTE where noTE.lowercased() == "-note":
+      state.traceSpecDisabled = true
+    case "-noGenerateSpecTEBin":
+      state.traceBinaryDisabled = true
+    case let noTEBin where noTEBin.lowercased() == "-notebin":
+      state.traceBinaryDisabled = true
     case "-simulate", "-generate":
       state.mode = flag == "-generate" ? "generate" : "simulate"
       if index < args.count && ["stats=", "file=", "num=", "sched"].contains(where: {
@@ -580,6 +591,51 @@ private func run() -> Int32 {
     }
     let module = URL(fileURLWithPath: spec)
     let base = module.deletingPathExtension()
+    var options = parsed.options
+    let startSeconds = Int(Date().timeIntervalSince1970)
+    let specStem = base.lastPathComponent
+    let isTraceSpecGenerated =
+      parsed.traceSpecForced
+      || (!parsed.traceSpecDisabled && !parsed.isTool && !parsed.isContinued
+        && !specStem.contains("_TTrace"))
+    if isTraceSpecGenerated {
+      let defaultModule = "\(specStem)_TTrace_\(startSeconds)"
+      let moduleName: String
+      let directory: String
+      if let output = parsed.traceSpecOutput {
+        if output.lowercased().hasSuffix(".tla") {
+          let name = (output as NSString).lastPathComponent
+          let parent = (output as NSString).deletingLastPathComponent
+          directory = parent
+          moduleName = String(name.dropLast(4))
+        } else {
+          directory = output
+          moduleName = defaultModule
+        }
+      } else {
+        directory = base.deletingLastPathComponent().path
+        moduleName = defaultModule
+      }
+      let specPath =
+        directory.isEmpty || directory == "."
+        ? "\(moduleName).tla" : "\(directory)/\(moduleName).tla"
+      let display: String
+      if let output = parsed.traceSpecOutput {
+        display = output.contains("/") ? specPath : "./" + specPath
+      } else {
+        display = directory.isEmpty || directory == "."
+          ? "./\(moduleName).tla" : specPath
+      }
+      options.traceSpecModule = moduleName
+      options.traceSpecDirectory = directory
+      options.traceSpecPath = specPath
+      options.traceSpecDisplayPath = display
+      if !parsed.traceBinaryDisabled {
+        options.traceSpecFile =
+          directory.isEmpty || directory == "."
+          ? "\(moduleName).bin" : "\(directory)/\(moduleName).bin"
+      }
+    }
 
     if var dumpPath = parsed.options.dumpPath {
       if dumpPath.contains("${metadir}") {
@@ -608,7 +664,7 @@ private func run() -> Int32 {
       guard parsed.configPath == nil else {
         fail("A Swift source file is checked with its generated configuration; -config is not supported.")
       }
-      return checkSwift(spec, options: parsed.options, reporter: reporter)
+      return checkSwift(spec, options: options, reporter: reporter)
     }
     guard let source = try? String(contentsOf: module, encoding: .utf8) else {
       fail("Cannot read module \(module.path)", status: 150)
@@ -636,7 +692,7 @@ private func run() -> Int32 {
     }
     let directory = module.deletingLastPathComponent()
     return ModelChecker.run(
-      module: base.lastPathComponent, config: configuration, options: parsed.options,
+      module: base.lastPathComponent, config: configuration, options: options,
       reporter: reporter
     ) { name in
       if name == base.lastPathComponent { return source }

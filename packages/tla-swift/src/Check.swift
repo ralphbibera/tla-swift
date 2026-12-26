@@ -7,6 +7,11 @@ public struct CheckOptions {
   public var depthFirstDepth: Int?
   public var fingerprintPolynomial = 0
   public var traceExports: [TraceExportRequest] = []
+  public var traceSpecModule: String?
+  public var traceSpecDirectory: String?
+  public var traceSpecPath: String?
+  public var traceSpecDisplayPath: String?
+  public var traceSpecFile: String?
   public var dumpPath: String?
   public var dumpIsDot = false
   public var dumpDotColorize = false
@@ -57,6 +62,7 @@ final class Checker {
   private var outDegrees: [Int: Int] = [:]
   private var level = 1
   private var stateWriter: StateWriter?
+  private var lastTrace: [(State, Action?)] = []
   private let coverage: Coverage?
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
@@ -312,6 +318,7 @@ final class Checker {
       reportCoverage()
       reportSummary()
     }
+    writeTraceSpecOutput()
     return result
   }
 
@@ -509,6 +516,8 @@ final class Checker {
     for (name, action) in specification.invariants where try !holds(action, state) {
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
       writeTraceExports([(state, nil)])
+      lastTrace = [(state, nil)]
+      writeTraceBinaryOutput()
       if !options.continuesAfterViolation { throw Stop(code: Code.invariantViolatedInitial) }
     }
     for (name, action) in specification.impliedInitials where try !holds(action, state) {
@@ -870,6 +879,8 @@ final class Checker {
     reporter.error(Code.temporalPropertyViolated, witness.names)
     reporter.error(Code.counterExample)
     let steps = safetyLike ? witness.path : Array(witness.path.dropLast())
+    lastTrace = steps.map { (entries[$0.state].state, $0.action) }
+    writeTraceBinaryOutput()
     for (index, step) in steps.enumerated() {
       let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let previous = index > 0 ? entries[witness.path[index - 1].state].state : nil
@@ -899,6 +910,7 @@ final class Checker {
     }
     var steps = path.reversed().map { (entries[$0].state, entries[$0].action) }
     if let successor { steps.append((successor.0, successor.1)) }
+    lastTrace = steps
     reporter.error(Code.behaviorUpToThisPoint)
     for (number, step) in steps.enumerated() {
       let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
@@ -906,6 +918,7 @@ final class Checker {
         Code.statePrint2, .state, [String(number + 1), label, describe(step.0)])
     }
     writeTraceExports(steps)
+    writeTraceBinaryOutput()
   }
 
   private func writeTraceExports(_ steps: [(State, Action?)]) {
@@ -930,6 +943,80 @@ final class Checker {
       } catch {
         reporter.error(Code.general, [Self.describe(error)])
       }
+    }
+  }
+
+  private func javaFileReason(_ error: Error) -> String {
+    let code = (error as NSError).code
+    switch code {
+    case NSFileNoSuchFileError, NSFileReadNoSuchFileError:
+      return "No such file or directory"
+    case NSFileWriteNoPermissionError, NSFileReadNoPermissionError:
+      return "Permission denied"
+    case NSFileWriteFileExistsError:
+      return "Is a directory"
+    case 20:
+      return "Not a directory"
+    default:
+      return error.localizedDescription
+    }
+  }
+
+  private func writeTraceBinaryOutput() {
+    guard let traceFile = options.traceSpecFile, !lastTrace.isEmpty,
+      let moduleName = options.traceSpecModule
+    else { return }
+    do {
+      let data = try writeTraceBinary(
+        steps: lastTrace, module: specification.module, moduleName: moduleName)
+      try data.write(to: URL(fileURLWithPath: traceFile))
+    } catch {
+      let reason = javaFileReason(error)
+      reporter.error(
+        Code.postconditionEvaluationError,
+        [
+          "_TLCTraceSilent",
+          "line 28, col 5 to line 28, col 21 of module _TLCTrace",
+          "\n",
+        ])
+      reporter.report(
+        Code.moduleValueJavaMethodOverride,
+        .none,
+        [
+          "public static final tlc2.value.IValue tlc2.module._TLCTrace.ioSerialize(tlc2.value.IValue,tlc2.value.impl.StringValue) throws java.io.IOException",
+          "\(traceFile) (\(reason))",
+        ])
+    }
+  }
+
+  private func writeTraceSpecOutput() {
+    guard let moduleName = options.traceSpecModule, let directory = options.traceSpecDirectory,
+      let path = options.traceSpecPath
+    else { return }
+    let states: [[(String, String)]] = lastTrace.map { step in
+      formatTraceSpecState(
+        graphRecord(for: step.0).map { ($0.name, $0.value ?? .string("null")) })
+    }
+    guard
+      let text = writeTraceSpec(
+        TraceSpecInput(
+          module: moduleName, specName: specification.module.name, states: states))
+    else { return }
+    let target = URL(fileURLWithPath: path)
+    try? FileManager.default.createDirectory(
+      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    do {
+      try text.write(to: target, atomically: true, encoding: .utf8)
+      reporter.report(
+        Code.teSpecGenerationComplete, .none,
+        [options.traceSpecDisplayPath ?? path])
+    } catch let error as NSError {
+      let reason =
+        error.code == NSFileWriteUnknownError ? error.localizedDescription
+        : error.localizedDescription
+      reporter.report(Code.teSpecGenerationError, .none, ["\(path) (\(reason))"])
+    } catch {
+      reporter.report(Code.teSpecGenerationError, .none, ["\(path) (\(error))"])
     }
   }
 

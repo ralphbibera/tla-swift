@@ -29,6 +29,7 @@ private func decodeValues(_ data: Data) -> String {
   var position = 0
   var handles: [String?] = []
   var strings: [String] = []
+  var seenStrings: Set<String> = []
   var values: [String] = []
   struct Frame {
     var kind: String
@@ -40,13 +41,13 @@ private func decodeValues(_ data: Data) -> String {
   var frames: [Frame] = []
   func readByte() -> Int { defer { position += 1 }; return Int(Int8(bitPattern: bytes[position])) }
   func readShort() -> Int16 {
-    let value = Int16(bitPattern: UInt16(bytes[position]) | UInt16(bytes[position + 1]) << 8)
+    let value = Int16(bitPattern: UInt16(bytes[position]) << 8 | UInt16(bytes[position + 1]))
     position += 2
     return value
   }
   func readInt() -> Int32 {
-    let value = UInt32(bytes[position]) | UInt32(bytes[position + 1]) << 8
-      | UInt32(bytes[position + 2]) << 16 | UInt32(bytes[position + 3]) << 24
+    let value = UInt32(bytes[position]) << 24 | UInt32(bytes[position + 1]) << 16
+      | UInt32(bytes[position + 2]) << 8 | UInt32(bytes[position + 3])
     position += 4
     return Int32(bitPattern: value)
   }
@@ -64,7 +65,8 @@ private func decodeValues(_ data: Data) -> String {
     var text = ""
     for offset in 0..<length { text += String(UnicodeScalar(bytes[position + offset])) }
     position += length
-    strings.append("\"\(text)\" loc \(loc)")
+    let entry = "\"\(text)\" loc \(loc)"
+    if seenStrings.insert(entry).inserted { strings.append(entry) }
     return text
   }
   func readHandle() -> String? {
@@ -125,26 +127,27 @@ private func decodeValues(_ data: Data) -> String {
   func readTopValue() -> String {
     if let first = readValue() { return first ?? "" }
     while true {
-      guard var frame = frames.last else { return "" }
+      guard let frame = frames.last else { return "" }
       if frame.parts.count < frame.count {
-        let part: String?
         if frame.kind == "record" && frame.parts.count % 2 == 0 {
           let byte = readByte()
+          var part: String?
           if byte == 26 { part = readHandle() } else {
-            position -= 1
             part = readString()
             handles.append(part)
           }
+          if let part { frames[frames.count - 1].parts.append(part) }
         } else {
-          part = readValue().flatMap { $0 }
+          let value = readValue()
+          if let part = value ?? nil {
+            frames[frames.count - 1].parts.append(part)
+          }
         }
-        if let part { frame.parts.append(part) }
-        frames[frames.count - 1] = frame
         continue
       }
-      frames.removeLast()
-      let text = formatFrame(frame)
-      handles[frame.index] = text
+      let completed = frames.removeLast()
+      let text = formatFrame(completed)
+      handles[completed.index] = text
       if frames.isEmpty { return text }
       frames[frames.count - 1].parts.append(text)
     }
