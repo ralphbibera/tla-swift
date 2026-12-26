@@ -588,7 +588,18 @@ public enum ModelChecker {
       reporter.error(Code.parsingFailed)
       return 150
     } catch let error as SyntaxError {
-      reporter.line("***Parse Error***\n\(error.message)")
+      if error.message.hasPrefix("Lexical") {
+        reporter.line(error.message)
+      } else {
+        reporter.line("***Parse Error***\n\(error.message)")
+      }
+      reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+      reporter.line("In module \(name)")
+      reporter.line("Could not parse module \(name) from file \(name).tla")
+      reporter.line("*** Errors: 1")
+      reporter.line("In module \(name)")
+      reporter.line("Could not parse module \(name) from file \(name).tla")
+      reporter.error(Code.parsingFailed)
       return 150
     } catch let error as SemanticError {
       reporter.line("Semantic errors:")

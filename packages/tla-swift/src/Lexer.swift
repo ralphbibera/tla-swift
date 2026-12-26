@@ -120,7 +120,9 @@ struct Lexer {
         advance()
       }
     }
-    throw SyntaxError(message: "Unterminated comment", line: start.0, column: start.1)
+    throw SyntaxError(
+      message: "Lexical {error: EOF reached, possibly open comment starting around line \(start.0)",
+      line: start.0, column: start.1)
   }
 
   private mutating func readString() throws {
@@ -129,7 +131,21 @@ struct Lexer {
     advance()
     while true {
       guard let character = peek(), character != "\n" else {
-        throw SyntaxError(message: "Unterminated string", line: start.0, column: start.1)
+        var escaped = ""
+        for character in "\"" + text {
+          switch character {
+          case "\"": escaped += "\\\""
+          case "\\": escaped += "\\\\"
+          case "\n": escaped += "\\n"
+          case "\t": escaped += "\\t"
+          case "\r": escaped += "\\r"
+          default: escaped.append(character)
+          }
+        }
+        throw SyntaxError(
+          message:
+            "Lexical error at line \(line), column \(column).  Encountered: \"\\n\" (10), after : \"\(escaped)\"",
+          line: line, column: column)
       }
       advance()
       if character == "\"" { break }
@@ -228,7 +244,7 @@ struct Lexer {
         continue
       }
       if startsWith(["\\", "*"]) {
-        while let next = peek(), next != "\n" { advance() }
+        while let next = peek(), next != "\n", next != "\r" { advance() }
         continue
       }
       if startsWith(["(", "*"]) {
