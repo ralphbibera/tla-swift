@@ -11,12 +11,13 @@ let package = Package(
   targets: [
     .target(
       name: "TLA", path: "packages/tla-swift",
-      exclude: ["src/cli", "src/contracts", "src/tlc/LICENSE-tlaplus", "tests"], sources: ["src"],
+      exclude: ["src/cli", "src/tlc/LICENSE-tlaplus", "tests"], sources: ["src"],
       resources: [.copy("modules")],
       swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(
       name: "tla", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
       swiftSettings: [.swiftLanguageMode(.v5)]),
+    .executableTarget(name: "conformance", path: "packages/conformance/scripts"),
     .testTarget(
       name: "TLATests", dependencies: ["TLA"], path: "packages/tla-swift/tests",
       swiftSettings: [.swiftLanguageMode(.v5)])
