@@ -59,6 +59,9 @@ cat > "$stub/swift" <<'STUB'
 #!/bin/sh
 printf 'swift %s\n' "$*" >> "$STUB_LOG"
 if [ "${STUB_FAIL:-}" = "$1" ]; then
+  if [ "$1" = test ] && [ -n "${STUB_FAIL_TEST:-}" ] && [ -z "${TLA_BASELINE_CHECK:-}" ]; then
+    printf "Test Case '%s' failed (0.001 seconds).\n" "$STUB_FAIL_TEST" >&2
+  fi
   echo "stub swift failing: $*" >&2
   exit 1
 fi
@@ -101,14 +104,15 @@ stage_content() { # path, printf %b content
   content=$2
   mkdir -p "$(dirname "$repo/$path")"
   printf '%b' "$content" > "$repo/$path"
-  git -C "$repo" add -- "$path"
+  git -C "$repo" add -f -- "$path"
 }
 
-push_stub() { # fail command, push args
+push_stub() { # fail command, failing test name, push args
   fail_cmd=$1
-  shift
+  test_name=$2
+  shift 2
   : > "$log"
-  PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="$fail_cmd" git -C "$repo" push "$@" 2>&1
+  PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="$fail_cmd" STUB_FAIL_TEST="$test_name" git -C "$repo" push "$@" 2>&1
 }
 
 expect_commit_fail() { # name message reason
@@ -178,6 +182,7 @@ fi
 
 git -C "$repo" add -- .githooks scripts
 fresh
+stage_content ".gitignore" '.build/\n'
 stage_content "notes/base.txt" 'base\n'
 out=$(try_commit_file "chore(repo): add base files")
 rc=$?
@@ -187,7 +192,7 @@ else
   not_ok "accepts a valid initial commit" "status=$rc output=$out"
 fi
 
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -eq 0 ]; then
   ok "pushes the initial commit through the pre-push hook"
@@ -390,7 +395,7 @@ else
 fi
 fresh
 
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -eq 0 ]; then
   ok "pushes the passed cases"
@@ -403,7 +408,7 @@ fi
 resync
 stage_content "main.swift" 'func first() -> Int { return 1 }\n'
 try_commit_file "feat(swift): add a simple function" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -eq 0 ]; then
   ok "pushes a normal change"
@@ -416,7 +421,7 @@ expect_contains "runs swift test --skip-build on push" "$(cat "$log")" "swift te
 resync
 stage_content "main.swift" 'func second() -> Int { return 2 }\n'
 try_commit_file "feat(swift): add another function" >/dev/null
-out=$(push_stub "test" origin HEAD:main)
+out=$(push_stub "test" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test --skip-build failed"; then
   ok "refuses a push when swift test fails"
@@ -428,7 +433,7 @@ expect_contains "prints the total time on failure" "$out" "push check failed in"
 resync
 stage_content "main.swift" 'func third() -> Int { return 3 }\n'
 try_commit_file "feat(swift): add a third function" >/dev/null
-out=$(push_stub "build" origin HEAD:main)
+out=$(push_stub "build" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift build --build-tests failed"; then
   ok "refuses a push when swift build fails"
@@ -438,9 +443,48 @@ fi
 expect_missing "stops before swift test when swift build fails" "$(cat "$log")" "swift test"
 resync
 
+base_sha=$(git -C "$repo" rev-parse HEAD)
+mkdir -p "$repo/.build"
+printf '%s\n%s\n' "$base_sha" "FakeTests.testKnown" > "$repo/.build/main-failing-tests.txt"
+stage_content "known.swift" 'func k() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a known failing case" >/dev/null
+out=$(push_stub "test" "FakeTests.testKnown" origin HEAD:main)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: FakeTests.testKnown"; then
+  ok "accepts a test failure already failing on main"
+else
+  not_ok "accepts a test failure already failing on main" "status=$rc output=$out"
+fi
+resync
+
+base_sha=$(git -C "$repo" rev-parse HEAD)
+printf '%s\n%s\n' "$base_sha" "FakeTests.testOther" > "$repo/.build/main-failing-tests.txt"
+stage_content "newfail.swift" 'func n() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a new failing case" >/dev/null
+out=$(push_stub "test" "FakeTests.testNew" origin HEAD:main)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "new test failure: FakeTests.testNew"; then
+  ok "refuses a test failure that is new against main"
+else
+  not_ok "refuses a test failure that is new against main" "status=$rc output=$out"
+fi
+resync
+
+rm -f "$repo/.build/main-failing-tests.txt"
+stage_content "baseline.swift" 'func b() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a baseline compare case" >/dev/null
+out=$(push_stub "test" "FakeTests.testCompute" origin HEAD:main)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: FakeTests.testCompute"; then
+  ok "computes the main baseline when the cached list is missing"
+else
+  not_ok "computes the main baseline when the cached list is missing" "status=$rc output=$out"
+fi
+resync
+
 stage_content "packages/website/docs/guide.md" '# Guide\n'
 try_commit_file "docs(website): add a guide page" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "node_modules is missing, skipping"; then
   ok "skips the website build when node_modules is missing"
@@ -454,7 +498,7 @@ resync
 mkdir -p "$repo/packages/website/node_modules"
 stage_content "packages/website/docs/notes.md" '# Notes\n'
 try_commit_file "docs(website): add a notes page" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$(cat "$log")" | grep -qF "npm run build cwd=$repo/packages/website"; then
   ok "runs npm run build for a website-only push"
@@ -466,7 +510,7 @@ resync
 mkdir -p "$repo/packages/website/node_modules"
 stage_content "README.md" '# Readme\n'
 try_commit_file "docs(readme): add a readme" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$(cat "$log")" | grep -qF "npm run build"; then
   ok "runs npm run build for a markdown-only push"
@@ -477,7 +521,7 @@ resync
 
 stage_content "branch.txt" 'one\n'
 try_commit_file "feat(repo): add a branch file" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ]; then
   not_ok "sets up the fast-forward test" "status=$rc output=$out"
@@ -486,7 +530,7 @@ previous=$(git -C "$repo" rev-parse HEAD~1)
 git -C "$repo" reset -q --hard "$previous"
 stage_content "other.txt" 'two\n'
 try_commit_file "feat(repo): add another file" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "non-fast-forward"; then
   ok "refuses a non-fast-forward push"
@@ -495,7 +539,7 @@ else
 fi
 resync
 
-out=$(push_stub "" origin :main)
+out=$(push_stub "" "" origin :main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "refusing to delete main"; then
   ok "refuses deleting main"
@@ -507,7 +551,7 @@ git -C "$repo" config tla.requiredEmail "git@ralphbibera.com"
 git -C "$repo" checkout -q -b side
 stage_content "side.txt" 'side\n'
 try_commit_file "feat(repo): add a side branch file" >/dev/null
-out=$(push_stub "" origin side)
+out=$(push_stub "" "" origin side)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "refusing to push branch side"; then
   ok "refuses a branch other than main when requiredEmail is set"
@@ -515,7 +559,7 @@ else
   not_ok "refuses a branch other than main when requiredEmail is set" "status=$rc output=$out"
 fi
 git -C "$repo" config --unset tla.requiredEmail
-out=$(push_stub "" origin side)
+out=$(push_stub "" "" origin side)
 rc=$?
 if [ "$rc" -eq 0 ]; then
   ok "allows a side branch when requiredEmail is unset"
@@ -528,7 +572,7 @@ resync
 
 git -C "$repo" commit -q --allow-empty --no-verify -m "Bad message without a type"
 try_commit "feat(repo): add a valid follow up" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF 'subject must be "type(scope): summary"'; then
   ok "re-runs the message check on every pushed commit"
@@ -542,7 +586,7 @@ git -C "$repo" add -- leak.txt
 git -C "$repo" commit -q --no-verify -m "chore(repo): add a leak"
 stage_content "clean2.txt" 'clean\n'
 try_commit_file "chore(repo): add a clean file" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "GitHub token"; then
   ok "re-runs the content check on every pushed commit"
@@ -555,7 +599,7 @@ git -C "$repo" config tla.requiredEmail "git@ralphbibera.com"
 GIT_AUTHOR_EMAIL="other@example.com" GIT_COMMITTER_EMAIL="other@example.com" \
   git -C "$repo" commit -q --allow-empty --no-verify -m "chore(repo): commit from another email"
 try_commit "feat(repo): add a valid follow up" >/dev/null
-out=$(push_stub "" origin HEAD:main)
+out=$(push_stub "" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "git identity"; then
   ok "re-runs the email check on every pushed commit"
