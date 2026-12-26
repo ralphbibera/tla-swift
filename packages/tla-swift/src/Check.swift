@@ -385,6 +385,9 @@ final class Checker {
   }
 
   private func checkPostconditions() -> Int? {
+    let savedLevel = evaluator.traceLevel
+    evaluator.traceLevel = 0
+    defer { evaluator.traceLevel = savedLevel }
     CheckSession.current.stats = TLCStats(
       generated: generatedCount, distinct: seen.count,
       initial: entries.filter { $0.predecessor == nil }.count, diameter: level,
@@ -601,7 +604,7 @@ final class Checker {
     try evaluator.forEachInitialState(
       specification.initial, variableCount: specification.module.variables.count
     ) { state in
-      if self.generatedCount > 1 && (self.generatedCount & (self.generatedCount - 1)) == 0 {
+      if self.generatedCount > 1, self.generatedCount.nonzeroBitCount == 1 {
         self.reporter.report(
           Code.computingInitProgress, .none, [String(self.generatedCount)])
       }
