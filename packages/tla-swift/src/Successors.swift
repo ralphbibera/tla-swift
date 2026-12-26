@@ -160,8 +160,8 @@ private final class Solver {
   ) throws -> Bool {
     let arguments = formula.arguments
     let location = formula.location
-    let computing = "In computing \(mode.rawValue)"
-    let space = mode == .enabled ? "" : " "
+    var computing: String { "In computing \(mode.rawValue)" }
+    var space: String { mode == .enabled ? "" : " " }
 
     switch formula.operation {
     case .label: return try solve(arguments[0], context, pending)

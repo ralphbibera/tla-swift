@@ -118,31 +118,29 @@ extension Value {
   }
 
   var javaClassName: String {
-    let name: String
     switch self {
-    case .bool: name = "BoolValue"
-    case .integer: name = "IntValue"
-    case .string: name = "StringValue"
-    case .record: name = "RecordValue"
-    case .set: name = "SetEnumValue"
-    case .filtered: name = "SetPredValue"
-    case .tuple: name = "TupleValue"
-    case .lambda: name = "FcnLambdaValue"
-    case .function: name = "FcnRcdValue"
-    case .operation: name = "OpLambdaValue"
-    case .functionSet: name = "SetOfFcnsValue"
-    case .recordSet: name = "SetOfRcdsValue"
-    case .tupleSet: name = "SetOfTuplesValue"
-    case .powerset: name = "SubsetValue"
-    case .difference: name = "SetDiffValue"
-    case .intersection: name = "SetCapValue"
-    case .union: name = "SetCupValue"
-    case .bigUnion: name = "UnionValue"
-    case .model: name = "ModelValue"
-    case .infinite: name = "UserValue"
-    case .interval: name = "IntervalValue"
+    case .bool: return "tlc2.value.impl.BoolValue"
+    case .integer: return "tlc2.value.impl.IntValue"
+    case .string: return "tlc2.value.impl.StringValue"
+    case .record: return "tlc2.value.impl.RecordValue"
+    case .set: return "tlc2.value.impl.SetEnumValue"
+    case .filtered: return "tlc2.value.impl.SetPredValue"
+    case .tuple: return "tlc2.value.impl.TupleValue"
+    case .lambda: return "tlc2.value.impl.FcnLambdaValue"
+    case .function: return "tlc2.value.impl.FcnRcdValue"
+    case .operation: return "tlc2.value.impl.OpLambdaValue"
+    case .functionSet: return "tlc2.value.impl.SetOfFcnsValue"
+    case .recordSet: return "tlc2.value.impl.SetOfRcdsValue"
+    case .tupleSet: return "tlc2.value.impl.SetOfTuplesValue"
+    case .powerset: return "tlc2.value.impl.SubsetValue"
+    case .difference: return "tlc2.value.impl.SetDiffValue"
+    case .intersection: return "tlc2.value.impl.SetCapValue"
+    case .union: return "tlc2.value.impl.SetCupValue"
+    case .bigUnion: return "tlc2.value.impl.UnionValue"
+    case .model: return "tlc2.value.impl.ModelValue"
+    case .infinite: return "tlc2.value.impl.UserValue"
+    case .interval: return "tlc2.value.impl.IntervalValue"
     }
-    return "tlc2.value.impl." + name
   }
 
   var isEnumerable: Bool {
