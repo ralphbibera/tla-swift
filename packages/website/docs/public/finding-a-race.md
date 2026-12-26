@@ -1,0 +1,278 @@
+# Find a race condition
+
+This guide models a check-then-act race, where two clients read a balance and then write it back. You run TLA-swift to get the interleaving that loses a deposit, then fix the write and run it again.
+
+## The bug you're looking for
+
+A deposit reads the balance, adds 1, and writes the result. Two clients, `left` and `right`, each deposit once. The balance starts at 0, so it must end at 2.
+
+The deposit has two steps, and another client can act between them. To let TLA-swift try that, write each step as its own action. TLA-swift calls every action from every state, so it tries every order of the calls.
+
+## Model the deposit
+
+Create `Deposit.swift`:
+
+```swift
+var balance: Int = 0
+var leftSeen: Int = -1
+var rightSeen: Int = -1
+var leftPending: Bool = false
+var rightPending: Bool = false
+var leftDone: Bool = false
+var rightDone: Bool = false
+
+/// @always
+func countsEveryDeposit() -> Bool {
+  return !(leftDone && rightDone) || balance == 2
+}
+
+func readLeft() {
+  if leftDone || leftPending { return }
+  leftSeen = balance
+  leftPending = true
+}
+
+func readRight() {
+  if rightDone || rightPending { return }
+  rightSeen = balance
+  rightPending = true
+}
+
+func writeLeft() {
+  if !leftPending { return }
+  balance = leftSeen + 1
+  leftPending = false
+  leftDone = true
+}
+
+func writeRight() {
+  if !rightPending { return }
+  balance = rightSeen + 1
+  rightPending = false
+  rightDone = true
+}
+```
+
+The model has seven state variables:
+
+- `balance` is the shared value.
+- `leftSeen` and `rightSeen` hold the balance each client read and hasn't written yet. `-1` means the client holds no read.
+- `leftPending` and `rightPending` say whether a client has a read waiting to be written.
+- `leftDone` and `rightDone` record which clients finished their deposit.
+
+The `read` and `write` functions are the actions. The early `return` lines say when a call can run. A client reads once, and writes only after a read.
+
+`countsEveryDeposit` is the invariant. It says that once both clients are done, the balance is 2.
+
+## Run the model
+
+```shell
+.build/debug/tla Deposit.swift
+```
+
+```text
+Starting... (2026-12-26 22:14:27)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-26 22:14:27.
+Error: Invariant countsEveryDeposit is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ balance = 0
+/\ leftDone = FALSE
+/\ leftPending = FALSE
+/\ leftSeen = -1
+/\ rightDone = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = -1
+
+State 2: <readLeft line 8, col 13 to line 8, col 201 of module Deposit>
+/\ balance = 0
+/\ leftDone = FALSE
+/\ leftPending = TRUE
+/\ leftSeen = 0
+/\ rightDone = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = -1
+
+State 3: <readRight line 10, col 14 to line 10, col 204 of module Deposit>
+/\ balance = 0
+/\ leftDone = FALSE
+/\ leftPending = TRUE
+/\ leftSeen = 0
+/\ rightDone = FALSE
+/\ rightPending = TRUE
+/\ rightSeen = 0
+
+State 4: <writeLeft line 12, col 14 to line 12, col 197 of module Deposit>
+/\ balance = 1
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ leftSeen = 0
+/\ rightDone = FALSE
+/\ rightPending = TRUE
+/\ rightSeen = 0
+
+State 5: <writeRight line 14, col 15 to line 14, col 200 of module Deposit>
+/\ balance = 1
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ leftSeen = 0
+/\ rightDone = TRUE
+/\ rightPending = FALSE
+/\ rightSeen = 0
+
+12 states generated, 11 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 5.
+```
+
+The command exits with status 12.
+
+## Read the interleaving
+
+Each state lists every variable. The output uses TLA+ notation:
+
+- `/\` joins the variables of one state.
+- `TRUE` and `FALSE` are `true` and `false`.
+
+The header of each state names the call that produced it:
+
+1. `readLeft` stores 0 in `leftSeen`.
+2. `readRight` stores 0 in `rightSeen`. Both clients now hold the same balance.
+3. `writeLeft` sets `balance` to 1.
+4. `writeRight` sets `balance` to 0 + 1, which is 1 again.
+
+In state 5 both clients are done and `balance = 1`. The right write used a value that the left write had made stale. One deposit is lost.
+
+You didn't write this order down. TLA-swift reached it by calling all four actions from each state.
+
+The line and column after each action name point into the generated TLA+ module, not into `Deposit.swift`.
+
+## Fix the write
+
+Make `write` compare the balance with the value the client read. If they differ, drop the read so the client reads again. The translator only accepts early returns at the start of a function, so the drop is a separate action with the opposite guard:
+
+```swift
+func writeLeft() {
+  if !leftPending { return }
+  if balance != leftSeen { return }
+  balance = leftSeen + 1
+  leftPending = false
+  leftDone = true
+}
+
+func dropLeft() {
+  if !leftPending { return }
+  if balance == leftSeen { return }
+  leftPending = false
+}
+
+func writeRight() {
+  if !rightPending { return }
+  if balance != rightSeen { return }
+  balance = rightSeen + 1
+  rightPending = false
+  rightDone = true
+}
+
+func dropRight() {
+  if !rightPending { return }
+  if balance == rightSeen { return }
+  rightPending = false
+}
+```
+
+The read actions and the invariant stay the same. In this model the comparison and the assignment sit in one action, so no other call runs between them. Your real code must give the same guarantee, for example with a conditional update in the database.
+
+## Run the fixed model
+
+```shell
+.build/debug/tla DepositFixed.swift
+```
+
+```text
+Starting... (2026-12-26 22:16:45)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-26 22:16:45.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.3E-18
+17 states generated, 14 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+```
+
+The command exits with status 0. The invariant held in all 14 distinct states.
+
+## Confirm the model still deposits
+
+A model that never finishes a deposit also passes `countsEveryDeposit`. Rule that out with an invariant you expect to fail. Add this function to `DepositFixed.swift`:
+
+```swift
+/// @always
+func neverTwo() -> Bool { return balance < 2 }
+```
+
+The run fails with `Invariant neverTwo is violated` and a 5-state trace that ends at `balance = 2` with both clients done:
+
+```text
+Error: Invariant neverTwo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ balance = 0
+/\ leftDone = FALSE
+/\ leftPending = FALSE
+/\ leftSeen = -1
+/\ rightDone = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = -1
+
+State 2: <readLeft line 8, col 13 to line 8, col 201 of module DepositCheck>
+/\ balance = 0
+/\ leftDone = FALSE
+/\ leftPending = TRUE
+/\ leftSeen = 0
+/\ rightDone = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = -1
+
+State 3: <writeLeft line 12, col 14 to line 12, col 227 of module DepositCheck>
+/\ balance = 1
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ leftSeen = 0
+/\ rightDone = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = -1
+
+State 4: <readRight line 10, col 14 to line 10, col 204 of module DepositCheck>
+/\ balance = 1
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ leftSeen = 0
+/\ rightDone = FALSE
+/\ rightPending = TRUE
+/\ rightSeen = 1
+
+State 5: <writeRight line 16, col 15 to line 16, col 231 of module DepositCheck>
+/\ balance = 2
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ leftSeen = 0
+/\ rightDone = TRUE
+/\ rightPending = FALSE
+/\ rightSeen = 1
+
+14 states generated, 13 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 5.
+```
+
+That trace proves the fixed model can complete both deposits. Remove `neverTwo` once you've seen it.
+
+## Check the async code itself
+
+The Swift translator has no `async` support and no service mode that finishes interleaved requests, so this model splits the deposit by hand. Nothing else in the translator checks a function's `await` points.
+
+## Next step
+
+The invariant here only says what holds once both clients are done. To state that both clients do finish, you need a liveness property. [Temporal properties](/temporal-properties) shows how to write one with `@eventually` and `@fair`.

@@ -11,6 +11,7 @@ for (const group of groups) {
   for (const page of group.pages) {
     const path = join(root, "docs", `${page.slug}.md`);
     const body = existsSync(path) ? readFileSync(path, "utf8") : "";
+    if (body) writeFileSync(join(root, "docs/public", `${page.slug}.md`), body);
     const heading = body.match(/^# (.+)$/m);
     const summary = body
       .split("\n")

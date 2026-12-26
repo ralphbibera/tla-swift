@@ -1,0 +1,179 @@
+# State and actions
+
+This page shows which parts of a Swift file TLA-swift treats as state and which as actions. It also shows how a guard limits when an action runs.
+
+## The model
+
+Save this as `Bank.swift`:
+
+```swift
+var alice: Int = 1
+var bob: Int = 1
+
+func transfer(toAlice: Bool) {
+  if toAlice && bob == 0 { return }
+  if !toAlice && alice == 0 { return }
+  if toAlice {
+    bob -= 1
+    alice += 1
+  } else {
+    alice -= 1
+    bob += 1
+  }
+}
+
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
+```
+
+The file has two state variables, one action and one invariant. The sections below take them in turn.
+
+## A top-level let is state
+
+A state is one assignment of values to every state variable. Each top-level `var` or `let` is a state variable. Here a state is one pair of balances, such as `alice = 2, bob = 0`.
+
+Only a top-level `var` or `let` is state. A `let` inside a function is a local variable.
+
+A `var` or `let` with a value starts at that value. The model above has one initial state.
+
+A `var` without a value starts at every value of its type. This declaration gives 7 initial states, one for each integer from -3 to 3:
+
+```swift
+var slot: Int
+```
+
+Use this form when the code must work from any starting point.
+
+A top-level `let` is state that cannot be assigned. Saved as `Let2.swift`:
+
+```swift
+let base: Int = 1
+var count: Int = 0
+func bump() { if count < base { count += 1 } base = 2 }
+```
+
+Running `.build/debug/tla Let2.swift` rejects the assignment with a position:
+
+```text
+Error: Let2.swift:3:46: cannot assign to immutable state variable 'base'
+```
+
+## An exported function that changes state is an action
+
+An action is a top-level function that changes state and returns nothing. `transfer` is an action because it assigns to `alice` and `bob`. Every top-level function in the file is visible to the checker; Swift has no export keyword for this. A function that changes no state and returns nothing is still compiled as an action that makes no step.
+
+TLA-swift calls every action from every state it reaches. Each call that changes the state is a step. The step leads to a new state, and TLA-swift calls every action again from there.
+
+## Parameters take every value of their type
+
+TLA-swift calls an action with every value of its parameters' types. `transfer` has one `Bool` parameter with 2 values. That is 2 argument lists per state, shown in traces as `transfer(TRUE)` and `transfer(FALSE)`.
+
+You choose what the callers can do by choosing the types. `toAlice: Bool` says a caller moves one coin in one of two directions. [Types and bounds](/types-and-bounds) lists the values each type gets.
+
+Invariant and temporal functions cannot take parameters; a parameter on one is rejected with `function parameters are not supported for properties yet`.
+
+## A guard says when an action can run
+
+A guard is an early return at the top of an action:
+
+```swift
+if toAlice && bob == 0 { return }
+```
+
+The `guard` statement works too:
+
+```swift
+guard bob > 0 else { return }
+```
+
+A call that returns without changing state isn't a step. So the guard says when `transfer` can run. From `alice = 0, bob = 2`, every transfer to bob returns early and produces no new state. Guards must come before any other statement in the function. Saved as `GuardBad.swift`:
+
+```swift
+// GuardBad.swift
+var count: Int = 0
+
+func increment() {
+  count += 1
+  if count > 2 { return }
+}
+```
+
+Running `.build/debug/tla GuardBad.swift` gives:
+
+```text
+Error: GuardBad.swift:6:3: guard must appear before any other statement at the start of a function
+```
+
+## Run it
+
+```shell
+.build/debug/tla Bank.swift
+```
+
+```text
+Starting... (2026-12-26 21:36:44)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-26 21:36:44.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.3E-19
+5 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+```
+
+The run finds 3 distinct states: `(1, 1)`, `(0, 2)` and `(2, 0)`. The two balances always add up to 2.
+
+## Remove the guard
+
+Delete the two `if ... { return }` lines. Save the result as `BankBad.swift`:
+
+```swift
+var alice: Int = 1
+var bob: Int = 1
+
+func transfer(toAlice: Bool) {
+  if toAlice {
+    bob -= 1
+    alice += 1
+  } else {
+    alice -= 1
+    bob += 1
+  }
+}
+
+/// @always
+func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
+```
+
+Running `.build/debug/tla BankBad.swift`, the run fails:
+
+```text
+Error: Invariant noOverdraft is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ alice = 1
+/\ bob = 1
+
+State 2: <transfer(FALSE) line 8, col 22 to line 8, col 137 of module BankBad>
+/\ alice = 0
+/\ bob = 2
+
+State 3: <transfer(FALSE) line 8, col 22 to line 8, col 137 of module BankBad>
+/\ alice = -1
+/\ bob = 3
+
+4 states generated, 4 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 3.
+```
+
+Without the guard, alice sends the same coin twice from a balance of 1. Each state names the call that produced it, with its argument.
+
+The line and column after each action name point into the generated TLA+ module, not your file. The action that returns early without changing state makes no step: a call whose branches do not fire is simply not a transition, exactly because the guard isolates it.
+
+## A state where no action runs
+
+A deadlock is a state where every action returns early. Not supported yet: TLA-swift does not report deadlock for a Swift file, because generated configurations set `CHECK_DEADLOCK FALSE`, and there is no flag to enable the check. A `.tla` module reports deadlock by default; see [Checking TLA+ files](/checking-tla).
+
+Next, read [Invariants](/invariants) to see how `noOverdraft` is checked in each of those 3 states.
