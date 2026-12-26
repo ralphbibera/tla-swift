@@ -1894,8 +1894,22 @@ private final class OrderContexts {
 
     let recursiveNames = module.recursiveNames
     var declarationKeywords: [Int] = []
-    for moduleUnit in module.units where moduleUnit.kind == "Constants" || moduleUnit.kind == "Variables" {
-      declarationKeywords.append(moduleUnit.location.line * 0x100000 + moduleUnit.location.column)
+    var keywordDepth = 0
+    var keywordIndex = unit.start
+    while keywordIndex < unit.end {
+      let kind = tokens.getKind(keywordIndex)
+      let text = tokens.getText(keywordIndex) ?? ""
+      if kind == .separator && tokens.getText(keywordIndex + 1) == "MODULE" {
+        keywordDepth += 1
+      } else if kind == .moduleEnd {
+        keywordDepth -= 1
+      } else if keywordDepth == 1 && kind == .keyword
+        && (text == "CONSTANT" || text == "CONSTANTS" || text == "VARIABLE" || text == "VARIABLES")
+      {
+        declarationKeywords.append(
+          tokens.getLine(keywordIndex) * 0x100000 + tokens.getColumn(keywordIndex))
+      }
+      keywordIndex += 1
     }
     if unit.tokens.length == 0 {
       for moduleUnit in module.units {
