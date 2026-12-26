@@ -197,10 +197,10 @@ final class LambdaFunction {
   /// Binds the parameters, or returns nil for an argument outside the domain.
   func bind(_ argument: Value, isStrict: Bool) throws -> Context? {
     var context = context
-    let name = Value.lambda(self).printed
+    func name() -> String { Value.lambda(self).printed }
     func mismatch(_ what: String, _ value: Value, isLambda: Bool) -> EvaluationError {
       EvaluationError(
-        "In applying the function\n\(isLambda ? PrettyPrinter.format(lambdaDescription) : name),\nthe \(what) is:\n\(value.printed)\nwhich does not match its formal parameter.\n"
+        "In applying the function\n\(isLambda ? PrettyPrinter.format(lambdaDescription) : name()),\nthe \(what) is:\n\(value.printed)\nwhich does not match its formal parameter.\n"
       )
     }
     func bindTuple(_ bound: Bound, _ value: Value, _ what: String) throws {
@@ -215,7 +215,7 @@ final class LambdaFunction {
       guard try domains[0].contains(argument) else {
         guard isStrict else { return nil }
         throw EvaluationError(
-          "In applying the function\n\(name),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
+          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
         )
       }
       if bounds[0].isTuple {
@@ -241,7 +241,7 @@ final class LambdaFunction {
           guard isStrict else { return nil }
           let domainText = bound.isTuple ? "its domain" : "the function's domain \(self.domain)"
           throw EvaluationError(
-            "In applying the function\n\(name),\nthe argument number \(position) is:\n\(element.printed)\nwhich is not in \(domainText).\n"
+            "In applying the function\n\(name()),\nthe argument number \(position) is:\n\(element.printed)\nwhich is not in \(domainText).\n"
           )
         }
         if bound.isTuple {
