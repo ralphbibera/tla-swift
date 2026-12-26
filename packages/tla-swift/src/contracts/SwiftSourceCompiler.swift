@@ -75,6 +75,7 @@ public enum SwiftSourceCompiler {
     program: SwiftSourceProgram, moduleName: String
   ) throws -> Contract {
     var stateTypes: [String: SwiftSourceType] = [:]
+    var stateDomains: [String: String] = [:]
     var initial: [String: ContractExpression] = [:]
     var initialDomains: [String: String] = [:]
     var initialState: [String: SwiftSourceExpr] = [:]
@@ -99,7 +100,10 @@ public enum SwiftSourceCompiler {
             "initial value of type \(inferred.name) does not match declared type \(declared.name)",
             line: variable.line, column: variable.column)
         }
-        stateTypes[variable.name] = variable.declaredType ?? inferred
+        let stateType = variable.declaredType ?? inferred
+        stateTypes[variable.name] = stateType
+        stateDomains[variable.name] = try domain(
+          of: stateType, in: program, line: variable.line, column: variable.column)
         initial[variable.name] = sourceInitial.contract()
       } else {
         guard let declared = variable.declaredType else {
@@ -108,7 +112,10 @@ public enum SwiftSourceCompiler {
             line: variable.line, column: variable.column)
         }
         stateTypes[variable.name] = declared
-        initialDomains[variable.name] = declared.domain
+        let variableDomain = try domain(
+          of: declared, in: program, line: variable.line, column: variable.column)
+        stateDomains[variable.name] = variableDomain
+        initialDomains[variable.name] = variableDomain
       }
       initialState[variable.name] = .variable(variable.name)
     }
@@ -216,11 +223,13 @@ public enum SwiftSourceCompiler {
 
     let domainName = freshName(
       "ModuleTypes", avoiding: usedNames.union(invariants.keys).union(properties.map(\.name)))
-    invariants[domainName] = domainInvariant(stateTypes)
+    invariants[domainName] = domainInvariant(stateDomains)
 
+    let modelValues = stateDomains.values.contains(where: { $0.contains("Null") }) ? ["Null"] : []
     return Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
-      invariants: invariants, properties: properties, fairness: fairness, checksDeadlock: false)
+      invariants: invariants, properties: properties, fairness: fairness,
+      modelValues: modelValues, checksDeadlock: false)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
@@ -725,14 +734,58 @@ public enum SwiftSourceCompiler {
     }
   }
 
-  private static func domainInvariant(_ stateTypes: [String: SwiftSourceType])
-    -> ContractExpression
-  {
-    let terms = stateTypes.keys.sorted().map { name in
-      ContractExpression.variable(name).isIn(stateTypes[name]!.domain)
+  private static func domainInvariant(_ stateDomains: [String: String]) -> ContractExpression {
+    let terms = stateDomains.keys.sorted().map { name in
+      ContractExpression.variable(name).isIn(stateDomains[name]!)
     }
     guard let first = terms.first else { return ContractExpression(booleanLiteral: true) }
     return terms.dropFirst().reduce(first) { $0 && $1 }
+  }
+
+  private static func domain(
+    of type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int
+  ) throws -> String {
+    switch type {
+    case .bool:
+      return "BOOLEAN"
+    case .int:
+      return "-3..3"
+    case .string:
+      return "{\"\", \"a\", \"b\"}"
+    case .optional(let inner):
+      let value = try domain(of: inner, in: program, line: line, column: column)
+      return "((\(value)) \\cup {Null})"
+    case .array(let element):
+      let value = try domain(of: element, in: program, line: line, column: column)
+      return "UNION {[1..n -> (\(value))] : n \\in 0..3}"
+    case .set(let element):
+      let value = try domain(of: element, in: program, line: line, column: column)
+      return "SUBSET (\(value))"
+    case .dictionary(let key, let value):
+      let keyDomain = try domain(of: key, in: program, line: line, column: column)
+      let valueDomain = try domain(of: value, in: program, line: line, column: column)
+      return "UNION {[keys -> (\(valueDomain))] : keys \\in SUBSET (\(keyDomain))}"
+    case .tuple(let elements):
+      let domains = try elements.map {
+        try domain(of: $0, in: program, line: line, column: column)
+      }
+      if domains.isEmpty { return "{<<>>}" }
+      return "(" + domains.map { "(\($0))" }.joined(separator: " \\X ") + ")"
+    case .named(let name):
+      if let declaration = program.enums.first(where: { $0.name == name }) {
+        let cases = declaration.cases.map { "\"\($0)\"" }
+        return "{\(cases.joined(separator: ", "))}"
+      }
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        let fields = try declaration.fields.map { field -> String in
+          let fieldDomain = try domain(
+            of: field.type, in: program, line: field.line, column: field.column)
+          return "\(field.name) : \(fieldDomain)"
+        }
+        return "[\(fields.joined(separator: ", "))]"
+      }
+      throw SwiftSourceError("unsupported type '\(name)'", line: line, column: column)
+    }
   }
 
   private static func freshName(_ base: String, avoiding used: Set<String>) -> String {

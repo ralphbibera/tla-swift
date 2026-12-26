@@ -128,13 +128,14 @@ public struct Contract {
   public let invariants: [String: ContractExpression]
   public let properties: [ContractProperty]
   public let fairness: [ContractFairness]
+  public let modelValues: [String]
   public var checksDeadlock: Bool
 
   public init(
     name: String, initial: [String: ContractExpression], initialDomains: [String: String] = [:],
     actions: [ContractAction], invariants: [String: ContractExpression] = [:],
     properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
-    checksDeadlock: Bool = true
+    modelValues: [String] = [], checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
@@ -143,6 +144,7 @@ public struct Contract {
     self.invariants = invariants
     self.properties = properties
     self.fairness = fairness
+    self.modelValues = modelValues
     self.checksDeadlock = checksDeadlock
   }
 
@@ -167,7 +169,10 @@ public struct Contract {
     let checks = invariants.keys.sorted()
     let actionNames = Set(actions.map(\.name))
     var declared = Set<String>()
-    for id in [name] + variables + actions.map(\.name) + checks + properties.map(\.name) {
+    for id in
+      [name] + variables + actions.map(\.name) + checks + properties.map(\.name)
+      + modelValues
+    {
       guard id.first?.isLetter == true,
         id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
         !Self.reserved.contains(id)
@@ -197,8 +202,12 @@ public struct Contract {
       return "\(key) = \(value.text)"
     }
     let and = " /\\ "
+    var header = "---- MODULE \(name) ----\nEXTENDS Integers"
+    if !modelValues.isEmpty {
+      header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
+    }
     var sections = [
-      "---- MODULE \(name) ----\nEXTENDS Integers",
+      header,
       "VARIABLES " + variables.joined(separator: ", "),
       "Init == " + assignments.joined(separator: and),
     ]
@@ -217,10 +226,10 @@ public struct Contract {
       sections.append("\(action.name) == " + terms.joined(separator: and))
     }
     sections.append("Next == " + actions.map(\.name).joined(separator: " \\/ "))
-    var config: [String] = []
+    var config = modelValues.map { "CONSTANT \($0) = \($0)" }
     var varsName: String?
     if properties.isEmpty && fairness.isEmpty {
-      config = ["INIT Init", "NEXT Next"]
+      config += ["INIT Init", "NEXT Next"]
     } else {
       var generated = declared
       var suffix = 2
@@ -243,7 +252,7 @@ public struct Contract {
         specTerms.append("\(operatorName)_\(actionVars)(\(fairness.action))")
       }
       sections.append("\(specName) == " + specTerms.joined(separator: and))
-      config = ["SPECIFICATION \(specName)"]
+      config.append("SPECIFICATION \(specName)")
     }
     for property in properties {
       switch property {

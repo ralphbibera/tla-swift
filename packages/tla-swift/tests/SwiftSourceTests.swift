@@ -106,9 +106,9 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(output.module.contains("x = (-5)"))
     XCTAssertTrue(output.module.contains("flag = TRUE"))
     XCTAssertTrue(output.module.contains("label = \"ok\""))
-    XCTAssertTrue(output.module.contains("(x \\in Int)"))
-    XCTAssertTrue(output.module.contains("(flag \\in BOOLEAN)"))
-    XCTAssertTrue(output.module.contains("(label \\in STRING)"))
+    XCTAssertTrue(output.module.contains("x \\in -3..3"))
+    XCTAssertTrue(output.module.contains("flag \\in BOOLEAN"))
+    XCTAssertTrue(output.module.contains("label \\in {\"\", \"a\", \"b\"}"))
   }
 
   func testRejectsTypeErrorsWithPositions() {
@@ -283,6 +283,78 @@ final class SwiftSourceTests: XCTestCase {
       func isOne() -> Bool { return count == 1 }
       """
     XCTAssertEqual(try check(failing, module: "LeadsToFails").1, 13)
+  }
+
+  func testTypeDomainsAndBounds() throws {
+    let source = """
+      enum Mode {
+        case off, on
+      }
+      struct Point {
+        var x: Int
+        var y: Bool
+      }
+      var b: Bool
+      var n: Int
+      var s: String
+      var m: Mode
+      var maybe: Int?
+      var list: [Bool]
+      var set: Set<Bool>
+      var map: [Bool: Bool]
+      var point: Point
+      var pair: (Bool, Int)
+      func noop() {
+        b = b
+      }
+      """
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Domains")
+    let moduleText = try contract.translate().module
+    XCTAssertTrue(moduleText.contains("b \\in BOOLEAN"), moduleText)
+    XCTAssertTrue(moduleText.contains("n \\in -3..3"), moduleText)
+    XCTAssertTrue(moduleText.contains("s \\in {\"\", \"a\", \"b\"}"), moduleText)
+    XCTAssertTrue(moduleText.contains("m \\in {\"off\", \"on\"}"), moduleText)
+    XCTAssertTrue(moduleText.contains("maybe \\in ((-3..3) \\cup {Null})"), moduleText)
+    XCTAssertTrue(
+      moduleText.contains("list \\in UNION {[1..n -> (BOOLEAN)] : n \\in 0..3}"), moduleText)
+    XCTAssertTrue(moduleText.contains("set \\in SUBSET (BOOLEAN)"), moduleText)
+    XCTAssertTrue(
+      moduleText.contains(
+        "map \\in UNION {[keys -> (BOOLEAN)] : keys \\in SUBSET (BOOLEAN)}"), moduleText)
+    XCTAssertTrue(moduleText.contains("point \\in [x : -3..3, y : BOOLEAN]"), moduleText)
+    XCTAssertTrue(moduleText.contains("pair \\in ((BOOLEAN) \\X (-3..3))"), moduleText)
+
+    let optionalPassing = """
+      var maybe: Int?
+      func noop() {}
+      func always() -> Bool { return true }
+      """
+    let (_, optionalStatus, optionalTranscript, _) = try check(
+      optionalPassing, module: "DomainOptional")
+    XCTAssertEqual(optionalStatus, 0, optionalTranscript)
+
+    let passing = """
+      var n: Int
+      func noop() {}
+      func bounded() -> Bool { return n >= -3 && n <= 3 }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "DomainBounds")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = """
+      var n: Int
+      func noop() {}
+      func nonPositive() -> Bool { return n <= 0 }
+      """
+    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "DomainBoundsFail")
+    XCTAssertEqual(failingStatus, 12, failingTranscript)
+
+    assertError(
+      "var x: Double\nfunc noop() {}\n",
+      line: 1, column: 5, message: "unsupported type 'Double'")
+    assertError(
+      "enum Bad { case one(Int) }\nvar x: Bad\nfunc noop() {}\n",
+      line: 1, column: 20, message: "enum cases with associated values are not supported")
   }
 
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {

@@ -1,34 +1,50 @@
 import Foundation
 
-enum SwiftSourceType: Equatable {
+indirect enum SwiftSourceType: Equatable {
   case int
   case bool
   case string
-
-  init?(name: String) {
-    switch name {
-    case "Int": self = .int
-    case "Bool": self = .bool
-    case "String": self = .string
-    default: return nil
-    }
-  }
+  case named(String)
+  case optional(SwiftSourceType)
+  case array(SwiftSourceType)
+  case set(SwiftSourceType)
+  case dictionary(SwiftSourceType, SwiftSourceType)
+  case tuple([SwiftSourceType])
 
   var name: String {
     switch self {
     case .int: return "Int"
     case .bool: return "Bool"
     case .string: return "String"
+    case .named(let name): return name
+    case .optional(let inner): return "\(inner.name)?"
+    case .array(let element): return "[\(element.name)]"
+    case .set(let element): return "Set<\(element.name)>"
+    case .dictionary(let key, let value): return "[\(key.name): \(value.name)]"
+    case .tuple(let elements): return "(\(elements.map(\.name).joined(separator: ", ")))"
     }
   }
+}
 
-  var domain: String {
-    switch self {
-    case .int: return "Int"
-    case .bool: return "BOOLEAN"
-    case .string: return "STRING"
-    }
-  }
+struct SwiftSourceField {
+  let name: String
+  let type: SwiftSourceType
+  let line: Int
+  let column: Int
+}
+
+struct SwiftSourceEnum {
+  let name: String
+  let cases: [String]
+  let line: Int
+  let column: Int
+}
+
+struct SwiftSourceStruct {
+  let name: String
+  let fields: [SwiftSourceField]
+  let line: Int
+  let column: Int
 }
 
 struct SwiftSourceStateVariable {
@@ -60,6 +76,8 @@ struct SwiftSourceFunction {
 struct SwiftSourceProgram {
   let variables: [SwiftSourceStateVariable]
   let functions: [SwiftSourceFunction]
+  let enums: [SwiftSourceEnum]
+  let structs: [SwiftSourceStruct]
 }
 
 indirect enum SwiftSourceStatement {
@@ -148,6 +166,9 @@ struct SwiftSourceParser {
     var variableNames = Set<String>()
     var functions: [SwiftSourceFunction] = []
     var functionNames = Set<String>()
+    var enums: [SwiftSourceEnum] = []
+    var structs: [SwiftSourceStruct] = []
+    var typeNames = Set<String>()
 
     while true {
       if case .docComment(let content) = current.kind {
@@ -199,12 +220,39 @@ struct SwiftSourceParser {
             column: function.column)
         }
         functions.append(function)
+      case "enum":
+        if let tag = pendingTags.first {
+          throw SwiftSourceError(
+            "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
+        }
+        pendingTags.removeAll()
+        let declaration = try parseEnum()
+        guard typeNames.insert(declaration.name).inserted else {
+          throw SwiftSourceError(
+            "duplicate type '\(declaration.name)'", line: declaration.line,
+            column: declaration.column)
+        }
+        enums.append(declaration)
+      case "struct":
+        if let tag = pendingTags.first {
+          throw SwiftSourceError(
+            "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
+        }
+        pendingTags.removeAll()
+        let declaration = try parseStruct()
+        guard typeNames.insert(declaration.name).inserted else {
+          throw SwiftSourceError(
+            "duplicate type '\(declaration.name)'", line: declaration.line,
+            column: declaration.column)
+        }
+        structs.append(declaration)
       default:
         throw error("unsupported top-level declaration '\(keyword)'", at: current)
       }
     }
 
-    return SwiftSourceProgram(variables: variables, functions: functions)
+    return SwiftSourceProgram(
+      variables: variables, functions: functions, enums: enums, structs: structs)
   }
 
   private mutating func parseStateVariable() throws -> SwiftSourceStateVariable {
@@ -248,11 +296,153 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseTypeAnnotation(_ role: String) throws -> SwiftSourceType {
-    let (name, token) = try expectIdentifier(role)
-    guard let type = SwiftSourceType(name: name) else {
-      throw error("unsupported type '\(name)'", at: token)
+    var type = try parsePrimaryType(role)
+    while matchSymbol("?") {
+      type = .optional(type)
     }
     return type
+  }
+
+  private mutating func parsePrimaryType(_ role: String) throws -> SwiftSourceType {
+    if matchSymbol("[") {
+      let first = try parseTypeAnnotation("element type")
+      if matchSymbol(":") {
+        let second = try parseTypeAnnotation("value type")
+        try expectSymbol("]")
+        return .dictionary(first, second)
+      }
+      try expectSymbol("]")
+      return .array(first)
+    }
+    if matchSymbol("(") {
+      var types: [SwiftSourceType] = []
+      if !matchSymbol(")") {
+        while true {
+          types.append(try parseTypeAnnotation("tuple element type"))
+          if matchSymbol(",") { continue }
+          try expectSymbol(")")
+          break
+        }
+      }
+      guard !types.isEmpty else {
+        throw error("empty tuple types are not supported", at: current)
+      }
+      return types.count == 1 ? types[0] : .tuple(types)
+    }
+    let (name, token) = try expectIdentifier(role)
+    switch name {
+    case "Int": return .int
+    case "Bool": return .bool
+    case "String": return .string
+    case "Set", "Optional", "Array", "Dictionary":
+      try expectSymbol("<")
+      var arguments: [SwiftSourceType] = []
+      while true {
+        arguments.append(try parseTypeAnnotation("generic argument"))
+        if matchSymbol(",") { continue }
+        try expectSymbol(">")
+        break
+      }
+      switch name {
+      case "Set":
+        guard arguments.count == 1 else {
+          throw error("Set takes one type argument", at: token)
+        }
+        return .set(arguments[0])
+      case "Optional":
+        guard arguments.count == 1 else {
+          throw error("Optional takes one type argument", at: token)
+        }
+        return .optional(arguments[0])
+      case "Array":
+        guard arguments.count == 1 else {
+          throw error("Array takes one type argument", at: token)
+        }
+        return .array(arguments[0])
+      default:
+        guard arguments.count == 2 else {
+          throw error("Dictionary takes two type arguments", at: token)
+        }
+        return .dictionary(arguments[0], arguments[1])
+      }
+    default:
+      return .named(name)
+    }
+  }
+
+  private mutating func parseEnum() throws -> SwiftSourceEnum {
+    advance()
+    let (name, nameToken) = try expectIdentifier("enum name")
+    if matchSymbol(":") {
+      _ = try parseTypeAnnotation("enum raw type")
+    }
+    try expectSymbol("{")
+    var cases: [String] = []
+    var seenCases = Set<String>()
+    while true {
+      if matchSymbol("}") { break }
+      if matchSymbol(";") { continue }
+      guard isKeyword("case") else {
+        throw error("expected 'case' in enum", at: current)
+      }
+      advance()
+      while true {
+        let (caseName, caseToken) = try expectIdentifier("enum case name")
+        guard seenCases.insert(caseName).inserted else {
+          throw error("duplicate enum case '\(caseName)'", at: caseToken)
+        }
+        if case .symbol("(") = current.kind {
+          throw error("enum cases with associated values are not supported", at: current)
+        }
+        if matchSymbol("=") {
+          _ = try parseExpression()
+        }
+        cases.append(caseName)
+        if matchSymbol(",") { continue }
+        break
+      }
+    }
+    return SwiftSourceEnum(name: name, cases: cases, line: nameToken.line, column: nameToken.column)
+  }
+
+  private mutating func parseStruct() throws -> SwiftSourceStruct {
+    advance()
+    let (name, nameToken) = try expectIdentifier("struct name")
+    try expectSymbol("{")
+    var fields: [SwiftSourceField] = []
+    var seenFields = Set<String>()
+    while true {
+      if matchSymbol("}") { break }
+      if matchSymbol(";") { continue }
+      if case .docComment = current.kind {
+        throw error("doc comments are only supported before top-level declarations", at: current)
+      }
+      if case .identifier(let modifier) = current.kind,
+        modifier == "private" || modifier == "fileprivate"
+      {
+        advance()
+      }
+      guard case .identifier(let keyword) = current.kind, keyword == "var" || keyword == "let"
+      else {
+        throw error("unsupported struct member \(current.kind.description)", at: current)
+      }
+      advance()
+      let (fieldName, fieldToken) = try expectIdentifier("field name")
+      guard seenFields.insert(fieldName).inserted else {
+        throw error("duplicate struct field '\(fieldName)'", at: fieldToken)
+      }
+      try expectSymbol(":")
+      let type = try parseTypeAnnotation("field type")
+      if matchSymbol("=") {
+        _ = try parseExpression()
+      }
+      fields.append(
+        SwiftSourceField(
+          name: fieldName, type: type, line: fieldToken.line, column: fieldToken.column))
+      if matchSymbol(",") { continue }
+    }
+    return SwiftSourceStruct(
+      name: name, fields: fields, line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseFunction(
@@ -569,7 +759,9 @@ struct SwiftSourceParser {
       if name == "nil" {
         throw error("'nil' is not supported", at: token)
       }
-      if Self.keywords.contains(name) || SwiftSourceType(name: name) != nil {
+      if Self.keywords.contains(name)
+        || ["Int", "Bool", "String", "Set", "Optional", "Array", "Dictionary"].contains(name)
+      {
         throw error("unexpected keyword '\(name)' in expression", at: token)
       }
       advance()
