@@ -44,7 +44,7 @@ final class ModuleLoader {
   func addWarning(_ warning: SemanticWarning) { warnings.append(warning) }
 
   private func lintRecordFields(_ module: Module) {
-    let symbols = module.symbols
+    let symbols = module.constants + module.definitions
     func visit(_ expression: Expression) {
       if expression.operation == .record {
         for (index, field) in expression.fields.enumerated()
