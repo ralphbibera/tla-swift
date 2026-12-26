@@ -134,9 +134,13 @@ extension Value {
       return try right.size == 0 && left.base.isEmptySet()
     default: break
     }
+    var rightCache: EnumeratedSet?
+    if case .set = self, other.isEnumerable, case .set = other {} else if other.isEnumerable {
+      rightCache = try other.convertToCachedSet()
+    }
     let left = try convertToCachedSet()
     guard other.isEnumerable else { throw try Value.set(left).equalityError(other) }
-    let right = try other.convertToCachedSet()
+    let right = try rightCache ?? other.convertToCachedSet()
     guard left !== right else { return true }
     guard left.elements.count == right.elements.count else { return false }
     for (first, second) in zip(left.elements, right.elements)
