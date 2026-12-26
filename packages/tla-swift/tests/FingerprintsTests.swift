@@ -19,9 +19,9 @@ final class FingerprintsTests: XCTestCase {
   }
 
   func testStateFingerprintMatchesTLC() throws {
-    XCTAssertEqual(try state([.integer(0)]).getFingerprint(), 15040402659625261443)
-    XCTAssertEqual(try state([.integer(1)]).getFingerprint(), 17760107650593637555)
-    XCTAssertEqual(try state([.integer(2)]).getFingerprint(), 11330885170241725411)
+    XCTAssertEqual(try state([.integer(0)]).getFingerprint(), UInt64(bitPattern: -3406341414084290173))
+    XCTAssertEqual(try state([.integer(1)]).getFingerprint(), UInt64(bitPattern: -686636423115914061))
+    XCTAssertEqual(try state([.integer(2)]).getFingerprint(), UInt64(bitPattern: -7115858903467826205))
   }
 
   func testValueFingerprintsMatchTLC() throws {

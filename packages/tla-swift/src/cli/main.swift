@@ -57,6 +57,14 @@ private let dumpedTraceFormats: Set<String> = [
   "json", "tlc", "tla", "tlcplain", "tlcTESpec", "tlcaction", "dot", "cbor",
 ]
 
+private let dumpedTraceCommunityModules: [String: (format: String, module: String)] = [
+  "tla": ("tla", "IOUtils"),
+  "tlcplain": ("tlcplain", "IOUtils"),
+  "tlctespec": ("tlcTESpec", "IOUtils"),
+  "tlcaction": ("tlcaction", "IOUtils"),
+  "cbor": ("cbor", "CBOR"),
+]
+
 private func javaTrim(_ text: String) -> String {
   var scalars = Array(text.unicodeScalars)
   while let first = scalars.first, first.value <= 0x20 { scalars.removeFirst() }
@@ -341,6 +349,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
           return reject("Error: The number for -fp must be between 0 and \(fingerprintPolynomialCount - 1) (inclusive).")
         }
         state.fingerprintIndex = Int(value)
+        state.options.fingerprintPolynomial = Int(value)
         return nil
       } { throw error }
     case "-fpmem":
@@ -413,8 +422,15 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       let isDot = format.hasPrefix("dot") && index + 1 < args.count
       let file = args[isDot ? index + 1 : index]
       index += isDot ? 2 : 1
-      state.dumpPath = file.hasSuffix(isDot ? ".dot" : ".dump") ? file : file + (isDot ? ".dot" : ".dump")
-      state.dumpIsDot = isDot
+      let dumpPath = file.hasSuffix(isDot ? ".dot" : ".dump") ? file : file + (isDot ? ".dot" : ".dump")
+      state.options.dumpPath = dumpPath
+      state.options.dumpIsDot = isDot
+      if isDot {
+        let dumpOptions = format.split(separator: ",", omittingEmptySubsequences: false).dropFirst()
+        state.options.dumpDotColorize = dumpOptions.contains(where: { $0.lowercased() == "colorize" })
+        state.options.dumpDotActionLabels = dumpOptions.contains(where: { $0.lowercased() == "actionlabels" })
+        state.options.dumpDotSnapshot = dumpOptions.contains(where: { $0.lowercased() == "snapshot" })
+      }
     case let traceFlag where traceFlag.lowercased() == "-loadtrace" || traceFlag.lowercased() == "-dumptrace":
       let name = traceFlag.lowercased() == "-loadtrace" ? "-loadTrace" : "-dumpTrace"
       guard index + 1 < args.count else {
@@ -427,6 +443,10 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       let formats = traceFlag.lowercased() == "-loadtrace" ? loadedTraceFormats : dumpedTraceFormats
       guard formats.contains(where: { $0.lowercased() == format.lowercased() }) else {
         throw reject("Error: Unknown format \(format) given to \(name).")
+      }
+      if traceFlag.lowercased() == "-dumptrace" {
+        state.options.traceExports.append(
+          TraceExportRequest(format: format, path: args[index - 1]))
       }
     case let postFlag where postFlag.lowercased() == "-postcondition":
       guard let target = take() else {
@@ -519,7 +539,19 @@ private func run() -> Int32 {
     return Int32(runTlapm(Array(arguments.dropFirst())))
   }
   do {
-    let parsed = try parseCommandLine(arguments)
+    var parsed = try parseCommandLine(arguments)
+    for request in parsed.options.traceExports {
+      guard let missing = dumpedTraceCommunityModules[request.format.lowercased()] else {
+        continue
+      }
+      let message = "Parsing or semantic analysis failed.\n-dumpTrace \(missing.format) requires the CommunityModules (https://github.com/tlaplus/CommunityModules) on the classpath, but TLC cannot find its module \(missing.module)."
+      if parsed.isTool {
+        print("@!@!@STARTMSG 2171:1 @!@!@\n\(message)\n@!@!@ENDMSG 2171 @!@!@")
+      } else {
+        print(message)
+      }
+      return 150
+    }
     if parsed.configPath != nil && parsed.specs.count > 1 {
       commandLineFail(
         "Error: more than one input files: \(parsed.specs[0].hasSuffix(".tla") ? String(parsed.specs[0].dropLast(4)) : parsed.specs[0]) and \(parsed.specs[1])",
@@ -534,7 +566,14 @@ private func run() -> Int32 {
     let module = URL(fileURLWithPath: spec)
     let base = module.deletingPathExtension()
 
-    if let dumpPath = parsed.dumpPath {
+    if var dumpPath = parsed.options.dumpPath {
+      if dumpPath.contains("${metadir}") {
+        let metadir = module.deletingLastPathComponent().appendingPathComponent("states").path
+        dumpPath = dumpPath.replacingOccurrences(of: "${metadir}", with: metadir)
+        parsed.options.dumpPath = dumpPath
+      }
+      let parent = URL(fileURLWithPath: dumpPath).deletingLastPathComponent()
+      try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
       guard FileManager.default.createFile(atPath: dumpPath, contents: nil) else {
         print("Error: Unable to write to file \(dumpPath)")
         commandLineFail(

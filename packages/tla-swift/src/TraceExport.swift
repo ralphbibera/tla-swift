@@ -1,5 +1,16 @@
 import Foundation
 
+/// A request from `-dumpTrace` to write a trace once the checker finds a violation.
+public struct TraceExportRequest: Sendable {
+  public let format: String
+  public let path: String
+
+  public init(format: String, path: String) {
+    self.format = format
+    self.path = path
+  }
+}
+
 /// One state of an error trace, with the action that reached it from the state before it.
 struct TraceExportStep {
   let state: State

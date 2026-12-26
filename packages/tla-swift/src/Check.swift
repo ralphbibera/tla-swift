@@ -5,6 +5,13 @@ public struct CheckOptions {
   public var continuesAfterViolation = false
   public var seed: Int64 = 0
   public var depthFirstDepth: Int?
+  public var fingerprintPolynomial = 0
+  public var traceExports: [TraceExportRequest] = []
+  public var dumpPath: String?
+  public var dumpIsDot = false
+  public var dumpDotColorize = false
+  public var dumpDotActionLabels = false
+  public var dumpDotSnapshot = false
 
   public init() {}
 }
@@ -35,6 +42,7 @@ final class Checker {
   private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var level = 1
+  private var graphEdges: [(from: Int, to: Int, action: Action)] = []
 
   init(_ specification: Specification, _ options: CheckOptions, _ reporter: Reporter, specName: String? = nil) {
     self.specName = specName
@@ -101,6 +109,7 @@ final class Checker {
     }
     if result == 0, let code = checkPostconditions() { result = code }
     if result == 0, let code = checkPossible() { result = code }
+    writeStateDump()
     if result == 0 { reportSuccess() } else { reportSummary() }
     return result
   }
@@ -235,7 +244,8 @@ final class Checker {
     }
     var isSeen = false
     if try isInModel(state) {
-      let fingerprint = try specification.fingerprint(of: state)
+      let fingerprint = try specification.fingerprint(
+        of: state, polynomialIndex: options.fingerprintPolynomial)
       isSeen = seen[fingerprint] != nil
       if !isSeen {
         seen[fingerprint] = entries.count
@@ -245,6 +255,7 @@ final class Checker {
     guard !isSeen || forcesChecks else { return }
     for (name, action) in specification.invariants where try !holds(action, state) {
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
+      writeTraceExports([(state, nil)])
       if !options.continuesAfterViolation { throw Stop(code: Code.invariantViolatedInitial) }
     }
     for (name, action) in specification.impliedInitials where try !holds(action, state) {
@@ -331,14 +342,17 @@ final class Checker {
         }
     }
     var newIndex: Int?
+    var targetIndex: Int?
     if inModel {
-      let fingerprint = try specification.fingerprint(of: state)
+      let fingerprint = try specification.fingerprint(
+        of: state, polynomialIndex: options.fingerprintPolynomial)
       isUnseen = seen[fingerprint] == nil
       if isUnseen {
         newIndex = entries.count
         seen[fingerprint] = newIndex
       }
-      if !transitions.isEmpty, let target = seen[fingerprint], target != index {
+      targetIndex = seen[fingerprint]
+      if !transitions.isEmpty, let target = targetIndex, target != index {
         transitions[index].append(LiveStep(target, action))
       }
     }
@@ -356,6 +370,9 @@ final class Checker {
     if newIndex != nil {
       entries.append(
         Entry(state: state, predecessor: index, action: action, level: current.level + 1))
+    }
+    if let targetIndex {
+      graphEdges.append((from: index, to: targetIndex, action: action))
     }
   }
 
@@ -491,6 +508,115 @@ final class Checker {
       reporter.report(
         Code.statePrint2, .state, [String(number + 1), label, describe(step.0)])
     }
+    writeTraceExports(steps)
+  }
+
+  private func writeTraceExports(_ steps: [(State, Action?)]) {
+    guard !options.traceExports.isEmpty else { return }
+    let traceSteps = steps.map { TraceExportStep(state: $0.0, action: $0.1) }
+    for request in options.traceExports {
+      let format = request.format.lowercased()
+      guard format == "json" || format == "dot" else { continue }
+      do {
+        let export = TraceExport(
+          module: specification.module, steps: traceSteps,
+          fingerprintPolynomial: options.fingerprintPolynomial)
+        let text = format == "json" ? try export.json() : try export.dot()
+        let url = URL(fileURLWithPath: request.path)
+        let parent = url.deletingLastPathComponent()
+        if !parent.path.isEmpty {
+          try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: true)
+        }
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        reporter.line("\"CounterExample written: \(request.path)\"")
+      } catch {
+        reporter.error(Code.general, [Self.describe(error)])
+      }
+    }
+  }
+
+  private func writeStateDump() {
+    guard let path = options.dumpPath else { return }
+    let text: String
+    if options.dumpIsDot {
+      text = dotStateDump()
+    } else {
+      var lines: [String] = []
+      for (index, entry) in entries.enumerated() {
+        lines.append("State \(index + 1):\n" + describe(entry.state))
+      }
+      text = lines.joined(separator: "\n")
+    }
+    try? text.write(toFile: path, atomically: true, encoding: .utf8)
+    if options.dumpIsDot && options.dumpDotSnapshot {
+      let snapshot = path.hasSuffix(".dot")
+        ? String(path.dropLast(4)) + "_snapshot.dot" : path + "_snapshot.dot"
+      try? text.write(toFile: snapshot, atomically: true, encoding: .utf8)
+    }
+  }
+
+  private func dotStateDump() -> String {
+    var lines: [String] = []
+    lines.append("strict digraph DiskGraph {")
+    lines.append("node [shape=box,style=rounded]")
+    if options.dumpDotColorize {
+      lines.append("edge [colorscheme=\"paired12\"]")
+    }
+    lines.append("nodesep=0.35;")
+    lines.append("subgraph cluster_graph {")
+    lines.append("color=\"white\";")
+    var fingerprints: [Int64] = []
+    for entry in entries {
+      let fingerprint = try? specification.fingerprint(
+        of: entry.state, polynomialIndex: options.fingerprintPolynomial)
+      fingerprints.append(Int64(bitPattern: fingerprint ?? 0))
+    }
+    func label(_ index: Int) -> String {
+      let text = describe(entries[index].state)
+      return text.hasSuffix("\n") ? String(text.dropLast()) : text
+    }
+    if let first = fingerprints.first {
+      lines.append("\(first) [label=\"\(label(0))\",style = filled]")
+    }
+    var colors: [String: Int] = [:]
+    var nextColor = 1
+    for edge in graphEdges {
+      let name = edge.action.definition?.name ?? "UnnamedAction"
+      var color = "black"
+      if options.dumpDotColorize {
+        if let existing = colors[name] {
+          color = String(existing)
+        } else {
+          nextColor += 1
+          colors[name] = nextColor
+          color = String(nextColor)
+        }
+      }
+      let edgeLabel = options.dumpDotActionLabels ? name : ""
+      lines.append(
+        "\(fingerprints[edge.from]) -> \(fingerprints[edge.to]) [label=\"\(edgeLabel)\",color=\"\(color)\",fontcolor=\"\(color)\"];")
+      if entries[edge.to].predecessor == edge.from && entries[edge.to].action != nil,
+        !lines.contains(where: { $0.hasPrefix("\(fingerprints[edge.to]) [label=") })
+      {
+        lines.append(
+          "\(fingerprints[edge.to]) [label=\"\(label(edge.to))\",tooltip=\"\(label(edge.to))\"];")
+      }
+    }
+    for (index, entry) in entries.enumerated() {
+      if entry.action == nil { continue }
+      let prefix = "\(fingerprints[index]) [label="
+      if !lines.contains(where: { $0.hasPrefix(prefix) }) {
+        lines.append(
+          "\(fingerprints[index]) [label=\"\(label(index))\",tooltip=\"\(label(index))\"];")
+      }
+    }
+    for fingerprint in fingerprints {
+      lines.append("{rank = same; \(fingerprint);}")
+    }
+    lines.append("}")
+    lines.append("}")
+    return lines.joined(separator: "\n")
   }
 
   private func reportSuccess() {

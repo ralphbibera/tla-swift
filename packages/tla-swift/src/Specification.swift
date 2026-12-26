@@ -470,7 +470,7 @@ final class Specification {
     }
   }
 
-  func fingerprint(of state: State) throws -> UInt64 {
+  func fingerprint(of state: State, polynomialIndex: Int = 0) throws -> UInt64 {
     if let view {
       var target = state
       if let symmetry {
@@ -487,7 +487,7 @@ final class Specification {
       return fingerprint.value
     }
     if let symmetry { return try symmetry.canonicalFingerprint(state) }
-    return try state.getFingerprint()
+    return try state.getFingerprint(polynomialIndex: polynomialIndex)
   }
 
   private enum Unfolded {
