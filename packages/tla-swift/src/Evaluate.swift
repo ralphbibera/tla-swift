@@ -304,7 +304,7 @@ final class Evaluator {
       try evaluateBoolean(arguments[index], context, state, next, control, or: error)
     }
     func expectedBoolean(_ value: Value) -> EvaluationError {
-      EvaluationError(Code.expectedValue, ["boolean", location.description])
+      EvaluationError(Code.expectedValue, ["boolean", arguments[0].booleanErrorMessageDescription])
     }
     func operand(_ form: String, _ name: String) -> (Value) -> EvaluationError {
       {

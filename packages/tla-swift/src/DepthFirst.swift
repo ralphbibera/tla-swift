@@ -206,7 +206,7 @@ final class DepthFirstChecker {
     try evaluator.evaluateBoolean(
       action.expression, action.context, state, next ?? State(count: state.values.count)
     ) { _ in
-      EvaluationError(Code.expectedValue, ["boolean", action.expression.location.description])
+      EvaluationError(Code.expectedValue, ["boolean", action.expression.booleanErrorMessageDescription])
     }
   }
 

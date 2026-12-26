@@ -407,4 +407,26 @@ final class ModelCheckerTests: XCTestCase {
       for code in codes { XCTAssertEqual(ExitStatus.get(for: code), status, "TLC message \(code)") }
     }
   }
+
+  func testNonBooleanInvariantDefinitionReportsValueAndEvaluationFailure() {
+    let output = check(
+      """
+      Init == x = 1
+      Next == UNCHANGED x
+      Inv == 1
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 75)
+    XCTAssertTrue(
+      output.contains("TLC expected a boolean value, but did not find one. 1"), output)
+  }
+
+  func testConstantBooleanInvariantDefinitionIsStillChecked() {
+    let output = check(
+      """
+      Init == x = 1
+      Next == UNCHANGED x
+      Inv == TRUE
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv")
+    XCTAssertTrue(output.contains("distinct states found"), output)
+    XCTAssertFalse(output.contains("invariant"), output)
+  }
 }
