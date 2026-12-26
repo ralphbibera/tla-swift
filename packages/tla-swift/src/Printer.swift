@@ -59,6 +59,30 @@ extension Value: CustomStringConvertible {
     }
   }
 
+  private static func isSmallFunctionSet(domain: Value, range: Value) throws -> Bool {
+    if try domain.isEmptySet() { return true }
+    guard range.isEnumerable else { return false }
+    let rangeSize = try range.size()
+    if rangeSize <= 1 { return true }
+    let domainSize = try domain.size()
+    var total = 1
+    for _ in 0..<min(domainSize, 64) {
+      if total > maximumExpandedSize / rangeSize { return false }
+      total *= rangeSize
+    }
+    return total < maximumExpandedSize
+  }
+
+  private static func isSmallProduct(_ sizes: [Int]) throws -> Bool {
+    var total = 1
+    for size in sizes {
+      if size == 0 { return true }
+      if total > maximumExpandedSize / size { return false }
+      total *= size
+    }
+    return total < maximumExpandedSize
+  }
+
   private func write(to text: inout String) {
     switch self {
     case .bool(let isTrue): text += isTrue ? "TRUE" : "FALSE"
@@ -82,15 +106,19 @@ extension Value: CustomStringConvertible {
       }
     case .functionSet(let set):
       writeExpanded(
-        isSmall: { try set.domain.isEmptySet() || size() < Self.maximumExpandedSize }, to: &text
+        isSmall: { try Self.isSmallFunctionSet(domain: set.domain, range: set.range) }, to: &text
       ) { $0 += "[\(set.domain) -> \(set.range)]" }
     case .recordSet(let set):
-      writeExpanded(isSmall: { try size() < Self.maximumExpandedSize }, to: &text) {
+      writeExpanded(
+        isSmall: { try Self.isSmallProduct(set.values.map { try $0.size() }) }, to: &text
+      ) {
         let fields = zip(set.names, set.values).map { "\($0.text): \($1)" }
         $0 += "[\(fields.joined(separator: ", "))]"
       }
     case .tupleSet(let set):
-      writeExpanded(isSmall: { try size() < Self.maximumExpandedSize }, to: &text) {
+      writeExpanded(
+        isSmall: { try Self.isSmallProduct(set.sets.map { try $0.size() }) }, to: &text
+      ) {
         $0 += "(\(set.sets.map(\.description).joined(separator: " \\X ")))"
       }
     case .powerset(let set):

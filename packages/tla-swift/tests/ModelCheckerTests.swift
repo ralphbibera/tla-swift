@@ -718,4 +718,26 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("20001 distinct states found"), output)
     XCTAssertEqual(session.traceBuilds, 0)
   }
+
+  func testHugeProductCardinalityReportsOverflowInsteadOfRecursing() {
+    let output = check(
+      """
+      Init == x = IF Cardinality((1..65536) \\X (1..65536)) = 0 THEN 0 ELSE 1
+      Next == UNCHANGED x
+      """, status: 75)
+    XCTAssertTrue(
+      output.contains("Overflow when computing the number of elements in (1..65536 \\X 1..65536)"),
+      output)
+  }
+
+  func testIsFiniteSetErrorUsesTlcMethodSignature() {
+    let output = check(
+      """
+      Init == x = IF IsFiniteSet(Nat \\cap Nat) THEN 0 ELSE 1
+      Next == UNCHANGED x
+      """, status: 75)
+    XCTAssertTrue(
+      output.contains("public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet"),
+      output)
+  }
 }

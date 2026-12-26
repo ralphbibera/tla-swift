@@ -912,7 +912,7 @@ final class Evaluator {
       }
       let isIncluded = try evaluateBoolean(predicate, extended, state, next, control) {
         EvaluationError(
-          "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was \($0.kindDescription).\n\(predicate.location)"
+          "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was \($0.kindDescription).\n\(predicate.booleanErrorMessageDescription)"
         )
       }
       if isIncluded {
