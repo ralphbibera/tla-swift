@@ -372,7 +372,7 @@ enum StandardModules {
     }
     let modules: [String: [String: Entry]] = [
       "Naturals": getNumbers(greaterOrEqual: ">"), "Integers": integers, "Sequences": sequences,
-      "FiniteSets": finiteSets, "TLC": toolbox,
+      "FiniteSets": finiteSets, "TLC": toolbox, "AnySet": ["ANY": constant("ANY", .any)],
       "Reals": ["Real": constant("Real", .reals)],
     ]
     var table: [String: [String: (String, Entry)]] = [:]
