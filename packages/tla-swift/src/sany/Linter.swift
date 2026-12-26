@@ -248,3 +248,344 @@ func lintSanyModule(_ module: ModuleNode) -> [SanyMessage] {
   }
   return linted.flatMap { item in exemptDomains.contains(item.domain) ? [] : item.warnings }
 }
+
+// MARK: - Whole-module lint check over the syntax tree
+
+struct SanyLintSource {
+  var module: SyntaxModule
+  var extendees: [String]
+  var instancees: [String]
+}
+
+private final class LintEntry {
+  let module: SyntaxModule
+  let dependencies: [String]
+  let imports: [String]
+  let names: [String]
+
+  init(module: SyntaxModule, dependencies: [String], imports: [String], names: [String]) {
+    self.module = module
+    self.dependencies = dependencies
+    self.imports = imports
+    self.names = names
+  }
+}
+
+private func getSymbolNames(_ module: SyntaxModule) -> [String] {
+  var names: [String] = []
+  names.append(contentsOf: module.constants.map(\.name))
+  names.append(contentsOf: module.variables.map(\.name))
+  names.append(contentsOf: module.definitions.map(\.name))
+  names.append(contentsOf: module.instances.compactMap(\.name))
+  names.append(contentsOf: module.assumptions.compactMap(\.name))
+  names.append(contentsOf: module.theorems.compactMap(\.name))
+  names.append(contentsOf: getRecursiveNames(module))
+  for inner in module.modules {
+    names.append(inner.name)
+    names.append(contentsOf: getSymbolNames(inner))
+  }
+  return names
+}
+
+private func getRecordFields(_ module: SyntaxModule) -> [String] {
+  module.recordFields + module.modules.flatMap(getRecordFields)
+}
+
+private struct LintModuleSyntax {
+  var records: [SyntaxExpression]
+  var definitions: [SyntaxDefinition]
+  var names: [String]
+}
+
+private func getRecordDomain(_ record: SyntaxExpression) -> String {
+  let names = record.fields.map(\.name).sorted(by: compareUTF16)
+  var items = ["\(record.fields.count)"]
+  for name in names { items.append(sanyJsonString(name)) }
+  return "[" + items.joined(separator: ",") + "]"
+}
+
+private final class LintProofCollector {
+  var records: [SyntaxExpression] = []
+  var definitions: [SyntaxDefinition] = []
+  var names: [String] = []
+  private var visited = Set<ObjectIdentifier>()
+
+  func add(unit: SyntaxModuleUnit) {
+    if unit.kind == .theorem, let theorem = unit.theorem { visit(theorem) }
+    if unit.kind == .use, let use = unit.use { visit(use) }
+  }
+
+  private func markVisited(_ object: AnyObject) -> Bool {
+    visited.insert(ObjectIdentifier(object)).inserted
+  }
+
+  private func visit(_ theorem: SyntaxTheorem) {
+    guard markVisited(theorem) else { return }
+    switch theorem.statement {
+    case .expression(let expression): visit(expression)
+    case .assumeProve(let assumeProve): visit(assumeProve)
+    }
+    if let proof = theorem.proof { visit(proof) }
+  }
+
+  private func visit(_ use: SyntaxUseOrHide) {
+    guard markVisited(use) else { return }
+    for fact in use.facts { visit(fact) }
+    for def in use.defs { visit(def) }
+  }
+
+  private func visit(_ fact: SyntaxFact) {
+    if case .expression(let expression) = fact { visit(expression) }
+  }
+
+  private func visit(_ assumeProve: SyntaxAssumeProve) {
+    guard markVisited(assumeProve) else { return }
+    for item in assumeProve.assumptions {
+      switch item {
+      case .expression(let expression): visit(expression)
+      case .newSymbol(let symbol): visit(symbol)
+      case .assumeProve(let inner): visit(inner)
+      }
+    }
+    visit(assumeProve.conclusion)
+  }
+
+  private func visit(_ symbol: SyntaxNewSymbol) {
+    guard markVisited(symbol) else { return }
+    if let set = symbol.set { visit(set) }
+  }
+
+  private func visit(_ proof: SyntaxProof) {
+    guard markVisited(proof) else { return }
+    for fact in proof.facts { visit(fact) }
+    for def in proof.defs { visit(def) }
+    for step in proof.steps { visit(step) }
+  }
+
+  private func visit(_ step: SyntaxProofStep) {
+    guard markVisited(step) else { return }
+    visit(step.body)
+    if let proof = step.proof { visit(proof) }
+  }
+
+  private func visit(_ body: SyntaxStepBody) {
+    guard markVisited(body) else { return }
+    if let useOrHide = body.useOrHide { visit(useOrHide) }
+    if let instance = body.instance { visit(instance) }
+    for definition in body.definitions {
+      switch definition {
+      case .definition(let def): visit(def)
+      case .instance(let instance): visit(instance)
+      }
+    }
+    if let expression = body.expression { visit(expression) }
+    for bound in body.bounds { visit(bound.set) }
+    for expression in body.expressions { visit(expression) }
+    if let body = body.body { visit(body) }
+    if let statement = body.statement { visit(statement) }
+  }
+
+  private func visit(_ statement: SyntaxAssertStatement) {
+    switch statement {
+    case .expression(let expression): visit(expression)
+    case .assumeProve(let assumeProve): visit(assumeProve)
+    }
+  }
+
+  private func visit(_ instance: SyntaxInstance) {
+    guard markVisited(instance) else { return }
+    if let name = instance.name { names.append(name) }
+    for substitution in instance.substitutions { visit(substitution.expression) }
+  }
+
+  private func visit(_ definition: SyntaxDefinition) {
+    guard markVisited(definition) else { return }
+    definitions.append(definition)
+    names.append(definition.name)
+    if let statement = definition.statement { visit(statement) }
+    for expression in getDefinitionExpressions(definition) { visit(expression) }
+  }
+
+  private func visit(_ expression: SyntaxExpression) {
+    guard markVisited(expression) else { return }
+    if expression.kind == .record || expression.kind == .recordSet {
+      records.append(expression)
+    }
+    if expression.kind == .letIn {
+      for definition in expression.definitions { visit(definition) }
+      for instance in expression.instances ?? [] { visit(instance) }
+    }
+    if let definition = expression.definition { visit(definition) }
+    for child in getChildren(expression) { visit(child) }
+  }
+}
+
+private func getModuleSyntax(_ module: SyntaxModule) -> LintModuleSyntax {
+  var records: [SyntaxExpression] = []
+  var definitions: [SyntaxDefinition] = []
+  var names: [String] = []
+  var pending: [SyntaxExpression] = []
+  func addInstances(_ instances: [SyntaxInstance]) {
+    for instance in instances {
+      if let name = instance.name { names.append(name) }
+      for substitution in instance.substitutions { pending.append(substitution.expression) }
+    }
+  }
+  func addDefinitions(_ added: [SyntaxDefinition]) {
+    for definition in added {
+      definitions.append(definition)
+      names.append(definition.name)
+      pending.append(contentsOf: getDefinitionExpressions(definition))
+    }
+  }
+  var proofObjects: [SyntaxModuleUnit] = []
+  for unit in module.units {
+    switch unit.kind {
+    case .definition:
+      if let definition = unit.definition { addDefinitions([definition]) }
+    case .instance:
+      if let instance = unit.instance { addInstances([instance]) }
+    case .assumption:
+      if let assumption = unit.assumption { pending.append(assumption.expression) }
+    case .theorem, .use:
+      proofObjects.append(unit)
+    default:
+      break
+    }
+  }
+  let proofCollector = LintProofCollector()
+  for unit in proofObjects { proofCollector.add(unit: unit) }
+  records.append(contentsOf: proofCollector.records)
+  definitions.append(contentsOf: proofCollector.definitions)
+  names.append(contentsOf: proofCollector.names)
+  while let current = pending.popLast() {
+    if current.kind == .record || current.kind == .recordSet { records.append(current) }
+    if current.kind == .letIn {
+      addDefinitions(current.definitions)
+      addInstances(current.instances ?? [])
+      if let body = current.body { pending.append(body) }
+      continue
+    }
+    pending.append(contentsOf: getChildren(current))
+  }
+  return LintModuleSyntax(records: records, definitions: definitions, names: names)
+}
+
+private func isWordName(_ name: String) -> Bool {
+  !name.isEmpty
+    && name.unicodeScalars.allSatisfy { scalar in
+      (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 90)
+        || (scalar.value >= 97 && scalar.value <= 122) || scalar.value == 95
+    }
+}
+
+func isLintClean(_ sources: [SanyLintSource], _ lintedNames: Set<String>) -> Bool {
+  let entries: [LintEntry] = sources.map { source in
+    let imports =
+      source.module.extends
+      + source.module.instances.compactMap { $0.name == nil ? $0.module : nil }
+    return LintEntry(
+      module: source.module,
+      dependencies: source.extendees + source.instancees,
+      imports: imports,
+      names: getSymbolNames(source.module))
+  }
+  var entriesByName: [String: LintEntry] = [:]
+  for entry in entries { entriesByName[entry.module.name] = entry }
+  func getClosure(_ entry: LintEntry, _ getNames: (LintEntry) -> [String]) -> [LintEntry] {
+    var closure = [entry]
+    var seen = Set<ObjectIdentifier>([ObjectIdentifier(entry)])
+    var index = 0
+    while index < closure.count {
+      let current = closure[index]
+      for name in getNames(current) {
+        if let dependency = entriesByName[name],
+          !seen.contains(ObjectIdentifier(dependency))
+        {
+          seen.insert(ObjectIdentifier(dependency))
+          closure.append(dependency)
+        }
+      }
+      index += 1
+    }
+    return closure
+  }
+  let builtinNames = BUILTIN_OPERATORS.map(\.name)
+  return entries.allSatisfy { entry in
+    if !lintedNames.contains(entry.module.name) { return true }
+    let fields = getRecordFields(entry.module)
+    if fields.isEmpty { return true }
+    let closure = getClosure(entry) { $0.dependencies }
+    var known = Set(builtinNames)
+    for current in closure {
+      for name in current.names { known.insert(name) }
+    }
+    if !fields.contains(where: { known.contains($0) }) { return true }
+    let syntax = getModuleSyntax(entry.module)
+    var warnedDomains = Set<String>()
+    for record in syntax.records {
+      if record.fields.contains(where: { known.contains($0.name) }) {
+        warnedDomains.insert(getRecordDomain(record))
+      }
+    }
+    if warnedDomains.isEmpty { return true }
+    for name in syntax.names { known.insert(name) }
+    let declared = Set(
+      getClosure(entry) { $0.module.extends }.flatMap { current in
+        (current.module.constants + current.module.variables).map(\.name)
+      })
+    let imported = getClosure(entry) { $0.imports }
+    var definitions: [String: SyntaxDefinition?] = [:]
+    let allDefinitions = imported.flatMap { $0.module.definitions } + syntax.definitions
+    for definition in allDefinitions {
+      let other = definitions[definition.name] ?? nil
+      let had = definitions.keys.contains(definition.name)
+      definitions[definition.name] = had && other !== definition ? nil : definition
+    }
+    var setOperators = Set<ObjectIdentifier>()
+    for current in imported {
+      for definition in current.module.definitions
+      where SET_OPERATORS[current.module.name] == definition.name {
+        setOperators.insert(ObjectIdentifier(definition))
+      }
+    }
+    func isInnerBuiltFromDeclarations(_ expression: SyntaxExpression) -> Bool {
+      var visited = Set<ObjectIdentifier>()
+      var pending = [expression]
+      while let current = pending.popLast() {
+        if current.kind == .lambda || current.kind == .operatorReference
+          || current.kind == .subexpression || current.kind == .selection
+        {
+          continue
+        }
+        if current.kind == .letIn {
+          for definition in current.definitions { known.insert(definition.name) }
+          for instance in current.instances ?? [] {
+            if let name = instance.name { known.insert(name) }
+          }
+        }
+        if current.kind == .identifier || current.kind == .apply {
+          let name = (current.kind == .identifier ? current.name : current.operatorName) ?? ""
+          if name == "BOOLEAN" || declared.contains(name) { return true }
+          if !known.contains(name) && isWordName(name) { return true }
+          if let definition = definitions[name] ?? nil {
+            if setOperators.contains(ObjectIdentifier(definition)) { return true }
+            if !visited.contains(ObjectIdentifier(definition)) {
+              visited.insert(ObjectIdentifier(definition))
+              pending.append(contentsOf: getDefinitionExpressions(definition))
+            }
+          }
+        }
+        pending.append(contentsOf: getChildren(current))
+      }
+      return false
+    }
+    return warnedDomains.allSatisfy { domain in
+      syntax.records.contains { record in
+        getRecordDomain(record) == domain
+          && record.fields.contains { isInnerBuiltFromDeclarations($0.value) }
+      }
+    }
+  }
+}
+
