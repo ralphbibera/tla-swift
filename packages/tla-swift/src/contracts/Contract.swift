@@ -243,6 +243,16 @@ public enum ContractFairnessKind: Equatable {
   case strong
 }
 
+public struct ContractView {
+  public let name: String
+  public let condition: ContractExpression
+
+  public init(_ name: String, condition: ContractExpression) {
+    self.name = name
+    self.condition = condition
+  }
+}
+
 public struct ContractFairness {
   public let action: String
   public let kind: ContractFairnessKind
@@ -264,6 +274,8 @@ public struct Contract {
   public let actionConstraints: [String: ContractExpression]
   public let properties: [ContractProperty]
   public let fairness: [ContractFairness]
+  public let view: ContractView?
+  public let symmetricSets: [[String]]
   public let modelValues: [String]
   public var checksDeadlock: Bool
 
@@ -273,6 +285,7 @@ public struct Contract {
     constraints: [String: ContractExpression] = [:],
     actionConstraints: [String: ContractExpression] = [:],
     properties: [ContractProperty] = [], fairness: [ContractFairness] = [],
+    view: ContractView? = nil, symmetricSets: [[String]] = [],
     modelValues: [String] = [], checksDeadlock: Bool = true
   ) {
     self.name = name
@@ -284,6 +297,8 @@ public struct Contract {
     self.actionConstraints = actionConstraints
     self.properties = properties
     self.fairness = fairness
+    self.view = view
+    self.symmetricSets = symmetricSets
     self.modelValues = modelValues
     self.checksDeadlock = checksDeadlock
   }
@@ -317,6 +332,8 @@ public struct Contract {
     identifiers += constraintNames
     identifiers += actionConstraintNames
     identifiers += properties.map(\.name)
+    if let view { identifiers.append(view.name) }
+    if !symmetricSets.isEmpty { identifiers.append("SymmetricPerms") }
     identifiers += modelValues
     for id in identifiers {
       guard id.first?.isLetter == true,
@@ -334,7 +351,8 @@ public struct Contract {
       let references = Set(expression.references.map { reference in
         reference.hasSuffix("'") ? String(reference.dropLast()) : reference
       })
-      if let unknown = references.subtracting(variables).subtracting(parameters).min() {
+      let allowed = Set(variables).union(modelValues)
+      if let unknown = references.subtracting(allowed).subtracting(parameters).min() {
         throw ContractError.unknownVariable(unknown)
       }
       return expression.text
@@ -352,11 +370,13 @@ public struct Contract {
       guard let value = initial[key] else {
         throw ContractError.nonconstantInitialValue(key)
       }
-      guard value.references.isEmpty else { throw ContractError.nonconstantInitialValue(key) }
+      guard value.references.subtracting(modelValues).isEmpty else {
+        throw ContractError.nonconstantInitialValue(key)
+      }
       return "\(key) = \(value.text)"
     }
     let and = " /\\ "
-    var header = "---- MODULE \(name) ----\nEXTENDS Integers, Sequences, FiniteSets"
+    var header = "---- MODULE \(name) ----\nEXTENDS Integers, Sequences, FiniteSets" + (symmetricSets.isEmpty ? "" : ", TLC")
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
     }
@@ -458,6 +478,17 @@ public struct Contract {
     for key in actionConstraintNames {
       sections.append("\(key) == \(try render(actionConstraints[key]!))")
       config.append("ACTION_CONSTRAINT \(key)")
+    }
+    if let view {
+      sections.append("\(view.name) == \(try render(view.condition))")
+      config.append("VIEW \(view.name)")
+    }
+    if !symmetricSets.isEmpty {
+      let permutationSets = symmetricSets.map { values in
+        "Permutations({\(values.joined(separator: ", "))})"
+      }
+      sections.append("SymmetricPerms == " + permutationSets.joined(separator: " \\cup "))
+      config.append("SYMMETRY SymmetricPerms")
     }
     config.append("CHECK_DEADLOCK " + (checksDeadlock ? "TRUE" : "FALSE"))
     sections.append("====")

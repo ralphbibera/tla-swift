@@ -444,6 +444,73 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ActionPropertyFails").1, 13)
   }
 
+  func testViewProjection() throws {
+    let passing = """
+      var count: Int = 0
+      var nonce: Bool = false
+      func step() {
+        nonce = !nonce
+        if count < 2 { count += 1 }
+      }
+      /// @view
+      func view() -> Int { return count }
+      /// @always
+      func notNegative() -> Bool { return count >= 0 }
+      """
+    let (contract, status, transcript, moduleText) = try check(passing, module: "View")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("view == count"), moduleText)
+    let config = try contract.translate().config
+    XCTAssertTrue(config.contains("VIEW view"), config)
+
+    let failing = """
+      var count: Int = 0
+      func step() {
+        if count < 2 { count += 1 }
+      }
+      /// @view
+      func view() -> Int { return count }
+      func atMostOne() -> Bool { return count <= 1 }
+      """
+    XCTAssertEqual(try check(failing, module: "ViewFails").1, 12)
+  }
+
+  func testSymmetricEnum() throws {
+    let passing = """
+      /// @symmetric
+      enum Color {
+        case red, green
+      }
+      var color: Color = "red"
+      func toggle() {
+        color = color == "red" ? "green" : "red"
+      }
+      /// @always
+      func known() -> Bool { return color == "red" || color == "green" }
+      """
+    let (contract, status, transcript, moduleText) = try check(passing, module: "Symmetric")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("SymmetricPerms == Permutations({red, green})"), moduleText)
+    let config = try contract.translate().config
+    XCTAssertTrue(config.contains("SYMMETRY SymmetricPerms"), config)
+
+    let failing = """
+      /// @symmetric
+      enum Color {
+        case red, green
+      }
+      var color: Color = "red"
+      var count: Int = 0
+      func toggle() {
+        color = color == "red" ? "green" : "red"
+        count = 1
+      }
+      /// @always
+      func zero() -> Bool { return count == 0 }
+      """
+    XCTAssertEqual(try check(failing, module: "SymmetricFails").1, 12)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module

@@ -44,6 +44,7 @@ struct SwiftSourceField {
 struct SwiftSourceEnum {
   let name: String
   let cases: [String]
+  let isSymmetric: Bool
   let line: Int
   let column: Int
 }
@@ -231,6 +232,10 @@ struct SwiftSourceParser {
       switch keyword {
       case "var", "let":
         if let tag = pendingTags.first {
+          if tag.name == "symmetric" {
+            throw SwiftSourceError(
+              "@symmetric can only tag an enum", line: tag.line, column: tag.column)
+          }
           throw SwiftSourceError(
             "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
         }
@@ -252,12 +257,16 @@ struct SwiftSourceParser {
         }
         functions.append(function)
       case "enum":
-        if let tag = pendingTags.first {
+        let unsupported = pendingTags.first { $0.name != "symmetric" }
+        if let tag = unsupported ?? pendingTags.first(where: { $0.name == "symmetric" }),
+          tag.name != "symmetric"
+        {
           throw SwiftSourceError(
             "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
         }
+        let isSymmetric = pendingTags.contains { $0.name == "symmetric" }
         pendingTags.removeAll()
-        let declaration = try parseEnum()
+        let declaration = try parseEnum(isSymmetric: isSymmetric)
         guard typeNames.insert(declaration.name).inserted else {
           throw SwiftSourceError(
             "duplicate type '\(declaration.name)'", line: declaration.line,
@@ -266,6 +275,10 @@ struct SwiftSourceParser {
         enums.append(declaration)
       case "struct":
         if let tag = pendingTags.first {
+          if tag.name == "symmetric" {
+            throw SwiftSourceError(
+              "@symmetric can only tag an enum", line: tag.line, column: tag.column)
+          }
           throw SwiftSourceError(
             "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
         }
@@ -415,7 +428,7 @@ struct SwiftSourceParser {
     }
   }
 
-  private mutating func parseEnum() throws -> SwiftSourceEnum {
+  private mutating func parseEnum(isSymmetric: Bool) throws -> SwiftSourceEnum {
     advance()
     let (name, nameToken) = try expectIdentifier("enum name")
     if matchSymbol(":") {
@@ -447,7 +460,9 @@ struct SwiftSourceParser {
         break
       }
     }
-    return SwiftSourceEnum(name: name, cases: cases, line: nameToken.line, column: nameToken.column)
+    return SwiftSourceEnum(
+      name: name, cases: cases, isSymmetric: isSymmetric, line: nameToken.line,
+      column: nameToken.column)
   }
 
   private mutating func parseStruct() throws -> SwiftSourceStruct {
@@ -560,7 +575,13 @@ struct SwiftSourceParser {
           "@\(tag.name) applies only to an action function", line: tag.line, column: tag.column)
       }
       return tag
+    case "view", "refines":
+      return tag
     default:
+      if tag.name == "symmetric" {
+        throw SwiftSourceError(
+          "@symmetric can only tag an enum", line: tag.line, column: tag.column)
+      }
       throw SwiftSourceError(
         "unsupported doc tag @\(tag.name)", line: tag.line, column: tag.column)
     }

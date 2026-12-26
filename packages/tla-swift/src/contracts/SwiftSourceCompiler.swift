@@ -72,6 +72,7 @@ public enum SwiftSourceCompiler {
     let helpers: [String: SwiftSourceFunction]
     let enums: [String: SwiftSourceEnum]
     let structs: [String: SwiftSourceStruct]
+    let symmetricValues: Set<String>
   }
 
   private static func build(
@@ -81,6 +82,8 @@ public enum SwiftSourceCompiler {
       uniqueKeysWithValues: program.enums.map { ($0.name, $0) })
     let structMap = Dictionary(
       uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
+    let symmetricEnums = program.enums.filter(\.isSymmetric)
+    let symmetricValues = Set(symmetricEnums.flatMap(\.cases))
     var stateTypes: [String: SwiftSourceType] = [:]
     var stateDomains: [String: String] = [:]
     var initial: [String: ContractExpression] = [:]
@@ -133,7 +136,8 @@ public enum SwiftSourceCompiler {
       uniqueKeysWithValues: program.functions.filter(\.isPrivate).map { ($0.name, $0) })
     let initialEnvironment = Environment(
       state: initialState, locals: [:], localTypes: [:], stateTypes: stateTypes,
-      mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap)
+      mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap,
+      symmetricValues: symmetricValues)
     for (name, (expression, line, column)) in rawInitials {
       var environment = initialEnvironment
       let resolved = try resolve(
@@ -147,6 +151,7 @@ public enum SwiftSourceCompiler {
     var actionConstraints: [String: ContractExpression] = [:]
     var properties: [ContractProperty] = []
     var fairness: [ContractFairness] = []
+    var view: ContractView?
     let exportedFunctions = Dictionary(
       uniqueKeysWithValues: program.functions.filter { !$0.isPrivate }.map { ($0.name, $0) })
     var leadsToTargets = Set<String>()
@@ -163,6 +168,32 @@ public enum SwiftSourceCompiler {
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
       let tagName = function.tag?.name
+      if tagName == "view" {
+        if view != nil {
+          throw SwiftSourceError(
+            "A model can have only one @view function", line: function.line,
+            column: function.column)
+        }
+        guard function.parameters.isEmpty else {
+          throw SwiftSourceError(
+            "@view functions can't take parameters", line: function.line,
+            column: function.column)
+        }
+        if containsStateMutation(function.body) {
+          throw SwiftSourceError(
+            "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
+            line: function.line, column: function.column)
+        }
+        let expression = try singleReturnExpression(function)
+        _ = try expressionType(
+          expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
+          line: function.line, column: function.column, enums: enumMap, structs: structMap)
+        var environment = initialEnvironment
+        let resolved = try resolve(
+          expression, in: &environment, line: function.line, column: function.column)
+        view = ContractView(function.name, condition: resolved.contract())
+        continue
+      }
       let isPropertyTag =
         tagName == "eventually" || tagName == "alwaysEventually"
         || tagName == "eventuallyAlways" || tagName == "constraint"
@@ -267,11 +298,14 @@ public enum SwiftSourceCompiler {
     let usesNull =
       stateDomains.values.contains(where: { $0.contains("Null") })
       || actions.contains { action in action.parameters.contains { $0.domain.contains("Null") } }
-    let modelValues = usesNull ? ["Null"] : []
+    var modelValues = symmetricValues
+    if usesNull { modelValues.insert("Null") }
+    let sortedModelValues = modelValues.sorted()
     return Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
       invariants: invariants, constraints: constraints, actionConstraints: actionConstraints,
-      properties: properties, fairness: fairness, modelValues: modelValues,
+      properties: properties, fairness: fairness, view: view,
+      symmetricSets: symmetricEnums.map(\.cases), modelValues: sortedModelValues,
       checksDeadlock: false)
   }
 
@@ -1484,7 +1518,8 @@ public enum SwiftSourceCompiler {
     var helperEnvironment = Environment(
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
-      enums: environment.enums, structs: environment.structs)
+      enums: environment.enums, structs: environment.structs,
+      symmetricValues: environment.symmetricValues)
     for (parameter, value) in zip(helper.parameters, resolvedValues) {
       helperEnvironment.locals[parameter.name] = value
       helperEnvironment.localTypes[parameter.name] = parameter.type
@@ -1578,7 +1613,8 @@ public enum SwiftSourceCompiler {
     var helperEnvironment = Environment(
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
-      enums: environment.enums, structs: environment.structs)
+      enums: environment.enums, structs: environment.structs,
+      symmetricValues: environment.symmetricValues)
     for (parameter, value) in zip(helper.parameters, resolvedValues) {
       helperEnvironment.locals[parameter.name] = value
       helperEnvironment.localTypes[parameter.name] = parameter.type
@@ -1595,7 +1631,10 @@ public enum SwiftSourceCompiler {
     depth: Int = 0, expected: SwiftSourceType? = nil
   ) throws -> SwiftSourceExpr {
     switch expression {
-    case .integer, .boolean, .string:
+    case .integer, .boolean:
+      return expression
+    case .string(let value):
+      if environment.symmetricValues.contains(value) { return .variable(value) }
       return expression
     case .variable(let name):
       if let value = environment.locals[name] { return value }
@@ -1846,7 +1885,7 @@ public enum SwiftSourceCompiler {
   }
 
   private static func isAssignable(_ value: SwiftSourceType, to target: SwiftSourceType) -> Bool {
-    value == target || optionalInner(target) == value
+    value == target || optionalInner(target) == value || (value == .string && isNamedType(target))
   }
 
   private static func containsHelperCall(
@@ -1902,6 +1941,11 @@ public enum SwiftSourceCompiler {
         || containsHelperCall(index, structs: structs)
         || containsHelperCall(value, structs: structs)
     }
+  }
+
+  private static func isNamedType(_ type: SwiftSourceType) -> Bool {
+    if case .named = type { return true }
+    return false
   }
 
   private static func domainInvariant(_ stateDomains: [String: String]) -> ContractExpression {
@@ -1965,6 +2009,9 @@ public enum SwiftSourceCompiler {
       return "[\(entries.joined(separator: ", "))]"
     case .named(let name):
       if let declaration = program.enums.first(where: { $0.name == name }) {
+        if declaration.isSymmetric {
+          return "{\(declaration.cases.joined(separator: ", "))}"
+        }
         let cases = declaration.cases.map { "\"\($0)\"" }
         return "{\(cases.joined(separator: ", "))}"
       }
