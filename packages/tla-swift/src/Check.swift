@@ -503,6 +503,13 @@ public enum ModelChecker {
       if let checksDeadlock = config.checksDeadlock { options.checksDeadlock = checksDeadlock }
       let loader = ModuleLoader { readModule($0) ?? StandardModules.read($0) }
       let module = try loader.load(name)
+      if !loader.warnings.isEmpty {
+        reporter.line("*** Warnings: \(loader.warnings.count)")
+        for warning in loader.warnings {
+          reporter.line(warning.location.description)
+          reporter.line(warning.message)
+        }
+      }
       reporter.report(Code.starting)
       let specification = try Specification(module: module, config: config)
       if let depth = options.depthFirstDepth {

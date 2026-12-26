@@ -3,6 +3,11 @@ struct SemanticError: Error {
   let location: Location
 }
 
+struct SemanticWarning: Error {
+  let message: String
+  let location: Location
+}
+
 final class Module {
   let name: String
   var constants: [Symbol] = []
@@ -11,6 +16,7 @@ final class Module {
   var assumptions: [(name: String?, expression: Expression, isAxiom: Bool)] = []
   var theorems: [(name: String, symbol: Symbol)] = []
   var extended: Set<String> = []
+  var nestedModules: [String: Module] = [:]
   var dependencies: [String: Module] = [:]
   var instanceLimits: [Symbol: Level] = [:]
   var hasNonconstantTheorem = false
@@ -25,8 +31,11 @@ final class ModuleLoader {
   private let readModule: (String) -> String?
   private var modules: [String: Module] = [:]
   private var loading: Set<String> = []
+  private(set) var warnings: [SemanticWarning] = []
 
   init(readModule: @escaping (String) -> String?) { self.readModule = readModule }
+
+  func addWarning(_ warning: SemanticWarning) { warnings.append(warning) }
 
   func load(_ name: String, at location: Location = .unknown) throws -> Module {
     if let module = modules[name] { return module }
@@ -91,12 +100,34 @@ final class Resolver {
       module.instanceLimits.merge(extended.instanceLimits, uniquingKeysWith: min)
       module.hasNonconstantTheorem = module.hasNonconstantTheorem || extended.hasNonconstantTheorem
       for symbol in extended.symbols where symbol.definition?.isLocal != true {
-        guard scope.symbols[symbol.name] !== symbol else { continue }
-        try declare(symbol, isInherited: true)
+        if let existing = scope.find(symbol.name) {
+          if existing === symbol { continue }
+          if symbolClass(existing) != symbolClass(symbol) {
+            throw SemanticError(
+              message:
+                "The \(symbolClassName(symbol)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
+              location: symbol.location)
+          }
+          loader.addWarning(
+            SemanticWarning(
+              message:
+                "Warning: the \(symbolClassName(existing)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
+              location: symbol.location))
+          continue
+        }
+        scope.symbols[symbol.name] = symbol
         switch symbol.kind {
         case .constant: module.constants.append(symbol)
         case .variable: module.variables.append(symbol)
         default: module.definitions.append(symbol)
+        }
+      }
+      for (nestedName, nested) in extended.nestedModules {
+        if let existing = scope.modules[nestedName] {
+          if existing === nested { continue }
+        } else if scope.findModule(nestedName) !== nested {
+          scope.modules[nestedName] = nested
+          module.nestedModules[nestedName] = nested
         }
       }
       module.assumptions += extended.assumptions
@@ -118,6 +149,17 @@ final class Resolver {
     return module
   }
 
+  private func symbolClass(_ symbol: Symbol) -> Int {
+    switch symbol.kind {
+    case .definition, .parameter: return 1
+    case .constant, .variable: return 0
+    }
+  }
+
+  private func symbolClassName(_ symbol: Symbol) -> String {
+    symbolClass(symbol) == 1 ? "definition" : "declaration"
+  }
+
   private func declare(_ symbol: Symbol, isInherited: Bool = false) throws {
     if let existing = scope.find(symbol.name), existing !== symbol {
       let isSameSource = existing.location == symbol.location && existing.location != .unknown
@@ -131,6 +173,28 @@ final class Resolver {
       }
     }
     scope.symbols[symbol.name] = symbol
+  }
+
+  private func declareInstance(_ symbol: Symbol) throws -> Bool {
+    if let existing = scope.find(symbol.name), existing !== symbol {
+      if existing.location == symbol.location && existing.location != .unknown {
+        return true
+      }
+      if symbolClass(existing) == symbolClass(symbol) && existing.arity == symbol.arity {
+        loader.addWarning(
+          SemanticWarning(
+            message:
+              "Multiple declarations or definitions for symbol \(symbol.name).  \nThis duplicates the one at \(existing.location).",
+            location: symbol.location))
+        return false
+      }
+      throw SemanticError(
+        message:
+          "Multiply-defined symbol '\(symbol.name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+        location: symbol.location)
+    }
+    scope.symbols[symbol.name] = symbol
+    return true
   }
 
   private func resolve(_ unit: Unit, in module: Module) throws {
@@ -156,25 +220,32 @@ final class Resolver {
       let created = try instantiate(
         instance, prefix: "", parameters: [], isLocal: isLocal, location: instance.location)
       for symbol in created {
-        try declare(symbol, isInherited: true)
-        module.definitions.append(symbol)
+        if try declareInstance(symbol) { module.definitions.append(symbol) }
       }
     case .assumption(let name, let expression, let isAxiom, let location):
       try resolve(expression)
       statements.append((expression, location, true))
       module.assumptions.append((name?.name, expression, isAxiom))
-      if let name { try declareNamed(name, expression, location) }
+      if let name {
+        try declareNamed(name, expression, location)
+        if let symbol = scope.symbols[name.name] { module.definitions.append(symbol) }
+      }
     case .theorem(let name, let expression, let location):
       guard let expression else { return }
       try resolve(expression)
       statements.append((expression, location, false))
       if let name {
         try declareNamed(name, expression, location)
-        module.theorems.append((name.name, scope.symbols[name.name]!))
+        if let symbol = scope.symbols[name.name] {
+          module.theorems.append((name.name, symbol))
+          module.definitions.append(symbol)
+        }
       }
     case .module(let syntax):
       let resolver = Resolver(loader: loader, outer: scope)
-      scope.modules[syntax.name.name] = try resolver.resolve(syntax)
+      let nested = try resolver.resolve(syntax)
+      scope.modules[syntax.name.name] = nested
+      module.nestedModules[syntax.name.name] = nested
       dependencies.merge(resolver.dependencies) { existing, _ in existing }
     }
   }
@@ -225,13 +296,29 @@ final class Resolver {
   private func define(_ syntax: DefinitionSyntax) throws -> [Symbol] {
     let name = syntax.name.name
     if case .instance(let instance) = syntax.body {
+      let instanceSymbol = Symbol(
+        name, .definition, arity: syntax.parameters.count, at: syntax.location)
+      let parameters = (0..<syntax.parameters.count).map {
+        Symbol("_parameter\($0)", .parameter, arity: 0, at: syntax.name.location)
+      }
+      let placeholder = OperatorDefinition(
+        name: name, parameters: parameters, body: Expression(.name, at: syntax.location),
+        location: syntax.location, module: moduleName, isLocal: syntax.isLocal)
+      instanceSymbol.definition = placeholder
+      try declare(instanceSymbol)
       let created = try withScope {
         try instantiate(
           instance, prefix: name + "!", parameters: try declareParameters(syntax.parameters),
           isLocal: syntax.isLocal, location: syntax.location)
       }
-      for symbol in created { try declare(symbol, isInherited: true) }
-      return created
+      var accepted: [Symbol] = []
+      for symbol in created {
+        if try declareInstance(symbol) {
+          scope.symbols[symbol.name] = symbol
+          accepted.append(symbol)
+        }
+      }
+      return accepted
     }
     if let existing = scope.symbols[name], let definition = existing.definition,
       definition.isRecursive, definition.body.operation == .name
@@ -248,7 +335,7 @@ final class Resolver {
       return []
     }
     let symbol = Symbol(
-      name, .definition, arity: syntax.parameters.count, at: syntax.name.location)
+      name, .definition, arity: syntax.parameters.count, at: syntax.location)
     symbol.definition = try makeDefinition(syntax)
     try declare(symbol)
     return [symbol]
@@ -304,28 +391,55 @@ final class Resolver {
     let name = syntax.module.name
     let module = try scope.findModule(name) ?? loader.load(name, at: syntax.module.location)
     if scope.findModule(name) == nil { dependencies[module.name] = module }
+    let declarations = module.constants + module.variables
     var given: [String: Expression] = [:]
     for substitution in syntax.substitutions {
       let target = substitution.name
-      guard (module.constants + module.variables).contains(where: { $0.name == target.name }) else {
+      guard let declared = declarations.first(where: { $0.name == target.name }) else {
         throw SemanticError(
           message:
             "Identifier '\(target.name)' is not a legal target of a substitution. \nA legal target must be a declared CONSTANT or VARIABLE in the module being instantiated. \n(Also, check for warnings about multiple declarations of this same identifier.)",
           location: syntax.location)
       }
       try resolve(substitution.expression)
+      if given[target.name] != nil {
+        throw SemanticError(
+          message: "Multiple substitutions for symbol '\(target.name)' in substitution.",
+          location: substitution.expression.location)
+      }
+      try validateSubstitution(
+        substitution.expression, target: declared, location: substitution.expression.location)
       given[target.name] = substitution.expression
     }
     var substitutions: [(symbol: Symbol, expression: Expression)] = []
-    for symbol in module.constants + module.variables {
+    for symbol in declarations {
       if let expression = given[symbol.name] {
         substitutions.append((symbol, asArgument(expression, for: symbol)))
       } else if let own = scope.find(symbol.name) {
         guard own !== symbol else { continue }
-        let expression = Expression(
-          symbol.arity > 0 ? .operatorArgument : .apply, at: syntax.location)
-        expression.symbol = own
-        substitutions.append((symbol, expression))
+        if symbol.arity == 0 {
+          guard own.arity == 0 else {
+            throw SemanticError(
+              message:
+                "Wrong number of arguments (0) given to operator '\(own.name)', \nwhich requires \(own.arity) arguments.",
+              location: location)
+          }
+          let expression = Expression(.apply, at: syntax.location)
+          expression.symbol = own
+          substitutions.append((symbol, expression))
+        } else {
+          guard own.arity == symbol.arity,
+            own.kind != .constant, own.kind != .variable
+          else {
+            throw SemanticError(
+              message:
+                "An operator must be substituted for symbol '\(symbol.name)', and it must have arity \(symbol.arity).",
+              location: location)
+          }
+          let expression = Expression(.operatorArgument, at: syntax.location)
+          expression.symbol = own
+          substitutions.append((symbol, expression))
+        }
       } else {
         throw SemanticError(
           message: "Substitution missing for symbol \(symbol.name) declared at \(symbol.location) \nand instantiated in module \(moduleName).",
@@ -468,6 +582,35 @@ final class Resolver {
       }
       hasExceptBase = true
       try resolve(update.value)
+    }
+  }
+
+  private func validateSubstitution(
+    _ expression: Expression, target: Symbol, location: Location
+  ) throws {
+    if target.arity == 0 {
+      if expression.operation == .operatorArgument {
+        let name = expression.symbol?.name ?? ""
+        if name == "LAMBDA" {
+          throw SemanticError(
+            message: "LAMBDA expression used where an expression is required.",
+            location: expression.location)
+        }
+        let arity = expression.symbol?.arity ?? 0
+        if arity > 0 {
+          throw SemanticError(
+            message: "The operator \(name) requires \(arity) arguments.",
+            location: expression.location)
+        }
+      }
+      return
+    }
+    let arity = expression.operation == .operatorArgument ? (expression.symbol?.arity ?? 0) : 0
+    if arity != target.arity {
+      throw SemanticError(
+        message:
+          "An operator must be substituted for symbol '\(target.name)', and it must have arity \(target.arity).",
+        location: location)
     }
   }
 
