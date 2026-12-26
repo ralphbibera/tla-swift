@@ -56,6 +56,15 @@ private struct Fields {
   }
 }
 
+private func appendToModule(_ source: String, _ text: String) throws -> String {
+  let regex = try NSRegularExpression(pattern: #"(?m)^={4,}[ \t]*$"#)
+  let matches = regex.matches(in: source, range: NSRange(source.startIndex..., in: source))
+  guard let last = matches.last, let range = Range(last.range, in: source) else {
+    throw ReplayError("The test has no module end line")
+  }
+  return String(source[..<range.lowerBound]) + text + "\n" + String(source[range.lowerBound...])
+}
+
 struct Replay {
   let context: String
   let source: String
@@ -119,12 +128,8 @@ func replays(in file: URL) throws -> [Replay] {
     guard expected.values["files"] == nil else { throw ReplayError("Recorded files unsupported") }
     var module = source
     if name != "model" {
-      guard
-        let end = module.range(
-          of: #"(?m)^={4,}[ \t]*$"#, options: [.regularExpression, .backwards])
-      else { throw ReplayError("Missing module end") }
       let addition = name == "assume" ? body : "VARIABLE conformance_state\n" + body
-      module.insert(contentsOf: addition + "\n", at: end.lowerBound)
+      module = try appendToModule(source, addition)
     }
     return try Replay(
       context: name, source: module, config: config + metadata.scalar("config"),
