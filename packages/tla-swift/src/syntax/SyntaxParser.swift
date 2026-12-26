@@ -2433,13 +2433,27 @@ final class SyntaxParser {
 
   func parseModuleBodyEntry() throws -> SyntaxModule {
     let module = try parseModuleBody()
+    try checkAfterModule()
+    return module
+  }
+
+  func parseAllTopLevelModulesEntry() throws -> [SyntaxModule] {
+    var modules = [try parseModuleBody()]
+    while accept("====") {
+      guard isAt("----") else { break }
+      modules.append(try parseModuleBody())
+    }
+    try checkAfterModule()
+    return modules
+  }
+
+  private func checkAfterModule() throws {
     if let pragma = incompletePragma {
       throw createError("Unterminated pragma", pragma)
     }
     if isKeywordModuleName, let sanyError = getSanyParseError(source) {
       throw SyntaxParseError(sanyError)
     }
-    return module
   }
 
   private var isTlapm: Bool { false }
@@ -2454,4 +2468,10 @@ func parse(
 
 func parseModule(_ source: String) throws -> SyntaxModule {
   try parse(source, .tlc)
+}
+
+
+func parseModules(_ source: String) throws -> [SyntaxModule] {
+  let parser = try SyntaxParser(source: source, mode: .tlc, sourceTokens: nil)
+  return try parser.parseAllTopLevelModulesEntry()
 }

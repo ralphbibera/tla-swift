@@ -52,6 +52,26 @@ private func syntaxLowerBound(_ bound: SyntaxBound, _ module: String) -> Bound {
     domain: syntaxLowerExpression(bound.set, module))
 }
 
+private func syntaxLowerBounds(_ bounds: [SyntaxBound], _ module: String) -> [Bound] {
+  var result: [Bound] = []
+  var indexBySet: [ObjectIdentifier: Int] = [:]
+  for source in bounds {
+    let lowered = syntaxLowerBound(source, module)
+    let key = ObjectIdentifier(source.set)
+    if let existingIndex = indexBySet[key], existingIndex == result.count - 1 {
+      let merged = Bound(
+        names: result[existingIndex].names + lowered.names,
+        isTuple: result[existingIndex].isTuple || lowered.isTuple,
+        domain: lowered.domain)
+      result[existingIndex] = merged
+    } else {
+      indexBySet[key] = result.count
+      result.append(lowered)
+    }
+  }
+  return result
+}
+
 private extension Array {
   subscript(safe index: Int) -> Element? {
     indices.contains(index) ? self[index] : nil
@@ -149,31 +169,30 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
       return make(.bigUnion, arguments)
     }
     let result = make(.name)
+    let operatorEnd = location.beginColumn + max(0, rawName.count - 1)
+    let operatorLocation = Location(
+      module: location.module, beginLine: location.beginLine, beginColumn: location.beginColumn,
+      endLine: location.beginLine, endColumn: operatorEnd)
     result.parts = [NamePart(
-      name: name, arguments: arguments, location: location,
+      name: name, arguments: arguments, location: operatorLocation,
       argumentLocation: expression.argumentsRange.map { syntaxLowerRange($0, module) })]
     return result
   case .lambda:
-    let result = make(.lambda)
     if let op = expression.operatorName {
       let name = Operators.canonical(op)
+      let result = make(.name)
       result.parts = [NamePart(name: name, arguments: [], location: location)]
+      return result
     }
-    if expression.params.count == 1, expression.operatorName != nil,
-      let param = expression.params.first, param.hasPrefix("#")
-    {
-      result.bounds = [Bound(
-        names: [Identifier(name: param, location: location)], isTuple: false, domain: nil)]
-    } else {
-      let names = expression.params.enumerated().map { index, name in
-        Identifier(
-          name: name,
-          location: expression.paramRanges?[safe: index].map {
-            syntaxLowerRange($0, module)
-          } ?? location)
-      }
-      result.bounds = [Bound(names: names, isTuple: false, domain: nil)]
+    let result = make(.lambda)
+    let names = expression.params.enumerated().map { index, name in
+      Identifier(
+        name: name,
+        location: expression.paramRanges?[safe: index].map {
+          syntaxLowerRange($0, module)
+        } ?? location)
     }
+    result.bounds = [Bound(names: names, isTuple: false, domain: nil)]
     if let body = expression.body { result.arguments = [syntaxLowerExpression(body, module)] }
     return result
   case .and, .or:
@@ -231,7 +250,7 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
       if let name = instance.name {
         let parameters = instance.params.map {
           OperatorDeclaration(
-            name: $0.name, arity: $0.arity,
+            name: Operators.canonical($0.name), arity: $0.arity,
             location: syntaxLowerLocation($0.location ?? instance.location, module))
         }
         result.units.append(.definition(DefinitionSyntax(
@@ -249,7 +268,7 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
     return result
   case .forall, .exists, .unboundedQuantifier:
     let result: Expression
-    let bounds = expression.bounds.map { syntaxLowerBound($0, module) }
+    let bounds = syntaxLowerBounds(expression.bounds, module)
     if expression.kind == .unboundedQuantifier {
       let isForall = expression.quantifier == .forall
       let isTemporal = expression.isTemporal == true
@@ -298,19 +317,19 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
     return make(.setEnumeration, expression.elements.map { syntaxLowerExpression($0, module) })
   case .setFilter:
     let result = make(.setFilter)
-    if let bound = expression.bound { result.bounds = [syntaxLowerBound(bound, module)] }
+    if let bound = expression.bound { result.bounds = syntaxLowerBounds([bound], module) }
     result.arguments = expression.predicate.map { [syntaxLowerExpression($0, module)] } ?? []
     return result
   case .setMap:
     let result = make(.setMap)
     if let item = expression.expression { result.arguments = [syntaxLowerExpression(item, module)] }
-    result.bounds = expression.bounds.map { syntaxLowerBound($0, module) }
+    result.bounds = syntaxLowerBounds(expression.bounds, module)
     return result
   case .tuple:
     return make(.tuple, expression.elements.map { syntaxLowerExpression($0, module) })
   case .functionConstruction:
     let result = make(.function)
-    result.bounds = expression.bounds.map { syntaxLowerBound($0, module) }
+    result.bounds = syntaxLowerBounds(expression.bounds, module)
     result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
     return result
   case .functionSet:
@@ -323,7 +342,12 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
     for field in expression.fields {
       result.fields.append(field.name)
       result.arguments.append(syntaxLowerExpression(field.value, module))
-      result.caseLocations.append(syntaxLowerLocation(field.location, module))
+      let fieldSpan = syntaxLowerLocation(field.location, module)
+      result.fieldLocations.append(Location(
+        module: fieldSpan.module, beginLine: fieldSpan.beginLine,
+        beginColumn: fieldSpan.beginColumn, endLine: fieldSpan.beginLine,
+        endColumn: fieldSpan.beginColumn + max(0, field.name.count - 1)))
+      result.caseLocations.append(fieldSpan)
     }
     return result
   case .except:
@@ -410,14 +434,33 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
     return result
   case .subexpression:
     let result = make(.name)
-    let names = expression.selectors.compactMap { selector -> NamePart? in
-      guard selector.kind == .name, let name = selector.name else { return nil }
+    let selectorRanges = expression.selectorRanges ?? []
+    let argumentRanges = expression.argumentRanges ?? []
+    result.parts = expression.selectors.enumerated().map { index, selector in
+      let selectorName: String
+      switch selector.kind {
+      case .name: selectorName = selector.name ?? ""
+      case .operand:
+        switch selector.operand {
+        case .some(.number(let value)): selectorName = String(value)
+        case .some(.openTuple): selectorName = "<<"
+        case .some(.closeTuple): selectorName = ">>"
+        case .none: selectorName = ""
+        }
+      case .colon: selectorName = ":"
+      case .at: selectorName = "@"
+      case .bound: selectorName = "()"
+      }
+      let partLocation =
+        selectorRanges[safe: index].map { syntaxLowerRange($0, module) } ?? location
       return NamePart(
-        name: Operators.canonical(name),
+        name: Operators.canonical(selectorName),
         arguments: selector.args.map { syntaxLowerExpression($0, module) },
-        location: location)
+        location: partLocation,
+        argumentLocation: argumentRanges[safe: index].flatMap {
+          $0.map { syntaxLowerRange($0, module) }
+        })
     }
-    result.parts = names
     return result
   case .selection:
     return expression.expression.map { syntaxLowerExpression($0, module) } ?? make(.name)
@@ -433,13 +476,13 @@ private func syntaxLowerDefinitionUnit(_ definition: SyntaxDefinition, _ module:
     Operators.canonical(definition.name), definition.location, module)
   let parameters = definition.params.map {
     OperatorDeclaration(
-      name: $0.name, arity: $0.arity,
+      name: Operators.canonical($0.name), arity: $0.arity,
       location: syntaxLowerLocation($0.location ?? definition.location, module))
   }
   let body: DefinitionBody
   if definition.kind == .function {
     body = .function(
-      definition.bounds.map { syntaxLowerBound($0, module) },
+      syntaxLowerBounds(definition.bounds, module),
       syntaxLowerExpression(definition.body, module))
   } else {
     body = .expression(syntaxLowerExpression(definition.body, module))

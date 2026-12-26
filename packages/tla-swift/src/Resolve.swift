@@ -155,7 +155,7 @@ final class ModuleLoader {
     onSource?(name, source)
     let syntax: ModuleSyntax
     do {
-      let parsed = try Parser.parseFile(source)
+      let parsed = try parseModules(source).map { syntaxLowerModule($0, name) }
       for extra in parsed.dropFirst() where extra.name.name != name {
         if additionalModules[extra.name.name] == nil {
           additionalModules[extra.name.name] = extra
@@ -165,15 +165,11 @@ final class ModuleLoader {
         throw SemanticError(message: "Module \(name) is empty", location: location)
       }
       syntax = first
-    } catch let oldError {
-      do {
-        syntax = syntaxLowerModule(try parseModule(source), name)
-      } catch {
-        if let parseError = getSanyParseError(source) {
-          throw SanyParseFailure(message: parseError, moduleName: name)
-        }
-        throw oldError
+    } catch let error as SyntaxParseError {
+      if let parseError = getSanyParseError(source) {
+        throw SanyParseFailure(message: parseError, moduleName: name)
       }
+      throw SyntaxError(message: error.message, line: error.line, column: error.column)
     }
     guard syntax.name.name == name else {
       throw SanyFatalError(
