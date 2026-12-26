@@ -713,12 +713,12 @@ extension Value {
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       for (name, value) in zip(set.names, set.values) {
+        if try value.isEmptySet() { return true }
         guard value.isEnumerable else {
           throw EvaluationError(
             "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(try value.checkedPrinted())"
           )
         }
-        if try value.isEmptySet() { return true }
       }
       return try Self.forEachCombination(try set.values.map { try $0.enumerate() }) {
         try body(.record(RecordValue(names: set.names, values: $0, isNormalized: true)))
@@ -726,12 +726,12 @@ extension Value {
     case .tupleSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       for (index, base) in set.sets.enumerated() {
+        if try base.isEmptySet() { return true }
         guard base.isEnumerable else {
           throw EvaluationError(
             "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(try base.checkedPrinted())"
           )
         }
-        if try base.isEmptySet() { return true }
       }
       return try Self.forEachCombination(try set.sets.map { try $0.enumerate() }) {
         try body(.tuple(TupleValue($0)))

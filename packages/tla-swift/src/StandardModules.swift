@@ -760,9 +760,12 @@ extension Value {
   func forceForFormatting() throws {
     switch self {
     case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet, .recordSet,
-      .tupleSet, .powerset:
-      let set = try convertToCachedSet()
-      for element in set.elements { try element.forceForFormatting() }
+      .tupleSet, .powerset, .kSubset:
+      if let elements = try expandedForPrinting() {
+        for element in elements { try element.forceForFormatting() }
+      } else {
+        try validateUnexpandedSetParts()
+      }
     case .set(let set):
       for element in set.elements { try element.forceForFormatting() }
       try set.normalize()
@@ -777,6 +780,96 @@ extension Value {
     case .lambda(let lambda):
       for domain in lambda.domains { try domain.validateEnumerableForFormatting() }
     default: break
+    }
+  }
+
+  private func validateUnexpandedSetParts() throws {
+    switch self {
+    case .functionSet(let set):
+      try set.domain.forceForFormatting()
+      try set.range.forceForFormatting()
+    case .recordSet(let set):
+      for value in set.values { try value.forceForFormatting() }
+    case .tupleSet(let set):
+      for factor in set.sets { try factor.forceForFormatting() }
+    case .powerset(let set):
+      try set.base.forceForFormatting()
+    case .kSubset(let set):
+      try set.base.forceForFormatting()
+    case .filtered(let set):
+      try set.base.forceForFormatting()
+    case .bigUnion(let set):
+      try set.base.forceForFormatting()
+    case .union(let pair), .intersection(let pair), .difference(let pair):
+      try pair.left.forceForFormatting()
+      try pair.right.forceForFormatting()
+    default: break
+    }
+  }
+
+  private func printingCardinality() throws -> Int {
+    switch self {
+    case .tuple, .record:
+      _ = try isEmptySet()
+      return 0
+    case .powerset, .kSubset, .functionSet, .recordSet, .tupleSet, .set, .interval, .function,
+      .lambda, .infinite, .bool, .integer, .string, .model, .operation, .filtered, .union,
+      .intersection, .difference, .bigUnion:
+      return try size()
+    }
+  }
+
+  private func printingProductSize(_ sets: [Value]) throws -> Int {
+    var total = 1
+    for set in sets {
+      if total == 0 { return 0 }
+      let cardinality = try set.printingCardinality()
+      if total <= 1999 {
+        total = total * cardinality
+      }
+    }
+    return total
+  }
+
+  private func expandedForPrinting() throws -> [Value]? {
+    switch self {
+    case .filtered, .union, .intersection, .difference, .bigUnion:
+      return try enumerate()
+    case .powerset(let set):
+      if try set.base.printingCardinality() > 6 { return nil }
+      return try enumerate()
+    case .kSubset(let set):
+      let cardinality = try size()
+      if cardinality >= 64 { return nil }
+      return cardinality == 0 ? [] : try enumerate()
+    case .functionSet(let set):
+      let size: Int
+      if try set.domain.isEmptySet() {
+        size = 1
+      } else {
+        let domainSize = try set.domain.printingCardinality()
+        if domainSize == 0 {
+          size = 1
+        } else {
+          let rangeSize = try set.range.printingCardinality()
+          if rangeSize <= 1 {
+            size = rangeSize
+          } else if domainSize >= 11 {
+            size = Int.max
+          } else {
+            size = Int(pow(Double(rangeSize), Double(domainSize)))
+          }
+        }
+      }
+      return size <= 1999 ? try enumerate() : nil
+    case .recordSet(let set):
+      if try printingProductSize(set.values) > 1999 { return nil }
+      return try enumerate()
+    case .tupleSet(let set):
+      if try printingProductSize(set.sets) > 1999 { return nil }
+      return try enumerate()
+    default:
+      return nil
     }
   }
 
