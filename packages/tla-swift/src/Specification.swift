@@ -19,6 +19,7 @@ final class Specification {
   private(set) var rlReward: OperatorDefinition?
   private(set) var symmetry: SymmetryGroup?
   private(set) var view: OperatorDefinition?
+  var loadedTrace: TraceReplay?
   private(set) var alias: OperatorDefinition?
   private(set) var possibleChecks: [Check] = []
   private var specification: OperatorDefinition?
@@ -532,7 +533,24 @@ final class Specification {
     }
   }
 
-  func fingerprint(of state: State, polynomialIndex: Int = 0) throws -> UInt64 {
+  func fingerprint(of state: State, polynomialIndex: Int = 0, stateLevel: Int = 1) throws -> UInt64 {
+    if let trace = loadedTrace {
+      let level = trace.viewLevel(for: stateLevel)
+      var names: [InternedString] = []
+      var values: [Value] = []
+      for variable in module.variables {
+        names.append(InternedString.get(variable.name))
+        values.append(state[variable] ?? .emptySet)
+      }
+      let record = RecordValue(names: names, values: values, isNormalized: false)
+      record.normalize()
+      let viewValue = Value.tuple(
+        TupleValue([.integer(Int32(level)), .record(record)]))
+      try viewValue.normalizeDeeply()
+      var fingerprint = Fingerprint()
+      try fingerprint.add(viewValue)
+      return fingerprint.value
+    }
     if let view {
       var target = state
       if let symmetry {

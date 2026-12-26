@@ -30,6 +30,8 @@ public struct CheckOptions {
   public var simulationAril: Int64 = 0
   public var simulationFile: String?
   public var simulationScheduler = "random"
+  public var loadTraceFormat: String?
+  public var loadTracePath: String?
 
   public init() {}
 }
@@ -444,8 +446,13 @@ final class Checker {
     }
   }
 
-  private func isInModel(_ state: State) throws -> Bool {
-    try specification.constraints.allSatisfy { definition in
+  private func isInModel(_ state: State, level: Int = 1) throws -> Bool {
+    if let trace = specification.loadedTrace,
+      try !trace.matches(state, level: level, module: specification.module)
+    {
+      return false
+    }
+    return try specification.constraints.allSatisfy { definition in
       if let coverage, let node = coverageNode(.constraint, definition.body) {
         coverage.tree.add(secondary: 1, to: node)
       }
@@ -644,7 +651,7 @@ final class Checker {
       let fingerprint: UInt64
       do {
         fingerprint = try specification.fingerprint(
-          of: state, polynomialIndex: options.fingerprintPolynomial)
+          of: state, polynomialIndex: options.fingerprintPolynomial, stateLevel: 1)
       } catch {
         if evaluator.isTracing { throw error }
         throw FingerprintFailure(error: error)
@@ -786,7 +793,7 @@ final class Checker {
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
     var isUnseen = true
     let inModel = try evaluator.withOwnTrace {
-      try isInModel(state)
+      try isInModel(state, level: current.level + 1)
         && specification.actionConstraints.allSatisfy { definition in
           if let coverage, let node = coverageNode(.constraint, definition.body) {
             coverage.tree.add(secondary: 1, to: node)
@@ -801,7 +808,8 @@ final class Checker {
       let fingerprint: UInt64
       do {
         fingerprint = try specification.fingerprint(
-          of: state, polynomialIndex: options.fingerprintPolynomial)
+          of: state, polynomialIndex: options.fingerprintPolynomial,
+          stateLevel: current.level + 1)
       } catch {
         if evaluator.isTracing { throw error }
         throw FingerprintFailure(error: error)
@@ -1148,19 +1156,31 @@ final class Checker {
     let traceSteps = steps.map { TraceExportStep(state: $0.0, action: $0.1) }
     for request in options.traceExports {
       let format = request.format.lowercased()
-      guard format == "json" || format == "dot" else { continue }
+      guard format == "json" || format == "dot" || format == "tlc" else { continue }
       do {
         let export = TraceExport(
           module: specification.module, steps: traceSteps,
           fingerprintPolynomial: options.fingerprintPolynomial)
-        let text = format == "json" ? try export.json() : try export.dot()
         let url = URL(fileURLWithPath: request.path)
         let parent = url.deletingLastPathComponent()
         if !parent.path.isEmpty {
           try FileManager.default.createDirectory(
             at: parent, withIntermediateDirectories: true)
         }
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        if format == "tlc" {
+          let value = try export.tlcValue()
+          let raw = try ValueStream.serialize(
+            value, variableNames: specification.module.variables.map(\.name),
+            createPickleError: {
+              EvaluationError(
+                "TLC has found a state in which the value of a variable contains \($0.printed)")
+            })
+          let data = Data(try ValueStream.gzip(raw))
+          try data.write(to: url, options: .atomic)
+        } else {
+          let text = format == "json" ? try export.json() : try export.dot()
+          try text.write(to: url, atomically: true, encoding: .utf8)
+        }
         reporter.line("\"CounterExample written: \(request.path)\"")
       } catch {
         reporter.error(Code.general, [Self.describe(error)])
@@ -1405,6 +1425,9 @@ public enum ModelChecker {
           }
         }
         return ExitStatus.get(for: Simulator(specification, simulation, reporter).run().errorCode)
+      }
+      if let tracePath = options.loadTracePath, options.loadTraceFormat?.lowercased() == "tlc" {
+        specification.loadedTrace = try TraceReplay.load(path: tracePath)
       }
       if let depth = options.depthFirstDepth {
         let branches = specification.temporals.count + specification.impliedTemporals.count

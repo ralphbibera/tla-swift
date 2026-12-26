@@ -20,6 +20,7 @@ final class CheckSession: @unchecked Sendable {
   var isStopped = false
   fileprivate let lock = NSLock()
   fileprivate var strings: [String: InternedString] = [:]
+  fileprivate var modelValues: [ModelValue] = []
 
   init(reporter: Reporter, seed: Int64 = 0) {
     self.reporter = reporter
@@ -64,6 +65,20 @@ final class InternedString: Hashable, @unchecked Sendable {
   func compare(_ other: InternedString) -> Int { rank - other.rank }
 }
 
+extension CheckSession {
+  fileprivate func register(_ model: ModelValue) {
+    lock.lock()
+    defer { lock.unlock() }
+    if !modelValues.contains(where: { $0.name.text == model.name.text }) { modelValues.append(model) }
+  }
+
+  var registeredModelValues: [ModelValue] {
+    lock.lock()
+    defer { lock.unlock() }
+    return modelValues
+  }
+}
+
 final class ModelValue: Hashable {
   let name: InternedString
   /// The letter before the underscore of a typed model value, such as `T` in `T_1`.
@@ -73,6 +88,7 @@ final class ModelValue: Hashable {
     self.name = InternedString.get(name)
     let characters = Array(name.prefix(2))
     type = name.count > 2 && characters[1] == "_" ? characters[0] : nil
+    CheckSession.current.register(self)
   }
 
   static func == (left: ModelValue, right: ModelValue) -> Bool { left.name === right.name }
@@ -210,6 +226,13 @@ struct EvaluationError: Error {
     parameters = nil
     self.message = message
     isFromModule = false
+  }
+
+  init(message: String, isFromModule: Bool) {
+    code = Code.general
+    parameters = nil
+    self.message = message
+    self.isFromModule = isFromModule
   }
 
   init(_ code: Int, _ parameters: [String] = [], isFromModule: Bool = false) {

@@ -1,0 +1,83 @@
+import Foundation
+
+/// A trace loaded by `-loadTrace tlc` that constrains states by their level.
+struct TraceReplay {
+  struct StateAtLevel {
+    let level: Int
+    let values: [String: Value]
+  }
+
+  let states: [StateAtLevel]
+  let variables: Set<String>
+  let lassoLevel: Int
+
+  static func load(path: String) throws -> TraceReplay {
+    let value = try ValueStream.readTraceFile(path: path)
+    guard let root = try value.toRecord() else {
+      throw EvaluationError("The trace file \(path) does not contain a trace record.")
+    }
+    guard let counterexampleValue = root.get(InternedString.get("counterexample")),
+      let counterexample = try counterexampleValue.toRecord(),
+      let stateValue = counterexample.get(InternedString.get("state")),
+      let varsValue = root.get(InternedString.get("vars"))
+    else {
+      throw EvaluationError("The trace file \(path) does not contain a counterexample.")
+    }
+    let vars = try varsValue.convertToCachedSet()
+    var variables = Set<String>()
+    for element in vars.elements {
+      if case .string(let name) = element { variables.insert(name.text) }
+    }
+    let stateSet = try stateValue.convertToCachedSet()
+    var states: [StateAtLevel] = []
+    for element in stateSet.elements {
+      guard let pair = try element.toTuple(), pair.elements.count == 2,
+        case .integer(let level) = pair.elements[0],
+        let record = try pair.elements[1].toRecord()
+      else { continue }
+      record.normalize()
+      var values: [String: Value] = [:]
+      for (name, item) in zip(record.names, record.values) { values[name.text] = item }
+      states.append(StateAtLevel(level: Int(level), values: values))
+    }
+    states.sort { $0.level < $1.level }
+    var lassoLevel = 0
+    if let actionValue = counterexample.get(InternedString.get("action")),
+      let actionSet = try? actionValue.convertToCachedSet()
+    {
+      for element in actionSet.elements {
+        guard let triple = try? element.toTuple(), triple.elements.count == 3,
+          let source = try? triple.elements[0].toTuple(),
+          let target = try? triple.elements[2].toTuple(),
+          source.elements.count == 2, target.elements.count == 2,
+          case .integer(let sourceLevel) = source.elements[0],
+          case .integer(let targetLevel) = target.elements[0],
+          targetLevel <= sourceLevel
+        else { continue }
+        lassoLevel = Int(targetLevel)
+        break
+      }
+    }
+    return TraceReplay(states: states, variables: variables, lassoLevel: lassoLevel)
+  }
+
+  private var byLevel: [Int: [String: Value]] {
+    var result: [Int: [String: Value]] = [:]
+    for state in states { result[state.level] = state.values }
+    return result
+  }
+
+  func matches(_ state: State, level: Int, module: Module) throws -> Bool {
+    let levels = byLevel
+    guard let expected = levels[level] else { return true }
+    for variable in module.variables {
+      guard expected[variable.name] != nil, let current = state[variable] else { continue }
+      if try !current.isEqual(to: expected[variable.name]!) { return false }
+    }
+    return true
+  }
+
+  func viewLevel(for level: Int) -> Int {
+    states.contains(where: { $0.level == level }) ? level : lassoLevel
+  }
+}

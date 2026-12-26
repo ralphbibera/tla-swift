@@ -144,6 +144,109 @@ struct TraceExport {
       + "\"module\":\(TraceJSON.string(location.module))}"
   }
 
+
+  // MARK: TLC binary trace
+
+  /// The value that TLC's `_TLCTraceSerialize` writes for this counterexample.
+  func tlcValue() throws -> Value {
+    try checkLoop()
+    var stateTuples: [Value] = []
+    var stateRecords: [Value] = []
+    for (index, step) in steps.enumerated() {
+      let record = try stateRecordValue(step.state)
+      stateRecords.append(record)
+      stateTuples.append(.tuple(TupleValue([.integer(Int32(index + 1)), record])))
+    }
+    var actionTuples: [Value] = []
+    for index in 1..<max(steps.count, 1) where index < steps.count {
+      actionTuples.append(
+        .tuple(TupleValue([
+          stateTuples[index - 1], try actionValue(steps[index].action), stateTuples[index],
+        ])))
+    }
+    if let loopStart {
+      actionTuples.append(
+        .tuple(TupleValue([
+          stateTuples[steps.count - 1], try actionValue(loopAction ?? steps[0].action),
+          stateTuples[loopStart - 1],
+        ])))
+    }
+    let counterexample = RecordValue(
+      names: [InternedString.get("action"), InternedString.get("state")],
+      values: [
+        .set(EnumeratedSet(actionTuples, isNormalized: true)),
+        .set(EnumeratedSet(stateTuples, isNormalized: true)),
+      ],
+      isNormalized: false)
+    counterexample.normalize()
+    let vars = EnumeratedSet(
+      variables.map { Value.string($0.name) }, isNormalized: false)
+    try vars.normalize()
+    let root = RecordValue(
+      names: [InternedString.get("counterexample"), InternedString.get("vars")],
+      values: [.record(counterexample), .set(vars)], isNormalized: false)
+    root.normalize()
+    return .record(root)
+  }
+
+  private func stateRecordValue(_ state: State) throws -> Value {
+    for variable in variables { _ = InternedString.get(variable.name) }
+    var names: [InternedString] = []
+    var values: [Value] = []
+    for variable in fields {
+      guard let value = state[variable] else {
+        throw TraceExportError.missingVariable(variable.name)
+      }
+      names.append(InternedString.get(variable.name))
+      values.append(value)
+    }
+    let record = RecordValue(names: names, values: values, isNormalized: false)
+    record.normalize()
+    return .record(record)
+  }
+
+  private func actionValue(_ action: Action?) throws -> Value {
+    let name = action?.definition?.name ?? "UnnamedAction"
+    let location = action?.expression.location ?? .unknown
+    var names: [InternedString] = [InternedString.get("location"), InternedString.get("name")]
+    var values: [Value] = [
+      .record(
+        RecordValue(
+          names: [
+            InternedString.get("beginColumn"), InternedString.get("beginLine"),
+            InternedString.get("endColumn"), InternedString.get("endLine"),
+            InternedString.get("module"),
+          ],
+          values: [
+            .integer(Int32(location.beginColumn)), .integer(Int32(location.beginLine)),
+            .integer(Int32(location.endColumn)), .integer(Int32(location.endLine)),
+            .string(location.module),
+          ], isNormalized: false)),
+      .string(name),
+    ]
+    if let definition = action?.definition {
+      var parameterNames: [InternedString] = []
+      var parameterValues: [Value] = []
+      for parameter in definition.parameters {
+        guard case .value(let value)? = action?.context?.lookup(parameter) else { continue }
+        parameterNames.append(InternedString.get(parameter.name))
+        parameterValues.append(value)
+      }
+      if !parameterValues.isEmpty {
+        let context = RecordValue(
+          names: parameterNames, values: parameterValues, isNormalized: false)
+        context.normalize()
+        names.append(InternedString.get("context"))
+        values.append(.record(context))
+        names.append(InternedString.get("parameters"))
+        values.append(.tuple(TupleValue(parameterNames.map { .string($0) })))
+      }
+    }
+    let record = RecordValue(names: names, values: values, isNormalized: false)
+    record.normalize()
+    return .record(record)
+  }
+
   // MARK: DOT
 
   func dot() throws -> String {

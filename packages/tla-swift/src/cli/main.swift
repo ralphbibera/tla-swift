@@ -478,6 +478,9 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       if traceFlag.lowercased() == "-dumptrace" {
         state.options.traceExports.append(
           TraceExportRequest(format: format, path: args[index - 1]))
+      } else {
+        state.options.loadTraceFormat = format
+        state.options.loadTracePath = args[index - 1]
       }
     case let postFlag where postFlag.lowercased() == "-postcondition":
       guard let target = take() else {
