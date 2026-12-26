@@ -22,15 +22,15 @@ final class Evaluator {
   var coverage: Coverage?
 
   /// The expressions around the first error, from the outermost, while tracing.
-  private(set) var trace: [Location] = []
-  private var isTraceFrozen = false
-  var isTracing = false {
+  @exclusivity(unchecked) private(set) var trace: [Location] = []
+  @exclusivity(unchecked) private var isTraceFrozen = false
+  @exclusivity(unchecked) var isTracing = false {
     didSet {
       trace = []
       isTraceFrozen = false
     }
   }
-  private var depth = 0
+  @exclusivity(unchecked) private var depth = 0
   var traceLevel: Int?
   var tracePrefix: [State]?
   var traceVariables: [Symbol]?
