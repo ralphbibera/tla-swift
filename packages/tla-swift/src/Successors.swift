@@ -108,7 +108,9 @@ private final class Solver {
       var isDirect = true
       var probe: PendingFormula? = pending
       while let current = probe {
-        if current.kind == .unchanged || current.kind == .changed {
+        if current.kind == .unchanged || current.kind == .changed
+          || current.expression.operation == .unchanged
+        {
           isDirect = false
           break
         }
@@ -173,7 +175,7 @@ private final class Solver {
     guard case .bool(let isTrue) = value else {
       throw EvaluationError(
         Code.expectedExpressionInComputing,
-        [mode.rawValue, "boolean", value.description, formula.location.description])
+        [mode.rawValue, "boolean", value.description, formula.booleanErrorMessageDescription])
     }
     return try isTrue ? proceed(pending) : true
   }

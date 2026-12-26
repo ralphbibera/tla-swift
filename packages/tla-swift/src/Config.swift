@@ -211,7 +211,7 @@ struct Config {
       }
       return .set(set)
     }
-    return .model(ModelValue(token.text))
+    return .model(try ModelValue.create(token.text))
   }
 
   private static func unexpected(_ exception: String, _ detail: String) -> ConfigError {

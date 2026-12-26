@@ -122,6 +122,21 @@ extension CheckSession {
 }
 
 final class ModelValue: Hashable {
+  static let maximum = 32768
+  private static var created: Set<String> = []
+
+  static func create(_ name: String) throws -> ModelValue {
+    if !created.contains(name) {
+      if created.count >= maximum {
+        throw ConfigError(
+          Code.featureUnsupported,
+          "TLC supports at most \(maximum) model values, but model value \(name) exceeds this limit.")
+      }
+      created.insert(name)
+    }
+    return ModelValue(name)
+  }
+
   let name: InternedString
   /// The letter before the underscore of a typed model value, such as `T` in `T_1`.
   let type: Character?
