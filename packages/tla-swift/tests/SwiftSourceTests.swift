@@ -144,10 +144,10 @@ final class SwiftSourceTests: XCTestCase {
       line: 1, column: 1, message: "unsupported top-level declaration 'import'")
     assertError(
       "var x: Int = 0\nfunc step(a: Int) {}\n",
-      line: 2, column: 11, message: "function parameters are not supported")
+      line: 2, column: 6, message: "function parameters are not supported yet")
     assertError(
       "var x: Int = 0\nfunc step() {\n  let y = foo()\n  x = 1\n}\n",
-      line: 3, column: 14, message: "function calls are not supported")
+      line: 3, column: 7, message: "unknown function 'foo'")
   }
 
   func testRejectsMisplacedAndUnknownTags() {
@@ -178,6 +178,51 @@ final class SwiftSourceTests: XCTestCase {
     assertError(
       "var x: Int = 0\n/// @fair extra\nfunc step() { x = 1 }\n",
       line: 2, column: 5, message: "doc tag @fair takes no argument")
+  }
+
+
+  func testPrivateHelpersInlineWithReturnValues() throws {
+    let passing = """
+      var count: Int = 0
+      private func next(_ value: Int) -> Int {
+        let incremented = value + 1
+        return incremented
+      }
+      fileprivate func same(_ value: Int) -> Int {
+        return value
+      }
+      private func atMost(_ value: Int, _ limit: Int) -> Bool {
+        return value <= limit
+      }
+      func increment() {
+        if count >= 3 { return }
+        count = same(next(count))
+      }
+      func atMostThree() -> Bool { return atMost(count, 3) }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "Helpers")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertFalse(moduleText.contains("next =="), moduleText)
+    XCTAssertFalse(moduleText.contains("same =="), moduleText)
+    XCTAssertTrue(moduleText.contains("count' = (count + 1)"), moduleText)
+
+    let failing = """
+      var count: Int = 0
+      private func add(_ left: Int, _ right: Int) -> Int {
+        return left + right
+      }
+      func bump() {
+        count = add(count, 1)
+      }
+      func belowTwo() -> Bool { return count < 2 }
+      """
+    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "HelperFails")
+    XCTAssertEqual(failingStatus, 12, failingTranscript)
+    XCTAssertTrue(failingTranscript.contains("Invariant belowTwo is violated."), failingTranscript)
+
+    assertError(
+      "var x: Int = 0\nprivate func id(_ value: Int) -> Int { return value }\nfunc step() { x = id() }\n",
+      line: 3, column: 15, message: "function 'id' takes 1 argument(s), found 0")
   }
 
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {

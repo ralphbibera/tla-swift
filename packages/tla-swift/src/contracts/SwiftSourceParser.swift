@@ -40,9 +40,10 @@ struct SwiftSourceStateVariable {
   let column: Int
 }
 
-enum SwiftSourceFunctionBody {
-  case action([SwiftSourceStatement])
-  case predicate(SwiftSourceExpr)
+struct SwiftSourceParameter {
+  let label: String?
+  let name: String
+  let type: SwiftSourceType
 }
 
 enum SwiftSourceFunctionTag: Equatable {
@@ -56,8 +57,11 @@ enum SwiftSourceFunctionTag: Equatable {
 
 struct SwiftSourceFunction {
   let name: String
-  let body: SwiftSourceFunctionBody
+  let parameters: [SwiftSourceParameter]
+  let returnType: SwiftSourceType?
+  let body: [SwiftSourceStatement]
   let tag: SwiftSourceFunctionTag?
+  let isPrivate: Bool
   let line: Int
   let column: Int
 }
@@ -76,6 +80,8 @@ indirect enum SwiftSourceStatement {
     otherwise: [SwiftSourceStatement], line: Int, column: Int)
   case guardCondition(SwiftSourceExpr, line: Int, column: Int)
   case returnVoid(line: Int, column: Int)
+  case returnExpression(SwiftSourceExpr, line: Int, column: Int)
+  case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
 }
 
 private struct SwiftSourceDocTag {
@@ -177,6 +183,13 @@ struct SwiftSourceParser {
       }
       if matchSymbol(";") { continue }
 
+      var isPrivate = false
+      if case .identifier(let modifier) = current.kind,
+        modifier == "private" || modifier == "fileprivate"
+      {
+        isPrivate = true
+        advance()
+      }
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported top-level construct \(current.kind.description)", at: current)
       }
@@ -195,8 +208,8 @@ struct SwiftSourceParser {
         }
         variables.append(variable)
       case "func":
-        let alwaysTag = try consumePendingTags()
-        let function = try parseFunction(alwaysTag: alwaysTag)
+        let tag = try consumePendingTags()
+        let function = try parseFunction(tag: tag, isPrivate: isPrivate)
         guard functionNames.insert(function.name).inserted else {
           throw SwiftSourceError(
             "duplicate function '\(function.name)'", line: function.line,
@@ -247,37 +260,55 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseFunction(
-    alwaysTag: SwiftSourceDocTag?
+    tag: SwiftSourceDocTag?, isPrivate: Bool
   ) throws -> SwiftSourceFunction {
     advance()
     let (name, nameToken) = try expectIdentifier("function name")
     try expectSymbol("(")
+    var parameters: [SwiftSourceParameter] = []
     if !matchSymbol(")") {
-      throw error("function parameters are not supported", at: current)
+      while true {
+        let (first, firstToken) = try expectIdentifier("parameter name")
+        let label: String?
+        let parameterName: String
+        if case .identifier(let second) = current.kind {
+          advance()
+          label = first == "_" ? nil : first
+          parameterName = second
+        } else {
+          guard first != "_" else {
+            throw error("expected parameter name after '_'", at: firstToken)
+          }
+          label = first
+          parameterName = first
+        }
+        try expectSymbol(":")
+        let type = try parseTypeAnnotation("parameter type")
+        parameters.append(
+          SwiftSourceParameter(label: label, name: parameterName, type: type))
+        if matchSymbol(",") { continue }
+        try expectSymbol(")")
+        break
+      }
     }
     var returnType: SwiftSourceType?
     if matchSymbol("->") {
-      let (typeName, typeToken) = try expectIdentifier("return type")
-      if typeName == "Void" {
-        returnType = nil
-      } else if let type = SwiftSourceType(name: typeName) {
-        returnType = type
+      if isKeyword("Void") {
+        advance()
       } else {
-        throw error("unsupported return type '\(typeName)'", at: typeToken)
+        returnType = try parseTypeAnnotation("return type")
       }
     }
-
-    let isPredicate = returnType == .bool
-    let tag = try validateTag(alwaysTag, isPredicate: isPredicate)
-    if isPredicate {
-      let expression = try parsePredicateBody()
-      return SwiftSourceFunction(
-        name: name, body: .predicate(expression), tag: tag, line: nameToken.line,
-        column: nameToken.column)
+    if isPrivate, let tag {
+      throw SwiftSourceError(
+        "@\(tag.name) applies only to exported functions", line: tag.line, column: tag.column)
     }
+    let isPredicate = returnType == .bool
+    let functionTag = try validateTag(tag, isPredicate: isPredicate)
     let body = try parseBlock()
     return SwiftSourceFunction(
-      name: name, body: .action(body), tag: tag, line: nameToken.line, column: nameToken.column)
+      name: name, parameters: parameters, returnType: returnType, body: body,
+      tag: functionTag, isPrivate: isPrivate, line: nameToken.line, column: nameToken.column)
   }
 
   private func validateTag(
@@ -329,17 +360,6 @@ struct SwiftSourceParser {
     }
   }
 
-  private mutating func parsePredicateBody() throws -> SwiftSourceExpr {
-    try expectSymbol("{")
-    if isKeyword("return") {
-      advance()
-    }
-    let expression = try parseExpression()
-    _ = matchSymbol(";")
-    try expectSymbol("}")
-    return expression
-  }
-
   private mutating func parseBlock() throws -> [SwiftSourceStatement] {
     try expectSymbol("{")
     var statements: [SwiftSourceStatement] = []
@@ -377,7 +397,8 @@ struct SwiftSourceParser {
       if case .symbol(";") = current.kind {
         return .returnVoid(line: token.line, column: token.column)
       }
-      throw error("return values are not supported in action functions", at: token)
+      let value = try parseExpression()
+      return .returnExpression(value, line: token.line, column: token.column)
     case "for", "while", "repeat", "switch", "do", "defer", "break", "continue", "throw",
       "try", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
@@ -396,6 +417,11 @@ struct SwiftSourceParser {
         return .assign(
           name: keyword, operator: operation, value: value, line: nameToken.line,
           column: nameToken.column)
+      }
+      if case .symbol("(") = peek(1).kind {
+        let nameToken = advance()
+        let arguments = try parseCallArguments()
+        return .call(keyword, arguments, line: nameToken.line, column: nameToken.column)
       }
       throw error("unsupported statement starting with '\(keyword)'", at: current)
     }
@@ -574,6 +600,27 @@ struct SwiftSourceParser {
     return try parsePrimary()
   }
 
+  private mutating func parseCallArguments() throws -> [SwiftSourceCallArgument] {
+    try expectSymbol("(")
+    var arguments: [SwiftSourceCallArgument] = []
+    if matchSymbol(")") { return arguments }
+    while true {
+      var label: String?
+      if case .identifier(let name) = current.kind,
+        case .symbol(":") = peek(1).kind
+      {
+        label = name
+        advance()
+        advance()
+      }
+      let value = try parseExpression()
+      arguments.append(SwiftSourceCallArgument(label: label, value: value))
+      if matchSymbol(",") { continue }
+      try expectSymbol(")")
+      return arguments
+    }
+  }
+
   private mutating func parsePrimary() throws -> SwiftSourceExpr {
     let token = current
     switch token.kind {
@@ -600,7 +647,8 @@ struct SwiftSourceParser {
       }
       advance()
       if case .symbol("(") = current.kind {
-        throw error("function calls are not supported in contract expressions", at: current)
+        let arguments = try parseCallArguments()
+        return .call(name, arguments)
       }
       if case .symbol(".") = current.kind {
         throw error("member access is not supported in contract expressions", at: current)

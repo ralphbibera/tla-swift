@@ -1,3 +1,8 @@
+struct SwiftSourceCallArgument: Equatable {
+  let label: String?
+  let value: SwiftSourceExpr
+}
+
 indirect enum SwiftSourceExpr: Equatable {
   case integer(Int32)
   case boolean(Bool)
@@ -7,6 +12,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case negate(SwiftSourceExpr)
   case binary(String, SwiftSourceExpr, SwiftSourceExpr)
   case choose(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
+  case call(String, [SwiftSourceCallArgument])
 }
 
 extension SwiftSourceExpr {
@@ -18,6 +24,8 @@ extension SwiftSourceExpr {
     case .binary(_, let lhs, let rhs): return lhs.references.union(rhs.references)
     case .choose(let condition, let then, let otherwise):
       return condition.references.union(then.references).union(otherwise.references)
+    case .call(_, let arguments):
+      return arguments.reduce(into: Set<String>()) { $0.formUnion($1.value.references) }
     }
   }
 
@@ -56,6 +64,8 @@ extension SwiftSourceExpr {
       }
     case .choose(let condition, let then, let otherwise):
       return condition.contract().choose(then: then.contract(), else: otherwise.contract())
+    case .call(let name, _):
+      preconditionFailure("Unresolved helper call \(name)")
     }
   }
 }

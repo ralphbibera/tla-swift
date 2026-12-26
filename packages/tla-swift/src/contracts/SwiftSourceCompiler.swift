@@ -3,12 +3,13 @@ import Foundation
 /// Compiles a `.swift` source file into a finite-state TLA+ contract and TLC configuration.
 ///
 /// The compiler reads top-level `let`/`var` state variables with constant initial values,
-/// zero-argument functions and `///` doc tags. Functions returning `Void` (or with no return
-/// type) are actions; functions returning `Bool` are invariants.
+/// top-level functions and `///` doc tags. Exported functions returning `Void` (or with no
+/// return type) are actions; exported functions returning `Bool` are invariants. Functions
+/// declared `private` or `fileprivate` are helpers whose calls are inlined into their
+/// callers.
 ///
 /// Doc tags follow the reference tla-ts vocabulary:
-/// - `@always` marks a Boolean predicate as an invariant (a Boolean predicate function is
-///   also treated as an invariant without the tag).
+/// - `@always` marks a Boolean predicate as an invariant.
 /// - `@eventually`, `@alwaysEventually` and `@eventuallyAlways` make a Boolean predicate a
 ///   temporal property.
 /// - `@fair` and `@strongFair` add weak or strong fairness for an action to the generated
@@ -18,8 +19,9 @@ import Foundation
 /// `if`/`else` branches, leading `guard ... else { return }` preconditions and leading
 /// `if condition { return }` early-return preconditions. Expressions support integer,
 /// boolean and string literals, state/local identifiers, arithmetic `+`, `-`, `*`,
-/// comparisons, `&&`, `||`, `!`, parentheses and the ternary operator. Division and
-/// remainder are rejected because Swift's integer division differs from TLA+.
+/// comparisons, `&&`, `||`, `!`, parentheses, the ternary operator and calls to helper
+/// functions. Division and remainder are rejected because Swift's integer division differs
+/// from TLA+.
 ///
 /// Generated contracts always set `CHECK_DEADLOCK FALSE`, matching tla-ts models where a
 /// normal final state is not a deadlock, and add a type-domain invariant for state variables.
@@ -66,6 +68,7 @@ public enum SwiftSourceCompiler {
     var localTypes: [String: SwiftSourceType]
     let stateTypes: [String: SwiftSourceType]
     let mutableVariables: Set<String>
+    let helpers: [String: SwiftSourceFunction]
   }
 
   private static func build(
@@ -81,8 +84,13 @@ public enum SwiftSourceCompiler {
           "duplicate state variable '\(variable.name)'", line: variable.line,
           column: variable.column)
       }
+      if variable.initial.containsCall {
+        throw SwiftSourceError(
+          "initial value of state variable '\(variable.name)' must be a constant expression",
+          line: variable.line, column: variable.column)
+      }
       let inferred = try expressionType(
-        variable.initial, stateTypes: [:], localTypes: [:], line: variable.line,
+        variable.initial, stateTypes: [:], localTypes: [:], helpers: [:], line: variable.line,
         column: variable.column)
       if let declared = variable.declaredType, declared != inferred {
         throw SwiftSourceError(
@@ -94,53 +102,40 @@ public enum SwiftSourceCompiler {
       initialState[variable.name] = .variable(variable.name)
     }
     let mutableVariables = Set(program.variables.filter(\.isMutable).map(\.name))
+    let helpers = Dictionary(
+      uniqueKeysWithValues: program.functions.filter(\.isPrivate).map { ($0.name, $0) })
     let initialEnvironment = Environment(
       state: initialState, locals: [:], localTypes: [:], stateTypes: stateTypes,
-      mutableVariables: mutableVariables)
+      mutableVariables: mutableVariables, helpers: helpers)
 
     var actions: [ContractAction] = []
     var invariants: [String: ContractExpression] = [:]
     var properties: [ContractProperty] = []
     var fairness: [ContractFairness] = []
     var usedNames = variableNames
-    for function in program.functions {
+    for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
-      switch function.body {
-      case .action(let statements):
-        let action = try compileAction(
-          function, statements: statements, initialEnvironment: initialEnvironment)
-        actions.append(action)
-        switch function.tag {
-        case .weakFair:
-          fairness.append(ContractFairness(function.name, kind: .weak))
-        case .strongFair:
-          fairness.append(ContractFairness(function.name, kind: .strong))
-        default:
-          break
-        }
-      case .predicate(let expression):
+      let isPropertyTag =
+        function.tag == .eventually || function.tag == .alwaysEventually
+        || function.tag == .eventuallyAlways
+      if function.returnType == .bool || isPropertyTag {
+        let expression = try predicateExpression(function)
         let type = try expressionType(
-          expression, stateTypes: stateTypes, localTypes: [:], line: function.line,
-          column: function.column)
+          expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
+          line: function.line, column: function.column)
         guard type == .bool else {
-          let role: String
-          switch function.tag {
-          case .eventually, .alwaysEventually, .eventuallyAlways:
-            role = "property"
-          default:
-            role = "invariant"
-          }
+          let role = isPropertyTag ? "property" : "invariant"
           throw SwiftSourceError(
             "\(role) '\(function.name)' must return Bool, found \(type.name)",
             line: function.line, column: function.column)
         }
+        var environment = initialEnvironment
         let resolved = try resolve(
-          expression, in: initialEnvironment, line: function.line, column: function.column)
+          expression, in: &environment, line: function.line, column: function.column)
         switch function.tag {
         case .eventually:
           properties.append(
-            ContractProperty(
-              function.name, temporal: .eventually, condition: resolved.contract()))
+            ContractProperty(function.name, temporal: .eventually, condition: resolved.contract()))
         case .alwaysEventually:
           properties.append(
             ContractProperty(
@@ -152,6 +147,27 @@ public enum SwiftSourceCompiler {
         default:
           invariants[function.name] = resolved.contract()
         }
+      } else if function.returnType == nil {
+        guard function.parameters.isEmpty else {
+          throw SwiftSourceError(
+            "function parameters are not supported yet", line: function.line,
+            column: function.column)
+        }
+        let action = try compileAction(
+          function, statements: function.body, initialEnvironment: initialEnvironment)
+        actions.append(action)
+        switch function.tag {
+        case .weakFair:
+          fairness.append(ContractFairness(function.name, kind: .weak))
+        case .strongFair:
+          fairness.append(ContractFairness(function.name, kind: .strong))
+        default:
+          break
+        }
+      } else {
+        throw SwiftSourceError(
+          "exported function '\(function.name)' must return Void or Bool", line: function.line,
+          column: function.column)
       }
     }
 
@@ -164,6 +180,22 @@ public enum SwiftSourceCompiler {
       properties: properties, fairness: fairness, checksDeadlock: false)
   }
 
+  private static func predicateExpression(_ function: SwiftSourceFunction) throws -> SwiftSourceExpr {
+    guard function.parameters.isEmpty else {
+      throw SwiftSourceError(
+        "function parameters are not supported for properties yet", line: function.line,
+        column: function.column)
+    }
+    if function.body.count == 1,
+      case .returnExpression(let expression, _, _) = function.body[0]
+    {
+      return expression
+    }
+    throw SwiftSourceError(
+      "function '\(function.name)' must contain a single return expression",
+      line: function.line, column: function.column)
+  }
+
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
     initialEnvironment: Environment
@@ -171,7 +203,7 @@ public enum SwiftSourceCompiler {
     var environment = initialEnvironment
     var guards: [SwiftSourceExpr] = []
     try compileStatements(
-      statements, environment: &environment, allowGuards: true, guards: &guards)
+      statements, environment: &environment, allowGuards: true, guards: &guards, depth: 0)
 
     let conditionExpression: SwiftSourceExpr?
     if guards.isEmpty {
@@ -197,7 +229,7 @@ public enum SwiftSourceCompiler {
 
   private static func compileStatements(
     _ statements: [SwiftSourceStatement], environment: inout Environment, allowGuards: Bool,
-    guards: inout [SwiftSourceExpr]
+    guards: inout [SwiftSourceExpr], depth: Int
   ) throws {
     var sawStatement = false
     for statement in statements {
@@ -211,7 +243,7 @@ public enum SwiftSourceCompiler {
         try requireBool(
           condition, role: "guard condition", environment: environment, line: line,
           column: column)
-        guards.append(try resolve(condition, in: environment, line: line, column: column))
+        guards.append(try resolve(condition, in: &environment, line: line, column: column))
       case .bind(let name, let declaredType, let value, let line, let column):
         sawStatement = true
         guard environment.stateTypes[name] == nil else {
@@ -224,7 +256,7 @@ public enum SwiftSourceCompiler {
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-          line: line, column: column)
+          helpers: environment.helpers, line: line, column: column)
         if let declaredType, declaredType != valueType {
           throw SwiftSourceError(
             "local '\(name)' is declared \(declaredType.name) but assigned \(valueType.name)",
@@ -232,7 +264,7 @@ public enum SwiftSourceCompiler {
         }
         environment.localTypes[name] = declaredType ?? valueType
         environment.locals[name] = try resolve(
-          value, in: environment, line: line, column: column)
+          value, in: &environment, line: line, column: column)
       case .assign(let name, let operation, let value, let line, let column):
         sawStatement = true
         guard let variableType = environment.stateTypes[name] else {
@@ -245,7 +277,7 @@ public enum SwiftSourceCompiler {
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-          line: line, column: column)
+          helpers: environment.helpers, line: line, column: column)
         if operation == "=" {
           guard valueType == variableType else {
             throw SwiftSourceError(
@@ -259,7 +291,7 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         }
-        let rhs = try resolve(value, in: environment, line: line, column: column)
+        let rhs = try resolve(value, in: &environment, line: line, column: column)
         if operation == "=" {
           environment.state[name] = rhs
         } else {
@@ -272,15 +304,16 @@ public enum SwiftSourceCompiler {
         try requireBool(
           condition, role: "condition", environment: environment, line: line, column: column)
         let resolvedCondition = try resolve(
-          condition, in: environment, line: line, column: column)
+          condition, in: &environment, line: line, column: column)
         var thenEnvironment = environment
         try compileStatements(
-          thenStatements, environment: &thenEnvironment, allowGuards: false, guards: &guards)
+          thenStatements, environment: &thenEnvironment, allowGuards: false, guards: &guards,
+          depth: depth)
         var elseEnvironment = environment
         if !otherwiseStatements.isEmpty {
           try compileStatements(
             otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
-            guards: &guards)
+            guards: &guards, depth: depth)
         }
         var merged = environment
         for name in environment.stateTypes.keys {
@@ -302,6 +335,14 @@ public enum SwiftSourceCompiler {
         throw SwiftSourceError(
           "return is only supported as a guard at the start of a function", line: line,
           column: column)
+      case .returnExpression(_, let line, let column):
+        throw SwiftSourceError(
+          "return values are only supported in helper functions", line: line, column: column)
+      case .call(let name, let arguments, let line, let column):
+        sawStatement = true
+        try inlineHelperStatement(
+          name, arguments: arguments, environment: &environment, line: line, column: column,
+          depth: depth)
       }
     }
   }
@@ -312,7 +353,7 @@ public enum SwiftSourceCompiler {
   ) throws {
     let type = try expressionType(
       expression, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-      line: line, column: column)
+      helpers: environment.helpers, line: line, column: column)
     guard type == .bool else {
       throw SwiftSourceError(
         "\(role) must be Bool, found \(type.name)", line: line, column: column)
@@ -321,7 +362,8 @@ public enum SwiftSourceCompiler {
 
   private static func expressionType(
     _ expression: SwiftSourceExpr, stateTypes: [String: SwiftSourceType],
-    localTypes: [String: SwiftSourceType], line: Int, column: Int
+    localTypes: [String: SwiftSourceType], helpers: [String: SwiftSourceFunction], line: Int,
+    column: Int
   ) throws -> SwiftSourceType {
     switch expression {
     case .integer:
@@ -336,7 +378,8 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
     case .not(let value):
       let type = try expressionType(
-        value, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       guard type == .bool else {
         throw SwiftSourceError(
           "operator '!' requires Bool, found \(type.name)", line: line, column: column)
@@ -344,7 +387,8 @@ public enum SwiftSourceCompiler {
       return .bool
     case .negate(let value):
       let type = try expressionType(
-        value, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       guard type == .int else {
         throw SwiftSourceError(
           "unary '-' requires Int, found \(type.name)", line: line, column: column)
@@ -352,9 +396,11 @@ public enum SwiftSourceCompiler {
       return .int
     case .binary(let operation, let lhs, let rhs):
       let left = try expressionType(
-        lhs, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        lhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       let right = try expressionType(
-        rhs, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       switch operation {
       case "+", "-", "*":
         guard left == .int, right == .int else {
@@ -390,27 +436,206 @@ public enum SwiftSourceCompiler {
       }
     case .choose(let condition, let then, let otherwise):
       let conditionType = try expressionType(
-        condition, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        condition, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       guard conditionType == .bool else {
         throw SwiftSourceError(
           "ternary condition must be Bool, found \(conditionType.name)", line: line,
           column: column)
       }
       let thenType = try expressionType(
-        then, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        then, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       let elseType = try expressionType(
-        otherwise, stateTypes: stateTypes, localTypes: localTypes, line: line, column: column)
+        otherwise, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column)
       guard thenType == elseType else {
         throw SwiftSourceError(
           "ternary branches must have matching types, found \(thenType.name) and \(elseType.name)",
           line: line, column: column)
       }
       return thenType
+    case .call(let name, let arguments):
+      guard let helper = helpers[name] else {
+        throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
+      }
+      guard let returnType = helper.returnType else {
+        throw SwiftSourceError(
+          "function '\(name)' does not return a value", line: line, column: column)
+      }
+      let values = try mapArguments(
+        helper, arguments: arguments, line: line, column: column)
+      for (parameter, value) in zip(helper.parameters, values) {
+        let argumentType = try expressionType(
+          value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column)
+        guard argumentType == parameter.type else {
+          throw SwiftSourceError(
+            "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
+            line: line, column: column)
+        }
+      }
+      return returnType
     }
   }
 
+  private static func mapArguments(
+    _ helper: SwiftSourceFunction, arguments: [SwiftSourceCallArgument], line: Int, column: Int
+  ) throws -> [SwiftSourceExpr] {
+    guard arguments.count == helper.parameters.count else {
+      throw SwiftSourceError(
+        "function '\(helper.name)' takes \(helper.parameters.count) argument(s), found \(arguments.count)",
+        line: line, column: column)
+    }
+    for (index, argument) in arguments.enumerated() {
+      let parameter = helper.parameters[index]
+      if let label = parameter.label {
+        guard argument.label == label else {
+          throw SwiftSourceError(
+            "argument \(index + 1) of '\(helper.name)' must have label '\(label)'", line: line,
+            column: column)
+        }
+      } else if argument.label != nil {
+        throw SwiftSourceError(
+          "argument \(index + 1) of '\(helper.name)' must not have a label", line: line,
+          column: column)
+      }
+    }
+    return arguments.map(\.value)
+  }
+
+  private static func inlineHelperValue(
+    _ name: String, arguments: [SwiftSourceCallArgument], environment: inout Environment,
+    line: Int, column: Int, depth: Int
+  ) throws -> SwiftSourceExpr {
+    guard depth < 64 else {
+      throw SwiftSourceError(
+        "helper recursion is not supported (calling '\(name)')", line: line, column: column)
+    }
+    guard let helper = environment.helpers[name] else {
+      throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
+    }
+    guard let returnType = helper.returnType else {
+      throw SwiftSourceError(
+        "function '\(name)' does not return a value", line: line, column: column)
+    }
+    let values = try mapArguments(helper, arguments: arguments, line: line, column: column)
+    var resolvedValues: [SwiftSourceExpr] = []
+    for (parameter, value) in zip(helper.parameters, values) {
+      let argumentType = try expressionType(
+        value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column)
+      guard argumentType == parameter.type else {
+        throw SwiftSourceError(
+          "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
+          line: line, column: column)
+      }
+      resolvedValues.append(
+        try resolve(value, in: &environment, line: line, column: column, depth: depth + 1))
+    }
+    var helperEnvironment = Environment(
+      state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
+      mutableVariables: environment.mutableVariables, helpers: environment.helpers)
+    for (parameter, value) in zip(helper.parameters, resolvedValues) {
+      helperEnvironment.locals[parameter.name] = value
+      helperEnvironment.localTypes[parameter.name] = parameter.type
+    }
+    var returned: SwiftSourceExpr?
+    for statement in helper.body {
+      switch statement {
+      case .bind(let name, let declaredType, let value, let line, let column):
+        guard helperEnvironment.stateTypes[name] == nil else {
+          throw SwiftSourceError(
+            "local '\(name)' shadows a state variable", line: line, column: column)
+        }
+        guard helperEnvironment.localTypes[name] == nil else {
+          throw SwiftSourceError(
+            "duplicate local binding '\(name)'", line: line, column: column)
+        }
+        let valueType = try expressionType(
+          value, stateTypes: helperEnvironment.stateTypes,
+          localTypes: helperEnvironment.localTypes, helpers: helperEnvironment.helpers,
+          line: line, column: column)
+        if let declaredType, declaredType != valueType {
+          throw SwiftSourceError(
+            "local '\(name)' is declared \(declaredType.name) but assigned \(valueType.name)",
+            line: line, column: column)
+        }
+        helperEnvironment.localTypes[name] = declaredType ?? valueType
+        helperEnvironment.locals[name] = try resolve(
+          value, in: &helperEnvironment, line: line, column: column, depth: depth + 1)
+      case .returnExpression(let expression, let line, let column):
+        guard returned == nil else {
+          throw SwiftSourceError(
+            "helper '\(name)' has more than one return", line: line, column: column)
+        }
+        let type = try expressionType(
+          expression, stateTypes: helperEnvironment.stateTypes,
+          localTypes: helperEnvironment.localTypes, helpers: helperEnvironment.helpers,
+          line: line, column: column)
+        guard type == returnType else {
+          throw SwiftSourceError(
+            "helper '\(name)' returns \(type.name), expected \(returnType.name)", line: line,
+            column: column)
+        }
+        returned = try resolve(
+          expression, in: &helperEnvironment, line: line, column: column, depth: depth + 1)
+      default:
+        throw SwiftSourceError(
+          "helper '\(name)' must consist of local let bindings and a return expression",
+          line: helper.line, column: helper.column)
+      }
+    }
+    guard let result = returned else {
+      throw SwiftSourceError(
+        "helper '\(name)' does not return a value", line: helper.line, column: helper.column)
+    }
+    environment.state = helperEnvironment.state
+    return result
+  }
+
+  private static func inlineHelperStatement(
+    _ name: String, arguments: [SwiftSourceCallArgument], environment: inout Environment,
+    line: Int, column: Int, depth: Int
+  ) throws {
+    guard depth < 64 else {
+      throw SwiftSourceError(
+        "helper recursion is not supported (calling '\(name)')", line: line, column: column)
+    }
+    guard let helper = environment.helpers[name] else {
+      throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
+    }
+    let values = try mapArguments(helper, arguments: arguments, line: line, column: column)
+    var resolvedValues: [SwiftSourceExpr] = []
+    for (parameter, value) in zip(helper.parameters, values) {
+      let argumentType = try expressionType(
+        value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column)
+      guard argumentType == parameter.type else {
+        throw SwiftSourceError(
+          "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
+          line: line, column: column)
+      }
+      resolvedValues.append(
+        try resolve(value, in: &environment, line: line, column: column, depth: depth + 1))
+    }
+    var helperEnvironment = Environment(
+      state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
+      mutableVariables: environment.mutableVariables, helpers: environment.helpers)
+    for (parameter, value) in zip(helper.parameters, resolvedValues) {
+      helperEnvironment.locals[parameter.name] = value
+      helperEnvironment.localTypes[parameter.name] = parameter.type
+    }
+    var helperGuards: [SwiftSourceExpr] = []
+    try compileStatements(
+      helper.body, environment: &helperEnvironment, allowGuards: false, guards: &helperGuards,
+      depth: depth + 1)
+    environment.state = helperEnvironment.state
+  }
+
   private static func resolve(
-    _ expression: SwiftSourceExpr, in environment: Environment, line: Int, column: Int
+    _ expression: SwiftSourceExpr, in environment: inout Environment, line: Int, column: Int,
+    depth: Int = 0
   ) throws -> SwiftSourceExpr {
     switch expression {
     case .integer, .boolean, .string:
@@ -420,18 +645,22 @@ public enum SwiftSourceCompiler {
       if let value = environment.state[name] { return value }
       throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
     case .not(let value):
-      return .not(try resolve(value, in: environment, line: line, column: column))
+      return .not(try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .negate(let value):
-      return .negate(try resolve(value, in: environment, line: line, column: column))
+      return .negate(try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .binary(let operation, let lhs, let rhs):
       return .binary(
-        operation, try resolve(lhs, in: environment, line: line, column: column),
-        try resolve(rhs, in: environment, line: line, column: column))
+        operation, try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
     case .choose(let condition, let then, let otherwise):
       return .choose(
-        try resolve(condition, in: environment, line: line, column: column),
-        try resolve(then, in: environment, line: line, column: column),
-        try resolve(otherwise, in: environment, line: line, column: column))
+        try resolve(condition, in: &environment, line: line, column: column, depth: depth),
+        try resolve(then, in: &environment, line: line, column: column, depth: depth),
+        try resolve(otherwise, in: &environment, line: line, column: column, depth: depth))
+    case .call(let name, let arguments):
+      return try inlineHelperValue(
+        name, arguments: arguments, environment: &environment, line: line, column: column,
+        depth: depth)
     }
   }
 
@@ -450,5 +679,18 @@ public enum SwiftSourceCompiler {
     var suffix = 2
     while used.contains("\(base)\(suffix)") { suffix += 1 }
     return "\(base)\(suffix)"
+  }
+}
+
+extension SwiftSourceExpr {
+  var containsCall: Bool {
+    switch self {
+    case .integer, .boolean, .string, .variable: return false
+    case .not(let value), .negate(let value): return value.containsCall
+    case .binary(_, let lhs, let rhs): return lhs.containsCall || rhs.containsCall
+    case .choose(let condition, let then, let otherwise):
+      return condition.containsCall || then.containsCall || otherwise.containsCall
+    case .call: return true
+    }
   }
 }
