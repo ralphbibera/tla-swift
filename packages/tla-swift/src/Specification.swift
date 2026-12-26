@@ -206,7 +206,11 @@ final class Specification {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
     }
     if case .value(let value) = symbol.replacement {
-      guard case .bool(true) = value else {
+      guard case .bool(let isTrue) = value else {
+        if let definition = symbol.definition { return definition }
+        throw ConfigError(Code.configIdHasValue, kind, name, value.description)
+      }
+      guard isTrue else {
         throw ConfigError(Code.configIdHasValue, kind, name, value.description)
       }
       return nil
@@ -335,15 +339,124 @@ final class Specification {
     do {
       value = try evaluator.evaluate(definition.body)
     } catch let error as EvaluationError {
-      throw ConfigError(Code.general, error.message)
+      throw symmetryFailure(error.message)
+    }
+    guard case .set(let set) = value else {
+      throw symmetryFailure("The symmetry operator must specify a set of functions.")
+    }
+    try set.normalize()
+    for element in set.elements {
+      guard case .function = element else {
+        throw symmetryFailure("The symmetry values must be function records.")
+      }
+    }
+    let permutedSets: [Expression]
+    if definition.body.operation == .apply {
+      permutedSets = definition.body.arguments
+    } else if definition.body.operation == .setEnumeration {
+      permutedSets = definition.body.arguments
+    } else {
+      permutedSets = []
+    }
+    if permutedSets.count >= set.elements.count {
+      warnSmallSymmetrySets(permutedSets)
+      if set.elements.isEmpty {
+        throw ConfigError(
+          Code.general,
+          "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.IllegalArgumentException\njava.lang.IllegalArgumentException")
+      }
+      if !temporals.isEmpty || !impliedTemporals.isEmpty {
+        EvaluationError.reporter.warn(Code.featureUnsupportedLivenessSymmetry, [])
+      }
+      return
     }
     do {
       symmetry = try SymmetryGroup(symmetrySet: value)
     } catch let error as EvaluationError {
-      throw ConfigError(Code.general, error.message)
+      throw symmetryFailure(error.message)
     }
     if !temporals.isEmpty || !impliedTemporals.isEmpty {
       EvaluationError.reporter.warn(Code.featureUnsupportedLivenessSymmetry, [])
+    }
+  }
+
+  private func symmetryFailure(_ message: String) -> ConfigError {
+    ConfigError(
+      Code.general,
+      "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.RuntimeException\n: \(message)")
+  }
+
+  private func warnSmallSymmetrySets(_ expressions: [Expression]) {
+    guard !expressions.isEmpty else { return }
+    let names = expressions.map(symmetrySetName)
+    let plural = names.count > 1
+    let parameters = [
+      plural ? "s" : "", names.joined(separator: ", and "), plural ? "have" : "has",
+      plural ? "" : "s",
+    ]
+    EvaluationError.reporter.warn(Code.symmetrySetTooSmall, parameters)
+  }
+
+  private func symmetrySetName(_ expression: Expression) -> String {
+    switch expression.operation {
+    case .apply:
+      let name = expression.symbol?.name ?? expression.parts.first?.name ?? expression.text
+      guard !expression.arguments.isEmpty else { return name }
+      let arguments = expression.arguments.map { symmetryExpressionImage($0) }
+      if name.first?.isLetter == true { return "\(name)(\(arguments.joined(separator: ",")))" }
+      return arguments.joined(separator: name)
+    case .name:
+      if let part = expression.parts.first, !part.arguments.isEmpty {
+        let arguments = part.arguments.map { symmetryExpressionImage($0) }
+        if part.name.first?.isLetter == true {
+          return "\(part.name)(\(arguments.joined(separator: ",")))"
+        }
+        return arguments.joined(separator: part.name)
+      }
+      return expression.symbol?.name ?? expression.parts.first?.name ?? expression.text
+    default:
+      return symmetryExpressionImage(expression)
+    }
+  }
+
+  private func symmetryExpressionImage(_ expression: Expression) -> String {
+    switch expression.operation {
+    case .apply, .name:
+      return symmetrySetName(expression)
+    case .numeral, .decimal, .string, .operatorArgument:
+      return expression.text
+    case .setEnumeration:
+      return "{" + expression.arguments.map { symmetryExpressionImage($0) }.joined(separator: ",")
+        + "}"
+    case .boundedChoose:
+      guard let bound = expression.bounds.first, let domain = bound.domain else {
+        return "CHOOSE:" + (expression.arguments.first.map { symmetryExpressionImage($0) } ?? "")
+      }
+      let names = bound.isTuple
+        ? "<<" + bound.names.map(\.name).joined(separator: ",") + ">>"
+        : bound.names.first?.name ?? ""
+      return "CHOOSE" + names + "\\in" + symmetryExpressionImage(domain) + ":"
+        + (expression.arguments.first.map { symmetryExpressionImage($0) } ?? "")
+    case .tuple:
+      return "<<" + expression.arguments.map { symmetryExpressionImage($0) }.joined(separator: ",")
+        + ">>"
+    case .record:
+      let fields = zip(expression.fields, expression.arguments).map {
+        "\($0)|->\(symmetryExpressionImage($1))"
+      }
+      return "[" + fields.joined(separator: ",") + "]"
+    case .function:
+      let bounds = expression.bounds.map { bound -> String in
+        let names = bound.isTuple
+          ? "<<" + bound.names.map(\.name).joined(separator: ",") + ">>"
+          : bound.names.first?.name ?? ""
+        guard let domain = bound.domain else { return names }
+        return names + "\\in" + symmetryExpressionImage(domain)
+      }
+      let body = expression.arguments.first.map { symmetryExpressionImage($0) } ?? ""
+      return "[" + bounds.joined(separator: ",") + "|->" + body + "]"
+    default:
+      return ""
     }
   }
 

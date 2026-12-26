@@ -571,6 +571,20 @@ private func run() -> Int32 {
       if name == base.lastPathComponent { return source }
       return try? String(contentsOf: directory.appendingPathComponent(name + ".tla"), encoding: .utf8)
     }
+  } catch CLIParseError.usage {
+    print(usage)
+    return 1
+  } catch CLIParseError.commandLine(let isTool, let message) {
+    let reporter = Reporter { print($0, terminator: "") }
+    reporter.isToolMode = isTool
+    reporter.commandLineError(message)
+    return 1
+  } catch CLIParseError.uncaught(let message) {
+    FileHandle.standardError.write(Data("Exception in thread \"main\" \(message)\n".utf8))
+    return 1
+  } catch {
+    FileHandle.standardError.write(Data("Error: \(error)\n".utf8))
+    return 255
   }
 }
 

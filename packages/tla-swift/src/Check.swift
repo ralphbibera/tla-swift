@@ -100,8 +100,30 @@ final class Checker {
       result = reportLiveError(error)
     }
     if result == 0, let code = checkPostconditions() { result = code }
+    if result == 0, let code = checkPossible() { result = code }
     if result == 0 { reportSuccess() } else { reportSummary() }
     return result
+  }
+
+  private func checkPossible() -> Int? {
+    guard !specification.possibleChecks.isEmpty else { return nil }
+    var counts: [Int] = []
+    var failed: [(name: String, location: String)] = []
+    for (name, action) in specification.possibleChecks {
+      var count = 0
+      for entry in entries {
+        if let satisfied = try? holds(action, entry.state), satisfied { count += 1 }
+      }
+      counts.append(count)
+      if count == 0 { failed.append((name, action.expression.location.description)) }
+    }
+    guard !failed.isEmpty else { return nil }
+    reporter.line(
+      "[" + zip(specification.possibleChecks, counts).map { "\($0.0.name) |-> \($0.1)" }.joined(separator: ", ") + "]")
+    for (name, location) in failed {
+      reporter.error(Code.possibleUnwitnessed, [name, location])
+    }
+    return Code.possibleUnwitnessed
   }
 
   private func checkAssumptions() -> Int? {
