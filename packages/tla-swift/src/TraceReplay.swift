@@ -10,6 +10,17 @@ struct TraceReplay {
   let states: [StateAtLevel]
   let variables: Set<String>
   let lassoLevel: Int
+  private let jsonStates: [Int: [String: Any]]
+
+  private init(
+    states: [StateAtLevel], variables: Set<String>, lassoLevel: Int,
+    jsonStates: [Int: [String: Any]] = [:]
+  ) {
+    self.states = states
+    self.variables = variables
+    self.lassoLevel = lassoLevel
+    self.jsonStates = jsonStates
+  }
 
   static func load(path: String) throws -> TraceReplay {
     let value = try ValueStream.readTraceFile(path: path)
@@ -61,6 +72,46 @@ struct TraceReplay {
     return TraceReplay(states: states, variables: variables, lassoLevel: lassoLevel)
   }
 
+  static func loadJSON(path: String) throws -> TraceReplay {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    guard let root,
+      let counterexample = root["counterexample"] as? [String: Any],
+      let statePairs = counterexample["state"] as? [[Any]],
+      let vars = root["vars"] as? [String]
+    else {
+      throw EvaluationError("The trace file \(path) does not contain a counterexample.")
+    }
+    var jsonStates: [Int: [String: Any]] = [:]
+    var stateLevels: [Int] = []
+    for pair in statePairs {
+      guard pair.count == 2, let levelNumber = pair[0] as? NSNumber,
+        let record = pair[1] as? [String: Any]
+      else { continue }
+      let level = levelNumber.intValue
+      jsonStates[level] = record
+      stateLevels.append(level)
+    }
+    var lassoLevel = 0
+    if let actions = counterexample["action"] as? [[Any]] {
+      for triple in actions {
+        guard triple.count == 3,
+          let source = triple[0] as? [Any], source.count == 2,
+          let sourceLevel = source[0] as? NSNumber,
+          let target = triple[2] as? [Any], target.count == 2,
+          let targetLevel = target[0] as? NSNumber,
+          targetLevel.intValue <= sourceLevel.intValue
+        else { continue }
+        lassoLevel = targetLevel.intValue
+        break
+      }
+    }
+    stateLevels.sort()
+    return TraceReplay(
+      states: stateLevels.map { StateAtLevel(level: $0, values: [:]) },
+      variables: Set(vars), lassoLevel: lassoLevel, jsonStates: jsonStates)
+  }
+
   private var byLevel: [Int: [String: Value]] {
     var result: [Int: [String: Value]] = [:]
     for state in states { result[state.level] = state.values }
@@ -68,6 +119,21 @@ struct TraceReplay {
   }
 
   func matches(_ state: State, level: Int, module: Module) throws -> Bool {
+    if !jsonStates.isEmpty {
+      guard let expected = jsonStates[level] else { return true }
+      for variable in module.variables {
+        guard let expectedValue = expected[variable.name], let current = state[variable] else {
+          continue
+        }
+        let text = try TraceJSON.encode(current)
+        let currentJSON = try JSONSerialization.jsonObject(
+          with: Data(text.utf8), options: [.fragmentsAllowed])
+        guard let left = currentJSON as? NSObject, let right = expectedValue as? NSObject,
+          left.isEqual(right)
+        else { return false }
+      }
+      return true
+    }
     let levels = byLevel
     guard let expected = levels[level] else { return true }
     for variable in module.variables {
@@ -78,6 +144,9 @@ struct TraceReplay {
   }
 
   func viewLevel(for level: Int) -> Int {
-    states.contains(where: { $0.level == level }) ? level : lassoLevel
+    if !jsonStates.isEmpty {
+      return jsonStates[level] != nil ? level : lassoLevel
+    }
+    return states.contains(where: { $0.level == level }) ? level : lassoLevel
   }
 }

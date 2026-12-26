@@ -1710,8 +1710,12 @@ public enum ModelChecker {
         }
         return ExitStatus.get(for: Simulator(specification, simulation, reporter).run().errorCode)
       }
-      if let tracePath = options.loadTracePath, options.loadTraceFormat?.lowercased() == "tlc" {
-        specification.loadedTrace = try TraceReplay.load(path: tracePath)
+      if let tracePath = options.loadTracePath, let traceFormat = options.loadTraceFormat?.lowercased() {
+        if traceFormat == "tlc" {
+          specification.loadedTrace = try TraceReplay.load(path: tracePath)
+        } else if traceFormat == "json" {
+          specification.loadedTrace = try TraceReplay.loadJSON(path: tracePath)
+        }
       }
       if let depth = options.depthFirstDepth {
         let branches = specification.temporals.count + specification.impliedTemporals.count
