@@ -59,4 +59,10 @@ final class ParserPrecedenceTests: XCTestCase {
     XCTAssertNoThrow(try parseBody("ℕ = 1"))
     XCTAssertNoThrow(try parseBody("TRUE ∧ ¬FALSE"))
   }
+
+  func testKeywordAndUnderscoreFieldNamesParse() throws {
+    XCTAssertNoThrow(try parseBody("[SF_ |-> 3].SF_ = 3"))
+    XCTAssertNoThrow(try parseBody("[_ |-> 3]._ = 3"))
+    XCTAssertNoThrow(try parseBody("[DOMAIN |-> 3].DOMAIN = 3"))
+  }
 }

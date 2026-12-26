@@ -100,6 +100,11 @@ struct Parser {
     return Identifier(name: tokens[index - 1].text, location: previousLocation)
   }
 
+  private func isFieldName(_ token: Token) -> Bool {
+    token.kind == .identifier
+      || (token.kind == .symbol && ["_", "WF_", "SF_"].contains(token.text))
+  }
+
   private mutating func parseCommaList<Element>(
     _ parse: (inout Parser) throws -> Element
   ) rethrows -> [Element] {
@@ -540,7 +545,7 @@ struct Parser {
               span: span))
           continue
         }
-        if isAt("."), next.kind == .identifier {
+        if isAt("."), isFieldName(next) {
           index += 1
           let field = token.text
           index += 1
@@ -954,12 +959,12 @@ struct Parser {
 
   private mutating func parseBracket(_ start: Token) throws -> Operand {
     index += 1
-    if token.kind == .identifier, ["|->", "↦"].contains(next.text) {
+    if isFieldName(token), ["|->", "↦"].contains(next.text) {
       let expression = Expression(.record, at: .unknown)
       repeat {
         let fieldStart = token
         expression.fields.append(token.text)
-        guard token.kind == .identifier else { return try fail("identifier") }
+        guard isFieldName(token) else { return try fail("identifier") }
         index += 1
         try take(token.text == "↦" ? "↦" : "|->")
         expression.arguments.append(try parseExpression())
@@ -968,12 +973,12 @@ struct Parser {
       try take("]")
       return finish(expression, from: start)
     }
-    if token.kind == .identifier, next.text == ":" {
+    if isFieldName(token), next.text == ":" {
       let expression = Expression(.setOfRecords, at: .unknown)
       repeat {
         let fieldStart = token
         expression.fields.append(token.text)
-        guard token.kind == .identifier else { return try fail("identifier") }
+        guard isFieldName(token) else { return try fail("identifier") }
         index += 1
         try take(":")
         expression.arguments.append(try parseExpression())
@@ -1015,7 +1020,7 @@ struct Parser {
     var path: [Expression] = []
     while true {
       if takeIf(".") {
-        guard token.kind == .identifier else { return try fail("identifier") }
+        guard isFieldName(token) else { return try fail("identifier") }
         let field = Expression(.string, at: locate(token))
         field.text = token.text
         index += 1
