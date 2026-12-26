@@ -233,9 +233,12 @@ enum DefnKind {
   case bpragma(String, Expr, [[PragmaSetting]])
 }
 
+final class DefnIdentity {}
+
 struct Defn {
   var kind: DefnKind
   var location: Locus?
+  var identity: DefnIdentity? = nil
   var name: String {
     switch kind {
     case .recursive(let name, _): return name

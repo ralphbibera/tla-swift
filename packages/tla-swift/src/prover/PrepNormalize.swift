@@ -272,7 +272,7 @@ private func isHiddenHyp(_ hyp: Hyp) -> Bool {
   }
 }
 
-private func exprListIdentical(_ left: [Expr], _ right: [Expr]) -> Bool {
+func exprListIdentical(_ left: [Expr], _ right: [Expr]) -> Bool {
   left.count == right.count && left.elementsEqual(right) { $0 === $1 }
 }
 
