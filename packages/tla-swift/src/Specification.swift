@@ -215,8 +215,12 @@ final class Specification {
     guard let symbol = symbols[name] else {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
     }
-    if symbol.kind != .definition, case .value(let value) = symbol.replacement {
-      guard case .bool(true) = value else {
+    if case .value(let value) = symbol.replacement {
+      guard case .bool(let isTrue) = value else {
+        if let definition = symbol.definition { return definition }
+        throw ConfigError(Code.configIdHasValue, kind, name, value.description)
+      }
+      guard isTrue else {
         throw ConfigError(Code.configIdHasValue, kind, name, value.description)
       }
       return nil

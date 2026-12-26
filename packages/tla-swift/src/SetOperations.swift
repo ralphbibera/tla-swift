@@ -497,6 +497,7 @@ extension Value {
   func forEachElement(_ body: (Value) throws -> Bool) throws -> Bool {
     switch self {
     case .set(let set):
+      try set.normalize()
       for element in set.elements where try !body(element) { return false }
       return true
     case .interval(let interval):
@@ -672,7 +673,9 @@ extension Value {
 
   func enumerate() throws -> [Value] {
     switch self {
-    case .set(let set): return set.elements
+    case .set(let set):
+      try set.normalize()
+      return set.elements
     default:
       var elements: [Value] = []
       try forEachElement {

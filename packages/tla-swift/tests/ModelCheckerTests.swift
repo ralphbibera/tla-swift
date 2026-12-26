@@ -427,6 +427,15 @@ final class ModelCheckerTests: XCTestCase {
       Inv == TRUE
       """, config: "INIT Init\nNEXT Next\nINVARIANT Inv")
     XCTAssertTrue(output.contains("distinct states found"), output)
-    XCTAssertFalse(output.contains("invariant"), output)
+    XCTAssertTrue(output.contains("constant-level formula"), output)
+  }
+
+  func testDuplicateSetMembersInNextStateCountOnce() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' \\in {0, 0}
+      """, config: "INIT Init\nNEXT Next")
+    assertSummary(output, generated: 2, distinct: 1, depth: 1)
   }
 }
