@@ -80,14 +80,29 @@ struct SwiftSourceProgram {
   let structs: [SwiftSourceStruct]
 }
 
+struct SwiftSourceSwitchCase {
+  let patterns: [String]
+  let body: [SwiftSourceStatement]
+}
+
 indirect enum SwiftSourceStatement {
   case bind(
     name: String, declaredType: SwiftSourceType?, value: SwiftSourceExpr, line: Int, column: Int)
   case assign(name: String, operator: String, value: SwiftSourceExpr, line: Int, column: Int)
+  case assignPath(
+    base: String, path: [String], operator: String, value: SwiftSourceExpr, line: Int,
+    column: Int)
   case branch(
     condition: SwiftSourceExpr, then: [SwiftSourceStatement],
     otherwise: [SwiftSourceStatement], line: Int, column: Int)
+  case optionalBranch(
+    name: String, value: SwiftSourceExpr, then: [SwiftSourceStatement],
+    otherwise: [SwiftSourceStatement], line: Int, column: Int)
   case guardCondition(SwiftSourceExpr, line: Int, column: Int)
+  case guardOptionalBind(name: String, value: SwiftSourceExpr, line: Int, column: Int)
+  case switchStatement(
+    value: SwiftSourceExpr, cases: [SwiftSourceSwitchCase], line: Int, column: Int)
+  case block([SwiftSourceStatement])
   case returnVoid(line: Int, column: Int)
   case returnExpression(SwiftSourceExpr, line: Int, column: Int)
   case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
@@ -559,14 +574,30 @@ struct SwiftSourceParser {
       }
       let value = try parseExpression()
       return .returnExpression(value, line: token.line, column: token.column)
-    case "for", "while", "repeat", "switch", "do", "defer", "break", "continue", "throw",
+    case "switch":
+      return try parseSwitch()
+    case "for", "while", "repeat", "do", "defer", "break", "continue", "throw",
       "try", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
-      if case .symbol(let operation) = peek(1).kind,
+      var path: [String] = []
+      var offset = 1
+      while case .symbol(".") = peek(offset).kind {
+        if case .identifier(let field) = peek(offset + 1).kind {
+          path.append(field)
+          offset += 2
+        } else if case .integer(let index) = peek(offset + 1).kind {
+          path.append(String(index))
+          offset += 2
+        } else {
+          break
+        }
+      }
+      if case .symbol(let operation) = peek(offset).kind,
         Self.assignmentOperators.contains(operation)
       {
         let nameToken = advance()
+        for _ in 0..<(path.count * 2) { advance() }
         let operatorToken = advance()
         if Self.divisionOperators.contains(operation) {
           throw SwiftSourceError(
@@ -574,8 +605,13 @@ struct SwiftSourceParser {
             line: operatorToken.line, column: operatorToken.column)
         }
         let value = try parseExpression()
-        return .assign(
-          name: keyword, operator: operation, value: value, line: nameToken.line,
+        if path.isEmpty {
+          return .assign(
+            name: keyword, operator: operation, value: value, line: nameToken.line,
+            column: nameToken.column)
+        }
+        return .assignPath(
+          base: keyword, path: path, operator: operation, value: value, line: nameToken.line,
           column: nameToken.column)
       }
       if case .symbol("(") = peek(1).kind {
@@ -606,6 +642,25 @@ struct SwiftSourceParser {
 
   private mutating func parseIf() throws -> SwiftSourceStatement {
     let keyword = advance()
+    if isKeyword("let") {
+      advance()
+      let (name, _) = try expectIdentifier("optional binding name")
+      try expectSymbol("=")
+      let value = try parseExpression()
+      let thenBlock = try parseBlock()
+      var otherwise: [SwiftSourceStatement] = []
+      if isKeyword("else") {
+        advance()
+        if isKeyword("if") {
+          otherwise = [try parseIf()]
+        } else {
+          otherwise = try parseBlock()
+        }
+      }
+      return .optionalBranch(
+        name: name, value: value, then: thenBlock, otherwise: otherwise, line: keyword.line,
+        column: keyword.column)
+    }
     let condition = try parseExpression()
     let thenBlock = try parseBlock()
     var otherwise: [SwiftSourceStatement] = []
@@ -627,7 +682,20 @@ struct SwiftSourceParser {
 
   private mutating func parseGuard() throws -> SwiftSourceStatement {
     let keyword = advance()
+    if isKeyword("let") {
+      advance()
+      let (name, _) = try expectIdentifier("optional binding name")
+      try expectSymbol("=")
+      let value = try parseExpression()
+      try parseGuardReturn()
+      return .guardOptionalBind(name: name, value: value, line: keyword.line, column: keyword.column)
+    }
     let condition = try parseExpression()
+    try parseGuardReturn()
+    return .guardCondition(condition, line: keyword.line, column: keyword.column)
+  }
+
+  private mutating func parseGuardReturn() throws {
     guard isKeyword("else") else {
       throw error("guard must be followed by else", at: current)
     }
@@ -639,7 +707,58 @@ struct SwiftSourceParser {
     advance()
     _ = matchSymbol(";")
     try expectSymbol("}")
-    return .guardCondition(condition, line: keyword.line, column: keyword.column)
+  }
+
+  private mutating func parseSwitch() throws -> SwiftSourceStatement {
+    let keyword = advance()
+    let value = try parseExpression()
+    try expectSymbol("{")
+    var cases: [SwiftSourceSwitchCase] = []
+    while !matchSymbol("}") {
+      if isKeyword("case") {
+        advance()
+        var patterns: [String] = []
+        while true {
+          var pattern: String
+          if matchSymbol(".") {
+            pattern = try expectIdentifier("enum case").0
+          } else {
+            let (first, _) = try expectIdentifier("enum case")
+            if matchSymbol(".") {
+              pattern = try expectIdentifier("enum case").0
+            } else {
+              pattern = first
+            }
+          }
+          patterns.append(pattern)
+          if matchSymbol(",") { continue }
+          try expectSymbol(":")
+          break
+        }
+        cases.append(SwiftSourceSwitchCase(patterns: patterns, body: try parseSwitchBody()))
+      } else if isKeyword("default") {
+        advance()
+        try expectSymbol(":")
+        cases.append(SwiftSourceSwitchCase(patterns: [], body: try parseSwitchBody()))
+      } else {
+        throw error("expected 'case' or 'default' in switch", at: current)
+      }
+    }
+    return .switchStatement(
+      value: value, cases: cases, line: keyword.line, column: keyword.column)
+  }
+
+  private mutating func parseSwitchBody() throws -> [SwiftSourceStatement] {
+    var statements: [SwiftSourceStatement] = []
+    while true {
+      if case .symbol("}") = current.kind { return statements }
+      if isKeyword("case") || isKeyword("default") { return statements }
+      if current.kind == .endOfFile {
+        throw error("unterminated switch statement", at: current)
+      }
+      if matchSymbol(";") { continue }
+      statements.append(try parseStatement())
+    }
   }
 
   private mutating func consumePendingTags() throws -> SwiftSourceTag? {
@@ -740,49 +859,76 @@ struct SwiftSourceParser {
 
   private mutating func parsePrimary() throws -> SwiftSourceExpr {
     let token = current
+    var expression: SwiftSourceExpr
     switch token.kind {
     case .integer(let value):
       advance()
-      return .integer(value)
+      expression = .integer(value)
     case .string(let value):
       advance()
-      return .string(value)
+      expression = .string(value)
     case .identifier(let name):
       if name == "true" {
         advance()
-        return .boolean(true)
-      }
-      if name == "false" {
+        expression = .boolean(true)
+      } else if name == "false" {
         advance()
-        return .boolean(false)
+        expression = .boolean(false)
+      } else if name == "nil" {
+        advance()
+        expression = .nilLiteral
+      } else {
+        if Self.keywords.contains(name)
+          || ["Int", "Bool", "String", "Set", "Optional", "Array", "Dictionary"].contains(name)
+        {
+          throw error("unexpected keyword '\(name)' in expression", at: token)
+        }
+        advance()
+        if case .symbol("(") = current.kind {
+          let arguments = try parseCallArguments()
+          expression = .call(name, arguments)
+        } else if case .symbol("[") = current.kind {
+          throw error("subscripts are not supported in contract expressions", at: current)
+        } else {
+          expression = .variable(name)
+        }
       }
-      if name == "nil" {
-        throw error("'nil' is not supported", at: token)
-      }
-      if Self.keywords.contains(name)
-        || ["Int", "Bool", "String", "Set", "Optional", "Array", "Dictionary"].contains(name)
-      {
-        throw error("unexpected keyword '\(name)' in expression", at: token)
-      }
+    case .symbol("."):
       advance()
-      if case .symbol("(") = current.kind {
-        let arguments = try parseCallArguments()
-        return .call(name, arguments)
-      }
-      if case .symbol(".") = current.kind {
-        throw error("member access is not supported in contract expressions", at: current)
-      }
-      if case .symbol("[") = current.kind {
-        throw error("subscripts are not supported in contract expressions", at: current)
-      }
-      return .variable(name)
+      let (caseName, _) = try expectIdentifier("enum case")
+      expression = .enumCase(nil, caseName)
     case .symbol("("):
       advance()
-      let expression = try parseTernary()
-      try expectSymbol(")")
-      return expression
+      let first = try parseTernary()
+      if matchSymbol(",") {
+        var elements = [first]
+        while true {
+          elements.append(try parseTernary())
+          if matchSymbol(",") { continue }
+          try expectSymbol(")")
+          break
+        }
+        expression = .tuple(elements)
+      } else {
+        try expectSymbol(")")
+        expression = first
+      }
     default:
       throw error("expected an expression, found \(token.kind.description)", at: token)
     }
+    while matchSymbol(".") {
+      let field: String
+      if case .identifier(let name) = current.kind {
+        field = name
+        advance()
+      } else if case .integer(let value) = current.kind {
+        field = String(value)
+        advance()
+      } else {
+        throw error("expected member name after '.'", at: current)
+      }
+      expression = .member(expression, field)
+    }
+    return expression
   }
 }

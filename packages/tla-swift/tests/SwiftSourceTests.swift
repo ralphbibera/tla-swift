@@ -508,6 +508,75 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ActionParametersFail").1, 12)
   }
 
+  func testStructEnumTupleAndOptionalState() throws {
+    let passing = """
+      enum Mode {
+        case off, on
+      }
+      struct Point {
+        var x: Int
+        var y: Bool
+      }
+      var mode: Mode = .off
+      var point: Point = Point(x: 0, y: false)
+      var pair: (Int, Bool) = (0, false)
+      var maybe: Int?
+      var count: Int = 0
+      func advance() {
+        switch mode {
+        case .off:
+          mode = .on
+          point.x = 1
+          pair.0 = 1
+        case .on:
+          mode = .off
+          point.y = true
+          pair.1 = true
+        default:
+          mode = .off
+        }
+      }
+      func fill() {
+        if let value = maybe {
+          count = value
+        } else {
+          maybe = 1
+          point.y = true
+        }
+      }
+      func guarded() {
+        guard let value = maybe else { return }
+        if value <= 2 { count = value + 1 }
+      }
+      func clear() {
+        maybe = nil
+      }
+      func read() {
+        if point.y && pair.1 { count = point.x }
+      }
+      """
+    let (_, status, transcript, moduleText) = try check(passing, module: "CompositeState")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("[point EXCEPT !.x = 1]"), moduleText)
+    XCTAssertTrue(moduleText.contains("[pair EXCEPT ![1] = 1]"), moduleText)
+    XCTAssertTrue(moduleText.contains("maybe' = Null"), moduleText)
+    XCTAssertTrue(moduleText.contains("IF (maybe /= Null) THEN"), moduleText)
+    XCTAssertTrue(moduleText.contains("point.y"), moduleText)
+    XCTAssertTrue(moduleText.contains("point.x"), moduleText)
+    XCTAssertTrue(moduleText.contains("pair[2]"), moduleText)
+
+    let failing = """
+      struct Point {
+        var x: Int
+      }
+      var point: Point = Point(x: 0)
+      func bad() {
+        point.x = 4
+      }
+      """
+    XCTAssertEqual(try check(failing, module: "CompositeStateFails").1, 12)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

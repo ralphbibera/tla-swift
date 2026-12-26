@@ -70,16 +70,23 @@ public enum SwiftSourceCompiler {
     let stateTypes: [String: SwiftSourceType]
     let mutableVariables: Set<String>
     let helpers: [String: SwiftSourceFunction]
+    let enums: [String: SwiftSourceEnum]
+    let structs: [String: SwiftSourceStruct]
   }
 
   private static func build(
     program: SwiftSourceProgram, moduleName: String
   ) throws -> Contract {
+    let enumMap = Dictionary(
+      uniqueKeysWithValues: program.enums.map { ($0.name, $0) })
+    let structMap = Dictionary(
+      uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
     var stateTypes: [String: SwiftSourceType] = [:]
     var stateDomains: [String: String] = [:]
     var initial: [String: ContractExpression] = [:]
     var initialDomains: [String: String] = [:]
     var initialState: [String: SwiftSourceExpr] = [:]
+    var rawInitials: [String: (SwiftSourceExpr, Int, Int)] = [:]
     var variableNames = Set<String>()
     for variable in program.variables {
       guard variableNames.insert(variable.name).inserted else {
@@ -88,15 +95,16 @@ public enum SwiftSourceCompiler {
           column: variable.column)
       }
       if let sourceInitial = variable.initial {
-        if sourceInitial.containsCall {
+        if containsHelperCall(sourceInitial, structs: structMap) {
           throw SwiftSourceError(
             "initial value of state variable '\(variable.name)' must be a constant expression",
             line: variable.line, column: variable.column)
         }
         let inferred = try expressionType(
           sourceInitial, stateTypes: [:], localTypes: [:], helpers: [:], line: variable.line,
-          column: variable.column)
-        if let declared = variable.declaredType, declared != inferred {
+          column: variable.column, enums: enumMap, structs: structMap,
+          expected: variable.declaredType)
+        if let declared = variable.declaredType, !isAssignable(inferred, to: declared) {
           throw SwiftSourceError(
             "initial value of type \(inferred.name) does not match declared type \(declared.name)",
             line: variable.line, column: variable.column)
@@ -105,7 +113,11 @@ public enum SwiftSourceCompiler {
         stateTypes[variable.name] = stateType
         stateDomains[variable.name] = try domain(
           of: stateType, in: program, line: variable.line, column: variable.column)
-        initial[variable.name] = sourceInitial.contract()
+        if !sourceInitial.containsCall {
+          initial[variable.name] = sourceInitial.contract()
+        } else {
+          rawInitials[variable.name] = (sourceInitial, variable.line, variable.column)
+        }
       } else {
         guard let declared = variable.declaredType else {
           throw SwiftSourceError(
@@ -125,7 +137,12 @@ public enum SwiftSourceCompiler {
       uniqueKeysWithValues: program.functions.filter(\.isPrivate).map { ($0.name, $0) })
     let initialEnvironment = Environment(
       state: initialState, locals: [:], localTypes: [:], stateTypes: stateTypes,
-      mutableVariables: mutableVariables, helpers: helpers)
+      mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap)
+    for (name, (expression, line, column)) in rawInitials {
+      var environment = initialEnvironment
+      let resolved = try resolve(expression, in: &environment, line: line, column: column)
+      initial[name] = resolved.contract()
+    }
 
     var actions: [ContractAction] = []
     var invariants: [String: ContractExpression] = [:]
@@ -159,7 +176,7 @@ public enum SwiftSourceCompiler {
         let expression = try predicateExpression(function)
         let type = try expressionType(
           expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
-          line: function.line, column: function.column)
+          line: function.line, column: function.column, enums: enumMap, structs: structMap)
         guard type == .bool else {
           let role = isPropertyTag ? "property" : "invariant"
           throw SwiftSourceError(
@@ -235,14 +252,20 @@ public enum SwiftSourceCompiler {
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
     for statement in statements {
       switch statement {
-      case .assign:
+      case .assign, .assignPath, .call:
         return true
       case .branch(_, let thenStatements, let otherwiseStatements, _, _):
         if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
           return true
         }
-      case .call:
-        return true
+      case .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
+        if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
+          return true
+        }
+      case .switchStatement(_, let cases, _, _):
+        if cases.contains(where: { containsStateMutation($0.body) }) { return true }
+      case .block(let statements):
+        if containsStateMutation(statements) { return true }
       default:
         break
       }
@@ -335,6 +358,33 @@ public enum SwiftSourceCompiler {
           condition, role: "guard condition", environment: environment, line: line,
           column: column)
         guards.append(try resolve(condition, in: &environment, line: line, column: column))
+      case .guardOptionalBind(let name, let value, let line, let column):
+        guard allowGuards, !sawStatement else {
+          throw SwiftSourceError(
+            "guard must appear before any other statement at the start of a function",
+            line: line, column: column)
+        }
+        guard environment.stateTypes[name] == nil else {
+          throw SwiftSourceError(
+            "local '\(name)' shadows a state variable", line: line, column: column)
+        }
+        guard environment.localTypes[name] == nil else {
+          throw SwiftSourceError(
+            "duplicate local binding '\(name)'", line: line, column: column)
+        }
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .optional(let innerType) = valueType else {
+          throw SwiftSourceError(
+            "guard let requires an optional value, found \(valueType.name)", line: line,
+            column: column)
+        }
+        let resolvedValue = try resolve(value, in: &environment, line: line, column: column)
+        guards.append(.binary("!=", resolvedValue, .modelValue("Null")))
+        environment.locals[name] = resolvedValue
+        environment.localTypes[name] = innerType
       case .bind(let name, let declaredType, let value, let line, let column):
         sawStatement = true
         guard environment.stateTypes[name] == nil else {
@@ -347,8 +397,9 @@ public enum SwiftSourceCompiler {
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-          helpers: environment.helpers, line: line, column: column)
-        if let declaredType, declaredType != valueType {
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs, expected: declaredType)
+        if let declaredType, !isAssignable(valueType, to: declaredType) {
           throw SwiftSourceError(
             "local '\(name)' is declared \(declaredType.name) but assigned \(valueType.name)",
             line: line, column: column)
@@ -368,9 +419,10 @@ public enum SwiftSourceCompiler {
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-          helpers: environment.helpers, line: line, column: column)
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs, expected: variableType)
         if operation == "=" {
-          guard valueType == variableType else {
+          guard isAssignable(valueType, to: variableType) else {
             throw SwiftSourceError(
               "cannot assign \(valueType.name) to state variable '\(name)' of type \(variableType.name)",
               line: line, column: column)
@@ -389,6 +441,67 @@ public enum SwiftSourceCompiler {
           environment.state[name] = .binary(
             String(operation.dropLast()), environment.state[name]!, rhs)
         }
+      case .assignPath(
+        let base, let path, let operation, let value, let line, let column):
+        sawStatement = true
+        guard let baseType = environment.stateTypes[base] else {
+          throw SwiftSourceError(
+            "assignment to undeclared state variable '\(base)'", line: line, column: column)
+        }
+        guard environment.mutableVariables.contains(base) else {
+          throw SwiftSourceError(
+            "cannot assign to immutable state variable '\(base)'", line: line, column: column)
+        }
+        var targetType = baseType
+        for segment in path {
+          switch targetType {
+          case .named(let typeName):
+            guard let declaration = environment.structs[typeName],
+              let field = declaration.fields.first(where: { $0.name == segment })
+            else {
+              throw SwiftSourceError(
+                "type '\(typeName)' has no field '\(segment)'", line: line, column: column)
+            }
+            targetType = field.type
+          case .tuple(let elements):
+            guard let index = Int(segment), elements.indices.contains(index) else {
+              throw SwiftSourceError(
+                "tuple has no element '\(segment)'", line: line, column: column)
+            }
+            targetType = elements[index]
+          default:
+            throw SwiftSourceError(
+              "cannot assign to member '\(segment)' of \(targetType.name)", line: line,
+              column: column)
+          }
+        }
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs, expected: targetType)
+        if operation == "=" {
+          guard isAssignable(valueType, to: targetType) else {
+            throw SwiftSourceError(
+              "cannot assign \(valueType.name) to member '\(path.joined(separator: "."))' of type \(targetType.name)",
+              line: line, column: column)
+          }
+        } else {
+          guard targetType == .int, valueType == .int else {
+            throw SwiftSourceError(
+              "operator '\(operation)' requires Int operands, found \(targetType.name) and \(valueType.name)",
+              line: line, column: column)
+          }
+        }
+        let rhs: SwiftSourceExpr
+        if operation == "=" {
+          rhs = try resolve(value, in: &environment, line: line, column: column)
+        } else {
+          var existing = environment.state[base]!
+          for segment in path { existing = .member(existing, segment) }
+          let resolvedValue = try resolve(value, in: &environment, line: line, column: column)
+          rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+        }
+        environment.state[base] = .update(environment.state[base]!, path, rhs)
       case .branch(
         let condition, let thenStatements, let otherwiseStatements, let line, let column):
         sawStatement = true
@@ -406,22 +519,86 @@ public enum SwiftSourceCompiler {
             otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
             guards: &guards, depth: depth)
         }
-        var merged = environment
-        for name in environment.stateTypes.keys {
-          let before = environment.state[name]!
-          let thenValue = thenEnvironment.state[name]!
-          let elseValue = elseEnvironment.state[name]!
-          if thenValue == elseValue {
-            merged.state[name] = thenValue
-          } else if elseValue == before {
-            merged.state[name] = .choose(resolvedCondition, thenValue, before)
-          } else if thenValue == before {
-            merged.state[name] = .choose(resolvedCondition, before, elseValue)
-          } else {
-            merged.state[name] = .choose(resolvedCondition, thenValue, elseValue)
+        environment = mergeBranches(
+          environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
+          condition: resolvedCondition)
+      case .optionalBranch(
+        let name, let value, let thenStatements, let otherwiseStatements, let line, let column):
+        sawStatement = true
+        guard environment.stateTypes[name] == nil else {
+          throw SwiftSourceError(
+            "local '\(name)' shadows a state variable", line: line, column: column)
+        }
+        guard environment.localTypes[name] == nil else {
+          throw SwiftSourceError(
+            "duplicate local binding '\(name)'", line: line, column: column)
+        }
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .optional(let innerType) = valueType else {
+          throw SwiftSourceError(
+            "if let requires an optional value, found \(valueType.name)", line: line,
+            column: column)
+        }
+        let resolvedValue = try resolve(value, in: &environment, line: line, column: column)
+        let condition = SwiftSourceExpr.binary("!=", resolvedValue, .modelValue("Null"))
+        var thenEnvironment = environment
+        thenEnvironment.locals[name] = resolvedValue
+        thenEnvironment.localTypes[name] = innerType
+        try compileStatements(
+          thenStatements, environment: &thenEnvironment, allowGuards: false, guards: &guards,
+          depth: depth)
+        var elseEnvironment = environment
+        if !otherwiseStatements.isEmpty {
+          try compileStatements(
+            otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
+            guards: &guards, depth: depth)
+        }
+        environment = mergeBranches(
+          environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
+          condition: condition)
+      case .switchStatement(let value, let cases, let line, let column):
+        sawStatement = true
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .named(let enumName) = valueType,
+          let declaration = environment.enums[enumName]
+        else {
+          throw SwiftSourceError(
+            "switch requires an enum value, found \(valueType.name)", line: line, column: column)
+        }
+        for entry in cases {
+          for pattern in entry.patterns where !declaration.cases.contains(pattern) {
+            throw SwiftSourceError(
+              "enum '\(enumName)' has no case '\(pattern)'", line: line, column: column)
           }
         }
-        environment = merged
+        var nested: [SwiftSourceStatement] = []
+        for entry in cases.reversed() {
+          if entry.patterns.isEmpty {
+            nested = entry.body
+            continue
+          }
+          let conditions = entry.patterns.map {
+            SwiftSourceExpr.binary("==", value, .enumCase(enumName, $0))
+          }
+          let condition = conditions.dropFirst().reduce(conditions[0]) { .binary("||", $0, $1) }
+          nested = [
+            .branch(
+              condition: condition, then: entry.body, otherwise: nested, line: line,
+              column: column)
+          ]
+        }
+        try compileStatements(
+          nested, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
+      case .block(let blockStatements):
+        try compileStatements(
+          blockStatements, environment: &environment, allowGuards: allowGuards, guards: &guards,
+          depth: depth)
       case .returnVoid(let line, let column):
         throw SwiftSourceError(
           "return is only supported as a guard at the start of a function", line: line,
@@ -438,13 +615,36 @@ public enum SwiftSourceCompiler {
     }
   }
 
+  private static func mergeBranches(
+    environment: Environment, then: Environment, otherwise: Environment,
+    condition: SwiftSourceExpr
+  ) -> Environment {
+    var merged = environment
+    for name in environment.stateTypes.keys {
+      let before = environment.state[name]!
+      let thenValue = then.state[name]!
+      let elseValue = otherwise.state[name]!
+      if thenValue == elseValue {
+        merged.state[name] = thenValue
+      } else if elseValue == before {
+        merged.state[name] = .choose(condition, thenValue, before)
+      } else if thenValue == before {
+        merged.state[name] = .choose(condition, before, elseValue)
+      } else {
+        merged.state[name] = .choose(condition, thenValue, elseValue)
+      }
+    }
+    return merged
+  }
+
   private static func requireBool(
     _ expression: SwiftSourceExpr, role: String, environment: Environment, line: Int,
     column: Int
   ) throws {
     let type = try expressionType(
       expression, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-      helpers: environment.helpers, line: line, column: column)
+      helpers: environment.helpers, line: line, column: column,
+      enums: environment.enums, structs: environment.structs)
     guard type == .bool else {
       throw SwiftSourceError(
         "\(role) must be Bool, found \(type.name)", line: line, column: column)
@@ -454,7 +654,8 @@ public enum SwiftSourceCompiler {
   private static func expressionType(
     _ expression: SwiftSourceExpr, stateTypes: [String: SwiftSourceType],
     localTypes: [String: SwiftSourceType], helpers: [String: SwiftSourceFunction], line: Int,
-    column: Int
+    column: Int, enums: [String: SwiftSourceEnum] = [:],
+    structs: [String: SwiftSourceStruct] = [:], expected: SwiftSourceType? = nil
   ) throws -> SwiftSourceType {
     switch expression {
     case .integer:
@@ -463,14 +664,83 @@ public enum SwiftSourceCompiler {
       return .bool
     case .string:
       return .string
+    case .nilLiteral:
+      guard let expected, case .optional = expected else {
+        throw SwiftSourceError(
+          "cannot infer the type of nil; declare an optional type", line: line, column: column)
+      }
+      return expected
     case .variable(let name):
       if let type = localTypes[name] { return type }
       if let type = stateTypes[name] { return type }
       throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
+    case .enumCase(let enumName, let name):
+      if let enumName {
+        guard let declaration = enums[enumName] else {
+          throw SwiftSourceError("unknown enum '\(enumName)'", line: line, column: column)
+        }
+        guard declaration.cases.contains(name) else {
+          throw SwiftSourceError(
+            "enum '\(enumName)' has no case '\(name)'", line: line, column: column)
+        }
+        return .named(enumName)
+      }
+      let matches = enums.values.filter { $0.cases.contains(name) }
+      guard matches.count == 1 else {
+        let message =
+          matches.isEmpty
+          ? "unknown enum case '\(name)'"
+          : "enum case '\(name)' is ambiguous; qualify it with its enum"
+        throw SwiftSourceError(message, line: line, column: column)
+      }
+      return .named(matches[0].name)
+    case .member(let base, let field):
+      if case .variable(let typeName) = base, enums[typeName] != nil {
+        guard let declaration = enums[typeName] else {
+          throw SwiftSourceError("unknown enum '\(typeName)'", line: line, column: column)
+        }
+        guard declaration.cases.contains(field) else {
+          throw SwiftSourceError(
+            "enum '\(typeName)' has no case '\(field)'", line: line, column: column)
+        }
+        return .named(typeName)
+      }
+      let baseType = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      switch baseType {
+      case .named(let typeName):
+        if let declaration = structs[typeName] {
+          guard let fieldDeclaration = declaration.fields.first(where: { $0.name == field })
+          else {
+            throw SwiftSourceError(
+              "struct '\(typeName)' has no field '\(field)'", line: line, column: column)
+          }
+          return fieldDeclaration.type
+        }
+        throw SwiftSourceError(
+          "type '\(typeName)' has no field '\(field)'", line: line, column: column)
+      case .tuple(let elements):
+        guard let index = Int(field), elements.indices.contains(index) else {
+          throw SwiftSourceError(
+            "tuple has no element '\(field)'", line: line, column: column)
+        }
+        return elements[index]
+      default:
+        throw SwiftSourceError(
+          "member '\(field)' is not supported on \(baseType.name)", line: line, column: column)
+      }
+    case .tuple(let elements):
+      let types = try elements.map {
+        try expressionType(
+          $0, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+      }
+      return .tuple(types)
     case .not(let value):
       let type = try expressionType(
         value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
+        column: column, enums: enums, structs: structs)
       guard type == .bool else {
         throw SwiftSourceError(
           "operator '!' requires Bool, found \(type.name)", line: line, column: column)
@@ -479,19 +749,43 @@ public enum SwiftSourceCompiler {
     case .negate(let value):
       let type = try expressionType(
         value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
+        column: column, enums: enums, structs: structs)
       guard type == .int else {
         throw SwiftSourceError(
           "unary '-' requires Int, found \(type.name)", line: line, column: column)
       }
       return .int
     case .binary(let operation, let lhs, let rhs):
+      if operation == "==" || operation == "!=" {
+        if case .nilLiteral = lhs {
+          let right = try expressionType(
+            rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+            column: column, enums: enums, structs: structs)
+          guard case .optional = right else {
+            throw SwiftSourceError(
+              "operator '\(operation)' with nil requires an optional value, found \(right.name)",
+              line: line, column: column)
+          }
+          return .bool
+        }
+        if case .nilLiteral = rhs {
+          let left = try expressionType(
+            lhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+            column: column, enums: enums, structs: structs)
+          guard case .optional = left else {
+            throw SwiftSourceError(
+              "operator '\(operation)' with nil requires an optional value, found \(left.name)",
+              line: line, column: column)
+          }
+          return .bool
+        }
+      }
       let left = try expressionType(
         lhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
+        column: column, enums: enums, structs: structs)
       let right = try expressionType(
         rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
+        column: column, enums: enums, structs: structs)
       switch operation {
       case "+", "-", "*":
         guard left == .int, right == .int else {
@@ -501,7 +795,7 @@ public enum SwiftSourceCompiler {
         }
         return .int
       case "==", "!=":
-        guard left == right else {
+        guard left == right || isAssignable(left, to: right) || isAssignable(right, to: left) else {
           throw SwiftSourceError(
             "operator '\(operation)' requires matching types, found \(left.name) and \(right.name)",
             line: line, column: column)
@@ -528,7 +822,7 @@ public enum SwiftSourceCompiler {
     case .choose(let condition, let then, let otherwise):
       let conditionType = try expressionType(
         condition, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
+        column: column, enums: enums, structs: structs)
       guard conditionType == .bool else {
         throw SwiftSourceError(
           "ternary condition must be Bool, found \(conditionType.name)", line: line,
@@ -536,17 +830,31 @@ public enum SwiftSourceCompiler {
       }
       let thenType = try expressionType(
         then, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
+        column: column, enums: enums, structs: structs, expected: expected)
       let elseType = try expressionType(
         otherwise, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column)
-      guard thenType == elseType else {
-        throw SwiftSourceError(
-          "ternary branches must have matching types, found \(thenType.name) and \(elseType.name)",
-          line: line, column: column)
-      }
-      return thenType
+        column: column, enums: enums, structs: structs, expected: expected)
+      if isAssignable(thenType, to: elseType) { return elseType }
+      if isAssignable(elseType, to: thenType) { return thenType }
+      throw SwiftSourceError(
+        "ternary branches must have matching types, found \(thenType.name) and \(elseType.name)",
+        line: line, column: column)
     case .call(let name, let arguments):
+      if let declaration = structs[name] {
+        let values = try mapStructArguments(
+          declaration, arguments: arguments, line: line, column: column)
+        for (field, value) in zip(declaration.fields, values) {
+          let argumentType = try expressionType(
+            value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+            column: column, enums: enums, structs: structs, expected: field.type)
+          guard isAssignable(argumentType, to: field.type) else {
+            throw SwiftSourceError(
+              "argument for '\(field.name)' has type \(argumentType.name), expected \(field.type.name)",
+              line: line, column: column)
+          }
+        }
+        return .named(name)
+      }
       guard let helper = helpers[name] else {
         throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
       }
@@ -559,15 +867,36 @@ public enum SwiftSourceCompiler {
       for (parameter, value) in zip(helper.parameters, values) {
         let argumentType = try expressionType(
           value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-          column: column)
-        guard argumentType == parameter.type else {
+          column: column, enums: enums, structs: structs, expected: parameter.type)
+        guard isAssignable(argumentType, to: parameter.type) else {
           throw SwiftSourceError(
             "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
             line: line, column: column)
         }
       }
       return returnType
+    case .record, .modelValue, .update:
+      throw SwiftSourceError(
+        "this expression is only generated internally", line: line, column: column)
     }
+  }
+
+  private static func mapStructArguments(
+    _ declaration: SwiftSourceStruct, arguments: [SwiftSourceCallArgument], line: Int, column: Int
+  ) throws -> [SwiftSourceExpr] {
+    guard arguments.count == declaration.fields.count else {
+      throw SwiftSourceError(
+        "struct '\(declaration.name)' takes \(declaration.fields.count) field(s), found \(arguments.count)",
+        line: line, column: column)
+    }
+    for (index, field) in declaration.fields.enumerated() {
+      if let label = arguments[index].label, label != field.name {
+        throw SwiftSourceError(
+          "argument \(index + 1) of '\(declaration.name)' must have label '\(field.name)'",
+          line: line, column: column)
+      }
+    }
+    return arguments.map(\.value)
   }
 
   private static func mapArguments(
@@ -615,8 +944,9 @@ public enum SwiftSourceCompiler {
     for (parameter, value) in zip(helper.parameters, values) {
       let argumentType = try expressionType(
         value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-        helpers: environment.helpers, line: line, column: column)
-      guard argumentType == parameter.type else {
+        helpers: environment.helpers, line: line, column: column,
+        enums: environment.enums, structs: environment.structs, expected: parameter.type)
+      guard isAssignable(argumentType, to: parameter.type) else {
         throw SwiftSourceError(
           "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
           line: line, column: column)
@@ -626,7 +956,8 @@ public enum SwiftSourceCompiler {
     }
     var helperEnvironment = Environment(
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
-      mutableVariables: environment.mutableVariables, helpers: environment.helpers)
+      mutableVariables: environment.mutableVariables, helpers: environment.helpers,
+      enums: environment.enums, structs: environment.structs)
     for (parameter, value) in zip(helper.parameters, resolvedValues) {
       helperEnvironment.locals[parameter.name] = value
       helperEnvironment.localTypes[parameter.name] = parameter.type
@@ -646,8 +977,9 @@ public enum SwiftSourceCompiler {
         let valueType = try expressionType(
           value, stateTypes: helperEnvironment.stateTypes,
           localTypes: helperEnvironment.localTypes, helpers: helperEnvironment.helpers,
-          line: line, column: column)
-        if let declaredType, declaredType != valueType {
+          line: line, column: column, enums: helperEnvironment.enums,
+          structs: helperEnvironment.structs, expected: declaredType)
+        if let declaredType, !isAssignable(valueType, to: declaredType) {
           throw SwiftSourceError(
             "local '\(name)' is declared \(declaredType.name) but assigned \(valueType.name)",
             line: line, column: column)
@@ -663,8 +995,9 @@ public enum SwiftSourceCompiler {
         let type = try expressionType(
           expression, stateTypes: helperEnvironment.stateTypes,
           localTypes: helperEnvironment.localTypes, helpers: helperEnvironment.helpers,
-          line: line, column: column)
-        guard type == returnType else {
+          line: line, column: column, enums: helperEnvironment.enums,
+          structs: helperEnvironment.structs, expected: returnType)
+        guard isAssignable(type, to: returnType) else {
           throw SwiftSourceError(
             "helper '\(name)' returns \(type.name), expected \(returnType.name)", line: line,
             column: column)
@@ -701,8 +1034,9 @@ public enum SwiftSourceCompiler {
     for (parameter, value) in zip(helper.parameters, values) {
       let argumentType = try expressionType(
         value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-        helpers: environment.helpers, line: line, column: column)
-      guard argumentType == parameter.type else {
+        helpers: environment.helpers, line: line, column: column,
+        enums: environment.enums, structs: environment.structs, expected: parameter.type)
+      guard isAssignable(argumentType, to: parameter.type) else {
         throw SwiftSourceError(
           "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
           line: line, column: column)
@@ -712,7 +1046,8 @@ public enum SwiftSourceCompiler {
     }
     var helperEnvironment = Environment(
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
-      mutableVariables: environment.mutableVariables, helpers: environment.helpers)
+      mutableVariables: environment.mutableVariables, helpers: environment.helpers,
+      enums: environment.enums, structs: environment.structs)
     for (parameter, value) in zip(helper.parameters, resolvedValues) {
       helperEnvironment.locals[parameter.name] = value
       helperEnvironment.localTypes[parameter.name] = parameter.type
@@ -748,10 +1083,86 @@ public enum SwiftSourceCompiler {
         try resolve(condition, in: &environment, line: line, column: column, depth: depth),
         try resolve(then, in: &environment, line: line, column: column, depth: depth),
         try resolve(otherwise, in: &environment, line: line, column: column, depth: depth))
+    case .member(let base, let field):
+      if case .variable(let typeName) = base, environment.enums[typeName] != nil {
+        return .string(field)
+      }
+      return .member(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth), field)
+    case .enumCase(_, let name):
+      return .string(name)
+    case .tuple(let elements):
+      return .tuple(
+        try elements.map {
+          try resolve($0, in: &environment, line: line, column: column, depth: depth)
+        })
+    case .record(let fields):
+      return .record(
+        try fields.map {
+          SwiftSourceRecordField(
+            name: $0.name,
+            value: try resolve($0.value, in: &environment, line: line, column: column, depth: depth))
+        })
+    case .nilLiteral:
+      return .modelValue("Null")
+    case .modelValue(let name):
+      return .modelValue(name)
+    case .update(let base, let path, let value):
+      return .update(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth), path,
+        try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .call(let name, let arguments):
+      if let declaration = environment.structs[name] {
+        let values = try mapStructArguments(declaration, arguments: arguments, line: line, column: column)
+        let resolvedValues = try values.map {
+          try resolve($0, in: &environment, line: line, column: column, depth: depth)
+        }
+        return .record(
+          zip(declaration.fields, resolvedValues).map {
+            SwiftSourceRecordField(name: $0.name, value: $1)
+          })
+      }
       return try inlineHelperValue(
         name, arguments: arguments, environment: &environment, line: line, column: column,
         depth: depth)
+    }
+  }
+
+  private static func optionalInner(_ type: SwiftSourceType) -> SwiftSourceType? {
+    if case .optional(let inner) = type { return inner }
+    return nil
+  }
+
+  private static func isAssignable(_ value: SwiftSourceType, to target: SwiftSourceType) -> Bool {
+    value == target || optionalInner(target) == value
+  }
+
+  private static func containsHelperCall(
+    _ expression: SwiftSourceExpr, structs: [String: SwiftSourceStruct]
+  ) -> Bool {
+    switch expression {
+    case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+      return false
+    case .not(let value), .negate(let value):
+      return containsHelperCall(value, structs: structs)
+    case .binary(_, let lhs, let rhs):
+      return containsHelperCall(lhs, structs: structs) || containsHelperCall(rhs, structs: structs)
+    case .choose(let condition, let then, let otherwise):
+      return containsHelperCall(condition, structs: structs)
+        || containsHelperCall(then, structs: structs)
+        || containsHelperCall(otherwise, structs: structs)
+    case .member(let base, _):
+      return containsHelperCall(base, structs: structs)
+    case .tuple(let elements):
+      return elements.contains { containsHelperCall($0, structs: structs) }
+    case .record(let fields):
+      return fields.contains { containsHelperCall($0.value, structs: structs) }
+    case .update(let base, _, let value):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(value, structs: structs)
+    case .call(let name, let arguments):
+      if structs[name] == nil { return true }
+      return arguments.contains { containsHelperCall($0.value, structs: structs) }
     }
   }
 
@@ -820,12 +1231,17 @@ public enum SwiftSourceCompiler {
 extension SwiftSourceExpr {
   var containsCall: Bool {
     switch self {
-    case .integer, .boolean, .string, .variable: return false
+    case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+      return false
     case .not(let value), .negate(let value): return value.containsCall
     case .binary(_, let lhs, let rhs): return lhs.containsCall || rhs.containsCall
     case .choose(let condition, let then, let otherwise):
       return condition.containsCall || then.containsCall || otherwise.containsCall
     case .call: return true
+    case .member(let base, _): return base.containsCall
+    case .tuple(let elements): return elements.contains(where: \.containsCall)
+    case .record(let fields): return fields.contains(where: { $0.value.containsCall })
+    case .update(let base, _, let value): return base.containsCall || value.containsCall
     }
   }
 }

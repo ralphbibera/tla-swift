@@ -19,6 +19,36 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public static func variable(_ name: String) -> Self { Self(name, references: [name]) }
 
+  public static func modelValue(_ name: String) -> Self { Self(name) }
+
+  public static func record(_ fields: [(name: String, value: Self)]) -> Self {
+    let text = "[" + fields.map { "\($0.name) |-> \($0.value.text)" }.joined(separator: ", ") + "]"
+    return Self(text, references: fields.reduce(into: Set<String>()) { $0.formUnion($1.value.references) })
+  }
+
+  public static func tuple(_ elements: [Self]) -> Self {
+    let text = "<<" + elements.map(\.text).joined(separator: ", ") + ">>"
+    return Self(
+      text, references: elements.reduce(into: Set<String>()) { $0.formUnion($1.references) })
+  }
+
+  public func field(_ name: String) -> Self {
+    if let index = Int(name) {
+      return Self("\(text)[\(index + 1)]", references: references)
+    }
+    return Self("\(text).\(name)", references: references)
+  }
+
+  public func update(path: [String], to value: Self) -> Self {
+    let target = path.map { segment in
+      if let index = Int(segment) { return "[\(index + 1)]" }
+      return ".\(segment)"
+    }.joined()
+    return Self(
+      "[\(text) EXCEPT !\(target) = \(value.text)]",
+      references: references.union(value.references))
+  }
+
   private func binary(_ op: String, _ rhs: Self) -> Self {
     Self("(\(text) \(op) \(rhs.text))", references: references.union(rhs.references))
   }
