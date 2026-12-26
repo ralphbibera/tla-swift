@@ -794,6 +794,9 @@ extension Value {
   }
 
   private func forEachFunction(_ set: FunctionSet, _ body: (Value) throws -> Bool) throws -> Bool {
+    if try !set.domain.isEmptySet() {
+      _ = try set.range.size()
+    }
     if try !set.domain.isEmptySet() && set.range.isEmptySet() { return true }
     let count: Int
     let make: ([Value]) -> Value
@@ -801,6 +804,7 @@ extension Value {
       count = try interval.size()
       make = { .function(FunctionValue(interval: interval, values: $0)) }
     } else {
+      _ = try set.domain.size()
       guard let domain = try set.domain.toEnumeratedSet() else {
         throw EvaluationError(
           "Attempted to enumerate a set of the form [D -> R],but the domain D:\n\(try set.domain.checkedPrinted())\ncannot be enumerated."
