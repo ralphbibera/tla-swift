@@ -531,15 +531,16 @@ enum StandardModules {
     case "level":
       return .integer(Int32(session.level))
     case "diameter":
+      if !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.diameter))
     case "generated":
-      if session.isSimulation { throw undefined(key) }
+      if session.isSimulation || !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.generated))
     case "distinct":
-      if session.isSimulation { throw undefined(key) }
+      if session.isSimulation || !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.distinct))
     case "queue":
-      if session.isSimulation { throw undefined(key) }
+      if session.isSimulation || !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.queue))
     case "duration":
       return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
@@ -682,6 +683,12 @@ enum StandardModules {
 
   private static let toolbox: [String: Entry] = [
     "Print": value("Print", 2) { arguments in
+      do {
+        try arguments[0].forceForFormatting()
+        try arguments[1].forceForFormatting()
+      } catch let error as EvaluationError {
+        throw error.fingerprinted()
+      }
       CheckSession.current.line("\(arguments[0].printed)  \(arguments[1].printed)")
       return arguments[1]
     },

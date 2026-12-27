@@ -228,7 +228,8 @@ final class Specification {
     }
     for constant in module.constants where constant.arity == 0 {
       guard case .symbol(let target) = constant.replacement, let definition = target.definition,
-        definition.builtin == nil, definition.parameters.isEmpty
+        definition.builtin == nil, definition.parameters.isEmpty,
+        getLevel(definition.body, nil) > .constant
       else { continue }
       do {
         CheckSession.current.isEvaluatingConfig = true

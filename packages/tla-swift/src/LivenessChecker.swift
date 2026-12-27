@@ -608,11 +608,12 @@ private final class LiveGraphBuilder {
 
   private func expandLate(
     _ behavior: LiveBehavior, _ tableau: LiveTableau, _ sourceIndex: Int, _ sourceLevel: Int,
-    _ node: Int
+    _ node: Int, _ state: State
   ) throws {
     var stack: [LiveExpandFrame] = []
-    func makeFrame(_ sourceIndex: Int, _ sourceLevel: Int, _ node: Int) throws -> LiveExpandFrame {
-      let state = states[sourceIndex]
+    func makeFrame(
+      _ sourceIndex: Int, _ sourceLevel: Int, _ node: Int, _ state: State
+    ) throws -> LiveExpandFrame {
       behavior.nodeResults[node] = try liveStateResults(behavior, state, spec)
       let tableauNode = tableau.nodes[behavior.nodeTableaux[node]]
       let selfResults =
@@ -621,7 +622,7 @@ private final class LiveGraphBuilder {
         sourceIndex: sourceIndex, sourceLevel: sourceLevel, node: node, tableauNode: tableauNode,
         state: state, selfResults: selfResults)
     }
-    stack.append(try makeFrame(sourceIndex, sourceLevel, node))
+    stack.append(try makeFrame(sourceIndex, sourceLevel, node, state))
     while let frame = stack.last {
       if frame.phase == 0 {
         if frame.index < frame.tableauNode.successors.count {
@@ -639,7 +640,8 @@ private final class LiveGraphBuilder {
           let target = existing ?? behavior.recordNode(frame.sourceIndex, next)
           frame.pushSuccessor(target, 0)
           if existing == nil {
-            stack.append(try makeFrame(frame.sourceIndex, frame.sourceLevel, target))
+            stack.append(
+              try makeFrame(frame.sourceIndex, frame.sourceLevel, target, frame.state))
           }
           continue
         }
@@ -674,7 +676,8 @@ private final class LiveGraphBuilder {
             behavior, frame.sourceIndex, frame.sourceLevel, behavior.nodeTableaux[frame.node],
             successor, next, frame.results, true, true)
           if existing == nil && behavior.isDone[successor.index] == true {
-            stack.append(try makeFrame(successor.index, frame.sourceLevel + 1, target))
+            stack.append(
+              try makeFrame(successor.index, frame.sourceLevel + 1, target, successor.state))
           }
           continue
         }
@@ -776,7 +779,8 @@ private final class LiveGraphBuilder {
             if existing == nil && behavior.isDone[successorIndex] == true {
               try expandLate(
                 behavior, tableau, successorIndex,
-                successorIndex == index ? levels[index] : levels[index] + 1, target)
+                successorIndex == index ? levels[index] : levels[index] + 1, target,
+                successor.state)
             }
           }
         }
