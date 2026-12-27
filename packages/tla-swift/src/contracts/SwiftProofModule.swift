@@ -111,9 +111,16 @@ public enum SwiftProofModule {
       }
     }
 
+    var definitions: [ProofDefinition] = []
+    let texts =
+      variables.map(\.domain) + variables.map(\.initial) + actions.map(\.text)
+      + invariantDefinitions.map(\.text)
+    if texts.contains(where: { $0.contains("Null") }) {
+      definitions.append(ProofDefinition(name: "Null", text: "Null == \"Nil\""))
+    }
     return formatProofModule(
       ModuleParts(
-        name: moduleName, variables: variables, definitions: [], actions: actions,
+        name: moduleName, variables: variables, definitions: definitions, actions: actions,
         invariantDefinitions: invariantDefinitions, invariants: invariants,
         isEachInvariantProved: false))
   }
@@ -174,6 +181,9 @@ public enum SwiftProofModule {
         entries.append("\(field.name): \(fieldDomain)")
       }
       return "[\(entries.joined(separator: ", "))]"
+    case .optional(let inner):
+      guard let innerDomain = domain(of: inner, in: program) else { return nil }
+      return "(\(innerDomain) \\cup {Null})"
     default:
       return nil
     }

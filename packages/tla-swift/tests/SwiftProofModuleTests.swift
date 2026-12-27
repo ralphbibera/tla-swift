@@ -190,12 +190,19 @@ final class SwiftProofModuleTests: XCTestCase {
 
   func testUnsupportedTypeMessage() throws {
     let swift = directory.appendingPathComponent("bad.swift")
-    try "var maybe: Int? = nil\n".write(to: swift, atomically: true, encoding: .utf8)
+    let source = """
+      final class Account {
+        var balance: Int = 0
+      }
+
+      var account: Account = Account()
+      """
+    try source.write(to: swift, atomically: true, encoding: .utf8)
     let result = run(["-N", "--toolbox", "1", "9999", "bad.swift"])
     XCTAssertEqual(result.status, 1)
     XCTAssertTrue(
       result.stderr.contains(
-        "bad.swift:1:5: tla-swift can't prove a state variable of type Int? yet"),
+        "bad.swift:5:5: tla-swift can't prove a state variable of type Account yet"),
       result.stderr)
   }
 
@@ -389,5 +396,28 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let runtimeModule = try SwiftProofModule.module(source: runtime, moduleName: "runtime")
     XCTAssertTrue(runtimeModule.contains("SwiftLoop1"), runtimeModule)
+  }
+
+  func testOptionalProofModule() throws {
+    let source = """
+      var maybe: Int? = nil
+
+      func setValue(value: Int) {
+        maybe = value
+      }
+
+      func clear() {
+        maybe = nil
+      }
+
+      func hasValue() -> Bool { return maybe != nil }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "maybe")
+    XCTAssertTrue(module.contains("Null == \"Nil\""), module)
+    XCTAssertTrue(module.contains("TypeOK == maybe \\in (Int \\cup {Null})"), module)
+    XCTAssertTrue(module.contains("Init == maybe = Null"), module)
+    XCTAssertTrue(module.contains("setValue(value) == maybe' = value"), module)
+    XCTAssertTrue(module.contains("clear == maybe' = Null"), module)
+    XCTAssertTrue(module.contains("hasValue == (maybe /= Null)"), module)
   }
 }
