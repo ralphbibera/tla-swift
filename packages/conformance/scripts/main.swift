@@ -115,7 +115,9 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: directory) }
   var includes = Set(replay.includes)
-  includes.formUnion(try referencedSiblingModules(from: file, source: replay.source))
+  if !replay.features.contains("sany-semantic") {
+    includes.formUnion(try referencedSiblingModules(from: file, source: replay.source))
+  }
   for name in includes.sorted() {
     guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else {
       throw ReplayError("Invalid include path: \(name)")
