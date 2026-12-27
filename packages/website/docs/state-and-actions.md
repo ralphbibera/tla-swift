@@ -166,7 +166,7 @@ func step() {
 func belowTwo() -> Bool { return count < 2 }
 ```
 
-Running `.build/debug/tla GenericFail.swift` fails with exit status 12 at `count = 2`. A generic function or struct that is never used with a concrete type is skipped with a note, such as `generic struct 'Unused' is skipped: it is never used with a concrete type`.
+Running `.build/debug/tla GenericFail.swift` fails with exit status 12 at `count = 2`. Generic parameters can carry constraints inline (`struct Box<T: Equatable>`) or in a `where` clause (`func same<T>(_ a: T, _ b: T) -> Bool where T: Equatable`); a concrete type that does not satisfy a constraint is refused. A generic function or struct that is never used with a concrete type is skipped with a note, such as `generic struct 'Unused' is skipped: it is never used with a concrete type`.
 
 ## Protocols
 
@@ -197,6 +197,8 @@ func atMostTwo() -> Bool { return counter.count <= 2 }
 Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12.
 
 A protocol used as a type, such as `item: any Counted`, is represented as a tagged record whose `tag` names the concrete conforming class and whose other fields are that class's fields. Assigning a conforming class value packs the tag, and calling a protocol method dispatches on the tag. Assigning a type that does not conform is refused with `type 'Bad' does not conform to protocol 'P'`.
+
+An `extension` can supply a default method for a protocol, and a conforming class that does not define the method itself inherits the extension implementation. For example, `extension Runner { func tick() { if self.value < 1 { self.value += 1 } } }` makes `tick()` available on `class Counter: Runner { var value: Int = 0 }`.
 
 ## Non-escaping closures
 

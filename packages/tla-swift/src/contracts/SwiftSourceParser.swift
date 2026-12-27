@@ -61,6 +61,7 @@ struct SwiftSourceEnum {
 struct SwiftSourceStruct {
   let name: String
   let genericParameters: [String]
+  let genericConstraints: [String: [String]]
   let conformances: [String]
   let fields: [SwiftSourceField]
   let line: Int
@@ -111,6 +112,7 @@ struct SwiftSourceParameter {
 struct SwiftSourceFunction {
   let name: String
   let genericParameters: [String]
+  let genericConstraints: [String: [String]]
   let parameters: [SwiftSourceParameter]
   let returnType: SwiftSourceType?
   let body: [SwiftSourceStatement]
@@ -127,6 +129,7 @@ struct SwiftSourceProgram {
   let structs: [SwiftSourceStruct]
   let classes: [SwiftSourceClass]
   let protocols: [String]
+  let extensions: [String: [SwiftSourceFunction]]
 }
 
 struct SwiftSourceCasePattern: Equatable {
@@ -262,6 +265,7 @@ struct SwiftSourceParser {
     var structs: [SwiftSourceStruct] = []
     var classes: [SwiftSourceClass] = []
     var protocolNames: [String] = []
+    var extensions: [String: [SwiftSourceFunction]] = [:]
     var typeNames = Set<String>()
 
     while true {
@@ -377,6 +381,14 @@ struct SwiftSourceParser {
         let name = try parseProtocol()
         typeNames.insert(name)
         protocolNames.append(name)
+      case "extension":
+        if let tag = pendingTags.first {
+          throw SwiftSourceError(
+            "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
+        }
+        pendingTags.removeAll()
+        let (name, methods) = try parseExtension()
+        extensions[name, default: []].append(contentsOf: methods)
       default:
         throw error("unsupported top-level declaration '\(keyword)'", at: current)
       }
@@ -384,7 +396,7 @@ struct SwiftSourceParser {
 
     return SwiftSourceProgram(
       variables: variables, functions: functions, enums: enums, structs: structs,
-      classes: classes, protocols: protocolNames)
+      classes: classes, protocols: protocolNames, extensions: extensions)
   }
 
   private mutating func parseStateVariable() throws -> SwiftSourceStateVariable {
@@ -436,20 +448,64 @@ struct SwiftSourceParser {
     "\(base)<\(arguments.map(\.name).joined(separator: ","))>"
   }
 
-  private mutating func parseGenericParameterNames() throws -> [String] {
-    guard matchSymbol("<") else { return [] }
+  private mutating func parseGenericParameterNames() throws -> (
+    names: [String], constraints: [String: [String]]
+  ) {
+    guard matchSymbol("<") else { return ([], [:]) }
     var names: [String] = []
+    var constraints: [String: [String]] = [:]
     while true {
       let (name, _) = try expectIdentifier("generic parameter name")
       if matchSymbol(":") {
-        _ = try parseTypeAnnotation("generic constraint")
+        var protocols: [String] = []
+        while true {
+          let constraint = try parseTypeAnnotation("generic constraint")
+          if case .named(let protocolName) = constraint {
+            protocols.append(protocolName)
+          } else {
+            protocols.append(constraint.name)
+          }
+          if matchSymbol("&") { continue }
+          break
+        }
+        constraints[name] = protocols
       }
       names.append(name)
       if matchSymbol(",") { continue }
       try expectSymbol(">")
       break
     }
-    return names
+    return (names, constraints)
+  }
+
+  private mutating func parseWhereClause(
+    into constraints: inout [String: [String]]
+  ) throws {
+    guard isKeyword("where") else { return }
+    advance()
+    while true {
+      let (name, _) = try expectIdentifier("generic parameter name")
+      if matchSymbol(":") {
+        var protocols: [String] = []
+        while true {
+          let constraint = try parseTypeAnnotation("where constraint")
+          if case .named(let protocolName) = constraint {
+            protocols.append(protocolName)
+          } else {
+            protocols.append(constraint.name)
+          }
+          if matchSymbol("&") { continue }
+          break
+        }
+        constraints[name, default: []].append(contentsOf: protocols)
+      } else if matchSymbol("==") {
+        _ = try parseTypeAnnotation("same-type constraint")
+      } else {
+        throw error("expected ':' or '==' in where clause", at: current)
+      }
+      if matchSymbol(",") { continue }
+      break
+    }
   }
 
   private mutating func parseGenericArgumentTypes() throws -> [SwiftSourceType] {
@@ -753,8 +809,41 @@ struct SwiftSourceParser {
     }
     let body = try parseBlock()
     return SwiftSourceFunction(
-      name: name, genericParameters: [], parameters: parameters, returnType: returnType,
-      body: body, tag: nil, isPrivate: false, line: nameToken.line, column: nameToken.column)
+      name: name, genericParameters: [], genericConstraints: [:], parameters: parameters,
+      returnType: returnType, body: body, tag: nil, isPrivate: false, line: nameToken.line,
+      column: nameToken.column)
+  }
+
+  private mutating func parseExtension() throws -> (String, [SwiftSourceFunction]) {
+    advance()
+    let (name, _) = try expectIdentifier("extension type")
+    var constraints: [String: [String]] = [:]
+    try parseWhereClause(into: &constraints)
+    try expectSymbol("{")
+    var methods: [SwiftSourceFunction] = []
+    while true {
+      if matchSymbol("}") { break }
+      if matchSymbol(";") { continue }
+      if case .docComment = current.kind {
+        throw error("doc comments in extensions are not supported", at: current)
+      }
+      if case .identifier(let modifier) = current.kind,
+        modifier == "private" || modifier == "fileprivate"
+      {
+        advance()
+      }
+      guard case .identifier(let keyword) = current.kind else {
+        throw error("unsupported extension member \(current.kind.description)", at: current)
+      }
+      guard keyword == "func" else {
+        throw error("unsupported extension member '\(keyword)'", at: current)
+      }
+      advance()
+      let (methodName, methodToken) = try expectIdentifier("method name")
+      let method = try parseClassMethod(name: methodName, nameToken: methodToken)
+      methods.append(method)
+    }
+    return (name, methods)
   }
 
   private mutating func parseProtocol() throws -> String {
@@ -788,6 +877,7 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("struct name")
     let genericParameters = try parseGenericParameterNames()
+    var genericConstraints = genericParameters.constraints
     var conformances: [String] = []
     if matchSymbol(":") {
       while true {
@@ -799,6 +889,7 @@ struct SwiftSourceParser {
         break
       }
     }
+    try parseWhereClause(into: &genericConstraints)
     try expectSymbol("{")
     var fields: [SwiftSourceField] = []
     var seenFields = Set<String>()
@@ -833,8 +924,9 @@ struct SwiftSourceParser {
       if matchSymbol(",") { continue }
     }
     return SwiftSourceStruct(
-      name: name, genericParameters: genericParameters, conformances: conformances,
-      fields: fields, line: nameToken.line, column: nameToken.column)
+      name: name, genericParameters: genericParameters.names,
+      genericConstraints: genericConstraints, conformances: conformances, fields: fields,
+      line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseFunction(
@@ -843,6 +935,7 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("function name")
     let genericParameters = try parseGenericParameterNames()
+    var genericConstraints = genericParameters.constraints
     try expectSymbol("(")
     var parameters: [SwiftSourceParameter] = []
     if !matchSymbol(")") {
@@ -879,6 +972,7 @@ struct SwiftSourceParser {
         returnType = try parseTypeAnnotation("return type")
       }
     }
+    try parseWhereClause(into: &genericConstraints)
     if isPrivate, let tag {
       throw SwiftSourceError(
         "@\(tag.name) applies only to exported functions", line: tag.line, column: tag.column)
@@ -887,7 +981,8 @@ struct SwiftSourceParser {
     let functionTag = try validateTag(tag, isPredicate: isPredicate)
     let body = try parseBlock()
     return SwiftSourceFunction(
-      name: name, genericParameters: genericParameters, parameters: parameters,
+      name: name, genericParameters: genericParameters.names,
+      genericConstraints: genericConstraints, parameters: parameters,
       returnType: returnType, body: body, tag: functionTag, isPrivate: isPrivate,
       line: nameToken.line, column: nameToken.column)
   }

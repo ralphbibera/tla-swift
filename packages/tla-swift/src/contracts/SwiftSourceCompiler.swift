@@ -134,12 +134,30 @@ public enum SwiftSourceCompiler {
     }
     let enumMap = Dictionary(
       uniqueKeysWithValues: parsedProgram.enums.map { ($0.name, $0) })
+    var mergedClasses = parsedProgram.classes
+    if !parsedProgram.extensions.isEmpty {
+      mergedClasses = parsedProgram.classes.map { declaration in
+        var methods = declaration.methods
+        var names = Set(methods.map(\.name))
+        func appendExtensions(_ typeName: String) {
+          for method in parsedProgram.extensions[typeName] ?? [] where names.insert(method.name).inserted {
+            methods.append(method)
+          }
+        }
+        appendExtensions(declaration.name)
+        for conformance in declaration.conformances { appendExtensions(conformance) }
+        return SwiftSourceClass(
+          name: declaration.name, conformances: declaration.conformances,
+          fields: declaration.fields, initializers: declaration.initializers, methods: methods,
+          line: declaration.line, column: declaration.column)
+      }
+    }
     let classMap = Dictionary(
-      uniqueKeysWithValues: parsedProgram.classes.map { ($0.name, $0) })
+      uniqueKeysWithValues: mergedClasses.map { ($0.name, $0) })
     var structMap = Dictionary(
       uniqueKeysWithValues: parsedProgram.structs.map { ($0.name, $0) })
     var mergedStructs = parsedProgram.structs
-    for declaration in parsedProgram.classes {
+    for declaration in mergedClasses {
       var fields: [SwiftSourceField] = []
       for field in declaration.fields {
         let type: SwiftSourceType
@@ -159,8 +177,9 @@ public enum SwiftSourceCompiler {
             name: field.name, type: type, line: field.line, column: field.column))
       }
       let synthesized = SwiftSourceStruct(
-        name: declaration.name, genericParameters: [], conformances: declaration.conformances,
-        fields: fields, line: declaration.line, column: declaration.column, isClass: true)
+        name: declaration.name, genericParameters: [], genericConstraints: [:],
+        conformances: declaration.conformances, fields: fields, line: declaration.line,
+        column: declaration.column, isClass: true)
       mergedStructs.append(synthesized)
       structMap[declaration.name] = synthesized
     }
@@ -177,7 +196,7 @@ public enum SwiftSourceCompiler {
         }
         return nil
       })
-    for declaration in parsedProgram.classes where !instantiatedClasses.contains(declaration.name) {
+    for declaration in mergedClasses where !instantiatedClasses.contains(declaration.name) {
       exportedClassNames.append(declaration.name)
       if declaration.methods.contains(where: { containsStateMutation($0.body) }) {
         classLimitNames.append(declaration.name)
@@ -202,15 +221,15 @@ public enum SwiftSourceCompiler {
         effectiveFunctions.append(
           SwiftSourceFunction(
             name: "\(declaration.name)_\(method.name)", genericParameters: [],
-            parameters: method.parameters, returnType: method.returnType,
+            genericConstraints: [:], parameters: method.parameters, returnType: method.returnType,
             body: replacingSelf(method.body, with: instanceName), tag: nil, isPrivate: false,
             line: method.line, column: method.column))
       }
     }
     let program = SwiftSourceProgram(
       variables: effectiveVariables, functions: effectiveFunctions,
-      enums: parsedProgram.enums, structs: mergedStructs, classes: parsedProgram.classes,
-      protocols: parsedProgram.protocols)
+      enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
+      protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
     let symmetricEnums = program.enums.filter(\.isSymmetric)
     let symmetricValues = Set(symmetricEnums.flatMap(\.cases))
     var classInstanceNames = Set<String>()
@@ -2881,6 +2900,16 @@ public enum SwiftSourceCompiler {
         }
         return returnType
       }
+      if let (base, arguments) = parseGenericName(name),
+        let genericDeclaration = structs[base],
+        genericDeclaration.genericParameters.count == arguments.count
+      {
+        let mapping = Dictionary(
+          uniqueKeysWithValues: zip(genericDeclaration.genericParameters, arguments))
+        try validateGenericConstraints(
+          genericDeclaration.genericConstraints, mapping: mapping, structs: structs,
+          enums: enums, line: line, column: column)
+      }
       if let declaration = structDeclaration(named: name, in: structs) {
         if declaration.isClass && arguments.isEmpty {
           return .named(name)
@@ -4706,8 +4735,9 @@ public enum SwiftSourceCompiler {
         name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
     }
     return SwiftSourceStruct(
-      name: name, genericParameters: [], conformances: declaration.conformances,
-      fields: fields, line: declaration.line, column: declaration.column)
+      name: name, genericParameters: [], genericConstraints: [:],
+      conformances: declaration.conformances, fields: fields, line: declaration.line,
+      column: declaration.column)
   }
 
   private static func structDeclaration(
@@ -4724,8 +4754,72 @@ public enum SwiftSourceCompiler {
         name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
     }
     return SwiftSourceStruct(
-      name: name, genericParameters: [], conformances: declaration.conformances,
-      fields: fields, line: declaration.line, column: declaration.column)
+      name: name, genericParameters: [], genericConstraints: [:],
+      conformances: declaration.conformances, fields: fields, line: declaration.line,
+      column: declaration.column)
+  }
+
+  private static func typeConforms(
+    _ type: SwiftSourceType, to protocolName: String,
+    structs: [String: SwiftSourceStruct], enums: [String: SwiftSourceEnum]
+  ) -> Bool {
+    switch type {
+    case .int:
+      return ["Equatable", "Comparable", "Hashable", "Numeric", "SignedNumeric",
+        "BinaryInteger", "CustomStringConvertible"].contains(protocolName)
+    case .bool:
+      return ["Equatable", "Hashable"].contains(protocolName)
+    case .string:
+      return ["Equatable", "Comparable", "Hashable", "CustomStringConvertible"].contains(
+        protocolName)
+    case .optional(let inner):
+      return ["Equatable", "Hashable"].contains(protocolName)
+        && typeConforms(inner, to: protocolName, structs: structs, enums: enums)
+    case .array(let inner), .set(let inner):
+      if ["Sequence", "Collection"].contains(protocolName) { return true }
+      return ["Equatable", "Hashable"].contains(protocolName)
+        && typeConforms(inner, to: protocolName, structs: structs, enums: enums)
+    case .dictionary(let key, let value):
+      return ["Equatable", "Hashable", "Sequence", "Collection"].contains(protocolName)
+        ? (protocolName == "Sequence" || protocolName == "Collection"
+          || (typeConforms(key, to: protocolName, structs: structs, enums: enums)
+            && typeConforms(value, to: protocolName, structs: structs, enums: enums)))
+        : false
+    case .tuple(let elements):
+      return ["Equatable", "Hashable"].contains(protocolName)
+        && elements.allSatisfy { typeConforms($0, to: protocolName, structs: structs, enums: enums) }
+    case .named(let name):
+      if name.hasPrefix("any ") { return false }
+      if let declaration = structs[name] {
+        return declaration.conformances.contains(protocolName)
+      }
+      if let (base, _) = parseGenericName(name), let declaration = structs[base] {
+        return declaration.conformances.contains(protocolName)
+      }
+      if enums[name] != nil {
+        return ["Equatable", "Hashable"].contains(protocolName)
+      }
+      return false
+    case .function, .labeledTuple:
+      return false
+    }
+  }
+
+  private static func validateGenericConstraints(
+    _ constraints: [String: [String]], mapping: [String: SwiftSourceType],
+    structs: [String: SwiftSourceStruct], enums: [String: SwiftSourceEnum], line: Int,
+    column: Int
+  ) throws {
+    for (parameter, protocols) in constraints {
+      guard let type = mapping[parameter] else { continue }
+      for protocolName in protocols {
+        guard typeConforms(type, to: protocolName, structs: structs, enums: enums) else {
+          throw SwiftSourceError(
+            "type '\(type.name)' does not satisfy constraint '\(protocolName)' for '\(parameter)'",
+            line: line, column: column)
+        }
+      }
+    }
   }
 
   private static func matchGenericType(
@@ -4776,7 +4870,7 @@ public enum SwiftSourceCompiler {
     _ function: SwiftSourceFunction, mapping: [String: SwiftSourceType]
   ) -> SwiftSourceFunction {
     SwiftSourceFunction(
-      name: function.name, genericParameters: [],
+      name: function.name, genericParameters: [], genericConstraints: [:],
       parameters: function.parameters.map {
         SwiftSourceParameter(
           label: $0.label, name: $0.name, type: substituteType($0.type, mapping))
@@ -4867,6 +4961,9 @@ public enum SwiftSourceCompiler {
           line: line, column: column)
       }
     }
+    try validateGenericConstraints(
+      helper.genericConstraints, mapping: mapping, structs: structs, enums: enums, line: line,
+      column: column)
     return specializeFunction(helper, mapping: mapping)
   }
 

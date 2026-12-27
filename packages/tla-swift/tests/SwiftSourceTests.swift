@@ -734,6 +734,65 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(structFailing, module: "GenericStructFail").1, 12)
   }
 
+  func testGenericConstraintsAndWhereClauses() throws {
+    let source = """
+      struct Box<T: Equatable> where T: Hashable {
+        var value: T
+      }
+      private func same<T>(_ a: T, _ b: T) -> Bool where T: Equatable {
+        return a == b
+      }
+      var box: Box<Int> = Box<Int>(value: 1)
+      var flag: Bool = false
+      func toggle() { flag = !flag }
+      func checks() -> Bool {
+        return same(1, 1) && box.value == 1
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "GenericConstraints")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testGenericConstraintRejectsNonconformingType() {
+    assertError(
+      """
+      struct NotEq { var x: Int }
+      private func same<T: Equatable>(_ a: T, _ b: T) -> Bool { return true }
+      var n: Int = 0
+      func check() -> Bool { return same(NotEq(x: n), NotEq(x: n)) }
+      """,
+      line: 4, column: 6,
+      message: "type 'NotEq' does not satisfy constraint 'Equatable' for 'T'")
+  }
+
+  func testProtocolExtensionDefaultMethods() throws {
+    let source = """
+      protocol Runner {
+        func tick()
+      }
+      extension Runner {
+        func tick() {
+          if self.value < 1 { self.value += 1 }
+        }
+      }
+      class Counter: Runner {
+        var value: Int = 0
+      }
+      var counter = Counter()
+      var done: Bool = false
+      func step() {
+        if !done {
+          counter.tick()
+          done = true
+        }
+      }
+      func atMostOne() -> Bool { return counter.value <= 1 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ExtensionDefault")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
   func testUnusedGenericsAreSkippedWithNote() throws {
     let source = """
       struct Unused<T> {
