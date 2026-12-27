@@ -859,8 +859,14 @@ final class Evaluator {
       return try evaluate(
         arguments[0], bindSubstitutions(expression, context), state, next, control)
     case .at:
-      guard case .value(let base) = context?.lookup(.exceptBase) else { break }
-      return base
+      guard let binding = context?.lookup(.exceptBase) else { break }
+      switch binding {
+      case .value(let base): return base
+      case .lazy(let lazy): return try lazy.evaluate(self, state, next, control)
+      case .symbol(let symbol):
+        guard symbol.kind == .variable, let value = state?[symbol] else { break }
+        return value
+      }
     case .operatorArgument:
       return try evaluateArgument(expression, context, state, next, control)
     case .numeral, .decimal, .string:
@@ -991,7 +997,25 @@ final class Evaluator {
     case .except:
       do {
         var result = try value(0)
-        for update in expression.updates {
+        func hasAt(_ expression: Expression) -> Bool {
+          if expression.operation == .at { return true }
+          return expression.arguments.contains(where: hasAt)
+        }
+        func exceptAtExpression(_ position: Int) -> Expression {
+          var base: Expression
+          if position == 0 {
+            base = arguments[0]
+          } else {
+            let partial = Expression(.except, [arguments[0]], at: expression.location)
+            partial.updates = Array(expression.updates.prefix(position))
+            base = partial
+          }
+          for step in expression.updates[position].path {
+            base = Expression(.functionApply, [base, step], at: expression.location)
+          }
+          return base
+        }
+        for (position, update) in expression.updates.enumerated() {
           let path = try update.path.map { try evaluate($0, context, state, next, control) }
           var base: Value? = result
           for key in path { base = try base?.select(key) }
@@ -1000,8 +1024,12 @@ final class Evaluator {
               Code.exceptAppliedToUnknownField, [arguments[0].location.description])
             continue
           }
+          let binding: Binding =
+            hasAt(update.value)
+            ? .lazy(LazyValue(exceptAtExpression(position), context, isCachable: false))
+            : .value(base)
           let replacement = try evaluate(
-            update.value, Context(.exceptBase, .value(base), context), state, next, control)
+            update.value, Context(.exceptBase, binding, context), state, next, control)
           result = try result.updating(Update(path: path[...], value: replacement))
         }
         return result

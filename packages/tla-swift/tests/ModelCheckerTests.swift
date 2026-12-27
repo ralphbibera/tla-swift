@@ -1187,4 +1187,25 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("The view function View cannot be a constant."), output)
   }
 
+  func testExceptAtPrimeReadsThePrimedBase() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLES x, f
+      Init == x = FALSE /\\ f = <<FALSE>>
+      Next == x' = ~x /\\ f' = [<<x>> EXCEPT ![1] = @']
+      Spec == Init /\\ [][Next]_<<x, f>>
+      Inv == x => f[1] = FALSE
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec\nINVARIANT Inv", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 12, output)
+    XCTAssertTrue(output.contains("Invariant Inv is violated."), output)
+  }
+
 }
