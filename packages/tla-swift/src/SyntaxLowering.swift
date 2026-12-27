@@ -530,9 +530,22 @@ private func syntaxLowerInstance(_ instance: SyntaxInstance, _ module: String) -
     location: syntaxLowerLocation(instance.location, module))
 }
 
+private func syntaxLowerProofInstances(_ proof: SyntaxProof?, _ module: String) -> [InstanceSyntax] {
+  guard let proof else { return [] }
+  var result: [InstanceSyntax] = []
+  for step in proof.steps {
+    if step.body.kind == .instance, let instance = step.body.instance {
+      result.append(syntaxLowerInstance(instance, module))
+    }
+    result.append(contentsOf: syntaxLowerProofInstances(step.proof, module))
+  }
+  return result
+}
+
 func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> ModuleSyntax {
   let moduleName = module ?? syntax.name
   var units: [Unit] = []
+  var proofInstances: [InstanceSyntax] = []
   for unit in syntax.units {
     switch unit.kind {
     case .constants:
@@ -577,6 +590,7 @@ func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> Modul
       }
     case .theorem:
       if let theorem = unit.theorem {
+        proofInstances += syntaxLowerProofInstances(theorem.proof, moduleName)
         let expression: Expression?
         switch theorem.statement {
         case .expression(let item): expression = syntaxLowerExpression(item, moduleName)
@@ -605,5 +619,5 @@ func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> Modul
   }
   return ModuleSyntax(
     name: name, extends: extends, units: units,
-    location: syntaxLowerLocation(syntax.location, moduleName))
+    location: syntaxLowerLocation(syntax.location, moduleName), proofInstances: proofInstances)
 }

@@ -129,11 +129,16 @@ final class ModuleSyntax {
   let extends: [Identifier]
   let units: [Unit]
   let location: Location
+  let proofInstances: [InstanceSyntax]
 
-  init(name: Identifier, extends: [Identifier], units: [Unit], location: Location) {
+  init(
+    name: Identifier, extends: [Identifier], units: [Unit], location: Location,
+    proofInstances: [InstanceSyntax] = []
+  ) {
     self.name = name
     self.extends = extends
     self.units = units
     self.location = location
+    self.proofInstances = proofInstances
   }
 }

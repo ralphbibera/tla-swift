@@ -274,6 +274,10 @@ final class Resolver {
     currentModule = module
     module.location = syntax.location
     moduleName = module.name
+    for instance in syntax.proofInstances {
+      _ = try loader.load(
+        instance.module.name, at: instance.module.location, importedIn: moduleName)
+    }
     for name in syntax.extends {
       let extended =
         try scope.findModule(name.name)

@@ -2107,16 +2107,23 @@ public enum ModelChecker {
           !$0.location.module.isEmpty && $0.location.module != name
             && !$0.location.module.hasPrefix("--")
         }
-        let writeErrors = {
+        let writeErrors = { (items: [Diagnostic]) in
           reporter.line("Semantic errors:")
-          reporter.line("*** Errors: \(errors.count)")
-          for error in errors {
+          reporter.line("*** Errors: \(items.count)")
+          for error in items {
             reporter.line(error.location.description)
             reporter.line(error.message)
           }
         }
-        writeErrors()
-        if repeatsForImportedModule { writeErrors() }
+        let firstModule = errors.first?.location.module ?? name
+        let initialErrors = errors.filter {
+          $0.location.module == firstModule || $0.location.module.hasPrefix("--")
+        }
+        writeErrors(initialErrors)
+        if repeatsForImportedModule {
+          writeErrors(errors)
+          if initialErrors.count != errors.count { writeErrors(errors) }
+        }
         reporter.error(Code.parsingFailed)
         return 150
       }
