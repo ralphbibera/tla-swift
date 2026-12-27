@@ -120,7 +120,7 @@ func inspectObligations(
         if warning.channel == .error { errorSettings.append(warning) }
         else { emitWarning(warning, options) }
       },
-      printing: PrinterOptions(),
+      printing: tlapmPrinterOptions(options),
       isContextPruned: nil)
     do {
       let modules = try getObligations(

@@ -125,13 +125,19 @@ private func getIndices(_ count: Int) -> [Expr] {
   (0..<count).map { Expr(.ix(count - $0)) }
 }
 
+private func warnArity(_ onWarning: Warn, _ location: Locus?, _ message: String) {
+  onWarning(getErrorNote(location, message))
+  let marker = message.replacingOccurrences(of: "\n", with: "@\n", options: [], range: message.range(of: "\n"))
+  onWarning(getErrorSetting(location, marker))
+}
+
 private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) throws -> Expr {
   switch expression.kind {
   case .quant(_, let bounds, let body):
     if bounds.count != args.count {
       let expected = bounds.count
       let message = "Arity mismatch in subexpression instance.\nExpected \(expected) argument\(expected == 1 ? "" : "s"), but found\(args.count < expected ? " only" : "") \(args.count)."
-      warnError(onWarning, expression.location, message)
+      warnArity(onWarning, expression.location, message)
       throw TlaProofError(message, failure: "Expr.Deref.deref_inst")
     }
     return try substituteExpr(consAll(args, shift(0)), body)
@@ -139,7 +145,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
     if bounds.count != args.count {
       let expected = bounds.count
       let message = "Arity mismatch in subexpression instance.\nExpected \(expected) argument\(expected == 1 ? "" : "s"), but found\(args.count < expected ? " only" : "") \(args.count)."
-      warnError(onWarning, expression.location, message)
+      warnArity(onWarning, expression.location, message)
       throw TlaProofError(message, failure: "Expr.Deref.deref_inst")
     }
     return try substituteExpr(consAll(args, shift(0)), body)
@@ -147,7 +153,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
     if bounds.count != args.count {
       let expected = bounds.count
       let message = "Arity mismatch in subexpression instance.\nExpected \(expected) argument\(expected == 1 ? "" : "s"), but found\(args.count < expected ? " only" : "") \(args.count)."
-      warnError(onWarning, expression.location, message)
+      warnArity(onWarning, expression.location, message)
       throw TlaProofError(message, failure: "Expr.Deref.deref_inst")
     }
     return try substituteExpr(consAll(args, shift(0)), element)
@@ -176,7 +182,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
   case .setSt(_, _, let body), .choose(_, _, let body):
     if args.count != 1 {
       let message = "Arity mismatch in subexpression instance.\nExpected 1 argument, but found \(args.count)."
-      warnError(onWarning, expression.location, message)
+      warnArity(onWarning, expression.location, message)
       throw TlaProofError(message, failure: "Expr.Deref.deref_inst")
     }
     return try substituteExpr(consAll(args, shift(0)), body)
@@ -245,8 +251,12 @@ private func getNumbered(
     }
     let shifted = try substituteExpr(shift(-(position - 1)), factExpression)
     if hasNegativeIndex(shifted) {
+      onWarning(
+        getErrorNote(
+          expression.location,
+          "subexpression of ASSUME/PROVE uses identifiers declared therein\nTlapm does not handle yet such subexpression namings."))
       let innerMessage = "Subexpression of ASSUME/PROVE uses identifiers declared therein\n\nTlapm does not handle yet such subexpression namings."
-      warnError(onWarning, expression.location, innerMessage)
+      onWarning(getErrorSetting(expression.location, innerMessage))
       throw TlaProofError(innerMessage, failure: "Expr.Deref.deref_num")
     }
     result = shifted
@@ -389,7 +399,7 @@ private func resolveLetOperator(
 ) throws -> Resolution {
   guard case .letExpr(let definitions, _) = expression.kind else {
     let message = "not a LET expression"
-    warnError(onWarning, expression.location, message)
+    warnArity(onWarning, expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_letop")
   }
   guard let index = definitions.firstIndex(where: { definition in
@@ -397,13 +407,13 @@ private func resolveLetOperator(
     return false
   }) else {
     let message = "no definition of operator \(label)"
-    warnError(onWarning, expression.location, message)
+    warnArity(onWarning, expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_letop")
   }
   let definition = definitions[index]
   guard case .operator(_, let body, _) = definition.kind else {
     let message = "no definition of operator \(label)"
-    warnError(onWarning, expression.location, message)
+    warnArity(onWarning, expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_letop")
   }
   let labelled: Expr
@@ -475,7 +485,19 @@ private func resolveSelectors(
       next = Resolution(params: [], definitions: [], expression: expression)
       nextIsLabel = false
     } else {
-      warnError(onWarning, expression.location, "!: is forbidden for this expression.\n")
+      onWarning(getErrorSetting(expression.location, "!: is forbidden for this expression.\n"))
+      let scope =
+        hyps
+        + state.definitions.map {
+          Hyp(
+            kind: .defn(
+              definition: $0, whereDefined: .user, visibility: .visible, isLocal: true,
+              isConstnessUnset: nil), location: nil)
+        }
+      onWarning(
+        getErrorNote(
+          expression.location,
+          "!: is forbidden for this expression:\n\(renderDoc(printExpression(scope, expression)))"))
       throw TlaProofError("!: is forbidden for this expression.\n", failure: "Expr.Deref.deref: !:")
     }
   case .number(let value):

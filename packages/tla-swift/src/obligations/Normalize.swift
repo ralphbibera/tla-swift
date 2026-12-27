@@ -1,10 +1,15 @@
 import Foundation
 
+final class LatestModulesBox {
+  var modules: [String: Mule]
+  init(_ modules: [String: Mule] = [:]) { self.modules = modules }
+}
+
 struct Pipeline {
   var anonymizer: Anonymizer
   var simplify: ([Hyp], Expr, Proof, ObligationTime) throws -> Proof
   var salts: Counter
-  var latestModules: [String: Mule]
+  var latestModules: LatestModulesBox
   var onWarning: Warn
 }
 
@@ -19,7 +24,7 @@ private func lambdifyTheorem(
       throw TlapmBugError()
     }
     return lambdified
-  } catch let error as TlaProofError {
+  } catch let error as TlaProofError where error.failure != nil {
     let location = sequent.active.location
     let message = "\(error.failure ?? error.message)\nCould not instantiate the theorem \(name.map { "named: \($0), " } ?? "")at: \(getLocationText(location))"
     pipeline.onWarning(
@@ -300,7 +305,7 @@ private func instantiate(
   _ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String, _ location: Locus?
 ) throws -> [ModuleUnit] {
   guard let module = modules[instance.module] else {
-    obligationFail("Module \"\(instance.module)\" unknown")
+    obligationBugFail("Module.Elab.anon#defns")
   }
   let parameters = getParameters(module)
   for substitution in instance.substitutions {
@@ -310,7 +315,7 @@ private func instantiate(
           text:
             "\(getLocusPrefix(substitution.location))Parameter \(substitution.name) occurs in the statement `INSTANCE \(instance.module) WITH`, and is not declared in the module \(instance.module)\n",
           channel: .toolbox, locus: nil))
-      obligationFail("Module.Elab.instance_substitutes_declared_identifiers")
+      obligationBugFail("Module.Elab.instance_substitutes_declared_identifiers")
     }
   }
   let instanceScope = adjoinAll(
@@ -327,7 +332,7 @@ private func instantiate(
         ObligationWarning(
           text: "\(getLocusPrefix(instance.instanceLocation))\(message)\n",
           channel: .toolbox, locus: nil))
-      obligationFail(message)
+      obligationBugFail("Module.Elab.complete_with_statement_params")
     }
     substitutes[name] = Expr(.opaque(name), location: location)
   }
@@ -358,15 +363,15 @@ func expandInstance(
 ) throws -> [Defn] {
   guard case .instance(let name, let instance) = definition.kind else { return [] }
   let moduleName = instance.module
-  if pipeline.latestModules[moduleName] == nil {
+  if pipeline.latestModules.modules[moduleName] == nil {
     pipeline.onWarning(
       ObligationWarning(
         text: "\(getLocusPrefix(instance.location))Module \(jsonString(moduleName)) unknown\n",
         channel: .toolbox, locus: nil))
-    obligationFail("Module \(jsonString(moduleName)) unknown")
+    obligationBugFail("Module.Elab.anon#defns")
   }
   var units = try instantiate(
-    pipeline, pipeline.latestModules, scope, instance, true, name, definition.location)
+    pipeline, pipeline.latestModules.modules, scope, instance, true, name, definition.location)
   var definitions: [Defn] = []
   var index = 0
   while index < units.count {
@@ -479,7 +484,7 @@ func normalize(
         index += 1
         continue
       }
-      pipeline.latestModules = modules
+      pipeline.latestModules.modules = modules
       emit(
         ModuleUnit(
           kind: .axiom(
@@ -494,7 +499,7 @@ func normalize(
       let newProof: Proof =
         isDuplicate
         ? Proof(.obvious, props: ProofProps(location: proof.location)) : proof
-      pipeline.latestModules = modules
+      pipeline.latestModules.modules = modules
       let anonymizedSequent = try pipeline.anonymizer.sequent(current, sequent)
       let binding = bindTheoremName(newName, anonymizedSequent, unit.location)
       var bindingHyps = binding.hyps
@@ -536,7 +541,7 @@ func normalize(
       index += 1
       continue
     case .mutate(let mode, let usable):
-      pipeline.latestModules = modules
+      pipeline.latestModules.modules = modules
       let anonymizedUsable = try pipeline.anonymizer.usable(current, usable)
       emit(
         ModuleUnit(
@@ -560,8 +565,8 @@ func normalize(
   var normalized = module
   normalized.body = body
   normalized.depth = scope?.size ?? 0
-  if pipeline.latestModules.count == modules.count {
-    pipeline.latestModules = modules
+  if pipeline.latestModules.modules.count == modules.count {
+    pipeline.latestModules.modules = modules
   }
   modules[module.name] = normalized
   return normalized

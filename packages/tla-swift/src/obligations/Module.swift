@@ -456,9 +456,8 @@ private func collectDependencies(
       visitDefinition(definition)
     case .axiom(_, let expression):
       visitExpression(expression)
-    case .theorem(_, let sequent, _, let proof):
+    case .theorem(_, let sequent, _, _):
       visitSequent(sequent)
-      visitProof(proof)
     case .mutate(.use, let usable):
       visitUsable(usable)
     case .anoninst(let instance, _):

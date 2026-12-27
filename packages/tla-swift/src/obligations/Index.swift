@@ -12,6 +12,7 @@ final class PrintedObligation {
   let method: OldMethod?
   let isEnabledAxiomsSound: Bool?
   private var cachedText: String?
+  private let printing: PrinterOptions
   private let readSequent: () -> Sequent
 
   init(
@@ -23,6 +24,7 @@ final class PrintedObligation {
     self.kind = obligation.kind
     self.method = obligation.method
     self.isEnabledAxiomsSound = obligation.isEnabledAxiomsSound
+    self.printing = printing ?? PrinterOptions()
     self.readSequent = readSequent
     if case .error(let message) = obligation.kind {
       cachedText = message
@@ -31,7 +33,7 @@ final class PrintedObligation {
 
   var text: String {
     if let cachedText { return cachedText }
-    let value = formatObligation(readSequent(), PrinterOptions()) + "\n"
+    let value = formatObligation(readSequent(), printing) + "\n"
     cachedText = value
     return value
   }
@@ -227,9 +229,9 @@ private final class LoadState {
         isRecursionOpaque: options.isRecursionOpaque ?? false),
       simplify: createSimplifier(counter),
       salts: Counter(),
-      latestModules: [:],
+      latestModules: LatestModulesBox(),
       onWarning: onWarning)
-    pipeline.latestModules = modules
+    pipeline.latestModules.modules = modules
     return pipeline
   }
 }

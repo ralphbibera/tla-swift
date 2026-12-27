@@ -552,7 +552,7 @@ final class ObligationPrinter {
               case .apply(let expression): return format("[%a]", printExpr(expression))
               }
             }
-            return format("!@[<h>%a = %a@]", formatDelimited(trail, { $0 }), printExpr(spec.value))
+            return format("!@[<h>%a = %a@]", Doc.group(trail), printExpr(spec.value))
           })))
     case .dot(let innerExpr, let field):
       return .op(
