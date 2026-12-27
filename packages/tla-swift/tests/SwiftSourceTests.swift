@@ -3332,6 +3332,50 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("Invariant Bank_nonNegative is violated."), transcript)
   }
 
+  func testAsyncCallLimitAndIsolationRefusal() throws {
+    let source = """
+      var inside: Int = 0
+      func w() async {}
+      func enter() async {
+        inside += 1
+        await w()
+        inside -= 1
+      }
+      /// @always
+      func ok() -> Bool { return inside < 3 }
+      """
+    let two = try SwiftSourceCompiler.compile(source: source, moduleName: "TwoCalls")
+    XCTAssertTrue(
+      two.notes.contains(
+        "TLA-swift checked for at most 2 calls of each async function at the same time"))
+    XCTAssertFalse(two.notes.contains { $0.contains("asyncFrame_") })
+    let three = try SwiftSourceCompiler.compile(
+      source: source, moduleName: "ThreeCalls", calls: 3)
+    XCTAssertTrue(
+      three.notes.contains(
+        "TLA-swift checked for at most 3 calls of each async function at the same time"))
+
+    let sharedClass = """
+      final class Bank {
+        var balance: Int = 1
+        func take() async { balance -= 1 }
+      }
+      let bank = Bank()
+      /// @always
+      func ok() -> Bool { return bank.balance >= 0 }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: sharedClass, moduleName: "SharedClass")
+    ) { error in
+      XCTAssertTrue(
+        (error as? SwiftSourceError)?.message.contains("non-isolated class 'Bank'") == true)
+    }
+    let isolated = sharedClass.replacingOccurrences(
+      of: "final class Bank", with: "@MainActor final class Bank")
+    XCTAssertNoThrow(
+      try SwiftSourceCompiler.compile(source: isolated, moduleName: "IsolatedClass"))
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

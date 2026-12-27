@@ -364,6 +364,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         if value < 1 {
           return reject("Error: expect a positive integer for -calls option. But encountered \(text)")
         }
+        state.options.swiftCalls = Int(value)
         return nil
       } { throw error }
     case "-recover":
@@ -664,7 +665,8 @@ private func makeReporter(_ parsed: ParsedCommandLine) -> Reporter {
 
 private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporter) -> Int32 {
   do {
-    var contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
+    var contract = try SwiftSourceCompiler.compile(
+      file: URL(fileURLWithPath: path), calls: options.swiftCalls)
     if options.checksSwiftDeadlock {
       contract.checksDeadlock = true
     }
@@ -914,7 +916,8 @@ private func checkSwiftFiles(
   do {
     var options = parsed.options
     options.sourcePath = URL(fileURLWithPath: paths[0]).standardizedFileURL.path
-    var contract = try SwiftMultiFileCompiler.compile(paths: paths)
+    var contract = try SwiftMultiFileCompiler.compile(
+      paths: paths, calls: options.swiftCalls)
     if options.checksSwiftDeadlock { contract.checksDeadlock = true }
     if options.printsFrame {
       let output = try contract.translate()

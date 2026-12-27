@@ -29,7 +29,7 @@ import Foundation
 public enum SwiftSourceCompiler {
   /// Compiles a `.swift` file into a `Contract`. The module name comes from the file name,
   /// without a trailing `.tla.swift` suffix.
-  public static func compile(file: URL) throws -> Contract {
+  public static func compile(file: URL, calls: Int = 2) throws -> Contract {
     let source: String
     do {
       source = try String(contentsOf: file, encoding: .utf8)
@@ -40,13 +40,14 @@ public enum SwiftSourceCompiler {
     let stem = file.deletingPathExtension().lastPathComponent
     let fallback = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     return try compile(
-      source: source, moduleName: fallback, sourceDirectory: file.deletingLastPathComponent())
+      source: source, moduleName: fallback, sourceDirectory: file.deletingLastPathComponent(),
+      calls: calls)
   }
 
   /// Compiles Swift source text into a `Contract`.
   public static func compile(
     source: String, moduleName: String? = nil, sourceDirectory: URL? = nil,
-    validate: Bool = true, proofLoops: Bool = false
+    validate: Bool = true, proofLoops: Bool = false, calls: Int = 2
   ) throws -> Contract {
     let program = try SwiftSourceParser.parse(source)
     guard let name = moduleName, !name.isEmpty else {
@@ -54,7 +55,7 @@ public enum SwiftSourceCompiler {
     }
     let contract = try build(
       parsedProgram: program, moduleName: name, sourceDirectory: sourceDirectory,
-      proofLoops: proofLoops)
+      proofLoops: proofLoops, calls: calls)
     if validate
       && !(contract.actions.isEmpty && !contract.skippedFunctions.isEmpty
         && contract.skippedFunctions.count == contract.exportedFunctionCount)
@@ -124,7 +125,7 @@ public enum SwiftSourceCompiler {
   @_optimize(none)
   private static func build(
     parsedProgram: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?,
-    proofLoops: Bool = false
+    proofLoops: Bool = false, calls: Int = 2
   ) throws -> Contract {
     let protocolNames = Set(parsedProgram.protocols)
     func rejectProtocolType(_ type: SwiftSourceType, line: Int, column: Int) throws {
@@ -165,7 +166,8 @@ public enum SwiftSourceCompiler {
           name: declaration.name, conformances: declaration.conformances,
           fields: declaration.fields, initializers: declaration.initializers, methods: methods,
           inheritedTypes: declaration.inheritedTypes, line: declaration.line,
-          column: declaration.column)
+          column: declaration.column, isActor: declaration.isActor,
+          isMainActor: declaration.isMainActor)
       }
     }
     let directClasses = Dictionary(
@@ -266,7 +268,8 @@ public enum SwiftSourceCompiler {
           name: declaration.name, conformances: declaration.conformances,
           fields: declaration.fields, initializers: declaration.initializers,
           methods: declaration.methods, inheritedTypes: protocols, line: declaration.line,
-          column: declaration.column)
+          column: declaration.column, isActor: declaration.isActor,
+          isMainActor: declaration.isMainActor)
         flattened[name] = result
         return result
       }
@@ -300,7 +303,8 @@ public enum SwiftSourceCompiler {
         conformances: Array(Set(parent.conformances + declaration.conformances)).sorted(),
         fields: parent.fields + declaration.fields, initializers: declaration.initializers,
         methods: methods,
-        inheritedTypes: protocols, line: declaration.line, column: declaration.column)
+        inheritedTypes: protocols, line: declaration.line, column: declaration.column,
+        isActor: declaration.isActor, isMainActor: declaration.isMainActor)
       flattened[name] = result
       return result
     }
@@ -460,7 +464,8 @@ public enum SwiftSourceCompiler {
       variables: effectiveVariables, functions: effectiveFunctions,
       enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
       protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
-    let baseProgram = try SwiftSourceAsync.lower(parsedBase, notes: &asyncNotes)
+    let baseProgram = try SwiftSourceAsync.lower(
+      parsedBase, notes: &asyncNotes, maxCalls: max(1, calls))
     structMap = Dictionary(uniqueKeysWithValues: baseProgram.structs.map { ($0.name, $0) })
     let referencePlan = try SwiftReferenceModel.plan(
       for: baseProgram, classes: classMap, structs: structMap)
@@ -1202,7 +1207,8 @@ public enum SwiftSourceCompiler {
         "TLA-swift checked for at most \(classInstanceLimit) instances of each class; a check that reaches the bound stops creating new ones")
     }
     let internalHeapNames = Set(heapVariables.values)
-    for variable in program.variables where !internalHeapNames.contains(variable.name) {
+    for variable in program.variables
+    where !internalHeapNames.contains(variable.name) && !variable.name.hasPrefix("asyncFrame_") {
       guard let type = stateTypes[variable.name],
         let description = boundDescription(for: type, in: program, rung: 0)
       else { continue }

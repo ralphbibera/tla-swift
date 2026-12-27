@@ -3,6 +3,7 @@ import Foundation
 public struct CheckOptions {
   public var checksDeadlock = true
   public var checksSwiftDeadlock = false
+  public var swiftCalls = 2
   public var printsFrame = false
   public var continuesAfterViolation = false
   public var seed: Int64 = 0

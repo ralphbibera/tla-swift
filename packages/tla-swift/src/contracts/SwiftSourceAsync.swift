@@ -469,7 +469,7 @@ private func asyncInt(_ value: Int) -> SwiftSourceExpr {
 
 enum SwiftSourceAsync {
   static func lower(
-    _ program: SwiftSourceProgram, notes: inout [String]
+    _ program: SwiftSourceProgram, notes: inout [String], maxCalls: Int = 2
   ) throws -> SwiftSourceProgram {
     let asyncFunctions = program.functions.filter(\.isAsync)
     guard !asyncFunctions.isEmpty else { return program }
@@ -486,7 +486,10 @@ enum SwiftSourceAsync {
     var generatedVariables: [SwiftSourceStateVariable] = []
     var generatedFunctions: [SwiftSourceFunction] = []
     var replacedNames = Set<String>()
-    var maxCallsNoteAdded = false
+    if !asyncFunctions.isEmpty {
+      notes.append(
+        "TLA-swift checked for at most \(maxCalls) calls of each async function at the same time")
+    }
 
     var machineEntry: [String: Int] = [:]
     let stateTypes = try stateVariableTypes(program)
@@ -504,8 +507,28 @@ enum SwiftSourceAsync {
       let ownerPrefix: String? = {
         guard let separator = function.name.firstIndex(of: "_") else { return nil }
         let prefix = String(function.name[..<separator])
-        return program.classes.contains(where: { $0.name == prefix }) ? prefix : nil
+        if program.classes.contains(where: { $0.name == prefix })
+          || program.variables.contains(where: { $0.name == prefix })
+          || asyncNames.contains(where: { $0.hasPrefix(prefix + "_") })
+        {
+          return prefix
+        }
+        return nil
       }()
+      if let ownerPrefix {
+        let owner = program.classes.first(where: { $0.name == ownerPrefix })
+          ?? program.variables.first { variable in
+            variable.name == ownerPrefix
+          }.flatMap { variable -> SwiftSourceClass? in
+            guard case .call(let callee, _) = variable.initial else { return nil }
+            return program.classes.first(where: { $0.name == callee })
+          }
+        if let owner, !owner.isActor, !owner.isMainActor, !function.isMainActor {
+          throw SwiftSourceError(
+            "concurrent calls on non-isolated class '\(owner.name)' are a data race; use an actor or mark '\(owner.name)' @MainActor",
+            line: function.line, column: function.column)
+        }
+      }
       let builder = AsyncCFGBuilder(
         localNames: localNames, functions: functionsByName, asyncNames: asyncNames,
         ownerPrefix: ownerPrefix)
@@ -530,7 +553,7 @@ enum SwiftSourceAsync {
       guard let index = machineIndex[function.name] else { continue }
       let safeName = sanitize(function.name)
       var frameVariables: [String] = []
-      for slot in 0..<2 {
+      for slot in 0..<maxCalls {
         let frameTypeName = "AsyncFrame_\(safeName)_\(slot)"
         let frameVarName = "asyncFrame_\(safeName)_\(slot)"
         frameVariables.append(frameVarName)
@@ -586,12 +609,7 @@ enum SwiftSourceAsync {
             initial: .record(fields), line: function.line, column: function.column))
       }
       if !function.isPrivate {
-        if !maxCallsNoteAdded {
-          notes.append(
-            "TLA-swift allows at most 2 concurrent calls of each async function; a third call waits")
-          maxCallsNoteAdded = true
-        }
-        for slot in 0..<2 {
+        for slot in 0..<maxCalls {
           let frame = frameVariables[slot]
           var body: [SwiftSourceStatement] = [
             .guardCondition(
@@ -616,9 +634,9 @@ enum SwiftSourceAsync {
               column: function.column))
         }
       }
-      for slot in 0..<2 {
+      for slot in 0..<maxCalls {
         let frame = frameVariables[slot]
-        let parentToken = index * 2 + slot + 1
+        let parentToken = index * maxCalls + slot + 1
         var actionGuards: [SwiftSourceExpr] = []
         func emitPath(
           _ blockIndex: Int, _ visited: Set<Int>

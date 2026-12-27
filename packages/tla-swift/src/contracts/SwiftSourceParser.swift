@@ -100,6 +100,8 @@ struct SwiftSourceClass {
   let inheritedTypes: [SwiftSourceType]
   let line: Int
   let column: Int
+  var isActor: Bool = false
+  var isMainActor: Bool = false
 }
 
 struct SwiftSourceStateVariable {
@@ -131,6 +133,7 @@ struct SwiftSourceFunction {
   let line: Int
   let column: Int
   var isAsync: Bool = false
+  var isMainActor: Bool = false
 }
 
 struct SwiftSourceProgram {
@@ -229,6 +232,7 @@ struct SwiftSourceParser {
   private var typeAliases: [String: SwiftSourceType] = [:]
   private var declaredTypeNames: Set<String> = []
   private var extraFunctions: [SwiftSourceFunction] = []
+  private var sawMainActor = false
   private var nestedStructs: [SwiftSourceStruct] = []
   private var nestedEnums: [SwiftSourceEnum] = []
   private var nestedClasses: [SwiftSourceClass] = []
@@ -314,6 +318,20 @@ struct SwiftSourceParser {
         let attribute = current
         guard case .identifier(let name) = current.kind else {
           throw error("unsupported attribute", at: attribute)
+        }
+        if name == "MainActor" {
+          sawMainActor = true
+          advance()
+          if matchSymbol("(") {
+            var depth = 1
+            while depth > 0 {
+              if matchSymbol("(") { depth += 1 }
+              else if matchSymbol(")") { depth -= 1 }
+              else if current.kind == .endOfFile { break }
+              else { advance() }
+            }
+          }
+          continue
         }
         guard Self.harmlessAttributes.contains(name) else {
           if name == "invariant" {
@@ -404,7 +422,9 @@ struct SwiftSourceParser {
         }
         continue
       }
+      sawMainActor = false
       let isPrivate = try skipDeclarationPrefix()
+      let isMainActor = sawMainActor
       guard case .identifier(let keyword) = current.kind else {
         throw error(
           "unsupported top-level construct \(current.kind.description); only declarations such as var, func, enum, struct, and class are supported at file scope",
@@ -435,7 +455,8 @@ struct SwiftSourceParser {
         }
       case "func":
         let tag = try consumePendingTags()
-        let function = try parseFunction(tag: tag, isPrivate: isPrivate)
+        let function = try parseFunction(
+          tag: tag, isPrivate: isPrivate, isMainActor: isMainActor)
         guard functionNames.insert(function.name).inserted else {
           throw SwiftSourceError(
             "duplicate function '\(function.name)'; rename or remove one definition", line: function.line,
@@ -483,7 +504,7 @@ struct SwiftSourceParser {
             "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
         }
         pendingTags.removeAll()
-        let declaration = try parseClass()
+        let declaration = try parseClass(isMainActor: isMainActor)
         guard typeNames.insert(declaration.name).inserted else {
           throw SwiftSourceError(
             "duplicate type '\(declaration.name)'", line: declaration.line,
@@ -873,7 +894,8 @@ struct SwiftSourceParser {
       rawValues: rawValues)
   }
 
-  private mutating func parseClass() throws -> SwiftSourceClass {
+  private mutating func parseClass(isMainActor: Bool = false) throws -> SwiftSourceClass {
+    let isActor = isKeyword("actor")
     advance()
     let (name, nameToken) = try expectIdentifier("class name")
     var conformances: [String] = []
@@ -920,6 +942,7 @@ struct SwiftSourceParser {
         }
         let previousLine = current.line
         let previousColumn = current.column
+        sawMainActor = false
         if try skipDeclarationPrefix() { memberIsPrivate = true }
         if current.line == previousLine && current.column == previousColumn { break }
       }
@@ -945,7 +968,8 @@ struct SwiftSourceParser {
         advance()
         let (methodName, methodToken) = try expectIdentifier("method name")
         let method = try parseClassMethod(
-          name: methodName, nameToken: methodToken, isPrivate: memberIsPrivate)
+          name: methodName, nameToken: methodToken, isPrivate: memberIsPrivate,
+          isMainActor: sawMainActor)
         methods.append(method)
         continue
       }
@@ -1046,7 +1070,7 @@ struct SwiftSourceParser {
     return SwiftSourceClass(
       name: name, conformances: conformances, fields: fields, initializers: initializers,
       methods: methods, inheritedTypes: inheritedTypes, line: nameToken.line,
-      column: nameToken.column)
+      column: nameToken.column, isActor: isActor, isMainActor: isMainActor)
   }
 
   private mutating func parseParameterList() throws -> [SwiftSourceParameter] {
@@ -1097,7 +1121,8 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseClassMethod(
-    name: String, nameToken: SwiftSourceToken, isPrivate: Bool = false
+    name: String, nameToken: SwiftSourceToken, isPrivate: Bool = false,
+    isMainActor: Bool = false
   ) throws -> SwiftSourceFunction {
     let parameters = try parseParameterList()
     var isAsync = false
@@ -1117,7 +1142,7 @@ struct SwiftSourceParser {
     return SwiftSourceFunction(
       name: name, genericParameters: [], genericConstraints: [:], parameters: parameters,
       returnType: returnType, body: body, tag: nil, isPrivate: isPrivate, line: nameToken.line,
-      column: nameToken.column, isAsync: isAsync)
+      column: nameToken.column, isAsync: isAsync, isMainActor: isMainActor)
   }
 
   private mutating func qualifyNewFunctions(from start: Int, with prefix: String) {
@@ -1414,7 +1439,7 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseFunction(
-    tag: SwiftSourceTag?, isPrivate: Bool
+    tag: SwiftSourceTag?, isPrivate: Bool, isMainActor: Bool = false
   ) throws -> SwiftSourceFunction {
     advance()
     if case .symbol(let operation) = current.kind {
@@ -1493,7 +1518,8 @@ struct SwiftSourceParser {
       name: name, genericParameters: genericParameters.names,
       genericConstraints: genericConstraints, parameters: parameters,
       returnType: returnType, body: body, tag: functionTag, isPrivate: isPrivate,
-      line: nameToken.line, column: nameToken.column, isAsync: isAsync)
+      line: nameToken.line, column: nameToken.column, isAsync: isAsync,
+      isMainActor: isMainActor)
   }
 
   private func validateTag(

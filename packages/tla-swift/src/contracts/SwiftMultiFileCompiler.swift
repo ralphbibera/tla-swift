@@ -24,7 +24,9 @@ public enum SwiftMultiFileCompiler {
       of: "(?m)^func ", with: "private func ", options: .regularExpression)
   }
 
-  public static func compile(paths: [String], moduleName: String? = nil) throws -> Contract {
+  public static func compile(
+    paths: [String], moduleName: String? = nil, calls: Int = 2
+  ) throws -> Contract {
     precondition(!paths.isEmpty)
     let modelPath = paths.first { $0.hasSuffix(".tla.swift") } ?? paths[0]
     var pieces: [(path: String, text: String, startLine: Int)] = []
@@ -69,7 +71,7 @@ public enum SwiftMultiFileCompiler {
     let directory = URL(fileURLWithPath: paths[0]).deletingLastPathComponent()
     do {
       var contract = try SwiftSourceCompiler.compile(
-        source: combined, moduleName: name, sourceDirectory: directory)
+        source: combined, moduleName: name, sourceDirectory: directory, calls: calls)
       for action in hiddenActions {
         contract.notes.append(
           "TLA-swift does not run `\(action.name)` from \((action.path as NSString).lastPathComponent):\(action.line) as an action: only functions declared in the model file become actions; call it from a model action or move it to \((modelPath as NSString).lastPathComponent)")
