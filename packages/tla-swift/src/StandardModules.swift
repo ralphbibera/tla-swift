@@ -533,10 +533,13 @@ enum StandardModules {
     case "diameter":
       return .integer(Int32(session.diameter))
     case "generated":
+      if session.isSimulation { throw undefined(key) }
       return .integer(Int32(session.generated))
     case "distinct":
+      if session.isSimulation { throw undefined(key) }
       return .integer(Int32(session.distinct))
     case "queue":
+      if session.isSimulation { throw undefined(key) }
       return .integer(Int32(session.queue))
     case "duration":
       return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
