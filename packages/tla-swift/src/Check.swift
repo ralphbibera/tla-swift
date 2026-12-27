@@ -2102,6 +2102,7 @@ public enum ModelChecker {
         let errors = diagnostics.items.filter { !$0.isWarning }
         let repeatsForImportedModule = errors.contains {
           !$0.location.module.isEmpty && $0.location.module != name
+            && !$0.location.module.hasPrefix("--")
         }
         let writeErrors = {
           reporter.line("Semantic errors:")

@@ -105,7 +105,9 @@ private func syntaxLowerNameParts(
       ?? syntaxLowerLocation(expression.location, module)
     parts.append(NamePart(
       name: partName, arguments: partArguments, location: location,
-      argumentLocation: index == names.count - 1 ? argumentLocation : nil))
+      argumentLocation: expression.argumentRanges?[safe: index].flatMap {
+        $0.map { syntaxLowerRange($0, module) }
+      } ?? (index == names.count - 1 ? argumentLocation : nil)))
   }
   arguments = []
   return parts

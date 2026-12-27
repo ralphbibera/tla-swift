@@ -10,6 +10,7 @@ struct SemanticWarning: Error {
 
 final class Module {
   let name: String
+  var location: Location?
   var constants: [Symbol] = []
   var variables: [Symbol] = []
   var definitions: [Symbol] = []
@@ -17,6 +18,8 @@ final class Module {
   var theorems: [(name: String, symbol: Symbol)] = []
   var extended: Set<String> = []
   var nestedModules: [String: Module] = [:]
+  var ownNestedModules: Set<String> = []
+  var usedNestedModules: Set<String> = []
   var dependencies: [String: Module] = [:]
   var instanceLimits: [Symbol: Level] = [:]
   var hasNonconstantTheorem = false
@@ -32,6 +35,7 @@ final class ModuleLoader {
   private let diagnostics: Diagnostics?
   private var modules: [String: Module] = [:]
   private var loading: Set<String> = []
+  private var loadingOrder: [String] = []
   private var additionalModules: [String: ModuleSyntax] = [:]
   private(set) var warnings: [SemanticWarning] = []
   private(set) var lintWarnings: [SemanticWarning] = []
@@ -117,15 +121,28 @@ final class ModuleLoader {
     try check(module)
   }
 
+  func loadedModule(_ name: String) -> Module? { modules[name] }
+
+  func hasAdditionalModule(_ name: String) -> Bool { additionalModules[name] != nil }
+
+  func hasModuleSource(_ name: String) -> Bool { readModule(name) != nil }
+
   func load(
     _ name: String, at location: Location = .unknown, importedIn importer: String? = nil
   ) throws -> Module {
     if let module = modules[name] { return module }
     guard loading.insert(name).inserted else {
-      throw SemanticError(
-        message: "Circular dependency among modules involving \(name)", location: location)
+      let start = loadingOrder.firstIndex(of: name) ?? 0
+      let cycle = (loadingOrder[start...] + [name]).map { "\($0).tla" }.joined(separator: " --> ")
+      throw SanyFatalError(
+        location: "Unknown location",
+        message: "Circular dependency among .tla files; dependency cycle is:\n  \(cycle)")
     }
-    defer { loading.remove(name) }
+    loadingOrder.append(name)
+    defer {
+      loading.remove(name)
+      loadingOrder.removeLast()
+    }
     if let importer,
       ["_DotTrace", "_TLAPlusCounterExample", "_TLCActionTrace", "_TLCTESpec", "_TLCTracePlain"]
         .contains(importer), CommunityModules.names.contains(name)
@@ -203,6 +220,7 @@ final class Resolver {
   private var scope: Scope
   private var moduleName = ""
   private var dependencies: [String: Module] = [:]
+  private var currentModule: Module?
   private var hasExceptBase = false
   private var recursiveSymbols: [Symbol] = []
   private var recursiveLevels: [ObjectIdentifier: Int] = [:]
@@ -253,6 +271,8 @@ final class Resolver {
 
   func resolve(_ syntax: ModuleSyntax) throws -> Module {
     let module = Module(name: syntax.name.name)
+    currentModule = module
+    module.location = syntax.location
     moduleName = module.name
     for name in syntax.extends {
       let extended =
@@ -379,7 +399,10 @@ final class Resolver {
     scope.symbols[symbol.name] = symbol
   }
 
-  private func declareInstance(_ symbol: Symbol) throws -> Bool {
+  private func declareInstance(
+    _ symbol: Symbol, from module: String, suppressWarnings: Bool = false
+  ) throws -> Bool {
+    if suppressWarnings { return true }
     if let existing = scope.find(symbol.name), existing !== symbol {
       func origin(_ symbol: Symbol) -> Symbol {
         var current = symbol
@@ -388,11 +411,8 @@ final class Resolver {
         }
         return current
       }
-      if origin(existing) === origin(symbol) {
-        return true
-      }
       if let left = existing.definition?.module, let right = symbol.definition?.module,
-        left == right
+        left == right, right != module
       {
         return true
       }
@@ -463,10 +483,16 @@ final class Resolver {
     case .definition(let definition):
       module.definitions += try define(definition)
     case .instance(let instance, let isLocal):
+      if scope.findModule(instance.module.name) != nil {
+        module.usedNestedModules.insert(instance.module.name)
+      }
       let created = try instantiate(
         instance, prefix: "", parameters: [], isLocal: isLocal, location: instance.location)
+      let suppress = module.extended.contains(instance.module.name)
       for symbol in created {
-        if try declareInstance(symbol) { module.definitions.append(symbol) }
+        if try declareInstance(
+          symbol, from: instance.module.name, suppressWarnings: suppress
+        ) { module.definitions.append(symbol) }
       }
     case .assumption(let name, let expression, let isAxiom, let location):
       try checkRecursiveSection(location, "An ASSUME")
@@ -507,10 +533,20 @@ final class Resolver {
       }
     case .module(let syntax):
       try checkRecursiveSection(syntax.location, "A MODULE ")
+      let nestedName = syntax.name.name
+      if let existing = scope.modules[nestedName] ?? module.nestedModules[nestedName] ?? loader.loadedModule(nestedName) {
+        try emit(
+          SemanticError(
+            message:
+              "Multiply-defined module '\(nestedName)': this definition or declaration conflicts \nwith the one at \(existing.location ?? .unknown).",
+            location: syntax.location))
+        return
+      }
       let resolver = Resolver(loader: loader, outer: scope, diagnostics: diagnostics)
       let nested = try resolver.resolve(syntax)
-      scope.modules[syntax.name.name] = nested
-      module.nestedModules[syntax.name.name] = nested
+      scope.modules[nestedName] = nested
+      module.nestedModules[nestedName] = nested
+      module.ownNestedModules.insert(nestedName)
       dependencies.merge(resolver.dependencies) { existing, _ in existing }
     }
   }
@@ -647,6 +683,14 @@ final class Resolver {
       return []
     }
     if case .instance(let instance) = syntax.body {
+      if let existing = scope.find(name), existing.kind == .definition {
+        try emit(
+          SemanticError(
+            message:
+              "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+            location: syntax.location))
+        return []
+      }
       let instanceSymbol = Symbol(
         name, .definition, arity: syntax.parameters.count, at: syntax.location)
       let parameters = (0..<syntax.parameters.count).map {
@@ -658,6 +702,9 @@ final class Resolver {
       placeholder.isInstance = true
       instanceSymbol.definition = placeholder
       try declare(instanceSymbol)
+      if scope.findModule(instance.module.name) != nil {
+        currentModule?.usedNestedModules.insert(instance.module.name)
+      }
       let created = try withScope {
         try instantiate(
           instance, prefix: name + "!", parameters: try declareParameters(syntax.parameters),
@@ -665,7 +712,7 @@ final class Resolver {
       }
       var accepted: [Symbol] = [instanceSymbol]
       for symbol in created {
-        if try declareInstance(symbol) {
+        if try declareInstance(symbol, from: instance.module.name) {
           scope.symbols[symbol.name] = symbol
           accepted.append(symbol)
         }
@@ -719,6 +766,18 @@ final class Resolver {
     }
     let symbol = Symbol(
       name, .definition, arity: syntax.parameters.count, at: syntax.location)
+    if let existing = scope.find(name), existing.definition?.isInstance == true {
+      try emit(
+        SemanticError(
+          message: "Operator \(name) already defined or declared.",
+          location: syntax.location))
+      try emit(
+        SemanticError(
+          message:
+            "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+          location: syntax.location))
+      return []
+    }
     symbol.definition = try makeDefinition(syntax)
     try declare(symbol)
     return [symbol]
@@ -851,7 +910,7 @@ final class Resolver {
 
   private func validateValueContexts(_ expression: Expression) throws {
     if expression.operation == .operatorArgument {
-      let name = expression.symbol?.name ?? ""
+      let name = String((expression.symbol?.name ?? "").split(separator: "!").first ?? "")
       let arity = expression.symbol?.arity ?? 0
       let message =
         name == "LAMBDA"
@@ -895,10 +954,23 @@ final class Resolver {
     location: Location
   ) throws -> [Symbol] {
     let name = syntax.module.name
+    let inScope = scope.findModule(name)
     let module =
-      try scope.findModule(name)
+      try inScope
       ?? loader.load(name, at: syntax.module.location, importedIn: moduleName)
-    if scope.findModule(name) == nil { dependencies[module.name] = module }
+    if inScope == nil { dependencies[module.name] = module }
+    for (nestedName, nested) in module.nestedModules
+    where module.ownNestedModules.contains(nestedName) && !module.usedNestedModules.contains(nestedName) {
+      if let existing = try? loader.load(
+        nestedName, at: nested.location ?? .unknown, importedIn: moduleName), existing !== nested
+      {
+        try emit(
+          SemanticError(
+            message:
+              "Multiply-defined module '\(nestedName)': this definition or declaration conflicts \nwith the one at \(existing.location ?? .unknown).",
+            location: nested.location ?? .unknown))
+      }
+    }
     let declarations = module.constants + module.variables
     var given: [String: Expression] = [:]
     for substitution in syntax.substitutions {
@@ -1212,10 +1284,11 @@ final class Resolver {
     if arity != target.arity {
       let isLambda = expression.symbol?.name == "LAMBDA"
       if !isLambda {
-        try emit(
-          SemanticError(
-            message: "Expected arity \(target.arity) but found operator of arity \(arity).",
-            location: expression.location))
+        let message =
+          expression.operation == .operatorArgument
+          ? "Expected arity \(target.arity) but found operator of arity \(arity)."
+          : "Arity \(target.arity) operator (not an expression) is expected \nto substitute for CONSTANT '\(target.name)'."
+        try emit(SemanticError(message: message, location: expression.location))
       }
       try emit(
         SemanticError(
@@ -1357,9 +1430,10 @@ final class Resolver {
         expression.parts.last(where: { !$0.arguments.isEmpty })?.argumentLocation
         ?? expression.argumentLocation
         ?? expression.location
+      let operatorName = expression.parts.first?.name ?? name
       try emit(
         SemanticError(
-          message: "The operator \(name) requires \(symbol.arity) arguments.",
+          message: "The operator \(operatorName) requires \(symbol.arity) arguments.",
           location: location))
       return
     }
