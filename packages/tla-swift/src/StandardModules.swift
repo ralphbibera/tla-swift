@@ -939,7 +939,8 @@ extension Value {
     case .difference(let pair):
       guard pair.left.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate S \\ T when S:\n\(pair.left.printed)\nis not enumerable.")
+          "Attempted to enumerate S \\ T when S:\n\(pair.left.printed)\nis not enumerable."
+        ).fingerprinted(pair.source.map { [$0] } ?? [])
       }
       try pair.left.validateEnumerableForFormatting()
     case .union(let pair):

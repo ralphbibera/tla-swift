@@ -808,7 +808,9 @@ final class Evaluator {
       }
       return .set(EnumeratedSet(elements, isNormalized: false))
     case .setOfFunctions:
-      return .functionSet(FunctionSet(domain: try value(0), range: try value(1)))
+      let set = FunctionSet(domain: try value(0), range: try value(1))
+      set.source = expression.location
+      return .functionSet(set)
     case .setFilter:
       return try filter(expression, context, state, next, control)
     case .tuple: return .tuple(TupleValue(try arguments.indices.map(value)))
@@ -896,9 +898,18 @@ final class Evaluator {
         }
         throw error.fingerprinted(sources)
       }
-    case .difference: return try value(0).subtract(value(1))
-    case .intersection: return try value(0).intersect(value(1))
-    case .union: return try value(0).unite(value(1))
+    case .difference:
+      let result = try value(0).subtract(value(1))
+      if case .difference(let pair) = result { pair.source = expression.location }
+      return result
+    case .intersection:
+      let result = try value(0).intersect(value(1))
+      if case .intersection(let pair) = result { pair.source = expression.location }
+      return result
+    case .union:
+      let result = try value(0).unite(value(1))
+      if case .union(let pair) = result { pair.source = expression.location }
+      return result
     case .prime:
       let session = CheckSession.current
       let savedLevel = session.level

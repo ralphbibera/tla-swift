@@ -103,6 +103,7 @@ final class Interval {
 final class FunctionSet {
   let domain: Value
   let range: Value
+  var source: Location?
   private let cacheLock = NSLock()
   private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
@@ -325,6 +326,7 @@ final class FilteredSet {
 final class PairSet {
   let left: Value
   let right: Value
+  var source: Location?
   private let cacheLock = NSLock()
   private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
@@ -444,12 +446,16 @@ extension Value {
       return set.elements.count
     case .interval(let interval): return try interval.size()
     case .functionSet(let set):
-      if try set.domain.isEmptySet() { return 1 }
-      if try set.range.isEmptySet() { return 0 }
-      let range = try set.range.size()
-      if range == 1 { return 1 }
-      return try multiply(Array(repeating: range, count: min(try set.domain.size(), 64))) {
-        EvaluationError("Overflow when computing the number of elements in:\n\(try checkedPrintedSymbolically())")
+      do {
+        if try set.domain.isEmptySet() { return 1 }
+        if try set.range.isEmptySet() { return 0 }
+        let range = try set.range.size()
+        if range == 1 { return 1 }
+        return try multiply(Array(repeating: range, count: min(try set.domain.size(), 64))) {
+          EvaluationError("Overflow when computing the number of elements in:\n\(try checkedPrintedSymbolically())")
+        }
+      } catch let error as EvaluationError where error.isFingerprint {
+        throw error.prependingFingerprint(set.source)
       }
     case .recordSet(let set):
       if try isEmptySet() { return 0 }
@@ -521,17 +527,21 @@ extension Value {
       }
       return total
     case .functionSet(let set):
-      let domainSize = try set.domain.cardinality64()
-      let rangeSize = try set.range.cardinality64()
-      var total: Int64 = 1
-      var exponent = domainSize
-      while exponent > 0 {
-        let (product, overflow) = total.multipliedReportingOverflow(by: rangeSize)
-        guard !overflow else { throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(self)"]) }
-        total = product
-        exponent -= 1
+      do {
+        let domainSize = try set.domain.cardinality64()
+        let rangeSize = try set.range.cardinality64()
+        var total: Int64 = 1
+        var exponent = domainSize
+        while exponent > 0 {
+          let (product, overflow) = total.multipliedReportingOverflow(by: rangeSize)
+          guard !overflow else { throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(self)"]) }
+          total = product
+          exponent -= 1
+        }
+        return total
+      } catch let error as EvaluationError where error.isFingerprint {
+        throw error.prependingFingerprint(set.source)
       }
-      return total
     default:
       return Int64(try size())
     }
@@ -844,7 +854,11 @@ extension Value {
       return true
     case .functionSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
-      return try forEachFunction(set, body)
+      do {
+        return try forEachFunction(set, body)
+      } catch let error as EvaluationError where error.isFingerprint {
+        throw error.prependingFingerprint(set.source)
+      }
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       for (_, value) in zip(set.names, set.values) {
@@ -885,7 +899,7 @@ extension Value {
       guard pair.left.isEnumerable && pair.right.isEnumerable else {
         throw EvaluationError(
           "Attempted to enumerate S \\cup T when S:\n\(try pair.left.checkedPrinted())\nand T:\n\(try pair.right.checkedPrinted())\nare not both enumerable"
-        )
+        ).fingerprinted(pair.source.map { [$0] } ?? [])
       }
       return try pair.left.forEachElement(body) && pair.right.forEachElement(body)
     case .intersection(let pair):
@@ -903,7 +917,8 @@ extension Value {
       if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
       guard pair.left.isEnumerable else {
         throw EvaluationError(
-          "Attempted to enumerate S \\ T when S:\n\(try pair.left.checkedPrinted())\nis not enumerable.")
+          "Attempted to enumerate S \\ T when S:\n\(try pair.left.checkedPrinted())\nis not enumerable."
+        ).fingerprinted(pair.source.map { [$0] } ?? [])
       }
       if case .set(let right) = pair.right { try right.normalize() }
       return try pair.left.forEachElement { try pair.right.contains($0) ? true : body($0) }
@@ -1052,9 +1067,13 @@ extension Value {
     case .set(let set): return set
     case .functionSet(let set):
       if let cache = set.cache { return cache }
-      return EnumeratedSet(
-        try enumerate(), isNormalized: set.domain.hasNormalizedParts && set.range.hasNormalizedParts
-      )
+      do {
+        return EnumeratedSet(
+          try enumerate(),
+          isNormalized: set.domain.hasNormalizedParts && set.range.hasNormalizedParts)
+      } catch let error as EvaluationError where error.isFingerprint {
+        throw error.prependingFingerprint(set.source)
+      }
     case .recordSet(let set):
       return try set.cache
         ?? EnumeratedSet(

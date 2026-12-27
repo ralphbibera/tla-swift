@@ -396,6 +396,13 @@ struct EvaluationError: Error {
     copy.fingerprintSources.append(contentsOf: sources)
     return copy
   }
+
+  func prependingFingerprint(_ source: Location?) -> EvaluationError {
+    guard let source else { return self }
+    var copy = self
+    copy.fingerprintSources.insert(source, at: 0)
+    return copy
+  }
 }
 
 struct StackOverflow: Error {}
