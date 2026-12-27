@@ -1153,6 +1153,23 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("TlaSwiftDictKey"), moduleText)
   }
 
+  func testNestedDictionaryUpdatesUseDistinctBinders() throws {
+    let source = """
+      var buckets: [String: Int] = ["a": 0]
+
+      func put(key: String, value: Int) {
+        if key != "a" || buckets[key]! > 5 { return }
+        buckets[key] = buckets[key]! + 1
+        if value > 0 { buckets[key] = value }
+      }
+
+      func small() -> Bool { return buckets.count == 1 }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "NestedDictUpdate")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("TlaSwiftDictKey1"), moduleText)
+  }
+
   func testAliasingClassInstanceUpdatesTheSharedInstance() throws {
     let passing = """
       final class Account {

@@ -69,8 +69,15 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
   }
 
   public func subscriptUpdate(_ index: Self, to value: Self) -> Self {
-    Self(
-      "([TlaSwiftDictKey \\in DOMAIN \(text) \\cup {\(index.text)} |-> IF TlaSwiftDictKey = \(index.text) THEN \(value.text) ELSE \(text)[TlaSwiftDictKey]])",
+    var key = "TlaSwiftDictKey"
+    var suffix = 0
+    let rendered = text + value.text + index.text
+    while rendered.contains(key) {
+      suffix += 1
+      key = "TlaSwiftDictKey\(suffix)"
+    }
+    return Self(
+      "([\(key) \\in DOMAIN \(text) \\cup {\(index.text)} |-> IF \(key) = \(index.text) THEN \(value.text) ELSE \(text)[\(key)]])",
       references: references.union(index.references).union(value.references))
   }
 
