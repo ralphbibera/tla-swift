@@ -566,11 +566,19 @@ final class Checker {
             let states = entries.map(\.state)
             let fingerprints = entries.map(\.fingerprint)
             let levels = entries.map(\.level)
-            if let lasso = try withoutCoverage({
-              try liveChecker.addState(
-                index, states: states, fingerprints: fingerprints, levels: levels,
-                transitions: transitions)
-            }) {
+            let lasso: LiveLasso?
+            evaluator.isTracing = true
+            do {
+              lasso = try withoutCoverage {
+                try liveChecker.addState(
+                  index, states: states, fingerprints: fingerprints, levels: levels,
+                  transitions: transitions)
+              }
+              evaluator.isTracing = false
+            } catch {
+              return reportLiveFailure(error, index: index)
+            }
+            if let lasso = lasso {
               let sequence = lasso.prefix + lasso.cycle
               let sequenceStates = try reconstructLivenessStates(sequence)
               let names = try liveChecker.getViolatedProperties(
@@ -1733,6 +1741,62 @@ final class Checker {
   }
 
   // MARK: Output
+
+
+  private func reportLiveFailure(_ error: Error, index: Int) -> Int {
+    var previous: Location?
+    var locations: [Location] = []
+    for location in evaluator.reportedTrace where location != previous {
+      locations.append(location)
+      previous = location
+    }
+    if locations.count > 1 { locations.removeFirst() }
+    var lines: [String] = []
+    for location in locations {
+      lines.append("\(lines.count). \(location.stackDescription)")
+    }
+    evaluator.isTracing = false
+    if !lines.isEmpty {
+      reporter.error(Code.nestedExpression, [lines.joined(separator: "\n")])
+    }
+    let header =
+      "TLC threw an unexpected exception.\n"
+      + "This was probably caused by an error in the spec or model.\n"
+      + "See the User Output or TLC Console for clues to what happened.\n"
+      + "The exception was a java.lang.RuntimeException\n"
+    if let evaluation = error as? EvaluationError, evaluation.code != Code.general {
+      reporter.error(Code.general, [header + ":"])
+      if evaluation.code == Code.configUndefinedOrNoOperator,
+        let start = evaluation.message.range(of: "identifier "),
+        let end = evaluation.message.range(of: " is either undefined", range: start.upperBound..<evaluation.message.endIndex)
+      {
+        let variable = String(evaluation.message[start.upperBound..<end.lowerBound])
+        func primes(_ expression: Expression, _ name: String) -> Bool {
+          if expression.operation == .prime, let inner = expression.arguments.first,
+            inner.symbol?.name == name || inner.parts.first?.name == name || inner.text == name
+          {
+            return true
+          }
+          return expression.arguments.contains { primes($0, name) }
+        }
+        let actions = (specification.temporals + specification.impliedTemporals).flatMap {
+          $0.action.expression.arguments
+        }
+        if actions.contains(where: { primes($0, variable) }) {
+          reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+        } else {
+          reporter.report(Code.stateNotCompletelySpecifiedLive, .none, [variable])
+        }
+      } else {
+        reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+      }
+    } else {
+      reporter.error(Code.general, [header + ": " + Self.describe(error)])
+    }
+    reportBehavior(to: index, then: nil)
+    reportSummary(reportsOutdegree: true)
+    return 255
+  }
 
   private func reportLiveError(_ error: Error) -> Int {
     if let error = error as? EvaluationError,
