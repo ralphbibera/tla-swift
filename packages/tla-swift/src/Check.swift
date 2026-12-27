@@ -402,6 +402,30 @@ final class Checker {
       code: code, message: message, toolMessage: message, trace: makeTraceSteps())
   }
 
+  private func recordEvaluationFailure(_ error: Error) {
+    if let fingerprint = error as? FingerprintFailure {
+      recordEvaluationFailure(fingerprint.error)
+      return
+    }
+    if let traceError = error as? TraceReplayLoadError {
+      let message = traceError.detail ?? "\(traceError.path) (\(traceError.reason))"
+      recordFailure(Code.nestedExpression, message)
+      return
+    }
+    if let configError = error as? ConfigError {
+      recordFailure(
+        configError.code, reporter.format(configError.code, configError.parameters))
+      return
+    }
+    if let evaluation = error as? EvaluationError {
+      let code = evaluation.isFromModule || evaluation.isCodedEvaluator
+        ? evaluation.code : Code.general
+      recordFailure(code, evaluation.message)
+      return
+    }
+    recordFailure(Code.general, Self.describe(error))
+  }
+
   /// Returns the code of the error found, or 0.
   func run() -> Int {
     checkSession = CheckSession.current
@@ -525,6 +549,8 @@ final class Checker {
     guard !specification.actions.isEmpty else {
       guard entries.isEmpty else {
         reporter.error(Code.statesAndNoNextAction)
+        recordFailure(
+          Code.statesAndNoNextAction, reporter.format(Code.statesAndNoNextAction, []))
         return Code.statesAndNoNextAction
       }
       reportSuccess()
@@ -708,6 +734,8 @@ final class Checker {
       "[" + zip(specification.possibleChecks, counts).map { "\($0.0.name) |-> \($0.1)" }.joined(separator: ", ") + "]")
     if let (name, location) = failed.first {
       reporter.error(Code.possibleUnwitnessed, [name, location])
+      recordFailure(
+        Code.possibleUnwitnessed, reporter.format(Code.possibleUnwitnessed, [name, location]))
     }
     return Code.possibleUnwitnessed
   }
@@ -728,11 +756,13 @@ final class Checker {
       } catch {
         if !(error is EvaluationError) {
           reporter.error(Code.systemStackOverflow, [])
+          recordFailure(Code.systemStackOverflow, Self.describe(error))
           return Code.systemStackOverflow
         }
         reporter.error(
           Code.assumptionEvaluationError,
           [assumption.expression.booleanErrorMessageDescription, Self.describe(error)])
+        recordEvaluationFailure(error)
         return Code.assumptionEvaluationError
       }
     }
@@ -1100,6 +1130,9 @@ final class Checker {
           guard state.isComplete else {
             reportIncomplete(state, action)
             reportBehavior(to: index, then: (state, action))
+            recordFailure(
+              Code.stateNotCompletelySpecifiedNext,
+              reporter.format(Code.stateNotCompletelySpecifiedNext, []))
             throw Stop(code: Code.stateNotCompletelySpecifiedNext)
           }
           try check(state, action, from: index, current)
@@ -1158,6 +1191,7 @@ final class Checker {
     guard state.isComplete else {
       reporter.error(
         Code.initialState, ["current state is not a legal state", describe(state)])
+      recordFailure(Code.initialState, "current state is not a legal state")
       throw Stop(code: Code.initialState)
     }
     var isSeen = false
@@ -1192,6 +1226,7 @@ final class Checker {
               reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
             }
             level = 1
+            recordEvaluationFailure(evaluation)
             let exitCode =
               evaluation.code == Code.configUndefinedOrNoOperator ? evaluation.code : 255
             if exitCode == 255 { reportSummary() }
@@ -1228,6 +1263,11 @@ final class Checker {
   }
 
   private func reportInitialFailure(_ error: Error) -> Int {
+    recordEvaluationFailure(error)
+    if lastTrace.isEmpty, let state = failedInitialState {
+      lastTrace = [(state, nil)]
+      syncOutcome()
+    }
     if let traceError = error as? TraceReplayLoadError {
       let attempted: String
       if let detail = traceError.detail {
@@ -1422,6 +1462,9 @@ final class Checker {
         guard state.isComplete else {
           self.reportIncomplete(state, action)
           self.reportBehavior(to: index, then: (state, action))
+          self.recordFailure(
+            Code.stateNotCompletelySpecifiedNext,
+            self.reporter.format(Code.stateNotCompletelySpecifiedNext, []))
           throw Stop(code: Code.stateNotCompletelySpecifiedNext)
         }
         do {
@@ -1640,6 +1683,7 @@ final class Checker {
     guard let error = error as? EvaluationError else {
       reporter.error(Code.systemStackOverflow, [])
       reportBehavior(to: index, then: nil)
+      recordFailure(Code.systemStackOverflow, Self.describe(error))
       throw Stop(code: Code.systemStackOverflow)
     }
     if error.isFromModule {
@@ -1658,6 +1702,7 @@ final class Checker {
         ])
     }
     reportBehavior(to: index, then: successor)
+    recordEvaluationFailure(error)
     if !specification.postconditions.isEmpty {
       _ = checkPostconditions()
     }
@@ -1669,6 +1714,7 @@ final class Checker {
   private func reportFingerprintFailure(
     _ error: Error, index: Int, then successor: (State, Action)?
   ) throws -> Never {
+    recordEvaluationFailure(error)
     let evaluation = error as? EvaluationError
     if let evaluation,
       evaluation.message.hasPrefix("TLC has found a state in which the value of a variable contains")
@@ -1773,6 +1819,7 @@ final class Checker {
 
 
   private func reportLiveFailure(_ error: Error, index: Int) -> Int {
+    recordEvaluationFailure(error)
     var previous: Location?
     var locations: [Location] = []
     for location in evaluator.reportedTrace where location != previous {
@@ -1832,17 +1879,21 @@ final class Checker {
       error.message == "Maximum liveness expansion depth exceeded"
     {
       reporter.error(Code.systemStackOverflow)
+      recordFailure(Code.systemStackOverflow, Self.describe(error))
       return Code.systemStackOverflow
     }
     if let error = error as? ConfigError {
       reporter.error(error.code, error.parameters)
+      recordEvaluationFailure(error)
       return error.code
     }
     if let error = error as? EvaluationError, error.code != Code.general {
       reporter.error(error.code, error.parameters ?? [])
+      recordEvaluationFailure(error)
       return error.code
     }
     reporter.error(Code.general, [Self.describe(error)])
+    recordEvaluationFailure(error)
     return Code.general
   }
 

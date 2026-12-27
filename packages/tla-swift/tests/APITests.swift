@@ -176,3 +176,118 @@ final class APITests: XCTestCase {
   }
 
 }
+
+final class APIErrorTests: XCTestCase {
+  private func check(_ source: String, _ config: String) throws -> CheckResult {
+    let spec = try TLA.compile(source: source, fileName: "ErrorApi.tla", config: config)
+    return TLA.check(spec)
+  }
+
+  func testCheckReportsFailureWhenNextFails() throws {
+    let source = """
+      ---- MODULE ErrorApi ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x \\div 0
+      ====
+      """
+    let result = try check(source, "INIT Init\nNEXT Next\n")
+    XCTAssertEqual(result.status, .error)
+    XCTAssertNil(result.violation)
+    XCTAssertEqual(result.failure?.message, "The second argument of \\div is 0.")
+    XCTAssertEqual(result.failure?.trace.first?.state["x"], TlaValue(text: "0"))
+    XCTAssertFalse(result.failure?.trace.isEmpty ?? true)
+    XCTAssertEqual(result.failure?.exitCode, 255)
+  }
+
+  func testCheckReportsFailureWhenInitFails() throws {
+    let source = """
+      ---- MODULE ErrorApi ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 1 \\div 0
+      Next == x' = x
+      ====
+      """
+    let result = try check(source, "INIT Init\nNEXT Next\n")
+    XCTAssertEqual(result.status, .error)
+    XCTAssertNil(result.violation)
+    XCTAssertEqual(result.failure?.message, "The second argument of \\div is 0.")
+  }
+
+  func testCheckReportsFailureWhenInvariantEvaluationFails() throws {
+    let source = """
+      ---- MODULE ErrorApi ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x + 1
+      Small == 1 \\div 0 = 0
+      ====
+      """
+    let result = try check(source, "INIT Init\nNEXT Next\nINVARIANT Small\n")
+    XCTAssertEqual(result.status, .error)
+    XCTAssertNil(result.violation)
+    XCTAssertEqual(result.failure?.message, "The second argument of \\div is 0.")
+  }
+
+  func testCheckReportsFailureWhenAssumptionEvaluationFails() throws {
+    let source = """
+      ---- MODULE ErrorApi ----
+      EXTENDS Integers
+      ASSUME 1 \\div 0 = 0
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    let result = try check(source, "INIT Init\nNEXT Next\n")
+    XCTAssertEqual(result.status, .error)
+    XCTAssertNil(result.violation)
+    XCTAssertEqual(result.failure?.message, "The second argument of \\div is 0.")
+  }
+
+  func testCheckReportsFailureForConfigurationSemanticError() throws {
+    let source = """
+      ---- MODULE ErrorApi ----
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    let result = try check(source, "INIT Missing\nNEXT Next\n")
+    XCTAssertEqual(result.status, .error)
+    XCTAssertNotNil(result.failure)
+    XCTAssertTrue(result.failure?.message.contains("Missing") ?? false)
+  }
+
+  func testCheckReportsFailureForModuleSemanticError() throws {
+    let source = """
+      ---- MODULE ErrorApi ----
+      VARIABLE x
+      Init == x = 0
+      Next == x' = missing
+      ====
+      """
+    let result = try check(source, "INIT Init\nNEXT Next\n")
+    XCTAssertEqual(result.status, .error)
+    XCTAssertNotNil(result.failure)
+    XCTAssertFalse(result.failure?.message.isEmpty ?? true)
+  }
+
+  func testCompileThrowsForParseAndConfigurationErrors() {
+    XCTAssertThrowsError(
+      try TLA.compile(source: "---- MODULE Bad ----\nInit ==\n====\n", fileName: "Bad.tla")
+    ) { error in
+      XCTAssertTrue(error is TlaSyntaxError)
+    }
+    XCTAssertThrowsError(
+      try TLA.compile(
+        source: "---- MODULE Bad ----\nVARIABLE x\nInit == x = 0\n====\n",
+        fileName: "Bad.tla", config: "INIT")
+    ) { error in
+      XCTAssertTrue(error is TlaConfigError)
+    }
+  }
+}

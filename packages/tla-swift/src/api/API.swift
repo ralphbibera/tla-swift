@@ -138,7 +138,9 @@ public enum TLA {
     var options = options
     let outcome = CheckOutcome()
     options.outcome = outcome
+    let output = CheckOutputCollector()
     let reporter = Reporter { text in
+      output.append(text)
       options.onPrint?(text)
     }
     let code = ModelChecker.run(
@@ -150,7 +152,44 @@ public enum TLA {
     if code != 0 && outcome.status == .success {
       outcome.status = statusForExitCode(Int(code))
     }
+    if outcome.status == .error, outcome.failure == nil {
+      let message = output.failureMessage ?? reporter.format(Code.general, [])
+      outcome.failure = EvaluationFailure(
+        code: Int(code), message: message, toolMessage: message, trace: outcome.trace,
+        exitCode: Int32(code))
+    }
     return outcome.makeResult()
+  }
+}
+
+private final class CheckOutputCollector: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lines: [String] = []
+
+  func append(_ text: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    let newLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    lines.append(contentsOf: newLines)
+  }
+
+  var failureMessage: String? {
+    lock.lock()
+    defer { lock.unlock() }
+    for line in lines.reversed() {
+      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.hasPrefix("Error: ") {
+        let message = trimmed
+          .dropFirst("Error: ".count)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !message.isEmpty { return message }
+      }
+    }
+    for line in lines.reversed() {
+      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    return nil
   }
 }
 
