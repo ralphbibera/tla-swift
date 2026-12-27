@@ -73,6 +73,22 @@ final class EnumeratedSet {
     for candidate in elements where try candidate.isEqual(to: element) { return true }
     return false
   }
+
+  func containsByComparison(_ element: Value) throws -> Bool {
+    if isNormalized {
+      var low = 0
+      var high = elements.count
+      while low < high {
+        let middle = low + (high - low) / 2
+        let order = try element.compare(elements[middle])
+        if order == 0 { return true }
+        if order < 0 { high = middle } else { low = middle + 1 }
+      }
+      return false
+    }
+    for candidate in elements where try candidate.isEqual(to: element) { return true }
+    return false
+  }
 }
 
 final class Interval {
@@ -386,7 +402,7 @@ final class InfiniteSet {
         if case .boundedSequences(_, let limit) = kind, tuple.elements.count > limit {
           return false
         }
-        for item in tuple.elements where try !base.contains(item) { return false }
+        for item in tuple.elements where try !base.setOperationContains(item) { return false }
         return true
       }
     default: break
@@ -745,6 +761,11 @@ extension Value {
     }
   }
 
+  fileprivate func setOperationContains(_ element: Value) throws -> Bool {
+    if case .set(let set) = self { return try set.containsByComparison(element) }
+    return try contains(element)
+  }
+
   func contains(_ element: Value) throws -> Bool {
     switch self {
     case .set(let set): return try set.contains(element)
@@ -821,7 +842,7 @@ extension Value {
           "Attempted to check if the non-enumerable value\n\(try element.checkedPrinted())\nis element of\n\(try checkedPrinted())"
         )
       }
-      return try element.forEachElement { try set.base.contains($0) }
+      return try element.forEachElement { try set.base.setOperationContains($0) }
     case .kSubset(let set): return try set.contains(element)
     case .filtered(let set):
       if let cache = set.cache { return try cache.contains(element) }
@@ -951,14 +972,18 @@ extension Value {
     case .intersection(let pair):
       if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
       if pair.left.isEnumerable {
-        return try pair.left.forEachElement { try pair.right.contains($0) ? body($0) : true }
+        return try pair.left.forEachElement {
+          try pair.right.setOperationContains($0) ? body($0) : true
+        }
       }
       guard pair.right.isEnumerable else {
         throw EvaluationError(
           "Attempted to enumerate S \\cap T when neither S:\n\(try pair.left.checkedPrinted())\nnor T:\n\(try pair.right.checkedPrinted())\nis enumerable"
         )
       }
-      return try pair.right.forEachElement { try pair.left.contains($0) ? body($0) : true }
+      return try pair.right.forEachElement {
+        try pair.left.setOperationContains($0) ? body($0) : true
+      }
     case .difference(let pair):
       if let cache = pair.cache { return try Value.set(cache).forEachElement(body) }
       guard pair.left.isEnumerable else {
@@ -967,7 +992,9 @@ extension Value {
         ).fingerprinted(pair.source.map { [$0] } ?? [])
       }
       if case .set(let right) = pair.right { try right.normalize() }
-      return try pair.left.forEachElement { try pair.right.contains($0) ? true : body($0) }
+      return try pair.left.forEachElement {
+        try pair.right.setOperationContains($0) ? true : body($0)
+      }
     case .bigUnion(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       guard set.base.isEnumerable else {
@@ -1197,7 +1224,7 @@ extension Value {
       return true
     case (.powerset(let left), .powerset(let right)) where left.base.isEnumerable:
       return try left.base.isSubset(of: right.base)
-    default: return try forEachElement { try other.contains($0) }
+    default: return try forEachElement { try other.setOperationContains($0) }
     }
   }
 
@@ -1226,20 +1253,22 @@ extension Value {
       return .union(PairSet(self, other))
     }
     var combined = elements
-    for element in try other.enumerate() where try !contains(element) { combined.append(element) }
+    for element in try other.enumerate() where try !setOperationContains(element) {
+      combined.append(element)
+    }
     return .set(EnumeratedSet(combined, isNormalized: false))
   }
 
   func intersect(_ other: Value) throws -> Value {
-    if isReducible { return try reduce { try other.contains($0) } }
-    if other.isReducible { return try other.reduce { try self.contains($0) } }
+    if isReducible { return try reduce { try other.setOperationContains($0) } }
+    if other.isReducible { return try other.reduce { try self.setOperationContains($0) } }
     if !isEnumerable, other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
     if !other.isEnumerable, definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
     return .intersection(PairSet(self, other))
   }
 
   func subtract(_ other: Value) throws -> Value {
-    if isReducible { return try reduce { try !other.contains($0) } }
+    if isReducible { return try reduce { try !other.setOperationContains($0) } }
     return .difference(PairSet(self, other))
   }
 
