@@ -358,7 +358,7 @@ final class SwiftProofModuleTests: XCTestCase {
       var balance: Int = 0
 
       func withdraw(amount: Int) throws {
-        guard amount > 0 && amount <= balance else { throw Failure() }
+        if amount <= 0 { throw Failure() }
         balance -= amount
       }
 
@@ -366,7 +366,8 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "bank")) { error in
       XCTAssertTrue(
-        (error as? SwiftSourceError)?.message.contains("guard body must contain only 'return'")
+        (error as? SwiftSourceError)?.message.contains(
+          "tla-swift can't prove a function that throws: return early to leave the state as it is, or make the condition an invariant")
           == true, String(describing: error))
     }
   }

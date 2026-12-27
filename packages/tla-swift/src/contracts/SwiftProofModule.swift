@@ -21,6 +21,13 @@ public enum SwiftProofModule {
   /// Writes the proof module for Swift source text.
   public static func module(source: String, moduleName: String) throws -> String {
     let program = try SwiftSourceParser.parse(source)
+    for function in program.functions {
+      if let position = firstThrow(function.body) {
+        throw SwiftSourceError(
+          "tla-swift can't prove a function that throws: return early to leave the state as it is, or make the condition an invariant",
+          line: position.line, column: position.column)
+      }
+    }
     guard !program.variables.isEmpty else {
       throw SwiftSourceError(
         "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
@@ -481,5 +488,32 @@ extension SwiftProofModule {
     case .call(_, let arguments, _, _):
       return arguments.contains { expressionUsesIntArithmetic($0.value) }
     }
+  }
+
+  private static func firstThrow(
+    _ statements: [SwiftSourceStatement]
+  ) -> (line: Int, column: Int)? {
+    for statement in statements {
+      switch statement {
+      case .throwStatement(_, let line, let column):
+        return (line, column)
+      case .branch(_, let then, let otherwise, _, _),
+        .optionalBranch(_, _, let then, let otherwise, _, _):
+        if let found = firstThrow(then) ?? firstThrow(otherwise) { return found }
+      case .switchStatement(_, let cases, _, _):
+        for entry in cases {
+          if let found = firstThrow(entry.body) { return found }
+        }
+      case .block(let body):
+        if let found = firstThrow(body) { return found }
+      case .forLoop(_, _, _, _, let body, _, _):
+        if let found = firstThrow(body) { return found }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if let found = firstThrow(tryBody) ?? firstThrow(catchBody) { return found }
+      default:
+        continue
+      }
+    }
+    return nil
   }
 }
