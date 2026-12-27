@@ -1301,6 +1301,66 @@ final class SwiftSourceTests: XCTestCase {
   }
 
 
+
+  func testStrideReversedAndIndicesLoops() throws {
+    let strideSource = """
+      var total: Int = 0
+      func sumEven(limit: Int) {
+        var result = 0
+        for i in stride(from: 0, to: limit, by: 2) { result += i }
+        total = result
+      }
+      """
+    let (_, strideStatus, strideTranscript, strideModule) = try check(
+      strideSource, module: "StrideLoop")
+    XCTAssertEqual(strideStatus, 0, strideTranscript)
+    XCTAssertTrue(strideModule.contains("swiftLoopIndex + 2"), strideModule)
+
+    let reversedSource = """
+      var items: [Int] = [1, 2, 3]
+      var first: Int = 0
+      func takeReversedFirst() {
+        var seen = 0
+        for item in items.reversed() {
+          if seen == 0 { first = item }
+          seen += 1
+        }
+      }
+      """
+    let (_, reversedStatus, reversedTranscript, reversedModule) = try check(
+      reversedSource, module: "ReversedLoop")
+        XCTAssertEqual(reversedStatus, 0, reversedTranscript)
+    XCTAssertTrue(reversedModule.contains("swiftLoopIndex < 1"), reversedModule)
+
+    let indicesSource = """
+      var items: [Int] = [1, 2, 3]
+      var total: Int = 0
+      func sumIndices() {
+        var result = 0
+        for i in items.indices { result += i }
+        total = result
+      }
+      """
+    let (_, indicesStatus, indicesTranscript, indicesModule) = try check(
+      indicesSource, module: "IndicesLoop")
+    XCTAssertEqual(indicesStatus, 0, indicesTranscript)
+    XCTAssertTrue(indicesModule.contains("Len(swiftLoopState_items)"), indicesModule)
+
+    let whereSource = """
+      var items: [Int] = [1, 2, 3, 4]
+      var total: Int = 0
+      func sumLarge() {
+        var result = 0
+        for item in items where item > 2 { result += item }
+        total = result
+      }
+      """
+    let (_, whereStatus, whereTranscript, whereModule) = try check(
+      whereSource, module: "WhereLoop")
+    XCTAssertEqual(whereStatus, 0, whereTranscript)
+    XCTAssertTrue(whereModule.contains("IF (swiftLoopIndex"), whereModule)
+  }
+
   func testRefusesWhileLoopInAction() {
     let source = """
       var count: Int = 0

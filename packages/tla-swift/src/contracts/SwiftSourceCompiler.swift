@@ -1022,35 +1022,74 @@ public enum SwiftSourceCompiler {
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
     bodyEnvironment.didThrow = false
+    var initialEnvironment = environment
     let termination: SwiftSourceExpr
     let initialIndex: SwiftSourceExpr
-    let loopVariableType: SwiftSourceType
+    let nextIndex: SwiftSourceExpr
     switch source {
     case .range(let lower, let upper, let inclusive):
-      let resolvedLower = try resolve(
-        lower, in: &bodyEnvironment, line: line, column: column, expected: .int)
+      initialIndex = try resolve(
+        lower, in: &initialEnvironment, line: line, column: column, expected: .int)
       let resolvedUpper = try resolve(
         upper, in: &bodyEnvironment, line: line, column: column, expected: .int)
-      initialIndex = resolvedLower
       termination = .binary(
         inclusive ? ">" : ">=", .variable(indexParameter), resolvedUpper)
-      loopVariableType = .int
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       bodyEnvironment.locals[variable] = .variable(indexParameter)
       bodyEnvironment.localTypes[variable] = .int
-    case .array(let collection, let elementType):
+    case .stride(let from, let to, let through, let by):
+      initialIndex = try resolve(
+        from, in: &initialEnvironment, line: line, column: column, expected: .int)
+      let resolvedTo = try resolve(
+        to, in: &bodyEnvironment, line: line, column: column, expected: .int)
+      let resolvedBy = try resolve(
+        by, in: &bodyEnvironment, line: line, column: column, expected: .int)
+      let positive: SwiftSourceExpr = through
+        ? .binary(">", .variable(indexParameter), resolvedTo)
+        : .binary(">=", .variable(indexParameter), resolvedTo)
+      let negative: SwiftSourceExpr = through
+        ? .binary("<", .variable(indexParameter), resolvedTo)
+        : .binary("<=", .variable(indexParameter), resolvedTo)
+      termination = .choose(
+        .binary(">", resolvedBy, .integer(0)), positive, negative)
+      nextIndex = .binary("+", .variable(indexParameter), resolvedBy)
+      bodyEnvironment.locals[variable] = .variable(indexParameter)
+      bodyEnvironment.localTypes[variable] = .int
+    case .array(let collection, let elementType), .arrayReverse(
+      let collection, let elementType):
       let resolvedCollection = try resolve(
         collection, in: &bodyEnvironment, line: line, column: column,
         expected: .array(elementType))
-      initialIndex = .integer(1)
-      termination = .binary(
-        ">", .variable(indexParameter),
-        .collectionCount(resolvedCollection, .array))
-      loopVariableType = elementType
+      let reverse: Bool
+      if case .arrayReverse = source { reverse = true } else { reverse = false }
+      if reverse {
+        let outerCollection = try resolve(
+          collection, in: &initialEnvironment, line: line, column: column,
+          expected: .array(elementType))
+        initialIndex = .collectionCount(outerCollection, .array)
+        termination = .binary("<", .variable(indexParameter), .integer(1))
+        nextIndex = .binary("-", .variable(indexParameter), .integer(1))
+      } else {
+        initialIndex = .integer(1)
+        termination = .binary(
+          ">", .variable(indexParameter),
+          .collectionCount(resolvedCollection, .array))
+        nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      }
       bodyEnvironment.locals[variable] = .subscriptAccess(
         resolvedCollection, .variable(indexParameter))
       bodyEnvironment.localTypes[variable] = elementType
+    case .arrayIndices(let collection):
+      let resolvedCollection = try resolve(
+        collection, in: &bodyEnvironment, line: line, column: column)
+      initialIndex = .integer(0)
+      termination = .binary(
+        ">=", .variable(indexParameter),
+        .collectionCount(resolvedCollection, .array))
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      bodyEnvironment.locals[variable] = .variable(indexParameter)
+      bodyEnvironment.localTypes[variable] = .int
     }
-    _ = loopVariableType
     var ignoredGuards: [SwiftSourceExpr] = []
     try compileStatements(
       body, environment: &bodyEnvironment, allowGuards: false, guards: &ignoredGuards,
@@ -1079,8 +1118,7 @@ public enum SwiftSourceCompiler {
     let definition = SwiftLoopDefinition(
       name: loopName, indexParameter: indexParameter,
       termination: termination.contract(),
-      nextIndex: SwiftSourceExpr.binary(
-        "+", .variable(indexParameter), .integer(1)).contract(),
+      nextIndex: nextIndex.contract(),
       carried: carried)
     environment.loopBuilder.add(definition.rendered())
     let initialArguments =
@@ -1703,6 +1741,64 @@ public enum SwiftSourceCompiler {
         guard environment.localTypes[variable] == nil else {
           throw SwiftSourceError(
             "duplicate local binding '\(variable)'", line: line, column: column)
+        }
+        if case .call("stride", let arguments) = collection,
+          arguments.count == 3
+        {
+          func argument(_ label: String, _ index: Int) -> SwiftSourceExpr {
+            arguments.first(where: { $0.label == label })?.value ?? arguments[index].value
+          }
+          let from = argument("from", 0)
+          let by = argument("by", 2)
+          let through = arguments.contains(where: { $0.label == "through" })
+          let to = argument(through ? "through" : "to", 1)
+          for (expression, role) in [(from, "from"), (to, "to"), (by, "by")] {
+            let type = try expressionType(
+              expression, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: .int)
+            guard type == .int else {
+              throw SwiftSourceError(
+                "stride \(role) must be Int, found \(type.name)", line: line, column: column)
+            }
+          }
+          try compileRecursiveLoop(
+            body: body, variable: variable,
+            source: .stride(from: from, to: to, through: through, by: by),
+            environment: &environment, depth: depth, line: line, column: column)
+          continue
+        }
+        if case .methodCall(let base, "reversed", let arguments) = collection,
+          arguments.isEmpty
+        {
+          let baseType = try expressionType(
+            base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+            structs: environment.structs)
+          guard case .array(let elementType) = baseType else {
+            throw SwiftSourceError(
+              "reversed() requires an array, found \(baseType.name)", line: line, column: column)
+          }
+          try compileRecursiveLoop(
+            body: body, variable: variable,
+            source: .arrayReverse(collection: base, elementType: elementType),
+            environment: &environment, depth: depth, line: line, column: column)
+          continue
+        }
+        if case .member(let base, "indices") = collection {
+          let baseType = try expressionType(
+            base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+            structs: environment.structs)
+          guard case .array = baseType else {
+            throw SwiftSourceError(
+              "indices requires an array, found \(baseType.name)", line: line, column: column)
+          }
+          try compileRecursiveLoop(
+            body: body, variable: variable, source: .arrayIndices(collection: base),
+            environment: &environment, depth: depth, line: line, column: column)
+          continue
         }
         let collectionType = try expressionType(
           collection, stateTypes: environment.stateTypes, localTypes: environment.localTypes,

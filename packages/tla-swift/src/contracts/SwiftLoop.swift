@@ -48,5 +48,9 @@ struct SwiftLoopDefinition {
 
 enum SwiftLoopSource {
   case range(lower: SwiftSourceExpr, upper: SwiftSourceExpr, inclusive: Bool)
+  case stride(
+    from: SwiftSourceExpr, to: SwiftSourceExpr, through: Bool, by: SwiftSourceExpr)
   case array(collection: SwiftSourceExpr, elementType: SwiftSourceType)
+  case arrayReverse(collection: SwiftSourceExpr, elementType: SwiftSourceType)
+  case arrayIndices(collection: SwiftSourceExpr)
 }

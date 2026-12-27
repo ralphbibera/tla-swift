@@ -1024,20 +1024,39 @@ struct SwiftSourceParser {
     }
     advance()
     let lower = try parseExpression()
+    func whereCondition() throws -> SwiftSourceExpr? {
+      guard isKeyword("where") else { return nil }
+      advance()
+      return try parseExpression()
+    }
+    func loopBody(_ condition: SwiftSourceExpr?) throws -> [SwiftSourceStatement] {
+      let body = try parseBlock()
+      if let condition {
+        return [
+          .branch(
+            condition: condition, then: body, otherwise: [], line: keyword.line,
+            column: keyword.column)
+        ]
+      }
+      return body
+    }
     if matchSymbol("...") {
       let upper = try parseExpression()
+      let condition = try whereCondition()
       return .forLoop(
         variable: variable, lower: lower, upper: upper, inclusive: true,
-        body: try parseBlock(), line: keyword.line, column: keyword.column)
+        body: try loopBody(condition), line: keyword.line, column: keyword.column)
     }
     if matchSymbol("..<") {
       let upper = try parseExpression()
+      let condition = try whereCondition()
       return .forLoop(
         variable: variable, lower: lower, upper: upper, inclusive: false,
-        body: try parseBlock(), line: keyword.line, column: keyword.column)
+        body: try loopBody(condition), line: keyword.line, column: keyword.column)
     }
+    let condition = try whereCondition()
     return .forEachLoop(
-      variable: variable, collection: lower, body: try parseBlock(), line: keyword.line,
+      variable: variable, collection: lower, body: try loopBody(condition), line: keyword.line,
       column: keyword.column)
   }
 
