@@ -1,18 +1,5 @@
 import Foundation
 
-enum TokenKind {
-  case identifier, number, string, symbol, step, separator, moduleEnd, endOfFile
-}
-
-struct Token {
-  let kind: TokenKind
-  let text: String
-  let line: Int
-  let column: Int
-  let endLine: Int
-  let endColumn: Int
-}
-
 struct SyntaxError: Error {
   let message: String
   let line: Int
@@ -27,26 +14,10 @@ struct SyntaxError: Error {
   }
 }
 
-private func legacyKind(_ kind: SyntaxTokenKind) -> TokenKind {
-  switch kind {
-  case .identifier: return .identifier
-  case .number, .decimal: return .number
-  case .string: return .string
-  case .operatorToken: return .symbol
-  case .keyword: return .identifier
-  case .step: return .step
-  case .separator: return .separator
-  case .moduleEnd: return .moduleEnd
-  case .end: return .endOfFile
-  }
-}
-
-func tokenizeLegacy(_ source: String) throws -> [Token] {
-  try tokenizeSyntax(source, isTlapm: false).map { token in
-    let newlines = token.text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
-    return Token(
-      kind: legacyKind(token.kind), text: token.text, line: token.line, column: token.column,
-      endLine: token.line + newlines, endColumn: token.endColumn)
+extension String {
+  func replacingLineEndings() -> String {
+    guard contains("\r\n") else { return self }
+    return String(map { $0 == "\r\n" ? "\n" : $0 })
   }
 }
 
@@ -57,13 +28,6 @@ func parseLegacyModules(_ source: String) throws -> [ModuleSyntax] {
     throw SyntaxError(
       message: error.message, line: error.line, column: error.column,
       stackTrace: error.stackTrace)
-  }
-}
-
-extension String {
-  func replacingLineEndings() -> String {
-    guard contains("\r\n") else { return self }
-    return String(map { $0 == "\r\n" ? "\n" : $0 })
   }
 }
 

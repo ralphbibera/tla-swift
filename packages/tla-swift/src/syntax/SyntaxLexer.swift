@@ -729,3 +729,10 @@ func tokenizeSyntax(_ source: String, isTlapm: Bool = false) throws -> [SyntaxTo
   if stored == nil { return try scanTokens(source, isTlapm) }
   return try scanTokens(source, isTlapm)
 }
+
+
+extension SyntaxToken {
+  var endLine: Int {
+    line + text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+  }
+}

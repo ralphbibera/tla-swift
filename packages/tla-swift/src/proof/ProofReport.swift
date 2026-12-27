@@ -1,11 +1,11 @@
 import Foundation
 
 struct ProofSpan {
-  let first: Token
-  let last: Token
+  let first: SyntaxToken
+  let last: SyntaxToken
   var after = false
 
-  init(_ first: Token, _ last: Token? = nil, after: Bool = false) {
+  init(_ first: SyntaxToken, _ last: SyntaxToken? = nil, after: Bool = false) {
     self.first = first
     self.last = last ?? first
     self.after = after
@@ -28,7 +28,7 @@ struct ProofSpan {
 }
 
 struct ProofGap {
-  let theorem: Token
+  let theorem: SyntaxToken
   let span: ProofSpan
   let omitted: Bool
 }

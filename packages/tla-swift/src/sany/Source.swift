@@ -17,7 +17,7 @@ struct SourceRange {
 struct SourceFile {
   let name: String
   let source: String
-  let tokens: [Token]
+  let tokens: [SyntaxToken]
   let lineOffsets: [Int]
 }
 
@@ -25,18 +25,12 @@ private let sourceOpeners: [String: String] = [
   "(": ")", "[": "]", "{": "}", "<<": ">>",
 ]
 
-private func readAtAsIdentifier(_ token: Token) -> Token {
-  guard token.kind == .symbol, token.text == "@" else { return token }
-  return Token(
-    kind: .identifier, text: token.text, line: token.line, column: token.column,
-    endLine: token.endLine, endColumn: token.endColumn)
-}
 
 func createSourceFile(
-  name: String, source: String, sourceTokens: [Token]? = nil
+  name: String, source: String, sourceTokens: [SyntaxToken]? = nil
 ) throws -> SourceFile {
-  let sourceTokens = try sourceTokens ?? tokenizeLegacy(source)
-  let tokens = sourceTokens.filter { $0.kind != .endOfFile }.map(readAtAsIdentifier)
+  let sourceTokens = try sourceTokens ?? tokenizeSyntax(source, isTlapm: false)
+  let tokens = sourceTokens.filter { $0.kind != .end }.map(readAtAsIdentifier)
   let characters = Array(source)
   var lineOffsets = [0, 0]
   for index in 0..<characters.count {
