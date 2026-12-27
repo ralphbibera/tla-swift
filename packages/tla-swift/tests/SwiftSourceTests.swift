@@ -2424,7 +2424,8 @@ final class SwiftSourceTests: XCTestCase {
       }
       let box = Box()
       func run() { box.step() }
-      @invariant func inBounds() -> Bool { return box.x <= 1 && box.y <= 1 }
+      /// @always
+      func inBounds() -> Bool { return box.x <= 1 && box.y <= 1 }
       """
     let (_, status, transcript, _) = try check(source, module: "EarlyReturns")
     XCTAssertEqual(status, 0, transcript)
@@ -2442,7 +2443,8 @@ final class SwiftSourceTests: XCTestCase {
       ]
       let p = Point(x: 1, y: 2)
       func step() { if xs.count < 3 { xs.append(3) } }
-      @invariant func bounded() -> Bool { return xs.count <= 3 && table.count <= 2 }
+      /// @always
+      func bounded() -> Bool { return xs.count <= 3 && table.count <= 2 }
       """
     let (_, status, transcript, _) = try check(source, module: "TrailingCommas")
     XCTAssertEqual(status, 0, transcript)
@@ -2460,7 +2462,8 @@ final class SwiftSourceTests: XCTestCase {
       }
       let counter = Counter()
       func step() { _ = counter.bump() }
-      @invariant func bounded() -> Bool { return counter.n <= 2 }
+      /// @always
+      func bounded() -> Bool { return counter.n <= 2 }
       """
     let (_, status, transcript, _) = try check(source, module: "DiscardResult")
     XCTAssertEqual(status, 0, transcript)
@@ -2479,7 +2482,8 @@ final class SwiftSourceTests: XCTestCase {
       }
       let account = Account()
       func withdrawOne() { guard account.withdraw(1) else { return } }
-      @invariant func noOverdraft() -> Bool { return account.balance >= 0 }
+      /// @always
+      func noOverdraft() -> Bool { return account.balance >= 0 }
       """
     let (_, status, transcript, _) = try check(source, module: "Withdraw")
     XCTAssertEqual(status, 0, transcript)
@@ -2504,7 +2508,8 @@ final class SwiftSourceTests: XCTestCase {
       let clamp = Clamp()
       var seen: Int = 0
       func run() { clamp.apply(); seen = clamp.limit }
-      @invariant func inRange() -> Bool { return seen <= 2 }
+      /// @always
+      func inRange() -> Bool { return seen <= 2 }
       """
     let (_, status, transcript, _) = try check(source, module: "ValueMethod")
     XCTAssertEqual(status, 0, transcript)
@@ -2539,7 +2544,8 @@ final class SwiftSourceTests: XCTestCase {
       func bookSeat(_ i: Int) { row.book(i) }
       func popSeat() { row.pop() }
       func clearRow() { row.clear() }
-      @invariant func bounded() -> Bool { return row.stack.count <= 2 && row.reserved.count <= 2 }
+      /// @always
+      func bounded() -> Bool { return row.stack.count <= 2 && row.reserved.count <= 2 }
       """
     let (_, status, transcript, _) = try check(source, module: "FieldCollections")
     XCTAssertEqual(status, 0, transcript)
@@ -2558,7 +2564,8 @@ final class SwiftSourceTests: XCTestCase {
       }
       let pager = Pager()
       func resetPage() { pager.page = 0 }
-      @invariant func valid() -> Bool {
+      /// @always
+      func valid() -> Bool {
         let slice = pager.current()
         return slice.start == 0
       }
@@ -2568,7 +2575,8 @@ final class SwiftSourceTests: XCTestCase {
 
     let looped = """
       var xs: [Int] = [1, 2]
-      @invariant func unique() -> Bool {
+      /// @always
+      func unique() -> Bool {
         var seen: Set<Int> = []
         for x in xs { if seen.contains(x) { return false }; seen.insert(x) }
         return true
