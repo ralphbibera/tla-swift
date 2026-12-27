@@ -205,38 +205,6 @@ final class CheckOutcome {
   }
 }
 
-/// How a proof obligation ended.
-public enum ProofStatus: String, Sendable, Equatable {
-  case proved
-  case trivial
-  case failed
-  case unsupported
-}
-
-/// One proof obligation from a module and its result.
-public struct ProofObligation: Sendable, Equatable {
-  public let id: Int
-  public let location: String
-  public let text: String
-  public let status: ProofStatus
-  /// The backend that proved the obligation.
-  public let prover: String?
-  /// Why a prover could not prove the obligation.
-  public let reason: String?
-
-  public init(
-    id: Int, location: String, text: String, status: ProofStatus, prover: String? = nil,
-    reason: String? = nil
-  ) {
-    self.id = id
-    self.location = location
-    self.text = text
-    self.status = status
-    self.prover = prover
-    self.reason = reason
-  }
-}
-
 /// The result of checking a module's proofs.
 public struct ProveResult: Sendable, Equatable {
   public let obligations: [ProofObligation]
