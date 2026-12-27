@@ -1091,6 +1091,7 @@ final class Evaluator {
             ? error.fingerprinted([expression.arguments[0].location]) : error
         }
         if !error.isOverriddenCompare,
+          left.isEnumerable || right.isEnumerable || left.isFunctionLike,
           error.message.hasPrefix("Attempted to compare")
             || error.message.hasPrefix("Attempted to check equality")
         {
