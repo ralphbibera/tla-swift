@@ -148,6 +148,17 @@ public enum SwiftProofModule {
         return "[\(fields.joined(separator: ", "))]"
       }
       return nil
+    case .array(let element):
+      guard let elementDomain = domain(of: element, in: program) else { return nil }
+      return "Seq(\(elementDomain))"
+    case .set(let element):
+      guard let elementDomain = domain(of: element, in: program) else { return nil }
+      return "SUBSET \(elementDomain)"
+    case .dictionary(let key, let value):
+      guard let keyDomain = domain(of: key, in: program),
+        let valueDomain = domain(of: value, in: program)
+      else { return nil }
+      return "[\(keyDomain) -> \(valueDomain)]"
     case .tuple(let elements):
       if elements.isEmpty { return "{<<>>}" }
       var domains: [String] = []

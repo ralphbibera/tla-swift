@@ -273,4 +273,55 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("TypeOK == pair \\in Int \\X BOOLEAN"), module)
     XCTAssertTrue(module.contains("flip == pair' = [pair EXCEPT ![2] = (~pair[2])]"), module)
   }
+
+  func testArrayProofModule() throws {
+    let source = """
+      var jobs: [Int] = []
+
+      func add(job: Int) {
+        jobs.append(job)
+      }
+
+      func isShort() -> Bool { return jobs.count <= 3 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "jobs")
+    XCTAssertTrue(module.contains("TypeOK == jobs \\in Seq(Int)"), module)
+    XCTAssertTrue(module.contains("Init == jobs = <<>>"), module)
+    XCTAssertTrue(module.contains("add(job) == jobs' = Append(jobs, job)"), module)
+  }
+
+  func testSetProofModule() throws {
+    let source = """
+      var marks: Set<Int> = [0]
+
+      func add(mark: Int) {
+        marks.insert(mark)
+      }
+
+      func hasZero() -> Bool { return marks.contains(0) }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "marks")
+    XCTAssertTrue(module.contains("TypeOK == marks \\in SUBSET Int"), module)
+    XCTAssertTrue(module.contains("Init == marks = {0}"), module)
+    XCTAssertTrue(module.contains("add(mark) == marks' = (marks \\cup {mark})"), module)
+  }
+
+  func testDictionaryProofModule() throws {
+    let source = """
+      var counts: [String: Int] = ["a": 0]
+
+      func bump(key: String) {
+        counts[key] = 1
+      }
+
+      func hasA() -> Bool { return counts["a"] == 1 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "counts")
+    XCTAssertTrue(module.contains("TypeOK == counts \\in [STRING -> Int]"), module)
+    XCTAssertTrue(
+      module.contains(
+        "Init == counts = [dictionaryKey \\in {\"a\"} |-> IF dictionaryKey = \"a\" THEN 0 ELSE 0]"),
+      module)
+    XCTAssertTrue(module.contains("bump(key) == counts' = [counts EXCEPT ![key] = 1]"), module)
+  }
 }
