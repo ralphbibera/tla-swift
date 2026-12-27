@@ -126,6 +126,15 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Int"), output)
   }
 
+  func testLazyFunctionArityAndReducibleDomainErrors() {
+    let arity = check(
+      "Integers", "ASSUME [x, y \\in Nat |-> x + y][1, 2, 3] = 3", config: "", status: 10)
+    XCTAssertTrue(arity.contains("does not match its formal parameter"), arity)
+    let eager = check(
+      "Integers", "ASSUME DOMAIN [x \\in 1..2 |-> 1 \\div 0] = 1..2", config: "", status: 10)
+    XCTAssertTrue(eager.contains("second argument of \\div is 0"), eager)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

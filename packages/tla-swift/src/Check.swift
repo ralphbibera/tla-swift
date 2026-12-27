@@ -1076,7 +1076,10 @@ final class Checker {
     generatedCount = 0
     evaluator.isTracing = true
     let stackOverflow = !(error is EvaluationError)
-    do { try findInitialStates(forcesChecks: true) } catch { reportTrace(empty: stackOverflow) }
+    do { try findInitialStates(forcesChecks: true) } catch {
+      let noTrace = (error as? EvaluationError)?.message == SetBound.message
+      reportTrace(empty: stackOverflow || noTrace)
+    }
     evaluator.isTracing = false
     if stackOverflow, !entries.isEmpty { generatedCount += 1 }
     reportSummary()
@@ -1361,7 +1364,7 @@ final class Checker {
           TLC threw an unexpected exception.
           This was probably caused by an error in the spec or model.
           See the User Output or TLC Console for clues to what happened.
-          The exception was a java.lang.RuntimeException
+          The exception was a \(error.message == SetBound.message ? "util.WrongInvocationException" : "java.lang.RuntimeException")
           : \(error.message)
           """
         ])
@@ -1465,7 +1468,7 @@ final class Checker {
     do {
       try expand(index, isRepeat: true) { _ in }
     } catch let error as EvaluationError {
-      reportTrace()
+      reportTrace(empty: error.message == SetBound.message)
       if nextPhase, error.isFromModule, error.isCodedEvaluator,
         error.code == Code.moduleCompareValue, error.isAnyCompare
       {

@@ -974,8 +974,10 @@ final class Evaluator {
         guard domain.isEnumerable else {
           throw EvaluationError(domain.nonEnumerableMessage(describedAt: bound.domain!.location.description))
         }
+        if let size = try? domain.size(), size > SetBound.maximum {
+          throw EvaluationError(SetBound.message)
+        }
         if shouldAnalyzeBound(domain) {
-          if try domain.size() > SetBound.maximum { throw EvaluationError(SetBound.message) }
           if !referencesAnySymbol(arguments[0], Set(bound.symbols)) {
             let mapped = try evaluate(arguments[0], context, state, next, control)
             return .set(EnumeratedSet([mapped], isNormalized: false))
@@ -1027,7 +1029,8 @@ final class Evaluator {
     case .powerset: return .powerset(Powerset(try value(0)))
     case .bigUnion: return try value(0).flatten()
     case .domain:
-      let function = try value(0)
+      let function = try evaluate(
+        arguments[0], context, state, next, control.subtracting(.keepsLazy))
       guard function.isFunctionLike else {
         throw EvaluationError(
           "Attempted to apply the operator DOMAIN to a non-function\n(\(function.kindDescription))\n\(location)"

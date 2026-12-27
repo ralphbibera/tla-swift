@@ -188,6 +188,16 @@ final class LambdaFunction {
     return try evaluate(argument, isStrict: true, control: control)!
   }
 
+  private var errorDescription: String {
+    guard let bound = bounds.first, let domain = domains.first else { return "" }
+    let names = bound.symbols.map(\.name)
+    let parameter =
+      (bound.isTuple ? "<<\(names.joined(separator: ", "))>>" : names.first ?? "")
+      + " \\in \(domain)"
+    let body = closure.body.text.isEmpty ? closure.body.location.description : closure.body.text
+    return "[\(parameter) |-> <expression \(body)>]"
+  }
+
   private func evaluate(_ argument: Value, isStrict: Bool, control: Control) throws -> Value? {
     if let converted { return try converted.select(argument) }
     let match = try matchUpdates(argument)
@@ -205,10 +215,10 @@ final class LambdaFunction {
   /// Binds the parameters, or returns nil for an argument outside the domain.
   func bind(_ argument: Value, isStrict: Bool) throws -> Context? {
     var context = context
-    func name() -> String { Value.lambda(self).printed }
+    func name() -> String { errorDescription }
     func mismatch(_ what: String, _ value: Value, isLambda: Bool) -> EvaluationError {
       EvaluationError(
-        "In applying the function\n\(isLambda ? PrettyPrinter.format(lambdaDescription) : name()),\nthe \(what) is:\n\(value.printed)\nwhich does not match its formal parameter.\n"
+        "In applying the function\n\(isLambda ? PrettyPrinter.format(errorDescription) : name()),\nthe \(what) is:\n\(value.printed)\nwhich does not match its formal parameter.\n"
       )
     }
     func bindTuple(_ bound: Bound, _ value: Value, _ what: String) throws {
@@ -234,6 +244,9 @@ final class LambdaFunction {
       return context
     }
     guard let tuple = try argument.toTuple() else {
+      throw mismatch("argument list", argument, isLambda: false)
+    }
+    guard tuple.elements.count == parameterCount else {
       throw mismatch("argument list", argument, isLambda: false)
     }
     var position = 0
