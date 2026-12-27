@@ -1226,8 +1226,9 @@ final class Evaluator {
         throw error.fingerprinted([arguments[0].location])
       }
     case .functionApply:
-      let function = try evaluate(
-        arguments[0], context, state, next, control.union(.keepsLazy))
+      let targetControl =
+        arguments[0].operation == .record ? control : control.union(.keepsLazy)
+      let function = try evaluate(arguments[0], context, state, next, targetControl)
       guard function.isFunctionLike else {
         throw EvaluationError(
           "A non-function (\(function.kindDescription)) was applied as a function.\n\(location)")
@@ -1272,7 +1273,9 @@ final class Evaluator {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)
       }
-      if domains.allSatisfy(\.isReducible), canEagerlyConvert(domains) {
+      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
+        canEagerlyConvert(domains)
+      {
         return .function(try lambda.convertFingerprinted())
       }
       if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
