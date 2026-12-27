@@ -452,7 +452,11 @@ private final class FastFunctionApply: FastNode {
   }
 
   override func evaluate(_ frame: FastFrame) throws -> Value {
+    let saveControl = frame.control
+    frame.control.insert(.keepsLazy)
+    defer { frame.control = saveControl }
     let target = try function.evaluate(frame)
+    frame.control = saveControl
     let key = try argument.evaluate(frame)
     guard let result = try? target.apply(key, control: frame.control) else { throw FastFallback() }
     return result
@@ -537,6 +541,14 @@ private final class FastBinaryValue: FastNode {
     let leftValue = try left.evaluate(frame)
     let rightValue = try right.evaluate(frame)
     do {
+      if !frame.control.contains(.keepsLazy) {
+        var checkIntervals = kind != .union
+        if !checkIntervals { checkIntervals = try !leftValue.isEmptySet() }
+        if checkIntervals {
+          try leftValue.checkIntervalSize()
+          try rightValue.checkIntervalSize()
+        }
+      }
       switch kind {
       case .isIn: return .bool(try rightValue.contains(leftValue))
       case .isNotIn: return .bool(try !rightValue.contains(leftValue))

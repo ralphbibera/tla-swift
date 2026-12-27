@@ -811,17 +811,23 @@ final class Evaluator {
   @discardableResult
   func forEachContext(
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
-    _ control: Control, _ body: (Context?) throws -> Bool
+    _ control: Control, _ body: (Context?) throws -> Bool,
+    domains supplied: [Value]? = nil
   ) throws -> Bool {
     var domains: [Value] = []
     var elementLists: [[Value]?] = []
     domains.reserveCapacity(expression.bounds.count)
     elementLists.reserveCapacity(expression.bounds.count)
-    for bound in expression.bounds {
-      let domain = try evaluate(bound.domain!, context, state, next, control)
-      guard domain.isEnumerable else {
-        throw EvaluationError(
-          domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
+    for (index, bound) in expression.bounds.enumerated() {
+      let domain: Value
+      if let supplied {
+        domain = supplied[index]
+      } else {
+        domain = try evaluate(bound.domain!, context, state, next, control)
+        guard domain.isEnumerable else {
+          throw EvaluationError(
+            domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
+        }
       }
       domains.append(domain)
       if case .interval(let interval) = domain {
@@ -1028,10 +1034,7 @@ final class Evaluator {
           try domain.normalizeDeeply()
         }
       } catch let error as EvaluationError {
-        if !error.message.hasPrefix("Attempted to enumerate") {
-          throw error.fingerprinted([location, bound.domain!.location])
-        }
-        throw error
+        throw error.fingerprinted([location, bound.domain!.location])
       }
       var chosen: Value?
       func choose(_ element: Value) throws -> Bool {
@@ -1082,15 +1085,20 @@ final class Evaluator {
     case .boundedExists, .boundedForall:
       let isExists = expression.operation == .boundedExists
       let boundSymbols = Set(expression.bounds.flatMap { $0.symbols })
+      var evaluatedDomains: [Value] = []
+      evaluatedDomains.reserveCapacity(expression.bounds.count)
+      for bound in expression.bounds {
+        let domain = try evaluate(bound.domain!, context, state, next, control)
+        guard domain.isEnumerable else {
+          throw EvaluationError(
+            domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
+        }
+        evaluatedDomains.append(domain)
+      }
       if !referencesAnySymbol(arguments[0], boundSymbols) {
         var hasEmpty = false
         var hasLargeInterval = false
-        for bound in expression.bounds {
-          let domain = try evaluate(bound.domain!, context, state, next, control)
-          guard domain.isEnumerable else {
-            throw EvaluationError(
-              domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
-          }
+        for domain in evaluatedDomains {
           if case .interval(let interval) = domain {
             _ = try interval.size()
             if interval.low > interval.high { hasEmpty = true }
@@ -1112,11 +1120,11 @@ final class Evaluator {
         }
       }
       let description = expression.booleanErrorMessageDescription
-      let isExhausted = try forEachContext(expression, context, state, next, control) {
-        try evaluateBoolean(arguments[0], $0, state, next, control) { _ in
+      let isExhausted = try forEachContext(
+        expression, context, state, next, control,
+        { try evaluateBoolean(arguments[0], $0, state, next, control) { _ in
           EvaluationError(Code.expectedValue, ["boolean", description])
-        } != isExists
-      }
+        } != isExists }, domains: evaluatedDomains)
       return .bool(isExhausted != isExists)
     case .caseOf:
       for index in stride(from: 0, to: arguments.count, by: 2) {
@@ -1431,7 +1439,12 @@ final class Evaluator {
           )
         })
     case .powerset: return .powerset(Powerset(try value(0)))
-    case .bigUnion: return try value(0).flatten()
+    case .bigUnion:
+      let base = try value(0)
+      if !control.contains(.keepsLazy), case .set(let set) = base {
+        for element in set.elements { try element.checkIntervalSize() }
+      }
+      return try base.flatten()
     case .domain:
       let function = try evaluate(
         arguments[0], context, state, next, control.subtracting(.keepsLazy))
@@ -1553,6 +1566,14 @@ final class Evaluator {
         left = value0
         let value1 = try value(1)
         right = value1
+        if !control.contains(.keepsLazy) {
+          var checkIntervals = expression.operation != .union
+          if !checkIntervals { checkIntervals = try !value0.isEmptySet() }
+          if checkIntervals {
+            try value0.checkIntervalSize()
+            try value1.checkIntervalSize()
+          }
+        }
         if expression.operation == .difference {
           let result = try value0.subtract(value1)
           if case .difference(let pair) = result { pair.source = expression.location }

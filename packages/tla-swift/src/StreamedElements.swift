@@ -759,7 +759,15 @@ enum StreamedElements {
         }
         return false
       }
-      let stream = try openElementStream(value)
+      let stream: ElementStream
+      do {
+        stream = try openElementStream(value)
+      } catch let error as EvaluationError where error.isFingerprint {
+        if case .functionSet(let set) = value {
+          throw error.prependingFingerprint(set.source)
+        }
+        throw error
+      }
       while let element = try stream.next() {
         if try visit(element) { return true }
       }
