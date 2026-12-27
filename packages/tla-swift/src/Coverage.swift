@@ -237,6 +237,7 @@ final class CoverageCounterTree {
   private var siteNodes: [ObjectIdentifier: Int] = [:]
   private var relationByExpression: [ObjectIdentifier: Int] = [:]
 
+  var countsCost = true
   var nodeCount: Int { nodes.count }
   var relationCount: Int { relations.count }
 
@@ -321,6 +322,7 @@ final class CoverageCounterTree {
   }
 
   func charge(_ expression: Expression, secondary: Int) {
+    guard countsCost else { return }
     guard let node = node(for: expression) else { return }
     nodes[node].secondary += secondary
   }
@@ -732,4 +734,90 @@ final class Coverage {
     }
     return tree.report(variables: variableReports)
   }
+}
+
+private func coverageDefinitionHead(_ definition: OperatorDefinition) -> Location? {
+  let location = definition.location
+  guard location.beginLine > 0 else { return nil }
+  return Location(
+    module: location.module, beginLine: location.beginLine,
+    beginColumn: location.beginColumn, endLine: location.beginLine,
+    endColumn: location.beginColumn + max(definition.name.count, 1) - 1)
+}
+
+private func coverageRelationLabel(_ name: String, _ definition: OperatorDefinition?) -> String {
+  if let definition {
+    let head = coverageDefinitionHead(definition) ?? definition.location
+    return "\(definition.name) \(head.description)"
+  }
+  return name
+}
+
+private func coverageActionLabel(
+  _ name: String, _ definition: OperatorDefinition?, _ expression: Expression
+) -> String {
+  guard let definition else { return "Action \(expression.location.description)" }
+  let head = coverageDefinitionHead(definition) ?? definition.location
+  let body = definition.body.location
+  if expression.location != body {
+    let location = expression.location
+    return "\(definition.name) \(head.description) (\(location.beginLine) \(location.beginColumn) \(location.endLine) \(location.endColumn))"
+  }
+  return "\(definition.name) \(head.description)"
+}
+
+func registerCoverageRelations(
+  _ specification: Specification, _ coverage: Coverage
+) -> [CoverageKind: [ObjectIdentifier: Int]] {
+  var nodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
+  func add(
+    _ kind: CoverageKind, _ label: String, _ expression: Expression,
+    definition: OperatorDefinition? = nil, predicate: Location? = nil
+  ) {
+    let node = coverage.addRelation(
+      kind: kind, label: label, expression: expression, predicateLocation: predicate)
+    nodes[kind, default: [:]][ObjectIdentifier(expression)] = node
+  }
+  for action in specification.initial {
+    add(
+      .initial,
+      coverageActionLabel(
+        action.definition?.name ?? "Init", action.definition, action.expression),
+      action.expression, definition: action.definition)
+  }
+  for action in specification.actions {
+    add(
+      .next,
+      coverageActionLabel(
+        action.definition?.name ?? "Next", action.definition, action.expression),
+      action.expression, definition: action.definition)
+  }
+  func propertyLabel(_ name: String, _ action: Action) -> String {
+    if let definition = action.definition {
+      return coverageRelationLabel(name, definition)
+    }
+    return "Action \(action.expression.location.description)"
+  }
+  for (name, action) in specification.invariants {
+    add(.invariant, propertyLabel(name, action), action.expression)
+  }
+  for (name, action) in specification.impliedInitials {
+    add(.implied, propertyLabel(name, action), action.expression)
+  }
+  for (name, action) in specification.impliedActions {
+    add(.implied, propertyLabel(name, action), action.expression)
+  }
+  for definition in specification.actionConstraints {
+    add(
+      .constraint,
+      coverageRelationLabel(definition.name, definition), definition.body,
+      definition: definition)
+  }
+  for definition in specification.constraints {
+    add(
+      .constraint,
+      coverageRelationLabel(definition.name, definition), definition.body,
+      definition: definition)
+  }
+  return nodes
 }

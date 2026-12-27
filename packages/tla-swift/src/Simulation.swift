@@ -14,13 +14,15 @@ public struct SimulationOptions {
   public var scheduler: String = "random"
   public var actionStatistics: ActionStatistics? = nil
   public var mode: String = "simulate"
+  public var coverage: Int? = nil
 
   public init(
     seed: Int64 = 0, traceDepth: Int = 100, traceLimit: Int = Int.max, aril: Int = 0,
     checksDeadlock: Bool = true, continuesAfterViolation: Bool = false,
     behaviorFile: String? = nil, constantPostconditions: [String] = [],
     diffTrace: Bool = false, scheduler: String = "random",
-    actionStatistics: ActionStatistics? = nil, mode: String = "simulate"
+    actionStatistics: ActionStatistics? = nil, mode: String = "simulate",
+    coverage: Int? = nil
   ) {
     self.seed = seed
     self.traceDepth = traceDepth
@@ -34,6 +36,7 @@ public struct SimulationOptions {
     self.scheduler = scheduler
     self.actionStatistics = actionStatistics
     self.mode = mode
+    self.coverage = coverage
   }
 }
 
@@ -201,6 +204,8 @@ final class Simulator {
   private var initActionCount = 0
   private var actionFlowStats: [Double] = []
   private let scheduler: SimulationScheduler
+  private let coverage: Coverage?
+  private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
   init(_ specification: Specification, _ options: SimulationOptions, _ reporter: Reporter) {
     self.specification = specification
@@ -250,6 +255,19 @@ final class Simulator {
     session.simulationLevelMean = 0
     session.simulationLevelVariance = 0
     session.counterexampleRecord = nil
+    if options.coverage != nil {
+      let coverage = Coverage(module: specification.module)
+      self.coverage = coverage
+      evaluator.coverage = coverage
+      coverage.tree.countsCost = false
+      coverageNodes = registerCoverageRelations(specification, coverage)
+    } else {
+      coverage = nil
+    }
+  }
+
+  private func coverageNode(_ kind: CoverageKind, _ expression: Expression) -> Int? {
+    coverageNodes[kind]?[ObjectIdentifier(expression)]
   }
 
   func run() -> SimulationResult {
@@ -578,6 +596,11 @@ final class Simulator {
         if initials.count == SetBound.value { throw TooManyPossibleStatesError() }
         self.statistics.generatedStates += 1
         CheckSession.current.generated = self.statistics.generatedStates
+        if let coverage = self.coverage, let action = self.specification.initial.first,
+          let node = self.coverageNode(.initial, action.expression)
+        {
+          coverage.tree.add(primary: 1, to: node)
+        }
         guard state.isComplete else {
           failure = SimulationFailure(
             code: Code.stateNotCompletelySpecifiedInitial,
@@ -606,6 +629,9 @@ final class Simulator {
             }
           }
           for (name, property) in self.specification.impliedInitials {
+            let savedCoverage = self.evaluator.coverage
+            self.evaluator.coverage = nil
+            defer { self.evaluator.coverage = savedCoverage }
             guard try self.holds(property, state) else {
               failure = SimulationFailure(
                 code: Code.propertyViolatedInitial,
@@ -929,6 +955,12 @@ final class Simulator {
           try evaluator.forEachSuccessor(of: currentState, action, generator: generator) { state in
             CheckSession.current.currentAction = action
             CheckSession.current.level = currentLevel + 1
+            if let coverage = self.coverage,
+              let node = self.coverageNode(.next, action.expression)
+            {
+              coverage.tree.add(primary: 1, to: node)
+              coverage.tree.add(secondary: 1, to: node)
+            }
             guard state.isComplete else {
               failure = SimulationFailure(
                 code: Code.stateNotCompletelySpecifiedNext,
@@ -1207,8 +1239,17 @@ final class Simulator {
     }
   }
 
+  private func reportCoverage() {
+    guard let coverage else { return }
+    let report = coverage.report(variableOrder: Array(specification.module.variables.indices))
+    let formatter = CoverageOutputFormatter(timestamp: Reporter.timestamp)
+    formatter.write(report, to: reporter)
+    formatter.write(report, to: reporter)
+  }
+
   private func reportSummary(progress: Int? = nil) {
     writeActionFlowGraph()
+    reportCoverage()
     if reporter.isToolMode { reportProgress(number: progress ?? statistics.traces) }
     reporter.report(
       Code.statsSimu, .none,

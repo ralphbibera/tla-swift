@@ -2845,7 +2845,8 @@ public enum ModelChecker {
           continuesAfterViolation: options.continuesAfterViolation,
           behaviorFile: options.simulationFile,
           diffTrace: options.diffTrace, scheduler: options.simulationScheduler,
-          actionStatistics: options.simulationActionStatistics, mode: options.simulationMode)
+          actionStatistics: options.simulationActionStatistics, mode: options.simulationMode,
+          coverage: options.coverage)
         for name in config.names["POSTCONDITION"] ?? [] {
           if let symbol = specification.module.symbols.first(where: { $0.name == name }),
             case .value = symbol.replacement
