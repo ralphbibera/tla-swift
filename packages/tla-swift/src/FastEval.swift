@@ -6,6 +6,7 @@ final class FastFrame {
   var state: State?
   var next: State?
   var control: Control = []
+  var slots: [Value] = []
 }
 
 class FastNode {
@@ -30,6 +31,36 @@ private final class FastVariable: FastNode {
       throw FastFallback()
     }
     return value
+  }
+}
+
+private final class FastSlot: FastNode {
+  let index: Int
+
+  init(_ index: Int) { self.index = index }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    guard index < frame.slots.count else { throw FastFallback() }
+    return frame.slots[index]
+  }
+}
+
+private final class FastCall: FastNode {
+  let slotIndices: [Int]
+  let arguments: [FastNode]
+  let body: FastNode
+
+  init(_ slotIndices: [Int], _ arguments: [FastNode], _ body: FastNode) {
+    self.slotIndices = slotIndices
+    self.arguments = arguments
+    self.body = body
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    for (slot, argument) in zip(slotIndices, arguments) {
+      frame.slots[slot] = try argument.evaluate(frame)
+    }
+    return try body.evaluate(frame)
   }
 }
 
@@ -214,22 +245,31 @@ enum FastCompilation {
 
 final class FastProgram {
   private let root: FastNode
+  let slotCount: Int
 
-  fileprivate init(_ root: FastNode) { self.root = root }
+  fileprivate init(_ root: FastNode, slotCount: Int) {
+    self.root = root
+    self.slotCount = slotCount
+  }
 
   func evaluate(_ frame: FastFrame) throws -> Value {
-    try root.evaluate(frame)
+    if frame.slots.count < slotCount {
+      frame.slots = Array(repeating: .bool(false), count: slotCount)
+    }
+    return try root.evaluate(frame)
   }
 }
 
 final class FastCompiler {
   private var budget = 256
   private var active: Set<ObjectIdentifier> = []
+  private var parameterSlots: [ObjectIdentifier: Int] = [:]
+  private var slotCount = 0
 
   static func compile(_ expression: Expression) -> FastProgram? {
     let compiler = FastCompiler()
     guard let node = compiler.compileNode(expression) else { return nil }
-    return FastProgram(node)
+    return FastProgram(node, slotCount: compiler.slotCount)
   }
 
   private func compileNode(_ expression: Expression) -> FastNode? {
@@ -291,18 +331,41 @@ final class FastCompiler {
       return compileBuiltin(expression, symbol, definition)
     }
     if let definition = symbol.definition {
-      guard symbol.kind == .definition, symbol.arity == 0, !definition.isRecursive,
-        definition.parameters.isEmpty, definition.builtin == nil,
+      guard symbol.kind == .definition, !definition.isRecursive, definition.builtin == nil,
         symbol.name != "Trace", symbol.name != "AssertError", symbol.name != "TLCCache",
         symbol.name != "TLCEvalDefinition", symbol.name != "TLCDefer",
         symbol.name != "TLCEval", symbol.name != "TLCGet", symbol.name != "TLCSet",
-        definition.module != "TLCExt", definition.module != "TLC"
+        definition.module != "TLCExt", definition.module != "TLC",
+        definition.parameters.count == expression.arguments.count,
+        definition.parameters.allSatisfy({ $0.arity == 0 })
       else { return nil }
       let key = ObjectIdentifier(definition)
       guard !active.contains(key) else { return nil }
       active.insert(key)
       defer { active.remove(key) }
-      return compileNode(definition.body)
+      if definition.parameters.isEmpty { return compileNode(definition.body) }
+      var arguments: [FastNode] = []
+      for argument in expression.arguments {
+        guard let compiled = compileNode(argument) else { return nil }
+        arguments.append(compiled)
+      }
+      var slots: [Int] = []
+      var saved: [(ObjectIdentifier, Int?)] = []
+      for parameter in definition.parameters {
+        let key = ObjectIdentifier(parameter)
+        saved.append((key, parameterSlots[key]))
+        parameterSlots[key] = slotCount
+        slots.append(slotCount)
+        slotCount += 1
+      }
+      let body = compileNode(definition.body)
+      for (key, previous) in saved { parameterSlots[key] = previous }
+      guard let body else { return nil }
+      return FastCall(slots, arguments, body)
+    }
+    if symbol.kind == .parameter, symbol.arity == 0 {
+      guard let index = parameterSlots[ObjectIdentifier(symbol)] else { return nil }
+      return FastSlot(index)
     }
     guard symbol.kind == .variable, symbol.arity == 0, symbol.index >= 0 else { return nil }
     return FastVariable(symbol.index)
