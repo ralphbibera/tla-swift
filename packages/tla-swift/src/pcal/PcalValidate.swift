@@ -73,8 +73,11 @@ private func pcalFirstSubstring(_ chars: [Character], _ needle: String) -> Int? 
   let target = Array(needle)
   if target.isEmpty { return 0 }
   if chars.count < target.count { return nil }
-  for index in 0...(chars.count - target.count) {
-    if Array(chars[index..<(index + target.count)]) == target { return index }
+  let last = chars.count - target.count
+  for index in 0...last where chars[index] == target[0] {
+    var offset = 1
+    while offset < target.count, chars[index + offset] == target[offset] { offset += 1 }
+    if offset == target.count { return index }
   }
   return nil
 }
@@ -128,18 +131,36 @@ private func isIdChar(_ char: Character) -> Bool {
 private func findToken(_ lines: [String], _ location: PcalSearchLocation, _ token: String) -> Bool {
   let tokenChars = Array(token)
   while location.line < lines.count {
-    let line = gotoNextNonSpace(lines, location)
-    let chars = Array(line)
-    if location.column + tokenChars.count <= chars.count
-      && Array(chars[location.column..<(location.column + tokenChars.count)]) == tokenChars
-    {
-      let end = location.column + tokenChars.count
-      if end >= chars.count || !(chars[end].isLetter || chars[end] == "_") {
-        location.column = getNextDelimiter(line, end, " ")
-        return true
+    let chars = Array(lines[location.line])
+    while location.column < chars.count {
+      while location.column < chars.count && chars[location.column] == " " {
+        location.column += 1
+      }
+      if location.column >= chars.count { break }
+      if location.column + tokenChars.count <= chars.count {
+        var matched = true
+        for offset in 0..<tokenChars.count
+        where chars[location.column + offset] != tokenChars[offset] {
+          matched = false
+          break
+        }
+        if matched {
+          let end = location.column + tokenChars.count
+          if end >= chars.count || !(chars[end].isLetter || chars[end] == "_") {
+            location.column = end
+            while location.column < chars.count && chars[location.column] != " " {
+              location.column += 1
+            }
+            return true
+          }
+        }
+      }
+      while location.column < chars.count && chars[location.column] != " " {
+        location.column += 1
       }
     }
-    location.column = getNextDelimiter(line, location.column, " ")
+    location.line += 1
+    location.column = 0
   }
   return false
 }
