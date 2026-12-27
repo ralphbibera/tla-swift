@@ -381,4 +381,26 @@ enum Gzip {
       }
     }
   }
+
+  static func inflateRaw(_ bytes: [UInt8]) throws -> [UInt8] {
+    var reader = BitReader(bytes)
+    var output: [UInt8] = []
+    var isFinal = false
+    while !isFinal {
+      isFinal = try reader.readBit() == 1
+      let type = try reader.readBits(2)
+      switch type {
+      case 0: try readStoredBlock(&reader, output: &output)
+      case 1:
+        try readHuffmanBlock(
+          &reader, output: &output, literal: fixedLiteral, distance: fixedDistance)
+      case 2:
+        let trees = try readDynamicTrees(&reader)
+        try readHuffmanBlock(
+          &reader, output: &output, literal: trees.literal, distance: trees.distance)
+      default: throw GzipError(message: "invalid block type")
+      }
+    }
+    return output
+  }
 }
