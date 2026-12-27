@@ -223,4 +223,29 @@ final class TypedTierTests: XCTestCase {
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(code, 0)
   }
+
+  func testInitialSetEnumerationAndUnchanged() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLES active, tpos
+      Init == /\\ active \\in [0..1 -> BOOLEAN]
+              /\\ tpos \\in 0..1
+      Next == /\\ active' = [active EXCEPT ![0] = ~active[0]]
+              /\\ UNCHANGED tpos
+      vars == <<active, tpos>>
+      Spec == Init /\\ [][Next]_vars
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 0)
+    XCTAssertTrue(output.contains("16 states generated, 8 distinct states found"), output)
+  }
 }
