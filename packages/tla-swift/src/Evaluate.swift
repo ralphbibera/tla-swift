@@ -517,6 +517,7 @@ final class Evaluator {
       }
       return value
     } catch let error as EvaluationError {
+      dropLastTrace(expression.location)
       if error.code == Code.general && error.parameters == nil { throw error }
       throw overriddenError(method, error)
     }
