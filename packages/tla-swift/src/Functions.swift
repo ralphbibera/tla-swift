@@ -35,24 +35,123 @@ final class FunctionValue {
   /// The domain when it is an interval, in which case `domain` is empty.
   let interval: Interval?
   // Mutated only while normalizing, before this value is shared.
-  @exclusivity(unchecked) private(set) var domain: [Value]
   // Mutated only while normalizing, before this value is shared.
-  @exclusivity(unchecked) private(set) var values: [Value]
+  @exclusivity(unchecked) private var storedDomain: [Value]
   // Mutated only while normalizing, before this value is shared.
-  @exclusivity(unchecked) private(set) var isNormalized: Bool
+  @exclusivity(unchecked) private var storedValues: [Value]
+  // Mutated only while normalizing, before this value is shared.
+  @exclusivity(unchecked) private var storedIsNormalized: Bool
+  @exclusivity(unchecked) private var overlayBase: FunctionValue?
+  @exclusivity(unchecked) private var overlayRight: FunctionValue?
+
+  var domain: [Value] {
+    materializeOverlay()
+    return storedDomain
+  }
+
+  var values: [Value] {
+    materializeOverlay()
+    return storedValues
+  }
+
+  var isNormalized: Bool {
+    materializeOverlay()
+    return storedIsNormalized
+  }
 
   init(interval: Interval, values: [Value]) {
     self.interval = interval
-    domain = []
-    self.values = values
-    isNormalized = true
+    storedDomain = []
+    storedValues = values
+    storedIsNormalized = true
   }
 
   init(domain: [Value], values: [Value], isNormalized: Bool) {
     interval = nil
-    self.domain = domain
-    self.values = values
-    self.isNormalized = isNormalized
+    storedDomain = domain
+    storedValues = values
+    storedIsNormalized = isNormalized
+  }
+
+  private init(overlay left: FunctionValue, _ right: FunctionValue) {
+    interval = nil
+    storedDomain = []
+    storedValues = []
+    storedIsNormalized = false
+    overlayBase = left
+    overlayRight = right
+  }
+
+  static func combine(_ left: FunctionValue, _ right: FunctionValue) -> FunctionValue? {
+    guard left.interval == nil, right.interval == nil else { return nil }
+    return FunctionValue(overlay: left, right)
+  }
+
+  private func materializeOverlay() {
+    guard let base = overlayBase, let right = overlayRight else { return }
+    var stack: [FunctionValue] = [right, base]
+    var leaves: [FunctionValue] = []
+    while let node = stack.popLast() {
+      if let left = node.overlayBase, let nodeRight = node.overlayRight {
+        stack.append(nodeRight)
+        stack.append(left)
+      } else {
+        leaves.append(node)
+      }
+    }
+    var entries: [(key: Value, value: Value, order: Int)] = []
+    var order = 0
+    for leaf in leaves {
+      leaf.materializeOverlay()
+      let keys = leaf.storedDomain
+      let items = leaf.storedValues
+      for index in 0..<min(keys.count, items.count) {
+        entries.append((keys[index], items[index], order))
+        order += 1
+      }
+    }
+    let rawEntries = entries
+    var isSorted = true
+    entries.sort { left, right in
+      if let comparison = try? left.key.compare(right.key) {
+        return comparison == 0 ? left.order < right.order : comparison < 0
+      }
+      isSorted = false
+      return left.order < right.order
+    }
+    if !isSorted {
+      var keys: [Value] = []
+      var items: [Value] = []
+      for entry in rawEntries {
+        var isDuplicate = false
+        for existing in keys where (try? existing.isEqual(to: entry.key)) == true {
+          isDuplicate = true
+          break
+        }
+        if !isDuplicate {
+          keys.append(entry.key)
+          items.append(entry.value)
+        }
+      }
+      storedDomain = keys
+      storedValues = items
+      storedIsNormalized = isSorted
+    } else {
+      var keys: [Value] = []
+      var items: [Value] = []
+      keys.reserveCapacity(entries.count)
+      items.reserveCapacity(entries.count)
+      for entry in entries {
+        if let last = keys.last, (try? last.compare(entry.key)) == 0 { continue }
+        keys.append(entry.key)
+        items.append(entry.value)
+      }
+      storedDomain = keys
+      storedValues = items
+      storedIsNormalized = true
+    }
+    overlayBase = nil
+    overlayRight = nil
   }
 
   var domainElements: [Value] {
@@ -66,10 +165,11 @@ final class FunctionValue {
   }
 
   func normalize() throws {
-    guard !isNormalized else { return }
+    materializeOverlay()
+    guard !storedIsNormalized else { return }
     var keys: [Value] = []
     var items: [Value] = []
-    for (key, value) in zip(domain, values) {
+    for (key, value) in zip(storedDomain, storedValues) {
       var position = keys.count
       while position > 0 {
         let order = try key.compare(keys[position - 1])
@@ -83,9 +183,9 @@ final class FunctionValue {
       keys.insert(key, at: position)
       items.insert(value, at: position)
     }
-    domain = keys
-    values = items
-    isNormalized = true
+    storedDomain = keys
+    storedValues = items
+    storedIsNormalized = true
   }
 
   func select(_ argument: Value) throws -> Value? {

@@ -724,6 +724,9 @@ enum StandardModules {
         }
         functions.append(function)
       }
+      if let combined = FunctionValue.combine(functions[0], functions[1]) {
+        return .function(combined)
+      }
       var domain = functions[0].domainElements
       var values = functions[0].values
       let first = domain
