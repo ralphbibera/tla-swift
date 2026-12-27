@@ -300,7 +300,7 @@ private final class LiveBehavior {
   }
 
   func isWrittenIfRecorded(_ node: Int) -> Bool {
-    node >= 0 && node < edgeStarts.count && edgeStarts[node] != liveUnwritten
+    isWritten(node)
   }
 
   func nodeSuccessors(_ node: Int) -> ArraySlice<Int> {

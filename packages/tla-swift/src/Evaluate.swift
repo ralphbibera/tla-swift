@@ -103,6 +103,57 @@ final class Evaluator {
     return result
   }
 
+  func collectVariables(
+    _ expression: Expression, _ context: Context?, into result: inout [Symbol]
+  ) {
+    func add(_ symbol: Symbol) {
+      if !result.contains(where: { $0 === symbol }) { result.append(symbol) }
+    }
+    func visit(_ expression: Expression, _ context: Context?) {
+      switch expression.operation {
+      case .label:
+        return visit(expression.arguments[0], context)
+      case .letIn:
+        return visit(expression.arguments[0], bindDefinitions(expression, context))
+      case .substitution:
+        return visit(
+          expression.arguments[0], bindSubstitutions(expression, context, isCachable: false))
+      default:
+        break
+      }
+      if let symbol = expression.symbol {
+        switch lookup(symbol, context) {
+        case .lazy(let lazy):
+          visit(lazy.expression, lazy.context)
+        case .symbol(let found):
+          if let definition = found.definition {
+            if !definition.isRecursive {
+              visit(
+                definition.body,
+                bindParameters(definition, expression.arguments, context))
+            }
+          } else if found.kind == .variable {
+            add(found)
+          }
+        case nil:
+          if symbol.kind == .variable { add(symbol) }
+        default:
+          break
+        }
+      }
+      for argument in expression.arguments { visit(argument, context) }
+      for bound in expression.bounds {
+        if let domain = bound.domain { visit(domain, context) }
+      }
+      if let other = expression.other { visit(other, context) }
+      for update in expression.updates {
+        for path in update.path { visit(path, context) }
+        visit(update.value, context)
+      }
+    }
+    visit(expression, context)
+  }
+
   /// The variable an expression stands for, directly or through definitions.
   func findVariable(
     _ expression: Expression, _ context: Context?, stopsAtBranch: Bool = false
@@ -1278,10 +1329,13 @@ final class Evaluator {
         throw error.fingerprinted(sources)
       }
     case .prime:
-        let savedLevel = session.level
+      let savedLevel = session.level
       session.level = savedLevel + 1
       defer { session.level = savedLevel }
-      return try evaluate(arguments[0], context, next, nil, control.priming)
+      let primedState =
+        control.contains(.enabled) && state != nil && next != nil
+        ? next!.overlay(on: state!) : next
+      return try evaluate(arguments[0], context, primedState, nil, control.priming)
     case .unchanged: return .bool(try isUnchanged(0))
     case .squareAction, .angleAction:
       let isSquare = expression.operation == .squareAction

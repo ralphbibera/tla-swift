@@ -1379,9 +1379,7 @@ final class Resolver {
           expression.symbol = own
           substitutions.append((symbol, expression))
         } else {
-          guard own.arity == symbol.arity,
-            own.kind != .constant, own.kind != .variable
-          else {
+          guard own.arity == symbol.arity, own.kind != .variable else {
             throw SemanticError(
               message:
                 "An operator must be substituted for symbol '\(symbol.name)', and it must have arity \(symbol.arity).",

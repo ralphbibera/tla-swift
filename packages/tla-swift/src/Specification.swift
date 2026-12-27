@@ -153,14 +153,22 @@ final class Specification {
         }
       }
     }
-    let plain = Set(candidates.filter { root.contains($0.name) })
+    func origin(_ symbol: Symbol) -> Symbol {
+      var current = symbol
+      while let source = current.instanceSource, source !== current { current = source }
+      return current
+    }
+    let plainOrigins = Set(
+      candidates.filter { root.contains($0.name) }.map(origin))
     let all = Set(modules.values.flatMap(\.definitions) + module.constants)
     for symbol in all {
       var source = symbol
-      while !plain.contains(symbol), scoped[source] == nil, let original = source.instanceSource {
+      while scoped[source] == nil, let original = source.instanceSource, original !== source {
         source = original
       }
-      guard let entries = plain.contains(symbol) ? root : scoped[source] else { continue }
+      guard let entries = plainOrigins.contains(origin(symbol)) ? root : scoped[source] else {
+        continue
+      }
       let name = source.name
       let target = entries.targets[name]
       let assignments = target == nil ? entries : root

@@ -225,8 +225,10 @@ private final class Solver {
     case .unchanged: return try solveUnchanged(pending.expression, pending.context, pending.rest)
     case .changed:
       let before = try evaluator.evaluate(pending.expression, pending.context, current, nil, control)
+      let afterState =
+        mode == .enabled && current != nil ? solution.overlay(on: current!) : solution
       let after = try evaluator.evaluate(
-        pending.expression, pending.context, solution, nil, control.priming)
+        pending.expression, pending.context, afterState, nil, control.priming)
       return try before.isEqual(to: after) ? true : proceed(pending.rest)
     }
   }
@@ -630,6 +632,19 @@ private final class Solver {
     _ expression: Expression, _ context: Context?, _ pending: PendingFormula?
   ) throws -> Bool {
     try evaluator.nest(expression.location) {
+      switch expression.operation {
+      case .label:
+        return try solveUnchanged(expression.arguments[0], context, pending)
+      case .letIn:
+        return try solveUnchanged(
+          expression.arguments[0], evaluator.bindDefinitions(expression, context), pending)
+      case .substitution:
+        return try solveUnchanged(
+          expression.arguments[0],
+          evaluator.bindSubstitutions(expression, context, isCachable: false), pending)
+      default:
+        break
+      }
       let hasOperatorArguments =
         expression.operation == .apply && !expression.arguments.isEmpty
       if mode == .enabled || !hasOperatorArguments,
@@ -671,6 +686,21 @@ private final class Solver {
           }
         default: break
         }
+      }
+      if mode == .enabled {
+        var variables: [Symbol] = []
+        evaluator.collectVariables(expression, context, into: &variables)
+        var assigned: [Symbol] = []
+        for variable in variables where solution[variable] == nil {
+          if let value = current?[variable] {
+            solution.assign(value, to: variable)
+            assigned.append(variable)
+          }
+        }
+        defer {
+          for variable in assigned { solution.assign(nil, to: variable) }
+        }
+        return try proceed(pending)
       }
       let before = try evaluator.evaluate(expression, context, current, nil, control)
       let after = try evaluator.evaluate(expression, context, solution, nil, control.priming)

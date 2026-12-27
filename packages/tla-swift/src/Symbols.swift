@@ -266,6 +266,14 @@ final class State {
 
   func copy() -> State { State(values: values) }
 
+  func overlay(on base: State) -> State {
+    var merged = base.values
+    for index in values.indices where values[index] != nil {
+      merged[index] = values[index]
+    }
+    return State(values: merged)
+  }
+
   func assign(_ value: Value?, to variable: Symbol) {
     values[variable.index] = value
     version += 1
