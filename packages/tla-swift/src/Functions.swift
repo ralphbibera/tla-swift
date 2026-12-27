@@ -193,21 +193,34 @@ final class FunctionValue {
   func normalize() throws {
     materializeOverlay()
     guard !storedIsNormalized else { return }
-    var keys: [Value] = []
-    var items: [Value] = []
-    for (key, value) in zip(storedDomain, storedValues) {
-      var position = keys.count
-      while position > 0 {
-        let order = try key.compare(keys[position - 1])
-        if order > 0 { break }
-        if order == 0 {
-          throw EvaluationError(
-            "The value\n\(key)\noccurs multiple times in the function domain.")
+    var keys = storedDomain
+    var items = storedValues
+    if keys.count > 1 {
+      for index in 1..<keys.count {
+        let first = keys[0]
+        let key = keys[index]
+        if try key.compare(first) < 0 {
+          keys[0] = key
+          keys[index] = first
+          items.swapAt(0, index)
         }
-        position -= 1
       }
-      keys.insert(key, at: position)
-      items.insert(value, at: position)
+      for index in 2..<keys.count {
+        let key = keys[index]
+        let value = items[index]
+        var position = index
+        while position > 0, try key.compare(keys[position - 1]) < 0 {
+          keys[position] = keys[position - 1]
+          items[position] = items[position - 1]
+          position -= 1
+        }
+        keys[position] = key
+        items[position] = value
+      }
+      for index in 1..<keys.count where try keys[index - 1].compare(keys[index]) == 0 {
+        throw EvaluationError(
+          "The value\n\(keys[index])\noccurs multiple times in the function domain.")
+      }
     }
     storedDomain = keys
     storedValues = items

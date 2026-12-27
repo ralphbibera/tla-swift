@@ -700,7 +700,7 @@ private final class Solver {
       switch expression.operation {
       case .label:
         return try solveUnchanged(expression.arguments[0], context, pending)
-      case .letIn:
+      case .letIn where mode != .enabled:
         return try solveUnchanged(
           expression.arguments[0], evaluator.bindDefinitions(expression, context), pending)
       case .substitution:

@@ -803,6 +803,10 @@ final class Evaluator {
           definition: definition, closure: Closure(self, definition.body, context, state, next, control)))
     default: break
     }
+    if control.contains(.primed) {
+      throw EvaluationError(
+        Code.stateNotCompletelySpecifiedLive, [symbol.name, expression.location.description])
+    }
     throw EvaluationError(
       Code.configUndefinedOrNoOperator, [symbol.name, expression.location.description])
   }
@@ -1383,7 +1387,15 @@ final class Evaluator {
       }
       return try Value.function(function).apply(.string(name), control: control)
     case .setEnumeration:
-      let set = EnumeratedSet(try arguments.indices.map(value), isNormalized: false)
+      var elements = try arguments.indices.map(value)
+      for index in elements.indices {
+        if case .lambda(let lambda) = elements[index],
+          lambda.domains.allSatisfy(\.isReducible)
+        {
+          elements[index] = .function(try lambda.convertFingerprinted())
+        }
+      }
+      let set = EnumeratedSet(elements, isNormalized: false)
       set.source = expression.location
       return .set(set)
     case .setMap:
