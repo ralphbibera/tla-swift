@@ -70,6 +70,9 @@ enum StandardModules {
     let run = entry.1.run
     return { arguments in
       do {
+        if arguments.count != kinds.count {
+          throw EvaluationError("array is not of length \(kinds.count)")
+        }
         let count = min(kinds.count, arguments.count)
         if count > 0 {
           for index in stride(from: count - 1, through: 0, by: -1)

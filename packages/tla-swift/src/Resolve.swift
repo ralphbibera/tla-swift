@@ -983,7 +983,14 @@ final class Resolver {
             location: target.location))
         continue
       }
-      try resolve(substitution.expression, isOperator: declared.arity > 0)
+      if declared.arity == 0
+        || substitution.expression.operation == .operatorArgument
+        || substitution.expression.operation == .lambda
+        || (substitution.expression.operation == .name
+          && substitution.expression.parts.allSatisfy { $0.arguments.isEmpty })
+      {
+        try resolve(substitution.expression, isOperator: declared.arity > 0)
+      }
       if given[target.name] != nil {
         throw SemanticError(
           message: "Multiple substitutions for symbol '\(target.name)' in substitution.",
