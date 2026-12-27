@@ -4,13 +4,13 @@ import XCTest
 final class ParserPrecedenceTests: XCTestCase {
   private func parseBody(_ expression: String) throws -> TLA.Expression {
     let source = "---- MODULE Probe ----\nV == \(expression)\n====\n"
-    let modules = try Parser.parseFile(source)
-    let definition = modules[0].units.compactMap { unit -> DefinitionSyntax? in
+    let module = syntaxLowerModule(try parseModule(source))
+    let definition = module.units.compactMap { unit -> DefinitionSyntax? in
       if case .definition(let definition) = unit { return definition }
       return nil
     }.first!
     guard case .expression(let body) = definition.body else {
-      throw SyntaxError(message: "Expected expression", line: 1, column: 1)
+      throw SyntaxParseError("Expected expression")
     }
     return body
   }
@@ -43,12 +43,13 @@ final class ParserPrecedenceTests: XCTestCase {
     assertConflict("x ^ -1")
   }
 
-  func testPrecedenceConflictInsideCallRecordsSanyStack() {
+  func testPrecedenceConflictInsideCallIsReported() {
     XCTAssertThrowsError(try parseBody("PrintT(1 & 2 && 3)")) { error in
-      guard let syntaxError = error as? SyntaxError else { return XCTFail("Expected SyntaxError") }
-      XCTAssertEqual(syntaxError.stackTrace.count, 5)
-      XCTAssertTrue(syntaxError.stackTrace[3].hasPrefix("Optional Arguments starting at line "))
-      XCTAssertTrue(syntaxError.stackTrace[4].hasPrefix("Primitive expression starting at line "))
+      guard let parseError = error as? SyntaxParseError else {
+        return XCTFail("Expected SyntaxParseError")
+      }
+      XCTAssertTrue(parseError.message.contains("Precedence conflict between & and &&"))
+      XCTAssertEqual(parseError.line, 2)
     }
   }
 
