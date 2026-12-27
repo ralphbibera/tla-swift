@@ -795,6 +795,11 @@ enum StandardModules {
       "Naturals": getNumbers(module: "Naturals"), "Integers": integers, "Sequences": sequences,
       "FiniteSets": finiteSets, "TLC": toolbox, "Randomization": randomization,
       "AnySet": ["ANY": constant("ANY", .any)], "SequencesExt": sequencesExt,
+      "_Possible": [
+        "_Counts": value("_Counts", 0) { _ in
+          CheckSession.current.namedRegisters["s:_possible"] ?? .emptyTuple
+        }
+      ],
       "TransitiveClosure": transitiveClosure,
       "TLCExt": tlcext,
     ]

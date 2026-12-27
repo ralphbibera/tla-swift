@@ -117,6 +117,15 @@ final class ModuleLoader {
         message: "Circular dependency among modules involving \(name)", location: location)
     }
     defer { loading.remove(name) }
+    if let importer,
+      ["_DotTrace", "_TLAPlusCounterExample", "_TLCActionTrace", "_TLCTESpec", "_TLCTracePlain"]
+        .contains(importer), CommunityModules.names.contains(name)
+    {
+      throw SanyFatalError(
+        location: "In module \(importer)",
+        message:
+          "Cannot find source file for module \(name) imported in module \(importer).")
+    }
     guard let source = readModule(name) else {
       if let syntax = additionalModules[name] {
         let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
