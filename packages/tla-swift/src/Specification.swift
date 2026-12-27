@@ -261,11 +261,28 @@ final class Specification {
   }
 
   private func markMemoizableConstants() {
+    var forcedNames = Set(config.names.values.joined())
+    for override in config.overrides {
+      forcedNames.insert(override.name)
+      forcedNames.insert(override.target)
+    }
     for symbol in module.definitions where symbol.arity == 0 && symbol.replacement == nil {
       guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant,
         !usesCheckerRuntime(definition.body), !callsDynamicBuiltin(definition.body)
       else { continue }
       symbol.isMemoizableConstant = true
+    }
+    for symbol in module.definitions
+    where symbol.isMemoizableConstant && symbol.replacement == nil
+      && forcedNames.contains(symbol.name)
+    {
+      guard let definition = symbol.definition else { continue }
+      let value =
+        definition.builtin != nil
+        ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
+      guard let value, case .bool = value else { continue }
+      try? value.normalizeDeeply()
+      symbol.replacement = .value(value)
     }
   }
 
@@ -879,6 +896,16 @@ final class Specification {
       case .symbol(let found):
         guard let called = found.definition, !called.isRecursive, called.builtin == nil else {
           break
+        }
+        if found.isMemoizableConstant, expression.arguments.isEmpty,
+          let value = try? evaluator.evaluate(called.body), case .bool(let isTrue) = value
+        {
+          try? value.normalizeDeeply()
+          found.replacement = .value(value)
+          guard isTrue else {
+            throw ConfigError(Code.configSpecIsTrivial, found.name)
+          }
+          return .constant(true)
         }
         let extended = evaluator.bindParameters(called, expression.arguments, context)
         if stops(called) { return .formula(called.body, extended, called) }
