@@ -275,8 +275,8 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
             contentsOf: value.split(separator: ":", omittingEmptySubsequences: false).map(String.init))
         }
         if name == "tla-ts.tlc" { state.tlcVersion = value == "1.7.4" ? "1.7.4" : "master" }
+        continue
       }
-      continue
     }
     if flag == "-cp" || flag == "-classpath" || flag == "--class-path" {
       guard let path = take() else { throw reject("Error: missing class path value.") }
