@@ -514,13 +514,14 @@ func processModuleDefinition(
     let qualifiedName = "\(name)!\(def.name)"
     let node: OpDefNode
     if def.defKind == .userDefined {
+      let body: ExprNode? =
+        substs.isEmpty
+        ? def.body
+        : substituteBody(generation, substs, def.body, instanceeModule, location).map {
+          .substIn($0)
+        } ?? def.body
       node = createOpDef(generation, name: qualifiedName, location: location, params: params) { node in
-        if !substs.isEmpty {
-          node.body = substituteBody(
-            generation, substs, def.body, instanceeModule, location).map { .substIn($0) } ?? def.body
-        } else {
-          node.body = def.body
-        }
+        node.body = body
         node.isLocal = instance.isLocal
         node.source = def.source ?? def
         node.preComments = preComments

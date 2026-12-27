@@ -334,6 +334,7 @@ final class SyntaxExpression {
   var argumentsRange: SyntaxSourceRange? = nil
   var argumentRanges: [SyntaxSourceRange?]? = nil
   var hasSubstitutedOperator: Bool? = nil
+  var isParenthesized = false
 
   // Lambda / Label
   var params: [String] = []

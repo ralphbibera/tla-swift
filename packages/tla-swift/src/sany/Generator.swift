@@ -70,6 +70,7 @@ func generateSanySpecification(
   var externalModules: [String: ModuleNode] = [:]
   var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
   var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
+  var currentNullApplicationId = 0
 
   func generateModule(
     _ ast: SyntaxModule,
@@ -84,7 +85,8 @@ func generateSanySpecification(
     parent?.definitions.append(.symbol(.module(currentModule)))
     let generation = ModuleGeneration(
       version: options.version, builtinsByName: builtinsByName, currentModule: currentModule,
-      addError: addError, addWarning: addWarning, nextId: getId)
+      addError: addError, addWarning: addWarning, nextId: getId,
+      nullApplicationId: currentNullApplicationId)
     generation.file = file
     generation.contexts = contexts
     generation.externalModules = externalModules
@@ -95,7 +97,7 @@ func generateSanySpecification(
     generation.generateLet = { expression in generateLet(generation, expression) }
     generation.selectorToNode = createSelectorResolver(SelectorGenerator(
       version: options.version,
-      resolveSymbol: { name in resolveSymbol(contexts, name: name) },
+      resolveSymbol: { name in resolveSymbol(generation.contexts, name: name) },
       resolveSynonym: Operators.canonical,
       generateExpression: { expression in generateExpression(generation, expression) },
       generateArgument: { `operator`, index, argument, location in
@@ -237,6 +239,7 @@ func generateSanySpecification(
     options.onAnalyze?(name)
     var generatedIds: [Int] = []
     for _ in 0..<4 { generatedIds.append(getId()) }
+    currentNullApplicationId = generatedIds[1]
     let context = SanyContext()
     for builtin in builtins.reversed() { addToContext(context, .opDef(builtin)) }
     let file = try! createSourceFile(name: name, source: source.text)

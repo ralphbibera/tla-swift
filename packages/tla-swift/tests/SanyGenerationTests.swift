@@ -27,7 +27,7 @@ final class SanyGenerationTests: XCTestCase {
       nextId: {
         nextId += 1
         return nextId
-      })
+      }, nullApplicationId: 0)
     generation.contexts = [module.context]
     return (generation, messages)
   }

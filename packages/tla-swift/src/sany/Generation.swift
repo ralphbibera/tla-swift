@@ -41,7 +41,6 @@ final class ModuleGeneration {
   var version: String? = nil
   var addError: (SanyMessageLocation, String) -> Void
   var addWarning: (SanyMessageLocation, String) -> Void
-  private var nextId: Int
   let getId: () -> Int
   var builtinsByName: [String: OpDefNode]
   var externalModules: [String: ModuleNode] = [:]
@@ -69,7 +68,8 @@ final class ModuleGeneration {
     currentModule: ModuleNode,
     addError: @escaping (SanyMessageLocation, String) -> Void,
     addWarning: @escaping (SanyMessageLocation, String) -> Void,
-    nextId: @escaping () -> Int
+    nextId: @escaping () -> Int,
+    nullApplicationId: Int
   ) {
     self.version = version
     self.builtinsByName = builtinsByName
@@ -77,8 +77,7 @@ final class ModuleGeneration {
     self.addError = addError
     self.addWarning = addWarning
     self.getId = nextId
-    self.nextId = nextId()
-    self.nullApplicationId = nextId()
+    self.nullApplicationId = nullApplicationId
   }
 }
 

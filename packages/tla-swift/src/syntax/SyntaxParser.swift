@@ -1279,6 +1279,7 @@ final class SyntaxParser {
       let expression = try parseExpression()
       try expect(")")
       parenthesizedRanges[ObjectIdentifier(expression)] = getRange(start)
+      expression.isParenthesized = true
       return expression
     case "[": return try parseBracket(token)
     case "{": return try parseBrace(token)

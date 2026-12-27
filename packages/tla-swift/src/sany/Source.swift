@@ -184,34 +184,31 @@ func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
   let gap = Array(characters[min(start, end)..<end])
   var comments: [String] = []
   var offset = 0
-  func matches(_ text: String) -> Bool {
+  func matches(_ text: String, at position: Int) -> Bool {
     let prefix = Array(text)
-    guard offset + prefix.count <= gap.count else { return false }
-    for (position, character) in prefix.enumerated()
-    where gap[offset + position] != character {
+    guard position + prefix.count <= gap.count else { return false }
+    for (index, character) in prefix.enumerated()
+    where gap[position + index] != character {
       return false
     }
     return true
   }
   while offset < gap.count {
-    if matches("\\*") {
+    if matches("\\*", at: offset) {
       var lineEnd = offset
       while lineEnd < gap.count, gap[lineEnd] != "\n" { lineEnd += 1 }
       let end = lineEnd == gap.count ? gap.count : lineEnd + 1
       comments.append(String(gap[offset..<end]))
       offset = end
-    } else if matches("(*") {
+    } else if matches("(*", at: offset) {
       var depth = 1
       var segmentStart = offset
       var end = offset + 2
       while depth > 0 && end < gap.count {
-        if matches("(*") {
-          depth += 1
-          end += 2
-          comments.append(String(gap[segmentStart..<end]))
-          segmentStart = end
-        } else if matches("*)") {
-          depth -= 1
+        let isOpen = matches("(*", at: end)
+        let isClose = matches("*)", at: end)
+        if isOpen || isClose {
+          depth += isOpen ? 1 : -1
           end += 2
           comments.append(String(gap[segmentStart..<end]))
           segmentStart = end

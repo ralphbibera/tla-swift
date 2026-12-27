@@ -428,6 +428,49 @@ private func generateOtherStep(
   return nil
 }
 
+private struct AtStep {
+  let `operator`: String
+  let at: SyntaxExpression
+  let right: SyntaxExpression
+}
+
+private func getAtSteps(_ steps: [SyntaxProofStep]) -> [ObjectIdentifier: AtStep] {
+  var atSteps: [ObjectIdentifier: AtStep] = [:]
+  var isPreviousInfix = false
+  for step in steps {
+    let body = step.body
+    guard body.kind == .assertion, case .expression(let statement)? = body.statement else {
+      isPreviousInfix = false
+      continue
+    }
+    if body.isSuffices { continue }
+    let infix: (operator: String, operands: [SyntaxExpression])?
+    if statement.isParenthesized {
+      infix = nil
+    } else if statement.kind == .apply && statement.args.count == 2
+      && statement.argumentsRange == nil
+    {
+      infix = (statement.operatorName ?? "", statement.args)
+    } else if (statement.kind == .and || statement.kind == .or)
+      && statement.isBulleted != true
+    {
+      infix = (
+        statement.kind == .and ? "\\land" : "\\lor", statement.operands
+      )
+    } else {
+      infix = nil
+    }
+    if isPreviousInfix, let infix, let left = infix.operands.first,
+      left.kind == .exceptAt, !left.isParenthesized
+    {
+      atSteps[ObjectIdentifier(step)] = AtStep(
+        operator: infix.operator, at: left, right: infix.operands[1])
+    }
+    isPreviousInfix = infix != nil
+  }
+  return atSteps
+}
+
 private func generateProof(
   _ generation: ModuleGeneration, _ proof: SyntaxProof
 ) -> ProofNode {
@@ -436,6 +479,8 @@ private func generateProof(
   let proofContext = SanyContext()
   generation.contexts.append(proofContext)
   var instances: [InstanceNode] = []
+  let atSteps = getAtSteps(proof.steps)
+  var previousRight: ExprOrOpArgNode? = nil
   var steps: [ProofStepNode] = []
   for step in proof.steps {
     let stepSpan = getUnitSpan(file, step.location)
@@ -448,6 +493,7 @@ private func generateProof(
     }
     if step.name != nil { pushLabelScope(generation) }
     let definitionId = step.name == nil ? nil : generation.getId()
+    if step.body.kind != .assertion { previousRight = nil }
     if let other = generateOtherStep(generation, step.body, stepSpan, bodySpan, &instances) {
       if let name = step.name {
         let definition = createOpDef(
@@ -473,6 +519,7 @@ private func generateProof(
     if body.kind == .assertion, let statement = body.statement {
       switch statement {
       case .assumeProve(let assume):
+        previousRight = nil
         if step.name != nil { pushLabelScope(generation) }
         let node = withContext(generation, assumeContext) {
           generateAssumeProve(generation, assume, depth: 1, goal: step.name == nil ? nil : isSuffices)
@@ -487,7 +534,36 @@ private func generateProof(
             operands: [.expr(generateExpression(generation, expression))],
             location: getSpanLocation(file, bodySpan)))))
         } else {
-          stepBody = .expr(.expr(generateExpression(generation, expression)))
+          let atStep = atSteps[ObjectIdentifier(step)]
+          let isAtStep = atStep != nil && previousRight != nil
+          let generated: ExprNode
+          if let atStep, isAtStep, let right = previousRight {
+            let atRight = generateExpression(generation, atStep.right)
+            do {
+              let resolved = try resolveName(
+                generation, name: atStep.operator,
+                location: getLocation(file, expression))
+              let nop = try applyBuiltin(
+                generation, name: "$Nop", operands: [right],
+                location: getLocation(file, atStep.at))
+              generated = .opAppl(
+                createOpAppl(
+                  generation, operator: resolved, operands: [.expr(.opAppl(nop)), .expr(atRight)],
+                  location: getLocation(file, expression)))
+            } catch {
+              generation.addError(
+                messageLocation(getLocation(file, expression)), "\(error)")
+              generated = .opAppl(createNullNode(generation))
+            }
+          } else {
+            generated = generateExpression(generation, expression)
+          }
+          if case .opAppl(let application) = generated, application.operands.count > 1 {
+            previousRight = application.operands[1]
+          } else {
+            previousRight = nil
+          }
+          stepBody = .expr(.expr(generated))
         }
       }
     } else {
