@@ -2433,11 +2433,17 @@ final class TypedTier {
     guard specification.supportsTypedSearch else { return false }
     let safeModules: Set<String> = ["Naturals", "Integers", "Sequences", "FiniteSets"]
     let allowedOperations: Set<Operation> = [
-      .numeral, .string, .apply, .label, .tuple, .record, .recordSelect, .function,
-      .functionApply, .except, .at, .prime, .unchanged, .setEnumeration, .union,
-      .intersection, .difference, .isIn, .isNotIn, .isSubset, .boundedForall,
-      .boundedExists, .boundedChoose, .equal, .notEqual, .implies, .equivalent, .not,
-      .ifThenElse, .and, .conjunctionList, .or, .disjunctionList,
+      .apply, .name, .numeral, .decimal, .string, .at, .lambda, .operatorArgument,
+      .label, .substitution, .tuple, .setEnumeration, .setFilter, .setMap,
+      .setOfFunctions, .setOfRecords, .record, .function, .recursiveFunction,
+      .functionApply, .recordSelect, .except, .product, .ifThenElse, .caseOf,
+      .letIn, .conjunctionList, .disjunctionList, .boundedExists, .boundedForall,
+      .boundedChoose, .unboundedExists, .unboundedForall, .unboundedChoose,
+      .temporalExists, .temporalForall, .squareAction, .angleAction, .weakFairness,
+      .strongFairness, .and, .or, .implies, .equivalent, .not, .equal, .notEqual,
+      .isIn, .isNotIn, .isSubset, .union, .intersection, .difference, .powerset,
+      .bigUnion, .domain, .prime, .unchanged, .always, .eventually, .leadsTo,
+      .guarantees, .compose,
     ]
     var visitedDefinitions = Set<ObjectIdentifier>()
     var safe = true
