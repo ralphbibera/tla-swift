@@ -333,4 +333,15 @@ final class TypedTierTests: XCTestCase {
     XCTAssertEqual(code, 0)
     XCTAssertTrue(output.contains("Model checking completed"), output)
   }
+
+  func testEmptyInitialSetReportsZeroDepth() {
+    let (code, output) = run(
+      """
+      Init == x \\in 2..1 /\\ y = 0
+      Next == UNCHANGED <<x, y>>
+      """, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
+    XCTAssertEqual(code, 0)
+    XCTAssertTrue(output.contains("0 states generated, 0 distinct states found"), output)
+    XCTAssertTrue(output.contains("The depth of the complete state graph search is 0"), output)
+  }
 }

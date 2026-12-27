@@ -2920,7 +2920,7 @@ final class TypedTier {
       }
     }
     let distinct = seenCount
-    let depth = levels.max() ?? 1
+    let depth = count == 0 ? 0 : (levels.max() ?? 1)
     reporter.report(
       Code.success, .none,
       Reporter.successParameters(
