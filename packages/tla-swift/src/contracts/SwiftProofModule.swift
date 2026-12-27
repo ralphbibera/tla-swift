@@ -216,6 +216,19 @@ public enum SwiftProofModule {
     case .string: return "STRING"
     case .named(let name):
       if let declaration = program.enums.first(where: { $0.name == name }) {
+        if declaration.associated.values.contains(where: { !$0.isEmpty }) {
+          var caseTypes: [String] = []
+          for caseName in declaration.cases {
+            let fields = declaration.associated[caseName] ?? []
+            var parts = ["tag: {\"\(caseName)\"}"]
+            for (index, field) in fields.enumerated() {
+              guard let fieldDomain = domain(of: field.type, in: program) else { return nil }
+              parts.append("\(field.label ?? "value\(index)"): \(fieldDomain)")
+            }
+            caseTypes.append("[\(parts.joined(separator: ", "))]")
+          }
+          return "(\(caseTypes.joined(separator: " \\cup ")))"
+        }
         if declaration.isSymmetric {
           return "{\(declaration.cases.joined(separator: ", "))}"
         }

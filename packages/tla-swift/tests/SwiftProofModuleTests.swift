@@ -550,6 +550,161 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(badResult.stderr.contains("[ERROR]: 2/22 obligations failed."), badResult.stderr)
   }
 
+  func testAssociatedEnumProofModule() throws {
+    let source = """
+      enum Phase {
+        case idle
+        case retrying(attempts: Int)
+        case done
+      }
+
+      var phase: Phase = .retrying(attempts: 1)
+      var count: Int = 0
+
+      func step() {
+        if count < 1 { count += 1 }
+      }
+
+      func atMostOne() -> Bool { return count <= 1 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "phase")
+    XCTAssertTrue(
+      module.contains(
+        "TypeOK == /\\ phase \\in ([tag: {\"idle\"}] \\cup [tag: {\"retrying\"}, attempts: Int] \\cup [tag: {\"done\"}])"),
+      module)
+  }
+
+  func testFeatureProofsWithEngine() throws {
+    try requireTLAPMSolvers()
+    let associated = """
+      enum Phase {
+        case idle
+        case retrying(attempts: Int)
+        case done
+      }
+
+      var phase: Phase = .idle
+      var count: Int = 0
+
+      func begin() {
+        if count < 1 {
+          count += 1
+          phase = .retrying(attempts: count)
+        }
+      }
+
+      func finish() {
+        phase = .done
+      }
+
+      func atMostOne() -> Bool { return count <= 1 }
+      """
+    let protocolSource = """
+      protocol Counted {
+        var count: Int { get set }
+      }
+
+      struct Piece: Counted {
+        var count: Int = 0
+      }
+
+      var piece: Piece = Piece(count: 0)
+
+      func bump() {
+        piece.count += 1
+      }
+
+      func nonNegative() -> Bool { return piece.count >= 0 }
+      """
+    let closuresSource = """
+      var values: [Int] = [1, 2, 3]
+      var mapped: Bool = true
+      var filtered: Bool = true
+      var all: Bool = true
+      var contains: Bool = true
+
+      func check() {
+        mapped = values.map { $0 * 2 }.count == 3
+        filtered = values.filter { $0 > 1 }.count == 2
+        all = values.allSatisfy { $0 > 0 }
+        contains = values.contains { $0 == 2 }
+      }
+
+      func mappedBool() -> Bool { return mapped || !mapped }
+      func filteredBool() -> Bool { return filtered || !filtered }
+      func allBool() -> Bool { return all || !all }
+      func containsBool() -> Bool { return contains || !contains }
+      """
+    for (name, source, total) in [
+      ("associated", associated, 19), ("protocol", protocolSource, 16),
+      ("closures", closuresSource, 25),
+    ] {
+      let file = directory.appendingPathComponent("\(name).swift")
+      try source.write(to: file, atomically: true, encoding: .utf8)
+      let result = run([
+        "--strict", "--toolbox", "0", "0", "--threads", "1", "--cache-dir", ".cache",
+        "\(name).swift",
+      ])
+      XCTAssertEqual(result.status, 0, result.stderr)
+      XCTAssertTrue(
+        result.stderr.contains("[INFO]: All \(total) obligations proved."), result.stderr)
+    }
+  }
+
+  func testGenericStateTypeIsRefusedWithLocation() throws {
+    let source = """
+      struct Box<T> {
+        var value: T
+      }
+
+      var box: Box<Int> = Box<Int>(value: 1)
+
+      func increment() {
+        if box.value < 2 { box.value += 1 }
+      }
+
+      func atMostTwo() -> Bool { return box.value <= 2 }
+      """
+    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "box")) {
+      error in
+      guard let sourceError = error as? SwiftSourceError else {
+        return XCTFail("expected SwiftSourceError, got \(error)")
+      }
+      XCTAssertTrue(
+        sourceError.message.contains("tla-swift can't prove a state variable of type Box<Int> yet"),
+        sourceError.message)
+      XCTAssertEqual(sourceError.line, 5)
+    }
+  }
+
+  func testEarlyReturnHelperIsRefusedWithLocation() throws {
+    let source = """
+      var count: Int = 0
+
+      private func next(_ value: Int) -> Int {
+        guard value < 10 else { return value }
+        return value + 1
+      }
+
+      func increment() {
+        count = next(count)
+      }
+
+      func atMostTen() -> Bool { return count <= 10 }
+      """
+    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "count")) {
+      error in
+      guard let sourceError = error as? SwiftSourceError else {
+        return XCTFail("expected SwiftSourceError, got \(error)")
+      }
+      XCTAssertTrue(
+        sourceError.message.contains(
+          "helper 'next' must consist of local let bindings and a return expression"),
+        sourceError.message)
+      XCTAssertEqual(sourceError.line, 3)
+    }
+  }
+
   func testForInLoopSummaries() throws {
     let countSource = """
       var count = 0
