@@ -184,6 +184,19 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(multi.contains("Attempted to check equality of integer 2 with non-integer:"), multi)
   }
 
+  func testSetEmptinessNormalizesMixedSets() {
+    let equality = check("Integers", #"ASSUME {} = {1, "a"}"#, config: "", status: 10)
+    XCTAssertTrue(equality.contains("Attempted to compare string \"a\" with non-string:"), equality)
+    let quantifier = check("Integers", #"ASSUME \E e \in {1, "a"} : TRUE"#, config: "", status: 10)
+    XCTAssertTrue(quantifier.contains("Attempted to compare string \"a\" with non-string:"), quantifier)
+  }
+
+  func testNonEnumerableQuantifierBoundPrintsItsValue() {
+    let output = check("Integers", "ASSUME \\E e \\in 1 : TRUE", config: "", status: 10)
+    XCTAssertTrue(
+      output.contains("TLC encountered a non-enumerable quantifier bound\n1.\n1"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

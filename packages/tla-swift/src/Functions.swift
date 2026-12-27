@@ -211,6 +211,11 @@ final class LambdaFunction {
         "In applying the function\n\(name()),\nthe \(what) is:\n\(value.printed)\nwhich does not match its formal parameter.\n"
       )
     }
+    func contains(_ domain: Value, _ element: Value) throws -> Bool {
+      guard case .set(let set) = domain else { return try domain.contains(element) }
+      for candidate in set.elements where try candidate.isEqual(to: element) { return true }
+      return false
+    }
     func bindTuple(_ bound: Bound, _ value: Value, _ what: String) throws {
       guard let tuple = try value.toTuple(), tuple.elements.count == bound.symbols.count else {
         throw mismatch(what, value)
@@ -220,7 +225,7 @@ final class LambdaFunction {
       }
     }
     if parameterCount == 1 {
-      guard try domains[0].contains(argument) else {
+      guard try contains(domains[0], argument) else {
         guard isStrict else { return nil }
         throw EvaluationError(
           "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain."
@@ -248,7 +253,7 @@ final class LambdaFunction {
         }
         let element = tuple.elements[position]
         position += 1
-        guard try domain.contains(element) else {
+        guard try contains(domain, element) else {
           guard isStrict else { return nil }
           let domainText = bound.isTuple ? "its domain" : "the function's domain \(self.domain)"
           throw EvaluationError(

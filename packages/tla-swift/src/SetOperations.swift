@@ -60,17 +60,15 @@ final class EnumeratedSet {
 
   func contains(_ element: Value) throws -> Bool {
     if isNormalized {
-      do {
-        var low = 0
-        var high = elements.count
-        while low < high {
-          let middle = low + (high - low) / 2
-          let order = try elements[middle].compare(element)
-          if order == 0 { return true }
-          if order < 0 { low = middle + 1 } else { high = middle }
-        }
-        return false
-      } catch is EvaluationError {}
+      var low = 0
+      var high = elements.count
+      while low < high {
+        let middle = low + (high - low) / 2
+        let order = try element.compare(elements[middle])
+        if order == 0 { return true }
+        if order < 0 { high = middle } else { low = middle + 1 }
+      }
+      return false
     }
     for candidate in elements where try candidate.isEqual(to: element) { return true }
     return false
@@ -722,7 +720,9 @@ extension Value {
 
   func isEmptySet() throws -> Bool {
     switch self {
-    case .set(let set): return set.elements.isEmpty
+    case .set(let set):
+      try set.normalize()
+      return set.elements.isEmpty
     case .interval(let interval): return interval.isEmpty
     case .functionSet(let set):
       return try !set.domain.isEmptySet() && set.range.isEmptySet()
