@@ -1466,6 +1466,32 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "CompositeStateFails").1, 12)
   }
 
+  func testOptionalStringNilCollisionCheck() throws {
+    let passing = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNamed() -> Bool { return name != nil }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "NilStringPass")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNil() -> Bool { return name == nil }
+      """
+    let (_, failStatus, failTranscript, _) = try check(failing, module: "NilStringFail")
+    XCTAssertEqual(failStatus, 12, failTranscript)
+  }
+
   func testCollectionState() throws {
     let passing = """
       var xs: [Bool] = [true]

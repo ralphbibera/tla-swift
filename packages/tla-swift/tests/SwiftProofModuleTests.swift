@@ -485,6 +485,71 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("hasValue == (maybe /= Null)"), module)
   }
 
+  func testOptionalStringNilCollisionProofModule() throws {
+    let good = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNamed() -> Bool { return name != nil }
+      """
+    let goodModule = try SwiftProofModule.module(source: good, moduleName: "name")
+    XCTAssertTrue(goodModule.contains("ASSUME NullNotIn0 == Null \\notin STRING"), goodModule)
+    XCTAssertTrue(goodModule.contains("TypeOK == name \\in (STRING \\cup {Null})"), goodModule)
+    XCTAssertTrue(goodModule.contains("Init == name = \"Nil\""), goodModule)
+    XCTAssertTrue(goodModule.contains("isNamed == (name /= Null)"), goodModule)
+
+    let bad = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNil() -> Bool { return name == nil }
+      """
+    let badModule = try SwiftProofModule.module(source: bad, moduleName: "name")
+    XCTAssertTrue(badModule.contains("isNil == (name = Null)"), badModule)
+  }
+
+  func testOptionalStringNilCollisionProvesWithEngine() throws {
+    try requireTLAPMSolvers()
+    let good = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNamed() -> Bool { return name != nil }
+      """
+    let goodFile = directory.appendingPathComponent("namegood.swift")
+    try good.write(to: goodFile, atomically: true, encoding: .utf8)
+    let goodResult = run([
+      "--strict", "--toolbox", "0", "0", "--threads", "1", "--cache-dir", ".cache",
+      "namegood.swift",
+    ])
+    XCTAssertEqual(goodResult.status, 0, goodResult.stderr)
+    XCTAssertTrue(goodResult.stderr.contains("[INFO]: All 22 obligations proved."), goodResult.stderr)
+
+    let bad = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNil() -> Bool { return name == nil }
+      """
+    let badFile = directory.appendingPathComponent("namebad.swift")
+    try bad.write(to: badFile, atomically: true, encoding: .utf8)
+    let badResult = run(["--threads", "1", "--cache-dir", ".cache", "namebad.swift"])
+    XCTAssertEqual(badResult.status, 3, badResult.stderr)
+    XCTAssertTrue(badResult.stderr.contains("[ERROR]: 2/22 obligations failed."), badResult.stderr)
+  }
+
   func testForInLoopSummaries() throws {
     let countSource = """
       var count = 0
