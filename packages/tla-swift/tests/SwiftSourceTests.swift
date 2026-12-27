@@ -1156,9 +1156,8 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("TlaSwiftDictKey"), moduleText)
   }
 
-  func testAliasingClassInstanceIsRefused() throws {
-    assertError(
-      """
+  func testAliasingClassInstanceUpdatesTheSharedInstance() throws {
+    let passing = """
       final class Account {
         var balance: Int = 2
       }
