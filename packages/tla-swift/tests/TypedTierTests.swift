@@ -174,4 +174,53 @@ final class TypedTierTests: XCTestCase {
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(code, 12)
   }
+
+  func testSetVariablesAndQuantifiedActions() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLES s, n
+      Init == /\\ s = {} /\\ n = 0
+      Next == \\E x \\in 0..1:
+                /\\ x \\notin s
+                /\\ s' = s \\cup {x}
+                /\\ n' = n + 1
+      Bound == /\\ s \\subseteq 0..1
+               /\\ (\\A x \\in s: x \\in 0..1)
+               /\\ n <= 2
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCHECK_DEADLOCK FALSE", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 0)
+  }
+
+  func testBoundedChooseInFunctionUpdate() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLES f
+      Init == f = [i \\in 0..1 |-> 0]
+      Next == \\E i \\in 0..1:
+                f' = [f EXCEPT ![i] = CHOOSE v \\in 0..1 : v = (f[i] + 1) % 2]
+      Bound == /\\ f[0] \\in 0..1
+               /\\ f[1] \\in 0..1
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 0)
+  }
 }

@@ -23,6 +23,11 @@ final class TypedTier {
     let range: Shape
   }
 
+  struct SetShape: Equatable {
+    let element: Shape
+    let universe: [[Int64]]
+  }
+
   enum KeyDomain: Equatable {
     case ints([Int32])
     case bools([Bool])
@@ -38,6 +43,7 @@ final class TypedTier {
     case tuple([Shape])
     case record([ShapeField])
     case function(FunctionShape)
+    case set(SetShape)
 
     var words: Int {
       switch self {
@@ -45,6 +51,7 @@ final class TypedTier {
       case .tuple(let elements): return elements.reduce(0) { $0 + $1.words }
       case .record(let fields): return fields.reduce(0) { $0 + $1.shape.words }
       case .function(let info): return info.keys.count * info.range.words
+      case .set: return 1
       }
     }
 
@@ -61,11 +68,24 @@ final class TypedTier {
       case tuple([InferredType])
       case record([String: InferredType])
       case function(KeyDomain?, InferredType)
+      case set(InferredType)
     }
 
     var kind: Kind
+    var link: InferredType?
 
     init(_ kind: Kind = .unknown) { self.kind = kind }
+
+    func find() -> InferredType {
+      var current = self
+      while let next = current.link { current = next }
+      var node = self
+      while let next = node.link, next !== current {
+        node.link = current
+        node = next
+      }
+      return current
+    }
   }
 
   final class Node {
@@ -97,6 +117,16 @@ final class TypedTier {
       case functionExcept(Node, Node, Node, FunctionShape)
       case recordExcept(Node, Int, Int, Node)
       case at(Int)
+      case local(Int)
+      case setLiteral([Node], SetShape)
+      case isIn(Node, Node, SetShape, Bool)
+      case setUnion(Node, Node)
+      case setIntersection(Node, Node)
+      case setDifference(Node, Node)
+      case setIsSubset(Node, Node)
+      case setQuantifier(Node, Node, Int, SetShape, Bool)
+      case setChoose(Node, Node, Int, SetShape)
+      case choose([(Node, Node)])
     }
 
     let kind: Kind
@@ -248,6 +278,92 @@ final class TypedTier {
       case .at(let offset):
         let source = scratch + offset
         for position in 0..<shape.words { out[position] = source[position] }
+      case .local(let offset):
+        for position in 0..<shape.words { out[position] = locals[offset + position] }
+        switch shape {
+        case .int:
+          let word = out[0]
+          guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+        case .bool:
+          guard out[0] == 0 || out[0] == 1 else { throw Unsupported() }
+        default:
+          break
+        }
+      case .setLiteral(let elements, let info):
+        var mask: UInt64 = 0
+        let elementWords = info.element.words
+        for element in elements {
+          let temp = scratch + tempOffset
+          try element.evaluate(state, locals, scratch, into: temp)
+          guard let index = Node.universeIndex(info.universe, temp, elementWords) else {
+            throw Unsupported()
+          }
+          mask |= UInt64(1) << UInt64(index)
+        }
+        out[0] = Int64(bitPattern: mask)
+      case .isIn(let element, let set, let info, let invert):
+        let elementWords = info.element.words
+        let temp = scratch + tempOffset
+        try element.evaluate(state, locals, scratch, into: temp)
+        guard let index = Node.universeIndex(info.universe, temp, elementWords) else {
+          out[0] = invert ? 1 : 0
+          break
+        }
+        let mask = UInt64(bitPattern: try set.evaluateWord(state, locals, scratch))
+        let contains = mask & (UInt64(1) << UInt64(index)) != 0
+        out[0] = (contains != invert) ? 1 : 0
+      case .setUnion(let left, let right):
+        let a = UInt64(bitPattern: try left.evaluateWord(state, locals, scratch))
+        let b = UInt64(bitPattern: try right.evaluateWord(state, locals, scratch))
+        out[0] = Int64(bitPattern: a | b)
+      case .setIntersection(let left, let right):
+        let a = UInt64(bitPattern: try left.evaluateWord(state, locals, scratch))
+        let b = UInt64(bitPattern: try right.evaluateWord(state, locals, scratch))
+        out[0] = Int64(bitPattern: a & b)
+      case .setDifference(let left, let right):
+        let a = UInt64(bitPattern: try left.evaluateWord(state, locals, scratch))
+        let b = UInt64(bitPattern: try right.evaluateWord(state, locals, scratch))
+        out[0] = Int64(bitPattern: a & ~b)
+      case .setIsSubset(let left, let right):
+        let a = UInt64(bitPattern: try left.evaluateWord(state, locals, scratch))
+        let b = UInt64(bitPattern: try right.evaluateWord(state, locals, scratch))
+        out[0] = a & ~b == 0 ? 1 : 0
+      case .setQuantifier(let domain, let body, let offset, let info, let isForall):
+        let mask = UInt64(bitPattern: try domain.evaluateWord(state, locals, scratch))
+        let words = info.element.words
+        var result = isForall
+        for index in 0..<info.universe.count {
+          guard mask & (UInt64(1) << UInt64(index)) != 0 else { continue }
+          let element = info.universe[index]
+          for position in 0..<words { locals[offset + position] = element[position] }
+          let value = try body.boolean(state, locals, scratch)
+          if value != isForall {
+            result = value
+            break
+          }
+        }
+        out[0] = result ? 1 : 0
+      case .setChoose(let domain, let body, let offset, let info):
+        let mask = UInt64(bitPattern: try domain.evaluateWord(state, locals, scratch))
+        let words = info.element.words
+        for index in 0..<info.universe.count {
+          guard mask & (UInt64(1) << UInt64(index)) != 0 else { continue }
+          let element = info.universe[index]
+          for position in 0..<words { locals[offset + position] = element[position] }
+          if try body.boolean(state, locals, scratch) {
+            for position in 0..<words { out[position] = element[position] }
+            return
+          }
+        }
+        throw Unsupported()
+      case .choose(let cases):
+        for (condition, value) in cases {
+          if try condition.boolean(state, locals, scratch) {
+            try value.evaluate(state, locals, scratch, into: out)
+            return
+          }
+        }
+        throw Unsupported()
       }
     }
 
@@ -282,6 +398,18 @@ final class TypedTier {
       return word == 1
     }
 
+    static func universeIndex(_ universe: [[Int64]], _ words: UnsafePointer<Int64>, _ count: Int) -> Int? {
+      for (index, element) in universe.enumerated() {
+        var matches = true
+        for position in 0..<count where element[position] != words[position] {
+          matches = false
+          break
+        }
+        if matches { return index }
+      }
+      return nil
+    }
+
     func same(
       as other: Node, _ state: UnsafePointer<Int64>, _ locals: UnsafeMutablePointer<Int64>,
       _ scratch: UnsafeMutablePointer<Int64>
@@ -299,7 +427,15 @@ final class TypedTier {
     }
   }
 
+  struct RuntimeBinder {
+    let offset: Int
+    let shape: Shape
+    let domain: Node
+    let info: SetShape
+  }
+
   struct Branch {
+    var binders: [RuntimeBinder] = []
     var guards: [Node] = []
     var assignments: [(slot: Int, value: Node)] = []
   }
@@ -315,9 +451,10 @@ final class TypedTier {
     var offsets: [Int]
     var width = 0
     var tempLimit = 0
+    var localLimit = 0
+    var actionExpressions: [Expression] = []
     var slots = Set<Int>()
     var initialExpressions: [(slot: Int, expression: Expression)] = []
-    var expressionBranches: [(assignments: [(slot: Int, expression: Expression)], guards: [Expression])] = []
     var invariantExpressions: [Expression] = []
     var initializers: [(slot: Int, value: Node)] = []
     var branches: [Branch] = []
@@ -327,6 +464,8 @@ final class TypedTier {
     var currentAtOffset: Int?
     enum LocalBinding {
       case constant(Int64, Shape)
+      case constantWords([Int64], Shape)
+      case local(Int, Shape)
     }
 
     init(variables: [String: Int], variableCount: Int, evaluator: Evaluator) {
@@ -384,6 +523,12 @@ final class TypedTier {
       return (offset, words)
     }
 
+    func allocateLocal(_ words: Int) -> Int {
+      let offset = localLimit
+      localLimit += words
+      return offset
+    }
+
     func makeNode(_ kind: Node.Kind, _ shape: Shape, temp: Int = 0) -> Node {
       if temp > 0 {
         let allocation = allocateTemp(temp)
@@ -397,7 +542,7 @@ final class TypedTier {
     }
 
     func resolve(_ type: InferredType) throws -> Shape {
-      switch type.kind {
+      switch type.find().kind {
       case .unknown: throw Unsupported()
       case .int: return .int
       case .bool: return .bool
@@ -415,7 +560,53 @@ final class TypedTier {
         guard !words.isEmpty else { throw Unsupported() }
         return .function(
           FunctionShape(keyShape: keyShape, keys: words, range: try resolve(range)))
+      case .set(let element):
+        let elementShape = try resolve(element)
+        let universe = try valueUniverse(element)
+        guard !universe.isEmpty, universe.count <= 64 else { throw Unsupported() }
+        return .set(SetShape(element: elementShape, universe: universe))
       }
+    }
+
+    func valueUniverse(_ type: InferredType) throws -> [[Int64]] {
+      switch type.find().kind {
+      case .int(let domain):
+        guard let domain, !domain.isEmpty, domain.count <= 64 else { throw Unsupported() }
+        return domain.map { [Int64($0)] }
+      case .bool:
+        return [[0], [1]]
+      case .string:
+        guard !atoms.strings.isEmpty, atoms.strings.count <= 64 else { throw Unsupported() }
+        return atoms.strings.indices.map { [Int64($0)] }
+      case .model:
+        guard !atoms.models.isEmpty, atoms.models.count <= 64 else { throw Unsupported() }
+        return atoms.models.indices.map { [Int64($0)] }
+      case .tuple(let elements):
+        return try product(elements)
+      case .record(let fields):
+        let names = canonicalFieldOrder(Array(fields.keys))
+        return try product(names.map { fields[$0]! })
+      default:
+        throw Unsupported()
+      }
+    }
+
+    func product(_ parts: [InferredType]) throws -> [[Int64]] {
+      var result: [[Int64]] = [[]]
+      for part in parts {
+        let next = try valueUniverse(part)
+        guard !next.isEmpty else { throw Unsupported() }
+        var combined: [[Int64]] = []
+        combined.reserveCapacity(result.count * next.count)
+        guard result.count * next.count <= 64 else { throw Unsupported() }
+        for prefix in result {
+          for suffix in next {
+            combined.append(prefix + suffix)
+          }
+        }
+        result = combined
+      }
+      return result
     }
 
     func resolveKeyDomain(_ domain: KeyDomain) throws -> (Shape, [Int64]) {
@@ -512,9 +703,80 @@ final class TypedTier {
           fields[name.text] = try inferConstantValue(item)
         }
         return InferredType(.record(fields))
+      case .set(let set):
+        try set.normalize()
+        let element = InferredType()
+        for item in set.elements {
+          try unify(element, try inferConstantValue(item))
+        }
+        return InferredType(.set(element))
+      case .interval(let interval):
+        guard interval.low <= interval.high else {
+          return InferredType(.set(InferredType(.int([]))))
+        }
+        let size = Int(interval.high) - Int(interval.low) + 1
+        guard size <= 64 else { throw Unsupported() }
+        let values = (interval.low...interval.high).map { $0 }
+        return InferredType(.set(InferredType(.int(values))))
+      case .functionSet(let set):
+        let keys = try makeKeyDomain(set.domain)
+        let range = try setElementType(set.range)
+        return InferredType(.set(InferredType(.function(keys, range))))
+      case .recordSet(let set):
+        var fields: [String: InferredType] = [:]
+        for (name, item) in zip(set.names, set.values) {
+          fields[name.text] = try setElementType(item)
+        }
+        return InferredType(.set(InferredType(.record(fields))))
+      case .tupleSet(let set):
+        return InferredType(.set(InferredType(.tuple(try set.sets.map { try setElementType($0) }))))
+      case .powerset(let set):
+        return InferredType(.set(InferredType(.set(try setElementType(set.base)))))
+      case .union(let pair), .intersection(let pair), .difference(let pair):
+        let left = try setElementType(pair.left)
+        let right = try setElementType(pair.right)
+        try unify(left, right)
+        return InferredType(.set(left))
       default:
         throw Unsupported()
       }
+    }
+
+    func setElementType(_ value: Value) throws -> InferredType {
+      switch value {
+      case .set(let set):
+        try set.normalize()
+        let element = InferredType()
+        for item in set.elements {
+          try unify(element, try inferConstantValue(item))
+        }
+        return element
+      case .interval(let interval):
+        guard interval.low <= interval.high else { return InferredType(.int([])) }
+        let size = Int(interval.high) - Int(interval.low) + 1
+        guard size <= 64 else { throw Unsupported() }
+        return InferredType(.int((interval.low...interval.high).map { $0 }))
+      case .union(let pair), .intersection(let pair), .difference(let pair):
+        let left = try setElementType(pair.left)
+        let right = try setElementType(pair.right)
+        try unify(left, right)
+        return left
+      default:
+        throw Unsupported()
+      }
+    }
+
+    func findUniverseIndex(_ universe: [[Int64]], _ words: [Int64]) -> Int? {
+      for (index, element) in universe.enumerated() {
+        if element.count != words.count { continue }
+        var matches = true
+        for position in 0..<words.count where element[position] != words[position] {
+          matches = false
+          break
+        }
+        if matches { return index }
+      }
+      return nil
     }
 
     func encodeConstant(_ value: Value, _ shape: Shape, into words: inout [Int64]) throws {
@@ -541,35 +803,95 @@ final class TypedTier {
           }
           try encodeConstant(record.values[index], field.shape, into: &words)
         }
+      case (.set(let set), .set(let info)):
+        try set.normalize()
+        var mask: UInt64 = 0
+        for element in set.elements {
+          var elementWords: [Int64] = []
+          try encodeConstant(element, info.element, into: &elementWords)
+          guard elementWords.count == info.element.words else { throw Unsupported() }
+          guard let index = findUniverseIndex(info.universe, elementWords) else {
+            throw Unsupported()
+          }
+          mask |= UInt64(1) << UInt64(index)
+        }
+        words.append(Int64(bitPattern: mask))
+      case (.interval(let interval), .set(let info)):
+        var mask: UInt64 = 0
+        if interval.low <= interval.high {
+          guard Int(interval.high) - Int(interval.low) + 1 <= 64 else { throw Unsupported() }
+          for number in interval.low...interval.high {
+            var elementWords: [Int64] = []
+            try encodeConstant(.integer(number), info.element, into: &elementWords)
+            guard let index = findUniverseIndex(info.universe, elementWords) else {
+              throw Unsupported()
+            }
+            mask |= UInt64(1) << UInt64(index)
+          }
+        }
+        words.append(Int64(bitPattern: mask))
+      case (.function(let function), .function(let info)):
+        try function.normalize()
+        guard function.domainElements.count == info.keys.count,
+          function.values.count == info.keys.count
+        else { throw Unsupported() }
+        var slots: [[Int64]] = Array(repeating: [], count: info.keys.count)
+        for (key, value) in zip(function.domainElements, function.values) {
+          var keyWords: [Int64] = []
+          try encodeConstant(key, info.keyShape, into: &keyWords)
+          guard keyWords.count == 1, let index = info.keys.firstIndex(of: keyWords[0]) else {
+            throw Unsupported()
+          }
+          var rangeWords: [Int64] = []
+          try encodeConstant(value, info.range, into: &rangeWords)
+          guard rangeWords.count == info.range.words else { throw Unsupported() }
+          slots[index] = rangeWords
+        }
+        for slot in slots {
+          guard slot.count == info.range.words else { throw Unsupported() }
+          words.append(contentsOf: slot)
+        }
       default: throw Unsupported()
       }
     }
 
     func unify(_ left: InferredType, _ right: InferredType) throws {
-      if left === right { return }
-      switch (left.kind, right.kind) {
-      case (.unknown, _): left.kind = right.kind
-      case (_, .unknown): right.kind = left.kind
-      case (.int(var a), .int(let b)):
-        if let b {
-          if let existing = a {
-            let merged = Array(Set(existing).union(b)).sorted()
-            a = merged
+      let a = left.find()
+      let b = right.find()
+      if a === b { return }
+      switch (a.kind, b.kind) {
+      case (.unknown, _):
+        a.link = b
+        return
+      case (_, .unknown):
+        b.link = a
+        return
+      case (.int(var first), .int(let second)):
+        if let second {
+          if let existing = first {
+            first = Array(Set(existing).union(second)).sorted()
           } else {
-            a = b
+            first = second
           }
         }
-        left.kind = .int(a)
-      case (.bool, .bool), (.string, .string), (.model, .model): break
-      case (.tuple(let a), .tuple(let b)):
-        guard a.count == b.count else { throw Unsupported() }
-        for (first, second) in zip(a, b) { try unify(first, second) }
-      case (.record(let a), .record(let b)):
-        guard a.count == b.count, Set(a.keys) == Set(b.keys) else { throw Unsupported() }
-        for (name, first) in a {
-          guard let second = b[name] else { throw Unsupported() }
-          try unify(first, second)
+        a.kind = .int(first)
+        b.link = a
+      case (.bool, .bool), (.string, .string), (.model, .model):
+        b.link = a
+      case (.tuple(let first), .tuple(let second)):
+        guard first.count == second.count else { throw Unsupported() }
+        for (one, other) in zip(first, second) { try unify(one, other) }
+        b.link = a
+      case (.record(var first), .record(let second)):
+        for (name, other) in second {
+          if let existing = first[name] {
+            try unify(existing, other)
+          } else {
+            first[name] = other
+          }
         }
+        a.kind = .record(first)
+        b.link = a
       case (.function(var leftKeys, let leftRange), .function(let rightKeys, let rightRange)):
         if let rightKeys {
           if let existing = leftKeys {
@@ -578,8 +900,12 @@ final class TypedTier {
             leftKeys = rightKeys
           }
         }
-        left.kind = .function(leftKeys, leftRange)
         try unify(leftRange, rightRange)
+        a.kind = .function(leftKeys, leftRange)
+        b.link = a
+      case (.set(let first), .set(let second)):
+        try unify(first, second)
+        b.link = a
       default:
         throw Unsupported()
       }
@@ -606,6 +932,12 @@ final class TypedTier {
         expressionTypes[ObjectIdentifier(expression)] = type
         return type
       }
+      if !expression.bounds.isEmpty {
+      } else if let value = try constantValue(expression, env: env) {
+        let type = try inferConstantValue(value)
+        expressionTypes[ObjectIdentifier(expression)] = type
+        return type
+      }
       let type: InferredType
       switch expression.operation {
       case .numeral:
@@ -628,15 +960,23 @@ final class TypedTier {
         guard expression.arguments.count == 1 else { throw Unsupported() }
         let base = try infer(
           expression.arguments[0], env: env, allowedVariables: allowedVariables)
-        guard case .record(let fields) = base.kind, let field = fields[expression.text] else {
+        let root = base.find()
+        switch root.kind {
+        case .record(let fields):
+          guard let field = fields[expression.text] else { throw Unsupported() }
+          type = field
+        case .unknown:
+          let field = InferredType()
+          root.kind = .record([expression.text: field])
+          type = field
+        default:
           throw Unsupported()
         }
-        type = field
       case .functionApply:
         guard expression.arguments.count == 2 else { throw Unsupported() }
         let base = try infer(
           expression.arguments[0], env: env, allowedVariables: allowedVariables)
-        switch base.kind {
+        switch base.find().kind {
         case .tuple(let elements):
           guard let index = tupleIndex(expression.arguments[1]),
             index >= 1, index <= elements.count
@@ -670,7 +1010,7 @@ final class TypedTier {
           expression.arguments[0], env: env, allowedVariables: allowedVariables)
         let step = unwrap(update.path[0])
         let oldType: InferredType
-        switch base.kind {
+        switch base.find().kind {
         case .record(let fields):
           guard step.operation == .string, let field = fields[step.text] else {
             throw Unsupported()
@@ -699,6 +1039,69 @@ final class TypedTier {
       case .at:
         guard let currentAtType else { throw Unsupported() }
         type = currentAtType
+      case .setEnumeration:
+        let element = InferredType()
+        for argument in expression.arguments {
+          try unify(
+            try infer(argument, env: env, allowedVariables: allowedVariables), element)
+        }
+        type = InferredType(.set(element))
+      case .union, .intersection, .difference:
+        guard expression.arguments.count == 2 else { throw Unsupported() }
+        let left = try infer(
+          expression.arguments[0], env: env, allowedVariables: allowedVariables)
+        let right = try infer(
+          expression.arguments[1], env: env, allowedVariables: allowedVariables)
+        let leftElement = try setElement(left)
+        let rightElement = try setElement(right)
+        try unify(leftElement, rightElement)
+        type = left
+      case .isIn, .isNotIn:
+        guard expression.arguments.count == 2 else { throw Unsupported() }
+        let left = try infer(
+          expression.arguments[0], env: env, allowedVariables: allowedVariables)
+        let right = try infer(
+          expression.arguments[1], env: env, allowedVariables: allowedVariables)
+        let element = try setElement(right)
+        try unify(left, element)
+        type = InferredType(.bool)
+      case .isSubset:
+        guard expression.arguments.count == 2 else { throw Unsupported() }
+        let left = try infer(
+          expression.arguments[0], env: env, allowedVariables: allowedVariables)
+        let right = try infer(
+          expression.arguments[1], env: env, allowedVariables: allowedVariables)
+        let leftElement = try setElement(left)
+        let rightElement = try setElement(right)
+        try unify(leftElement, rightElement)
+        type = InferredType(.bool)
+      case .boundedForall, .boundedExists:
+        guard expression.arguments.count == 1 else { throw Unsupported() }
+        var extended = env
+        for bound in expression.bounds {
+          guard !bound.isTuple, bound.symbols.count == 1, let domain = bound.domain else {
+            throw Unsupported()
+          }
+          let domainType = try infer(domain, env: extended, allowedVariables: allowedVariables)
+          extended[ObjectIdentifier(bound.symbols[0])] = try setElement(domainType)
+        }
+        let body = try infer(
+          expression.arguments[0], env: extended, allowedVariables: allowedVariables)
+        try unify(body, InferredType(.bool))
+        type = InferredType(.bool)
+      case .boundedChoose:
+        guard expression.arguments.count == 1, expression.bounds.count == 1,
+          let bound = expression.bounds.first, !bound.isTuple, bound.symbols.count == 1,
+          let domain = bound.domain
+        else { throw Unsupported() }
+        let domainType = try infer(domain, env: env, allowedVariables: allowedVariables)
+        let element = try setElement(domainType)
+        var extended = env
+        extended[ObjectIdentifier(bound.symbols[0])] = element
+        let body = try infer(
+          expression.arguments[0], env: extended, allowedVariables: allowedVariables)
+        try unify(body, InferredType(.bool))
+        type = element
       case .apply:
         guard let symbol = expression.symbol else { throw Unsupported() }
         if let bound = env[ObjectIdentifier(symbol)] {
@@ -724,16 +1127,35 @@ final class TypedTier {
         if expression.arguments.isEmpty, symbol.definition == nil {
           throw Unsupported()
         }
-        if let definition = symbol.definition, definition.parameters.isEmpty,
-          !definition.isRecursive, definition.builtin == nil, definition.module != "TLC"
+        if let definition = symbol.definition, !definition.isRecursive,
+          definition.builtin == nil, definition.module != "TLC"
         {
-          let key = ObjectIdentifier(definition)
-          if visiting.contains(key) { throw Unsupported() }
-          visiting.insert(key)
-          defer { visiting.remove(key) }
-          type = try infer(
-            definition.body, env: env, allowedVariables: allowedVariables)
-          break
+          if !definition.parameters.isEmpty {
+            guard expression.arguments.count == definition.parameters.count else {
+              throw Unsupported()
+            }
+            var extended = env
+            for (parameter, argument) in zip(definition.parameters, expression.arguments) {
+              extended[ObjectIdentifier(parameter)] = try infer(
+                argument, env: env, allowedVariables: allowedVariables)
+            }
+            let key = ObjectIdentifier(definition)
+            if visiting.contains(key) { throw Unsupported() }
+            visiting.insert(key)
+            defer { visiting.remove(key) }
+            type = try infer(
+              definition.body, env: extended, allowedVariables: allowedVariables)
+            break
+          }
+          if definition.parameters.isEmpty {
+            let key = ObjectIdentifier(definition)
+            if visiting.contains(key) { throw Unsupported() }
+            visiting.insert(key)
+            defer { visiting.remove(key) }
+            type = try infer(
+              definition.body, env: env, allowedVariables: allowedVariables)
+            break
+          }
         }
         if expression.arguments.count == 2 {
           let left = try infer(
@@ -765,6 +1187,15 @@ final class TypedTier {
           expression.arguments[1], env: env, allowedVariables: allowedVariables)
         try unify(left, right)
         type = InferredType(.bool)
+      case .implies, .equivalent:
+        guard expression.arguments.count == 2 else { throw Unsupported() }
+        let left = try infer(
+          expression.arguments[0], env: env, allowedVariables: allowedVariables)
+        let right = try infer(
+          expression.arguments[1], env: env, allowedVariables: allowedVariables)
+        try unify(left, InferredType(.bool))
+        try unify(right, InferredType(.bool))
+        type = InferredType(.bool)
       case .not:
         guard expression.arguments.count == 1 else { throw Unsupported() }
         let child = try infer(
@@ -795,6 +1226,97 @@ final class TypedTier {
       }
       expressionTypes[ObjectIdentifier(expression)] = type
       return type
+    }
+
+    func isConstant(
+      _ raw: Expression, bound: Set<ObjectIdentifier>,
+      visited: inout Set<ObjectIdentifier>
+    ) -> Bool {
+      let expression = unwrap(raw)
+      if expression.value != nil { return true }
+      if !expression.bounds.isEmpty { return false }
+      switch expression.operation {
+      case .numeral, .string:
+        return true
+      case .at, .prime:
+        return false
+      case .apply:
+        guard let symbol = expression.symbol else { return false }
+        if bound.contains(ObjectIdentifier(symbol)) { return false }
+        if symbol.kind == .variable { return false }
+        if case .value? = symbol.replacement {
+        } else if let definition = symbol.definition {
+          if definition.builtin == nil && definition.module != "TLC" {
+            if definition.isRecursive || !definition.parameters.isEmpty { return false }
+            let key = ObjectIdentifier(definition)
+            if visited.contains(key) { return false }
+            visited.insert(key)
+            let inner = isConstant(
+              definition.body, bound: [], visited: &visited)
+            visited.remove(key)
+            if !inner { return false }
+          }
+        } else {
+          return false
+        }
+      default:
+        break
+      }
+      for argument in expression.arguments
+      where !isConstant(argument, bound: bound, visited: &visited) { return false }
+      for update in expression.updates {
+        for step in update.path where !isConstant(step, bound: bound, visited: &visited) {
+          return false
+        }
+        if !isConstant(update.value, bound: bound, visited: &visited) { return false }
+      }
+      if let other = expression.other, !isConstant(other, bound: bound, visited: &visited) {
+        return false
+      }
+      return true
+    }
+
+    func constantValue(
+      _ expression: Expression, env: [ObjectIdentifier: LocalBinding]
+    ) -> Value? {
+      do {
+        return try constantValue(expression, bound: Set(env.keys))
+      } catch {
+        return nil
+      }
+    }
+
+    func constantValue(
+      _ expression: Expression, bound: Set<ObjectIdentifier>
+    ) throws -> Value? {
+      var visited = Set<ObjectIdentifier>()
+      guard isConstant(expression, bound: bound, visited: &visited) else { return nil }
+      return try evaluator.evaluate(expression)
+    }
+
+    func constantValue(
+      _ expression: Expression, env: [ObjectIdentifier: InferredType]
+    ) throws -> Value? {
+      var visited = Set<ObjectIdentifier>()
+      guard isConstant(expression, bound: Set(env.keys), visited: &visited) else { return nil }
+      return try evaluator.evaluate(expression)
+    }
+
+    func constantSet(
+      _ expression: Expression, env: [ObjectIdentifier: LocalBinding]
+    ) throws -> (UInt64, SetShape)? {
+      guard let value = constantValue(expression, env: env) else { return nil }
+      let domainShape = try shape(of: expression)
+      guard case .set(let info) = domainShape else { throw Unsupported() }
+      var words: [Int64] = []
+      try encodeConstant(value, domainShape, into: &words)
+      guard words.count == 1 else { throw Unsupported() }
+      return (UInt64(bitPattern: words[0]), info)
+    }
+
+    func setElement(_ type: InferredType) throws -> InferredType {
+      guard case .set(let element) = type.find().kind else { throw Unsupported() }
+      return element
     }
 
     func tupleIndex(_ raw: Expression) -> Int? {
@@ -847,36 +1369,254 @@ final class TypedTier {
       return ok && initialized.count == variableCount
     }
 
-    func inferAction(_ expression: Expression) -> Bool {
-      let expression = unwrap(expression)
-      if expression.operation == .or || expression.operation == .disjunctionList {
-        for argument in expression.arguments where !inferAction(argument) { return false }
+    func inferAction(
+      _ raw: Expression, env: [ObjectIdentifier: InferredType] = [:]
+    ) -> Bool {
+      let expression = unwrap(raw)
+      switch expression.operation {
+      case .or, .disjunctionList, .and, .conjunctionList:
+        for argument in expression.arguments where !inferAction(argument, env: env) {
+          return false
+        }
         return true
-      }
-      var assignments: [(slot: Int, expression: Expression)] = []
-      var guards: [Expression] = []
-      let ok = flattenConjunction(expression) { conjunct in
-        let conjunct = unwrap(conjunct)
-        if conjunct.operation == .equal, conjunct.arguments.count == 2,
-          let slot = primedIndex(conjunct.arguments[0])
+      case .boundedExists, .boundedForall:
+        if expression.level < .action { return inferGuard(expression, env: env) }
+        guard expression.arguments.count == 1 else { return false }
+        var extended = env
+        for bound in expression.bounds {
+          guard !bound.isTuple, bound.symbols.count == 1, let domain = bound.domain,
+            let domainType = try? infer(domain, env: extended),
+            let element = try? setElement(domainType)
+          else { return false }
+          extended[ObjectIdentifier(bound.symbols[0])] = element
+        }
+        return inferAction(expression.arguments[0], env: extended)
+      case .apply:
+        if let symbol = expression.symbol, let definition = symbol.definition,
+          !definition.isRecursive, definition.builtin == nil, definition.module != "TLC"
         {
-          guard let valueType = try? infer(conjunct.arguments[1]),
+          var extended = env
+          if !definition.parameters.isEmpty {
+            guard expression.arguments.count == definition.parameters.count else {
+              return false
+            }
+            for (parameter, argument) in zip(definition.parameters, expression.arguments) {
+              guard let argumentType = try? infer(argument, env: env) else { return false }
+              extended[ObjectIdentifier(parameter)] = argumentType
+            }
+          }
+          let key = ObjectIdentifier(definition)
+          if visiting.contains(key) { return false }
+          visiting.insert(key)
+          defer { visiting.remove(key) }
+          return inferAction(definition.body, env: extended)
+        }
+        return inferGuard(expression, env: env)
+      case .equal, .notEqual:
+        if expression.arguments.count == 2, let slot = primedIndex(expression.arguments[0]) {
+          guard let valueType = try? infer(expression.arguments[1], env: env),
             (try? unify(variableTypes[slot], valueType)) != nil
           else { return false }
-          assignments.append((slot, conjunct.arguments[1]))
           return true
         }
-        guard let guardType = try? infer(conjunct),
-          (try? unify(guardType, InferredType(.bool))) != nil
-        else { return false }
-        guards.append(conjunct)
+        return inferGuard(expression, env: env)
+      case .unchanged:
         return true
+      default:
+        return inferGuard(expression, env: env)
       }
-      guard ok else { return false }
-      let assigned = Set(assignments.map(\.slot))
-      guard assigned.count == variableCount else { return false }
-      expressionBranches.append((assignments, guards))
+    }
+
+    func inferGuard(_ expression: Expression, env: [ObjectIdentifier: InferredType]) -> Bool {
+      guard let type = try? infer(expression, env: env),
+        (try? unify(type, InferredType(.bool))) != nil
+      else { return false }
       return true
+    }
+
+    func compileAction(
+      _ raw: Expression, rest: [Expression],
+      env: [ObjectIdentifier: LocalBinding] = [:],
+      binders: [RuntimeBinder] = [],
+      guards: [Node] = [],
+      assignments: [(slot: Int, value: Node)] = [],
+      into result: inout [Branch]
+    ) throws {
+      let expression = unwrap(raw)
+      if expression.operation == .or || expression.operation == .disjunctionList {
+        for argument in expression.arguments {
+          try compileAction(
+            argument, rest: rest, env: env, binders: binders, guards: guards,
+            assignments: assignments, into: &result)
+        }
+        return
+      }
+      var items: [Expression] = []
+      if expression.operation == .and || expression.operation == .conjunctionList {
+        _ = flattenConjunction(expression) { conjunct in
+          items.append(conjunct)
+          return true
+        }
+      } else {
+        items.append(expression)
+      }
+      try compileItemQueue(
+        items + rest, env: env, binders: binders, guards: guards, assignments: assignments,
+        into: &result)
+    }
+
+    func compileItemQueue(
+      _ queue: [Expression],
+      env: [ObjectIdentifier: LocalBinding],
+      binders: [RuntimeBinder],
+      guards: [Node],
+      assignments: [(slot: Int, value: Node)],
+      into result: inout [Branch]
+    ) throws {
+      guard let first = queue.first else {
+        let assigned = Set(assignments.map(\.slot))
+        guard assigned.count == variableCount else { throw Unsupported() }
+        result.append(Branch(binders: binders, guards: guards, assignments: assignments))
+        return
+      }
+      let rest = Array(queue.dropFirst())
+      let item = unwrap(first)
+      if item.operation == .or || item.operation == .disjunctionList {
+        for argument in item.arguments {
+          try compileAction(
+            argument, rest: rest, env: env, binders: binders, guards: guards,
+            assignments: assignments, into: &result)
+        }
+        return
+      }
+      if item.operation == .and || item.operation == .conjunctionList {
+        var items: [Expression] = []
+        _ = flattenConjunction(item) { conjunct in
+          items.append(conjunct)
+          return true
+        }
+        try compileItemQueue(
+          items + rest, env: env, binders: binders, guards: guards, assignments: assignments,
+          into: &result)
+        return
+      }
+      if item.operation == .boundedExists, item.level >= .action {
+        guard item.arguments.count == 1 else { throw Unsupported() }
+        try compileActionBinders(
+          item.bounds, 0, item.arguments[0], rest, env: env, binders: binders, guards: guards,
+          assignments: assignments, into: &result)
+        return
+      }
+      if item.operation == .boundedForall, item.level >= .action {
+        throw Unsupported()
+      }
+      if item.operation == .unchanged {
+        var next = assignments
+        var targets: [Expression] = []
+        if item.arguments.count == 1 {
+          let argument = unwrap(item.arguments[0])
+          if argument.operation == .tuple {
+            targets = argument.arguments
+          } else {
+            targets = [argument]
+          }
+        }
+        for target in targets {
+          let variable = unwrap(target)
+          guard variable.operation == .apply, variable.arguments.isEmpty,
+            let symbol = variable.symbol, symbol.kind == .variable, symbol.index >= 0
+          else { throw Unsupported() }
+          let node = try compileExpression(variable, env: env)
+          guard node.shape.matches(layouts[symbol.index]) else { throw Unsupported() }
+          next.append((symbol.index, node))
+        }
+        try compileItemQueue(
+          rest, env: env, binders: binders, guards: guards, assignments: next, into: &result)
+        return
+      }
+      if item.operation == .equal, item.arguments.count == 2,
+        let slot = primedIndex(item.arguments[0])
+      {
+        let node = try compileExpression(item.arguments[1], env: env)
+        guard node.shape.matches(layouts[slot]) else { throw Unsupported() }
+        var next = assignments
+        next.append((slot, node))
+        try compileItemQueue(
+          rest, env: env, binders: binders, guards: guards, assignments: next, into: &result)
+        return
+      }
+      if item.operation == .apply, let symbol = item.symbol, let definition = symbol.definition,
+        !definition.isRecursive, definition.builtin == nil, definition.module != "TLC"
+      {
+        var extended = env
+        if !definition.parameters.isEmpty {
+          guard item.arguments.count == definition.parameters.count else {
+            throw Unsupported()
+          }
+          for (parameter, argument) in zip(definition.parameters, item.arguments) {
+            let (words, argumentShape) = try constantArgument(argument, env: env)
+            extended[ObjectIdentifier(parameter)] = .constantWords(words, argumentShape)
+          }
+        }
+        let key = ObjectIdentifier(definition)
+        if visiting.contains(key) { throw Unsupported() }
+        visiting.insert(key)
+        defer { visiting.remove(key) }
+        try compileAction(
+          definition.body, rest: rest, env: extended, binders: binders, guards: guards,
+          assignments: assignments, into: &result)
+        return
+      }
+      let guardNode = try compileExpression(item, env: env)
+      guard guardNode.shape == .bool else { throw Unsupported() }
+      var nextGuards = guards
+      nextGuards.append(guardNode)
+      try compileItemQueue(
+        rest, env: env, binders: binders, guards: nextGuards, assignments: assignments,
+        into: &result)
+    }
+
+    func compileActionBinders(
+      _ bounds: [Bound], _ index: Int, _ body: Expression, _ rest: [Expression],
+      env: [ObjectIdentifier: LocalBinding],
+      binders: [RuntimeBinder],
+      guards: [Node],
+      assignments: [(slot: Int, value: Node)],
+      into result: inout [Branch]
+    ) throws {
+      if index == bounds.count {
+        try compileAction(
+          body, rest: rest, env: env, binders: binders, guards: guards,
+          assignments: assignments, into: &result)
+        return
+      }
+      let bound = bounds[index]
+      guard !bound.isTuple, bound.symbols.count == 1, let domain = bound.domain else {
+        throw Unsupported()
+      }
+      let symbolId = ObjectIdentifier(bound.symbols[0])
+      if let (mask, info) = try constantSet(domain, env: env) {
+        for bit in 0..<info.universe.count {
+          guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
+          var extended = env
+          extended[symbolId] = .constantWords(info.universe[bit], info.element)
+          try compileActionBinders(
+            bounds, index + 1, body, rest, env: extended, binders: binders, guards: guards,
+            assignments: assignments, into: &result)
+        }
+        return
+      }
+      let domainNode = try compileExpression(domain, env: env)
+      guard case .set(let info) = domainNode.shape else { throw Unsupported() }
+      let offset = allocateLocal(info.element.words)
+      var extended = env
+      extended[symbolId] = .local(offset, info.element)
+      var nextBinders = binders
+      nextBinders.append(
+        RuntimeBinder(offset: offset, shape: info.element, domain: domainNode, info: info))
+      try compileActionBinders(
+        bounds, index + 1, body, rest, env: extended, binders: nextBinders, guards: guards,
+        assignments: assignments, into: &result)
     }
 
     func compileProgram() -> Bool {
@@ -898,20 +1638,12 @@ final class TypedTier {
         slots.insert(slot)
       }
       guard slots.count == variableCount else { return false }
-      for (assignments, guards) in expressionBranches {
-        var branch = Branch()
-        for guardExpression in guards {
-          guard let node = try? compileExpression(guardExpression), node.shape == .bool else {
-            return false
-          }
-          branch.guards.append(node)
+      for expression in actionExpressions {
+        do {
+          try compileAction(expression, rest: [], into: &branches)
+        } catch {
+          return false
         }
-        for (slot, value) in assignments {
-          guard let node = try? compileExpression(value), node.shape.matches(layouts[slot])
-          else { return false }
-          branch.assignments.append((slot, node))
-        }
-        branches.append(branch)
       }
       for expression in invariantExpressions {
         guard let node = try? compileExpression(expression), node.shape == .bool else {
@@ -920,6 +1652,110 @@ final class TypedTier {
         invariants.append(node)
       }
       return true
+    }
+
+    func constantArgument(
+      _ expression: Expression, env: [ObjectIdentifier: LocalBinding]
+    ) throws -> ([Int64], Shape) {
+      let shape = try shape(of: expression)
+      if expression.operation == .apply, let symbol = expression.symbol,
+        let binding = env[ObjectIdentifier(symbol)]
+      {
+        switch binding {
+        case .constant(let word, let boundShape):
+          guard boundShape.matches(shape) else { throw Unsupported() }
+          return ([word], shape)
+        case .constantWords(let words, let boundShape):
+          guard boundShape.matches(shape) else { throw Unsupported() }
+          return (words, shape)
+        case .local:
+          throw Unsupported()
+        }
+      }
+      guard let value = constantValue(expression, env: env) else { throw Unsupported() }
+      var words: [Int64] = []
+      try encodeConstant(value, shape, into: &words)
+      guard words.count == shape.words else { throw Unsupported() }
+      return (words, shape)
+    }
+
+    func compileQuantifier(
+      _ bounds: [Bound], _ index: Int, _ body: Expression, _ isForall: Bool,
+      _ env: [ObjectIdentifier: LocalBinding]
+    ) throws -> Node {
+      if index == bounds.count {
+        let node = try compileExpression(body, env: env)
+        guard node.shape == .bool else { throw Unsupported() }
+        return node
+      }
+      let bound = bounds[index]
+      guard !bound.isTuple, bound.symbols.count == 1, let domain = bound.domain else {
+        throw Unsupported()
+      }
+      let symbolId = ObjectIdentifier(bound.symbols[0])
+      if let (mask, info) = try constantSet(domain, env: env) {
+        let words = info.element.words
+        var nodes: [Node] = []
+        for bit in 0..<info.universe.count {
+          guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
+          var extended = env
+          extended[symbolId] = .constantWords(info.universe[bit], info.element)
+          nodes.append(try compileQuantifier(bounds, index + 1, body, isForall, extended))
+        }
+        if nodes.isEmpty {
+          return Node(.constant(isForall ? 1 : 0), .bool)
+        }
+        var result = nodes[0]
+        for node in nodes.dropFirst() {
+          result = Node(isForall ? .and(result, node) : .or(result, node), .bool)
+        }
+        _ = words
+        return result
+      }
+      let domainNode = try compileExpression(domain, env: env)
+      guard case .set(let info) = domainNode.shape else { throw Unsupported() }
+      let offset = allocateLocal(info.element.words)
+      var extended = env
+      extended[symbolId] = .local(offset, info.element)
+      let bodyNode = try compileQuantifier(bounds, index + 1, body, isForall, extended)
+      return Node(.setQuantifier(domainNode, bodyNode, offset, info, isForall), .bool)
+    }
+
+    func compileChoose(
+      _ expression: Expression, _ shape: Shape, _ env: [ObjectIdentifier: LocalBinding]
+    ) throws -> Node {
+      guard expression.arguments.count == 1, expression.bounds.count == 1,
+        let bound = expression.bounds.first, !bound.isTuple, bound.symbols.count == 1,
+        let domain = bound.domain
+      else { throw Unsupported() }
+      let symbolId = ObjectIdentifier(bound.symbols[0])
+      if let (mask, info) = try constantSet(domain, env: env) {
+        guard info.element.matches(shape) else { throw Unsupported() }
+        var cases: [(Node, Node)] = []
+        for bit in 0..<info.universe.count {
+          guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
+          var extended = env
+          extended[symbolId] = .constantWords(info.universe[bit], info.element)
+          let condition = try compileExpression(expression.arguments[0], env: extended)
+          guard condition.shape == .bool else { throw Unsupported() }
+          let words = info.universe[bit]
+          let value =
+            words.count == 1
+            ? Node(.constant(words[0]), shape) : Node(.constantWords(words), shape)
+          cases.append((condition, value))
+        }
+        return Node(.choose(cases), shape)
+      }
+      let domainNode = try compileExpression(domain, env: env)
+      guard case .set(let info) = domainNode.shape, info.element.matches(shape) else {
+        throw Unsupported()
+      }
+      let offset = allocateLocal(info.element.words)
+      var extended = env
+      extended[symbolId] = .local(offset, info.element)
+      let bodyNode = try compileExpression(expression.arguments[0], env: extended)
+      guard bodyNode.shape == .bool else { throw Unsupported() }
+      return Node(.setChoose(domainNode, bodyNode, offset, info), shape)
     }
 
     func compileExpression(
@@ -937,6 +1773,15 @@ final class TypedTier {
       if expression.operation == .numeral {
         guard let value = Int32(expression.text) else { throw Unsupported() }
         return Node(.constant(Int64(value)), .int)
+      }
+      if expression.operation != .string, expression.bounds.isEmpty,
+        let value = constantValue(expression, env: env)
+      {
+        var words: [Int64] = []
+        try encodeConstant(value, shape, into: &words)
+        guard words.count == shape.words else { throw Unsupported() }
+        if shape.words == 1 { return Node(.constant(words[0]), shape) }
+        return Node(.constantWords(words), shape)
       }
       switch expression.operation {
       case .string:
@@ -998,9 +1843,8 @@ final class TypedTier {
         }
         return makeNode(.functionMap(children), shape)
       case .functionApply:
-        guard expression.arguments.count == 2,
-          let base = try? compileExpression(expression.arguments[0], env: env)
-        else { throw Unsupported() }
+        guard expression.arguments.count == 2 else { throw Unsupported() }
+        let base = try compileExpression(expression.arguments[0], env: env)
         switch base.shape {
         case .tuple(let elements):
           guard let index = tupleIndex(expression.arguments[1]),
@@ -1075,6 +1919,53 @@ final class TypedTier {
       case .at:
         guard let offset = currentAtOffset else { throw Unsupported() }
         return Node(.at(offset), shape)
+      case .setEnumeration:
+        guard case .set(let info) = shape else { throw Unsupported() }
+        var elements: [Node] = []
+        for argument in expression.arguments {
+          let node = try compileExpression(argument, env: env)
+          guard node.shape.matches(info.element) else { throw Unsupported() }
+          elements.append(node)
+        }
+        return makeNode(.setLiteral(elements, info), shape, temp: info.element.words)
+      case .union, .intersection, .difference:
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0], env: env),
+          let right = try? compileExpression(expression.arguments[1], env: env),
+          case .set = left.shape, left.shape == right.shape
+        else { throw Unsupported() }
+        let kind: Node.Kind
+        switch expression.operation {
+        case .union: kind = .setUnion(left, right)
+        case .intersection: kind = .setIntersection(left, right)
+        default: kind = .setDifference(left, right)
+        }
+        return Node(kind, left.shape)
+      case .isIn, .isNotIn:
+        guard expression.arguments.count == 2,
+          let element = try? compileExpression(expression.arguments[0], env: env),
+          let set = try? compileExpression(expression.arguments[1], env: env),
+          case .set(let info) = set.shape, element.shape.matches(info.element)
+        else { throw Unsupported() }
+        return makeNode(
+          .isIn(element, set, info, expression.operation == .isNotIn), .bool,
+          temp: info.element.words)
+      case .isSubset:
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0], env: env),
+          let right = try? compileExpression(expression.arguments[1], env: env),
+          case .set = left.shape, left.shape == right.shape
+        else { throw Unsupported() }
+        return Node(.setIsSubset(left, right), .bool)
+      case .boundedForall, .boundedExists:
+        guard expression.arguments.count == 1 else { throw Unsupported() }
+        let isForall = expression.operation == .boundedForall
+        let node = try compileQuantifier(
+          expression.bounds, 0, expression.arguments[0], isForall, env)
+        guard node.shape == .bool else { throw Unsupported() }
+        return node
+      case .boundedChoose:
+        return try compileChoose(expression, shape, env)
       case .apply:
         guard let symbol = expression.symbol else { throw Unsupported() }
         if let bound = env[ObjectIdentifier(symbol)] {
@@ -1082,6 +1973,15 @@ final class TypedTier {
           case .constant(let word, let boundShape):
             guard boundShape.matches(shape) else { throw Unsupported() }
             return Node(.constant(word), shape)
+          case .constantWords(let words, let boundShape):
+            guard boundShape.matches(shape), words.count == shape.words else {
+              throw Unsupported()
+            }
+            if shape.words == 1 { return Node(.constant(words[0]), shape) }
+            return Node(.constantWords(words), shape)
+          case .local(let offset, let boundShape):
+            guard boundShape.matches(shape) else { throw Unsupported() }
+            return Node(.local(offset), shape)
           }
         }
         if expression.arguments.isEmpty, case .value(let value)? = symbol.replacement {
@@ -1103,14 +2003,24 @@ final class TypedTier {
         if expression.arguments.isEmpty, symbol.kind == .variable, symbol.index >= 0 {
           return Node(.variable(offsets[symbol.index]), shape)
         }
-        if let definition = symbol.definition, definition.parameters.isEmpty,
-          !definition.isRecursive, definition.builtin == nil, definition.module != "TLC"
+        if let definition = symbol.definition, !definition.isRecursive,
+          definition.builtin == nil, definition.module != "TLC"
         {
+          var extended = env
+          if !definition.parameters.isEmpty {
+            guard expression.arguments.count == definition.parameters.count else {
+              throw Unsupported()
+            }
+            for (parameter, argument) in zip(definition.parameters, expression.arguments) {
+              let (words, argumentShape) = try constantArgument(argument, env: env)
+              extended[ObjectIdentifier(parameter)] = .constantWords(words, argumentShape)
+            }
+          }
           let key = ObjectIdentifier(definition)
           if visiting.contains(key) { throw Unsupported() }
           visiting.insert(key)
           defer { visiting.remove(key) }
-          return try compileExpression(definition.body, env: env)
+          return try compileExpression(definition.body, env: extended)
         }
         guard expression.arguments.count == 2,
           let left = try? compileExpression(expression.arguments[0], env: env),
@@ -1163,6 +2073,20 @@ final class TypedTier {
         else { throw Unsupported() }
         let temp = left.shape.words == 1 ? 0 : left.shape.words * 2
         return makeNode(.notEqual(left, right), .bool, temp: temp)
+      case .implies:
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0], env: env),
+          let right = try? compileExpression(expression.arguments[1], env: env),
+          left.shape == .bool, right.shape == .bool
+        else { throw Unsupported() }
+        return Node(.or(Node(.not(left), .bool), right), .bool)
+      case .equivalent:
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0], env: env),
+          let right = try? compileExpression(expression.arguments[1], env: env),
+          left.shape == .bool, right.shape == .bool
+        else { throw Unsupported() }
+        return Node(.equal(left, right), .bool)
       case .not:
         guard expression.arguments.count == 1,
           let child = try? compileExpression(expression.arguments[0], env: env),
@@ -1229,15 +2153,15 @@ final class TypedTier {
       initial.context == nil
     else { return nil }
     compiler.collectAtoms(specification)
-    guard (try? compiler.atoms.finalize()) != nil,
-      compiler.inferInitial(initial.expression)
-
+    guard (try? compiler.atoms.finalize()) != nil else { return nil }
+    guard compiler.inferInitial(initial.expression) else { return nil }
+    guard let nextAction = specification.next ?? (specification.actions.count == 1 ? specification.actions.first : nil),
+      nextAction.context == nil
     else { return nil }
-    for action in specification.actions {
-      guard action.context == nil, compiler.inferAction(action.expression) else { return nil }
-    }
-    guard !compiler.expressionBranches.isEmpty else { return nil }
+    guard compiler.inferAction(nextAction.expression) else { return nil }
+    compiler.actionExpressions.append(nextAction.expression)
     for invariant in specification.invariants {
+      _ = invariant
       guard invariant.action.context == nil,
         let node = try? compiler.infer(invariant.action.expression),
         (try? compiler.unify(node, InferredType(.bool))) != nil
@@ -1246,7 +2170,6 @@ final class TypedTier {
     }
     guard compiler.compileProgram(), !compiler.branches.isEmpty,
       compiler.slots.count == variables.count
-
     else { return nil }
 
     do {
@@ -1327,7 +2250,7 @@ final class TypedTier {
     let width = compiler.width
     reporter.report(Code.computingInit)
     var initialWords = [Int64](repeating: 0, count: width)
-    let locals = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, compiler.tempLimit))
+    let locals = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, compiler.localLimit))
     defer { locals.deallocate() }
     let scratch = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, compiler.tempLimit))
     defer { scratch.deallocate() }
@@ -1384,55 +2307,72 @@ final class TypedTier {
     var successorWords = [Int64](repeating: 0, count: width)
     let assignmentTemp = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width))
     defer { assignmentTemp.deallocate() }
+
+    func visit(_ branch: Branch, _ binderIndex: Int, _ id: Int) throws -> Int {
+      var state = arena.advanced(by: id * width)
+      if binderIndex < branch.binders.count {
+        let binder = branch.binders[binderIndex]
+        let mask = UInt64(
+          bitPattern: try binder.domain.evaluateWord(state, locals, scratch))
+        let words = binder.info.element.words
+        var produced = 0
+        for bit in 0..<binder.info.universe.count {
+          guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
+          let element = binder.info.universe[bit]
+          for position in 0..<words { locals[binder.offset + position] = element[position] }
+          produced += try visit(branch, binderIndex + 1, id)
+        }
+        return produced
+      }
+      var passes = true
+      for guardNode in branch.guards {
+        if try !guardNode.boolean(state, locals, scratch) {
+          passes = false
+          break
+        }
+      }
+      if !passes { return 0 }
+      for index in 0..<compiler.variableCount { assigned[index] = false }
+      var consistent = true
+      for assignment in branch.assignments {
+        try assignment.value.evaluate(state, locals, scratch, into: assignmentTemp)
+        let offset = compiler.offsets[assignment.slot]
+        let words = compiler.layouts[assignment.slot].words
+        if assigned[assignment.slot] {
+          for index in 0..<words where successorWords[offset + index] != assignmentTemp[index] {
+            consistent = false
+            break
+          }
+          if !consistent { break }
+        } else {
+          for index in 0..<words { successorWords[offset + index] = assignmentTemp[index] }
+          assigned[assignment.slot] = true
+        }
+      }
+      if !consistent { return 0 }
+      guard assigned.allSatisfy({ $0 }) else { throw Unsupported() }
+      let value = try fingerprint(successorWords, specification, options, compiler)
+      if seen[value] == nil {
+        let newID = store(successorWords)
+        seen[value] = newID
+        queue.append(newID)
+        levels.append(levels[id] + 1)
+      }
+      return 1
+    }
+
     do {
       while head < queue.count {
         let id = queue[head]
         head += 1
         var state = arena.advanced(by: id * width)
         var produced = 0
-        var newlySeen = 0
+        let countBefore = count
         for branch in compiler.branches {
-          state = arena.advanced(by: id * width)
-          var passes = true
-          for guardNode in branch.guards {
-            if try !guardNode.boolean(state, locals, scratch) {
-              passes = false
-              break
-            }
-          }
-          if !passes { continue }
-          for index in 0..<compiler.variableCount { assigned[index] = false }
-          var consistent = true
-          for assignment in branch.assignments {
-            try assignment.value.evaluate(state, locals, scratch, into: assignmentTemp)
-            let offset = compiler.offsets[assignment.slot]
-            let words = compiler.layouts[assignment.slot].words
-            if assigned[assignment.slot] {
-              for index in 0..<words where successorWords[offset + index] != assignmentTemp[index] {
-                consistent = false
-                break
-              }
-              if !consistent { break }
-            } else {
-              for index in 0..<words { successorWords[offset + index] = assignmentTemp[index] }
-              assigned[assignment.slot] = true
-            }
-          }
-          if !consistent { continue }
-          guard assigned.allSatisfy({ $0 }) else { throw Unsupported() }
-          state = arena.advanced(by: id * width)
-          generated += 1
-          produced += 1
-          let value = try fingerprint(successorWords, specification, options, compiler)
-          if seen[value] == nil {
-            let newID = store(successorWords)
-            seen[value] = newID
-            queue.append(newID)
-            levels.append(levels[id] + 1)
-            newlySeen += 1
-            state = arena.advanced(by: id * width)
-          }
+          produced += try visit(branch, 0, id)
         }
+        generated += produced
+        let newlySeen = count - countBefore
         if produced == 0, options.checksDeadlock { throw Unsupported() }
         outDegreeCounts[newlySeen, default: 0] += 1
         state = arena.advanced(by: id * width)
@@ -1542,6 +2482,16 @@ final class TypedTier {
         try encodeFingerprintKey(key, info.keyShape, atoms, &fingerprint)
         try encodeFingerprint(words + offset, info.range, atoms, &fingerprint)
         offset += info.range.words
+      }
+    case .set(let info):
+      let mask = UInt64(bitPattern: words[0])
+      fingerprint.extend(byte: 5)
+      fingerprint.extend(int: Int32(mask.nonzeroBitCount))
+      for bit in 0..<info.universe.count {
+        guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
+        try info.universe[bit].withUnsafeBufferPointer { buffer in
+          try encodeFingerprint(buffer.baseAddress!, info.element, atoms, &fingerprint)
+        }
       }
     }
   }
