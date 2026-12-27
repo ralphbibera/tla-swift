@@ -190,12 +190,12 @@ final class SwiftProofModuleTests: XCTestCase {
 
   func testUnsupportedTypeMessage() throws {
     let swift = directory.appendingPathComponent("bad.swift")
-    try "var name: String = \"a\"\n".write(to: swift, atomically: true, encoding: .utf8)
+    try "var maybe: Int? = nil\n".write(to: swift, atomically: true, encoding: .utf8)
     let result = run(["-N", "--toolbox", "1", "9999", "bad.swift"])
     XCTAssertEqual(result.status, 1)
     XCTAssertTrue(
       result.stderr.contains(
-        "bad.swift:1:5: tla-swift can't prove a state variable of type String yet"),
+        "bad.swift:1:5: tla-swift can't prove a state variable of type Int? yet"),
       result.stderr)
   }
 
@@ -238,5 +238,24 @@ final class SwiftProofModuleTests: XCTestCase {
       func isMarked() -> Bool { return count = 1 }
       """
     XCTAssertFalse(SwiftProofModule.usesIntArithmetic(source: reading))
+  }
+
+  func testStructProofModule() throws {
+    let source = """
+      struct Point {
+        var x: Int
+        var y: Bool
+      }
+
+      var point: Point = Point(x: 0, y: false)
+
+      func move(dx: Int) {
+        point.x += dx
+      }
+
+      func isAtOrigin() -> Bool { return point.x == 0 && point.y == false }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "point")
+    XCTAssertTrue(module.contains("TypeOK == point \\in [x: Int, y: BOOLEAN]"), module)
   }
 }

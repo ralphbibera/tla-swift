@@ -41,7 +41,7 @@ public enum SwiftProofModule {
           "tla-swift can't prove the type of state variable '\(variable.name)' without a type annotation",
           line: variable.line, column: variable.column)
       }
-      guard let domain = domain(of: type) else {
+      guard let domain = domain(of: type, in: program) else {
         throw SwiftSourceError(
           "tla-swift can't prove a state variable of type \(type.name) yet", line: variable.line,
           column: variable.column)
@@ -68,7 +68,7 @@ public enum SwiftProofModule {
         }
         var parameters: [ProofParameter] = []
         for parameter in function.parameters {
-          guard let domain = domain(of: parameter.type) else {
+          guard let domain = domain(of: parameter.type, in: program) else {
             throw SwiftSourceError(
               "tla-swift can't prove the parameter '\(parameter.name)' of type \(parameter.type.name) yet",
               line: function.line, column: function.column)
@@ -127,11 +127,29 @@ public enum SwiftProofModule {
     }
   }
 
-  private static func domain(of type: SwiftSourceType) -> String? {
+  private static func domain(of type: SwiftSourceType, in program: SwiftSourceProgram) -> String? {
     switch type {
     case .int: return "Int"
     case .bool: return "BOOLEAN"
-    default: return nil
+    case .string: return "STRING"
+    case .named(let name):
+      if let declaration = program.enums.first(where: { $0.name == name }) {
+        if declaration.isSymmetric {
+          return "{\(declaration.cases.joined(separator: ", "))}"
+        }
+        return "{\(declaration.cases.map { "\"\($0)\"" }.joined(separator: ", "))}"
+      }
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        var fields: [String] = []
+        for field in declaration.fields {
+          guard let fieldDomain = domain(of: field.type, in: program) else { return nil }
+          fields.append("\(field.name): \(fieldDomain)")
+        }
+        return "[\(fields.joined(separator: ", "))]"
+      }
+      return nil
+    default:
+      return nil
     }
   }
 }
