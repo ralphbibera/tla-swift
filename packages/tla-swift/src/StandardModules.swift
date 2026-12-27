@@ -706,23 +706,31 @@ enum StandardModules {
     "@@": value("CombineFcn", 2) { arguments in
       let labels = ["first", "second"]
       var functions: [FunctionValue] = []
+      var nonFunction: (index: Int, argument: Value)?
       for (index, argument) in arguments.enumerated() {
-        let function = argument.isFunctionLike ? try argument.toFunction() : nil
-        guard let function else {
-          switch argument {
-          case .filtered:
-            do {
-              try argument.forceForFormatting()
-            } catch let error as EvaluationError where error.bypassesOverrideWrap {
-              throw EvaluationError(error.message)
-            }
-          default:
-            break
+        if argument.isFunctionLike {
+          guard let function = try argument.toFunction() else {
+            nonFunction = nonFunction ?? (index, argument)
+            continue
           }
-          throw EvaluationError.module(
-            Code.moduleArgumentError, labels[index], "@@", "function", argument.printed)
+          functions.append(function)
+        } else {
+          nonFunction = nonFunction ?? (index, argument)
         }
-        functions.append(function)
+      }
+      if let (index, argument) = nonFunction {
+        switch argument {
+        case .filtered:
+          do {
+            try argument.forceForFormatting()
+          } catch let error as EvaluationError where error.bypassesOverrideWrap {
+            throw EvaluationError(error.message)
+          }
+        default:
+          break
+        }
+        throw EvaluationError.module(
+          Code.moduleArgumentError, labels[index], "@@", "function", argument.printed)
       }
       if let combined = FunctionValue.combine(functions[0], functions[1]) {
         try FunctionValue.validateCombine(functions[0], functions[1])
