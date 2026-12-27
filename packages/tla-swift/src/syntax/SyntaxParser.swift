@@ -1856,6 +1856,9 @@ final class SyntaxParser {
   private func parseFacts() throws -> ([SyntaxFact], [SyntaxFact], [Int: [SyntaxDefEntryError]]?) {
     let facts = isFactAhead() ? try parseSeparated(parseFact) : []
     let isDef = accept("DEF") || accept("DEFS")
+    if facts.isEmpty && !isDef {
+      throw createError("Unexpected \(peek().text)")
+    }
     if isDef {
       let parsed = try parseDefs()
       return (facts, parsed.0, parsed.1)
