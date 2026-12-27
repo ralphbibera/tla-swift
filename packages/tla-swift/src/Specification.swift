@@ -1020,10 +1020,22 @@ final class Specification {
     guard !configPostconditionsResolved else { return }
     configPostconditionsResolved = true
     for name in config.names["POSTCONDITION"] ?? [] {
-      if let definition = try find("post condition", name) {
+      do {
+        if let definition = try find("post condition", name) {
+          postconditions.append(definition)
+        } else {
+          throw ConfigError(Code.configIdMustNotBeConstant, "post condition", name)
+        }
+      } catch let error as ConfigError where error.code == Code.configIdHasValue {
+        guard let symbol = symbols[name] else { throw error }
+        let definition: OperatorDefinition?
+        if case .symbol(let target) = symbol.replacement {
+          definition = target.definition
+        } else {
+          definition = symbol.definition
+        }
+        guard let definition else { throw error }
         postconditions.append(definition)
-      } else {
-        throw ConfigError(Code.configIdMustNotBeConstant, "post condition", name)
       }
     }
   }
