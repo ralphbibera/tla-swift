@@ -408,6 +408,8 @@ struct EvaluationError: Error {
   var fromSetNormalization = false
   /// Whether a module override must rethrow this error without wrapping it.
   var bypassesOverrideWrap = false
+  /// Whether fingerprinting failed while normalizing a state before a view.
+  var isStateNormalization = false
 
   /// The reporter that formats messages nested in other messages.
   static var reporter: Reporter { CheckSession.current.reporter }

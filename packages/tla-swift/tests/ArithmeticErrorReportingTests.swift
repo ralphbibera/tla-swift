@@ -277,6 +277,34 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
   }
 
+  func testViewFingerprintNormalizesTheStateFirst() {
+    let output = check(
+      "Naturals, TLC",
+      """
+      VARIABLE x
+      V == x[1]
+      Init == x = <<0, 0>>
+      Next == x[1] = 0 /\\ x' = <<1, {{1}, Nat}>>
+      """,
+      config: "INIT Init\nNEXT Next\nVIEW V", status: 75)
+    XCTAssertTrue(
+      output.contains("Attempted to compare overridden value Nat with non-overridden value:"),
+      output)
+  }
+
+  func testDeepNormalizeDescendsIntoFunctionSetsInState() {
+    let output = check(
+      "Integers, Sequences, FiniteSets, TLC",
+      """
+      VARIABLE x
+      V == x[1]
+      Init == x = <<0, 0>>
+      Next == x[1] = 0 /\\ x' = <<1, [{1, "a"} -> {}]>>
+      """,
+      config: "INIT Init\nNEXT Next\nVIEW V", status: 75)
+    XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

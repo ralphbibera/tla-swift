@@ -1114,6 +1114,26 @@ extension Value {
     case .function(let function):
       for value in function.values { try value.normalizeDeeply() }
       try function.normalize()
+    case .lambda(let lambda):
+      for domain in lambda.domains { try domain.normalizeDeeply() }
+    case .functionSet(let set):
+      try set.domain.normalizeDeeply()
+      try set.range.normalizeDeeply()
+    case .recordSet(let set):
+      for value in set.values { try value.normalizeDeeply() }
+    case .tupleSet(let set):
+      for value in set.sets { try value.normalizeDeeply() }
+    case .powerset(let set):
+      try set.base.normalizeDeeply()
+    case .kSubset(let set):
+      try set.base.normalizeDeeply()
+    case .filtered(let set):
+      try set.base.normalizeDeeply()
+    case .union(let set), .intersection(let set), .difference(let set):
+      try set.left.normalizeDeeply()
+      try set.right.normalizeDeeply()
+    case .bigUnion(let set):
+      try set.base.normalizeDeeply()
     default: break
     }
   }

@@ -877,6 +877,15 @@ final class Specification {
           target.assign(index < values.count ? values[index] : nil, to: variable)
         }
       }
+      for variable in module.variables {
+        do {
+          try target[variable]?.normalizeDeeply()
+        } catch let error as EvaluationError {
+          var marked = error
+          marked.isStateNormalization = true
+          throw marked
+        }
+      }
       let value = try evaluator.evaluate(view.body, nil, target, nil, [])
       try value.normalizeDeeply()
       return try FP64.valueFingerprint(value, polynomialIndex: polynomialIndex)
