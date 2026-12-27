@@ -79,3 +79,24 @@ jobs:
             ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-
       - run: swift build --build-tests --scratch-path "${{ steps.volume.outputs.path }}/scratch"
       - run: swift test --skip-build --scratch-path "${{ steps.volume.outputs.path }}/scratch"
+
+  tlapm-recordings:
+    name: TLAPM recordings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install archive and build tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils dpkg-dev build-essential
+      - uses: ./.github/actions/solvers
+      - run: swift build -j 2
+      - name: Fetch tla-ts recordings
+        run: |
+          fixtures="$RUNNER_TEMP/tla-ts"
+          git init --quiet "$fixtures"
+          git -C "$fixtures" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
+          git -C "$fixtures" checkout --quiet FETCH_HEAD
+          echo "FIXTURES=$fixtures/packages/conformance/test/tlapm" >> "$GITHUB_ENV"
+      - run: .build/debug/conformance --timeout 20 "$FIXTURES"
