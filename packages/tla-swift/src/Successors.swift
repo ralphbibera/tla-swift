@@ -93,7 +93,8 @@ extension Evaluator {
             }
           }
           if !same {
-            fatalError("Fast successor path differs for \(action.expression.location)")
+            throw EvaluationError(
+              "Fast successor path differs for \(action.expression.location)")
           }
           for successor in slow {
             if try !body(successor) { return }

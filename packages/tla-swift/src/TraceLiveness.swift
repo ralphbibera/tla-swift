@@ -37,18 +37,18 @@ private struct TraceBehaviorGraph {
 private final class TraceChecks {
   let length: Int
   let getFingerprint: (Int) -> UInt64
-  let getStates: (Int) -> [Bool]
-  let getSteps: (Int) -> [Bool]
-  let getStutters: (Int) -> [Bool]
-  let isConsistent: (Int, Int) -> Bool
+  let getStates: (Int) throws -> [Bool]
+  let getSteps: (Int) throws -> [Bool]
+  let getStutters: (Int) throws -> [Bool]
+  let isConsistent: (Int, Int) throws -> Bool
 
   init(
     length: Int,
     getFingerprint: @escaping (Int) -> UInt64,
-    getStates: @escaping (Int) -> [Bool],
-    getSteps: @escaping (Int) -> [Bool],
-    getStutters: @escaping (Int) -> [Bool],
-    isConsistent: @escaping (Int, Int) -> Bool
+    getStates: @escaping (Int) throws -> [Bool],
+    getSteps: @escaping (Int) throws -> [Bool],
+    getStutters: @escaping (Int) throws -> [Bool],
+    isConsistent: @escaping (Int, Int) throws -> Bool
   ) {
     self.length = length
     self.getFingerprint = getFingerprint
@@ -116,26 +116,26 @@ private func tracePop(_ nodes: inout [TraceGraphNode]) -> TraceGraphNode {
 
 private func traceCreateGraph(
   _ solution: LiveSolution, _ checks: TraceChecks, _ isComplete: Bool
-) -> TraceBehaviorGraph {
+) throws -> TraceBehaviorGraph {
   var graph = TraceBehaviorGraph()
   guard let tableau = solution.tableau else {
     var nodes: [UInt64: TraceGraphNode] = [:]
     let initialFingerprint = checks.getFingerprint(0)
-    var source = traceCreateNode(initialFingerprint, -1, 0, checks.getStates(0))
-    traceAddTransition(source, source, checks.getStutters(0), 0)
+    var source = traceCreateNode(initialFingerprint, -1, 0, try checks.getStates(0))
+    traceAddTransition(source, source, try checks.getStutters(0), 0)
     nodes[initialFingerprint] = source
     graph.initial.append(source)
     for position in 1..<checks.length {
       let fingerprint = checks.getFingerprint(position)
       if let existing = nodes[fingerprint] {
         if !source.successors.contains(existing) {
-          traceAddTransition(source, existing, checks.getSteps(position), position)
+          traceAddTransition(source, existing, try checks.getSteps(position), position)
         }
         source = existing
       } else {
-        let target = traceCreateNode(fingerprint, -1, position, checks.getStates(position))
-        traceAddTransition(target, target, checks.getStutters(position), position)
-        traceAddTransition(source, target, checks.getSteps(position), position)
+        let target = traceCreateNode(fingerprint, -1, position, try checks.getStates(position))
+        traceAddTransition(target, target, try checks.getStutters(position), position)
+        traceAddTransition(source, target, try checks.getSteps(position), position)
         nodes[fingerprint] = target
         source = target
       }
@@ -152,7 +152,7 @@ private func traceCreateGraph(
   func extend(
     _ sources: [TraceGraphNode], _ targets: inout [TraceGraphNode], _ row: inout [TraceGraphNode?],
     _ position: Int, _ stateChecks: [Bool], _ actionChecks: [Bool]
-  ) {
+  ) throws {
     for source in sources {
       let successors = tableau.nodes[source.tableau].successors
       for tableauNode in successors {
@@ -165,7 +165,7 @@ private func traceCreateGraph(
           if isComplete && !targets.contains(existing) { targets.append(existing) }
           continue
         }
-        if !checks.isConsistent(tableauNode, position) { continue }
+        if try !checks.isConsistent(tableauNode, position) { continue }
         let target = traceCreateNode(
           checks.getFingerprint(position), tableauNode, position, stateChecks)
         traceAddTransition(source, target, actionChecks, position)
@@ -176,10 +176,10 @@ private func traceCreateGraph(
   }
   let initialFingerprint = checks.getFingerprint(0)
   var initialRow = getRow(initialFingerprint)
-  let initialChecks = checks.getStates(0)
-  let initialStutters = checks.getStutters(0)
+  let initialChecks = try checks.getStates(0)
+  let initialStutters = try checks.getStutters(0)
   for tableauNode in 0..<tableau.initialCount {
-    if !checks.isConsistent(tableauNode, 0) { continue }
+    if try !checks.isConsistent(tableauNode, 0) { continue }
     let node = traceCreateNode(initialFingerprint, tableauNode, 0, initialChecks)
     graph.initial.append(node)
     if initialRow.count <= tableauNode { initialRow += [TraceGraphNode?](repeating: nil, count: tableauNode + 1 - initialRow.count) }
@@ -196,15 +196,15 @@ private func traceCreateGraph(
     }
   }
   var sources = graph.initial
-  if isComplete { extend(sources, &sources, &initialRow, 0, initialChecks, initialStutters) }
+  if isComplete { try extend(sources, &sources, &initialRow, 0, initialChecks, initialStutters) }
   rows[initialFingerprint] = initialRow
   for position in 1..<checks.length {
     let fingerprint = checks.getFingerprint(position)
     var row = getRow(fingerprint)
-    let stateChecks = checks.getStates(position)
+    let stateChecks = try checks.getStates(position)
     var targets: [TraceGraphNode] = []
-    extend(sources, &targets, &row, position, stateChecks, checks.getSteps(position))
-    extend(targets, &targets, &row, position, stateChecks, checks.getStutters(position))
+    try extend(sources, &targets, &row, position, stateChecks, try checks.getSteps(position))
+    try extend(targets, &targets, &row, position, stateChecks, try checks.getStutters(position))
     rows[fingerprint] = row
     sources = targets
   }
@@ -482,7 +482,7 @@ func findTraceLasso(
           states += [[Bool]](repeating: [], count: position - states.count + 1)
         }
         if states[position].isEmpty {
-          states[position] = try! solution.stateChecks.map { try holds($0, position, nil) }
+          states[position] = try solution.stateChecks.map { try holds($0, position, nil) }
         }
         return states[position]
       },
@@ -491,7 +491,7 @@ func findTraceLasso(
           steps += [[Bool]](repeating: [], count: position - steps.count + 1)
         }
         if steps[position].isEmpty {
-          steps[position] = try! solution.actionChecks.map { try holds($0, position - 1, position) }
+          steps[position] = try solution.actionChecks.map { try holds($0, position - 1, position) }
         }
         return steps[position]
       },
@@ -500,7 +500,7 @@ func findTraceLasso(
           stutters += [[Bool]](repeating: [], count: position - stutters.count + 1)
         }
         if stutters[position].isEmpty {
-          stutters[position] = try! solution.actionChecks.map { try holds($0, position, position) }
+          stutters[position] = try solution.actionChecks.map { try holds($0, position, position) }
         }
         return stutters[position]
       },
@@ -512,19 +512,19 @@ func findTraceLasso(
           consistent[position] += [Bool?](repeating: nil, count: tableauNode - consistent[position].count + 1)
         }
         if let known = consistent[position][tableauNode] { return known }
-        let value = try! statePredicates[tableauNode].allSatisfy { try holds($0, position, nil) }
+        let value = try statePredicates[tableauNode].allSatisfy { try holds($0, position, nil) }
         consistent[position][tableauNode] = value
         return value
       })
   }
   var partial: [Int] = []
   for index in solutions.indices {
-    let graph = traceCreateGraph(solutions[index], solutionChecks[index], false)
+    let graph = try traceCreateGraph(solutions[index], solutionChecks[index], false)
     if let lasso = traceFindLasso(solutions[index], graph.initial) { return lasso }
     if graph.isPartial { partial.append(index) }
   }
   for index in partial {
-    let graph = traceCreateGraph(solutions[index], solutionChecks[index], true)
+    let graph = try traceCreateGraph(solutions[index], solutionChecks[index], true)
     if let lasso = traceFindLasso(solutions[index], graph.initial) { return lasso }
   }
   return nil

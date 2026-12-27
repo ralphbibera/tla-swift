@@ -249,7 +249,7 @@ final class Evaluator {
           guard actual.printed == expected.printed,
             actual.kindDescription == expected.kindDescription
           else {
-            fatalError(
+            throw EvaluationError(
               "Fast path differs at \(expression.location): fast \(actual.printed) vs general \(expected.printed)")
           }
         }

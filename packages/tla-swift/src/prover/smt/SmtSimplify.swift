@@ -26,15 +26,27 @@ private func elimNotmem(_ expression: Expr) -> Expr {
 }
 
 private func shiftExprForced(_ amount: Int, _ expression: Expr) -> Expr {
-  try! shiftExpr(amount, expression)
+  do {
+    return try shiftExpr(amount, expression)
+  } catch {
+    preconditionFailure("shiftExpr received an invalid internal expression: \(error)")
+  }
 }
 
 private func substituteExprForced(_ substitution: Substitution, _ expression: Expr) -> Expr {
-  try! substituteExpr(substitution, expression)
+  do {
+    return try substituteExpr(substitution, expression)
+  } catch {
+    preconditionFailure("substituteExpr received an invalid internal expression: \(error)")
+  }
 }
 
 private func substituteHypForced(_ substitution: Substitution, _ hyp: Hyp) -> Hyp {
-  try! substituteHyp(substitution, hyp)
+  do {
+    return try substituteHyp(substitution, hyp)
+  } catch {
+    preconditionFailure("substituteHyp received an invalid internal hypothesis: \(error)")
+  }
 }
 
 private func elimBoundsQuantifier(_ expression: Expr) -> Expr {

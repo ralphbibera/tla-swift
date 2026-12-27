@@ -181,6 +181,16 @@ final class ModelCheckerTests: XCTestCase {
     assertSummary(output, generated: 2, distinct: 2, depth: 2)
   }
 
+  func testTemporalEvaluationErrorPropagatesWithoutCrashing() {
+    let output = check(
+      #"""
+      Init == x = 0
+      Next == x' = x + 1
+      Prop == []<>(1 \div 0 = 0)
+      """#, config: "INIT Init\nNEXT Next\nPROPERTY Prop", status: 255)
+    XCTAssertTrue(output.contains("The second argument of \\div is 0."), output)
+  }
+
   func testConstraintExcludedSuccessorDoesNotInflateDepth() {
     let output = check(
       #"""

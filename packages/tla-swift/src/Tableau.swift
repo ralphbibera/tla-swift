@@ -141,11 +141,9 @@ private func pushLiveNegation(_ expression: LiveExpr, _ isNegated: Bool) -> Live
   case .or(let operands):
     let kind = isNegated ? 0 : 1
     return createLiveJunction(kind, operands.map { pushLiveNegation($0, isNegated) })
-  case .always, .eventually:
+  case .always(let body), .eventually(let body):
     let isAlways: Bool
     if case .always = expression.kind { isAlways = true } else { isAlways = false }
-    let body: LiveExpr
-    if case .always(let b) = expression.kind { body = b } else if case .eventually(let b) = expression.kind { body = b } else { fatalError() }
     let kind = isNegated == isAlways ? 1 : 2
     return kind == 1
       ? createLiveEventually(pushLiveNegation(body, isNegated))

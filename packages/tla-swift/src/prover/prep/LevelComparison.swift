@@ -354,15 +354,21 @@ func levelComparisonCompare(
       }
       return false
     case .choose(let name, let domain, let body):
-      guard case .choose = right.kind else { return false }
+      guard case .choose(let rightName, let rightDomain, let rightBody) = right.kind else {
+        return false
+      }
       let binder = LevelComparisonBinder(name: name, domain: domain, body: body)
       return try isSameBinder(
-        leftScope, rightScope, binder, levelComparisonBinder(right))
+        leftScope, rightScope, binder,
+        LevelComparisonBinder(name: rightName, domain: rightDomain, body: rightBody))
     case .setSt(let name, let domain, let body):
-      guard case .setSt = right.kind else { return false }
+      guard case .setSt(let rightName, let rightDomain, let rightBody) = right.kind else {
+        return false
+      }
       let binder = LevelComparisonBinder(name: name, domain: domain, body: body)
       return try isSameBinder(
-        leftScope, rightScope, binder, levelComparisonBinder(right))
+        leftScope, rightScope, binder,
+        LevelComparisonBinder(name: rightName, domain: rightDomain, body: rightBody))
     case .setOf(let leftElement, let leftBounds):
       if case .setOf(let rightElement, let rightBounds) = right.kind {
         return try isSame(
@@ -492,16 +498,7 @@ func levelComparisonCompare(
     }
   }
 
-  func levelComparisonBinder(_ expression: Expr) -> LevelComparisonBinder {
-    switch expression.kind {
-    case .choose(let name, let domain, let body):
-      return LevelComparisonBinder(name: name, domain: domain, body: body)
-    case .setSt(let name, let domain, let body):
-      return LevelComparisonBinder(name: name, domain: domain, body: body)
-    default:
-      fatalError("Expected binder expression")
-    }
-  }
+
 
   let isMatch = try isSame(factScope, goalScope, fact, goal)
   let factHyps = getScopeHyps(factScope)

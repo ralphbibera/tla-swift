@@ -1042,7 +1042,9 @@ private final class PcalExploder {
       result.body = try explodeBody(uniprocess.body, "Done")
       return result
     }
-    let multiprocess = ast as! PcalMultiprocess
+    guard let multiprocess = ast as? PcalMultiprocess else {
+      throw PcalError("Expected a multiprocess algorithm")
+    }
     let result = PcalMultiprocess()
     result.col = multiprocess.col
     result.line = multiprocess.line
