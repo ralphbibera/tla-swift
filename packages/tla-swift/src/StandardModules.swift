@@ -817,11 +817,7 @@ enum StandardModules {
 extension Value {
   func forceForFormatting() throws {
     func formatLazySet(_ body: () throws -> Void) throws {
-      do {
-        try body()
-      } catch let error as EvaluationError where error.message.hasPrefix("Attempted to compare") {
-        throw error.bypassingOverrideWrap()
-      }
+      try body()
     }
     switch self {
     case .filtered(let set):
@@ -905,16 +901,12 @@ extension Value {
   }
 
   private func expandForFormatting() throws {
-    do {
-      if let elements = try expandedForPrinting() {
-        let set = EnumeratedSet(elements, isNormalized: false)
-        try set.normalize()
-        for element in set.elements { try element.forceForFormatting() }
-      } else {
-        try validateUnexpandedSetParts()
-      }
-    } catch let error as EvaluationError where error.message.hasPrefix("Attempted to compare") {
-      throw error.bypassingOverrideWrap()
+    if let elements = try expandedForPrinting() {
+      let set = EnumeratedSet(elements, isNormalized: false)
+      try set.normalize()
+      for element in set.elements { try element.forceForFormatting() }
+    } else {
+      try validateUnexpandedSetParts()
     }
   }
 
