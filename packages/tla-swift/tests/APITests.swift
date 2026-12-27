@@ -66,6 +66,26 @@ final class APITests: XCTestCase {
     XCTAssertNotNil(result.coverage)
   }
 
+  func testParseModuleAndConfig() throws {
+    let module = try TLA.parseModule(counterSource)
+    XCTAssertEqual(module.name, "CounterApi")
+    XCTAssertEqual(module.variables, ["count"])
+    XCTAssertEqual(module.definitions, ["Init", "Next", "Small"])
+
+    let config = try TLA.parseConfig(counterConfig)
+    XCTAssertEqual(config.initial, "Init")
+    XCTAssertEqual(config.next, "Next")
+    XCTAssertEqual(config.invariants, ["Small"])
+    XCTAssertEqual(config.checksDeadlock, false)
+  }
+
+  func testFormatValue() throws {
+    let spec = try TLA.compile(
+      source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
+    let result = TLA.check(spec)
+    XCTAssertEqual(TLA.formatValue(result.violation!.trace[0].state["count"]!), "0")
+  }
+
   func testEightChecksRunConcurrently() throws {
     let spec = try TLA.compile(
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)

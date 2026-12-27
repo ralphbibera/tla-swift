@@ -96,6 +96,25 @@ public enum TLA {
       name: parsed.name, source: source, config: config ?? "", fileName: fileName, isSwift: false)
   }
 
+  /// Parses a TLA+ module without checking it.
+  public static func parseModule(_ source: String) throws -> TlaModule {
+    let parsed = try parseModuleSyntax(source)
+    return TlaModule(
+      name: parsed.name, extends: parsed.extends, constants: parsed.constants.map(\.name),
+      variables: parsed.variables.map(\.name), definitions: parsed.definitions.map(\.name),
+      source: source)
+  }
+
+  /// Parses a TLC configuration without checking a module.
+  public static func parseConfig(_ source: String) throws -> TlaConfig {
+    try TlaConfig.parse(source)
+  }
+
+  /// Formats a value from a trace as TLA+ text.
+  public static func formatValue(_ value: TlaValue) -> String {
+    value.text
+  }
+
   /// Model checks a compiled specification and returns the result as data.
   public static func check(_ spec: CompiledSpec, options: CheckOptions = CheckOptions()) -> CheckResult {
     var options = options
