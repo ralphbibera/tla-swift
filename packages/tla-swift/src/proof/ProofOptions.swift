@@ -84,7 +84,7 @@ struct ProofOption {
     .init("", [], " "),
     .init("--printallobs", [], " print obligations in all toolbox messages"),
     .init("", [], " "),
-    .init("--fpdir", [.string], ""),
+    .init("--fpdir", [.string], "", supported: false),
     .init("--safefp", [], " check tlapm, zenon, Isabelle versions for fingerprints"),
     .init(
       "--nofp", [],
@@ -95,9 +95,10 @@ struct ProofOption {
     .init("", [], " "),
     .init(
       "--erasefp", [.string, .string],
-      "<f><back> erase from file <f> all results of backend <back>"),
+      "<f><back> erase from file <f> all results of backend <back>", supported: false),
     .init(
-      "--printfp", [.string], "<f> print the fingerprints stored in file <f> and quit"),
+      "--printfp", [.string], "<f> print the fingerprints stored in file <f> and quit",
+      supported: false),
     .init("--usefp", [.string], "<f> load fingerprints from file <f> (save as usual)"),
     .init(
       "--fpp", [], " print the fingerprints of obligations in toolbox messages", supported: false),
