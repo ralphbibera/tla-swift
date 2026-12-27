@@ -42,6 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TLA_REQUIRE_SOLVERS: "1"
+      TLAPM_BACKENDS: ${{ github.workspace }}/packages/conformance/.oracles/tlapm/lib/tlapm/backends/bin
     strategy:
       fail-fast: false
       matrix:
@@ -50,8 +51,9 @@ jobs:
       image: swift:${{ matrix.swift }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install z3
-        run: apt-get update && apt-get install -y --no-install-recommends z3
+      - name: Install solver build dependencies
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils dpkg-dev build-essential
+      - uses: ./.github/actions/solvers
       - name: Cache .build
         uses: actions/cache@v4
         with:
@@ -65,8 +67,6 @@ jobs:
   macos:
     name: macOS Swift
     runs-on: macos-latest
-    env:
-      TLA_REQUIRE_SOLVERS: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Create case-sensitive build volume
@@ -94,6 +94,8 @@ jobs:
     name: TLAPM recordings
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      TLAPM_BACKENDS: ${{ github.workspace }}/packages/conformance/.oracles/tlapm/lib/tlapm/backends/bin
     container:
       image: swift:6.0
     steps:
