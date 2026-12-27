@@ -135,6 +135,13 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(eager.contains("second argument of \\div is 0"), eager)
   }
 
+  func testLazyLambdaApplicationKeepsDomainUnnormalized() {
+    let output = check(
+      "Integers, Bags", "ASSUME [x \\in {1, 2} |-> x][SetToBag({1})] = 1", config: "", status: 10)
+    XCTAssertTrue(output.contains("Attempted to check equality of integer 1 with non-integer:"), output)
+    XCTAssertTrue(output.contains("<<1>>"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

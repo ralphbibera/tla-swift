@@ -60,15 +60,17 @@ final class EnumeratedSet {
 
   func contains(_ element: Value) throws -> Bool {
     if isNormalized {
-      var low = 0
-      var high = elements.count
-      while low < high {
-        let middle = low + (high - low) / 2
-        let order = try element.compare(elements[middle])
-        if order == 0 { return true }
-        if order < 0 { high = middle } else { low = middle + 1 }
-      }
-      return false
+      do {
+        var low = 0
+        var high = elements.count
+        while low < high {
+          let middle = low + (high - low) / 2
+          let order = try elements[middle].compare(element)
+          if order == 0 { return true }
+          if order < 0 { low = middle + 1 } else { high = middle }
+        }
+        return false
+      } catch is EvaluationError {}
     }
     for candidate in elements where try candidate.isEqual(to: element) { return true }
     return false
