@@ -619,13 +619,8 @@ final class Evaluator {
       let bound = expression.bounds[index]
       let domain = try evaluate(bound.domain!, context, state, next, control)
       guard domain.isEnumerable else {
-        let expression = bound.domain!
-        let description: String
-        switch expression.operation {
-        case .numeral, .decimal: description = expression.text
-        default: description = expression.location.description
-        }
-        throw EvaluationError(domain.nonEnumerableMessage(describedAt: description))
+        throw EvaluationError(
+          domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
       }
       let patternLocation = bound.names.first?.location ?? .unknown
       if bound.isTuple {
@@ -801,8 +796,10 @@ final class Evaluator {
         let bound = expression.bounds[0]
         let domain = try evaluate(bound.domain!, context, state, next, control)
         guard domain.isEnumerable else {
-          throw EvaluationError(domain.nonEnumerableMessage(describedAt: bound.domain!.location.description))
+          throw EvaluationError(
+            domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
         }
+        if case .set(let set) = domain { try set.normalize() }
         let isEmpty = try domain.isEmptySet()
         if isEmpty { return .bool(!isExists) }
         let value = try evaluateBoolean(arguments[0], context, state, next, control) { _ in
@@ -972,11 +969,13 @@ final class Evaluator {
         let bound = expression.bounds[0]
         let domain = try evaluate(bound.domain!, context, state, next, control)
         guard domain.isEnumerable else {
-          throw EvaluationError(domain.nonEnumerableMessage(describedAt: bound.domain!.location.description))
+          throw EvaluationError(
+            domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
         }
         if let size = try? domain.size(), size > SetBound.maximum {
           throw EvaluationError(SetBound.message)
         }
+        if case .set(let set) = domain { try set.normalize() }
         if shouldAnalyzeBound(domain) {
           if !referencesAnySymbol(arguments[0], Set(bound.symbols)) {
             let mapped = try evaluate(arguments[0], context, state, next, control)
