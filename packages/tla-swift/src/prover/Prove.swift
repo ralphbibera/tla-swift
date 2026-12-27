@@ -167,7 +167,7 @@ func encodeProofTheory(
   var proofs: [IsabelleProof] = []
   for (index, report) in reports.enumerated() {
     for attempt in report.attempts {
-      guard case .decided(_, _, _, _, let proof, _, _) = attempt, let proof else { continue }
+      guard case .decided(_, _, _, _, let proof, _, _) = attempt, let proof, !proof.isEmpty else { continue }
       let sequent = try normalizeExpand(getMethodObligation(obligations[index]), obligations[index].locus)
       proofs.append(
         IsabelleProof(
