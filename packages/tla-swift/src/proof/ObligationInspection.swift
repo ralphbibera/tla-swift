@@ -28,7 +28,7 @@ func inspectObligations(
 ) throws -> Int {
   let directories =
     ["."] + options.includes + options.files.map { ($0 as NSString).deletingLastPathComponent }
-  var reports: [(name: String, location: Locus?, obligations: [PrintedObligation], summary: ModuleSummary, file: String)] = []
+  var reports: [ProofModuleInput] = []
   for file in options.files.reversed() {
     let path: String
     let input: String
@@ -51,10 +51,12 @@ func inspectObligations(
       path = located
       input = text
     }
+    var loadedSources = Set<String>()
     let loadModule: (String) -> ObligationInput? = { name in
       if let modulePath = obligationLocate(name, directories),
         let source = try? String(contentsOfFile: modulePath, encoding: .utf8)
       {
+        loadedSources.insert(modulePath)
         return ObligationInput(file: modulePath, source: source)
       }
       let moduleName = name.hasSuffix(".tla") ? String(name.dropLast(4)) : name
@@ -70,15 +72,20 @@ func inspectObligations(
     let modules = getObligations(
       [ObligationInput(file: path, source: input)], loadModule, obligationOptions)
     for module in modules {
+      var sources = loadedSources
+      sources.insert(path)
       reports.append(
-        (module.name, module.location, module.obligations, module.summary, path))
+        InspectedProofModule(
+          name: module.name, location: module.location, obligations: module.obligations,
+          summary: module.summary, file: path, sources: sources))
     }
   }
   var statuses: [Int] = []
   for report in reports {
-    _ = try loadTlapmModuleFingerprints(
+    let directory = tlapmFingerprintDirectory(options, moduleName: report.name)
+    let fingerprintsPath = (directory as NSString).appendingPathComponent("fingerprints")
+    let fingerprints = try loadTlapmModuleFingerprints(
       options, moduleName: report.name, total: report.summary.total)
-    if options.processing { continue }
     if options.has("--summary") {
       print(
         formatSummary(
@@ -98,40 +105,41 @@ func inspectObligations(
       }
       toolboxMessage(["type:obligationsnumber", "count:\(count)"])
     }
-    if !options.has("--strict") { statuses.append(0); continue }
-    let missing = report.summary.absent
-    let omitted = report.summary.omitted
-    if !options.has("--summary") {
-      for gap in missing {
-        proofError("Missing proof at File \"\(report.file)\", \(getLocusPosition(gap))")
+    if options.has("--strict") {
+      let missing = report.summary.absent
+      let omitted = report.summary.omitted
+      if !options.has("--summary") {
+        for gap in missing {
+          proofError("Missing proof at \(getLocusText(gap))")
+        }
+        for gap in omitted {
+          proofError("Omitted proof at \(getLocusText(gap))")
+        }
       }
-      for gap in omitted {
-        proofError("Omitted proof at File \"\(report.file)\", \(getLocusPosition(gap))")
+      let incomplete = !missing.isEmpty || !omitted.isEmpty
+      if incomplete {
+        proofError(
+          "\(getAtPrefix(report.location))[ERROR]: Proof incomplete in module \(jsonString(report.name)): \(missing.count) missing, \(omitted.count) omitted proof step(s).")
       }
+      let empty = (options.start > 0 || options.end < .max) && count == 0
+      if empty {
+        proofError(
+          "\(getAtPrefix(report.location))[ERROR]: No proof obligation found for the selected target.")
+      }
+      if incomplete { statuses.append(11) }
+      if empty { statuses.append(12) }
     }
-    let incomplete = !missing.isEmpty || !omitted.isEmpty
-    if incomplete {
-      proofError(
-        "\(getLocationText(report.location)):\n[ERROR]: Proof incomplete in module \"\(report.name)\": \(missing.count) missing, \(omitted.count) omitted proof step(s)."
-      )
+    if !options.processing { continue }
+    try saveHistory(fingerprintsPath, report.sources)
+    let failed = try runProveModule(
+      report, directory, fingerprintsPath, options, fingerprints)
+    if failed && options.has("--strict") {
+      statuses.append(10)
     }
-    let empty =
-      (options.start > 0 || options.end < .max) && count == 0
-    if empty {
-      proofError(
-        "\(getLocationText(report.location)):\n[ERROR]: No proof obligation found for the selected target."
-      )
+    if failed && !options.has("--strict") && !options.toolbox {
+      printUnprovedEnding()
+      return 3
     }
-    if options.processing {
-      proofError("Error: proof verification requires TLAPM. Install TLAPS and put tlapm on the PATH.")
-      statuses.append(3)
-    } else {
-      statuses.append(incomplete ? 11 : empty ? 12 : 0)
-    }
-  }
-  if options.processing {
-    proofError("Error: proof verification requires TLAPM. Install TLAPS and put tlapm on the PATH.")
-    return 3
   }
   return statuses.filter { $0 != 0 }.min() ?? 0
 }
