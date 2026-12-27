@@ -148,6 +148,21 @@ public enum SwiftProofModule {
         return "[\(fields.joined(separator: ", "))]"
       }
       return nil
+    case .tuple(let elements):
+      if elements.isEmpty { return "{<<>>}" }
+      var domains: [String] = []
+      for element in elements {
+        guard let elementDomain = domain(of: element, in: program) else { return nil }
+        domains.append(elementDomain)
+      }
+      return domains.joined(separator: " \\X ")
+    case .labeledTuple(let fields):
+      var entries: [String] = []
+      for field in fields {
+        guard let fieldDomain = domain(of: field.type, in: program) else { return nil }
+        entries.append("\(field.name): \(fieldDomain)")
+      }
+      return "[\(entries.joined(separator: ", "))]"
     default:
       return nil
     }

@@ -258,4 +258,19 @@ final class SwiftProofModuleTests: XCTestCase {
     let module = try SwiftProofModule.module(source: source, moduleName: "point")
     XCTAssertTrue(module.contains("TypeOK == point \\in [x: Int, y: BOOLEAN]"), module)
   }
+
+  func testTupleProofModule() throws {
+    let source = """
+      var pair: (Int, Bool) = (0, false)
+
+      func flip() {
+        pair.1 = !pair.1
+      }
+
+      func isFlagged() -> Bool { return pair.1 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "pair")
+    XCTAssertTrue(module.contains("TypeOK == pair \\in Int \\X BOOLEAN"), module)
+    XCTAssertTrue(module.contains("flip == pair' = [pair EXCEPT ![2] = (~pair[2])]"), module)
+  }
 }
