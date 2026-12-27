@@ -64,13 +64,12 @@ final class StreamReader {
   private let onOverflow: () -> Void
   private let onChunk: ((Data) -> Void)?
   private let lock = NSLock()
-  private let queue = DispatchQueue(label: "tla-prover-stream")
-  private var source: DispatchSourceRead?
   private var chunks: [Data] = []
   private var byteCount = 0
   private var isFinished = false
   private var isStopped = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var thread: Thread?
 
   init(
     _ handle: FileHandle, onOverflow: @escaping () -> Void,
@@ -84,12 +83,9 @@ final class StreamReader {
     if flags >= 0 {
       _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
     }
-    let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-    source.setEventHandler { [weak self] in
-      self?.drain()
-    }
-    self.source = source
-    source.resume()
+    let thread = Thread { [weak self] in self?.run() }
+    self.thread = thread
+    thread.start()
   }
 
   private func isActive() -> Bool {
@@ -98,9 +94,16 @@ final class StreamReader {
     return !isFinished && !isStopped
   }
 
-  private func drain() {
-    while true {
-      guard isActive() else { return }
+  private func run() {
+    while isActive() {
+      var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+      let ready = poll(&descriptor, 1, 20)
+      if ready < 0 {
+        if errno == EINTR { continue }
+        finish()
+        return
+      }
+      if ready == 0 { continue }
       var buffer = [UInt8](repeating: 0, count: 65536)
       let count = read(handle.fileDescriptor, &buffer, buffer.count)
       if count > 0 {
@@ -108,12 +111,10 @@ final class StreamReader {
         continue
       }
       if count == 0 {
-        source?.cancel()
         finish()
         return
       }
-      if errno == EAGAIN || errno == EWOULDBLOCK { return }
-      source?.cancel()
+      if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
       finish()
       return
     }
@@ -152,7 +153,6 @@ final class StreamReader {
     let pending = waiters
     waiters = []
     lock.unlock()
-    source?.cancel()
     for waiter in pending { waiter.resume() }
   }
 
@@ -214,9 +214,9 @@ final class RunningProcess {
   let stdoutPipe: Pipe
   let stderrPipe: Pipe
   let stdinPipe: Pipe?
-  var stdoutReader: StreamReader?
-  var stderrReader: StreamReader?
-  var pid: Int32 = 0
+  private var stdoutReader: StreamReader?
+  private var stderrReader: StreamReader?
+  private var pid: Int32 = 0
   private let lock = NSLock()
   private var isExited = false
   private var exitWaiters: [CheckedContinuation<Void, Never>] = []
@@ -233,7 +233,32 @@ final class RunningProcess {
     stderr = stderrPipe.fileHandleForReading
   }
 
+  func setPid(_ value: Int32) {
+    lock.lock()
+    pid = value
+    lock.unlock()
+  }
+
+  func setReaders(stdout: StreamReader? = nil, stderr: StreamReader? = nil) {
+    lock.lock()
+    if let stdout { stdoutReader = stdout }
+    if let stderr { stderrReader = stderr }
+    lock.unlock()
+  }
+
+  func stopReaders() {
+    lock.lock()
+    let stdout = stdoutReader
+    let stderr = stderrReader
+    lock.unlock()
+    stdout?.stop()
+    stderr?.stop()
+  }
+
   func killGroup() {
+    lock.lock()
+    let pid = self.pid
+    lock.unlock()
     guard pid > 0 else { return }
     let descendants = descendantProcesses(of: pid)
     kill(pid, SIGKILL)
@@ -289,8 +314,7 @@ func isRunning(_ child: RunningProcess) -> Bool {
 
 func stopChild(_ child: RunningProcess) {
   if isRunning(child) { child.killGroup() }
-  child.stdoutReader?.stop()
-  child.stderrReader?.stop()
+  child.stopReaders()
 }
 
 private func resolveExecutable(_ path: String, _ environment: [String: String]) -> String {
@@ -346,7 +370,7 @@ func startCommand(_ command: ProcessCommand, stdin mode: ProcessStdin) throws ->
   } catch {
     throw TlaProverError("Failed to launch \(command.path): \(error)")
   }
-  child.pid = process.processIdentifier
+  child.setPid(process.processIdentifier)
   stdoutPipe.fileHandleForWriting.closeFile()
   stderrPipe.fileHandleForWriting.closeFile()
   return child
@@ -430,12 +454,24 @@ func supervise(
     state.lock.unlock()
     stop()
   }
-  var timer: DispatchWorkItem?
   if let timeLimitMs = options.timeLimitMs, timeLimitMs <= maximumTimerMs {
-    let item = DispatchWorkItem { stopLate() }
-    timer = item
-    DispatchQueue.global().asyncAfter(
-      deadline: .now() + .milliseconds(timeLimitMs), execute: item)
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeLimitMs) * 1_000_000
+    let thread = Thread {
+      while true {
+        state.lock.lock()
+        let isDone = state.isDone
+        state.lock.unlock()
+        if isDone { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now >= deadline {
+          stopLate()
+          return
+        }
+        let remaining = min(UInt64(20_000), (deadline - now) / 1000)
+        usleep(UInt32(max(1000, remaining)))
+      }
+    }
+    thread.start()
   }
   let observer = options.signal?.observe { stop() }
   do {
@@ -445,7 +481,6 @@ func supervise(
   } catch {
     stop()
     if let observer { options.signal?.removeObserver(observer) }
-    timer?.cancel()
     state.lock.lock()
     state.isDone = true
     state.lock.unlock()
@@ -456,7 +491,6 @@ func supervise(
   let isTimedOut = state.isTimedOut
   let isOverflowing = state.isOverflowing
   state.lock.unlock()
-  timer?.cancel()
   if let observer { options.signal?.removeObserver(observer) }
   let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
   return Supervision(
@@ -483,13 +517,13 @@ func runPipeline(
       let child = try startCommand(command, stdin: stdinMode)
       group.add(child)
       let errorReader = readStream(child.stderr, onOverflow: stopOverflow)
-      child.stderrReader = errorReader
       collectors.stderrReaders.append(errorReader)
       if index < commands.count - 1 {
+        child.setReaders(stderr: errorReader)
         previousStdout = child.stdout
       } else {
         let outputReader = readStream(child.stdout, onOverflow: stopOverflow)
-        child.stdoutReader = outputReader
+        child.setReaders(stdout: outputReader, stderr: errorReader)
         collectors.stdoutReader = outputReader
       }
     }

@@ -81,8 +81,7 @@ private func askSession(
     let stdout = readStream(
       child.stdout, onOverflow: stopOverflow, onChunk: { waiter.append($0) })
     let stderr = readStream(child.stderr, onOverflow: stopOverflow)
-    child.stdoutReader = stdout
-    child.stderrReader = stderr
+    child.setReaders(stdout: stdout, stderr: stderr)
     streams.stdout = stdout
     streams.stderr = stderr
     Task {
