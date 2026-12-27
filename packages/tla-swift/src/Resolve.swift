@@ -88,16 +88,13 @@ final class ModuleLoader {
         visit(update.value)
       }
       for unit in expression.units {
-        switch unit {
-        case .definition(let definition):
-          switch definition.body {
-          case .expression(let body): visit(body)
-          case .function(_, let body): visit(body)
-          case .instance: break
+        switch unit.kind {
+        case .definition:
+          if let definition = unit.definition {
+            visit(buildSyntaxExpression(definition.body, module.name))
           }
-        case .assumption(_, let assumption, _, _): visit(assumption)
-        case .theorem(_, let theorem, _): if let theorem { visit(theorem) }
-        default: break
+        default:
+          break
         }
       }
     }
@@ -357,6 +354,9 @@ final class Resolver {
           }
         case .instance:
           if let instance = unit.instance {
+            if scope.findModule(instance.module) != nil {
+              module.usedNestedModules.insert(instance.module)
+            }
             if let name = instance.name {
               module.definitions += try defineInstanceSyntax(instance, name: name)
             } else {
@@ -424,6 +424,15 @@ final class Resolver {
             let location = syntaxLowerLocation(nested.location, moduleName)
             try checkRecursiveSection(location, "A MODULE ")
             let resolver = Resolver(loader: loader, outer: scope, diagnostics: diagnostics)
+            var inherited = scope.symbols
+            var ancestor = scope.outer
+            while let current = ancestor {
+              for (name, symbol) in current.symbols where inherited[name] == nil {
+                inherited[name] = symbol
+              }
+              ancestor = current.outer
+            }
+            resolver.scope.symbols.merge(inherited) { existing, _ in existing }
             let resolved = try resolver.resolve(nested)
             scope.modules[nested.name] = resolved
             module.nestedModules[nested.name] = resolved
@@ -655,155 +664,6 @@ final class Resolver {
     }
   }
 
-  private func define(_ syntax: DefinitionSyntax) throws -> [Symbol] {
-    let name = syntax.name.name
-    if scope.find(name) == nil, syntax.parameters.contains(where: { $0.name == name }) {
-      try emit(
-        SemanticError(
-          message: "Operator \(name) already defined or declared.",
-          location: syntax.location))
-      return []
-    }
-    if scope.find(name) == nil, Self.isBuiltin(name) {
-      let isFunction = syntax.parameters.isEmpty && {
-        if case .function = syntax.body { return true }
-        return false
-      }()
-      if isFunction {
-        try emit(
-          SemanticError(
-            message: "Function name `\(name)' already defined or declared.",
-            location: syntax.location))
-      } else if case .instance = syntax.body {
-        try emit(
-          SemanticError(
-            message:
-              "Symbol \(name) is a built-in operator, and cannot be redefined.",
-            location: syntax.location))
-      } else {
-        try emit(
-          SemanticError(
-            message: "Operator \(name) already defined or declared.",
-            location: syntax.location))
-        try emit(
-          SemanticError(
-            message:
-              "Symbol \(name) is a built-in operator, and cannot be redefined.",
-            location: syntax.location))
-      }
-      return []
-    }
-    if case .instance = syntax.body, let existing = scope.find(name),
-      let definition = existing.definition, definition.isRecursive,
-      definition.body.operation == .name
-    {
-      try emit(
-        SemanticError(
-          message:
-            "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
-          location: syntax.location))
-      return []
-    }
-    if case .instance(let instance) = syntax.body {
-      if let existing = scope.find(name), existing.kind == .definition {
-        try emit(
-          SemanticError(
-            message:
-              "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
-            location: syntax.location))
-        return []
-      }
-      let instanceSymbol = Symbol(
-        name, .definition, arity: syntax.parameters.count, at: syntax.location)
-      let parameters = (0..<syntax.parameters.count).map {
-        Symbol("_parameter\($0)", .parameter, arity: 0, at: syntax.name.location)
-      }
-      let placeholder = OperatorDefinition(
-        name: name, parameters: parameters, body: Expression(.name, at: syntax.location),
-        location: syntax.location, module: moduleName, isLocal: syntax.isLocal)
-      placeholder.isInstance = true
-      instanceSymbol.definition = placeholder
-      try declare(instanceSymbol)
-      if scope.findModule(instance.module.name) != nil {
-        currentModule?.usedNestedModules.insert(instance.module.name)
-      }
-      let created = try withScope {
-        try instantiate(
-          instance, prefix: name + "!", parameters: try declareParameters(syntax.parameters),
-          isLocal: syntax.isLocal, location: syntax.location)
-      }
-      var accepted: [Symbol] = [instanceSymbol]
-      for symbol in created {
-        if try declareInstance(symbol, from: instance.module.name) {
-          scope.symbols[symbol.name] = symbol
-          accepted.append(symbol)
-        }
-      }
-      return accepted
-    }
-    if let existing = scope.find(name), let definition = existing.definition,
-      definition.isRecursive, definition.body.operation == .name
-    {
-      let isFunction: Bool
-      if case .function = syntax.body { isFunction = true } else { isFunction = false }
-      if recursiveLevels[ObjectIdentifier(existing)] != scopeLevel {
-        if !isFunction {
-          loader.addWarning(
-            SemanticWarning(
-              message:
-                "Multiple declarations or definitions for symbol \(name).  \nThis duplicates the one at \(existing.location).",
-              location: syntax.location))
-        }
-        try emit(
-          SemanticError(
-            message:
-              "\(isFunction ? "Recursive function" : "Recursive operator") \(name) defined at wrong LET/IN level.",
-            location: syntax.location))
-        if case .function(let bounds, let expression) = syntax.body {
-          try? withScope {
-            for bound in bounds {
-              if let domain = bound.domain { try resolve(domain) }
-            }
-            try resolve(expression)
-          }
-        }
-        return []
-      }
-      guard definition.parameters.count == syntax.parameters.count,
-        (syntax.parameters.last?.arity ?? 0) == 0
-      else {
-        try emit(
-          SemanticError(
-            message:
-              "Definition of \(name) has different arity than its RECURSIVE declaration.",
-            location: syntax.location))
-        recursiveSymbols.removeAll { $0 === existing }
-        return []
-      }
-      let resolved = try makeDefinition(syntax)
-      existing.location = syntax.location
-      existing.definition = resolved
-      resolved.isRecursive = true
-      return []
-    }
-    let symbol = Symbol(
-      name, .definition, arity: syntax.parameters.count, at: syntax.location)
-    if let existing = scope.find(name), existing.definition?.isInstance == true {
-      try emit(
-        SemanticError(
-          message: "Operator \(name) already defined or declared.",
-          location: syntax.location))
-      try emit(
-        SemanticError(
-          message:
-            "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
-          location: syntax.location))
-      return []
-    }
-    symbol.definition = try makeDefinition(syntax)
-    try declare(symbol)
-    return [symbol]
-  }
 
   private func withLabelScope<Result>(_ body: () throws -> Result) rethrows -> Result {
     let previousScope = hasLabelScope
@@ -825,42 +685,6 @@ final class Resolver {
     return try body()
   }
 
-  private func makeDefinition(_ syntax: DefinitionSyntax) throws -> OperatorDefinition {
-    try withScope {
-      let parameters = try declareParameters(syntax.parameters)
-      let body: Expression
-      switch syntax.body {
-      case .expression(let expression): body = expression
-      case .function(let bounds, let expression):
-        body = Expression(.function, [expression], at: expression.location)
-        body.bounds = bounds
-        let own = Symbol(syntax.name.name, .parameter, at: syntax.name.location)
-        scope.symbols[own.name] = own
-        try withLabelScope { try resolve(body) }
-        try validateValueContexts(body)
-        if uses(own, in: expression) {
-          body.operation = .recursiveFunction
-          body.symbol = own
-        }
-        let definition = OperatorDefinition(
-          name: syntax.name.name, parameters: parameters, body: body, location: syntax.location,
-          module: moduleName, isLocal: syntax.isLocal)
-        definition.isFunctionDefinition = true
-        return definition
-      case .instance:
-        try emit(SemanticError(message: "Unexpected INSTANCE", location: syntax.location))
-        return OperatorDefinition(
-          name: syntax.name.name, parameters: parameters,
-          body: Expression(.name, at: syntax.location), location: syntax.location,
-          module: moduleName, isLocal: syntax.isLocal)
-      }
-      try withLabelScope { try resolve(body) }
-      try validateValueContexts(body)
-      return OperatorDefinition(
-        name: syntax.name.name, parameters: parameters, body: body, location: syntax.location,
-        module: moduleName, isLocal: syntax.isLocal)
-    }
-  }
 
   private func labelParameters(_ expression: Expression) -> [(String, Location)] {
     guard let part = expression.parts.first else { return [] }
@@ -959,6 +783,9 @@ final class Resolver {
 
   private func defineInstanceSyntax(_ instance: SyntaxInstance, name: String) throws -> [Symbol] {
     let location = syntaxLowerLocation(instance.location, moduleName)
+    if scope.findModule(instance.module) != nil {
+      currentModule?.usedNestedModules.insert(instance.module)
+    }
     if let existing = scope.find(name), let definition = existing.definition,
       definition.isRecursive, definition.body.operation == .name
     {
@@ -1358,13 +1185,24 @@ final class Resolver {
       try withScope {
         for unit in expression.units {
           try attempt {
-            switch unit {
-            case .recursive(let declarations):
+            switch unit.kind {
+            case .recursive:
+              let declarations = unit.declarations.map {
+                syntaxLowerDeclaration($0, moduleName)
+              }
               let symbols = try declareRecursive(declarations)
               recursiveSymbols += symbols
               expression.definedSymbols += symbols
-            case .definition(let definition): expression.definedSymbols += try define(definition)
-            default: break
+            case .definition:
+              if let definition = unit.definition {
+                expression.definedSymbols += try defineSyntax(definition)
+              }
+            case .instance:
+              if let instance = unit.instance, let name = instance.name {
+                expression.definedSymbols += try defineInstanceSyntax(instance, name: name)
+              }
+            default:
+              break
             }
           }
         }

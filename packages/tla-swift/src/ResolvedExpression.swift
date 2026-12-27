@@ -84,7 +84,7 @@ final class Expression {
   // Expressions are frozen once resolution finishes.
   @exclusivity(unchecked) var other: Expression?
   // Expressions are frozen once resolution finishes.
-  @exclusivity(unchecked) var units: [Unit] = []
+  @exclusivity(unchecked) var units: [SyntaxModuleUnit] = []
   /// The operators a LET defines, in order.
   // Expressions are frozen once resolution finishes.
   @exclusivity(unchecked) var definedSymbols: [Symbol] = []
@@ -124,48 +124,4 @@ struct InstanceSyntax {
   let module: Identifier
   let substitutions: [(name: Identifier, expression: Expression)]
   let location: Location
-}
-
-enum DefinitionBody {
-  case expression(Expression)
-  case function([Bound], Expression)
-  case instance(InstanceSyntax)
-}
-
-struct DefinitionSyntax {
-  let name: Identifier
-  let parameters: [OperatorDeclaration]
-  let body: DefinitionBody
-  let isLocal: Bool
-  let location: Location
-}
-
-enum Unit {
-  case constants([OperatorDeclaration])
-  case variables([Identifier])
-  case recursive([OperatorDeclaration])
-  case definition(DefinitionSyntax)
-  case instance(InstanceSyntax, isLocal: Bool)
-  case assumption(name: Identifier?, Expression, isAxiom: Bool, Location)
-  case theorem(name: Identifier?, Expression?, Location)
-  case module(ModuleSyntax)
-}
-
-final class ModuleSyntax {
-  let name: Identifier
-  let extends: [Identifier]
-  let units: [Unit]
-  let location: Location
-  let proofInstances: [InstanceSyntax]
-
-  init(
-    name: Identifier, extends: [Identifier], units: [Unit], location: Location,
-    proofInstances: [InstanceSyntax] = []
-  ) {
-    self.name = name
-    self.extends = extends
-    self.units = units
-    self.location = location
-    self.proofInstances = proofInstances
-  }
 }

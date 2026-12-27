@@ -523,9 +523,9 @@ public enum SwiftSourceCompiler {
             "@refines can't read \(target) (resolved to \(resolvedPath))",
             line: function.line, column: function.column)
         }
-        let parsedModules: [ModuleSyntax]
+        let parsedModules: [SyntaxModule]
         do {
-          parsedModules = try parseLegacyModules(targetSource)
+          parsedModules = try parseModules(targetSource)
         } catch {
           throw SwiftSourceError(
             "@refines can't parse \(target): \(error)", line: function.line,
@@ -539,13 +539,17 @@ public enum SwiftSourceCompiler {
         var abstractVariables: [String] = []
         var definedNames = Set<String>()
         for unit in abstractModule.units {
-          switch unit {
-          case .variables(let names):
-            abstractVariables.append(contentsOf: names.map(\.name))
-          case .definition(let definition):
-            definedNames.insert(definition.name.name)
-          case .instance(let instance, _):
-            definedNames.insert(instance.module.name)
+          switch unit.kind {
+          case .variables:
+            abstractVariables.append(contentsOf: unit.declarations.map(\.name))
+          case .definition:
+            if let definition = unit.definition {
+              definedNames.insert(Operators.canonical(definition.name))
+            }
+          case .instance:
+            if let instance = unit.instance {
+              definedNames.insert(instance.name ?? instance.module)
+            }
           default:
             break
           }
@@ -627,9 +631,9 @@ public enum SwiftSourceCompiler {
         refinements.append(
           ContractRefinement(
             name: function.name, instanceName: instanceName, mapName: mapName,
-            moduleName: abstractModule.name.name, variables: abstractVariables,
+            moduleName: abstractModule.name, variables: abstractVariables,
             spec: specName, initName: initName, nextName: nextName, mapping: mapping))
-        externalModules[abstractModule.name.name] = targetSource
+        externalModules[abstractModule.name] = targetSource
         if let cfgText {
           for line in cfgText.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)

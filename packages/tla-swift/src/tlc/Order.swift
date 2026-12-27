@@ -1318,13 +1318,13 @@ final class ParsedOrderModule {
   let isStandard: Bool
   let text: String?
   var texts: OrderModuleTexts?
-  private var syntax: [ModuleSyntax]?
+  private var syntax: [SyntaxModule]?
   private var cachedModule: SimpleOrderModule?
   private let sourceName: String?
 
   init(
     tokens: OrderTokenList, start: Int, end: Int, isNested: Bool, isTreeOnly: Bool,
-    isStandard: Bool, text: String?, syntax: [ModuleSyntax]?, sourceName: String?
+    isStandard: Bool, text: String?, syntax: [SyntaxModule]?, sourceName: String?
   ) {
     self.tokens = tokens
     self.start = start
@@ -1341,11 +1341,11 @@ final class ParsedOrderModule {
 
   func getModule() -> SimpleOrderModule {
     if let cachedModule { return cachedModule }
-    var found: ModuleSyntax?
+    var found: SyntaxModule?
     let name = orderModuleName(tokens.slice(start, end)) ?? sourceName ?? ""
     if let syntax {
       if let top = syntax.first {
-        if top.name.name == name {
+        if top.name == name {
           found = top
         } else {
           found = orderFindModuleSyntax(top.units, name)
@@ -1363,10 +1363,10 @@ final class ParsedOrderModule {
   }
 }
 
-private func orderFindModuleSyntax(_ units: [Unit], _ name: String) -> ModuleSyntax? {
-  for unit in units {
-    if case .module(let syntax) = unit {
-      if syntax.name.name == name { return syntax }
+private func orderFindModuleSyntax(_ units: [SyntaxModuleUnit], _ name: String) -> SyntaxModule? {
+  for unit in units where unit.kind == .module {
+    if let syntax = unit.module {
+      if syntax.name == name { return syntax }
       if let found = orderFindModuleSyntax(syntax.units, name) { return found }
     }
   }
@@ -1397,7 +1397,7 @@ final class OrderModuleSet {
     let list = orderListTokens(tokens)
     let ranges = orderGetRanges(list)
     let range = orderGetModuleRange(list, ranges)
-    let syntax = try? parseLegacyModules(source)
+    let syntax = try? parseModules(source)
     let module = ParsedOrderModule(
       tokens: list, start: range.start, end: range.end, isNested: false, isTreeOnly: false,
       isStandard: isStandard, text: source, syntax: syntax, sourceName: name)
@@ -1505,78 +1505,100 @@ final class SimpleOrderModule {
     OrderLocation(line: location.beginLine, column: location.beginColumn)
   }
 
-  static func build(_ syntax: ModuleSyntax, tokens: OrderTokenList?, start: Int, end: Int)
+  static func build(_ syntax: SyntaxModule, tokens: OrderTokenList?, start: Int, end: Int)
     -> SimpleOrderModule
   {
-    let module = SimpleOrderModule(name: syntax.name.name)
-    module.extends = syntax.extends.map(\.name)
-    func visit(_ units: [Unit]) {
+    let module = SimpleOrderModule(name: syntax.name)
+    module.extends = syntax.extends
+    func orderLocation(_ location: SyntaxSourceLocation) -> OrderLocation {
+      OrderLocation(line: location.line, column: location.column)
+    }
+    func orderLocation(_ location: Location) -> OrderLocation {
+      OrderLocation(line: location.beginLine, column: location.beginColumn)
+    }
+    func visit(_ units: [SyntaxModuleUnit]) {
       for unit in units {
-        switch unit {
-        case .constants(let declarations):
-          let names = declarations.map(\.name)
+        switch unit.kind {
+        case .constants:
+          let names = unit.declarations.map(\.name)
           module.constants.append(contentsOf: names.map { OrderDeclaration(name: $0) })
           module.units.append(
             OrderUnit(
               kind: "Constants", names: names,
-              location: declarations.first.map { orderLocation($0.location) }
+              location: unit.declarations.first.map { orderLocation($0.location) }
                 ?? OrderLocation(line: 0, column: 0)))
-        case .variables(let identifiers):
-          let names = identifiers.map(\.name)
+        case .variables:
+          let names = unit.declarations.map(\.name)
           module.variables.append(contentsOf: names.map { OrderDeclaration(name: $0) })
           module.units.append(
             OrderUnit(
               kind: "Variables", names: names,
-              location: identifiers.first.map { orderLocation($0.location) }
+              location: unit.declarations.first.map { orderLocation($0.location) }
                 ?? OrderLocation(line: 0, column: 0)))
-        case .recursive(let declarations):
-          let names = declarations.map(\.name)
+        case .recursive:
+          let names = unit.declarations.map { Operators.canonical($0.name) }
           module.recursiveNames.formUnion(names)
           module.units.append(
             OrderUnit(
               kind: "Recursive", names: names,
-              location: declarations.first.map { orderLocation($0.location) }
+              location: unit.declarations.first.map { orderLocation($0.location) }
                 ?? OrderLocation(line: 0, column: 0)))
-          for declaration in declarations {
+          for declaration in unit.declarations {
             module.definitions.append(
               OrderDefinition(
-                name: declaration.name, isLocal: false,
+                name: Operators.canonical(declaration.name), isLocal: false,
                 location: orderLocation(declaration.location)))
           }
-        case .definition(let definition):
-          let location = orderLocation(definition.location)
-          module.definitions.append(
-            OrderDefinition(
-              name: definition.name.name, isLocal: definition.isLocal, location: location))
-          module.units.append(
-            OrderUnit(
-              kind: "Definition", names: [definition.name.name], location: location))
-          if case .instance(let instance) = definition.body {
+        case .definition:
+          if let definition = unit.definition {
+            let location = orderLocation(definition.location)
+            let name = Operators.canonical(definition.name)
+            module.definitions.append(
+              OrderDefinition(
+                name: name, isLocal: definition.isLocal, location: location))
+            module.units.append(
+              OrderUnit(kind: "Definition", names: [name], location: location))
+          }
+        case .instance:
+          if let instance = unit.instance {
+            let location = orderLocation(instance.location)
+            let name = instance.name.map { Operators.canonical($0) }
+            if let name {
+              module.definitions.append(
+                OrderDefinition(name: name, isLocal: instance.isLocal, location: location))
+              module.units.append(
+                OrderUnit(kind: "Definition", names: [name], location: location))
+            } else {
+              module.units.append(OrderUnit(kind: "Instance", names: [], location: location))
+            }
             module.instances.append(
               OrderInstance(
-                name: definition.name.name, module: instance.module.name,
-                isLocal: definition.isLocal, location: location))
+                name: name, module: instance.module, isLocal: instance.isLocal,
+                location: location))
           }
-        case .instance(let instance, let isLocal):
-          let location = orderLocation(instance.location)
-          module.instances.append(
-            OrderInstance(
-              name: nil, module: instance.module.name, isLocal: isLocal, location: location))
-          module.units.append(OrderUnit(kind: "Instance", names: [], location: location))
-        case .assumption(let name, _, _, let location):
-          let point = orderLocation(location)
-          module.assumptions.append(OrderAssumption(name: name?.name, location: point))
-          module.units.append(OrderUnit(kind: "Assumption", names: [], location: point))
-        case .theorem(let name, _, let location):
-          let point = orderLocation(location)
-          module.theorems.append(OrderTheorem(name: name?.name, location: point))
-          module.units.append(OrderUnit(kind: "Theorem", names: [], location: point))
-        case .module(let nested):
-          let built = SimpleOrderModule.build(nested, tokens: tokens, start: start, end: end)
-          module.modules.append(built)
-          module.units.append(
-            OrderUnit(
-              kind: "Module", names: [built.name], location: orderLocation(nested.location)))
+        case .assumption:
+          if let assumption = unit.assumption {
+            let point = orderLocation(assumption.location)
+            module.assumptions.append(
+              OrderAssumption(name: assumption.name, location: point))
+            module.units.append(OrderUnit(kind: "Assumption", names: [], location: point))
+          }
+        case .theorem:
+          if let theorem = unit.theorem {
+            let point = orderLocation(theorem.location)
+            module.theorems.append(OrderTheorem(name: theorem.name, location: point))
+            module.units.append(OrderUnit(kind: "Theorem", names: [], location: point))
+          }
+        case .module:
+          if let nested = unit.module {
+            let built = SimpleOrderModule.build(nested, tokens: tokens, start: start, end: end)
+            module.modules.append(built)
+            module.units.append(
+              OrderUnit(
+                kind: "Module", names: [built.name], location: orderLocation(nested.location)))
+          }
+        case .use:
+          break
         }
       }
     }

@@ -4,15 +4,11 @@ import XCTest
 final class ParserPrecedenceTests: XCTestCase {
   private func parseBody(_ expression: String) throws -> TLA.Expression {
     let source = "---- MODULE Probe ----\nV == \(expression)\n====\n"
-    let modules = try parseLegacyModules(source)
-    let definition = modules[0].units.compactMap { unit -> DefinitionSyntax? in
-      if case .definition(let definition) = unit { return definition }
-      return nil
-    }.first!
-    guard case .expression(let body) = definition.body else {
+    let modules = try parseModules(source)
+    guard let definition = modules[0].definitions.first else {
       throw SyntaxParseError("Expected expression")
     }
-    return body
+    return buildSyntaxExpression(definition.body, modules[0].name)
   }
 
   private func assertConflict(_ expression: String, file: StaticString = #filePath, line: UInt = #line) {

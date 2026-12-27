@@ -76,28 +76,6 @@ func buildSyntaxBounds(_ bounds: [SyntaxBound], _ module: String) -> [Bound] {
   return result
 }
 
-func buildSyntaxDefinition(_ definition: SyntaxDefinition, _ module: String) -> DefinitionSyntax {
-  let parameters = definition.params.map {
-    OperatorDeclaration(
-      name: Operators.canonical($0.name), arity: $0.arity,
-      location: syntaxLowerLocation($0.location ?? definition.location, module))
-  }
-  let body: DefinitionBody
-  if definition.kind == .function {
-    body = .function(
-      buildSyntaxBounds(definition.bounds, module),
-      buildSyntaxExpression(definition.body, module))
-  } else {
-    body = .expression(buildSyntaxExpression(definition.body, module))
-  }
-  return DefinitionSyntax(
-    name: Identifier(
-      name: Operators.canonical(definition.name),
-      location: syntaxLowerLocation(definition.location, module)),
-    parameters: parameters, body: body, isLocal: definition.isLocal,
-    location: syntaxLowerLocation(definition.location, module))
-}
-
 func buildSyntaxInstance(_ instance: SyntaxInstance, _ module: String) -> InstanceSyntax {
   let name = Identifier(
     name: instance.module, location: syntaxLowerLocation(instance.location, module))
@@ -247,28 +225,19 @@ func buildSyntaxExpression(_ expression: SyntaxExpression, _ module: String) -> 
   case .letIn:
     let result = make(.letIn)
     for declaration in expression.recursive ?? [] {
-      result.units.append(.recursive([syntaxLowerDeclaration(declaration, module)]))
+      let unit = SyntaxModuleUnit(kind: .recursive, location: declaration.location)
+      unit.declarations = [declaration]
+      result.units.append(unit)
     }
     for definition in expression.definitions {
-      result.units.append(.definition(buildSyntaxDefinition(definition, module)))
+      let unit = SyntaxModuleUnit(kind: .definition, location: definition.location)
+      unit.definition = definition
+      result.units.append(unit)
     }
     for instance in expression.instances ?? [] {
-      if let name = instance.name {
-        let parameters = instance.params.map {
-          OperatorDeclaration(
-            name: Operators.canonical($0.name), arity: $0.arity,
-            location: syntaxLowerLocation($0.location ?? instance.location, module))
-        }
-        result.units.append(.definition(DefinitionSyntax(
-          name: Identifier(name: name, location: syntaxLowerLocation(instance.location, module)),
-          parameters: parameters,
-          body: .instance(buildSyntaxInstance(instance, module)),
-          isLocal: instance.isLocal,
-          location: syntaxLowerLocation(instance.location, module))))
-      } else {
-        result.units.append(.instance(
-          buildSyntaxInstance(instance, module), isLocal: instance.isLocal))
-      }
+      let unit = SyntaxModuleUnit(kind: .instance, location: instance.location)
+      unit.instance = instance
+      result.units.append(unit)
     }
     result.arguments = expression.body.map { [buildSyntaxExpression($0, module)] } ?? []
     return result

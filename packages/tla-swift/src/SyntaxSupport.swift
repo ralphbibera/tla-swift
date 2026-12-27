@@ -21,15 +21,6 @@ extension String {
   }
 }
 
-func parseLegacyModules(_ source: String) throws -> [ModuleSyntax] {
-  do {
-    return [syntaxLowerModule(try parseModule(source))]
-  } catch let error as SyntaxParseError {
-    throw SyntaxError(
-      message: error.message, line: error.line, column: error.column,
-      stackTrace: error.stackTrace)
-  }
-}
 
 enum Parser {
   private static func headerModuleName(_ line: String) -> String? {
