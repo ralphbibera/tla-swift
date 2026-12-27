@@ -630,15 +630,7 @@ public enum StandardModules {
     case "action":
       let action = session.currentAction
       let location = action?.expression.location
-      var contextNames: [InternedString] = []
-      var contextValues: [Value] = []
-      if let action, let definition = action.definition,
-        action.parameters.count == definition.parameters.count
-      {
-        contextNames = definition.parameters.map { InternedString.get($0.name) }
-        contextValues = action.parameters
-      }
-      return recorded([
+      var fields: [(String, Value)] = [
         ("name", .string(action?.name ?? action?.definition?.name ?? "UnnamedAction")),
         (
           "location",
@@ -650,11 +642,20 @@ public enum StandardModules {
             ("module", .string(location?.module ?? "--TLA+ BUILTINS--")),
           ])
         ),
-        (
-          "context",
-          .record(RecordValue(names: contextNames, values: contextValues, isNormalized: false))
-        ),
-      ])
+      ]
+      if let action, let definition = action.definition,
+        action.parameters.count == definition.parameters.count
+      {
+        fields.append(
+          (
+            "context",
+            .record(
+              RecordValue(
+                names: definition.parameters.map { InternedString.get($0.name) },
+                values: action.parameters, isNormalized: false))
+          ))
+      }
+      return recorded(fields)
     default:
       throw undefined(key)
     }
