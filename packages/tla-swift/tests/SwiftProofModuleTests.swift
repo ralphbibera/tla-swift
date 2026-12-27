@@ -324,4 +324,43 @@ final class SwiftProofModuleTests: XCTestCase {
       module)
     XCTAssertTrue(module.contains("bump(key) == counts' = [counts EXCEPT ![key] = 1]"), module)
   }
+
+  func testPrivateHelperCallsAndGuards() throws {
+    let source = """
+      var count: Int = 0
+
+      private func next(_ value: Int) -> Int {
+        return value + 1
+      }
+
+      func increment() {
+        guard count < 3 else { return }
+        count = next(count)
+      }
+
+      func atMostThree() -> Bool { return count <= 3 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "counter")
+    XCTAssertFalse(module.contains("next =="), module)
+    XCTAssertTrue(module.contains("increment == (count < 3) /\\ count' = (count + 1)"), module)
+    XCTAssertTrue(module.contains("THEOREM Spec => []atMostThree BY Invariance, PTL DEF Inv"), module)
+  }
+
+  func testThrowIsRefused() throws {
+    let source = """
+      var balance: Int = 0
+
+      func withdraw(amount: Int) throws {
+        guard amount > 0 && amount <= balance else { throw Failure() }
+        balance -= amount
+      }
+
+      func isSolvent() -> Bool { return balance >= 0 }
+      """
+    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "bank")) { error in
+      XCTAssertTrue(
+        (error as? SwiftSourceError)?.message.contains("guard body must contain only 'return'")
+          == true, String(describing: error))
+    }
+  }
 }
