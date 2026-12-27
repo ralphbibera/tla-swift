@@ -46,6 +46,9 @@ public struct CheckOptions {
   public var checkTypes = false
   public var clock: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
   public var sourcePath: String?
+  public var systemProperties: [String: String] = [:]
+  public var communityModulesOverrides = true
+  public var tlcVersion = "master"
   /// Receives progress events while a check runs through the public API.
   public var onProgress: (@Sendable (CheckProgress) -> Void)?
   /// Receives each line the checker prints through the public API.
@@ -461,7 +464,7 @@ final class Checker {
     session.variableNames = specification.module.variables.map(\.name)
     session.registers = [:]
     session.namedRegisters = [:]
-    session.properties = [:]
+    session.properties = options.systemProperties
     session.level = 0
     session.generated = 0
     initialCount = 0
@@ -730,7 +733,10 @@ final class Checker {
     for (index, (name, action)) in specification.possibleChecks.enumerated() {
       let count = possibleCounts[index]
       counts.append(count)
-      if count == 0 { failed.append((name, action.expression.location.description)) }
+      if count == 0 {
+        failed.append(
+          (action.definition?.name ?? name, action.expression.location.description))
+      }
     }
     guard !failed.isEmpty else { return nil }
     reporter.line(
@@ -1209,6 +1215,12 @@ final class Checker {
       }
       isSeen = seen[fingerprint] != nil
       if !isSeen {
+        for (possibleIndex, (_, action)) in specification.possibleChecks.enumerated()
+        where specification.isStateLevel(action) {
+          if try evaluator.withOwnTrace({ try holds(action, state) }) {
+            possibleCounts[possibleIndex] += 1
+          }
+        }
         seen[fingerprint] = entries.count
         let index = entries.count
         entries.append(
@@ -1237,10 +1249,6 @@ final class Checker {
           }
         }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
-        for (index, (_, action)) in specification.possibleChecks.enumerated()
-        where specification.isStateLevel(action) && (try? holds(action, state)) == true {
-          possibleCounts[index] += 1
-        }
       }
     }
     syncSession()
@@ -1577,10 +1585,10 @@ final class Checker {
     if inModel {
       for (possibleIndex, (_, possible)) in specification.possibleChecks.enumerated() {
         if specification.isStateLevel(possible) {
-          if (try? holds(possible, state)) == true {
+          if try evaluator.withOwnTrace({ try holds(possible, state) }) {
             possibleCounts[possibleIndex] += 1
           }
-        } else if (try? holds(possible, current.state, state)) == true {
+        } else if try evaluator.withOwnTrace({ try holds(possible, current.state, state) }) {
           possibleCounts[possibleIndex] += 1
         }
       }
@@ -2477,6 +2485,9 @@ public enum ModelChecker {
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
     session.userFile = options.userFile
     session.configWorker = Int32(max(1, options.workers))
+    session.communityModulesOverrides = options.communityModulesOverrides
+    session.tlcVersion = options.tlcVersion
+    session.properties = options.systemProperties
     let start = Date()
     let status = runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
@@ -2594,11 +2605,10 @@ public enum ModelChecker {
       reporter.printStartupBanner(options)
     }
     do {
-      var config = try Config.parse(config)
+      var config = try Config.parse(config, allowAlias: options.tlcVersion != "1.7.4")
       if let checksDeadlock = config.checksDeadlock {
         options.checksDeadlock = options.checksDeadlock && checksDeadlock
       }
-      if options.isSimulation { config.names["VIEW"] = nil }
       var sources: [String: String] = [:]
       func loadSource(_ module: String) -> String? {
         if let cached = sources[module] { return cached }
@@ -2854,13 +2864,15 @@ public enum ModelChecker {
             simulation.constantPostconditions.append(name)
           }
         }
-        let result = Simulator(specification, simulation, reporter).run()
+        let simulator = Simulator(specification, simulation, reporter)
+        let result = simulator.run()
         if result.errorCode != 0 {
           writeTraceSpecFile(
             states: result.trace.map(\.state), specification: specification, options: options,
             reporter: reporter)
         }
-        return ExitStatus.get(for: result.errorCode)
+        let code = result.errorCode == 0 ? (simulator.periodicFailureCode ?? 0) : result.errorCode
+        return ExitStatus.get(for: code)
       }
       if let tracePath = options.loadTracePath, let traceFormat = options.loadTraceFormat?.lowercased() {
         if traceFormat == "tlc" {
@@ -2904,7 +2916,7 @@ public enum ModelChecker {
           readModule: { readModule($0) ?? getSanyStandardModuleText($0) ?? bundledRead($0) },
           diagnostics: diagnostics)
         let workerModule = try loader.load(name)
-        let workerConfig = try Config.parse(configText)
+        let workerConfig = try Config.parse(configText, allowAlias: options.tlcVersion != "1.7.4")
         return try Specification(module: workerModule, config: workerConfig)
       }
       if options.workers > 1 {
@@ -2938,6 +2950,12 @@ public enum ModelChecker {
       reporter.runtimeInvariantParseFailure(error.detail)
       return 150
     } catch let error as ConfigError {
+      if options.tlcVersion == "1.7.4" {
+        reporter.unexpectedException(
+          "tlc2.tool.ConfigFileException",
+          reporter.formatNested(error.code, .none, error.parameters))
+        return 255
+      }
       reportStartingIfNeeded()
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)

@@ -1,12 +1,16 @@
 import Foundation
 
 /// The operators that TLC computes in Java instead of from their TLA+ definitions.
-enum StandardModules {
+public enum StandardModules {
   static func readResource(_ name: String) -> String? {
     if let source = EmbeddedModules.sources[name] { return source }
     let local = URL(fileURLWithPath: CommandLine.arguments.first ?? "")
       .deletingLastPathComponent().appendingPathComponent("modules/\(name).tla")
     return try? String(contentsOf: local, encoding: .utf8)
+  }
+
+  public static func isStandardModule(_ name: String) -> Bool {
+    getSanyStandardModuleText(name) != nil
   }
 
   static func read(_ name: String) -> String? {
@@ -16,7 +20,11 @@ enum StandardModules {
   static func addBuiltins(to module: Module) {
     Bags.addBuiltins(to: module)
     JSON.addBuiltins(to: module)
-    if CommunityModules.addBuiltins(to: module) { return }
+    if CheckSession.current.communityModulesOverrides,
+      CommunityModules.addBuiltins(to: module)
+    {
+      return
+    }
     guard let builtins = table[module.name] else { return }
     for symbol in module.definitions {
       guard let definition = symbol.definition,

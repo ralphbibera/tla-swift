@@ -839,6 +839,15 @@ final class Evaluator {
 
   private func referencesAnySymbol(_ expression: Expression, _ symbols: Set<Symbol>) -> Bool {
     if let symbol = expression.symbol, symbols.contains(symbol) { return true }
+    if expression.operation == .letIn {
+      for defined in expression.definedSymbols {
+        if let definition = defined.definition,
+          referencesAnySymbol(definition.body, symbols)
+        {
+          return true
+        }
+      }
+    }
     if expression.arguments.contains(where: { referencesAnySymbol($0, symbols) }) { return true }
     if expression.bounds.contains(where: {
       $0.domain.map { referencesAnySymbol($0, symbols) } ?? false

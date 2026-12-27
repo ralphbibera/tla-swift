@@ -101,7 +101,7 @@ struct Config {
       || ["CONSTANT", "CONSTANTS", "CHECK_DEADLOCK"].contains(text)
   }
 
-  static func parse(_ source: String) throws -> Config {
+  static func parse(_ source: String, allowAlias: Bool = true) throws -> Config {
     let tokens = try ConfigTokenizer.tokenize(source)
     var reader = ConfigReader(
       tokens: tokens, endLine: 1 + source.filter(\.isNewline).count)
@@ -109,6 +109,9 @@ struct Config {
     var assigned: Set<String> = []
     while let token = try reader.next() {
       let line = String(token.line)
+      if token.text == "ALIAS" && !allowAlias {
+        throw ConfigError(Code.cfgExpectedSymbol, line, "a keyword")
+      }
       if singleKeywords.contains(token.text) {
         guard let name = try reader.next() else {
           throw ConfigError(Code.cfgMissingId, line, token.text)

@@ -1,6 +1,6 @@
 import Foundation
 
-enum Jar {
+public enum Jar {
   private static let endSignature: UInt32 = 0x0605_4b50
   private static let endSize = 22
   private static let maxComment = 0xffff
@@ -43,7 +43,7 @@ enum Jar {
     return result
   }
 
-  static func getJarEntryNames(_ jar: String, prefix: String) throws -> [String] {
+  public static func getJarEntryNames(_ jar: String, prefix: String) throws -> [String] {
     let data = try Data(contentsOf: URL(fileURLWithPath: jar))
     let directory = self.directory(Array(data))
     return entries(directory, prefix).map { entry in
@@ -53,7 +53,7 @@ enum Jar {
     }
   }
 
-  static func readJarEntry(_ jar: String, name: String) throws -> [UInt8]? {
+  public static func readJarEntry(_ jar: String, name: String) throws -> [UInt8]? {
     let data = try Data(contentsOf: URL(fileURLWithPath: jar))
     let bytes = Array(data)
     let directory = self.directory(bytes)

@@ -323,6 +323,15 @@ private final class Solver {
       }
       return true
     case .boundedExists:
+      if generator != nil, formula.bounds.count == 1, let bound = formula.bounds.first,
+        bound.symbols.count == 1, !bound.isTuple, let domainExpression = bound.domain
+      {
+        let domain = try evaluate(domainExpression, context)
+        guard let chosen = try evaluator.session.randomization.someRandomElement(domain)
+        else { return true }
+        let extended = Context(bound.symbols[0], .value(chosen), context)
+        return try solve(arguments[0], extended, pending)
+      }
       return try evaluator.forEachContext(formula, context, state, next, control) {
         try solve(arguments[0], $0, pending)
       }
@@ -584,6 +593,20 @@ private final class Solver {
     }
     if generator != nil {
       let kept = generator!.kept
+      func drawLazily(_ value: Value) throws -> Bool {
+        let chosen = try evaluator.session.randomization.someRandomElement(value)
+        guard let chosen else { return true }
+        if try !assign(chosen, to: variable, pending) { return false }
+        return generator!.kept <= kept
+      }
+      switch domain {
+      case .functionSet, .recordSet, .tupleSet:
+        return try drawLazily(domain)
+      case .interval(let interval):
+        let size = try interval.size()
+        if size > 1_000_000 { return try drawLazily(domain) }
+      default: break
+      }
       let elements = try domain.enumerateNormalized()
       guard !elements.isEmpty else { return true }
       let chosen = try evaluator.session.randomization.someRandomElement(domain)
@@ -746,6 +769,14 @@ extension Evaluator {
           branch, context, definition, parameters, branchName, labelLocation)
       }
     case .boundedExists:
+      var total = 1
+      for bound in formula.bounds {
+        guard let domainExpression = bound.domain,
+          let domain = try? evaluate(domainExpression, context, nil, nil, []),
+          let size = try? domain.size(), size <= 512 else { return whole }
+        total *= max(1, size)
+        if total > 512 { return whole }
+      }
       var actions: [Action] = []
       let isExhausted = try? forEachContext(formula, context, nil, nil, []) {
         actions += splitActions(

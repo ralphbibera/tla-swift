@@ -305,7 +305,72 @@ final class Randomization: @unchecked Sendable {
     try withRandom { try Self.someRandomElement(set, &$0) }
   }
 
+  private static func drawProductIndex(
+    _ lists: [[Value]], _ random: inout JavaRandom
+  ) -> [Value]? {
+    var total = 1
+    for list in lists {
+      guard !list.isEmpty else { return nil }
+      let (product, overflow) = total.multipliedReportingOverflow(by: list.count)
+      guard !overflow else { return nil }
+      total = product
+    }
+    guard total > 0 else { return nil }
+    let parameters = subsetParameters(total)
+    var index = Int64(random.nextInt(total))
+    let increment = Int64(random.nextPrime())
+    repeat {
+      index = (parameters.multiplier * index + increment) % parameters.modulus
+    } while index >= Int64(total)
+    var reversed: [Value] = []
+    reversed.reserveCapacity(lists.count)
+    for list in lists.reversed() {
+      reversed.append(list[Int(index % Int64(list.count))])
+      index /= Int64(list.count)
+    }
+    return Array(reversed.reversed())
+  }
+
+  private static func lazyCartesianRandomElement(
+    _ set: Value, _ random: inout JavaRandom
+  ) throws -> Value? {
+    switch set {
+    case .functionSet(let functionSet):
+      guard let domain = try functionSet.domain.toEnumeratedSet(),
+        let range = try functionSet.range.toEnumeratedSet()
+      else { return nil }
+      try domain.normalize()
+      try range.normalize()
+      let lists = Array(repeating: range.elements, count: domain.elements.count)
+      guard let chosen = drawProductIndex(lists, &random) else { return nil }
+      return .function(
+        FunctionValue(domain: domain.elements, values: chosen, isNormalized: true))
+    case .recordSet(let recordSet):
+      var lists: [[Value]] = []
+      for value in recordSet.values {
+        guard let elements = try value.toEnumeratedSet() else { return nil }
+        try elements.normalize()
+        lists.append(elements.elements)
+      }
+      guard let chosen = drawProductIndex(lists, &random) else { return nil }
+      return .record(
+        RecordValue(names: recordSet.names, values: chosen, isNormalized: true))
+    case .tupleSet(let tupleSet):
+      var lists: [[Value]] = []
+      for value in tupleSet.sets {
+        guard let elements = try value.toEnumeratedSet() else { return nil }
+        try elements.normalize()
+        lists.append(elements.elements)
+      }
+      guard let chosen = drawProductIndex(lists, &random) else { return nil }
+      return .tuple(TupleValue(chosen))
+    default:
+      return nil
+    }
+  }
+
   static func someRandomElement(_ set: Value, _ random: inout JavaRandom) throws -> Value? {
+    if let cartesian = try lazyCartesianRandomElement(set, &random) { return cartesian }
     if case .interval(let interval) = set {
       let size = try interval.size()
       guard size > 0 else { return nil }

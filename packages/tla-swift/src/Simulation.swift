@@ -205,6 +205,8 @@ final class Simulator {
   private var actionFlowStats: [Double] = []
   private let scheduler: SimulationScheduler
   private let coverage: Coverage?
+  private var periodicReported = false
+  private(set) var periodicFailureCode: Int?
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
   init(_ specification: Specification, _ options: SimulationOptions, _ reporter: Reporter) {
@@ -471,7 +473,7 @@ final class Simulator {
     var transitions: [[LiveStep]] = []
     var previous: Int?
     for node in nodes {
-      let fingerprint = (try? node.state.getFingerprint()) ?? 0
+      let fingerprint = (try? specification.fingerprint(of: node.state)) ?? 0
       let index: Int
       if let existing = indices[fingerprint] {
         index = existing
@@ -1199,6 +1201,25 @@ final class Simulator {
         String(Int(statistics.levelMean)), String(Int(variance.rounded())),
         String(Int(variance.squareRoot().rounded())),
       ])
+    if !periodicReported, let periodic = specification.periodic {
+      periodicReported = true
+      do {
+        let state = State(count: specification.module.variables.count)
+        let value = try evaluator.evaluate(periodic.body, nil, state, nil, [])
+        if case .bool(let isTrue) = value {
+          if !isTrue {
+            reporter.error(Code.assumptionFalse, [periodic.body.location.description])
+            periodicFailureCode = Code.assumptionFalse
+          }
+        } else {
+          reporter.line("TLC Bug: Progress report thread died.")
+          periodicFailureCode = Code.general
+        }
+      } catch {
+        reporter.line("TLC Bug: Progress report thread died.")
+        periodicFailureCode = Code.general
+      }
+    }
   }
 
   private func actionFlowAction(_ action: Action) -> ActionFlowAction {

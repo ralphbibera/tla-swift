@@ -186,6 +186,9 @@ private struct ParsedCommandLine {
   var aril: Int64 = 0
   var maxSetSize: Int32?
   var libraryPaths: [String] = []
+  var classPathEntries: [String] = []
+  var systemProperties: [String: String] = [:]
+  var tlcVersion = "master"
   var fingerprintIndex: Int?
   var mode = "model-check"
   var seedWasSet = false
@@ -260,6 +263,33 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
   while index < args.count {
     let flag = args[index]
     index += 1
+    if flag.hasPrefix("-D") {
+      let property = String(flag.dropFirst(2))
+      if let equals = property.firstIndex(of: "=") {
+        let name = String(property[..<equals])
+        let value = String(property[property.index(after: equals)...])
+        state.systemProperties[name] = value
+        if name == "TLA-Library" {
+          state.libraryPaths.append(
+            contentsOf: value.split(separator: ":", omittingEmptySubsequences: false).map(String.init))
+        }
+        if name == "tla-ts.tlc" { state.tlcVersion = value == "1.7.4" ? "1.7.4" : "master" }
+      }
+      continue
+    }
+    if flag == "-cp" || flag == "-classpath" || flag == "--class-path" {
+      guard let path = take() else { throw reject("Error: missing class path value.") }
+      state.classPathEntries.append(
+        contentsOf: path.split(separator: ":", omittingEmptySubsequences: false).map(String.init))
+      continue
+    }
+    if flag == "-jar" {
+      guard let path = take() else { throw reject("Error: missing jar file.") }
+      state.classPathEntries.append(path)
+      continue
+    }
+    if flag.hasPrefix("-X") { continue }
+    if flag == "tlc2.TLC" || flag == "tla2sany.xml.XMLExporter" { continue }
     switch flag {
     case "-modelcheck", "-cleanup", "-gzip", "-debug", "-strictThrows", "-shared":
       break
@@ -579,6 +609,17 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     state.options.simulationAril = state.aril
   }
   if let workers = state.workers { state.options.workers = workers }
+  state.options.systemProperties = state.systemProperties
+  state.options.tlcVersion = state.tlcVersion
+  let communityOnClassPath = state.classPathEntries.contains {
+    let name = ($0 as NSString).lastPathComponent.lowercased()
+    return name.contains("communitymodules")
+  }
+  if !state.classPathEntries.isEmpty || state.tlcVersion != "master" {
+    state.options.communityModulesOverrides = communityOnClassPath
+  } else {
+    state.options.communityModulesOverrides = false
+  }
   return state
 }
 
@@ -793,6 +834,19 @@ private func checkTLAFile(
     }
   }
 
+  if options.tlcVersion != "1.7.4" {
+    let temporary = options.systemProperties["java.io.tmpdir"]
+      ?? FileManager.default.temporaryDirectory.path
+    if !FileManager.default.fileExists(atPath: temporary) {
+      var hash: UInt64 = 1469598103934665603
+      for byte in module.standardizedFileURL.path.utf8 {
+        hash = (hash ^ UInt64(byte)) &* 1099511628211
+      }
+      let name = "tlc-\(hash)"
+      let path = temporary.hasSuffix("/") ? "\(temporary)\(name)" : "\(temporary)/\(name)"
+      FileHandle.standardError.write(Data("java.nio.file.NoSuchFileException: \(path)\n".utf8))
+    }
+  }
   guard let source = readText(module) else {
     return reportFailure("Cannot read module \(module.path)", status: 150)
   }
@@ -837,6 +891,17 @@ private func checkTLAFile(
     if let text = readText(directory.appendingPathComponent(name + ".tla")) { return text }
     for library in libraryDirectories {
       if let text = readText(library.appendingPathComponent(name + ".tla")) { return text }
+    }
+    for entry in parsed.classPathEntries where !entry.isEmpty && !StandardModules.isStandardModule(name) {
+      if entry.hasSuffix(".jar") {
+        if let bytes = try? Jar.readJarEntry(entry, name: name + ".tla") {
+          return String(decoding: bytes, as: UTF8.self)
+        }
+      } else if let text = readText(
+        URL(fileURLWithPath: entry).appendingPathComponent(name + ".tla"))
+      {
+        return text
+      }
     }
     return nil
   }

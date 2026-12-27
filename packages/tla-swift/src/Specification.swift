@@ -314,6 +314,7 @@ final class Specification {
     treatingConstantOperatorsAsConstant: Bool = false
   ) -> Level {
     var visited: Set<Symbol> = []
+    var usedRecursive = false
     var contextualLevels: [ObjectIdentifier: [ObjectIdentifier: Level]] = [:]
     func visit(
       _ expression: Expression, _ context: Context?, overrides: [Symbol: Level]
@@ -381,6 +382,7 @@ final class Specification {
         case .lazy(let lazy): include(lazy.expression, lazy.context)
         case .symbol(let found):
           if let definition = found.definition {
+            if definition.isRecursive { usedRecursive = true }
             if context == nil, let cached = definitionLevels[found] {
               level = max(level, cached)
             } else if context == nil {
@@ -433,7 +435,22 @@ final class Specification {
       activeLevels.remove(symbol)
       return level
     }
-    return visit(expression, context, overrides: [:])
+    var result = visit(expression, context, overrides: [:])
+    if usedRecursive {
+      for symbol in symbols.values
+      where symbol.definition?.module == module.name && symbol.definition?.isRecursive == true {
+        if let definition = symbol.definition {
+          result = max(result, definitionLevel(symbol, definition, visit: visit))
+        }
+      }
+    }
+    if let context {
+      contextualLevels[ObjectIdentifier(expression), default: [:]][ObjectIdentifier(context)] =
+        result
+    } else {
+      expressionLevels[ObjectIdentifier(expression)] = result
+    }
+    return result
   }
 
   private func getSanyLevel(_ expression: Expression, _ context: Context?) -> Level {
@@ -752,7 +769,11 @@ final class Specification {
       if case .value = symbol.replacement {
         throw ConfigError(Code.configIdMustNotBeConstant, "possible", name)
       }
-      guard let definition = symbol.definition else { continue }
+      let definition =
+        if case .symbol(let target) = symbol.replacement { target.definition } else { symbol.definition }
+      guard let definition else {
+        throw ConfigError(Code.configSpecifiedNotDefined, "possible", name)
+      }
       let level = getLevel(definition.body, nil)
       if level == .temporal {
         throw ConfigError(
@@ -760,6 +781,10 @@ final class Specification {
           "a temporal formula; only state- and action-level predicates are supported")
       }
       possibleChecks.append((name, Action(definition.body, nil, definition)))
+    }
+    if Set(config.names["POSSIBLE"] ?? []).count != (config.names["POSSIBLE"] ?? []).count {
+      throw ConfigError(
+        Code.parsingFailed2, "_POSSIBLE: semantic analysis of generated module failed")
     }
     let hasChecks =
       !impliedActions.isEmpty || !invariants.isEmpty || !impliedTemporals.isEmpty
