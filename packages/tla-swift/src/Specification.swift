@@ -477,8 +477,7 @@ final class Specification {
       throw ConfigError(Code.configSpecifiedNotDefined, "symmetry function", name)
     }
     guard symbol.kind == .definition, let definition = symbol.definition else {
-      throw ConfigError(
-        Code.general, "The symmetry function \(name) must specify a set of permutations.")
+      throw symmetryFailure("The symmetry function \(name) must specify a set of permutations.")
     }
     let value: Value
     do {
