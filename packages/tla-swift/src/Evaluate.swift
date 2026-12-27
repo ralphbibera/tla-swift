@@ -450,10 +450,18 @@ final class Evaluator {
       guard expression.arguments.count == 2 else {
         throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
       }
+      let source = expression.arguments[0]
+      if source.level == .action {
+        return try evaluate(source, context, state, next, control)
+      }
       let closure = try evaluate(expression.arguments[1], context, state, next, control)
+      if source.level == .state, state != nil, !CheckSession.current.isSimulation {
+        _ = try evaluate(source, context, state, next, control)
+        return try evaluate(source, context, state, next, control)
+      }
       let key = expression.location.description + "\u{1F}" + closure.printed
       if let cached = session.tlcCache[key] { return cached }
-      let value = try evaluate(expression.arguments[0], context, state, next, control)
+      let value = try evaluate(source, context, state, next, control)
       session.tlcCache[key] = value
       return value
     } catch let error as EvaluationError where error.code != Code.moduleValueJavaMethodOverride {
