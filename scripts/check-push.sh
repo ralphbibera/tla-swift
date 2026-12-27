@@ -182,6 +182,9 @@ if [ "$status" -eq 0 ] && [ "$need_swift" = 1 ] && [ "$skip_build" = 0 ]; then
   elif ! python3 scripts/swift-differential.py; then
     echo "push check: swift differential failed" >&2
     status=1
+  elif ! python3 scripts/swift-async-differential.py 50; then
+    echo "push check: swift async differential failed" >&2
+    status=1
   elif ! sh scripts/check-docs.sh; then
     echo "push check: documentation examples failed" >&2
     status=1
