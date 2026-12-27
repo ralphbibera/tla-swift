@@ -44,7 +44,6 @@ jobs:
             uname -m
             docker run --rm -v "$PWD":/src -w /src swift:6.0.3-noble bash -euc '
               swift build -c release --static-swift-stdlib -Xswiftc -gnone --product tla
-              file .build/release/tla
               DEST="dist/tla-swift-linux-arm64"
               mkdir -p "$DEST"
               cp .build/release/tla "$DEST/tla"
