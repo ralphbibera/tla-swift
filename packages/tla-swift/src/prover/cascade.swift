@@ -54,7 +54,7 @@ func createSlots(_ count: Int) -> CascadeSlots {
   CascadeSlots(count: count)
 }
 
-final class CascadeSignal {
+public final class CascadeSignal: @unchecked Sendable {
   private let lock = NSLock()
   private var isAborted = false
   private var nextObserver = 0
@@ -66,8 +66,10 @@ final class CascadeSignal {
     return isAborted
   }
 
+  public init() {}
+
   @discardableResult
-  func observe(_ handler: @escaping () -> Void) -> Int {
+  public func observe(_ handler: @escaping () -> Void) -> Int {
     lock.lock()
     if isAborted {
       lock.unlock()
@@ -87,7 +89,7 @@ final class CascadeSignal {
     lock.unlock()
   }
 
-  func abort() {
+  public func abort() {
     lock.lock()
     guard !isAborted else {
       lock.unlock()

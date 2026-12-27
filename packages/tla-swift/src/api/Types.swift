@@ -205,30 +205,3 @@ final class CheckOutcome {
   }
 }
 
-/// The result of checking a module's proofs.
-public struct ProveResult: Sendable, Equatable {
-  public let obligations: [ProofObligation]
-  public let missingProofCount: Int
-  public let omittedProofCount: Int
-
-  public init(obligations: [ProofObligation], missingProofCount: Int, omittedProofCount: Int) {
-    self.obligations = obligations
-    self.missingProofCount = missingProofCount
-    self.omittedProofCount = omittedProofCount
-  }
-}
-
-/// Options for checking proofs.
-public struct ProveOptions: Sendable {
-  public var source: String
-  public var workers: Int?
-  public var cache: String?
-  /// The backends to try in order when an obligation names none.
-  public var backends: [String]?
-  /// Receives each obligation as soon as it is decided.
-  public var onObligation: (@Sendable (ProofObligation) -> Void)?
-
-  public init(source: String) {
-    self.source = source
-  }
-}

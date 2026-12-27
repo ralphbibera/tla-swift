@@ -408,9 +408,15 @@ func parseDefaultMethods(_ text: String) throws -> [Method] {
   }
 }
 
-struct BackendLimit {
-  let name: Backend
-  let timeLimitMs: Double
+/// A prover backend and its time limit in milliseconds.
+public struct BackendLimit: Sendable, Equatable {
+  public let name: Backend
+  public let timeLimitMs: Double
+
+  public init(name: Backend, timeLimitMs: Double) {
+    self.name = name
+    self.timeLimitMs = timeLimitMs
+  }
 }
 
 func getBackendMethod(_ backend: Backend) throws -> Method {

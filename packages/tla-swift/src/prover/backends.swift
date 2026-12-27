@@ -13,7 +13,7 @@ enum SolverName: String, CaseIterable {
   case zipper
 }
 
-enum Backend: String, CaseIterable {
+public enum Backend: String, CaseIterable, Sendable {
   case smt
   case z3
   case cvc5

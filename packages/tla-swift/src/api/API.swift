@@ -115,6 +115,24 @@ public enum TLA {
     value.text
   }
 
+  /// Checks the proofs of a compiled specification and returns the obligations as data.
+  public static func prove(
+    _ spec: CompiledSpec, options: ProveOptions = ProveOptions()
+  ) async throws -> ProveResult {
+    var options = options
+    options.source = spec.source
+    if options.loadModule == nil {
+      options.loadModule = { name in spec.externalModules[name] }
+    }
+    do {
+      return try await runProve(options)
+    } catch let error as TlaError {
+      throw error
+    } catch {
+      throw TlaError("\(error)")
+    }
+  }
+
   /// Model checks a compiled specification and returns the result as data.
   public static func check(_ spec: CompiledSpec, options: CheckOptions = CheckOptions()) -> CheckResult {
     var options = options
@@ -169,4 +187,9 @@ private func statusForExitCode(_ code: Int) -> CheckStatus {
   case 0: return .success
   default: return .error
   }
+}
+
+
+private func runProve(_ options: ProveOptions) async throws -> ProveResult {
+  try await prove(options)
 }

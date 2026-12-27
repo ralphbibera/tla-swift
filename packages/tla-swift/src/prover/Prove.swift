@@ -33,30 +33,42 @@ struct ObligationProofReport {
   let warnings: [ObligationWarning]
 }
 
-struct ProveResult {
-  let obligations: [ProofObligation]
-  let missingProofCount: Int
-  let omittedProofCount: Int
+/// The result of checking a module's proofs.
+public struct ProveResult: Sendable, Equatable {
+  public let obligations: [ProofObligation]
+  public let missingProofCount: Int
+  public let omittedProofCount: Int
+
+  public init(obligations: [ProofObligation], missingProofCount: Int, omittedProofCount: Int) {
+    self.obligations = obligations
+    self.missingProofCount = missingProofCount
+    self.omittedProofCount = omittedProofCount
+  }
 }
 
-enum ProveCache {
+public enum ProveCache: Sendable {
   case disabled
   case directory(String)
 }
 
-enum ProveBackends {
+public enum ProveBackends: Sendable {
   case tlapm
   case list([BackendLimit])
 }
 
-struct ProveOptions {
-  var source: String
+/// Options for checking proofs.
+public struct ProveOptions: Sendable {
+  public var source: String
+  public var workers: Int?
+  public var backends: ProveBackends?
+  public var cache: ProveCache?
+  public var onObligation: (@Sendable (ProofObligation) -> Void)?
   var loadModule: ((String) -> String?)? = nil
   var signal: CascadeSignal? = nil
-  var onObligation: ((ProofObligation) -> Void)? = nil
-  var workers: Int? = nil
-  var backends: ProveBackends? = nil
-  var cache: ProveCache? = nil
+
+  public init(source: String = "") {
+    self.source = source
+  }
 }
 
 struct ObligationsOptions {
