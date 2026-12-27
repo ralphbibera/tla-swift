@@ -220,11 +220,11 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("In applying the function\n<<1, 2>>"), output)
   }
 
-  func testCombineFunctionReportsFunctionConversionErrors() {
+  func testCombineFunctionRejectsANonFunctionBeforeConvertingTheOtherArgument() {
     let output = check(
       "Integers, TLC", "ASSUME PrintT(Nat @@ [x \\in Nat |-> x + 1])", config: "", status: 10)
-    XCTAssertTrue(output.contains("CombineFcn"), output)
-    XCTAssertTrue(output.contains("Attempted to compute the number of elements"), output)
+    XCTAssertTrue(
+      output.contains("The first argument of @@ should be a function"), output)
   }
 
   func testSelectSequenceExpandsLazySetArguments() {
