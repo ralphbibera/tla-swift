@@ -142,6 +142,7 @@ jobs:
         id: run
         timeout-minutes: 50
         continue-on-error: true
+        shell: bash
         env:
           ROOTS: ${{ matrix.roots }}
           SHARD: ${{ matrix.shard }}
