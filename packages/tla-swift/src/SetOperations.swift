@@ -809,7 +809,13 @@ extension Value {
     case .kSubset(let set): return try set.contains(element)
     case .filtered(let set):
       if let cache = set.cache { return try cache.contains(element) }
-      return try set.base.contains(element) && set.accepts(element, isMember: true)
+      do {
+        return try set.base.contains(element) && set.accepts(element, isMember: true)
+      } catch let error as EvaluationError where error.isFromModule && !error.isFingerprint {
+        throw EvaluationError(
+          "Cannot decide if element:\n\(try element.checkedPrinted())\n is element of:\n\(try set.base.checkedPrinted())\nand satisfies the predicate \(set.closure.body.location.description)"
+        )
+      }
     case .union(let pair): return try pair.left.contains(element) || pair.right.contains(element)
     case .intersection(let pair):
       return try pair.left.contains(element) && pair.right.contains(element)

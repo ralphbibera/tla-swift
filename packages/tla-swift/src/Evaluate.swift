@@ -1085,6 +1085,7 @@ final class Evaluator {
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
       } catch let error as EvaluationError where container.isEnumerable {
+        if case .filtered = container { throw error }
         let operand = expression.arguments[1]
         var sources = [operand.location]
         if [.union, .intersection, .difference].contains(operand.operation),
@@ -1094,18 +1095,23 @@ final class Evaluator {
         }
         throw error.fingerprinted(sources)
       }
-    case .difference:
-      let result = try value(0).subtract(value(1))
-      if case .difference(let pair) = result { pair.source = expression.location }
-      return result
-    case .intersection:
-      let result = try value(0).intersect(value(1))
-      if case .intersection(let pair) = result { pair.source = expression.location }
-      return result
-    case .union:
-      let result = try value(0).unite(value(1))
-      if case .union(let pair) = result { pair.source = expression.location }
-      return result
+    case .difference, .intersection, .union:
+      do {
+        let result: Value
+        if expression.operation == .difference {
+          result = try value(0).subtract(value(1))
+          if case .difference(let pair) = result { pair.source = expression.location }
+        } else if expression.operation == .intersection {
+          result = try value(0).intersect(value(1))
+          if case .intersection(let pair) = result { pair.source = expression.location }
+        } else {
+          result = try value(0).unite(value(1))
+          if case .union(let pair) = result { pair.source = expression.location }
+        }
+        return result
+      } catch let error as EvaluationError {
+        throw error.fingerprinted(arguments.map(\.location))
+      }
     case .prime:
         let savedLevel = session.level
       session.level = savedLevel + 1
