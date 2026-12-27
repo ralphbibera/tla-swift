@@ -245,6 +245,11 @@ struct FP64 {
     for case let value? in state.values { try extend(value) }
   }
 
+  mutating func addTypedInt(_ number: Int32) {
+    extend(byte: 1)
+    extend(int: number)
+  }
+
   static func valueFingerprint(_ value: Value, polynomialIndex: Int = 0) throws -> UInt64 {
     var fingerprint = try FP64(polynomialIndex: polynomialIndex)
     fingerprint.reset()

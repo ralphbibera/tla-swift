@@ -2640,6 +2640,17 @@ public enum ModelChecker {
         module: module, config: config, runtimeInvariants: runtimeInvariants,
         postconditionOperators: postconditionOperators)
       specification.tlcOrder = order
+      if !options.isSimulation {
+        var typedOutput = ""
+        let typedBuffer = Reporter { typedOutput += $0 }
+        typedBuffer.isToolMode = reporter.isToolMode
+        typedBuffer.showsWarnings = reporter.showsWarnings
+        typedBuffer.suppressedCodes = reporter.suppressedCodes
+        if let typedCode = TypedTier.run(specification, options, typedBuffer) {
+          reporter.append(typedOutput)
+          return ExitStatus.get(for: typedCode)
+        }
+      }
       if options.isSimulation {
         var simulation = SimulationOptions(
           seed: options.seed, traceDepth: options.simulationDepth,

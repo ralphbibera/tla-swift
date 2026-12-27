@@ -75,6 +75,11 @@ final class Specification {
     return ordered
   }
   var aliasName: String? { config["ALIAS"] }
+  var hasPostconditions: Bool { !postconditionOperators.isEmpty }
+  var supportsTypedSearch: Bool {
+    let allowed: Set<String> = ["INIT", "NEXT", "INVARIANT"]
+    return Set(config.names.keys).isSubset(of: allowed)
+  }
 
   init(
     module: Module, config: Config,
