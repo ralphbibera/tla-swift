@@ -1730,6 +1730,31 @@ final class Checker {
       })
   }
 
+  private func reconstructLivenessStates(_ sequence: [Int]) throws -> [State] {
+    guard let first = sequence.first else { return [] }
+    var result = [entries[first].state]
+    guard sequence.count > 1 else { return result }
+    for offset in 1..<sequence.count {
+      let target = sequence[offset]
+      let targetFingerprint = entries[target].fingerprint
+      var found: State?
+      for action in specification.actions {
+        try evaluator.forEachSuccessor(of: result[offset - 1], action) { next in
+          let fp = try? self.specification.fingerprint(
+            of: next, polynomialIndex: self.options.fingerprintPolynomial)
+          if fp == targetFingerprint {
+            found = next
+            return false
+          }
+          return true
+        }
+        if found != nil { break }
+      }
+      result.append(found ?? entries[target].state)
+    }
+    return result
+  }
+
   private func checkLiveness(_ live: Liveness) throws -> Int {
     let branches = newLiveChecker?.solutions.count ?? live.branches
     let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.hasSafety
@@ -1759,13 +1784,7 @@ final class Checker {
         levels: entries.map(\.level), transitions: transitions, initial: initial)
     }) else { return 0 }
     let sequence = lasso.prefix + lasso.cycle
-    let sequenceStates = sequence.enumerated().map { offset, stateIndex -> State in
-      if offset == 0 { return entries[stateIndex].state }
-      let previous = sequence[offset - 1]
-      return transitions[previous].first(where: {
-        $0.state == stateIndex && $0.nextState != nil
-      })?.nextState ?? entries[stateIndex].state
-    }
+    let sequenceStates = try reconstructLivenessStates(sequence)
     let names = try liveChecker.getViolatedProperties(
       states: sequenceStates, path: Array(sequence.indices), cycleStart: lasso.prefix.count)
     var path: [LiveStep] = []
@@ -1779,7 +1798,9 @@ final class Checker {
         let step = offset == full.count - 1 && previous == stateIndex
           ? nil
           : transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })
-        path.append(LiveStep(stateIndex, step?.action, nextState: step?.nextState))
+        let rebuilt = offset < sequenceStates.count ? sequenceStates[offset]
+          : (sequenceStates.last ?? entries[stateIndex].state)
+        path.append(LiveStep(stateIndex, step?.action, nextState: rebuilt))
       }
     }
     let witness = Liveness.Witness(names: names, path: path, loop: lasso.prefix.count)
