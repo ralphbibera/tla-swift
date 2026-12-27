@@ -1,14 +1,3 @@
-struct LiveStep {
-  let state: Int
-  let action: Action?
-  let nextState: State?
-
-  init(_ state: Int, _ action: Action?, nextState: State? = nil) {
-    self.state = state
-    self.action = action
-    self.nextState = nextState
-  }
-}
 
 final class Liveness {
   private enum Formula {

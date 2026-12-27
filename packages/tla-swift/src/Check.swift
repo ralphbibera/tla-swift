@@ -81,8 +81,7 @@ final class Checker {
   @exclusivity(unchecked) private var entries: [Entry] = []
   @exclusivity(unchecked) private var transitions: [[LiveStep]] = []
   private let specName: String?
-  private var liveChecker: Liveness?
-  private var newLiveChecker: LiveLivenessChecker?
+  private var liveChecker: LiveLivenessChecker?
   @exclusivity(unchecked) private var position = 0
   @exclusivity(unchecked) private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
@@ -457,18 +456,17 @@ final class Checker {
         let temporals = specification.temporals.map {
           LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
         }
-        newLiveChecker = try withoutCoverage {
+        liveChecker = try withoutCoverage {
           try makeLiveChecker(properties: properties, temporals: temporals)
         }
       }
-      if let live {
-        reporter.report(Code.liveImplied, .none, [String(newLiveChecker?.solutions.count ?? live.branches)])
+      if let liveChecker {
+        reporter.report(Code.liveImplied, .none, [String(liveChecker.branches)])
       }
     } catch {
       return reportLiveError(error)
     }
-    self.liveChecker = live
-    let checking = live != nil && (options.lnCheck.lowercased() != "off" || live!.hasSafety)
+    let checking = liveChecker != nil && (options.lnCheck.lowercased() != "off" || liveChecker!.hasSafety)
     if let code = checkAssumptions() { return code }
     session.checkerStarted = true
     reporter.report(Code.computingInit)
@@ -495,7 +493,7 @@ final class Checker {
         Code.initGenerated2, .none, [String(generatedCount), plural, String(entries.count)])
     }
     outcome.initialStates = InitialStates(generated: generatedCount, distinct: initialCount)
-    if live == nil {
+    if liveChecker == nil {
       do {
         try specification.resolvePostconditions()
       } catch let error as ConfigError {
@@ -515,11 +513,11 @@ final class Checker {
     }
     var result = 0
     do {
-      if let parallel = createParallelSearch(), live == nil {
+      if let parallel = createParallelSearch(), liveChecker == nil {
         try forEachPendingLevel { range in
           let plans = try parallel.expandLevel(range, states: range.map { entries[$0].state })
           for (offset, index) in range.enumerated() {
-            try mergeSuccessors(index, plans[offset], live: live)
+            try mergeSuccessors(index, plans[offset])
             syncSession()
             if checkSession.shouldStop { return }
           }
@@ -586,7 +584,7 @@ final class Checker {
           if checkSession.shouldStop { break }
         }
       }
-      if let live, checking {
+      if checking, let live {
         result = try checkLiveness(live)
       }
     } catch is ParallelAbort {
@@ -1055,12 +1053,12 @@ final class Checker {
   }
 
   /// Merges one state's precomputed successors in the sequential check's order.
-  private func mergeSuccessors(_ index: Int, _ plan: [[State]], live: Liveness?) throws {
+  private func mergeSuccessors(_ index: Int, _ plan: [[State]]) throws {
     let current = entries[index]
     position = index + 1
     level = max(level, current.level)
     let before = entries.count
-    if live != nil { transitions.append([LiveStep(index, nil)]) }
+    if liveChecker != nil { transitions.append([LiveStep(index, nil)]) }
     let seenBefore = seen.count
     var successor: (State, Action)?
     var hasSuccessor = false
@@ -1155,15 +1153,6 @@ final class Checker {
     }
     syncSession()
     guard !isSeen || forcesChecks else { return }
-    if let liveChecker {
-      do {
-        try withoutCoverage { try liveChecker.evaluateInitial(state) }
-      } catch let error as EvaluationError {
-        reporter.line(reporter.wrap(Code.initialState, .error, "While working on the initial state:\n\(describe(state))"))
-        reporter.report(error.code, .none, error.parameters ?? [])
-        throw Stop(code: error.code)
-      }
-    }
     let previousLevel = checkSession.tlcLevel
     checkSession.tlcLevel = 1
     defer { checkSession.tlcLevel = previousLevel }
@@ -1756,7 +1745,7 @@ final class Checker {
   }
 
   private func checkLiveness(_ live: Liveness) throws -> Int {
-    let branches = newLiveChecker?.solutions.count ?? live.branches
+    let branches = liveChecker?.branches ?? live.branches
     let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.hasSafety
     let prefix = branches > 1 ? "\(branches) branches of " : ""
     let start = Date()
@@ -1775,7 +1764,7 @@ final class Checker {
     let temporals = specification.temporals.map {
       LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
     }
-    let liveChecker = try newLiveChecker
+    let liveChecker = try liveChecker
       ?? makeLiveChecker(properties: properties, temporals: temporals)
     let fingerprints = try entries.map { try specification.fingerprint(of: $0.state, polynomialIndex: options.fingerprintPolynomial) }
     guard let lasso = try withoutCoverage({

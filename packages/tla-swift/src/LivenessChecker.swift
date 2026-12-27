@@ -1,3 +1,15 @@
+struct LiveStep {
+  let state: Int
+  let action: Action?
+  let nextState: State?
+
+  init(_ state: Int, _ action: Action?, nextState: State? = nil) {
+    self.state = state
+    self.action = action
+    self.nextState = nextState
+  }
+}
+
 import Foundation
 
 struct LiveLasso {
@@ -239,6 +251,8 @@ private final class LiveGraphBuilder {
       getGraphState(states[sourceIndex], sourceLevel, fingerprints[sourceIndex]), tableauNode,
       getGraphState(states[successorIndex], successorLevel, fingerprints[successorIndex]),
       successorNode, actionChecks, isSeen, isDotted)
+  }
+
   private func stateFor(_ source: Int, _ target: Int) -> State {
     realStates[source]?[target] ?? states[target]
   }
@@ -898,6 +912,9 @@ final class LiveLivenessChecker {
   let properties: [LiveTemporalProperty]
   let createWriter: ((Bool) throws -> LivenessWriter)?
   let getGraphState: ((State, Int, UInt64) -> GraphState)?
+
+  var branches: Int { solutions.count }
+  var hasSafety: Bool { !properties.isEmpty }
 
   init(
     properties: [LiveTemporalProperty], temporals: [LiveTemporalProperty], spec: Specification,
