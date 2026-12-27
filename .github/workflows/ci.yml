@@ -38,6 +38,8 @@ jobs:
   linux:
     name: Linux Swift ${{ matrix.swift }}
     runs-on: ubuntu-latest
+    env:
+      TLA_REQUIRE_SOLVERS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +63,8 @@ jobs:
   macos:
     name: macOS Swift
     runs-on: macos-latest
+    env:
+      TLA_REQUIRE_SOLVERS: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Create case-sensitive build volume

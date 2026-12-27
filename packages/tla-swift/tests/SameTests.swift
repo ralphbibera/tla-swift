@@ -213,15 +213,8 @@ final class SameTests: XCTestCase {
 
   private func reference(_ name: String) -> String { "\(sourcePath!):\(name)" }
 
-  private func requireZ3() throws {
-    let lookup = findSolvers(ProcessInfo.processInfo.environment)[.z3]
-    guard let lookup, lookup.kind == "installed" else {
-      throw XCTSkip("Z3 is not installed")
-    }
-  }
-
   func testProvesEqualRewritesOverTheWholeIntDomain() throws {
-    try requireZ3()
+    try requireSolver()
     let output = SameCommand.run(arguments: [reference("sum"), reference("doubled")])
     XCTAssertEqual(output.status, 0, output.stderr)
     XCTAssertEqual(
@@ -231,7 +224,7 @@ final class SameTests: XCTestCase {
   }
 
   func testProvesIfAndLocalLetEquality() throws {
-    try requireZ3()
+    try requireSolver()
     let conditional = SameCommand.run(
       arguments: [reference("absIf"), reference("absTernary")])
     XCTAssertEqual(conditional.status, 0, conditional.stderr)
@@ -258,7 +251,7 @@ final class SameTests: XCTestCase {
   }
 
   func testUsesSolverCounterexampleOutsideSampledValues() throws {
-    try requireZ3()
+    try requireSolver()
     let output = SameCommand.run(
       arguments: [reference("doubleHit"), reference("neverHit")])
     XCTAssertEqual(output.status, 12, output.stderr)
@@ -279,7 +272,8 @@ final class SameTests: XCTestCase {
     XCTAssertTrue(literal.stdout.contains("differ for (3000000001)"), literal.stdout)
   }
 
-  func testUsesInt32BoundsForInt32() {
+  func testUsesInt32BoundsForInt32() throws {
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("int32TimesTwo"), reference("int32PlusSelf")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -312,7 +306,7 @@ final class SameTests: XCTestCase {
   }
 
   func testTracksIntegerOverflowAsATrap() throws {
-    try requireZ3()
+    try requireSolver()
     let difference = SameCommand.run(
       arguments: [reference("minusOne"), reference("identity")])
     XCTAssertEqual(difference.status, 12, difference.stderr)
@@ -327,7 +321,8 @@ final class SameTests: XCTestCase {
       "same: overlapping and alsoOverlapping do the same for every input\n")
   }
 
-  func testDivisionByZeroIsATrapForBothFunctions() {
+  func testDivisionByZeroIsATrapForBothFunctions() throws {
+    try requireSolver()
     let output = SameCommand.run(
       arguments: [reference("divideByZero"), reference("divideByZeroToo")])
     XCTAssertEqual(output.status, 0, output.stderr)
@@ -336,7 +331,8 @@ final class SameTests: XCTestCase {
       "same: divideByZero and divideByZeroToo do the same for every input\n")
   }
 
-  func testProvesStringEquality() {
+  func testProvesStringEquality() throws {
+    try requireSolver()
     let output = SameCommand.run(
       arguments: [reference("textIsA"), reference("textIsAlsoA")])
     XCTAssertEqual(output.status, 0, output.stderr)
@@ -346,7 +342,7 @@ final class SameTests: XCTestCase {
 
 
   func testMutableLocalAssignment() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("mutableAddOne"), reference("plainAddOne")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -360,7 +356,7 @@ final class SameTests: XCTestCase {
   }
 
   func testGuardWithReturnValue() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("guardNonnegative"), reference("ternaryNonnegative")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -374,7 +370,7 @@ final class SameTests: XCTestCase {
   }
 
   func testHelperCallsAreInlined() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("callerPlusOne"), reference("inlinePlusOne")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -411,14 +407,14 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(different.status, 12, different.stderr)
     XCTAssertTrue(different.stdout.contains("off: true, on: true"), different.stdout)
 
-    try requireZ3()
+    try requireSolver()
     let intFields = SameCommand.run(
       arguments: [reference("pointX"), reference("pointXPlusZero")])
     XCTAssertEqual(intFields.status, 0, intFields.stderr)
   }
 
   func testArrays() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("headOrZero"), reference("headOrZeroCount")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -433,7 +429,7 @@ final class SameTests: XCTestCase {
 
 
   func testSignedMinDivideAndRemainderTraps() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("minRemainder"), reference("minRemainderToo")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -446,7 +442,7 @@ final class SameTests: XCTestCase {
 
 
   func testLiteralRangeLoopUnrolls() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("sumFive"), reference("sumFiveOther")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -457,7 +453,8 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(different.status, 12, different.stderr)
   }
 
-  func testArrayLoopReportsItsBound() {
+  func testArrayLoopReportsItsBound() throws {
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("sumArray"), reference("sumArray2")])
     XCTAssertEqual(same.status, 75)
@@ -489,7 +486,7 @@ final class SameTests: XCTestCase {
 
 
   func testOptionals() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("optUnwrap"), reference("optUnwrapOther")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -506,7 +503,7 @@ final class SameTests: XCTestCase {
   }
 
   func testStrings() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("stringSame"), reference("stringSameOther")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -522,7 +519,7 @@ final class SameTests: XCTestCase {
   }
 
   func testDictionaries() throws {
-    try requireZ3()
+    try requireSolver()
     let lookup = SameCommand.run(
       arguments: [reference("dictLookup"), reference("dictLookupOther")])
     XCTAssertEqual(lookup.status, 0, lookup.stderr)
@@ -541,7 +538,7 @@ final class SameTests: XCTestCase {
   }
 
   func testTuples() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("tupleFirst"), reference("tupleFirstOther")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -551,7 +548,7 @@ final class SameTests: XCTestCase {
   }
 
   func testThrownOutcomes() throws {
-    try requireZ3()
+    try requireSolver()
     let same = SameCommand.run(
       arguments: [reference("throwNeg"), reference("throwNegSame")])
     XCTAssertEqual(same.status, 0, same.stderr)
@@ -562,7 +559,7 @@ final class SameTests: XCTestCase {
   }
 
   func testCollectionClosures() throws {
-    try requireZ3()
+    try requireSolver()
     let map = SameCommand.run(
       arguments: [reference("mapSame"), reference("mapSame2")])
     XCTAssertEqual(map.status, 0, map.stderr)
