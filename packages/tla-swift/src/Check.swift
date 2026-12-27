@@ -632,7 +632,6 @@ final class Checker {
               let sequenceStates = try reconstructLivenessStates(sequence)
               let names = try liveChecker.getViolatedProperties(
                 states: sequenceStates, path: Array(sequence.indices), cycleStart: lasso.prefix.count)
-              if names.isEmpty { continue }
               var path: [LiveStep] = []
               for (offset, stateIndex) in sequence.enumerated() {
                 if offset == 0 {
@@ -2047,7 +2046,6 @@ final class Checker {
     let sequenceStates = try reconstructLivenessStates(sequence)
     let names = try liveChecker.getViolatedProperties(
       states: sequenceStates, path: Array(sequence.indices), cycleStart: lasso.prefix.count)
-    if names.isEmpty { return 0 }
     var path: [LiveStep] = []
     var full = sequence
     if !safetyLike, let first = lasso.cycle.first { full.append(first) }
