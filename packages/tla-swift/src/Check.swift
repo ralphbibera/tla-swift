@@ -608,14 +608,7 @@ final class Checker {
     checkSession.tlcLevel = 0
     if !specification.possibleChecks.isEmpty {
       let names = specification.possibleChecks.map { InternedString.get($0.name) }
-      var values: [Value] = []
-      for check in specification.possibleChecks {
-        var count: Int32 = 0
-        for entry in entries {
-          if let satisfied = try? holds(check.action, entry.state), satisfied { count += 1 }
-        }
-        values.append(.integer(count))
-      }
+      let values = possibleCounts.map { Value.integer(Int32($0)) }
       checkSession.namedRegisters["s:_possible"] = .record(
         RecordValue(names: names, values: values, isNormalized: false))
     }
@@ -1246,7 +1239,7 @@ final class Checker {
     if inModel {
       for (possibleIndex, (_, possible)) in specification.possibleChecks.enumerated() {
         if specification.isStateLevel(possible) {
-          if isUnseen, (try? holds(possible, state)) == true {
+          if (try? holds(possible, state)) == true {
             possibleCounts[possibleIndex] += 1
           }
         } else if (try? holds(possible, current.state, state)) == true {
