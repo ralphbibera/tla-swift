@@ -953,9 +953,9 @@ final class Evaluator {
         names = expression.fields.map(InternedString.get)
         expression.cachedFieldNames = names
       }
-      return .recordSet(
-        RecordSet(
-          names: names, values: try arguments.indices.map(value)))
+      let set = RecordSet(names: names, values: try arguments.indices.map(value))
+      set.source = expression.location
+      return .recordSet(set)
     case .recordSelect:
       let base = try value(0)
       let name: InternedString
@@ -980,7 +980,9 @@ final class Evaluator {
       }
       return try Value.function(function).apply(.string(name), control: control)
     case .setEnumeration:
-      return .set(EnumeratedSet(try arguments.indices.map(value), isNormalized: false))
+      let set = EnumeratedSet(try arguments.indices.map(value), isNormalized: false)
+      set.source = expression.location
+      return .set(set)
     case .setMap:
       if expression.bounds.count == 1, !expression.bounds[0].isTuple,
         expression.bounds[0].symbols.count == 1
@@ -1065,8 +1067,17 @@ final class Evaluator {
         return .bool(expression.operation == .equal ? isEqual : !isEqual)
       } catch let error as EvaluationError where !error.isFromModule {
         if error.isFingerprint {
+          if error.fromSetNormalization {
+            throw error.prependingFingerprint(expression.arguments[0].location)
+          }
           throw error.fingerprintSources.isEmpty
             ? error.fingerprinted([expression.arguments[0].location]) : error
+        }
+        if !error.isOverriddenCompare,
+          error.message.hasPrefix("Attempted to compare")
+            || error.message.hasPrefix("Attempted to check equality")
+        {
+          throw error.fingerprinted([expression.arguments[0].location])
         }
         throw error
       }
@@ -1097,40 +1108,70 @@ final class Evaluator {
       do {
         return .bool(try left.isSubset(of: right))
       } catch let error as EvaluationError {
+        if error.message.hasPrefix("Cannot decide if element:") {
+          throw error.fingerprinted()
+        }
         throw error.fingerprinted([expression.arguments[0].location])
       }
     case .isIn, .isNotIn:
       let element = try value(0)
       let container = try value(1)
+      if case .set(let set) = container, !set.isNormalized, set.elements.count > 1 {
+        try? set.normalize()
+      }
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
       } catch let error as EvaluationError where container.isEnumerable {
         if case .filtered = container { throw error }
+        if case .interval = container { throw error }
+        if case .set = container, error.message.hasPrefix("Attempted to compare") { throw error }
+        if error.message.hasPrefix("Cannot decide if element:") {
+          throw error.fingerprinted()
+        }
         let operand = expression.arguments[1]
         var sources = [operand.location]
         if [.union, .intersection, .difference].contains(operand.operation),
-          operand.arguments.count > 1
+          operand.arguments.count > 1,
+          error.message.hasPrefix("Attempted to check equality")
+            || error.message.hasPrefix("Attempted to compare")
         {
           sources.append(operand.arguments[1].location)
+        }
+        if operand.operation == .bigUnion,
+          error.message.hasPrefix("Attempted to compare"),
+          let last = operand.arguments.first?.arguments.last
+        {
+          sources.append(last.location)
         }
         throw error.fingerprinted(sources)
       }
     case .difference, .intersection, .union:
+      var left: Value?
+      var right: Value?
       do {
-        let result: Value
+        let value0 = try value(0)
+        left = value0
+        let value1 = try value(1)
+        right = value1
         if expression.operation == .difference {
-          result = try value(0).subtract(value(1))
+          let result = try value0.subtract(value1)
           if case .difference(let pair) = result { pair.source = expression.location }
+          return result
         } else if expression.operation == .intersection {
-          result = try value(0).intersect(value(1))
+          let result = try value0.intersect(value1)
           if case .intersection(let pair) = result { pair.source = expression.location }
+          return result
         } else {
-          result = try value(0).unite(value(1))
+          let result = try value0.unite(value1)
           if case .union(let pair) = result { pair.source = expression.location }
+          return result
         }
-        return result
       } catch let error as EvaluationError {
-        throw error.fingerprinted(arguments.map(\.location))
+        var sources: [Location] = []
+        if left?.isReducible == true { sources.append(expression.arguments[0].location) }
+        if right?.isReducible == true { sources.append(expression.arguments[1].location) }
+        if sources.isEmpty { sources = arguments.map(\.location) }
+        throw error.fingerprinted(sources)
       }
     case .prime:
         let savedLevel = session.level

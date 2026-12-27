@@ -356,8 +356,12 @@ struct EvaluationError: Error {
   var isFingerprint = false
   /// Whether TLC raises this compare error for an overridden ANY value.
   var isAnyCompare = false
+  /// Whether TLC raises this compare error for an overridden value.
+  var isOverriddenCompare = false
   /// The source locations of values that TLC lists after the evaluation trace.
   var fingerprintSources: [Location] = []
+  /// Whether a set normalization failure needs the enclosing expression source.
+  var fromSetNormalization = false
   /// Whether a module override must rethrow this error without wrapping it.
   var bypassesOverrideWrap = false
 

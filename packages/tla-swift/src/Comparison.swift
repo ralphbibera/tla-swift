@@ -40,8 +40,10 @@ extension Value {
           throw wrapped
         }
       }
-      throw EvaluationError(
+      var error = EvaluationError(
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+      error.isOverriddenCompare = true
+      throw error
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
       guard model.type == nil else {
@@ -247,8 +249,10 @@ extension Value {
         }
         return try set.compare(other)
       }
-      throw EvaluationError(
+      var error = EvaluationError(
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
+      error.isOverriddenCompare = true
+      throw error
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
       guard model.type == nil else {

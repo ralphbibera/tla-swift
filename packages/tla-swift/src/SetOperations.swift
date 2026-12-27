@@ -3,6 +3,7 @@ import Foundation
 final class EnumeratedSet {
   @exclusivity(unchecked) private(set) var elements: [Value]
   @exclusivity(unchecked) private(set) var isNormalized: Bool
+  var source: Location?
 
   init(_ elements: [Value], isNormalized: Bool) {
     self.elements = elements
@@ -141,6 +142,7 @@ final class FunctionSet {
 final class RecordSet {
   let names: [InternedString]
   let values: [Value]
+  var source: Location?
   private let cacheLock = NSLock()
   private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
@@ -890,7 +892,11 @@ extension Value {
   func forEachElement(_ body: (Value) throws -> Bool) throws -> Bool {
     switch self {
     case .set(let set):
-      try set.normalize()
+      do { try set.normalize() } catch let error as EvaluationError {
+        var wrapped = error.fingerprinted().prependingFingerprint(set.source)
+        wrapped.fromSetNormalization = true
+        throw wrapped
+      }
       for element in set.elements where try !body(element) { return false }
       return true
     case .interval(let interval):
@@ -907,9 +913,6 @@ extension Value {
       }
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
-      for (_, value) in zip(set.names, set.values) {
-        if try value.isEmptySet() { return true }
-      }
       func visit(_ index: Int, _ values: [Value]) throws -> Bool {
         guard index < set.values.count else {
           return try body(.record(RecordValue(names: set.names, values: values, isNormalized: true)))
@@ -919,6 +922,18 @@ extension Value {
           next.append(element)
           return try visit(index + 1, next)
         }
+      }
+      do {
+        for (name, value) in zip(set.names, set.values) {
+          guard value.isEnumerable else {
+            throw EvaluationError(
+              "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(try value.checkedPrinted())"
+            )
+          }
+          if try value.isEmptySet() { return true }
+        }
+      } catch let error as EvaluationError {
+        throw error.fingerprinted().prependingFingerprint(set.source)
       }
       return try visit(0, [])
     case .tupleSet(let set):
@@ -940,10 +955,10 @@ extension Value {
             )
           }
         }
-        return try visit(0, [])
       } catch let error as EvaluationError {
         throw error.fingerprinted().prependingFingerprint(set.source)
       }
+      return try visit(0, [])
     case .powerset(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       return try forEachSubset(set, body)
