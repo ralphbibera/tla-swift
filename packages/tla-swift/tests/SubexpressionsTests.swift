@@ -97,6 +97,211 @@ final class SubexpressionResolutionTests: XCTestCase {
     XCTAssertTrue(result)
   }
 
+  func testSelectedOperatorArgumentsUseEndingArity() throws {
+    let module = try load("""
+      EXTENDS Naturals
+      Ap(F(_)) == F(5)
+      Ap2(F(_, _)) == F(1, 2)
+      H(K(_)) == K(7)
+      ConstH(Z(_)) == 1
+      L == LET argument0(a) == a + 100 IN H(argument0)
+      ---- MODULE Pure ----
+      CONSTANT c, Op(_)
+      THEOREM T == Op(c) = Op(c)
+      Ph(K(_)) == K(c)
+      E2(z) == Op(z)
+      E9 == Ph(E2)
+      E25(y) == Ph(E2)
+      ====
+      J == INSTANCE Pure WITH c <- 1, Op <- LAMBDA a : a + 1
+      P(G(_)) == INSTANCE Pure WITH c <- 1, Op <- G
+      Test == /\\ Ap(L!1!1) = 105
+              /\\ Ap(J!E9!1) = 6
+              /\\ Ap2(J!E25!1) = 3
+              /\\ ConstH(P!T) = 1
+      """)
+    guard case .bool(let result) = try evaluate(module, "Test") else {
+      return XCTFail("Expected a boolean")
+    }
+    XCTAssertTrue(result)
+  }
+
+  func testLetInstancePrecedesFollowingDefinition() throws {
+    let module = try ModuleLoader { name in
+      switch name {
+      case "M":
+        return """
+          ---- MODULE M ----
+          EXTENDS Naturals
+          G == LET J == INSTANCE N WITH v <- 0
+                   RECURSIVE W(_)
+                   W(k) == IF k = 0 THEN J!L(0) ELSE W(k - 1)
+               IN W(1)
+          ====
+          """
+      case "N":
+        return """
+          ---- MODULE N ----
+          EXTENDS Naturals
+          VARIABLE v
+          RECURSIVE R(_)
+          R(n) == IF n = 0 THEN TRUE ELSE R(n - 1)
+          L(n) == TRUE
+          ====
+          """
+      default:
+        return StandardModules.read(name)
+      }
+    }.load("M")
+    guard case .bool(let result) = try evaluate(module, "G") else {
+      return XCTFail("Expected a boolean")
+    }
+    XCTAssertTrue(result)
+  }
+
+  func testAssumeProveTheoremWithNewThroughInstance() throws {
+    let modules = [
+      "Base": """
+        ---- MODULE Base ----
+        CONSTANT c
+        THEOREM Foo == ASSUME NEW y PROVE y = c
+        ====
+        """,
+      "M": """
+        ---- MODULE M ----
+        ---- MODULE Base ----
+        CONSTANT c
+        THEOREM Foo == ASSUME NEW y PROVE y = c
+        ====
+        I == INSTANCE Base WITH c <- 1
+        J(p) == INSTANCE Base WITH c <- p
+        Op(G(_)) == 1
+        X == I!Foo
+        Y == J(1)!Foo
+        Z == Op(J!Foo)
+        INSTANCE Base WITH c <- 1
+        W == Foo
+        ====
+        """,
+    ]
+    let module = try ModuleLoader { name in
+      modules[name] ?? StandardModules.read(name)
+    }.load("M")
+    XCTAssertNotNil(module.definitions.first { $0.name == "X" })
+    XCTAssertNotNil(module.definitions.first { $0.name == "W" })
+  }
+
+  func testNestedAssumeProveLabels() throws {
+    let module = try load("""
+      THEOREM T == ASSUME a :: ASSUME 1 = 1 PROVE 2 = 2 PROVE TRUE
+      X == T!a!2
+      """)
+    guard case .bool(let result) = try evaluate(module, "X") else {
+      return XCTFail("Expected a boolean")
+    }
+    XCTAssertTrue(result)
+  }
+
+  func testSelectionKeepsWrapperOperand() throws {
+    let modules = [
+      "Base": """
+        ---- MODULE Base ----
+        THEOREM Thm == ASSUME TRUE PROVE l2 :: 1 = 2
+        THEOREM T3 == ASSUME TRUE PROVE Thm!l2
+        ====
+        """,
+      "M": """
+        ---- MODULE M ----
+        ---- MODULE Base ----
+        THEOREM Thm == ASSUME TRUE PROVE l2 :: 1 = 2
+        THEOREM T3 == ASSUME TRUE PROVE Thm!l2
+        ====
+        I == INSTANCE Base
+        X == I!T3!2!1!1
+        INSTANCE Base
+        Y == T3!2!1!2
+        ====
+        """,
+    ]
+    let module = try ModuleLoader { name in
+      modules[name] ?? StandardModules.read(name)
+    }.load("M")
+    guard case .integer(let x) = try evaluate(module, "X"),
+      case .integer(let y) = try evaluate(module, "Y")
+    else {
+      return XCTFail("Expected integers")
+    }
+    XCTAssertEqual(x, 1)
+    XCTAssertEqual(y, 2)
+  }
+
+  func testImplicitParameterSubstitutesPlainConstant() throws {
+    let module = try ModuleLoader { name in
+      switch name {
+      case "M":
+        return """
+          ---- MODULE M ----
+          P(X(_)) == INSTANCE N
+          ====
+          """
+      case "N":
+        return """
+          ---- MODULE N ----
+          CONSTANT X
+          ====
+          """
+      default:
+        return StandardModules.read(name)
+      }
+    }.load("M")
+    XCTAssertNotNil(module.definitions.first { $0.name == "P" })
+  }
+
+  func testNestedModuleInstanceInsideInnerModule() throws {
+    let module = try load("""
+      ---- MODULE Inner ----
+      ---- MODULE Nested ----
+      J == 1
+      ====
+      K == 1
+      ====
+      F == LET N == INSTANCE Inner IN N!K
+      """)
+    XCTAssertNotNil(module.definitions.first { $0.name == "F" })
+  }
+
+  func testFieldSelectorBeforeFollowingDefinitionParses() throws {
+    let module = try load("""
+      r == [a |-> 1]
+      F == r.THEOREM
+      G == [r EXCEPT !.AXIOM = 1]
+      H == r.DOMAIN
+      I == 1
+      """)
+    XCTAssertNotNil(module.definitions.first { $0.name == "H" })
+  }
+
+  func testSubstitutionFollowedByLemmaParses() throws {
+    let module = try ModuleLoader { name in
+      switch name {
+      case "M":
+        return """
+          ---- MODULE M ----
+          EXTENDS Integers
+          ---- MODULE Inner ----
+          CONSTANT G(_, _)
+          ====
+          I == INSTANCE Inner WITH G <- -
+          LEMMA TRUE
+          ====
+          """
+      default:
+        return StandardModules.read(name)
+      }
+    }.load("M")
+    XCTAssertNotNil(module.definitions.first { $0.name == "I" })
+  }
+
   func testQuantifierBoundAndBodySelection() throws {
     let module = try load("""
       Op == \\A x \\in {1} : x = 2
