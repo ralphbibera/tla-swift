@@ -24,6 +24,16 @@ The command checks Swift files and TLA+ specs:
 
 `tla tlapm` runs an installed TLAPS `tlapm` on TLA+ modules, which runs provers such as Z3 and Zenon. It does not translate or prove Swift files. [Proving TLA+](/proving) shows the status.
 
+
+## Download a release binary
+
+Tagged releases and manual workflow runs publish standalone `tla` archives for Linux x86_64,
+Linux arm64, and Apple silicon macOS (`tla-swift-macos-arm64`). Each archive has a matching
+`.sha256` file. Extract the archive and run the included `tla` binary; the embedded standard
+modules mean the binary does not need a Swift toolchain or a separate modules directory.
+
+The macOS asset is built for the arm64 runner architecture, not as a universal binary.
+
 ## Add it to a project
 
 Add the package as a dependency when you want a fixed version of the library:

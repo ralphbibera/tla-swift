@@ -29,7 +29,7 @@ jobs:
             staticLinux: true
             useArmContainer: true
           - runner: macos-15
-            asset: tla-swift-macos-universal
+            asset: tla-swift-macos-arm64
             staticLinux: false
             useSystemSwift: true
     runs-on: ${{ matrix.runner }}
