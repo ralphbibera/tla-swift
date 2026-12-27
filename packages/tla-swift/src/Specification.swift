@@ -581,7 +581,7 @@ final class Specification {
     }
     if permutedSets.count >= set.elements.count {
       warnSmallSymmetrySets(permutedSets)
-      if !temporals.isEmpty || !impliedTemporals.isEmpty {
+      if !impliedTemporals.isEmpty {
         EvaluationError.reporter.warn(Code.featureUnsupportedLivenessSymmetry, [])
       }
       return
@@ -591,7 +591,7 @@ final class Specification {
     } catch let error as EvaluationError {
       throw symmetryFailure(error.message)
     }
-    if !temporals.isEmpty || !impliedTemporals.isEmpty {
+    if !impliedTemporals.isEmpty {
       EvaluationError.reporter.warn(Code.featureUnsupportedLivenessSymmetry, [])
     }
   }
@@ -843,7 +843,8 @@ final class Specification {
       }
     }
     collect(expression, context)
-    for variable in module.variables where !found.contains(variable) {
+    for variable in module.variables.sorted(by: { $0.name < $1.name })
+    where !found.contains(variable) {
       EvaluationError.reporter.warn(Code.subscriptContainNoStateVar, [variable.name])
     }
   }

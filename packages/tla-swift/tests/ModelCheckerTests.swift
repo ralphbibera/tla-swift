@@ -664,6 +664,39 @@ final class ModelCheckerTests: XCTestCase {
       output.contains("The variable x was changed while it is specified as UNCHANGED at"), output)
   }
 
+  func testTLCLevelStaysZeroDuringInitialStateEvaluation() {
+    let output = check(
+      """
+      Init == x = 0 \\/ PrintT(TLCGet("level"))
+      Next == UNCHANGED x
+      """, status: 255)
+    XCTAssertTrue(output.contains("\n0\n"), output)
+    XCTAssertFalse(output.contains("\n1\n"), output)
+  }
+
+  func testSymmetryWarningRequiresActualLivenessProperty() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == UNCHANGED x
+      Prop == x = 0
+      Sym == {<<>>}
+      """, config: "INIT Init\nNEXT Next\nPROPERTY Prop\nSYMMETRY Sym")
+    XCTAssertFalse(output.contains("Declaring symmetry during liveness"), output)
+  }
+
+  func testSubscriptWarningsSortByVariableName() {
+    let output = check(
+      """
+      VARIABLES b, a
+      Spec == b = 1 /\\ a = 0 /\\ [][UNCHANGED <<a, b>>]_<<>>
+      """, config: "SPECIFICATION Spec", status: 255)
+    guard let a = output.range(of: "state variable a"),
+      let b = output.range(of: "state variable b")
+    else { return XCTFail(output) }
+    XCTAssertLessThan(a.lowerBound, b.lowerBound, output)
+  }
+
   func testRecordEqualityWithTupleReportsRecordComparison() {
     let output = check(
       """

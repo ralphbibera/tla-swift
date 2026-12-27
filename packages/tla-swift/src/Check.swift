@@ -1093,6 +1093,9 @@ final class Checker {
   private var failedInitialState: State?
 
   private func findInitialStates(forcesChecks: Bool = false) throws {
+    let savedSessionLevel = checkSession.level
+    checkSession.level = 0
+    defer { checkSession.level = savedSessionLevel }
     try evaluator.forEachInitialState(
       specification.initial, variableCount: specification.module.variables.count
     ) { state in
@@ -1114,7 +1117,9 @@ final class Checker {
   }
 
   private func addInitialState(_ state: State, forcesChecks: Bool) throws {
+    let savedSessionLevel = checkSession.level
     checkSession.level = 1
+    defer { checkSession.level = savedSessionLevel }
     checkSession.traceView = TraceView(checker: self, base: nil, pending: state)
     guard state.isComplete else {
       reporter.error(
@@ -2008,9 +2013,11 @@ final class Checker {
       }
     }
     replayInitial()
-    for number in steps.indices.dropFirst() {
-      if let action = steps[number].1 {
-        replayAction(action, from: steps[number - 1].0, to: steps[number].0)
+    if coverage != nil {
+      for number in steps.indices.dropFirst() {
+        if let action = steps[number].1 {
+          replayAction(action, from: steps[number - 1].0, to: steps[number].0)
+        }
       }
     }
     writeTraceExports(steps)
