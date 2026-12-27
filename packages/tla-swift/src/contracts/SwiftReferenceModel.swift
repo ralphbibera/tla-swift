@@ -100,6 +100,11 @@ enum SwiftReferenceModel {
     of variable: SwiftSourceStateVariable, classes: [String: SwiftSourceClass]
   ) -> String? {
     if isExportedClassVariable(variable, classes: classes) { return nil }
+    if let declared = variable.declaredType, case .named(let name) = declared,
+      name.hasPrefix("any ")
+    {
+      return nil
+    }
     if case .call(let name, let arguments) = variable.initial, arguments.isEmpty,
       classes[name] != nil
     {

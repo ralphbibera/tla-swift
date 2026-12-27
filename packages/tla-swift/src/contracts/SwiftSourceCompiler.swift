@@ -1959,6 +1959,7 @@ public enum SwiftSourceCompiler {
               branch.state[base] = .record(fields.filter { $0.name != "tag" })
             }
             branch.stateTypes[base] = .named(conformer)
+            branch.referenceClasses.remove(conformer)
             try inlineClassMethod(
               classMethod, instance: base, arguments: arguments, environment: &branch,
               line: line, column: column)
