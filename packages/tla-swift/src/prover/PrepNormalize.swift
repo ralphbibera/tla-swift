@@ -1295,3 +1295,60 @@ func flatten(_ sequent: Sequent) throws -> Sequent {
   let active = isIdentity ? sequent.active : try substituteExpr(finalSub, sequent.active)
   return Sequent(context: context, active: active)
 }
+
+func expandEnabledCdot(
+  _ sequent: Sequent, _ locus: Locus?, _ isEnabledAxiomsSound: Bool?, _ frontends: Set<String>,
+  _ onWarning: @escaping Warn
+) throws -> Sequent {
+  let isEnabled = frontends.contains("expandenabled")
+  let isCdot = frontends.contains("expandcdot")
+  let isAutoUse = frontends.contains("autouse")
+  let isLambdify = frontends.contains("lambdify")
+  if !isEnabled && !isCdot && !isLambdify {
+    if frontends.contains("levelcomparison") { return try checkLevelChange(sequent) }
+    if !frontends.contains("enabledaxioms") { return sequent }
+    if let isEnabledAxiomsSound {
+      onWarning(
+        ObligationWarning(
+          text: "expr has ENABLEDaxioms property ===", channel: .stdout, locus: nil))
+    }
+    if isEnabledAxiomsSound == false {
+      throw TlaProverError("ENABLEDaxioms depends on assumptions of level > 1 \n\n")
+    }
+    return try implicationToEnabled(sequent, locus, onWarning)
+  }
+  let anonymizer = createAnonymizer(
+    {
+      recordScanError(TlapmBugError())
+      return ""
+    },
+    { _, _ in throw TlapmBugError() },
+    { _ in })
+  let expression = Expr(.sequent(sequent))
+  let result: Expr
+  if isEnabled || isCdot {
+    result = try expandActionOperators(
+      anonymizer.expr, onWarning, nil, expression,
+      ActionOptions(isEnabled: isEnabled, isCdot: isCdot, isAutoUse: isAutoUse))
+  } else {
+    result = try lambdify(
+      anonymizer.expr, onWarning, nil, expression,
+      ActionOptions(isEnabled: true, isCdot: true, isAutoUse: isAutoUse))
+  }
+  guard case .sequent(let inner) = result.kind else { throw TlapmBugError() }
+  try takeScanError()
+  return inner
+}
+
+func normalizeExpand(
+  _ obligation: MethodObligation, _ locus: Locus? = nil, _ methods: FoundMethods? = nil,
+  _ onWarning: @escaping Warn = { _ in }, _ isMaterializingHidden: Bool = false
+) throws -> Sequent {
+  let resolved = try methods ?? findMethods(obligation)
+  if resolved.frontends.isEmpty && !isMaterializingHidden {
+    return try normalizeExpandFast(obligation.sequent)
+  }
+  return try expandEnabledCdot(
+    try normalizeSequent(try expandDefs(obligation.sequent)), locus,
+    resolved.isEnabledAxiomsSound, resolved.frontends, onWarning)
+}
