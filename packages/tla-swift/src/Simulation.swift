@@ -312,20 +312,23 @@ final class Simulator {
       reportedInitProgress = true
     }
     if let initialFailure {
+      let trace = printFailure(initialFailure)
+      setCounterexample(initialFailure.trace)
       do {
         try specification.resolvePostconditions()
       } catch let error as ConfigError {
         reporter.error(error.code, error.parameters)
-        return SimulationResult(errorCode: error.code, statistics: statistics, trace: [])
+        return SimulationResult(errorCode: 255, statistics: statistics, trace: trace)
       } catch {
         reporter.error(Code.general, [Self.describe(error)])
-        return SimulationResult(errorCode: Code.general, statistics: statistics, trace: [])
+        return SimulationResult(errorCode: 255, statistics: statistics, trace: trace)
       }
-      let result = finishInitial(initialFailure)
+      _ = checkPostconditions()
       if initEvaluationError {
         reportSummary()
       }
-      return result
+      return SimulationResult(
+        errorCode: initialFailure.code, statistics: statistics, trace: trace)
     }
     if statistics.generatedStates == 0 {
       return finishInitial(
@@ -385,14 +388,20 @@ final class Simulator {
         lastTrace = nodes
         recordTraceLength(length)
         if let code = checkLivenessTrace(nodes), code != 0 {
+          if let failure = simulationFailure {
+            _ = printFailure(failure)
+            if !failure.skipsSummary { reportSummary() }
+          }
           if code == Code.general {
             return SimulationResult(
-              errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
+              errorCode: simulationFailure?.code ?? code, statistics: statistics,
+              trace: visibleTrace(nodes))
           }
           reportSummary()
           reportProgress()
           return SimulationResult(
-            errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
+            errorCode: simulationFailure?.code ?? code, statistics: statistics,
+            trace: visibleTrace(nodes))
         }
         do {
           try scheduler.learnTrace(nodes)
@@ -424,10 +433,12 @@ final class Simulator {
         _ = printFailure(failure)
         if !failure.skipsSummary { reportSummary() }
       }
+      setCounterexample(lastTrace)
+      let postcondition = checkPossible() ?? checkPostconditions()
       reportProgress()
       return SimulationResult(
-        errorCode: continuedFailures.first?.code ?? 0, statistics: statistics,
-        trace: visibleTrace(lastTrace))
+        errorCode: postcondition ?? continuedFailures.first?.code ?? 0,
+        statistics: statistics, trace: visibleTrace(lastTrace))
     }
     if let failure = simulationFailure {
       _ = printFailure(failure)
@@ -584,6 +595,7 @@ final class Simulator {
   }
 
   private func findInitialStates() -> ([State], SimulationFailure?) {
+    var generated: [State] = []
     var initials: [State] = []
     var failure: SimulationFailure?
     var incomplete: State?
@@ -595,7 +607,7 @@ final class Simulator {
       try evaluator.forEachInitialState(
         specification.initial, variableCount: specification.module.variables.count
       ) { state in
-        if initials.count == SetBound.value { throw TooManyPossibleStatesError() }
+        if generated.count == SetBound.value { throw TooManyPossibleStatesError() }
         self.statistics.generatedStates += 1
         CheckSession.current.generated = self.statistics.generatedStates
         if let coverage = self.coverage, let action = self.specification.initial.first,
@@ -603,64 +615,7 @@ final class Simulator {
         {
           coverage.tree.add(primary: 1, to: node)
         }
-        guard state.isComplete else {
-          failure = SimulationFailure(
-            code: Code.stateNotCompletelySpecifiedInitial,
-            trace: [SimulationNode(state: state, action: self.specification.initial.last, level: 1)],
-            parameters: [self.describe(state)], showsBehavior: false)
-          incomplete = state
-          return false
-        }
-        do {
-          let initialNode = SimulationNode(
-            state: state, action: self.specification.initial.last, level: 1)
-          CheckSession.current.simulationTraceProvider = { [weak self] in
-            self?.traceValue([initialNode]) ?? .emptyTuple
-          }
-          for (name, invariant) in self.specification.invariants {
-            guard try self.holds(invariant, state) else {
-              failure = SimulationFailure(
-                code: Code.invariantViolatedInitial,
-                trace: [
-                  SimulationNode(
-                    state: state, action: self.specification.initial.last, level: 1)
-                ],
-                parameters: [name, self.describe(state)], showsBehavior: false)
-              incomplete = state
-              return false
-            }
-          }
-          for (name, property) in self.specification.impliedInitials {
-            let savedCoverage = self.evaluator.coverage
-            self.evaluator.coverage = nil
-            defer { self.evaluator.coverage = savedCoverage }
-            guard try self.holds(property, state) else {
-              failure = SimulationFailure(
-                code: Code.propertyViolatedInitial,
-                trace: [
-                  SimulationNode(
-                    state: state, action: self.specification.initial.last, level: 1)
-                ],
-                parameters: [name, self.describe(state)], showsBehavior: false)
-              incomplete = state
-              return false
-            }
-          }
-          if try self.isInModel(state) {
-            initials.append(state)
-          }
-        } catch {
-          self.initEvaluationError = true
-          let body = "While working on the initial state:\n\(self.describe(state))\(self.nestedText(error))"
-          failure = SimulationFailure(
-            code: Code.initialState,
-            trace: [
-              SimulationNode(state: state, action: self.specification.initial.last, level: 1)
-            ],
-            parameters: nil, showsBehavior: false, fatal: true, body: body)
-          incomplete = state
-          return false
-        }
+        generated.append(state)
         return true
       }
     } catch {
@@ -671,10 +626,79 @@ final class Simulator {
           code: Code.general, trace: [], parameters: nil, showsBehavior: false, fatal: true,
           body: unexpectedExceptionBody(error))
       }
+      return (initials, failure)
+    }
+    for state in generated {
+      guard state.isComplete else {
+        failure = SimulationFailure(
+          code: Code.stateNotCompletelySpecifiedInitial,
+          trace: [SimulationNode(state: state, action: self.specification.initial.last, level: 1)],
+          parameters: [self.describe(state)], showsBehavior: false)
+        incomplete = state
+        return (initials, failure)
+      }
+      do {
+        let initialNode = SimulationNode(
+          state: state, action: self.specification.initial.last, level: 1)
+        CheckSession.current.simulationTraceProvider = { [weak self] in
+          self?.traceValue([initialNode]) ?? .emptyTuple
+        }
+        for (name, invariant) in self.specification.invariants {
+          guard try self.holds(invariant, state) else {
+            failure = SimulationFailure(
+              code: Code.invariantViolatedInitial,
+              trace: [initialNode],
+              parameters: [name, self.describe(state)], showsBehavior: false)
+            incomplete = state
+            return (initials, failure)
+          }
+        }
+        if try self.isInModel(state) {
+          initials.append(state)
+        }
+      } catch {
+        self.initEvaluationError = true
+        let body = "While working on the initial state:\n\(self.describe(state))\(self.nestedText(error))"
+        failure = SimulationFailure(
+          code: Code.initialState, trace: [SimulationNode(state: state, action: self.specification.initial.last, level: 1)],
+          parameters: nil, showsBehavior: false, fatal: true, body: body)
+        incomplete = state
+        return (initials, failure)
+      }
+    }
+    let checkStates = initials
+    for state in checkStates {
+      let initialNode = SimulationNode(
+        state: state, action: self.specification.initial.last, level: 1)
+      for (name, property) in self.specification.impliedInitials {
+        let savedCoverage = self.evaluator.coverage
+        self.evaluator.coverage = nil
+        defer { self.evaluator.coverage = savedCoverage }
+        do {
+          guard try self.holds(property, state) else {
+            failure = SimulationFailure(
+              code: Code.propertyViolatedInitial,
+              trace: [initialNode],
+              parameters: [name, self.describe(state)], showsBehavior: false)
+            incomplete = state
+            return (initials, failure)
+          }
+        } catch {
+          self.initEvaluationError = true
+          let body = "While working on the initial state:\n\(self.describe(state))\(self.nestedText(error))"
+          failure = SimulationFailure(
+            code: Code.initialState, trace: [initialNode],
+            parameters: nil, showsBehavior: false, fatal: true, body: body)
+          incomplete = state
+          return (initials, failure)
+        }
+      }
+    }
+    if initials.isEmpty && !generated.isEmpty && incomplete == nil {
+      return (initials, nil)
     }
     return (initials, failure)
   }
-
 
   private func writeBehaviorFile(_ nodes: [SimulationNode], prefix: String, index: Int) {
     let name = "\(prefix)_0_\(index)"
@@ -918,7 +942,7 @@ final class Simulator {
       SimulationNode(state: currentState, action: initialAction, level: currentLevel)
     ]
     var currentActionId = max(initActionCount - 1, 0)
-    var behaviorActions: [String] = []
+    var behaviorActionCounts: [String: Int] = [:]
     var step = 0
     while step < maxDepth {
       if CheckSession.current.isStopped {
@@ -935,9 +959,9 @@ final class Simulator {
       }
       let currentNode = nodes[nodes.count - 1]
       CheckSession.current.level = currentNode.level
-      var counted: [String: Int] = [:]
-      for name in behaviorActions { counted[name, default: 0] += 1 }
-      CheckSession.current.simulationBehaviorActions = counted.map { ($0.key, $0.value) }
+      CheckSession.current.simulationBehaviorActions = behaviorActionCounts.map {
+        ($0.key, $0.value)
+      }
       CheckSession.current.generated = statistics.generatedStates
       var actionIndex = scheduler.getNextActionIndex(for: currentNode, random: &random)
       let prime = random.nextPrime()
@@ -975,11 +999,11 @@ final class Simulator {
             }
             self.statistics.generatedStates += 1
             CheckSession.current.generated = self.statistics.generatedStates
-            let nextTrace = nodes + [
-              SimulationNode(state: state, action: action, level: currentLevel + 1)
-            ]
+            let nextNode = SimulationNode(
+              state: state, action: action, level: currentLevel + 1)
             CheckSession.current.simulationTraceProvider = { [weak self] in
-              self?.traceValue(nextTrace) ?? .emptyTuple
+              guard let self else { return .emptyTuple }
+              return self.traceValue(nodes + [nextNode])
             }
             for (name, invariant) in self.specification.invariants {
               let valid: Bool
@@ -987,14 +1011,14 @@ final class Simulator {
                 valid = try self.holds(invariant, state)
               } catch {
                 failure = SimulationFailure(
-                  code: Code.invariantEvaluationFailed, trace: nextTrace, parameters: nil,
+                  code: Code.invariantEvaluationFailed, trace: nodes + [nextNode], parameters: nil,
                   showsBehavior: true, fatal: true,
                   body: "Evaluating invariant \(name) failed.\n\(self.nestedText(error))")
                 return false
               }
               guard valid else {
                 failure = SimulationFailure(
-                  code: Code.invariantViolatedBehavior, trace: nextTrace, parameters: [name],
+                  code: Code.invariantViolatedBehavior, trace: nodes + [nextNode], parameters: [name],
                   showsBehavior: true)
                 return false
               }
@@ -1005,14 +1029,14 @@ final class Simulator {
                 valid = try self.holds(property, currentState, state)
               } catch {
                 failure = SimulationFailure(
-                  code: Code.actionPropertyEvaluationFailed, trace: nextTrace, parameters: nil,
+                  code: Code.actionPropertyEvaluationFailed, trace: nodes + [nextNode], parameters: nil,
                   showsBehavior: true, fatal: true,
                   body: "Evaluating action property \(name) failed.\n\(self.nestedText(error))")
                 return false
               }
               guard valid else {
                 failure = SimulationFailure(
-                  code: Code.actionPropertyViolatedBehavior, trace: nextTrace, parameters: [name],
+                  code: Code.actionPropertyViolatedBehavior, trace: nodes + [nextNode], parameters: [name],
                   showsBehavior: true)
                 return false
               }
@@ -1032,7 +1056,7 @@ final class Simulator {
             } catch {
               if error is TooManyPossibleStatesError { throw error }
               failure = SimulationFailure(
-                code: Code.general, trace: nextTrace, parameters: nil, showsBehavior: true,
+                code: Code.general, trace: nodes + [nextNode], parameters: nil, showsBehavior: true,
                 fatal: true, body: self.unexpectedExceptionBody(error))
               return false
             }
@@ -1110,10 +1134,12 @@ final class Simulator {
         currentActionId = nextActionId
       }
       currentLevel += 1
+      CheckSession.current.simulationTraceProvider = nil
       nodes.append(
         SimulationNode(state: currentState, action: chosenAction, level: currentLevel))
       if let chosenAction {
-        behaviorActions.append(chosenAction.name ?? chosenAction.definition?.name ?? "UnnamedAction")
+        let name = chosenAction.name ?? chosenAction.definition?.name ?? "UnnamedAction"
+        behaviorActionCounts[name, default: 0] += 1
       }
       step += 1
     }

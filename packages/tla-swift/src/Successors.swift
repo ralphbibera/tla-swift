@@ -323,14 +323,36 @@ private final class Solver {
       }
       return true
     case .boundedExists:
-      if generator != nil, formula.bounds.count == 1, let bound = formula.bounds.first,
-        bound.symbols.count == 1, !bound.isTuple, let domainExpression = bound.domain
+      if generator != nil, !formula.bounds.isEmpty, arguments.count == 1,
+        formula.bounds.allSatisfy({ $0.symbols.count == 1 && !$0.isTuple })
       {
-        let domain = try evaluate(domainExpression, context)
-        guard let chosen = try evaluator.session.randomization.someRandomElement(domain)
-        else { return true }
-        let extended = Context(bound.symbols[0], .value(chosen), context)
-        return try solve(arguments[0], extended, pending)
+        let kept = generator!.kept
+        func drawBound(_ position: Int, _ current: Context?) throws -> Bool {
+          guard position < formula.bounds.count else {
+            if try !solve(arguments[0], current, pending) { return false }
+            return generator!.kept <= kept
+          }
+          let bound = formula.bounds[position]
+          let domain = try evaluate(bound.domain!, current)
+          guard domain.isEnumerable else {
+            throw EvaluationError(
+              domain.nonEnumerableMessage(describedAt: bound.domain!.location.description))
+          }
+          if let order = try evaluator.session.randomization.makeElementOrder(domain) {
+            while let chosen = order.next() {
+              let extended = Context(bound.symbols[0], .value(chosen), current)
+              if try !drawBound(position + 1, extended) { return false }
+              if generator!.kept > kept { return false }
+              order.retry()
+            }
+            return true
+          }
+          guard let chosen = try evaluator.session.randomization.someRandomElement(domain)
+          else { return true }
+          let extended = Context(bound.symbols[0], .value(chosen), current)
+          return try drawBound(position + 1, extended)
+        }
+        return try drawBound(0, context)
       }
       return try evaluator.forEachContext(formula, context, state, next, control) {
         try solve(arguments[0], $0, pending)
@@ -604,7 +626,16 @@ private final class Solver {
         return try drawLazily(domain)
       case .interval(let interval):
         let size = try interval.size()
-        if size > 1_000_000 { return try drawLazily(domain) }
+        if size > 1_000_000 {
+          if let order = try evaluator.session.randomization.makeElementOrder(domain) {
+            while let chosen = order.next() {
+              if try !assign(chosen, to: variable, pending) { return false }
+              if generator!.kept > kept { return false }
+            }
+            return true
+          }
+          return try drawLazily(domain)
+        }
       default: break
       }
       let elements = try domain.enumerateNormalized()

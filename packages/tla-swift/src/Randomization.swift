@@ -237,7 +237,7 @@ final class Randomization: @unchecked Sendable {
     return try Self.randomElement(set, &random)
   }
 
-  private func withRandom<T>(_ body: (inout JavaRandom) throws -> T) rethrows -> T {
+  func withRandom<T>(_ body: (inout JavaRandom) throws -> T) rethrows -> T {
     lock.lock()
     defer { lock.unlock() }
     return try body(&random)
@@ -299,6 +299,110 @@ final class Randomization: @unchecked Sendable {
     let start = Int((random.nextDouble() * Double(count)).rounded(.down))
     let prime = random.nextPrime()
     return (0..<count).map { (start + $0 * prime) % count }
+  }
+
+
+  final class ElementOrder {
+    private unowned let owner: Randomization
+    private let nextBody: (inout JavaRandom) -> Value?
+    private let retryBody: () -> Void
+    init(
+      owner: Randomization, next: @escaping (inout JavaRandom) -> Value?,
+      retry: @escaping () -> Void = {}
+    ) {
+      self.owner = owner
+      self.nextBody = next
+      self.retryBody = retry
+    }
+    func next() -> Value? { owner.withRandom { nextBody(&$0) } }
+    func retry() { retryBody() }
+  }
+
+  func makeElementOrder(_ set: Value) throws -> ElementOrder? {
+    switch set {
+    case .interval(let interval):
+      let size = try interval.size()
+      guard size > 0 else { return nil }
+      let parameters = Self.subsetParameters(size)
+      var index: Int64 = 0
+      var increment: Int64 = 0
+      withRandom { random in
+        index = Int64(random.nextInt(size))
+        increment = Int64(random.nextPrime())
+      }
+      return ElementOrder(owner: self) { _ in
+        repeat {
+          index = (parameters.multiplier * index + increment) % parameters.modulus
+        } while index >= Int64(size)
+        return .integer(interval.low + Int32(index))
+      }
+    case .kSubset(let subset):
+      guard let base = try subset.base.toEnumeratedSet() else { return nil }
+      try base.normalize()
+      let elements = base.elements
+      let k = subset.size
+      guard k >= 0, k <= elements.count else { return nil }
+      var count = 1
+      if k > 0 {
+        count = 1
+        for step in 1...k {
+          count = count * (elements.count - k + step) / step
+        }
+      }
+      var drawn = Set<[Int]>()
+      var isDrawnOut = false
+      var drawCount = 0
+      let drawnKey: ([Int]) -> [Int] = { $0 }
+      return ElementOrder(
+        owner: self,
+        next: { random in
+          if isDrawnOut { return nil }
+          drawCount += 1
+          isDrawnOut = drawn.count == count
+          var positions: [Int] = []
+          if elements.isEmpty {
+            if k == 0 { drawn.insert([]); return .set(EnumeratedSet([], isNormalized: true)) }
+            return nil
+          }
+          for position in 0..<elements.count {
+            let probability = Double(k - positions.count) / Double(elements.count - position)
+            if random.nextDouble() <= probability {
+              positions.append(position)
+              if positions.count == k { break }
+            }
+          }
+          drawn.insert(drawnKey(positions))
+          return .set(EnumeratedSet(positions.map { elements[$0] }, isNormalized: true))
+        },
+        retry: {
+          if drawCount >= 1000 { return }
+          drawn.removeAll()
+          isDrawnOut = false
+        })
+    case .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
+      .difference, .bigUnion, .lambda, .infinite, .operation, .integer, .string, .bool, .model,
+      .tuple, .record, .function:
+      return nil
+    default:
+      guard let enumerated = try set.toEnumeratedSet() else { return nil }
+      try enumerated.normalize()
+      let elements = enumerated.elements
+      let size = elements.count
+      guard size > 0 else { return nil }
+      let parameters = Self.subsetParameters(size)
+      var index: Int64 = 0
+      var increment: Int64 = 0
+      withRandom { random in
+        index = Int64(random.nextInt(size))
+        increment = Int64(random.nextPrime())
+      }
+      return ElementOrder(owner: self) { _ in
+        repeat {
+          index = (parameters.multiplier * index + increment) % parameters.modulus
+        } while index >= Int64(size)
+        return elements[Int(index)]
+      }
+    }
   }
 
   func someRandomElement(_ set: Value) throws -> Value? {
