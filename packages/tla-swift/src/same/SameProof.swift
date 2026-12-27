@@ -964,6 +964,9 @@ private struct SameProofEngine {
       return try arrayAppend(receiver, appended)
     case .arrayInsertAt:
       throw SameProofRefusal("it doesn't model array insertion")
+    case .arrayRemoveAt, .arrayConcat, .stringLength, .stringHasPrefix, .stringHasSuffix,
+      .stringConcat:
+      throw SameProofRefusal("it doesn't model this expression yet")
     case .dictionaryKeys, .dictionaryValues:
       throw SameProofRefusal("it doesn't model dictionary key or value views")
     case .arrayHead(let base):

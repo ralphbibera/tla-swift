@@ -10,7 +10,7 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 | --- | --- | --- |
 | `Int` | The integers from -3 to 3 | 7 |
 | `Bool` | `true` and `false` | 2 |
-| `String` | `""`, `"a"` and `"b"` | 3 |
+| `String` | The string literals in the file, or `""`, `"a"` and `"b"` when the file has none | 3 |
 | `[T]` | Every array of `T` values up to 3 long | 15 for `[Bool]` |
 | `(A, B)` tuple | Every combination of its elements' values | The product of the elements' counts |
 | `T?` | The values of `T` plus `Null` | 8 for `Int?` |
@@ -303,9 +303,24 @@ Model checking completed. No error has been found.
 
 A class with one never-shared instance keeps the ordinary record form, so existing record traces and state counts do not change.
 
+
+## Standard library support
+
+These are the common Swift standard library members TLA-swift models. A refused member makes the function that uses it untranslatable; keep it out of checked actions or rewrite it with the supported form.
+
+| Type | Supported | Refused |
+| --- | --- | --- |
+| `Array` | `append(_:)`, `append(contentsOf:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst()`, `removeLast()`, `popLast()`, `removeAll()`, `removeAll(where:)`, `swapAt(_:_:)`, `first`, `last`, `count`, `isEmpty`, `contains`, `firstIndex(where:)`, `map`, `filter`, `reduce`, `allSatisfy`, `sorted`, `+` | `prefix`, `suffix`, `dropFirst`, `dropLast`, replacing slices |
+| `Set` | `insert` as a statement or returning `(inserted, memberAfterInsert)`, `remove` as a statement or returning the removed value, `contains`, `union`, `intersection`, `subtracting`, `symmetricDifference`, `isSubset`, `isSuperset`, `count`, `isEmpty` | `formUnion`, `formIntersection`, `update(with:)` |
+| `Dictionary` | subscript reads and writes, `dict[key, default: value]`, `keys`, `values`, `count`, `isEmpty`, `contains(where:)`, `allSatisfy`, `map`, `filter`, `reduce` | `updateValue(_:forKey:)`, `removeValue(forKey:)`, `mapValues`, `for (key, value) in dict` |
+| `String` | `count`, `isEmpty`, `hasPrefix`, `hasSuffix`, `+`, `==`, `!=` | string interpolation, indexing, slicing, case conversion |
+| `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `&+`, `&-`, `&*` (modeled as ordinary integer arithmetic) | `quotientAndRemainder`, `clamped(to:)` |
+| `Optional` | `??`, `nil` comparisons, `if let`, `guard let` | `map`, `flatMap` |
+| `Enum` | explicit pattern matching and `switch` | raw-value ordering, `CaseIterable.allCases` |
+
 ## Changing the bounds
 
-The command has no flag that changes the range of `Int`, the three strings or the array length. The ranges are fixed at -3 to 3 for `Int`, `""`, `"a"` and `"b"` for `String`, and up to 3 for an array. To reach other values, model them as separate flags, as a `Bool` for each case you care about.
+The command has no flag that changes the range of `Int` or the array length. `Int` ranges from -3 to 3, and an array holds at most 3 elements. A `String` uses the string literals written in the file; a file with no string literals falls back to `""`, `"a"` and `"b"`. To reach other values, model them as separate flags, as a `Bool` for each case you care about.
 
 ## A result outside its declared type
 

@@ -2035,6 +2035,90 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("a |-> 3"), transcript)
   }
 
+  func testNoisyLinesAreIgnoredAndStringBoundsComeFromLiterals() throws {
+    let source = """
+      import Foundation
+      struct S {
+        /// A doc comment
+        let value: Int
+      }
+      /// another doc
+      final class Box {
+        private(set) var count = 0
+        /// docs
+        func bump() { count += 1 }
+      }
+      extension Box {
+        var doubled: Int { count * 2 }
+      }
+      var box = Box()
+      var seen: Int = 0
+      #if DEBUG
+      let debugOnly = 1
+      #endif
+      @discardableResult
+      func bump() {
+        print("bump")
+        box.bump()
+        seen += 1
+      }
+      func namedAda(name: String) { if name == "ada" { seen = 2 } }
+      """
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Noisy")
+    let output = try contract.translate()
+    XCTAssertTrue(contract.notes.contains("TLA-swift ignores print and logging calls"), contract.notes.description)
+    XCTAssertTrue(
+      output.module.contains("name \\in {\"ada\", \"bump\"}"), output.module)
+    XCTAssertTrue(output.module.contains("box' = [box EXCEPT !.count"), output.module)
+  }
+
+  func testStandardLibraryArrayMethodsCompile() throws {
+    let source = """
+      var xs: [Int] = [1, 2]
+      var seen: Int = 0
+      func run() {
+        if xs.count != 2 { return }
+        xs.append(contentsOf: [3])
+        xs.insert(2, at: 1)
+        xs.remove(at: 2)
+        xs.swapAt(0, 1)
+        let p = xs.popLast()
+        let first = xs.first
+        let last = xs.last
+        seen = 1
+      }
+      """
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "StdlibArray")
+    let moduleText = try contract.translate().module
+    XCTAssertTrue(moduleText.contains("\\o"), moduleText)
+    XCTAssertTrue(moduleText.contains("SubSeq"), moduleText)
+    XCTAssertTrue(moduleText.contains("TlaSwiftRemoveIndex"), moduleText)
+  }
+
+  func testStandardLibrarySetDictionaryStringAndIntMethods() throws {
+    let source = """
+      var s: Set<Int> = [1]
+      var xs: [Int] = [1, 2]
+      var d: [String: Int] = ["a": 1]
+      var flag: Bool = false
+      func run() {
+        if flag { return }
+        let inserted = s.insert(2)
+        let removed = s.remove(1)
+        let diff = s.symmetricDifference(Set([3]))
+        let first = xs.first
+        let last = xs.last
+        let text = "hi"
+        flag = inserted.0 && removed != nil && diff.contains(3) && first != nil && last != nil
+          && text.count == 2 && !text.isEmpty && text.hasPrefix("h") && text.hasSuffix("i")
+          && text + "!" == "hi!" && d.keys.contains("a") && d.values.contains(1)
+          && abs(-2) == 2 && 4.isMultiple(of: 2)
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "StdlibOther")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

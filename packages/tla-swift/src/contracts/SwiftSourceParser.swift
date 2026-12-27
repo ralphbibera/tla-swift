@@ -219,7 +219,22 @@ struct SwiftSourceParser {
   }
 
   static func parse(_ source: String) throws -> SwiftSourceProgram {
-    let tokens = try SwiftSourceLexer.tokenize(source)
+    var depth = 0
+    let filtered = source.split(separator: "\n", omittingEmptySubsequences: false).map {
+      line -> String in
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.hasPrefix("#if") {
+        depth += 1
+        return ""
+      }
+      if trimmed.hasPrefix("#endif") {
+        depth = max(0, depth - 1)
+        return ""
+      }
+      if trimmed.hasPrefix("#else") || trimmed.hasPrefix("#elseif") { return "" }
+      return depth > 0 ? "" : String(line)
+    }.joined(separator: "\n")
+    let tokens = try SwiftSourceLexer.tokenize(filtered)
     var parser = SwiftSourceParser(tokens: tokens)
     return try parser.parseProgram()
   }
@@ -789,7 +804,8 @@ struct SwiftSourceParser {
       if matchSymbol("}") { break }
       if matchSymbol(";") { continue }
       if case .docComment = current.kind {
-        throw error("doc comments in classes are not supported", at: current)
+        advance()
+        continue
       }
       var isWeak = false
       while true {
@@ -1029,15 +1045,34 @@ struct SwiftSourceParser {
       if matchSymbol("}") { break }
       if matchSymbol(";") { continue }
       if case .docComment = current.kind {
-        throw error("doc comments in extensions are not supported", at: current)
-      }
-      if case .identifier(let modifier) = current.kind,
-        modifier == "private" || modifier == "fileprivate"
-      {
         advance()
+        continue
       }
+      _ = skipDeclarationPrefix()
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported extension member \(current.kind.description)", at: current)
+      }
+      if keyword == "var" || keyword == "let" {
+        advance()
+        _ = try expectIdentifier("property name")
+        if matchSymbol(":") { _ = try parseTypeAnnotation("property type") }
+        if case .symbol("{") = current.kind {
+          var depth = 0
+          repeat {
+            if matchSymbol("{") {
+              depth += 1
+            } else if matchSymbol("}") {
+              depth -= 1
+            } else if current.kind == .endOfFile {
+              break
+            } else {
+              advance()
+            }
+          } while depth > 0
+        } else if matchSymbol("=") {
+          _ = try parseExpression()
+        }
+        continue
       }
       guard keyword == "func" else {
         throw error("unsupported extension member '\(keyword)'", at: current)
@@ -1101,7 +1136,8 @@ struct SwiftSourceParser {
       if matchSymbol("}") { break }
       if matchSymbol(";") { continue }
       if case .docComment = current.kind {
-        throw error("doc comments are only supported before top-level declarations", at: current)
+        advance()
+        continue
       }
       _ = skipDeclarationPrefix()
       if case .identifier(let nestedKeyword) = current.kind,
@@ -1282,7 +1318,8 @@ struct SwiftSourceParser {
         throw error("unterminated function body", at: current)
       }
       if case .docComment = current.kind {
-        throw error("doc comments are only supported before top-level declarations", at: current)
+        advance()
+        continue
       }
       if matchSymbol(";") { continue }
       statements.append(try parseStatement())
@@ -1826,8 +1863,8 @@ struct SwiftSourceParser {
     ["&&"],
     ["===", "!==", "==", "!=", "<", "<=", ">", ">="],
     ["...", "..<"],
-    ["+", "-"],
-    ["*", "/", "%"],
+    ["+", "-", "&+", "&-"],
+    ["*", "/", "%", "&*"],
   ]
 
   private mutating func parseBinary(_ level: Int) throws -> SwiftSourceExpr {
@@ -1841,7 +1878,8 @@ struct SwiftSourceParser {
       if suppressRangeOperators && (operation == "..." || operation == "..<") { break }
       advance()
       let right = try parseBinary(level + 1)
-      left = .binary(operation, left, right)
+      let normalized = ["&+", "&-", "&*"].contains(operation) ? String(operation.dropFirst()) : operation
+      left = .binary(normalized, left, right)
     }
     return left
   }

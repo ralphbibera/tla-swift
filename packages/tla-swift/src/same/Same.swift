@@ -346,6 +346,15 @@ public enum SameCommand {
         expression(base)
         expression(index)
         expression(value)
+      case .arrayRemoveAt(let base, let index):
+        expression(base)
+        expression(index)
+      case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
+        .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
+        expression(base)
+        expression(value)
+      case .stringLength(let base):
+        expression(base)
       case .dictionaryKeys(let base), .dictionaryValues(let base):
         expression(base)
       case .arrayUpdate(let base, let index, let value):
@@ -958,6 +967,15 @@ private struct SameValidator {
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
       try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .arrayRemoveAt(let base, let index):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(index, variables: variables, program: program, stack: stack)
+    case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
+      .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .stringLength(let base):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
     case .dictionaryKeys(let base), .dictionaryValues(let base):
       try validateExpression(base, variables: variables, program: program, stack: stack)
     case .arrayUpdate(let base, let index, let value):
@@ -1539,6 +1557,31 @@ private struct SameEvaluator {
       return .array(elements + [try evaluate(value, environment: environment, stack: stack)])
     case .arrayInsertAt:
       throw CannotTell("it doesn't model array insertion")
+    case .arrayRemoveAt:
+      throw CannotTell("it doesn't model array removal")
+    case .arrayConcat:
+      throw CannotTell("it doesn't model array concatenation")
+    case .stringLength(let base):
+      guard case .string(let text) = try evaluate(base, environment: environment, stack: stack)
+      else { throw CannotTell("it doesn't model the length of this value") }
+      return .int(.signed(Int64(text.count)))
+    case .stringHasPrefix(let base, let prefix):
+      guard case .string(let text) = try evaluate(base, environment: environment, stack: stack),
+        case .string(let prefixText) = try evaluate(
+          prefix, environment: environment, stack: stack)
+      else { throw CannotTell("it doesn't model a prefix of this value") }
+      return .bool(text.hasPrefix(prefixText))
+    case .stringHasSuffix(let base, let suffix):
+      guard case .string(let text) = try evaluate(base, environment: environment, stack: stack),
+        case .string(let suffixText) = try evaluate(
+          suffix, environment: environment, stack: stack)
+      else { throw CannotTell("it doesn't model a suffix of this value") }
+      return .bool(text.hasSuffix(suffixText))
+    case .stringConcat(let lhs, let rhs):
+      guard case .string(let left) = try evaluate(lhs, environment: environment, stack: stack),
+        case .string(let right) = try evaluate(rhs, environment: environment, stack: stack)
+      else { throw CannotTell("it doesn't model concatenating these values") }
+      return .string(left + right)
     case .dictionaryKeys, .dictionaryValues:
       throw CannotTell("it doesn't model dictionary key or value views")
     case .arrayHead(let base):

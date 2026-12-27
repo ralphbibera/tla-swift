@@ -102,6 +102,39 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("(\(text) \\cup {\(value.text)})", references: references.union(value.references))
   }
 
+  public func arrayConcatenating(_ value: Self) -> Self {
+    Self("(\(text) \\o \(value.text))", references: references.union(value.references))
+  }
+
+  public func arrayRemoving(at index: Self) -> Self {
+    let references = references.union(index.references)
+    let valid = "((\(index.text) >= 0) /\\ (\(index.text) < Len(\(text)))"
+    let body =
+      "[TlaSwiftRemoveIndex \\in 1..(Len(\(text)) - 1) |-> IF TlaSwiftRemoveIndex <= \(index.text) THEN \(text)[TlaSwiftRemoveIndex] ELSE \(text)[TlaSwiftRemoveIndex + 1]]"
+    let failure = "\(text)[(\(index.text) + 1)]"
+    return Self("(IF \(valid) THEN \(body) ELSE \(failure))", references: references)
+  }
+
+  public func stringLength() -> Self {
+    Self("Len(\(text))", references: references)
+  }
+
+  public func stringHasPrefix(_ prefix: Self) -> Self {
+    let condition =
+      "(Len(\(text)) >= Len(\(prefix.text)) /\\ SubSeq(\(text), 1, Len(\(prefix.text))) = \(prefix.text))"
+    return Self(condition, references: references.union(prefix.references))
+  }
+
+  public func stringHasSuffix(_ suffix: Self) -> Self {
+    let condition =
+      "(Len(\(text)) >= Len(\(suffix.text)) /\\ SubSeq(\(text), Len(\(text)) - Len(\(suffix.text)) + 1, Len(\(text))) = \(suffix.text))"
+    return Self(condition, references: references.union(suffix.references))
+  }
+
+  public func stringConcatenating(_ value: Self) -> Self {
+    Self("(\(text) \\o \(value.text))", references: references.union(value.references))
+  }
+
   public func arrayInserting(_ value: Self, at index: Self) -> Self {
     let references = references.union(index.references).union(value.references)
     let count = "Len(\(text))"
