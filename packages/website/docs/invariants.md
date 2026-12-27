@@ -91,7 +91,7 @@ The average outdegree of the complete state graph is 1 (minimum is 0, the maximu
 
 ## A check must not throw
 
-Not supported yet. TLA-ts calls a function that returns any value other than a boolean in every state and fails if it throws; in TLA-swift every exported function must return `Void` or `Bool`, so any other function is rejected with a file, line and column:
+A check is an exported function that returns any value other than `Bool`. TLA-swift calls it in every reachable state, with every value of its parameters' types. A trap, such as an out-of-range array index or division by zero, fails the run with the trace that reached it instead of being ignored. A function that both changes state and returns a value stays an action; its result is ignored.
 
 Save this as `Check.swift`:
 
@@ -101,10 +101,29 @@ func increment() { if count < 2 { count += 1 } }
 func sample() -> Int { return count }
 ```
 
-Running `.build/debug/tla Check.swift` gives:
+Running `.build/debug/tla Check.swift` passes with 3 distinct states:
 
 ```text
-Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
+Model checking completed. No error has been found.
+4 states generated, 3 distinct states found, 0 states left on queue.
+```
+
+This check reads one item past the end of an array:
+
+```swift
+// CheckFail.swift
+var items: [Int] = [1, 2]
+var count: Int = 0
+func increment() { if count < 2 { count += 1 } }
+func sample() -> Int { return items[count] }
+```
+
+Running `.build/debug/tla CheckFail.swift` fails with exit status 12:
+
+```text
+Error: Invariant sample is violated.
+Error: The behavior up to this point is:
+3 states generated, 3 distinct states found, 0 states left on queue.
 ```
 
 ## Errors you throw yourself

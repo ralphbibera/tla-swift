@@ -89,7 +89,7 @@ The properties also come from somewhere. If the agent writes the invariants, rea
 
 ## Where the agent puts models
 
-The translator reads a Swift file. State variables and actions live in that file; there is no separate model file format for Swift. The CLI takes one or more Swift files or a quoted glob, so a folder of models can be checked in one run. Name a model that lives in its own file `[name].tla.swift`; the name is a convention, and the CLI uses `[name]` as the TLA+ module name. If a project is split across files, the agent writes a model file that holds the state and copies the guard and update logic it wants to check, as in [Finding a race](/finding-a-race).
+The translator reads a Swift file or a group of Swift files. Name a model that lives in its own file `[name].tla.swift`; the first such file is the model and supplies the TLA+ module name, and the other Swift files passed in the same command are helpers that can be called without imports. Without a `.tla.swift` input, the first file is the model. State variables and actions may live in any compiled file; a separate model file can hold the state while a helper holds the code under test, as in [Finding a race](/finding-a-race).
 
 ## Next step
 

@@ -12,7 +12,7 @@ Options may appear before or after the file arguments. To print help, use `-h` o
 
 `tla translate <file.swift>...` is a separate subcommand that writes the generated TLA+ module and configuration. It takes one or more Swift source files and writes `<module>.tla` and `<module>.cfg` beside each source. Each generated file starts with `\* Written by tla translate`, and the command prints `Wrote <module>.tla`. It refuses to overwrite an existing file that lacks that marker, so a hand-written module is safe.
 
-The check command takes one or more input files. A quoted glob expands to every match in sorted order. With more than one file, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
+The check command takes one or more input files. A quoted glob expands to every match in sorted order. When every input is a `.swift` file, they are compiled as one module and checked together; the first `[name].tla.swift` input, or the first input when none has that suffix, supplies the module name. With multiple TLA+ inputs or mixed inputs, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
 
 ## Comparing two functions
 
@@ -32,7 +32,7 @@ Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a r
 | `Lamp.tla` | The TLA+ module is checked with `Lamp.cfg` in the same directory, or with `-config` |
 | `Lamp.cfg` | The same as `Lamp.tla`; a `.cfg` suffix is replaced with `.tla` |
 | `Lamp` | The same as `Lamp.tla`; `.tla` is appended when there is no suffix |
-| `"models/*.swift"` | Each matching `.swift` file is checked in sorted order |
+| `"models/*.swift"` | Each matching `.swift` file is compiled together as one module, in sorted order |
 | `"models/*.tla"` | Each matching `.tla` file with a sibling `.cfg` is checked in sorted order |
 
 For a TLA+ module, a configuration file is required. Without `-config`, the default is the sibling file with the same base name and a `.cfg` extension. A `.swift` file uses its generated configuration; passing `-config` with a `.swift` file is rejected.
@@ -52,8 +52,9 @@ These options change how the check runs:
 | `-dfid <depth>` | Check depth first, up to the given maximum depth |
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |
+| `-checkTypes` | Accepted for compatibility; Swift's static types are checked when a Swift file is translated |
 
-The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet. `-checkpoint` with a positive interval and `-recover` with an existing checkpoint are rejected as tla-ts rejects them. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
+The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet; `-checkTypes` checks Swift's declared return and parameter types when the file is translated. `-checkpoint` with a positive interval and `-recover` with an existing checkpoint are rejected as tla-ts rejects them. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
 
 ## Examples
 

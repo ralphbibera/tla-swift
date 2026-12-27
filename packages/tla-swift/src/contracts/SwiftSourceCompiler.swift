@@ -288,8 +288,14 @@ public enum SwiftSourceCompiler {
       initialState[variable.name] = .variable(variable.name)
     }
     let mutableVariables = Set(program.variables.filter(\.isMutable).map(\.name))
-    let helpers = Dictionary(
-      uniqueKeysWithValues: program.functions.filter(\.isPrivate).map { ($0.name, $0) })
+    var helpers: [String: SwiftSourceFunction] = [:]
+    for function in program.functions {
+      if helpers[function.name] != nil {
+        throw SwiftSourceError(
+          "duplicate function '\(function.name)'", line: function.line, column: function.column)
+      }
+      helpers[function.name] = function
+    }
     let initialEnvironment = Environment(
       state: initialState, locals: [:], localTypes: [:], stateTypes: stateTypes,
       mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap,
@@ -303,6 +309,7 @@ public enum SwiftSourceCompiler {
 
     var actions: [ContractAction] = []
     var invariants: [String: ContractExpression] = [:]
+    var checks: [ContractCheck] = []
     var constraints: [String: ContractExpression] = [:]
     var actionConstraints: [String: ContractExpression] = [:]
     var properties: [ContractProperty] = []
@@ -535,6 +542,35 @@ public enum SwiftSourceCompiler {
         }
         let usesPreviousState =
           (tagName == "always" || tagName == "actionConstraint") && !function.parameters.isEmpty
+        if !function.parameters.isEmpty && !usesPreviousState && tagName == nil {
+          let listed = try listedCheckParameters(function, in: program, initialEnvironment: initialEnvironment)
+          if let unlistable = listed.reason {
+            skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
+            continue
+          }
+          var environment = initialEnvironment
+          for parameter in function.parameters {
+            environment.locals[parameter.name] = .variable(parameter.name)
+            environment.localTypes[parameter.name] = parameter.type
+          }
+          let expression = try singleReturnExpression(function)
+          let type = try expressionType(
+            expression, stateTypes: stateTypes, localTypes: environment.localTypes,
+            helpers: helpers, line: function.line, column: function.column,
+            enums: enumMap, structs: structMap)
+          guard type == .bool else {
+            throw SwiftSourceError(
+              "invariant '\(function.name)' must return Bool, found \(type.name)",
+              line: function.line, column: function.column)
+          }
+          let resolved = try resolve(
+            expression, in: &environment, line: function.line, column: function.column)
+          checks.append(
+            ContractCheck(
+              name: function.name, body: SwiftSourceCheckExpression.predicate(for: resolved),
+              parameters: listed.parameters))
+          continue
+        }
         let expression: SwiftSourceExpr
         let resolved: SwiftSourceExpr
         if usesPreviousState {
@@ -597,6 +633,69 @@ public enum SwiftSourceCompiler {
           if !leadsToTargets.contains(function.name) {
             invariants[function.name] = resolved.contract()
           }
+        }
+      } else if function.returnType != nil && !containsStateMutation(function.body) {
+        let listed = try listedCheckParameters(function, in: program, initialEnvironment: initialEnvironment)
+        if let unlistable = listed.reason {
+          skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
+          continue
+        }
+        var environment = initialEnvironment
+        for parameter in function.parameters {
+          environment.locals[parameter.name] = .variable(parameter.name)
+          environment.localTypes[parameter.name] = parameter.type
+        }
+        if function.body.count == 1, case .throwStatement = function.body[0] {
+          let variable = initialEnvironment.state.keys.sorted().first.map {
+            ContractExpression.variable($0)
+          }
+          let failure: ContractExpression
+          if let variable {
+            failure = (variable == variable) && ContractExpression(booleanLiteral: false)
+          } else {
+            failure = ContractExpression(booleanLiteral: false)
+          }
+          checks.append(
+            ContractCheck(
+              name: function.name, body: failure,
+              parameters: listed.parameters))
+          continue
+        }
+        let expression = try singleReturnExpression(function)
+        let actualType = try expressionType(
+          expression, stateTypes: stateTypes, localTypes: environment.localTypes,
+          helpers: helpers, line: function.line, column: function.column,
+          enums: enumMap, structs: structMap)
+        if let declared = function.returnType, !isAssignable(actualType, to: declared) {
+          throw SwiftSourceError(
+            "function '\(function.name)' returns \(actualType.name), not declared \(declared.name)",
+            line: function.line, column: function.column)
+        }
+        let resolved = try resolve(
+          expression, in: &environment, line: function.line, column: function.column)
+        checks.append(
+          ContractCheck(
+            name: function.name, body: SwiftSourceCheckExpression.assertion(for: resolved),
+            parameters: listed.parameters))
+      } else if function.returnType != nil && containsStateMutation(function.body) {
+        var statements = function.body
+        if case .returnExpression = statements.last { statements.removeLast() }
+        let listed = try listedCheckParameters(function, in: program, initialEnvironment: initialEnvironment)
+        if let unlistable = listed.reason {
+          skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
+          continue
+        }
+        let action = try compileAction(
+          function, statements: statements, initialEnvironment: initialEnvironment,
+          program: program, parameterRungs: listed.rungs)
+        actions.append(action)
+        switch tagName {
+        case "fair":
+          fairness.append(ContractFairness(function.name, kind: .weak))
+        case "strongFair":
+          fairness.append(ContractFairness(function.name, kind: .strong))
+        default:
+          break
         }
       } else if function.returnType == nil {
         var unlistable: String?
@@ -675,7 +774,65 @@ public enum SwiftSourceCompiler {
       externalModules: externalModules, configExtras: configExtras,
       classLimitNames: classLimitNames,
       modelValues: sortedModelValues, skippedFunctions: skippedFunctions,
-      exportedFunctionCount: exportedFunctions.count, notes: notes, checksDeadlock: false)
+      exportedFunctionCount: exportedFunctions.count, notes: notes, checks: checks,
+      checksDeadlock: false)
+  }
+
+  private static func listedCheckParameters(
+    _ function: SwiftSourceFunction, in program: SwiftSourceProgram,
+    initialEnvironment: Environment
+  ) throws -> (parameters: [ContractActionParameter], rungs: [String: Int], reason: String?) {
+    var names: [String: SwiftSourceType] = [:]
+    for parameter in function.parameters {
+      guard initialEnvironment.stateTypes[parameter.name] == nil else {
+        throw SwiftSourceError(
+          "parameter '\(parameter.name)' shadows a state variable", line: function.line,
+          column: function.column)
+      }
+      guard names[parameter.name] == nil else {
+        throw SwiftSourceError(
+          "duplicate parameter '\(parameter.name)'", line: function.line,
+          column: function.column)
+      }
+      names[parameter.name] = parameter.type
+    }
+    var parameters: [ContractActionParameter] = []
+    var rungs: [String: Int] = [:]
+    var argumentLists = 1
+    for parameter in function.parameters {
+      do {
+        _ = try domain(
+          of: parameter.type, in: program, line: function.line, column: function.column)
+      } catch let error as SwiftSourceError {
+        return (
+          [], [:],
+          "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
+        )
+      }
+      guard let rung = narrowingRung(for: parameter.type, in: program) else {
+        let count = valueCount(of: parameter.type, in: program, rung: 2) ?? 0
+        return (
+          [], [:],
+          "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(parameter.type.name) isn't finite: it has \(groupedNumber(count)) values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
+        )
+      }
+      rungs[parameter.name] = rung
+      argumentLists = cappedProduct(
+        argumentLists, valueCount(of: parameter.type, in: program, rung: rung) ?? 1)
+      parameters.append(
+        ContractActionParameter(
+          parameter.name,
+          domain: try domain(
+            of: parameter.type, in: program, line: function.line, column: function.column,
+            rung: rung)))
+    }
+    if argumentLists > listLimit {
+      return (
+        [], [:],
+        "its parameters make \(groupedNumber(argumentLists)) argument lists, more than the 1,000,000 it lists"
+      )
+    }
+    return (parameters, rungs, nil)
   }
 
   private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {

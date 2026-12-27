@@ -1,6 +1,6 @@
 # Separate models
 
-This page shows how to keep a Swift model in its own `[name].tla.swift` file. Importing the code under test is not supported yet. Classes and splitting an operation into separate actions by hand work.
+This page shows how to keep a Swift model in its own `[name].tla.swift` file and to compile it with the code under test. Classes, functions in several files, and splitting an operation into separate actions by hand work.
 
 ## Name the model file
 
@@ -39,17 +39,52 @@ Model checking completed. No error has been found.
 1 states generated, 1 distinct states found, 0 states left on queue.
 ```
 
-## Import the code under test
+## Compile the code under test with the model
 
-Not supported yet. A Swift file has no imports in the model subset, and a function cannot call another function; put the state and the actions that change it in the model file you pass to `.build/debug/tla`.
+Swift files passed in one command are compiled as one module, so a model can call functions and use types from another file without an import. There is no import statement or import path in the Swift model subset.
 
-## Write import paths that Swift resolves
+When any input is named `[name].tla.swift`, the first such file is the model file, the other files are helpers, and `[name]` is the TLA+ module name. Without a `.tla.swift` input, the first file is the model file and supplies the module name. A helper file can define functions, types, and state variables; only functions declared in the model file become actions, invariants, and checks.
 
-Not supported yet. There are no import paths in a Swift model; a TLA+ module reads its `EXTENDS` modules from its own directory and the bundled module set, as [Checking TLA+ files](/checking-tla) describes.
+This is the code under test, `Store.swift`:
+
+```swift
+// Store.swift
+func deposit(current: Int, amount: Int) -> Int {
+  return current + amount
+}
+```
+
+This model, `Model.tla.swift`, calls it:
+
+```swift
+// Model.tla.swift
+var balance: Int = 2
+func add() {
+  if balance >= 3 { return }
+  balance = deposit(current: balance, amount: 1)
+}
+/// @always
+func small() -> Bool { return balance < 4 }
+```
+
+Run both files together:
+
+```sh
+.build/debug/tla Model.tla.swift Store.swift
+```
+
+The check passes with 2 distinct states:
+
+```text
+Model checking completed. No error has been found.
+2 states generated, 2 distinct states found, 0 states left on queue.
+```
+
+An error in a helper file names that file and its line, not the model file.
 
 ## Keep the state in the model file
 
-TLA-swift keeps all state in the file you pass. Every top-level `var` or `let` is a state variable, and the trace prints every one of them by name.
+State can live in any compiled file. Every top-level `var` or `let` in the model and its helper files is a state variable, and the trace prints every one of them by name.
 
 ## Classes
 
@@ -240,7 +275,7 @@ func finishSave() {
 func cleanMeansSaved() -> Bool { return isDirty || saved == draft }
 ```
 
-Here `pending = -1` stands for "no save in flight", because optionals are not supported yet. Running `.build/debug/tla save.swift` finds an edit that lands while the save is pending:
+Here `pending = -1` stands for "no save in flight". You can also declare `var pending: Int? = nil` and use `if pending == nil`; optionals are supported. Running `.build/debug/tla save.swift` finds an edit that lands while the save is pending:
 
 ```text
 Error: Invariant cleanMeansSaved is violated.

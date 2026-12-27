@@ -43,6 +43,7 @@ public struct CheckOptions {
   public var useView = false
   public var maxSetSize: Int32?
   public var workers = 1
+  public var checkTypes = false
   public var clock: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
   public var sourcePath: String?
 

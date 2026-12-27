@@ -59,22 +59,13 @@ Error: Invariant small is violated.
 
 ## Check several files in one command
 
-Pass more than one file, or a quoted glob. TLA-swift expands the glob itself, checks each file in sorted order, and prints a `Checking <file>` line before each file when there is more than one:
+Pass more than one Swift file, or a quoted glob, when they belong to one model. TLA-swift expands the glob itself and compiles the Swift inputs as one module: the first `[name].tla.swift` input names the module, or the first input when none has that suffix. A model file can call functions in its helper files without an import:
 
 ```shell
-.build/debug/tla "*.swift"
+.build/debug/tla "models/*.swift"
 ```
 
-The output has one section per file:
-
-```text
-Checking broken.swift
-Error: Invariant small is violated.
-Checking counter.swift
-Model checking completed. No error has been found.
-```
-
-The command checks every file even after one fails, then exits with the first status that isn't 0. In the example above the exit status is 12 from `broken.swift`, even though `counter.swift` runs after it and passes. Pass `-noGenerateSpecTE` to keep a failing run from writing a trace exploration spec next to a TLA+ spec.
+With several TLA+ files, TLA-swift checks each file in sorted order and prints a `Checking <file> with <stem>.cfg` line before each one. The command checks every TLA+ file even after one fails, then exits with the first status that isn't 0. Pass `-noGenerateSpecTE` to keep a failing run from writing a trace exploration spec next to a TLA+ spec.
 
 ## GitHub Actions annotations
 

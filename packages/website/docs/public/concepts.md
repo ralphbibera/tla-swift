@@ -60,7 +60,7 @@ The three distinct states are `count = 0`, `count = 1` and `count = 2`. TLA-swif
 
 ## Checks
 
-Not supported yet. TLA-ts calls a function that returns something other than a boolean in every state and fails if it throws; in TLA-swift every exported function must return `Void` or `Bool`, so any other function is rejected with a file, line and column:
+A check is an exported function that returns a value other than `Bool`. TLA-swift calls it with every value of its parameters' types in every reachable state. A trap in a check, such as an array index out of range or division by zero, fails the run with the trace that reached it.
 
 Save this as `Check.swift`:
 
@@ -70,11 +70,15 @@ func increment() { if count < 2 { count += 1 } }
 func sample() -> Int { return count }
 ```
 
-Running `.build/debug/tla Check.swift` gives:
+Running `.build/debug/tla Check.swift` passes with 3 distinct states:
 
 ```text
-Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
+Model checking completed. No error has been found.
+4 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
 ```
+
+A check that reads past the end of an array fails with exit status 12 and the trace to the state that trapped.
 
 ## Deadlock
 

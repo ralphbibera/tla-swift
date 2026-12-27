@@ -107,7 +107,7 @@ TLA-swift checks 1 of the 2 functions that Skip.swift exports: the lines above s
 
 The run still checks `good` and exits with status 0. A file where every function is skipped exits with status 75.
 
-A call to a function that does not exist still fails when the file is compiled. Other unsupported constructs are rejected the same way when the translator reads them: a parameter on an invariant (`function parameters are not supported for properties yet`) and an unknown doc tag one typo away from a known one, such as `@eventualy` (`Unknown tag: @eventualy`).
+A call to a function that does not exist still fails when the file is compiled. Other unsupported constructs are rejected the same way when the translator reads them, such as an unknown doc tag one typo away from a known one, `@eventualy` (`Unknown tag: @eventualy`). Invariant parameters are supported and quantify over the parameter bounds.
 
 A file with no action at all is also rejected. Saved as `Empty.swift`:
 

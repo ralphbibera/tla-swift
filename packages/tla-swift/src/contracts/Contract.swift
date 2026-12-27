@@ -2,13 +2,18 @@
 public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral,
   ExpressibleByStringLiteral
 {
-  fileprivate let text: String
-  fileprivate let references: Set<String>
+  let text: String
+  let references: Set<String>
 
   /// The TLA+ text of the expression, for other generated modules such as proof modules.
   var tlaText: String { text }
 
   private init(_ text: String, references: Set<String> = []) {
+    self.text = text
+    self.references = references
+  }
+
+  init(text: String, references: Set<String> = []) {
     self.text = text
     self.references = references
   }
@@ -437,6 +442,7 @@ public struct Contract {
   public let skippedFunctions: [ContractSkippedFunction]
   public let exportedFunctionCount: Int
   public let notes: [String]
+  public let checks: [ContractCheck]
   public var checksDeadlock: Bool
 
   public init(
@@ -449,7 +455,7 @@ public struct Contract {
     refinements: [ContractRefinement] = [], externalModules: [String: String] = [:],
     configExtras: [String] = [], classLimitNames: [String] = [], modelValues: [String] = [],
     skippedFunctions: [ContractSkippedFunction] = [], exportedFunctionCount: Int = 0,
-    notes: [String] = [], checksDeadlock: Bool = true
+    notes: [String] = [], checks: [ContractCheck] = [], checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
@@ -470,6 +476,7 @@ public struct Contract {
     self.skippedFunctions = skippedFunctions
     self.exportedFunctionCount = exportedFunctionCount
     self.notes = notes
+    self.checks = checks
     self.checksDeadlock = checksDeadlock
   }
 
@@ -502,6 +509,7 @@ public struct Contract {
     identifiers += constraintNames
     identifiers += actionConstraintNames
     identifiers += properties.map(\.name)
+    identifiers += self.checks.map(\.name)
     if let view { identifiers.append(view.name) }
     identifiers += refinements.map(\.name)
     if !symmetricSets.isEmpty { identifiers.append("SymmetricPerms") }
@@ -673,6 +681,26 @@ public struct Contract {
     for key in checks {
       sections.append("\(key) == \(try render(invariants[key]!))")
       config.append("INVARIANT \(key)")
+    }
+    for check in self.checks {
+      var parameterNames = Set<String>()
+      for parameter in check.parameters {
+        guard parameter.name.first?.isLetter == true,
+          parameter.name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }),
+          !Self.reserved.contains(parameter.name)
+        else { throw ContractError.invalidName(parameter.name) }
+        guard parameterNames.insert(parameter.name).inserted,
+          !declared.contains(parameter.name)
+        else { throw ContractError.duplicateName(parameter.name) }
+      }
+      let body = try render(check.body, allowing: parameterNames)
+      let text =
+        check.parameters.isEmpty
+        ? body
+        : "(\\A " + check.parameters.map { "\($0.name) \\in \($0.domain)" }.joined(separator: ", ")
+          + " : \(body))"
+      sections.append("\(check.name) == \(text)")
+      config.append("INVARIANT \(check.name)")
     }
     for key in constraintNames {
       sections.append("\(key) == \(try render(constraints[key]!))")

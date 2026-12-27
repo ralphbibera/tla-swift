@@ -70,7 +70,22 @@ TLA-swift calls an action with every value of its parameters' types. `transfer` 
 
 You choose what the callers can do by choosing the types. `toAlice: Bool` says a caller moves one coin in one of two directions. [Types and bounds](/types-and-bounds) lists the values each type gets.
 
-Invariant and temporal functions cannot take parameters; a parameter on one is rejected with `function parameters are not supported for properties yet`. The one exception is an `@always` action property, which takes the state before the step; see [Temporal properties](/temporal-properties).
+Invariant functions may take parameters. TLA-swift checks the invariant for every argument value in the type's bounds, so it must hold for all of them. Save this as `InBounds.swift`:
+
+```swift
+var count: Int = 0
+func increment() { if count < 2 { count += 1 } }
+func inBounds(value: Int) -> Bool { return value - count <= 3 }
+```
+
+Running `.build/debug/tla InBounds.swift` passes with 3 distinct states:
+
+```text
+Model checking completed. No error has been found.
+4 states generated, 3 distinct states found, 0 states left on queue.
+```
+
+Temporal functions and `@always` action properties still reject ordinary parameters; an `@always` action property takes the state before the step, as [Temporal properties](/temporal-properties) describes.
 
 ## Structs, enums, and collections are state too
 

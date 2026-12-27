@@ -260,9 +260,10 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     let flag = args[index]
     index += 1
     switch flag {
-    case "-modelcheck", "-cleanup", "-gzip", "-debug", "-strictThrows", "-checkTypes",
-      "-shared":
+    case "-modelcheck", "-cleanup", "-gzip", "-debug", "-strictThrows", "-shared":
       break
+    case "-checkTypes":
+      state.options.checkTypes = true
     case "-github":
       state.isGithub = true
     case "-checkDeadlock":
@@ -821,6 +822,30 @@ private func checkTLAFile(
   }
 }
 
+private func checkSwiftFiles(
+  _ paths: [String], parsed: ParsedCommandLine, reporter: Reporter
+) -> Int32 {
+  do {
+    var options = parsed.options
+    options.sourcePath = URL(fileURLWithPath: paths[0]).standardizedFileURL.path
+    var contract = try SwiftMultiFileCompiler.compile(paths: paths)
+    if options.checksSwiftDeadlock { contract.checksDeadlock = true }
+    if options.printsFrame {
+      let output = try contract.translate()
+      print(output.module)
+      print(output.config, terminator: "")
+    }
+    for note in contract.notes { print(note) }
+    return try contract.check(reporter: reporter, options: options)
+  } catch let error as SwiftSourceFileError {
+    return reportFailure(error.description, status: 255)
+  } catch let error as SwiftSourceError {
+    return reportFailure("\(paths[0]):\(error.line):\(error.column): \(error.message)")
+  } catch {
+    return reportFailure("\(error)")
+  }
+}
+
 private func checkInputFile(
   _ spec: String, parsed: ParsedCommandLine, reporter: Reporter, startSeconds: Int
 ) -> Int32 {
@@ -994,6 +1019,13 @@ private func run() -> Int32 {
       return reportFailure("tla-swift doesn't write checkpoints.")
     }
     let startSeconds = Int(Date().timeIntervalSince1970)
+    if specs.count > 1 && specs.allSatisfy({ $0.hasSuffix(".swift") }) {
+      let status = checkSwiftFiles(specs, parsed: parsed, reporter: reporter)
+      if parsed.isGithub && status != 0 {
+        print(githubFailureAnnotation(path: specs[0], status: status))
+      }
+      return status
+    }
     if specs.count > 1 {
       return checkFiles(specs, parsed: parsed, startSeconds: startSeconds)
     }

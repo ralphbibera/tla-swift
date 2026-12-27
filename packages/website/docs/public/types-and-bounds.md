@@ -203,6 +203,8 @@ The command has no flag that changes the range of `Int`, the three strings or th
 
 ## A result outside its declared type
 
-Not supported yet. There is no `-checkTypes` comparison. In Swift, an invariant is declared `-> Bool` and any other return type is rejected with `exported function 'sample' must return Void or Bool`.
+Swift's static types are checked when the file is translated, so a function whose declared return type is `Int` cannot return a `String`: the translator rejects the mismatch with the file, line and column. `-checkTypes` is accepted for compatibility; there is no `any` or cast form in the model subset that can defeat the declared type at run time.
+
+A function declared `-> Int` that returns an expression of another type is rejected, while the same expression in a function with the matching type compiles.
 
 Next, read [Limits](/limits) to see what the bounds mean for a passing run.
