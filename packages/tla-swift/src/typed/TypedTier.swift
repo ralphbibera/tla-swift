@@ -15,6 +15,8 @@ final class TypedTier {
   indirect enum Shape: Equatable {
     case int
     case bool
+    case string
+    case model
 
     var words: Int { 1 }
 
@@ -26,6 +28,8 @@ final class TypedTier {
       case unknown
       case int
       case bool
+      case string
+      case model
     }
 
     var kind: Kind
@@ -73,6 +77,9 @@ final class TypedTier {
           return word
         case .int:
           guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+          return word
+        case .string, .model:
+          guard word >= 0 else { throw Unsupported() }
           return word
         }
       case .add(let left, let right):
@@ -146,6 +153,7 @@ final class TypedTier {
   final class Compiler {
     let variables: [String: Int]
     let variableCount: Int
+    var atoms = TypedAtoms()
     var expressionTypes: [ObjectIdentifier: InferredType] = [:]
     var variableTypes: [InferredType]
     var layouts: [Shape]
@@ -167,6 +175,38 @@ final class TypedTier {
       offsets = Array(0..<variableCount)
     }
 
+    func collectAtoms(_ specification: Specification) {
+      var visitedSymbols = Set<ObjectIdentifier>()
+      func visit(_ raw: Expression) {
+        let expression = unwrap(raw)
+        if let symbol = expression.symbol {
+          if case .value(let value)? = symbol.replacement {
+            atoms.collect(value)
+          }
+          if let definition = symbol.definition, definition.builtin == nil,
+            visitedSymbols.insert(ObjectIdentifier(definition)).inserted
+          {
+            visit(definition.body)
+          }
+        }
+        if expression.operation == .string {
+          atoms.addString(expression.text)
+        }
+        for argument in expression.arguments { visit(argument) }
+        for bound in expression.bounds {
+          if let domain = bound.domain { visit(domain) }
+        }
+        for update in expression.updates {
+          for step in update.path { visit(step) }
+          visit(update.value)
+        }
+        if let other = expression.other { visit(other) }
+      }
+      for initial in specification.initial { visit(initial.expression) }
+      for action in specification.actions { visit(action.expression) }
+      for invariant in specification.invariants { visit(invariant.action.expression) }
+    }
+
     func unwrap(_ expression: Expression) -> Expression {
       var current = expression
       while current.operation == .label, let first = current.arguments.first {
@@ -180,6 +220,32 @@ final class TypedTier {
       case .unknown: throw Unsupported()
       case .int: return .int
       case .bool: return .bool
+      case .string: return .string
+      case .model: return .model
+      }
+    }
+
+    func inferConstantValue(_ value: Value) throws -> InferredType {
+      switch value {
+      case .bool: return InferredType(.bool)
+      case .integer: return InferredType(.int)
+      case .string: return InferredType(.string)
+      case .model: return InferredType(.model)
+      default: throw Unsupported()
+      }
+    }
+
+    func encodeConstant(_ value: Value, _ shape: Shape) throws -> Int64 {
+      switch (value, shape) {
+      case (.bool(let isTrue), .bool): return isTrue ? 1 : 0
+      case (.integer(let number), .int): return Int64(number)
+      case (.string(let string), .string):
+        guard let index = atoms.stringIndex[string.text] else { throw Unsupported() }
+        return Int64(index)
+      case (.model(let model), .model):
+        guard let index = atoms.modelIndex[model.name.text] else { throw Unsupported() }
+        return Int64(index)
+      default: throw Unsupported()
       }
     }
 
@@ -190,6 +256,8 @@ final class TypedTier {
       case (_, .unknown): right.kind = left.kind
       case (.int, .int): break
       case (.bool, .bool): break
+      case (.string, .string): break
+      case (.model, .model): break
       default: throw Unsupported()
       }
     }
@@ -212,10 +280,15 @@ final class TypedTier {
       case .numeral:
         guard Int32(expression.text) != nil else { throw Unsupported() }
         type = InferredType(.int)
+      case .string:
+        type = InferredType(.string)
       case .apply:
-        guard let symbol = expression.symbol, symbol.replacement == nil else {
-          throw Unsupported()
+        guard let symbol = expression.symbol else { throw Unsupported() }
+        if expression.arguments.isEmpty, case .value(let value)? = symbol.replacement {
+          type = try inferConstantValue(value)
+          break
         }
+        guard symbol.replacement == nil else { throw Unsupported() }
         if expression.arguments.isEmpty, symbol.name == "TRUE" || symbol.name == "FALSE" {
           type = InferredType(.bool)
           break
@@ -412,10 +485,17 @@ final class TypedTier {
         return Node(.constant(Int64(value)), .int)
       }
       switch expression.operation {
-      case .apply:
-        guard let symbol = expression.symbol, symbol.replacement == nil else {
+      case .string:
+        guard shape == .string, let index = atoms.stringIndex[expression.text] else {
           throw Unsupported()
         }
+        return Node(.constant(Int64(index)), .string)
+      case .apply:
+        guard let symbol = expression.symbol else { throw Unsupported() }
+        if expression.arguments.isEmpty, case .value(let value)? = symbol.replacement {
+          return Node(.constant(try encodeConstant(value, shape)), shape)
+        }
+        guard symbol.replacement == nil else { throw Unsupported() }
         if expression.arguments.isEmpty, symbol.name == "TRUE" {
           return Node(.constant(1), .bool)
         }
@@ -547,7 +627,10 @@ final class TypedTier {
     guard let initial = specification.initial.first, specification.initial.count == 1,
       initial.context == nil
     else { return nil }
-    guard compiler.inferInitial(initial.expression) else { return nil }
+    compiler.collectAtoms(specification)
+    guard (try? compiler.atoms.finalize()) != nil,
+      compiler.inferInitial(initial.expression)
+    else { return nil }
     for action in specification.actions {
       guard action.context == nil, compiler.inferAction(action.expression) else { return nil }
     }
@@ -796,6 +879,16 @@ final class TypedTier {
       case .bool:
         guard word == 0 || word == 1 else { throw Unsupported() }
         fingerprint.extendBool(word == 1)
+      case .string:
+        guard word >= 0, Int(word) < compiler.atoms.strings.count else {
+          throw Unsupported()
+        }
+        fingerprint.extendName(compiler.atoms.strings[Int(word)])
+      case .model:
+        guard word >= 0, Int(word) < compiler.atoms.models.count else {
+          throw Unsupported()
+        }
+        fingerprint.extendModel(token: compiler.atoms.modelTokens[Int(word)])
       }
     }
     return fingerprint.fingerprint

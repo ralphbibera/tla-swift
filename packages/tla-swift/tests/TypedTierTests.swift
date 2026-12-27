@@ -84,4 +84,47 @@ final class TypedTierTests: XCTestCase {
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(code, 12)
   }
+
+  func testStringVariables() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLES x, y
+      Init == x = "a" /\\ y = 0
+      Next == /\\ x' = IF x = "a" THEN "b" ELSE "a"
+              /\\ y' = y + 1
+      Bound == y <= 1
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 12)
+  }
+
+  func testModelValueVariables() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      CONSTANT M
+      VARIABLES x, y
+      Init == x = M /\\ y = "a"
+      Next == /\\ x' = x /\\ y' = IF y = "a" THEN "b" ELSE "a"
+      Bound == y /= "c"
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCONSTANT M = m1",
+      options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 0)
+  }
 }

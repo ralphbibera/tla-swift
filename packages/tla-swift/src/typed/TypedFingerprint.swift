@@ -75,4 +75,9 @@ struct TypedFingerprint {
     extend(byte: 0)
     extend(byte: isTrue ? 0x74 : 0x66)
   }
+
+  mutating func extendModel(token: Int) {
+    extend(byte: 21)
+    extend(int: Int32(token + 1))
+  }
 }
