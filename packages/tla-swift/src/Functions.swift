@@ -434,13 +434,21 @@ final class LambdaFunction {
         _ = try domain.size()
         throw EvaluationError("The domains of formal parameters must be enumerable.")
       }
+      func domainElements(_ domain: Value) throws -> [Value] {
+        switch domain {
+        case .set, .difference, .union, .intersection, .filtered, .interval:
+          return try domain.enumerateNormalized()
+        default:
+          return try EnumeratedSet.sort(StreamedElements.collect(domain))
+        }
+      }
       if parameterCount == 1 {
-        let arguments = try domains[0].enumerateNormalized()
+        let arguments = try domainElements(domains[0])
         result = FunctionValue(
           domain: arguments, values: try arguments.map { try evaluateBase($0) },
           isNormalized: true)
       } else {
-        let lists = try parameterDomains.map { try $0.enumerateNormalized() }
+        let lists = try parameterDomains.map(domainElements)
         var arguments: [Value] = []
         try Value.forEachCombination(Array(lists.reversed())) {
           arguments.append(.tuple(TupleValue(Array($0.reversed()))))
