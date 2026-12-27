@@ -18,37 +18,6 @@ struct SanyGenerationOptions {
 }
 
 
-private func createGeneratorSourceFile(name: String, source: String) -> SourceFile {
-  let syntaxTokens = (try? tokenizeSyntax(source)) ?? []
-  let tokens: [Token] = syntaxTokens.compactMap { token in
-    let kind: TokenKind
-    switch token.kind {
-    case .identifier: kind = .identifier
-    case .number, .decimal: kind = .number
-    case .string: kind = .string
-    case .step: kind = .step
-    case .separator: kind = .separator
-    case .moduleEnd: kind = .moduleEnd
-    case .end: return nil
-    case .operatorToken, .keyword: kind = .symbol
-    }
-    return Token(
-      kind: kind, text: token.text, line: token.line, column: token.column,
-      endLine: token.line, endColumn: token.endColumn)
-  }
-  let characters = Array(source)
-  var lineOffsets = [0, 0]
-  for index in 0..<characters.count {
-    if characters[index] == "\n"
-      || (characters[index] == "\r"
-        && (index + 1 >= characters.count || characters[index + 1] != "\n"))
-    {
-      lineOffsets.append(index + 1)
-    }
-  }
-  return SourceFile(name: name, source: source, tokens: tokens, lineOffsets: lineOffsets)
-}
-
 private func getKindName(_ symbol: SymbolNode) -> String {
   switch symbol {
   case .opDef, .formalParam: return "definition"
@@ -274,7 +243,9 @@ func generateSanySpecification(
     currentNullApplicationId = generatedIds[1]
     let context = SanyContext()
     for builtin in builtins.reversed() { addToContext(context, .opDef(builtin)) }
-    let file = createGeneratorSourceFile(name: name, source: source.text)
+    let file =
+      (try? createSourceFile(name: name, source: source.text))
+      ?? SourceFile(name: name, source: source.text, tokens: [], lineOffsets: [0, 0])
     let module = generateModule(source.module, file, nil, [context])
     externalModules[name] = module
     if !messages.contains(where: { !$0.isWarning }) {
