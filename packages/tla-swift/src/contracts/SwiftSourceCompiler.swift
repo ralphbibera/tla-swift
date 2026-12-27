@@ -79,7 +79,7 @@ public enum SwiftSourceCompiler {
     var state: [String: SwiftSourceExpr]
     var locals: [String: SwiftSourceExpr]
     var localTypes: [String: SwiftSourceType]
-    let stateTypes: [String: SwiftSourceType]
+    var stateTypes: [String: SwiftSourceType]
     let mutableVariables: Set<String>
     let helpers: [String: SwiftSourceFunction]
     let enums: [String: SwiftSourceEnum]
@@ -141,8 +141,8 @@ public enum SwiftSourceCompiler {
             name: field.name, type: type, line: field.line, column: field.column))
       }
       let synthesized = SwiftSourceStruct(
-        name: declaration.name, genericParameters: [], fields: fields,
-        line: declaration.line, column: declaration.column)
+        name: declaration.name, genericParameters: [], conformances: declaration.conformances,
+        fields: fields, line: declaration.line, column: declaration.column, isClass: true)
       mergedStructs.append(synthesized)
       structMap[declaration.name] = synthesized
     }
@@ -245,6 +245,20 @@ public enum SwiftSourceCompiler {
                 column: field.column)
             }
             entries.append(SwiftSourceRecordField(name: field.name, value: initial))
+          }
+          if let declared = variable.declaredType,
+            let protocolName = existentialProtocolName(declared)
+          {
+            guard protocolFits(
+              callee, protocolName: protocolName, classes: classMap,
+              structs: structMap)
+            else {
+              throw SwiftSourceError(
+                "type '\(callee)' does not conform to protocol '\(protocolName)'",
+                line: variable.line, column: variable.column)
+            }
+            entries.insert(
+              SwiftSourceRecordField(name: "tag", value: .string(callee)), at: 0)
           }
           sourceInitial = .record(entries)
           classInstanceType = .named(callee)
@@ -888,6 +902,63 @@ public enum SwiftSourceCompiler {
     throw SwiftSourceError(
       "function '\(function.name)' must contain a single return expression",
       line: function.line, column: function.column)
+  }
+
+  private static func existentialProtocolName(_ type: SwiftSourceType) -> String? {
+    guard case .named(let name) = type, name.hasPrefix("any ") else { return nil }
+    return String(name.dropFirst(4))
+  }
+
+  private static func protocolFits(
+    _ typeName: String, protocolName: String, classes: [String: SwiftSourceClass],
+    structs: [String: SwiftSourceStruct]
+  ) -> Bool {
+    if let declaration = classes[typeName] {
+      return declaration.conformances.contains(protocolName)
+    }
+    if let declaration = structs[typeName] {
+      return declaration.conformances.contains(protocolName)
+    }
+    return false
+  }
+
+  private static func protocolConformers(
+    _ protocolName: String, classes: [String: SwiftSourceClass],
+    structs: [String: SwiftSourceStruct]
+  ) -> [String] {
+    var names: [String] = []
+    for name in classes.keys.sorted()
+    where classes[name]?.conformances.contains(protocolName) == true {
+      names.append(name)
+    }
+    var seen = Set(names)
+    for name in structs.keys.sorted()
+    where structs[name]?.conformances.contains(protocolName) == true && !seen.contains(name) {
+      names.append(name)
+      seen.insert(name)
+    }
+    return names
+  }
+
+  private static func packProtocolValue(
+    _ value: SwiftSourceExpr, typeName: String, structs: [String: SwiftSourceStruct]
+  ) throws -> SwiftSourceExpr {
+    guard structDeclaration(named: typeName, in: structs) != nil else {
+      throw SwiftSourceError("unknown concrete type '\(typeName)'", line: 1, column: 1)
+    }
+    var fields: [SwiftSourceRecordField] = [
+      SwiftSourceRecordField(name: "tag", value: .string(typeName))
+    ]
+    if case .record(let existing) = value {
+      fields.append(contentsOf: existing)
+    } else {
+      if let declaration = structDeclaration(named: typeName, in: structs) {
+        for field in declaration.fields where field.name != "tag" {
+          fields.append(SwiftSourceRecordField(name: field.name, value: .member(value, field.name)))
+        }
+      }
+    }
+    return .record(fields)
   }
 
   private static func enumHasAssociatedValues(_ declaration: SwiftSourceEnum) -> Bool {
@@ -1622,6 +1693,49 @@ public enum SwiftSourceCompiler {
         guard environment.mutableVariables.contains(base) else {
           throw SwiftSourceError(
             "cannot assign to immutable state variable '\(base)'", line: line, column: column)
+        }
+        if let protocolName = existentialProtocolName(baseType) {
+          let conformers = protocolConformers(
+            protocolName, classes: environment.classes, structs: environment.structs)
+          var branches: [(condition: SwiftSourceExpr, state: [String: SwiftSourceExpr])] = []
+          for conformer in conformers {
+            guard let declaration = environment.classes[conformer],
+              let classMethod = declaration.methods.first(where: { $0.name == method })
+            else { continue }
+            var branch = environment
+            if case .record(let fields)? = branch.state[base] {
+              branch.state[base] = .record(fields.filter { $0.name != "tag" })
+            }
+            branch.stateTypes[base] = .named(conformer)
+            try inlineClassMethod(
+              classMethod, instance: base, arguments: arguments, environment: &branch,
+              line: line, column: column)
+            if case .record(var fields)? = branch.state[base] {
+              if !fields.contains(where: { $0.name == "tag" }) {
+                fields.insert(
+                  SwiftSourceRecordField(name: "tag", value: .string(conformer)), at: 0)
+              }
+              branch.state[base] = .record(fields)
+            }
+            let condition = SwiftSourceExpr.binary(
+              "==", .member(.variable(base), "tag"), .string(conformer))
+            branches.append((condition, branch.state))
+          }
+          guard !branches.isEmpty else {
+            throw SwiftSourceError(
+              "no conforming class implements method '\(method)'", line: line, column: column)
+          }
+          for name in environment.stateTypes.keys {
+            var value = environment.state[name]!
+            for branch in branches.reversed() {
+              let thenValue = branch.state[name]!
+              if thenValue != value {
+                value = .choose(branch.condition, thenValue, value)
+              }
+            }
+            environment.state[name] = value
+          }
+          return
         }
         func singleArgument(expected: SwiftSourceType) throws -> SwiftSourceExpr {
           guard arguments.count == 1 else {
@@ -2599,6 +2713,9 @@ public enum SwiftSourceCompiler {
         line: line, column: column)
     case .call(let name, let arguments):
       if let declaration = structDeclaration(named: name, in: structs) {
+        if declaration.isClass && arguments.isEmpty {
+          return .named(name)
+        }
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
         for (field, value) in zip(declaration.fields, values) {
@@ -3003,6 +3120,32 @@ public enum SwiftSourceCompiler {
     _ expression: SwiftSourceExpr, in environment: inout Environment, line: Int, column: Int,
     depth: Int = 0, expected: SwiftSourceType? = nil
   ) throws -> SwiftSourceExpr {
+    if let expected, let protocolName = existentialProtocolName(expected) {
+      if case .record = expression {
+        return try resolve(
+          expression, in: &environment, line: line, column: column, depth: depth)
+      }
+      let actualType = try expressionType(
+        expression, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+        structs: environment.structs)
+      if case .named(let actualName) = actualType, actualName != expected.name,
+        !actualName.hasPrefix("any ")
+      {
+        guard protocolFits(
+          actualName, protocolName: protocolName, classes: environment.classes,
+          structs: environment.structs)
+        else {
+          throw SwiftSourceError(
+            "type '\(actualName)' does not conform to protocol '\(protocolName)'",
+            line: line, column: column)
+        }
+        let resolved = try resolve(
+          expression, in: &environment, line: line, column: column, depth: depth,
+          expected: actualType)
+        return try packProtocolValue(resolved, typeName: actualName, structs: environment.structs)
+      }
+    }
     switch expression {
     case .integer, .boolean:
       return expression
@@ -3233,6 +3376,22 @@ public enum SwiftSourceCompiler {
         try resolve(base, in: &environment, line: line, column: column, depth: depth), path,
         try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .call(let name, let arguments):
+      if let declaration = environment.classes[name], arguments.isEmpty {
+        var fields: [SwiftSourceRecordField] = []
+        for field in declaration.fields {
+          guard let initial = field.initial else {
+            throw SwiftSourceError(
+              "class field '\(field.name)' needs an initial value", line: field.line,
+              column: field.column)
+          }
+          fields.append(
+            SwiftSourceRecordField(
+              name: field.name,
+              value: try resolve(
+                initial, in: &environment, line: line, column: column, depth: depth)))
+        }
+        return .record(fields)
+      }
       if let declaration = structDeclaration(named: name, in: environment.structs) {
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
@@ -3713,7 +3872,10 @@ public enum SwiftSourceCompiler {
   }
 
   private static func isAssignable(_ value: SwiftSourceType, to target: SwiftSourceType) -> Bool {
-    value == target || optionalInner(target) == value || (value == .string && isNamedType(target))
+    if existentialProtocolName(target) != nil, isNamedType(value) {
+      return true
+    }
+    return value == target || optionalInner(target) == value || (value == .string && isNamedType(target))
   }
 
   private static func containsHelperCall(
@@ -3786,6 +3948,7 @@ public enum SwiftSourceCompiler {
   ) -> String? {
     switch type {
     case .named(let name):
+      guard !name.hasPrefix("any ") else { return nil }
       return protocols.contains(name) ? name : nil
     case .optional(let inner), .array(let inner), .set(let inner):
       return protocolTypeName(inner, protocols: protocols)
@@ -3990,8 +4153,8 @@ public enum SwiftSourceCompiler {
         name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
     }
     return SwiftSourceStruct(
-      name: name, genericParameters: [], fields: fields, line: declaration.line,
-      column: declaration.column)
+      name: name, genericParameters: [], conformances: declaration.conformances,
+      fields: fields, line: declaration.line, column: declaration.column)
   }
 
   private static func structDeclaration(
@@ -4008,8 +4171,8 @@ public enum SwiftSourceCompiler {
         name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
     }
     return SwiftSourceStruct(
-      name: name, genericParameters: [], fields: fields, line: declaration.line,
-      column: declaration.column)
+      name: name, genericParameters: [], conformances: declaration.conformances,
+      fields: fields, line: declaration.line, column: declaration.column)
   }
 
   private static func matchGenericType(
@@ -4230,6 +4393,28 @@ public enum SwiftSourceCompiler {
       }
       return total
     case .named(let name):
+      if name.hasPrefix("any ") {
+        let protocolName = String(name.dropFirst(4))
+        let classes = Dictionary(uniqueKeysWithValues: program.classes.map { ($0.name, $0) })
+        let structs = Dictionary(uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
+        let conformers = protocolConformers(
+          protocolName, classes: classes, structs: structs)
+        var total = 0
+        for conformer in conformers {
+          guard let declaration = structDeclaration(named: conformer, in: structs) else {
+            continue
+          }
+          var count = 1
+          for field in declaration.fields {
+            guard let fieldCount = valueCount(of: field.type, in: program, rung: rung) else {
+              return nil
+            }
+            count = cappedProduct(count, fieldCount)
+          }
+          total = cappedSum(total, count)
+        }
+        return total
+      }
       if let declaration = program.enums.first(where: { $0.name == name }) {
         if !enumHasAssociatedValues(declaration) {
           return declaration.cases.count
@@ -4387,6 +4572,34 @@ public enum SwiftSourceCompiler {
       }
       return "[\(entries.joined(separator: ", "))]"
     case .named(let name):
+      if name.hasPrefix("any ") {
+        let protocolName = String(name.dropFirst(4))
+        let classes = Dictionary(uniqueKeysWithValues: program.classes.map { ($0.name, $0) })
+        let structs = Dictionary(uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
+        let conformers = protocolConformers(
+          protocolName, classes: classes, structs: structs)
+        guard !conformers.isEmpty else {
+          throw SwiftSourceError(
+            "protocol '\(protocolName)' has no concrete conforming types", line: line,
+            column: column)
+        }
+        var pieces: [String] = []
+        for conformer in conformers {
+          guard let declaration = structDeclaration(named: conformer, in: structs) else {
+            continue
+          }
+          let fields = try declaration.fields.map { field in
+            let fieldDomain = try domain(
+              of: field.type, in: program, line: line, column: column, avoiding: used,
+              rung: rung)
+            return "\(field.name) : \(fieldDomain)"
+          }
+          let record = "tag : {\"\(conformer)\"}"
+            + (fields.isEmpty ? "" : ", " + fields.joined(separator: ", "))
+          pieces.append("[\(record)]")
+        }
+        return "(" + pieces.map { "(\($0))" }.joined(separator: " \\cup ") + ")"
+      }
       if let declaration = program.enums.first(where: { $0.name == name }) {
         if declaration.isSymmetric {
           return "{\(declaration.cases.joined(separator: ", "))}"

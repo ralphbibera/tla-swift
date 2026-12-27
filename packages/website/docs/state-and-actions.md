@@ -194,7 +194,10 @@ func advance() {
 func atMostTwo() -> Bool { return counter.count <= 2 }
 ```
 
-Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12. 
+Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12.
+
+A protocol used as a type, such as `item: any Counted`, is represented as a tagged record whose `tag` names the concrete conforming class and whose other fields are that class's fields. Assigning a conforming class value packs the tag, and calling a protocol method dispatches on the tag. Assigning a type that does not conform is refused with `type 'Bad' does not conform to protocol 'P'`.
+
 ## Non-escaping closures
 
 Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)` and `sorted(by:)` on arrays, sets and dictionaries compile inline. Save this as `Closures.swift`:

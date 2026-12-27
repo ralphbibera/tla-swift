@@ -832,10 +832,17 @@ final class SwiftSourceTests: XCTestCase {
         with: "func atMostTwo() -> Bool { return counter.count <= 1 }")
     XCTAssertEqual(try check(failing, module: "ProtocolFail").1, 12)
 
-    assertError(
-      """
+    let existential = """
       protocol Counted {
         func bump()
+      }
+
+      class Counter: Counted {
+        var count: Int = 0
+
+        func bump() {
+          if self.count < 1 { self.count += 1 }
+        }
       }
 
       var count: Int = 0
@@ -845,9 +852,10 @@ final class SwiftSourceTests: XCTestCase {
       }
 
       func atMostOne() -> Bool { return count <= 1 }
-      """,
-      line: 7, column: 20,
-      message: "protocol existentials ('any Counted') are not supported")
+      """
+    let (_, existentialStatus, existentialTranscript, _) = try check(
+      existential, module: "ProtocolExistential")
+    XCTAssertEqual(existentialStatus, 0, existentialTranscript)
 
     assertError(
       """
@@ -1586,6 +1594,83 @@ final class SwiftSourceTests: XCTestCase {
       }
       """,
       line: 4, column: 3, message: "associated value 1 of 'retrying' has type String, expected Int")
+  }
+
+  func testProtocolExistentialsUseTaggedRecords() throws {
+    let source = """
+      protocol P {
+        func step()
+      }
+      class A: P {
+        var x: Int = 0
+        func step() { if self.x < 1 { self.x += 1 } }
+      }
+      class B: P {
+        var y: Bool = false
+        func step() { self.y = true }
+      }
+      var firstCounter = A()
+      var secondCounter = B()
+      var item: any P = A()
+      func tick() { item.step() }
+      func swap() { item = B() }
+      func ok() -> Bool { return true }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "ProtocolAny")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("4 distinct states found"), transcript)
+    XCTAssertTrue(moduleText.contains("tag |->"), moduleText)
+    XCTAssertTrue(moduleText.contains("item.tag = \"A\""), moduleText)
+  }
+
+  func testProtocolExistentialBugCallsWrongConformer() throws {
+    let source = """
+      protocol P {
+        func bump()
+      }
+      class Counter: P {
+        var field: Int = 0
+        func bump() {
+          if self.field < 2 {
+            self.field += 1
+          }
+          count += 1
+        }
+      }
+      var count: Int = 0
+      var item: any P = Counter()
+      func advance() {
+        item.bump()
+      }
+      /// @always
+      func atMostTwo() -> Bool { return count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ProtocolBug")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant atMostTwo is violated."), transcript)
+    XCTAssertTrue(transcript.contains("tag |-> \"Counter\""), transcript)
+  }
+
+  func testProtocolExistentialRefusesNonconformingType() {
+    assertError(
+      """
+      protocol P {
+        func bump()
+      }
+      class Good: P {
+        var count: Int = 0
+        func bump() { self.count += 1 }
+      }
+      class Bad {
+        var count: Int = 0
+      }
+      var item: any P = Good()
+      func advance() {
+        item = Bad()
+      }
+      func ok() -> Bool { return true }
+      """,
+      line: 13, column: 3, message: "type 'Bad' does not conform to protocol 'P'")
   }
 
   private func assertError(

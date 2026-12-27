@@ -58,9 +58,11 @@ struct SwiftSourceEnum {
 struct SwiftSourceStruct {
   let name: String
   let genericParameters: [String]
+  let conformances: [String]
   let fields: [SwiftSourceField]
   let line: Int
   let column: Int
+  var isClass: Bool = false
 }
 
 struct SwiftSourceClassField {
@@ -80,6 +82,7 @@ struct SwiftSourceClassInitializer {
 
 struct SwiftSourceClass {
   let name: String
+  let conformances: [String]
   let fields: [SwiftSourceClassField]
   let initializers: [SwiftSourceClassInitializer]
   let methods: [SwiftSourceFunction]
@@ -505,10 +508,9 @@ struct SwiftSourceParser {
       return types.count == 1 ? types[0] : .tuple(types)
     }
     let (name, token) = try expectIdentifier(role)
-    if (name == "any" || name == "some"), case .identifier(let protocolName) = current.kind {
-      throw error(
-        "protocol existentials ('\(name) \(protocolName)') are not supported; use a concrete type",
-        at: token)
+    if name == "any" || name == "some" {
+      let (protocolName, _) = try expectIdentifier("protocol name")
+      return .named("any \(protocolName)")
     }
     switch name {
     case "Int": return .int
@@ -617,9 +619,13 @@ struct SwiftSourceParser {
   private mutating func parseClass() throws -> SwiftSourceClass {
     advance()
     let (name, nameToken) = try expectIdentifier("class name")
+    var conformances: [String] = []
     if matchSymbol(":") {
       while true {
-        _ = try parseTypeAnnotation("superclass or conformance")
+        let type = try parseTypeAnnotation("superclass or conformance")
+        if case .named(let typeName) = type {
+          conformances.append(typeName)
+        }
         if matchSymbol(",") { continue }
         break
       }
@@ -682,8 +688,8 @@ struct SwiftSourceParser {
       }
     }
     return SwiftSourceClass(
-      name: name, fields: fields, initializers: initializers, methods: methods,
-      line: nameToken.line, column: nameToken.column)
+      name: name, conformances: conformances, fields: fields, initializers: initializers,
+      methods: methods, line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseParameterList() throws -> [SwiftSourceParameter] {
@@ -767,9 +773,13 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("struct name")
     let genericParameters = try parseGenericParameterNames()
+    var conformances: [String] = []
     if matchSymbol(":") {
       while true {
-        _ = try parseTypeAnnotation("struct conformance")
+        let type = try parseTypeAnnotation("struct conformance")
+        if case .named(let typeName) = type {
+          conformances.append(typeName)
+        }
         if matchSymbol(",") { continue }
         break
       }
@@ -808,8 +818,8 @@ struct SwiftSourceParser {
       if matchSymbol(",") { continue }
     }
     return SwiftSourceStruct(
-      name: name, genericParameters: genericParameters, fields: fields,
-      line: nameToken.line, column: nameToken.column)
+      name: name, genericParameters: genericParameters, conformances: conformances,
+      fields: fields, line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseFunction(
