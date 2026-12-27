@@ -40,7 +40,18 @@ jobs:
           bin=$(swift build -c release --show-bin-path)
           mkdir -p "$RUNNER_TEMP/conformance-bin"
           cp "$bin/tla" "$bin/conformance" "$RUNNER_TEMP/conformance-bin/"
-          cp -a "$bin/tla-swift_TLA.resources" "$RUNNER_TEMP/conformance-bin/"
+          found=0
+          for resource in "$bin"/*.resources "$bin"/*.bundle; do
+            if [ -e "$resource" ]; then
+              cp -a "$resource" "$RUNNER_TEMP/conformance-bin/"
+              found=1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No Swift resource bundle found in $bin" >&2
+            ls -la "$bin" >&2
+            exit 1
+          fi
           tar -C "$RUNNER_TEMP/conformance-bin" -czf "$RUNNER_TEMP/conformance-bin.tar.gz" .
       - name: Upload binaries
         uses: actions/upload-artifact@v4
