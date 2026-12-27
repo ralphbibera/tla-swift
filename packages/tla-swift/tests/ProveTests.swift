@@ -84,4 +84,27 @@ final class ProveTests: XCTestCase {
     XCTAssertEqual(reports[0].obligation.reason, "smt answered unknown")
     XCTAssertEqual(reports[0].attempts.first?.isProved, false)
   }
+  func testEmptyProofDoesNotWriteLemma() throws {
+    let source = """
+      ---- MODULE Probe ----
+      THEOREM ASSUME NEW CONSTANT P, NEW CONSTANT Q, P /\\ Q PROVE Q /\\ P
+        OBVIOUS
+      ====
+      """
+    let results = try getObligations(
+      [ObligationInput(file: "Probe.tla", source: source)],
+      { name in TLAPM_LIBRARY[name].map { ObligationInput(file: "\(name).tla", source: $0) } })
+    let printed = try XCTUnwrap(results.first?.obligations.first)
+    let attempt = ProofAttempt.decided(
+      method: ProofMethod(
+        prover: "ls4", timeLimitMs: 1000, isLimitExact: true, rlimit: nil, tactic: nil),
+      verdict: .unsat, ending: .complete, timeUsedMs: 0, proof: "", note: nil, errorOutput: "")
+    let report = ObligationProofReport(
+      obligation: ProofObligation(
+        id: printed.id, location: "", text: "", status: .proved),
+      attempts: [attempt], warnings: [])
+    let theory = try encodeProofTheory("Probe", [report], [printed], BackendSettings())
+    XCTAssertFalse(theory.contains("lemma"), theory)
+  }
+
 }
