@@ -152,6 +152,38 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(result.stderr.contains("[ERROR]: 1/16 obligations failed."), result.stderr)
   }
 
+  func testBrokenProofReportsSwiftSource() throws {
+    try requireTLAPMSolvers()
+    let swift = directory.appendingPathComponent("broken.swift")
+    try brokenSource.write(to: swift, atomically: true, encoding: .utf8)
+    let result = run(["--threads", "1", "--cache-dir", ".cache", "broken.swift"])
+    XCTAssertEqual(result.status, 3, result.stderr)
+    XCTAssertTrue(
+      result.stderr.contains(
+        "broken.swift:3: action 'deposit' can break invariant 'isSolvent' (declared at broken.swift:7)"),
+      result.stderr)
+  }
+
+  func testInitialInvariantFailureReportsSwiftSource() throws {
+    try requireTLAPMSolvers()
+    let source = """
+      var flag: Bool = false
+
+      func turnOn() {
+        flag = true
+      }
+
+      func isOn() -> Bool { return flag == true }
+      """
+    let swift = directory.appendingPathComponent("initial.swift")
+    try source.write(to: swift, atomically: true, encoding: .utf8)
+    let result = run(["--threads", "1", "--cache-dir", ".cache", "initial.swift"])
+    XCTAssertEqual(result.status, 3, result.stderr)
+    XCTAssertTrue(
+      result.stderr.contains(
+        "initial.swift:7: invariant 'isOn' can fail in the initial state"), result.stderr)
+  }
+
   func testDepositObligations() throws {
     let swift = directory.appendingPathComponent("deposit.swift")
     try depositSource.write(to: swift, atomically: true, encoding: .utf8)

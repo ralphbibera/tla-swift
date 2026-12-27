@@ -181,6 +181,7 @@ File "/path/to/broken.tla", line 29, characters 5-6:
            PROVE  Inv'
 File "/path/to/broken.tla", line 1, character 1 to line 37, character 4:
 [ERROR]: 1/16 obligations failed.
+broken.swift:3: action 'deposit' can break invariant 'isSolvent' (declared at broken.swift:7)
 ```
 
 `PROVE  Inv'` asks for the invariants after a step. `deposit(amount)` adds any integer, so `balance` can go below zero.

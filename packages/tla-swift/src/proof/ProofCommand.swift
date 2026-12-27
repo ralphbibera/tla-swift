@@ -293,6 +293,80 @@ private func describeContractError(_ error: ContractError) -> String {
   }
 }
 
+private func actionName(in line: String, actions: [SwiftSourceFunction]) -> String? {
+  guard line.contains("ASSUME") else { return nil }
+  for action in actions {
+    if action.parameters.isEmpty {
+      if line.contains("ASSUME \(action.name) PROVE")
+        || line.contains(", \(action.name) PROVE")
+      {
+        return action.name
+      }
+    } else if line.contains("\(action.name)(") {
+      return action.name
+    }
+  }
+  return nil
+}
+
+private func swiftFailureSummary(
+  file: String, source: String, module: String, obligations: [PrintedObligation]
+) {
+  guard let program = try? SwiftSourceParser.parse(source) else { return }
+  let actions = program.functions.filter { $0.returnType == nil && !$0.isPrivate }
+  let invariants = program.functions.filter {
+    $0.returnType == .bool && !$0.isPrivate && $0.parameters.isEmpty
+  }
+  let moduleLines = module.components(separatedBy: "\n")
+  var printed = Set<String>()
+  for obligation in obligations {
+    let text = obligation.text
+    let start = max(0, (obligation.locus?.startLine ?? 1) - 1)
+    let isInit = text.contains("Init => Inv")
+    var action: SwiftSourceFunction?
+    if !isInit {
+      let lower = max(0, start - 8)
+      let upper = min(moduleLines.count - 1, start + 8)
+      for index in stride(from: upper, through: lower, by: -1) {
+        if let name = actionName(in: moduleLines[index], actions: actions),
+          let found = actions.first(where: { $0.name == name })
+        {
+          action = found
+          break
+        }
+      }
+      if action == nil {
+        action = actions.first { candidate in
+          if candidate.parameters.isEmpty {
+            return text.contains("\(candidate.name) == ")
+          }
+          return text.contains("\(candidate.name)(")
+        }
+      }
+    }
+    if let action {
+      for invariant in invariants {
+        let line =
+          "\(file):\(action.line): action '\(action.name)' can break invariant '\(invariant.name)' (declared at \(file):\(invariant.line))"
+        if printed.insert(line).inserted { proofError(line) }
+      }
+      if invariants.isEmpty {
+        let line = "\(file):\(action.line): action '\(action.name)' can break the state type"
+        if printed.insert(line).inserted { proofError(line) }
+      }
+    } else if text.contains("Init => Inv") {
+      for invariant in invariants {
+        let line =
+          "\(file):\(invariant.line): invariant '\(invariant.name)' can fail in the initial state"
+        if printed.insert(line).inserted { proofError(line) }
+      }
+    } else if invariants.isEmpty {
+      let line = "\(file):1: proof failed for the state type"
+      if printed.insert(line).inserted { proofError(line) }
+    }
+  }
+}
+
 private func runSwiftProof(_ file: String, args: [String], _ options: ProofArguments) throws -> Int {
   guard options.files.count == 1 else {
     proofError("Error: tla tlapm takes one Swift file at a time.")
@@ -306,8 +380,13 @@ private func runSwiftProof(_ file: String, args: [String], _ options: ProofArgum
   let virtualPath =
     directory.isEmpty || directory == "."
     ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
+  var unproved: [PrintedObligation] = []
   let status = try inspectObligations(
-    options, virtualSource: (name: file, path: virtualPath, source: module))
+    options, virtualSource: (name: file, path: virtualPath, source: module),
+    onUnproved: { unproved = $0 })
+  if status != 0, let source, !unproved.isEmpty {
+    swiftFailureSummary(file: file, source: source, module: module, obligations: unproved)
+  }
   if options.processing, status == 0, let source, SwiftProofModule.usesIntArithmetic(source: source)
   {
     print(SwiftProofModule.intOverflowNote)

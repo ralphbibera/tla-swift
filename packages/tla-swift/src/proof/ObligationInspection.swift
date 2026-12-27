@@ -72,7 +72,8 @@ private func reportTabCharacter(_ source: String, _ path: String, _ options: Pro
 }
 
 func inspectObligations(
-  _ options: ProofArguments, virtualSource: (name: String, path: String, source: String)? = nil
+  _ options: ProofArguments, virtualSource: (name: String, path: String, source: String)? = nil,
+  onUnproved: (([PrintedObligation]) -> Void)? = nil
 ) throws -> Int {
   let directories =
     ["."] + options.includes + options.files.map { ($0 as NSString).deletingLastPathComponent }
@@ -208,7 +209,7 @@ func inspectObligations(
     if !options.processing { continue }
     try saveHistory(fingerprintsPath, report.sources)
     let failed = try runProveModule(
-      report, directory, fingerprintsPath, options, fingerprints)
+      report, directory, fingerprintsPath, options, fingerprints, onUnproved: onUnproved)
     if failed && options.has("--strict") {
       statuses.append(10)
     }

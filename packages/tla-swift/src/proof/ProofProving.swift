@@ -190,7 +190,7 @@ private struct ProofModuleSettings {
 
 private func proveModule(
   _ module: ProofModuleInput, _ directory: String, _ fingerprintsPath: String,
-  _ settings: ProofModuleSettings
+  _ settings: ProofModuleSettings, onUnproved: (([PrintedObligation]) -> Void)? = nil
 ) async throws -> Bool {
   let knownResults = getKnownResults(settings.fingerprints)
   let save: ((String, String) -> Void)?
@@ -266,6 +266,7 @@ private func proveModule(
       break
     }
   }
+  onUnproved?(unproved.map(\.obligation))
   if settings.isToolbox {
     for entry in unproved where entry.report.attempts.isEmpty {
       if case .error = entry.obligation.kind { continue }
@@ -321,7 +322,8 @@ private let unprovedEnding = [
 
 func runProveModule(
   _ module: ProofModuleInput, _ directory: String, _ fingerprintsPath: String,
-  _ options: ProofArguments, _ fingerprints: FingerprintTable
+  _ options: ProofArguments, _ fingerprints: FingerprintTable,
+  onUnproved: (([PrintedObligation]) -> Void)? = nil
 ) throws -> Bool {
   let backends = try tlapmBackendSettings(options)
   let settings = ProofModuleSettings(
@@ -331,7 +333,8 @@ func runProveModule(
     isKeepingFiles: options.debug.contains("tempfiles"),
     smtCommand: options.value("--solver") ?? ProcessInfo.processInfo.environment["TLAPM_SMT_SOLVER"])
   return try runAsyncSynchronously {
-    try await proveModule(module, directory, fingerprintsPath, settings)
+    try await proveModule(
+      module, directory, fingerprintsPath, settings, onUnproved: onUnproved)
   }
 }
 
