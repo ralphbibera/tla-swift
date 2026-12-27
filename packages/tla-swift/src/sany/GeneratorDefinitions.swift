@@ -484,6 +484,7 @@ private func symbolAsAnyDef(_ symbol: SymbolNode) -> AnyDefNode? {
   }
 }
 
+@_optimize(none)
 func processModuleDefinition(
   _ generation: ModuleGeneration,
   _ instance: SyntaxInstance,

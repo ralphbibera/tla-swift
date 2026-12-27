@@ -629,6 +629,7 @@ struct SwiftSourceParser {
     return type
   }
 
+  @_optimize(none)
   private mutating func parsePrimaryType(_ role: String) throws -> SwiftSourceType {
     if matchSymbol("[") {
       let first = try parseTypeAnnotation("element type")
@@ -2093,6 +2094,7 @@ struct SwiftSourceParser {
     }
   }
 
+  @_optimize(none)
   private mutating func parsePrimary() throws -> SwiftSourceExpr {
     let token = current
     var expression: SwiftSourceExpr

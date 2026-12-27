@@ -45,6 +45,7 @@ private func canMergeSymbol(_ symbol: SymbolNode) -> Bool {
   }
 }
 
+@_optimize(none)
 func generateSanySpecification(
   _ sources: [SanyParsedSource],
   options: SanyGenerationOptions = SanyGenerationOptions()

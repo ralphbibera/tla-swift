@@ -1251,6 +1251,7 @@ final class SyntaxParser {
     return result
   }
 
+  @_optimize(none)
   private func parsePrimary(_ preceding: SyntaxPrecedence? = nil) throws -> SyntaxExpression {
     let start = cursor
     let token = try advance()
@@ -2841,6 +2842,7 @@ final class SyntaxParser {
       location: location)
   }
 
+  @_optimize(none)
   private func parseModuleBody() throws -> SyntaxModule {
     let moduleStart = cursor
     let location = getLocation(try expect("----"))

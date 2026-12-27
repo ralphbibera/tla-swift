@@ -1202,6 +1202,7 @@ private func orderIsAdjacent(_ tokens: OrderTokenList, _ left: Int, _ right: Int
       == tokens.getColumn(left) + (tokens.getText(left) ?? "").utf16.count
 }
 
+@_optimize(none)
 private func orderGetTokenTexts(_ tokens: OrderTokenList) -> [String] {
   var texts: [String] = []
   var index = 0
@@ -1826,6 +1827,7 @@ private final class OrderModuleReferences {
   }
 }
 
+@_optimize(none)
 private func orderGetModuleReferences(
   _ tokens: OrderTokenList, _ unit: String?,
   _ innerModules: inout [String: OrderModuleReferences]
@@ -1898,6 +1900,7 @@ private final class OrderContexts {
 
   init(_ moduleSet: OrderModuleSet) { self.moduleSet = moduleSet }
 
+  @_optimize(none)
   private func createStaticUnits(_ unit: ParsedOrderModule, _ module: SimpleOrderModule)
     -> [OrderStaticUnit]
   {
@@ -2167,6 +2170,7 @@ final class TlcOrder {
     }
   }
 
+  @_optimize(none)
   func collectStringOrder(
     config: Config, runtimeModules: [String] = [], rootExtendees: [String] = [],
     intern: (String) -> Void
