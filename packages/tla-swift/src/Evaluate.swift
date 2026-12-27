@@ -886,7 +886,7 @@ final class Evaluator {
       let container = try value(1)
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
-      } catch let error as EvaluationError where container.isEnumerable || error.isFromModule {
+      } catch let error as EvaluationError where container.isEnumerable {
         let operand = expression.arguments[1]
         var sources = [operand.location]
         if [.union, .intersection, .difference].contains(operand.operation),

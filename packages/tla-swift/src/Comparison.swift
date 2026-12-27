@@ -18,6 +18,7 @@ extension Value {
       }
       return false
     case (.infinite(let set), _):
+      if case .model = other { return false }
       if case .infinite = other {
         if case .any = set.kind {
           throw EvaluationError(
