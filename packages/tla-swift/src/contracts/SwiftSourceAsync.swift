@@ -10,6 +10,8 @@ private final class AsyncCFGBuilder {
     case branch(SwiftSourceExpr, Int, Int)
     case awaitStart(AwaitCall, Int)
     case awaitResume(AwaitCall, Int)
+    case suspend(Int)
+    case suspendResume(Int)
     case asyncLetStart(AwaitCall, Int, Int)
     case taskStart(AwaitCall, Int, Int)
     case asyncLetWait(AwaitCall, Int, String, String?, Int)
@@ -217,7 +219,15 @@ private final class AsyncCFGBuilder {
     for statement in flattened(statements) {
       switch statement {
       case .bind(let name, let declaredType, let value, let line, let column):
-        if case .awaitExpression(.variable(let reference)) = value,
+        if case .awaitExpression(.call(let callee, _)) = value,
+          callee == "__task_yield" || callee == "__task_sleep"
+        {
+          let resume = newBlock()
+          let next = newBlock()
+          blocks[current].terminator = .suspend(resume)
+          blocks[resume].terminator = .suspendResume(next)
+          current = next
+        } else if case .awaitExpression(.variable(let reference)) = value,
           let binding = asyncLetBindings[reference]
         {
           awaitedAsyncLets.insert(reference)
@@ -550,7 +560,7 @@ enum SwiftSourceAsync {
     _ program: SwiftSourceProgram, notes: inout [String], maxCalls: Int = 2,
     trace: inout SwiftAsyncTrace?
   ) throws -> SwiftSourceProgram {
-    let program = SwiftAsyncNormalize.normalize(program)
+    let program = try SwiftAsyncNormalize.normalize(program)
     let globalNames = Set(program.variables.map(\.name))
     let asyncFunctions = program.functions.filter(\.isAsync)
     guard !asyncFunctions.isEmpty else { return program }
@@ -778,6 +788,12 @@ enum SwiftSourceAsync {
                 then: try emitPath(thenTarget, seen),
                 otherwise: try emitPath(elseTarget, seen),
                 line: function.line, column: function.column))
+            return statements
+          case .suspend(let resumeBlock):
+            statements.append(assignField(frame, "pc", asyncInt(resumeBlock), function))
+            return statements
+          case .suspendResume(let nextBlock):
+            statements.append(contentsOf: try emitPath(nextBlock, seen))
             return statements
           case .finish:
             let drain = drainUnawaitedLets()
@@ -1019,6 +1035,19 @@ enum SwiftSourceAsync {
               blockIndex: blockIndex, extraGuards: guards, body: body, function: function))
           actionLabels[waitName] =
             "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues after the await in line \(call.line)"
+        }
+        for (blockIndex, block) in builder.blocks.enumerated() {
+          guard case .suspendResume(let nextBlock) = block.terminator else { continue }
+          actionGuards = []
+          let body = try emitPath(nextBlock, [])
+          let guards: [SwiftSourceExpr] = actionGuards
+          let suspendName = "async_\(safeName)_\(slot)_suspend_\(blockIndex)"
+          generatedFunctions.append(
+            makeAction(
+              name: suspendName, frame: frame, blockIndex: blockIndex, extraGuards: guards,
+              body: body, function: function))
+          actionLabels[suspendName] =
+            "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues"
         }
         for (blockIndex, block) in builder.blocks.enumerated() {
           guard case .asyncLetWait(let call, let letSlot, let declared, let resultLocal, let nextBlock)
@@ -1595,6 +1624,10 @@ enum SwiftSourceAsync {
           if name == "_" { continue }
           if let declaredType {
             types[name] = declaredType
+          } else if case .awaitExpression(.call(let callee, _)) = value,
+            callee == "__task_yield" || callee == "__task_sleep"
+          {
+            types[name] = .int
           } else if case .awaitExpression(.variable(let reference)) = value,
             let type = types[reference]
           {

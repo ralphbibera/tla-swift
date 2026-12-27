@@ -3,7 +3,58 @@ import Foundation
 /// Rewrites an async function body so every await is a simple
 /// `let t = await call(simple arguments)` or `await call(simple arguments)`.
 enum SwiftAsyncNormalize {
-  static func normalize(_ program: SwiftSourceProgram) -> SwiftSourceProgram {
+  static func normalize(_ program: SwiftSourceProgram) throws -> SwiftSourceProgram {
+    let classNames = Set(program.classes.map(\.name))
+    let structs = Dictionary(uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
+    func containsClass(_ type: SwiftSourceType, visited: Set<String> = []) -> Bool {
+      switch type {
+      case .named(let name):
+        if classNames.contains(name) { return true }
+        guard !visited.contains(name), let declaration = structs[name] else { return false }
+        var seen = visited
+        seen.insert(name)
+        return declaration.fields.contains { containsClass($0.type, visited: seen) }
+      case .optional(let inner), .array(let inner), .set(let inner):
+        return containsClass(inner, visited: visited)
+      case .dictionary(let key, let value):
+        return containsClass(key, visited: visited) || containsClass(value, visited: visited)
+      case .tuple(let elements):
+        return elements.contains { containsClass($0, visited: visited) }
+      case .labeledTuple(let fields):
+        return fields.contains { containsClass($0.type, visited: visited) }
+      case .function(let parameters, let result):
+        return parameters.contains { containsClass($0, visited: visited) }
+          || containsClass(result, visited: visited)
+      case .int, .bool, .string:
+        return false
+      }
+    }
+    let hasAsyncClassParameter = program.functions.contains { function in
+      function.isAsync && function.parameters.contains { parameter in
+        if case .named(let name) = parameter.type, classNames.contains(name) { return true }
+        return false
+      }
+    }
+    if hasAsyncClassParameter {
+      for variable in program.variables {
+        guard let type = variable.declaredType, containsClass(type) else { continue }
+        if case .named(let name) = type, classNames.contains(name) {
+          if let declaration = program.classes.first(where: { $0.name == name }),
+            declaration.fields.contains(where: { field in
+              field.declaredType.map { containsClass($0) } ?? false
+            })
+          {
+            throw SwiftSourceError(
+              "a global actor with an actor field is not supported while an async function takes an actor parameter; pass the actor directly",
+              line: variable.line, column: variable.column)
+          }
+          continue
+        }
+        throw SwiftSourceError(
+          "a global actor inside a collection, optional or struct is not supported while an async function takes an actor parameter; pass the actor directly",
+          line: variable.line, column: variable.column)
+      }
+    }
     var functions: [SwiftSourceFunction] = []
     var needsYield = false
     var needsSleep = false
@@ -38,26 +89,6 @@ enum SwiftAsyncNormalize {
       } else {
         functions.append(function)
       }
-    }
-    if needsYield {
-      functions.append(
-        SwiftSourceFunction(
-          name: "__task_yield", genericParameters: [], genericConstraints: [:],
-          parameters: [], returnType: .int,
-          body: [.returnExpression(.integer(0), line: 1, column: 1)], tag: nil,
-          isPrivate: true, line: 1, column: 1, isAsync: true))
-    }
-    if needsSleep {
-      functions.append(
-        SwiftSourceFunction(
-          name: "__task_sleep", genericParameters: [], genericConstraints: [:],
-          parameters: [
-            SwiftSourceParameter(
-              label: nil, name: "_", type: .int, defaultValue: nil, isInout: false)
-          ],
-          returnType: .int,
-          body: [.returnExpression(.integer(0), line: 1, column: 1)], tag: nil,
-          isPrivate: true, line: 1, column: 1, isAsync: true))
     }
     var variables = program.variables
     if needsContract {
