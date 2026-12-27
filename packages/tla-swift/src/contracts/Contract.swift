@@ -70,7 +70,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func subscriptUpdate(_ index: Self, to value: Self) -> Self {
     Self(
-      "[\(text) EXCEPT ![\(index.text)] = \(value.text)]",
+      "([TlaSwiftDictKey \\in DOMAIN \(text) \\cup {\(index.text)} |-> IF TlaSwiftDictKey = \(index.text) THEN \(value.text) ELSE \(text)[TlaSwiftDictKey]])",
       references: references.union(index.references).union(value.references))
   }
 

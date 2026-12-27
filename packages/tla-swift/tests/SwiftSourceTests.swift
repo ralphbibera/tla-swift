@@ -1104,6 +1104,22 @@ final class SwiftSourceTests: XCTestCase {
       message: "escaping closures are not supported")
   }
 
+  func testDictionaryUpdateAddsNewKeys() throws {
+    let source = """
+      var table: [Bool: Bool] = [true: false]
+
+      func setKey(_ key: Bool) {
+        table[key] = !key
+      }
+
+      func atMostTwoKeys() -> Bool { return table.count <= 2 }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "DictUpdate")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+    XCTAssertTrue(moduleText.contains("TlaSwiftDictKey"), moduleText)
+  }
+
   func testAliasingClassInstanceIsRefused() throws {
     assertError(
       """
@@ -1467,7 +1483,8 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("(s \\ {TRUE})"), moduleText)
     XCTAssertTrue(moduleText.contains("Cardinality((IF (TRUE \\in s)"), moduleText)
     XCTAssertTrue(moduleText.contains("d[TRUE]"), moduleText)
-    XCTAssertTrue(moduleText.contains("[d EXCEPT ![TRUE]"), moduleText)
+    XCTAssertTrue(
+      moduleText.contains("[TlaSwiftDictKey \\in DOMAIN d \\cup {TRUE}"), moduleText)
     XCTAssertTrue(moduleText.contains("Cardinality(DOMAIN"), moduleText)
 
     let outOfRange = """
