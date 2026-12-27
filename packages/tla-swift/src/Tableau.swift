@@ -219,7 +219,7 @@ private func toLiveDNF(_ expression: LiveExpr) throws -> LiveExpr {
       if case .or(let inner) = normal.kind {
         total *= inner.count
         if total > maximumDisjuncts {
-          throw EvaluationError("TLC cannot handle the temporal formula because it exceeds the maximum supported size in disjunctive normal form.")
+          throw EvaluationError(Code.liveCannotHandleFormula, ["because it exceeds the maximum supported size in disjunctive normal form."])
         }
       }
       items.append(normal)

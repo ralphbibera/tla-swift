@@ -57,7 +57,7 @@ final class Specification {
       }
     }
     return grouped.compactMap { name, entry in
-      guard entry.signatures.sorted() == fairness else { return nil }
+      guard entry.signatures.sorted() == fairness, name != specification.name else { return nil }
       return (name, entry.location, specification.name, specification.location)
     }.sorted { $0.name < $1.name }
   }
