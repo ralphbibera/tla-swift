@@ -1545,6 +1545,7 @@ final class Evaluator {
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
       } catch let error as EvaluationError where catchesMembershipError {
+        if error.isFromModule, error.code == Code.moduleDivisionByZero { throw error }
         if case .filtered = container { throw error }
         if case .interval = container { throw error }
         if case .set = container, error.message.hasPrefix("Attempted to compare") { throw error }
@@ -1600,6 +1601,7 @@ final class Evaluator {
           return result
         }
       } catch let error as EvaluationError {
+        if error.isFromModule, error.code == Code.moduleDivisionByZero { throw error }
         var sources: [Location] = []
         if left?.isReducible == true { sources.append(expression.arguments[0].location) }
         if right?.isReducible == true { sources.append(expression.arguments[1].location) }
