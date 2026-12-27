@@ -41,7 +41,7 @@ Model checking completed. No error has been found.
 
 ## Import the code under test
 
-Not supported yet. A Swift file has no imports in the model subset, and a function cannot call another function; put the state and the actions that change it in the one file you pass to `.build/debug/tla`.
+Not supported yet. A Swift file has no imports in the model subset, and a function cannot call another function; put the state and the actions that change it in the model file you pass to `.build/debug/tla`.
 
 ## Write import paths that Swift resolves
 
@@ -277,4 +277,4 @@ The depth of the complete state graph search is 4.
 
 ### Check a directory as a service
 
-Not supported yet. The command takes one file, so concurrent calls and requests that finish in any order have no model yet; splitting a service step into separate actions as above works today.
+Not supported yet. A Swift model has no service abstraction, so concurrent calls and requests that finish in any order have no model yet; splitting a service step into separate actions as above works today.

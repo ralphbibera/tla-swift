@@ -5,12 +5,12 @@ The command is `tla`. It checks a TLA+ module or a Swift source file. Everything
 ## Usage
 
 ```text
-tla <file.tla|file.swift> [options]
+tla <file.tla|file.swift>... [options]
 ```
 
-Options may appear before or after the file argument. To print help, use `-h` or `-help`; both print the TLC-style usage text and exit with status 1. `--help` is not accepted and fails as an unrecognized option. An unknown option prints `Error: Error: unrecognized option: <option>` followed by the TLC usage line and exits with status 1.
+Options may appear before or after the file arguments. To print help, use `-h` or `-help`; both print the TLC-style usage text and exit with status 1. `--help` is not accepted and fails as an unrecognized option. An unknown option prints `Error: Error: unrecognized option: <option>` followed by the TLC usage line and exits with status 1.
 
-The command takes one input file. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
+The command takes one or more input files. A quoted glob expands to every match in sorted order. With more than one file, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
 
 ## Comparing two functions
 
@@ -28,7 +28,9 @@ Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a r
 | --- | --- |
 | `Counter.swift` | The Swift file is translated in memory to a TLA+ module and a configuration, then checked |
 | `Lamp.tla` | The TLA+ module is checked with `Lamp.cfg` in the same directory, or with `-config` |
+| `Lamp.cfg` | The same as `Lamp.tla`; a `.cfg` suffix is replaced with `.tla` |
 | `Lamp` | The same as `Lamp.tla`; `.tla` is appended when there is no suffix |
+| `"models/*.swift"` | Each matching `.swift` file is checked in sorted order |
 
 For a TLA+ module, a configuration file is required. Without `-config`, the default is the sibling file with the same base name and a `.cfg` extension. A `.swift` file uses its generated configuration; passing `-config` with a `.swift` file is rejected.
 
@@ -48,7 +50,7 @@ These options change how the check runs:
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |
 
-The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
+The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet. `-checkpoint` with a positive interval and `-recover` with an existing checkpoint are rejected as tla-ts rejects them. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
 
 ## Examples
 

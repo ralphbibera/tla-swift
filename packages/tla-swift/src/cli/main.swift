@@ -651,15 +651,27 @@ private func reportFailure(_ message: String, status: Int32 = 255) -> Int32 {
 private func expandInputPaths(_ inputs: [String]) -> [String] {
   let globCharacters = CharacterSet(charactersIn: "*?[{")
   return inputs.flatMap { argument -> [String] in
-    guard argument.rangeOfCharacter(from: globCharacters) != nil,
-      !FileManager.default.fileExists(atPath: argument)
-    else { return [argument] }
-    var matches = glob_t()
-    defer { globfree(&matches) }
-    guard glob(argument, GLOB_BRACE, nil, &matches) == 0 else { return [] }
-    return (0..<Int(matches.gl_pathc)).compactMap { index in
-      matches.gl_pathv[index].map { String(cString: $0) }
-    }.sorted()
+    let isGlob =
+      argument.rangeOfCharacter(from: globCharacters) != nil
+      && !FileManager.default.fileExists(atPath: argument)
+    let matches: [String]
+    if isGlob {
+      var found = glob_t()
+      defer { globfree(&found) }
+      guard glob(argument, GLOB_BRACE, nil, &found) == 0 else { return [] }
+      matches = (0..<Int(found.gl_pathc)).compactMap { index in
+        found.gl_pathv[index].map { String(cString: $0) }
+      }.sorted()
+    } else {
+      matches = [argument]
+    }
+    return matches.map { path in
+      let url = URL(fileURLWithPath: path)
+      let ext = url.pathExtension
+      if ext == "cfg" { return path.dropLast(4) + ".tla" }
+      if ext == "tla" || ext == "swift" || isGlob || !ext.isEmpty { return path }
+      return path + ".tla"
+    }
   }
 }
 
@@ -849,7 +861,7 @@ private func run() -> Int32 {
     var parsed = try parseCommandLine(arguments)
     let expandedSpecs = expandInputPaths(parsed.specs)
     let eligibleSpecs = expandedSpecs.filter {
-      $0.hasSuffix(".tla") || $0.hasSuffix(".swift") || !$0.contains(".")
+      $0.hasSuffix(".tla") || $0.hasSuffix(".swift")
     }
     let specFile = eligibleSpecs.first ?? expandedSpecs.first
     let specDirectory = specFile.map {
