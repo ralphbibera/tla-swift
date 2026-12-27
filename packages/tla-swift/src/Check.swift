@@ -981,6 +981,48 @@ final class Checker {
     }
   }
 
+
+  private func swiftAsyncLabel(_ action: Action?) -> String? {
+    guard let action, let trace = options.swiftAsyncTrace else { return nil }
+    if let name = action.name, let label = trace.actionLabels[name] { return label }
+    let head = action.label.split(separator: " ").first.map(String.init)
+    if let head, let label = trace.actionLabels[head] { return label }
+    return nil
+  }
+
+  private func swiftAsyncDescription(_ state: State, trace: SwiftAsyncTrace) -> String {
+    var fields: [(String, Value)] = []
+    for (name, value) in stateFields(state) {
+      if trace.frameVariables.contains(name) || name.hasPrefix("asyncFrame_") {
+        continue
+      }
+      if case .record(let record) = value {
+        let labels = record.names
+        for (label, item) in zip(labels, record.values) {
+          fields.append(("\(name).\(label.text)", item))
+        }
+      } else {
+        fields.append((name, value))
+      }
+    }
+    for frame in trace.frames {
+      guard case .record(let record) = stateFields(state).first(where: { $0.0 == frame.variable })?.1
+      else { continue }
+      var map: [String: Value] = [:]
+      for (field, item) in zip(record.names, record.values) {
+        map[field.text] = item
+      }
+      guard case .integer(let phase)? = map["state"], phase != 0 else { continue }
+      for (field, name) in frame.locals {
+        if let value = map[field] {
+          fields.append(("\(frame.displayName) (call \(frame.callNumber)).\(name)", value))
+        }
+      }
+    }
+    let prefix = fields.count == 1 ? "" : "/\\ "
+    return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
+  }
+
   private func describeBase(_ state: State) -> String {
     let fields = stateFields(state)
     if let referenceTrace = options.referenceTrace,
@@ -2074,11 +2116,14 @@ final class Checker {
     reporter.error(Code.counterExample)
     var previousFields: [(String, Value)]?
     for (index, step) in witness.path.dropLast().enumerated() {
-      let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      let customLabel = swiftAsyncLabel(step.action)
+      let label = customLabel.map { "<\($0)>" } ?? step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let previous = index > 0 ? (witness.path[index - 1].nextState ?? entries[witness.path[index - 1].state].state) : nil
       let state = step.nextState ?? entries[step.state].state
       let text: String
-      if specification.aliasName == nil {
+      if let trace = options.swiftAsyncTrace {
+        text = swiftAsyncDescription(state, trace: trace)
+      } else if specification.aliasName == nil {
         text = describe(state, previous: previous, diff: options.diffTrace)
       } else {
         do {
@@ -2139,11 +2184,14 @@ final class Checker {
     writeTraceBinaryOutput()
     var previousFields: [(String, Value)]?
     for (index, step) in steps.enumerated() {
-      let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      let customLabel = swiftAsyncLabel(step.action)
+      let label = customLabel.map { "<\($0)>" } ?? step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let previous = index > 0 ? entries[witness.path[index - 1].state].state : nil
       let state = entries[step.state].state
       let text: String
-      if specification.aliasName == nil {
+      if let trace = options.swiftAsyncTrace {
+        text = swiftAsyncDescription(state, trace: trace)
+      } else if specification.aliasName == nil {
         text = describe(state, previous: previous, diff: options.diffTrace)
       } else {
         do {
@@ -2228,7 +2276,8 @@ final class Checker {
       if number > 0, let action = step.1 {
         replayAction(action, from: steps[number - 1].0, to: step.0)
       }
-      let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      let customLabel = swiftAsyncLabel(step.1)
+      let label = customLabel.map { "<\($0)>" } ?? step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let next = number + 1 < steps.count ? steps[number + 1].0 : step.0
       let savedLevel = evaluator.traceLevel
       let savedSessionLevel = checkSession.level
@@ -2247,7 +2296,9 @@ final class Checker {
       do {
         let text: String
         let isFinal = number + 1 == steps.count
-        if specification.aliasName == nil {
+        if let trace = options.swiftAsyncTrace {
+          text = swiftAsyncDescription(step.0, trace: trace)
+        } else if specification.aliasName == nil {
           text = describe(
             step.0, previous: previousState, diff: options.diffTrace && !isFinal)
         } else if steps.count == 1 {
