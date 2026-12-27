@@ -1823,13 +1823,14 @@ final class SwiftSourceTests: XCTestCase {
   func testRefusesUnknownDeclarationAttribute() {
     let source = """
       var count: Int = 0
-      @MainActor
+      @UnsupportedAttribute
       func increment() { count += 1 }
       """
     XCTAssertThrowsError(
       try SwiftSourceCompiler.compile(source: source, moduleName: "Attribute")
     ) { error in
-      XCTAssertTrue("\(error)".contains("attribute @MainActor is not supported"), "\(error)")
+      XCTAssertTrue(
+        "\(error)".contains("attribute @UnsupportedAttribute is not supported"), "\(error)")
       XCTAssertTrue("\(error)".hasPrefix("2:2:"), "\(error)")
     }
     let tagNamed = """
