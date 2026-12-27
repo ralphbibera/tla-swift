@@ -46,6 +46,11 @@ public struct CheckOptions {
   public var checkTypes = false
   public var clock: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
   public var sourcePath: String?
+  /// Receives progress events while a check runs through the public API.
+  public var onProgress: (@Sendable (CheckProgress) -> Void)?
+  /// Receives each line the checker prints through the public API.
+  public var onPrint: (@Sendable (String) -> Void)?
+  var outcome: CheckOutcome?
 
   public init() {}
 }
@@ -68,6 +73,7 @@ final class Checker {
   private let specification: Specification
   private let evaluator: Evaluator
   private let options: CheckOptions
+  private let outcome: CheckOutcome
   private let reporter: Reporter
   private let makeWorkerSpecification: (() throws -> Specification)?
   private(set) var isAbortedForSequential = false
@@ -105,6 +111,10 @@ final class Checker {
     checkSession = CheckSession.current
     self.specification = specification
     evaluator = specification.evaluator
+    var options = options
+    let outcome = options.outcome ?? CheckOutcome()
+    options.outcome = outcome
+    self.outcome = outcome
     self.options = options
     self.reporter = reporter
     startedAt = options.clock()
@@ -318,6 +328,72 @@ final class Checker {
     session.queue = max(0, entries.count - position)
     session.diameter = generatedCount == 0 ? 0 : level
     session.initial = initialCount
+    syncOutcome()
+  }
+
+  private func makeTraceSteps() -> [TraceStep] {
+    lastTrace.map { state, action in
+      var values: [String: TlaValue] = [:]
+      for variable in specification.module.variables {
+        if let value = state[variable] {
+          values[variable.name] = TlaValue(value)
+        }
+      }
+      let name = action.map { $0.definition?.name ?? $0.name ?? "UnnamedAction" }
+      return TraceStep(
+        action: name, label: action?.label,
+        location: action?.labelLocation ?? action?.expression.location, state: values)
+    }
+  }
+
+  private func syncOutcome() {
+    outcome.generatedStates = generatedCount
+    outcome.distinctStates = seen.count
+    outcome.queuedStates = max(0, entries.count - position)
+    outcome.depth = generatedCount == 0 ? 0 : level
+    if outcome.initialStates == nil && initialCount > 0 {
+      outcome.initialStates = InitialStates(generated: generatedCount, distinct: initialCount)
+    }
+    if !lastTrace.isEmpty {
+      outcome.trace = makeTraceSteps()
+      if let failure = outcome.failure {
+        outcome.failure = EvaluationFailure(
+          code: failure.code, message: failure.message, toolMessage: failure.toolMessage,
+          trace: outcome.trace, initialState: failure.initialState, exitCode: failure.exitCode)
+      }
+    }
+    if let onProgress = options.onProgress {
+      onProgress(
+        CheckProgress(
+          kind: .progress, generatedStates: outcome.generatedStates,
+          distinctStates: outcome.distinctStates, queuedStates: outcome.queuedStates,
+          depth: outcome.depth, violation: nil))
+    }
+  }
+
+  private func recordViolation(
+    _ status: CheckStatus, _ name: String? = nil, loopStart: Int? = nil
+  ) {
+    outcome.status = status
+    outcome.violationName = name
+    outcome.loopStart = loopStart
+    if !lastTrace.isEmpty { outcome.trace = makeTraceSteps() }
+    if let onProgress = options.onProgress {
+      let violation = outcome.violationName.map {
+        Violation(name: $0, trace: outcome.trace, loopStart: loopStart, message: nil)
+      }
+      onProgress(
+        CheckProgress(
+          kind: .violation, generatedStates: outcome.generatedStates,
+          distinctStates: outcome.distinctStates, queuedStates: outcome.queuedStates,
+          depth: outcome.depth, violation: violation))
+    }
+  }
+
+  private func recordFailure(_ code: Int, _ message: String) {
+    outcome.status = .error
+    outcome.failure = EvaluationFailure(
+      code: code, message: message, toolMessage: message, trace: makeTraceSteps())
   }
 
   /// Returns the code of the error found, or 0.
@@ -418,6 +494,7 @@ final class Checker {
       reporter.report(
         Code.initGenerated2, .none, [String(generatedCount), plural, String(entries.count)])
     }
+    outcome.initialStates = InitialStates(generated: generatedCount, distinct: initialCount)
     if live == nil {
       do {
         try specification.resolvePostconditions()
@@ -624,6 +701,7 @@ final class Checker {
         }
         guard isTrue else {
           reporter.error(Code.assumptionFalse, [location])
+          recordViolation(.assumptionViolation, "assumption")
           return Code.assumptionFalse
         }
       } catch {
@@ -753,6 +831,7 @@ final class Checker {
         }
         guard !isTrue else { continue }
         reporter.error(Code.postconditionFalse, [condition.name, location])
+        recordViolation(.postconditionViolation, condition.name)
         return Code.postconditionFalse
       } catch {
         reporter.error(
@@ -1002,6 +1081,7 @@ final class Checker {
       }
       if !hasSuccessor && options.checksDeadlock {
         reporter.error(Code.deadlockReached)
+        recordViolation(.deadlock, "deadlock")
         reportBehavior(to: index, then: nil)
         throw Stop(code: Code.deadlockReached)
       }
@@ -1089,14 +1169,17 @@ final class Checker {
     defer { checkSession.tlcLevel = previousLevel }
     for (name, action) in specification.invariants where try !holds(action, state) {
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
+      recordViolation(.invariantViolation, name)
       writeTraceExports([(state, nil)])
       lastTrace = [(state, nil)]
+      syncOutcome()
       writeTraceBinaryOutput()
       if !options.continuesAfterViolation { throw Stop(code: Code.invariantViolatedInitial) }
       continuedViolation = continuedViolation ?? Code.invariantViolatedInitial
     }
     for (name, action) in specification.impliedInitials where try !holds(action, state) {
       reporter.error(Code.propertyViolatedInitial, [name, describe(state)])
+      recordViolation(.propertyViolation, name)
       throw Stop(code: Code.propertyViolatedInitial)
     }
   }
@@ -1437,6 +1520,17 @@ final class Checker {
       getAlias: { self.graphAlias(for: state) })
   }
 
+  private func statusFor(_ code: Int) -> CheckStatus {
+    switch code {
+    case Code.invariantViolatedBehavior, Code.invariantViolatedInitial: return .invariantViolation
+    case Code.temporalPropertyViolated: return .livenessViolation
+    case Code.deadlockReached: return .deadlock
+    case Code.assumptionFalse: return .assumptionViolation
+    case Code.postconditionFalse: return .postconditionViolation
+    default: return .propertyViolation
+    }
+  }
+
   private func check(
     _ checks: [Specification.Check], _ state: State, _ next: State?, _ action: Action,
     from index: Int, violation: Int, failure: Int
@@ -1453,10 +1547,12 @@ final class Checker {
           throw Stop(code: Code.systemStackOverflow)
         }
         reporter.error(failure, [name, Self.describe(error)])
+        recordFailure(failure, Self.describe(error))
         reportBehavior(to: index, then: successor)
         try retrace(index, fallback: failure)
       }
       reporter.error(violation, [name])
+      recordViolation(statusFor(violation), name)
       reportBehavior(to: index, then: successor)
       if options.continuesAfterViolation {
         continuedViolation = continuedViolation ?? violation
@@ -1684,6 +1780,7 @@ final class Checker {
       reportTemporalWitness(witness, live, safetyLike: true)
       return Code.invariantViolatedBehavior
     }
+    recordViolation(.livenessViolation, witness.names.first, loopStart: witness.loop)
     reporter.error(Code.temporalPropertyViolated, witness.names)
     reporter.error(Code.counterExample)
     for (index, step) in witness.path.dropLast().enumerated() {
@@ -1728,6 +1825,10 @@ final class Checker {
     reporter.error(Code.counterExample)
     let steps = safetyLike ? witness.path : Array(witness.path.dropLast())
     lastTrace = steps.map { (entries[$0.state].state, $0.action) }
+    recordViolation(
+      safetyLike ? .invariantViolation : .livenessViolation, witness.names.first,
+      loopStart: witness.loop)
+    syncOutcome()
     writeTraceBinaryOutput()
     for (index, step) in steps.enumerated() {
       let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
@@ -1799,6 +1900,7 @@ final class Checker {
     if let successor { steps.append((successor.0, successor.1)) }
     replayCoverage(steps)
     lastTrace = steps
+    syncOutcome()
     if let initial = specification.initial.first?.expression,
       initial.operation != .or && initial.operation != .disjunctionList
     {
@@ -2025,6 +2127,9 @@ final class Checker {
   }
 
   private func reportSuccess() {
+    if outcome.violationName == nil && outcome.failure == nil {
+      outcome.status = .success
+    }
     reporter.report(
       Code.success, .none,
       Reporter.successParameters(
@@ -2052,6 +2157,7 @@ final class Checker {
   private func reportCoverage() {
     guard let coverage else { return }
     let report = coverage.report(variableOrder: Array(specification.module.variables.indices))
+    outcome.coverage = report
     CoverageOutputFormatter(timestamp: Reporter.timestamp).write(report, to: reporter)
   }
 
@@ -2061,6 +2167,7 @@ final class Checker {
       [String(generatedCount), String(seen.count), String(entries.count - position)])
     reporter.report(
       Code.searchDepth, .none, [String(generatedCount == 0 ? 0 : level)])
+    syncOutcome()
     if reportsOutdegree { reportOutdegree() }
   }
 }

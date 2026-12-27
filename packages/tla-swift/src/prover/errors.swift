@@ -51,12 +51,9 @@ struct TlaMethodError: Error, CustomStringConvertible {
   var description: String { message }
 }
 
-struct TlaUnsupportedError: Error, CustomStringConvertible {
-  let message: String
-
-  init(_ message: String) {
-    self.message = message
+/// The API does not support this input or operation yet.
+public final class TlaUnsupportedError: TlaError, @unchecked Sendable {
+  public override init(_ message: String, location: Location? = nil) {
+    super.init(message, location: location)
   }
-
-  var description: String { message }
 }

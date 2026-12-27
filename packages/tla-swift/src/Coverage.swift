@@ -8,7 +8,7 @@ import Foundation
 /// Reporting follows tla-ts `getCoverageReport`/`getExpressions`, including its
 /// collapsing rules for zero-count nodes and unchanged expressions.
 
-enum CoverageKind: String, CaseIterable, Equatable, Sendable {
+public enum CoverageKind: String, CaseIterable, Equatable, Sendable {
   case initial = "init"
   case next
   case invariant
@@ -33,34 +33,34 @@ enum CoverageKind: String, CaseIterable, Equatable, Sendable {
   }
 }
 
-enum CoverageVersion: Equatable, Sendable {
+public enum CoverageVersion: Equatable, Sendable {
   case current
   case v174
 }
 
-struct CoverageExpression: Equatable, Sendable {
-  let location: String
-  let depth: Int
-  let count: Int
-  let cost: Int
+public struct CoverageExpression: Equatable, Sendable {
+  public let location: String
+  public let depth: Int
+  public let count: Int
+  public let cost: Int
 }
 
-struct CoverageVariable: Equatable, Sendable {
-  let label: String
-  let distinct: Int
+public struct CoverageVariable: Equatable, Sendable {
+  public let label: String
+  public let distinct: Int
 }
 
-struct CoverageRelationReport: Equatable, Sendable {
-  let kind: CoverageKind
-  let label: String
-  let distinct: Int
-  let generated: Int
-  let expressions: [CoverageExpression]
+public struct CoverageRelationReport: Equatable, Sendable {
+  public let kind: CoverageKind
+  public let label: String
+  public let distinct: Int
+  public let generated: Int
+  public let expressions: [CoverageExpression]
 }
 
-struct CoverageReport: Equatable, Sendable {
-  let variables: [CoverageVariable]
-  let relations: [CoverageRelationReport]
+public struct CoverageReport: Equatable, Sendable {
+  public let variables: [CoverageVariable]
+  public let relations: [CoverageRelationReport]
 }
 
 struct CoverageMessage: Equatable, Sendable {

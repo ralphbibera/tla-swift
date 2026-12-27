@@ -1,0 +1,91 @@
+import XCTest
+@testable import TLA
+
+final class APITests: XCTestCase {
+  private let counterSource = """
+    ---- MODULE CounterApi ----
+    EXTENDS Naturals
+    VARIABLES count
+    Init == count = 0
+    Next == count' = count + 1
+    Small == count < 3
+    ====
+    """
+  private let counterConfig = """
+    INIT Init
+    NEXT Next
+    INVARIANT Small
+    CHECK_DEADLOCK FALSE
+    """
+
+  func testCompileAndCheckReturnsViolationData() throws {
+    let spec = try TLA.compile(
+      source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
+    XCTAssertEqual(spec.name, "CounterApi")
+    let result = TLA.check(spec)
+    XCTAssertEqual(result.status, .invariantViolation)
+    XCTAssertEqual(result.violation?.name, "Small")
+    XCTAssertEqual(result.generatedStates, 4)
+    XCTAssertEqual(result.distinctStates, 4)
+    XCTAssertEqual(result.depth, 4)
+    let trace = result.violation?.trace ?? []
+    XCTAssertEqual(trace.count, 4)
+    XCTAssertNil(trace.first?.action)
+    XCTAssertEqual(trace.first?.state["count"], TlaValue(text: "0"))
+    XCTAssertEqual(trace.last?.state["count"], TlaValue(text: "3"))
+    XCTAssertTrue(trace.dropFirst().allSatisfy { $0.action == "Next" })
+  }
+
+  func testCompileAndCheckSwiftFile() throws {
+    let source = """
+      var count: Int = 0
+
+      /// @always
+      func small() -> Bool {
+        return count < 3
+      }
+
+      func increment() {
+        if count >= 3 { return }
+        count += 1
+      }
+      """
+    let spec = try TLA.compile(source: source, fileName: "counter.swift")
+    let result = TLA.check(spec)
+    XCTAssertEqual(result.status, .invariantViolation)
+    XCTAssertEqual(result.violation?.name, "small")
+    XCTAssertFalse(result.violation?.trace.isEmpty ?? true)
+  }
+
+  func testCoverageIsReturnedWhenRequested() throws {
+    let spec = try TLA.compile(
+      source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
+    var options = CheckOptions()
+    options.coverage = 0
+    let result = TLA.check(spec, options: options)
+    XCTAssertNotNil(result.coverage)
+  }
+
+  func testEightChecksRunConcurrently() throws {
+    let spec = try TLA.compile(
+      source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
+    let lock = NSLock()
+    var results: [CheckResult] = []
+    let group = DispatchGroup()
+    for _ in 0..<8 {
+      group.enter()
+      DispatchQueue.global().async {
+        let result = TLA.check(spec)
+        lock.lock()
+        results.append(result)
+        lock.unlock()
+        group.leave()
+      }
+    }
+    XCTAssertEqual(group.wait(timeout: .now() + 60), .success)
+    XCTAssertEqual(results.count, 8)
+    XCTAssertTrue(results.allSatisfy { $0.status == .invariantViolation })
+    XCTAssertTrue(results.allSatisfy { $0.violation?.name == "Small" })
+    XCTAssertTrue(results.allSatisfy { $0.distinctStates == 4 })
+  }
+}

@@ -15,7 +15,7 @@ final class SmtRewriteTests: XCTestCase {
     SmtMode(isOmitted: false, polarity: .neither, at: nil, depth: 0)
   }
   private func encodeText(_ expression: Expr, _ encoder: SmtEncoder) throws -> String {
-    try TLA.encodeBool(encoder, expression, createBaseEnv([]), mode())
+    try encodeBool(encoder, expression, createBaseEnv([]), mode())
   }
 
   func testBasicEncodings() throws {
