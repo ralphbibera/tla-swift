@@ -1012,7 +1012,6 @@ final class Evaluator {
       let domains = try expression.bounds.map {
         try evaluate($0.domain!, context, state, next, control)
       }
-      for domain in domains { try domain.normalizeDeeply() }
       let lambda = LambdaFunction(
         bounds: expression.bounds, domains: domains,
         closure: Closure(self, arguments[0], context, state, next, control),

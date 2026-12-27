@@ -114,8 +114,9 @@ extension Value {
     if case .filtered = other { _ = try other.convertToCachedSet() }
     if try isEmptySet() {
       guard other.isEnumerable else { throw try Value.set(try convertToCachedSet()).equalityError(other) }
+      if try other.isEmptySet() { return true }
       _ = try other.convertToCachedSet()
-      return try other.isEmptySet()
+      return false
     }
     if other.isEnumerable, try other.isEmptySet() {
       _ = try normalizedForComparison()

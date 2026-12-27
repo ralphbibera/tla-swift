@@ -323,9 +323,10 @@ final class LambdaFunction {
         }
         result = FunctionValue(
           domain: arguments, values: try arguments.map { try evaluateBase($0) },
-          isNormalized: true)
+          isNormalized: false)
       }
     }
+    try result.normalize()
     var updated = Value.function(result)
     for update in updates { updated = try updated.updating(update) }
     guard case .function(let function) = updated else { return result }
@@ -608,8 +609,12 @@ extension Value {
       try function.normalize()
       return function.domainValue
     case .lambda(let lambda):
-      if lambda.domain.isReducible { _ = try lambda.convert() }
-      return lambda.domain
+      if lambda.bounds.allSatisfy({ !$0.isTuple }), lambda.domain.isReducible {
+        _ = try lambda.convert()
+      }
+      let domain = lambda.domain
+      if case .set(let set) = domain { try set.normalize() }
+      return domain
     default:
       throw EvaluationError(
         "Attempted to apply the operator DOMAIN to a non-function\n(\(kindDescription))")

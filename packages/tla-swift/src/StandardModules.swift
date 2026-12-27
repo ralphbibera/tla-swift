@@ -265,7 +265,6 @@ enum StandardModules {
         TupleValue(try sequence($0[0], Code.moduleEvaluating, "Append(s, v)") + [$0[1]]))
     },
     "\\o": value("Concat", 2) { arguments in
-      try arguments[1].normalizeDeeply()
       if case .string(let left) = arguments[0] {
         guard case .string(let right) = arguments[1] else {
           throw EvaluationError.module(

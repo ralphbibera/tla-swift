@@ -480,6 +480,7 @@ extension Value {
         throw error.prependingFingerprint(set.source)
       }
     case .recordSet(let set):
+      if try set.values.contains(where: { try $0.isEmptySet() }) { return 0 }
       var total = 1
       for value in set.values {
         let component = try value.size()
@@ -493,6 +494,7 @@ extension Value {
       }
       return total
     case .tupleSet(let set):
+      if try set.sets.contains(where: { try $0.isEmptySet() }) { return 0 }
       var total = 1
       for value in set.sets {
         let component = try value.size()
@@ -546,6 +548,7 @@ extension Value {
       try set.normalize()
       return Int64(set.elements.count)
     case .tupleSet(let set):
+      if try set.sets.contains(where: { try $0.isEmptySet() }) { return 0 }
       var total: Int64 = 1
       for base in set.sets {
         let size = try base.cardinality64()
@@ -555,6 +558,7 @@ extension Value {
       }
       return total
     case .recordSet(let set):
+      if try set.values.contains(where: { try $0.isEmptySet() }) { return 0 }
       var total: Int64 = 1
       for base in set.values {
         let size = try base.cardinality64()
@@ -565,6 +569,8 @@ extension Value {
       return total
     case .functionSet(let set):
       do {
+        if try set.domain.isEmptySet() { return 1 }
+        if try set.range.isEmptySet() { return 0 }
         let domainSize = try set.domain.cardinality64()
         let rangeSize = try set.range.cardinality64()
         var total: Int64 = 1
@@ -741,7 +747,6 @@ extension Value {
   func isEmptySet() throws -> Bool {
     switch self {
     case .set(let set):
-      try set.normalize()
       return set.elements.isEmpty
     case .interval(let interval): return interval.isEmpty
     case .functionSet(let set):

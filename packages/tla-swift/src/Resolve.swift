@@ -1536,26 +1536,6 @@ final class Resolver {
     case .except: return try resolveExcept(expression)
     case .functionApply:
       for argument in expression.arguments { try resolve(argument) }
-      if let function = expression.arguments.first, let symbol = function.symbol,
-        let definition = symbol.definition, definition.isFunctionDefinition
-      {
-        let expected = definition.body.bounds.reduce(0) {
-          $0 + $1.symbols.count
-        }
-        let supplied: Int
-        if expression.arguments.count > 1 {
-          let argument = expression.arguments[1]
-          supplied = argument.operation == .tuple ? argument.arguments.count : 1
-        } else {
-          supplied = 0
-        }
-        if expected != supplied {
-          throw SemanticError(
-            message:
-              "Function '\(symbol.name)' is defined with \(expected) parameters, but is applied to \(supplied) arguments.",
-            location: expression.location)
-        }
-      }
       return
     default: break
     }
