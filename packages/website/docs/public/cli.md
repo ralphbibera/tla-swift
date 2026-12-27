@@ -12,6 +12,16 @@ Options may appear before or after the file argument. To print help, use `-h` or
 
 The command takes one input file. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
 
+## Comparing two functions
+
+```sh
+tla same <file>:<function> <file>:<function>
+```
+
+`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (currently from an exhaustive `Bool` domain or an SMT solver for integer and Bool expressions with `if` and local `let`). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. Every integer literal in the functions and one below and above it are also tried. Overflow is a trap, so two functions are the same only if they trap on the same inputs.
+
+Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a refusal (`cannot tell`), and 255 for a malformed reference or a missing function.
+
 ## File arguments
 
 | Argument | What is checked |

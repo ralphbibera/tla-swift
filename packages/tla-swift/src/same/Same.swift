@@ -30,6 +30,13 @@ private enum SameValue: Equatable {
   case void
 }
 
+private struct SameTrap: Error {}
+
+private enum SameOutcome: Equatable {
+  case value(SameValue)
+  case trap
+}
+
 private enum SameFunctionKind {
   case int
   case bool
@@ -38,12 +45,27 @@ private enum SameFunctionKind {
 
 private enum SameResult {
   case same
-  case different(given: String, left: SameValue, right: SameValue)
+  case different(given: String, left: SameOutcome, right: SameOutcome)
   case cannotTell(String)
+}
+
+private final class SameOutputBox: @unchecked Sendable {
+  var output: SameCommandOutput?
 }
 
 public enum SameCommand {
   public static func run(arguments: [String]) -> SameCommandOutput {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = SameOutputBox()
+    Task.detached {
+      box.output = await runAsync(arguments: arguments)
+      semaphore.signal()
+    }
+    semaphore.wait()
+    return box.output!
+  }
+
+  private static func runAsync(arguments: [String]) async -> SameCommandOutput {
     do {
       guard arguments.count == 2, !arguments.contains(where: { $0.hasPrefix("-") }) else {
         throw SameCommandError(
@@ -56,17 +78,18 @@ public enum SameCommand {
       let hasOwnNames = left.name != right.name
       let leftLabel = hasOwnNames ? left.name : left.input
       let rightLabel = hasOwnNames ? right.name : right.input
-      let result = try compare(left: left, right: right, leftLabel: leftLabel, rightLabel: rightLabel)
+      let result = try await compare(
+        left: left, right: right, leftLabel: leftLabel, rightLabel: rightLabel)
       switch result {
       case .same:
         return SameCommandOutput(
           stdout: "same: \(leftLabel) and \(rightLabel) do the same for every input\n",
           stderr: "", status: 0)
-      case .different(let given, let leftValue, let rightValue):
+      case .different(let given, let leftOutcome, let rightOutcome):
         let stdout = [
           "different: \(leftLabel) and \(rightLabel) differ for (\(given))",
-          "  \(leftLabel) returns \(format(leftValue))",
-          "  \(rightLabel) returns \(format(rightValue))",
+          "  \(leftLabel) \(describe(leftOutcome))",
+          "  \(rightLabel) \(describe(rightOutcome))",
         ].joined(separator: "\n") + "\n"
         return SameCommandOutput(stdout: stdout, stderr: "", status: 12)
       case .cannotTell(let message):
@@ -78,6 +101,13 @@ public enum SameCommand {
     } catch {
       return SameCommandOutput(
         stdout: "", stderr: "TlaTypeScriptError: \(error)\n", status: 255)
+    }
+  }
+
+  private static func describe(_ outcome: SameOutcome) -> String {
+    switch outcome {
+    case .value(let value): return "returns \(format(value))"
+    case .trap: return "traps"
     }
   }
 
@@ -125,7 +155,7 @@ public enum SameCommand {
 
   private static func compare(
     left: SameReference, right: SameReference, leftLabel: String, rightLabel: String
-  ) throws -> SameResult {
+  ) async throws -> SameResult {
     let subject = "tla-swift can't compare \(leftLabel) and \(rightLabel)"
     do {
       let leftSource = try readSource(left.path)
@@ -140,14 +170,17 @@ public enum SameCommand {
         return .cannotTell(
           "\(subject): \(leftLabel) takes \(leftFunction.parameters.count) parameters and \(rightLabel) takes \(rightFunction.parameters.count)")
       }
+      let literals = integerLiterals(in: leftFunction) + integerLiterals(in: rightFunction)
       var domains: [[SameValue]] = []
+      var types: [SwiftSourceType] = []
       for (index, parameter) in leftFunction.parameters.enumerated() {
         let other = rightFunction.parameters[index]
         if parameter.type != other.type {
           return .cannotTell("\(subject): they take different types for \(parameter.name)")
         }
+        types.append(parameter.type)
         let sameKind = try parameterKind(parameter.type, role: "an argument")
-        domains.append(domainValues(for: sameKind))
+        domains.append(domainValues(for: sameKind, integerLiterals: literals))
       }
       let leftReturn = try returnKind(leftFunction)
       let rightReturn = try returnKind(rightFunction)
@@ -163,17 +196,177 @@ public enum SameCommand {
         inputs = inputs.flatMap { prefix in domain.map { prefix + [$0] } }
       }
       for input in inputs {
-        let leftValue = try evaluateFunction(leftFunction, program: leftProgram, arguments: input)
-        let rightValue = try evaluateFunction(
+        let leftOutcome = try evaluateFunction(
+          leftFunction, program: leftProgram, arguments: input)
+        let rightOutcome = try evaluateFunction(
           rightFunction, program: rightProgram, arguments: input)
-        if leftValue != rightValue {
-          return .different(given: input.map(format).joined(separator: ", "), left: leftValue, right: rightValue)
+        if leftOutcome != rightOutcome {
+          return .different(
+            given: input.map(format).joined(separator: ", "), left: leftOutcome,
+            right: rightOutcome)
         }
       }
-      return .same
+
+      let isComplete = types.allSatisfy { type in
+        if case .bool = type { return true }
+        return false
+      }
+      if isComplete { return .same }
+
+      let proof = await SameProof.compare(
+        leftProgram: leftProgram, rightProgram: rightProgram,
+        leftFunction: leftFunction, rightFunction: rightFunction)
+      switch proof {
+      case .same:
+        return .same
+      case .different(let values):
+        let input = values.map { value -> SameValue in
+          switch value {
+          case .int(let number): return .int(Int32(truncatingIfNeeded: number))
+          case .bool(let flag): return .bool(flag)
+          }
+        }
+        let leftOutcome = try evaluateFunction(
+          leftFunction, program: leftProgram, arguments: input)
+        let rightOutcome = try evaluateFunction(
+          rightFunction, program: rightProgram, arguments: input)
+        if leftOutcome != rightOutcome {
+          return .different(
+            given: input.map(format).joined(separator: ", "), left: leftOutcome,
+            right: rightOutcome)
+        }
+        return .cannotTell(
+          "\(subject): the solver found \(input.map(format).joined(separator: ", ")) but both functions do the same there")
+      case .cannotTell(let reason):
+        let noDifference = "no difference was found for \(testedDescription(types: types))"
+        return .cannotTell(
+          "tla-swift can't tell whether \(leftLabel) and \(rightLabel) are the same: \(noDifference), but that is not every input; \(reason)")
+      }
     } catch let error as CannotTell {
       return .cannotTell("\(subject): \(error.message)")
     }
+  }
+
+  private static func testedDescription(types: [SwiftSourceType]) -> String {
+    var parts: [String] = []
+    if types.contains(where: { if case .int = $0 { return true }; return false }) {
+      parts.append("Int from -3 to 3")
+    }
+    if types.contains(where: { if case .string = $0 { return true }; return false }) {
+      parts.append("String in \"\", \"a\", and \"b\"")
+    }
+    if types.contains(where: { if case .bool = $0 { return true }; return false }) {
+      parts.append("Bool")
+    }
+    return parts.isEmpty ? "the inputs" : parts.joined(separator: ", ")
+  }
+
+  private static func integerLiterals(in function: SwiftSourceFunction) -> [Int32] {
+    var found: [Int32] = []
+    func expression(_ value: SwiftSourceExpr) {
+      switch value {
+      case .integer(let number): found.append(number)
+      case .not(let inner), .negate(let inner): expression(inner)
+      case .binary(_, let lhs, let rhs):
+        expression(lhs)
+        expression(rhs)
+      case .choose(let condition, let then, let otherwise):
+        expression(condition)
+        expression(then)
+        expression(otherwise)
+      case .call(_, let arguments):
+        for argument in arguments { expression(argument.value) }
+      case .member(let base, _): expression(base)
+      case .update(let base, _, let value):
+        expression(base)
+        expression(value)
+      case .methodCall(let base, _, let arguments):
+        expression(base)
+        for argument in arguments { expression(argument.value) }
+      case .subscriptAccess(let base, let index):
+        expression(base)
+        expression(index)
+      case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
+        for element in elements { expression(element) }
+      case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+        for entry in entries {
+          expression(entry.key)
+          expression(entry.value)
+        }
+      case .tuple(let elements):
+        for element in elements { expression(element) }
+      case .record(let fields):
+        for field in fields { expression(field.value) }
+      case .collectionCount(let base, _), .collectionIsEmpty(let base, _), .arrayHead(let base),
+        .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base):
+        expression(base)
+      case .arrayAppend(let base, let value), .setInsert(let base, let value),
+        .setRemove(let base, let value), .arrayContains(let base, let value),
+        .setContains(let base, let value):
+        expression(base)
+        expression(value)
+      case .arrayUpdate(let base, let index, let value):
+        expression(base)
+        expression(index)
+        expression(value)
+      case .dictionaryUpdate(let base, let key, let value):
+        expression(base)
+        expression(key)
+        expression(value)
+      case .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+        break
+      }
+    }
+    func statements(_ list: [SwiftSourceStatement]) {
+      for statement in list {
+        switch statement {
+        case .bind(_, _, let value, _, _):
+          expression(value)
+        case .assign(_, _, let value, _, _),
+          .assignPath(_, _, _, let value, _, _),
+          .assignSubscript(_, _, _, let value, _, _):
+          expression(value)
+        case .methodStatement(_, _, let arguments, _, _):
+          for argument in arguments { expression(argument.value) }
+        case .fieldMethodStatement(_, _, _, let arguments, _, _):
+          for argument in arguments { expression(argument.value) }
+        case .throwStatement(let value, _, _):
+          expression(value)
+        case .tryCatch(let tryBody, let catchBody, _, _):
+          statements(tryBody)
+          statements(catchBody)
+        case .branch(let condition, let then, let otherwise, _, _):
+          expression(condition)
+          statements(then)
+          statements(otherwise)
+        case .optionalBranch(_, let value, let then, let otherwise, _, _):
+          expression(value)
+          statements(then)
+          statements(otherwise)
+        case .guardCondition(let condition, _, _):
+          expression(condition)
+        case .guardOptionalBind(_, let value, _, _):
+          expression(value)
+        case .switchStatement(let value, let cases, _, _):
+          expression(value)
+          for branch in cases { statements(branch.body) }
+        case .block(let inner):
+          statements(inner)
+        case .forLoop(_, let lower, let upper, _, let body, _, _):
+          expression(lower)
+          expression(upper)
+          statements(body)
+        case .returnVoid:
+          break
+        case .returnExpression(let value, _, _):
+          expression(value)
+        case .call(_, let arguments, _, _):
+          for argument in arguments { expression(argument.value) }
+        }
+      }
+    }
+    statements(function.body)
+    return found
   }
 
   private static func findFunctionIn(
@@ -206,9 +399,23 @@ public enum SameCommand {
     return try parameterKind(type, role: "a return value")
   }
 
-  private static func domainValues(for kind: SameFunctionKind) -> [SameValue] {
+  private static func domainValues(
+    for kind: SameFunctionKind, integerLiterals: [Int32]
+  ) -> [SameValue] {
     switch kind {
-    case .int: return (-3...3).map { .int(Int32($0)) }
+    case .int:
+      var values: [Int32] = Array(-3...3)
+      var seen = Set(values)
+      var extras = Set<Int32>([Int32.min, Int32.max])
+      for literal in integerLiterals {
+        if let lower = Int32(exactly: Int64(literal) - 1) { extras.insert(lower) }
+        extras.insert(literal)
+        if let upper = Int32(exactly: Int64(literal) + 1) { extras.insert(upper) }
+      }
+      for value in extras.sorted() where seen.insert(value).inserted {
+        values.append(value)
+      }
+      return values.map { .int($0) }
     case .bool: return [.bool(true), .bool(false)]
     case .string: return ["", "a", "b"].map { .string($0) }
     }
@@ -216,13 +423,18 @@ public enum SameCommand {
 
   private static func evaluateFunction(
     _ function: SwiftSourceFunction, program: SwiftSourceProgram, arguments: [SameValue]
-  ) throws -> SameValue {
+  ) throws -> SameOutcome {
     var environment: [String: SameValue] = [:]
     for (index, parameter) in function.parameters.enumerated() {
       environment[parameter.name] = arguments[index]
     }
     let evaluator = SameEvaluator(program: program)
-    return try evaluator.execute(function.body, environment: environment, stack: [function.name])
+    do {
+      return .value(
+        try evaluator.execute(function.body, environment: environment, stack: [function.name]))
+    } catch is SameTrap {
+      return .trap
+    }
   }
 
   private static func format(_ value: SameValue) -> String {
@@ -480,7 +692,7 @@ private struct SameEvaluator {
       guard case .int(let number) = evaluated else {
         throw CannotTell("it doesn't model a negation that is not an Int")
       }
-      if number == Int32.min { throw CannotTell("it doesn't model an integer overflow") }
+      if number == Int32.min { throw SameTrap() }
       return .int(-number)
     case .binary(let operation, let lhs, let rhs):
       return try evaluateBinary(operation, lhs, rhs, environment: environment, stack: stack)
@@ -575,7 +787,7 @@ private struct SameEvaluator {
     case "*": result = lhs.multipliedReportingOverflow(by: rhs)
     default: return nil
     }
-    if result.overflow { throw CannotTell("it doesn't model an integer overflow") }
+    if result.overflow { throw SameTrap() }
     return .int(result.partialValue)
   }
 
