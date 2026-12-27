@@ -56,8 +56,19 @@ final class Specification {
         grouped[item.name] = (location, found)
       }
     }
+    func references(_ expression: Expression, _ name: String, _ depth: Int = 0) -> Bool {
+      if expression.symbol?.name == name || expression.parts.first?.name == name { return true }
+      if depth < 4, let definition = expression.symbol?.definition,
+        references(definition.body, name, depth + 1)
+      {
+        return true
+      }
+      return expression.arguments.contains { references($0, name, depth) }
+    }
     return grouped.compactMap { name, entry in
-      guard entry.signatures.sorted() == fairness, name != specification.name else { return nil }
+      guard entry.signatures.sorted() == fairness, name != specification.name,
+        references(specification.body, name)
+      else { return nil }
       return (name, entry.location, specification.name, specification.location)
     }.sorted { $0.name < $1.name }
   }

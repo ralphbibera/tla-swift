@@ -1184,8 +1184,13 @@ final class Checker {
               index, states: entries.map(\.state), fingerprints: entries.map(\.fingerprint),
               levels: entries.map(\.level), transitions: transitions)
           } catch let evaluation as EvaluationError {
-            reporter.error(Code.initialState, ["", describe(state)])
-            reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+            if evaluation.code == Code.general {
+              reporter.error(
+                Code.initialState, [evaluation.message, describe(state)])
+            } else {
+              reporter.error(Code.initialState, ["", describe(state)])
+              reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+            }
             level = 1
             let exitCode =
               evaluation.code == Code.configUndefinedOrNoOperator ? evaluation.code : 255
