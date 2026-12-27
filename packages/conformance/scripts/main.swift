@@ -1,7 +1,7 @@
 import Foundation
 
 let usage =
-  "Usage: conformance [--tla PATH] [--filter TEXT] [--limit N] [--timeout SECONDS] [--jobs N] [--shard I/N] [FILE|DIRECTORY ...]"
+  "Usage: conformance [--tla PATH] [--filter TEXT] [--list FILE] [--limit N] [--timeout SECONDS] [--jobs N] [--shard I/N] [FILE|DIRECTORY ...]"
 
 struct Shard: Equatable {
   let index: Int
@@ -24,6 +24,7 @@ struct Shard: Equatable {
 struct Options: @unchecked Sendable {
   var executable = URL(fileURLWithPath: ".build/debug/tla")
   var filter = ""
+  var listPath: URL?
   var limit = Int.max
   var timeout = 30
   var jobs = ProcessInfo.processInfo.activeProcessorCount
@@ -46,6 +47,7 @@ struct Options: @unchecked Sendable {
         print(usage)
         exit(0)
       case "--filter": filter = try value()
+      case "--list": listPath = URL(fileURLWithPath: try value())
       case "--tla": executable = URL(fileURLWithPath: try value())
       case "--limit": limit = try positive()
       case "--timeout": timeout = try positive()
@@ -209,7 +211,19 @@ func outcome(for job: ReplayJob, options: Options) -> String {
 
 do {
   let options = try Options()
-  let allFiles = try options.roots.flatMap(options.files).sorted { $0.path < $1.path }
+  var allFiles = try options.roots.flatMap(options.files).sorted { $0.path < $1.path }
+  if let listPath = options.listPath {
+    let entries = try String(contentsOf: listPath, encoding: .utf8)
+      .components(separatedBy: .newlines)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+    let byName = Dictionary(grouping: entries, by: { URL(fileURLWithPath: $0).lastPathComponent })
+    allFiles = allFiles.filter { file in
+      byName[file.lastPathComponent]?.contains(where: {
+        file.path == $0 || file.path.hasSuffix("/" + $0)
+      }) == true
+    }
+  }
   let tlapmFiles = allFiles.filter { $0.path.contains("/tlapm/") }
   let tlcFiles = allFiles.filter { !$0.path.contains("/tlapm/") }
   var tlapmPassed = 0

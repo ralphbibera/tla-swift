@@ -36,6 +36,23 @@ remote_moved() {
     "$log"
 }
 
+last_tested=
+run_regression() {
+  tree=$(git rev-parse 'HEAD^{tree}') || return 1
+  if [ "$tree" = "$last_tested" ]; then
+    return 0
+  fi
+  echo "push: building and checking regression sample" >&2
+  if ! swift build --build-tests >"$log" 2>&1; then
+    cat "$log" >&2
+    fail "swift build --build-tests failed before regression check"
+  fi
+  if ! sh scripts/regression.sh; then
+    fail "regression guard found fixtures that no longer pass"
+  fi
+  last_tested=$tree
+}
+
 attempt=1
 while [ "$attempt" -le 15 ]; do
   if ! git fetch origin main >"$log" 2>&1; then
@@ -51,6 +68,7 @@ while [ "$attempt" -le 15 ]; do
     git rebase --abort >/dev/null 2>&1 || true
     fail "could not rebase on origin/main"
   fi
+  run_regression || exit 1
   if git push origin HEAD:main >"$log" 2>&1; then
     grep 'push check' "$log" || true
     echo "push: pushed HEAD to main on attempt $attempt"

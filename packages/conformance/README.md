@@ -12,9 +12,10 @@ The default input is `packages/conformance/test/tlc`. The four included fixtures
 are an unchanged smoke subset of the `tla-ts` TLC recordings (see the root
 `LICENSE`), not a full compatibility benchmark. Pass files or directories
 to replay additional trusted fixtures. `--filter` matches a path substring;
-`--limit` counts contexts, not files. `--shard I/N` keeps every Nth context
-after sorting paths, so an N-way run covers every context once. The default
-timeout is 30 seconds per run.
+`--limit` counts contexts, not files. `--list FILE` keeps only fixtures whose
+path ends with a line in FILE. `--shard I/N` keeps every Nth context after
+sorting paths, so an N-way run covers every context once. The default timeout
+is 30 seconds per run.
 
 Each context runs in a fresh temporary directory with the recording removed,
 the header retained for source positions, and a generated `.cfg`. The runner
