@@ -1208,4 +1208,46 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("Invariant Inv is violated."), output)
   }
 
+  func testExceptAtPrimeThroughLet() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLES x, checks
+      Init == x = FALSE /\\ checks = TRUE
+      Step(c) == x' = ~x /\\ checks' = c
+      Next == Step([<<x>> EXCEPT ![1] = LET a == @ IN a'] = <<x'>>)
+      Inv == checks
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 0, output)
+  }
+
+  func testConfiguredViewReplacementIsUsed() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x < 2 /\\ x' = x + 1
+      Inv == x < 2
+      View == x
+      View2 == 0
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M",
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\nCHECK_DEADLOCK FALSE\nCONSTANT View <- [M] View2",
+      options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 0, output)
+  }
+
 }

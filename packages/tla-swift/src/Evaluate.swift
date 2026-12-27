@@ -997,9 +997,38 @@ final class Evaluator {
     case .except:
       do {
         var result = try value(0)
-        func hasAt(_ expression: Expression) -> Bool {
+        func hasAt(_ expression: Expression, _ visited: Set<ObjectIdentifier>) -> Bool {
+          var visited = visited
+          guard visited.insert(ObjectIdentifier(expression)).inserted else { return false }
           if expression.operation == .at { return true }
-          return expression.arguments.contains(where: hasAt)
+          if expression.arguments.contains(where: { hasAt($0, visited) }) { return true }
+          if expression.updates.contains(where: {
+            $0.path.contains(where: { hasAt($0, visited) }) || hasAt($0.value, visited)
+          }) { return true }
+          if expression.bounds.contains(where: {
+            $0.domain.map { hasAt($0, visited) } ?? false
+          }) { return true }
+          if let other = expression.other, hasAt(other, visited) { return true }
+          for symbol in expression.definedSymbols {
+            if let body = symbol.definition?.body, hasAt(body, visited) { return true }
+          }
+          for substitution in expression.substitutions {
+            if hasAt(substitution.expression, visited) { return true }
+          }
+          return false
+        }
+        func hasActionAt(_ expression: Expression) -> Bool {
+          if expression.operation == .at || expression.operation == .prime
+            || expression.operation == .unchanged
+          {
+            return true
+          }
+          if expression.arguments.contains(where: hasActionAt) { return true }
+          if expression.updates.contains(where: { hasActionAt($0.value) }) { return true }
+          for symbol in expression.definedSymbols {
+            if let body = symbol.definition?.body, hasActionAt(body) { return true }
+          }
+          return false
         }
         func exceptAtExpression(_ position: Int) -> Expression {
           var base: Expression
@@ -1025,7 +1054,7 @@ final class Evaluator {
             continue
           }
           let binding: Binding =
-            hasAt(update.value)
+            hasAt(update.value, []) && hasActionAt(update.value)
             ? .lazy(LazyValue(exceptAtExpression(position), context, isCachable: false))
             : .value(base)
           let replacement = try evaluate(

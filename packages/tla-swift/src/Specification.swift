@@ -625,6 +625,8 @@ final class Specification {
         ![.numeral, .decimal, .string].contains(definition.body.operation)
       {
         throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
+      } else if case .symbol(let target) = symbol.replacement {
+        view = target.definition
       } else {
         view = symbol.definition
       }
