@@ -173,6 +173,7 @@ private struct ParsedCommandLine {
   var traceSpecDisabled = false
   var traceBinaryDisabled = false
   var recoverDirectory: String?
+  var isCheckpointRequested = false
   var workers: Int?
   var dfidDepth: Int32?
   var coverage: Int32?
@@ -368,7 +369,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     case "-checkpoint":
       guard let text = take() else { throw reject("Error: checkpoint interval required.") }
       if let error = intervalFlag("checkpoint", "", "Error: An integer for checkpoint interval is required.", {
-        _ = $0
+        state.isCheckpointRequested = $0 > 0
       })(text) { throw error }
     case "-fp":
       guard let text = take() else { throw reject("Error: expect an integer for -fp option.") }
@@ -761,6 +762,20 @@ private func run() -> Int32 {
         "Error: -config applies to one specification, but several were given.",
         status: 1, isTool: parsed.isTool)
     }
+    let reporter = makeReporter(parsed)
+    if let recover = parsed.recoverDirectory {
+      let checkpoint = recover + "/vars.chkpt"
+      if !FileManager.default.fileExists(atPath: checkpoint) {
+        reporter.generalError(
+          "The directory \(recover) holds no checkpoint to recover from.")
+        return 255
+      }
+      return reportFailure(
+        "tla-swift can't recover a model check from the checkpoint in \(recover).")
+    }
+    if parsed.isCheckpointRequested {
+      return reportFailure("tla-swift doesn't write checkpoints.")
+    }
     if specs.count > 1 && specs.allSatisfy({ $0.hasSuffix(".swift") }) {
       return checkSwiftFiles(specs, options: parsed.options, parsed: parsed)
     }
@@ -824,15 +839,6 @@ private func run() -> Int32 {
         commandLineFail(
           "Error: Given file name \(dumpPath) for dumping states invalid.", status: 1,
           isTool: parsed.isTool)
-      }
-    }
-    let reporter = makeReporter(parsed)
-    if let recover = parsed.recoverDirectory {
-      let checkpoint = recover + "/vars.chkpt"
-      if !FileManager.default.fileExists(atPath: checkpoint) {
-        reporter.generalError(
-          "The directory \(recover) holds no checkpoint to recover from.")
-        return 255
       }
     }
     if spec.hasSuffix(".swift") {
