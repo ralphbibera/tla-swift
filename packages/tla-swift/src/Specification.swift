@@ -275,6 +275,60 @@ final class Specification {
     return visit(expression, context)
   }
 
+  private func hasLevelParameters(_ expression: Expression, _ context: Context?) -> Bool {
+    var visited: Set<Symbol> = []
+    func visit(_ expression: Expression, _ context: Context?) -> Bool {
+      switch expression.operation {
+      case .always, .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness,
+        .temporalExists, .temporalForall, .prime, .unchanged, .enabled, .squareAction,
+        .angleAction, .compose:
+        return false
+      case .substitution:
+        if expression.substitutions.contains(where: { $0.symbol.kind == .constant }) {
+          return true
+        }
+        return visit(
+          expression.arguments[0], evaluator.bindSubstitutions(expression, context))
+      default: break
+      }
+      if let symbol = expression.symbol {
+        if symbol.kind == .variable || symbol.kind == .constant { return true }
+        switch evaluator.lookup(symbol, context) {
+        case .lazy(let lazy):
+          if visit(lazy.expression, lazy.context) { return true }
+        case .symbol(let found):
+          if found.kind == .variable || found.kind == .constant { return true }
+          if let definition = found.definition, visited.insert(found).inserted {
+            let nested = visit(
+              definition.body,
+              evaluator.bindParameters(definition, expression.arguments, context))
+            visited.remove(found)
+            if nested { return true }
+          }
+        case .value:
+          break
+        case nil:
+          if symbol.kind == .variable || symbol.kind == .constant { return true }
+        }
+      }
+      for argument in expression.arguments {
+        if visit(argument, context) { return true }
+      }
+      for bound in expression.bounds {
+        if let domain = bound.domain, visit(domain, context) { return true }
+      }
+      if let other = expression.other, visit(other, context) { return true }
+      for update in expression.updates {
+        for key in update.path {
+          if visit(key, context) { return true }
+        }
+        if visit(update.value, context) { return true }
+      }
+      return false
+    }
+    return visit(expression, context)
+  }
+
   private func requireNamed(_ name: String, _ kind: String) throws -> Symbol {
     guard let symbol = symbols[name] else {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
@@ -362,7 +416,10 @@ final class Specification {
         throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
       }
       guard getLevel(definition.body, nil) <= .state else {
-        throw ConfigError(Code.invariantViolatedLevel, name, "")
+        let note = hasLevelParameters(definition.body, nil)
+          ? "\nNote that a bug can cause TLC to incorrectly report this error.\nIf you believe your TLA+ or PlusCal specification to be correct,\nplease check if this bug described in LevelNode.java starting at line 590ff affects you."
+          : ""
+        throw ConfigError(Code.invariantViolatedLevel, name, note)
       }
       invariants.append((name, Action(definition.body, nil, definition)))
     }
