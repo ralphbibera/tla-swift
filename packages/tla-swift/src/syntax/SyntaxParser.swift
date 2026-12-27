@@ -1215,7 +1215,7 @@ final class SyntaxParser {
       return result
     }
     let isStep = token.kind == .step && isStepReference(token)
-    if isStep && getProofLevel() < 0 && proofLevels.count <= 1 {
+    if !isTlapm && isStep && getProofLevel() < 0 && proofLevels.count <= 1 {
       throw createError("Step number used outside proof", token)
     }
     if isStep, token.text.count > 1, Array(token.text)[1] == "+" {
@@ -2166,6 +2166,38 @@ final class SyntaxParser {
     return withRange(proof, proof.location, start)
   }
 
+  private func parseTlapmProof() throws -> SyntaxProof? {
+    var items: [SyntaxPreproof] = []
+    while isProofStart(peek()) || isAt("(*{") {
+      guard let item = try parsePreproof() else { break }
+      items.append(item)
+    }
+    guard let first = items.first else { return nil }
+    if case .step(let token, _, let body, let head, let statement, let span, let firstIndex, let start, let end) = first {
+      items[0] = .step(
+        token: token, isProof: true, body: body, head: head, statement: statement, span: span,
+        first: firstIndex, start: start, end: end)
+    }
+    let firstSpan: SyntaxSpan
+    switch first {
+    case .leaf(_, let span, _, _): firstSpan = span
+    case .step(_, _, _, _, _, let span, _, _, _): firstSpan = span
+    }
+    let nested = try nestProof(items, 0, 0, firstSpan)
+    if nested.next < items.count {
+      let extra = items[nested.next]
+      let extraSpan: SyntaxSpan
+      switch extra {
+      case .leaf(_, let span, _, _): extraSpan = span
+      case .step(_, _, _, _, _, let span, _, _, _): extraSpan = span
+      }
+      throw createProofError(
+        peekRaw(), "extra step(s) after finished proof", extraSpan, syntaxNoNewlines,
+        "Proof.Parser.toplevel")
+    }
+    return nested.proof
+  }
+
   private func parseSuppression() throws -> SyntaxToken? {
     if !accept("(*{") { return nil }
     let open = tokens[cursor - 1]
@@ -2192,14 +2224,16 @@ final class SyntaxParser {
     let suppression = try parseSuppression()
     let keywordStart = cursor
     if let leaf = try parseLeafProof(getLocation(tokens[first])) {
-      if isTlapm, let pragmas {
-        var reader = SyntaxPragmaReader(
-          tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
-        reader.readProofMethod(leaf, suppression)
-        cursor = reader.cursor
-      }
-      if leaf.kind == .obvious && cursor > keywordStart + 1 {
-        leaf.keyword = getRange(keywordStart).sourceRange
+      if leaf.kind != .omitted {
+        if isTlapm, let pragmas {
+          var reader = SyntaxPragmaReader(
+            tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
+          reader.readProofMethod(leaf, suppression)
+          cursor = reader.cursor
+        }
+        if leaf.kind == .obvious && cursor > keywordStart + 1 {
+          leaf.keyword = getRange(keywordStart).sourceRange
+        }
       }
       let proof = withRange(leaf, leaf.location, first)
       return .leaf(proof: proof, span: syntaxGetSpan(proof.keyword!), first: first, end: cursor - 1)
@@ -2357,8 +2391,18 @@ final class SyntaxParser {
     let start = cursor
     let keyword = try advance()
     let name = try parseFactName()
-    let statement: SyntaxTheoremStatement = isAssumeAt()
-      ? .assumeProve(try parseAssumeProve()) : .expression(try parseExpression())
+    let statement: SyntaxTheoremStatement
+    if isAssumeAt() {
+      statement = .assumeProve(try parseAssumeProve())
+    } else if isTlapm {
+      let token = peekRaw()
+      guard let parsed = try attempt({ try self.parseExpression() }) else {
+        throw createUnexpected("Expected \"====\" but found \(describeToken(token))", token)
+      }
+      statement = .expression(parsed)
+    } else {
+      statement = .expression(try parseExpression())
+    }
     if isTlapm, let pragmas {
       let owner: AnyObject
       switch statement {
@@ -2370,7 +2414,8 @@ final class SyntaxParser {
       reader.readOldMethod(owner)
       cursor = reader.cursor
     }
-    let proof = isProofStart(peek()) ? try parseProof() : nil
+    let proof =
+      isTlapm ? try parseTlapmProof() : isProofStart(peek()) ? try parseProof() : nil
     let theorem = SyntaxTheorem(
       name: name, statement: statement, proof: proof, location: getLocation(keyword))
     withRange(theorem, theorem.location, start)
