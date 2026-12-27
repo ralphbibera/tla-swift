@@ -498,41 +498,103 @@ That trace proves the fixed model can complete both deposits. Remove `neverTwo` 
 
 ## Check the async code itself
 
-TLA-swift runs an `async` function as a series of steps: code between `await` points is one atomic step, and every `await` lets another call run. It allows at most 2 concurrent calls of each async function. Here `buy` reads the balance, suspends at `await charge()`, and then writes the balance, so two calls can both pass the check before either writes:
+TLA-swift runs an `async` function as a series of steps: code between `await` points is one atomic step, and every `await` lets another call run. It checks at most 2 concurrent calls of each async function.
+
+An actor serializes access to its fields inside one such step, but an `await` still suspends the call and lets another call enter the actor. Create `AsyncBank.swift`:
 
 ```swift
-// AsyncDeposit.swift
-var balance: Int = 1
-var paid: Int = 0
-
-private func charge() async {}
-
-func buy() async {
-  if balance >= 1 {
-    await charge()
+// AsyncBank.swift
+actor Bank {
+  var balance: Int = 1
+  var paid: Int = 0
+  func log() async {}
+  func take() async {
+    guard balance > 0 else { return }
+    await log()
     balance -= 1
     paid += 1
   }
 }
-
+let bank = Bank()
 /// @always
-func nonNegative() -> Bool { return balance >= 0 }
+func ok() -> Bool { return bank.balance >= 0 }
 ```
 
 Run the model:
 
 ```shell
-.build/debug/tla AsyncDeposit.swift
+.build/debug/tla AsyncBank.swift
 ```
 
 The run fails:
 
 ```text
-Error: Invariant nonNegative is violated.
+TLA-swift checked for at most 2 calls of each async function at the same time
+Error: Invariant ok is violated.
 Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ bank.balance = 1
+/\ bank.paid = 0
+
+State 2: <take (call 1) starts>
+/\ bank.balance = 1
+/\ bank.paid = 0
+
+State 3: <log (call 1) starts>
+/\ bank.balance = 1
+/\ bank.paid = 0
+
+State 4: <take (call 2) starts>
+/\ bank.balance = 1
+/\ bank.paid = 0
+
+State 5: <log (call 2) starts>
+/\ bank.balance = 1
+/\ bank.paid = 0
+
+State 6: <take (call 1) continues after the await in line 8>
+/\ bank.balance = 0
+/\ bank.paid = 1
+
+State 7: <take (call 2) continues after the await in line 8>
+/\ bank.balance = -1
+/\ bank.paid = 2
 ```
 
-The check finds the lost update: both calls pass `balance >= 1`, both resume after `charge`, and the second write makes `balance` negative. Keeping the read, check, and write between one pair of awaits does not let another call interrupt them; use an actor when the state must stay isolated across `await` boundaries.
+The trace names only the calls and the actor fields you wrote. `take` checks `balance > 0`, suspends at `await log()`, and another call enters before the first writes, so both calls pass the guard and the second write makes `balance` negative. Actor reentrancy is the async form of the read-then-write race.
+
+Move the balance update before the `await` so the check and the write happen in the same step:
+
+```swift
+// AsyncBankFixed.swift
+actor Bank {
+  var balance: Int = 1
+  var paid: Int = 0
+  func log() async {}
+  func take() async {
+    guard balance > 0 else { return }
+    balance -= 1
+    await log()
+    paid += 1
+  }
+}
+let bank = Bank()
+/// @always
+func ok() -> Bool { return bank.balance >= 0 && bank.paid <= 1 }
+```
+
+Run the fixed model:
+
+```shell
+.build/debug/tla AsyncBankFixed.swift
+```
+
+```text
+TLA-swift checked for at most 2 calls of each async function at the same time
+Model checking completed. No error has been found.
+```
+
+Keeping the check and the write between one pair of awaits stops the race. Use an actor when state must stay isolated across `await` boundaries, and keep each check-then-act inside a single step between awaits.
 
 ## Next step
 
