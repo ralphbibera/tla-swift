@@ -2508,6 +2508,7 @@ final class TypedTier {
       options.loadTracePath == nil, options.loadTraceFormat == nil,
       options.coverage == nil, options.dumpPath == nil,
       options.traceExports.isEmpty,
+      !options.diffTrace, options.onProgress == nil, options.onPrint == nil,
       !options.checksSwiftDeadlock, !options.printsFrame, !options.continuesAfterViolation,
       options.userFile == nil, !options.terse, !options.useView, options.maxSetSize == nil,
       options.postConditions.isEmpty, !options.checkTypes, options.referenceTrace == nil,
