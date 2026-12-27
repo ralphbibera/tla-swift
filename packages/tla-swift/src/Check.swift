@@ -85,7 +85,7 @@ final class Checker {
   private var stateWriter: StateWriter?
   private var lastTrace: [(State, Action?)] = []
   private let coverage: Coverage?
-  private let checkSession: CheckSession
+  private var checkSession: CheckSession
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
   init(
@@ -289,6 +289,12 @@ final class Checker {
 
   /// Returns the code of the error found, or 0.
   func run() -> Int {
+    checkSession = CheckSession.current
+    evaluator.session = checkSession
+    checkSession.fingerprintState = { state in
+      try self.specification.fingerprint(
+        of: state, polynomialIndex: self.options.fingerprintPolynomial)
+    }
     if let path = options.dumpPath {
       var dump = StateDump(path: path)
       dump.dot = options.dumpIsDot

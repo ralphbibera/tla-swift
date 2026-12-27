@@ -11,7 +11,7 @@ extension Expression {
 
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
-  let session: CheckSession
+  var session: CheckSession
   @exclusivity(unchecked) private var stackStart: UInt?
 
   init(session: CheckSession? = nil) {
