@@ -1249,7 +1249,7 @@ extension Value {
     case (.powerset(let left), .powerset(let right)) where left.base.isEnumerable:
       return try left.base.isSubset(of: right.base)
     default:
-      return try StreamedElements.forEach(self) { element in
+      return try !StreamedElements.forEach(self) { element in
         try !StreamedElements.isElement(element, in: other)
       }
     }

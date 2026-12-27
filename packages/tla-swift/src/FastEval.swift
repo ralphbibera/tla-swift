@@ -513,19 +513,7 @@ private final class FastSetEnum: FastNode {
     var evaluated: [Value] = []
     evaluated.reserveCapacity(elements.count)
     for element in elements { evaluated.append(try element.evaluate(frame)) }
-    let set = EnumeratedSet(evaluated, isNormalized: false)
-    if !evaluated.contains(where: { value in
-      switch value {
-      case .functionSet, .recordSet, .tupleSet, .powerset, .kSubset, .union, .intersection,
-        .difference, .bigUnion:
-        return true
-      default:
-        return false
-      }
-    }) {
-      do { _ = try EnumeratedSet.sort(evaluated) } catch { throw FastFallback() }
-    }
-    return .set(set)
+    return .set(EnumeratedSet(evaluated, isNormalized: false))
   }
 }
 

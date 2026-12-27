@@ -306,6 +306,13 @@ enum StreamedElements {
     return elements
   }
 
+  static func isLazyBound(_ value: Value) -> Bool {
+    if case .powerset(let set) = value, let count = try? set.base.size(), count > 20 {
+      return true
+    }
+    return false
+  }
+
   static func someElement(
     _ value: Value, bounded: Bool, _ visit: (Value) throws -> Bool
   ) throws -> Bool {
@@ -313,6 +320,14 @@ enum StreamedElements {
       guard interval.low <= interval.high else { return false }
       for number in interval.low...interval.high {
         if try visit(.integer(number)) { return true }
+      }
+      return false
+    }
+    if bounded, isLazyBound(value), case .powerset(let set) = value {
+      let base = try subsetBase(set)
+      let stream = SubsetsStream(base, 0, base.count)
+      while let element = try stream.next() {
+        if try visit(element) { return true }
       }
       return false
     }
@@ -437,7 +452,9 @@ enum StreamedElements {
     case .powerset(let set):
       guard set.cache == nil else { return }
       switch set.base {
-      case .set: return
+      case .set(let base):
+        if !base.isNormalized { _ = try subsetBase(set) }
+        return
       case .interval(let interval): _ = try interval.size()
       default: _ = try subsetBase(set)
       }
@@ -453,7 +470,11 @@ enum StreamedElements {
           "Attempted to enumerate a set of the form [D -> R],but the domain D:\n\(try set.domain.checkedPrinted())\ncannot be enumerated."
         )
       }
-      if !set.domain.isReducible { _ = try collectBounded(set.domain) }
+      if case .set(let domainSet) = set.domain, !domainSet.isNormalized {
+        _ = try collectBounded(set.domain)
+      } else if !set.domain.isReducible {
+        _ = try collectBounded(set.domain)
+      }
       let isEmpty = try set.domain.isEmptySet()
       if !isEmpty && !set.range.isEnumerable {
         throw EvaluationError(
@@ -491,7 +512,7 @@ enum StreamedElements {
     }
   }
 
-  private static func subsetBase(_ set: Powerset) throws -> [Value] {
+  fileprivate static func subsetBase(_ set: Powerset) throws -> [Value] {
     let count = try set.base.size()
     guard count > 0 else { return [] }
     return try collectBounded(set.base)

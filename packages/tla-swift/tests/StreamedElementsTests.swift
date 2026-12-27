@@ -192,3 +192,17 @@ extension StreamedElementsTests {
     XCTAssertTrue(result.output.contains("Size of interval value exceeds the maximum representable size"), result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testChoiceStreamsALargePowerSetWithoutEnumeratingIt() {
+    let first = runSpec("ASSUME (CHOOSE s \\in SUBSET (1..30) : TRUE) = {}")
+    XCTAssertEqual(first.code, 0, first.output)
+    let singleton = runSpec("ASSUME (CHOOSE s \\in SUBSET (1..30) : s # {}) = {1}")
+    XCTAssertEqual(singleton.code, 0, singleton.output)
+  }
+
+  func testQuantifierStreamsALargePowerSet() {
+    let result = runSpec("ASSUME \\E s \\in SUBSET (1..30) : s = {}")
+    XCTAssertEqual(result.code, 0, result.output)
+  }
+}

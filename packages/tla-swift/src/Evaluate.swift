@@ -826,6 +826,8 @@ final class Evaluator {
       domains.append(domain)
       if case .interval = domain {
         elementLists.append(nil)
+      } else if StreamedElements.isLazyBound(domain) {
+        elementLists.append(nil)
       } else {
         elementLists.append(try StreamedElements.collectBounded(domain))
       }
@@ -896,19 +898,21 @@ final class Evaluator {
         }
         return try visitSymbol(bound.symbols.count - 1, context)
       }
-      return true
+      let stopped = try StreamedElements.someElement(domain, bounded: true) { element in
+        if bound.isTuple {
+          let extended = try bind(bound, element, context, patternLocation)
+          return try !visit(index - 1, extended)
+        }
+        if bound.symbols.count == 1 {
+          return try !visit(index - 1, Context(bound.symbols[0], .value(element), context))
+        }
+        var extended = context
+        for symbol in bound.symbols { extended = Context(symbol, .value(element), extended) }
+        return try !visit(index - 1, extended)
+      }
+      return !stopped
     }
     return try visit(expression.bounds.count - 1, context)
-  }
-
-  private func holdsLazySet(_ value: Value) -> Bool {
-    switch value {
-    case .functionSet, .recordSet, .tupleSet, .powerset, .kSubset, .union, .intersection,
-      .difference, .bigUnion:
-      return true
-    default:
-      return false
-    }
   }
 
   private func referencesAnySymbol(_ expression: Expression, _ symbols: Set<Symbol>) -> Bool {
@@ -1330,18 +1334,8 @@ final class Evaluator {
       }
       return try Value.function(function).apply(.string(name), control: control)
     case .setEnumeration:
-      let elements = try arguments.indices.map(value)
-      let set = EnumeratedSet(elements, isNormalized: false)
+      let set = EnumeratedSet(try arguments.indices.map(value), isNormalized: false)
       set.source = expression.location
-      if !elements.contains(where: holdsLazySet) {
-        do {
-          _ = try EnumeratedSet.sort(elements)
-        } catch let error as EvaluationError {
-          var wrapped = error.fingerprinted().prependingFingerprint(expression.location)
-          wrapped.fromSetNormalization = true
-          throw wrapped
-        }
-      }
       return .set(set)
     case .setMap:
       if expression.bounds.count == 1, !expression.bounds[0].isTuple,
