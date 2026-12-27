@@ -49,65 +49,23 @@ final class ModuleLoader {
   }
 
   func addWarning(_ warning: SemanticWarning) { warnings.append(warning) }
-  func register(_ module: Module) { modules[module.name] = module }
-
-  private func lintRecordFields(_ module: Module) {
-    let symbols = module.constants + module.definitions
-    let builtinLocation = Location(
-      module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
-    func visit(_ expression: Expression) {
-      if expression.operation == .record || expression.operation == .setOfRecords {
-        for (index, field) in expression.fields.enumerated()
-        where index < expression.fieldLocations.count
-          && expression.fieldLocations[index].module == module.name
-        {
-          let location: Location
-          if let symbol = symbols.first(where: { $0.name == field }) {
-            location = symbol.location
-          } else if Resolver.constants[field] != nil || Operation.builtins[field] != nil {
-            location = builtinLocation
-          } else {
-            continue
-          }
-          let text = """
-            The field name "\(field)" in the record constructor is identical to the existing definition or declaration
-            named \(field), located at \(location).
-            The field in the record will not take the value of the \(field) definition or declaration.
-            In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
-            Therefore, DOMAIN [\(field) |-> ...] = {"\(field)"} holds true.
-            """
-          lintWarnings.append(
-            SemanticWarning(message: text, location: expression.fieldLocations[index]))
-        }
+  func addLintWarnings(_ messages: [SanyMessage]) {
+    for message in messages {
+      let location: Location
+      switch message.location {
+      case .unknown: location = .unknown
+      case .module(let name):
+        location = Location(
+          module: name, beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
+      case .location(let value):
+        location = Location(
+          module: value.file, beginLine: value.beginLine, beginColumn: value.beginColumn,
+          endLine: value.endLine, endColumn: value.endColumn)
       }
-      for argument in expression.arguments { visit(argument) }
-      for bound in expression.bounds { if let domain = bound.domain { visit(domain) } }
-      if let other = expression.other { visit(other) }
-      for update in expression.updates {
-        for key in update.path { visit(key) }
-        visit(update.value)
-      }
-      for unit in expression.units {
-        switch unit.kind {
-        case .definition:
-          if let definition = unit.definition {
-            visit(buildSyntaxExpression(definition.body, module.name))
-          }
-        default:
-          break
-        }
-      }
-    }
-    for symbol in module.definitions {
-      if let definition = symbol.definition, definition.module == module.name {
-        visit(definition.body)
-      }
-    }
-    for (_, expression, _) in module.assumptions { visit(expression) }
-    for (_, symbol) in module.theorems {
-      if let definition = symbol.definition { visit(definition.body) }
+      lintWarnings.append(SemanticWarning(message: message.text, location: location))
     }
   }
+  func register(_ module: Module) { modules[module.name] = module }
 
   private func checkExtends(source: String, moduleName: String) throws {
     guard let module = try? parseModules(source).first else { return }
@@ -156,7 +114,6 @@ final class ModuleLoader {
       if let syntax = additionalModules[name] {
         let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
         StandardModules.addBuiltins(to: module)
-        lintRecordFields(module)
         modules[name] = module
         return module
       }
@@ -204,7 +161,6 @@ final class ModuleLoader {
       try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
     }
     StandardModules.addBuiltins(to: module)
-    PhaseTiming.measure("loader.lint") { lintRecordFields(module) }
     modules[name] = module
     onSemantic?(name)
     return module

@@ -2855,6 +2855,7 @@ public enum ModelChecker {
       }
       let bundledRead: (String) -> String? =
         options.sourcePath == nil ? { StandardModules.read($0) } : { _ in nil }
+      var lintMessages: [SanyMessage] = []
       let rootSource = loadSource(name)
       if let source = rootSource {
         do {
@@ -2886,6 +2887,12 @@ public enum ModelChecker {
           let generated = PhaseTiming.measure("sany.generate") {
             generateSanySpecification(parsed)
           }
+          let unlintedModules: Set<String> = [
+            "FiniteSets", "Sequences", "Bags", "Naturals", "Integers", "Reals", "RealTime",
+            "Randomization", "TLC",
+          ]
+          lintMessages = generated.modules.filter { !unlintedModules.contains($0.name) }
+            .flatMap(lintSanyModule)
           for warning in generated.messages where warning.isWarning {
             sanyWarningKeys.insert(
               warningKey(formatSanyLocation(warning.location), warning.text))
@@ -2926,6 +2933,7 @@ public enum ModelChecker {
       }
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(readModule: loaderRead, diagnostics: diagnostics)
+      loader.addLintWarnings(lintMessages)
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
       var parsedModules: [String] = []
       var semanticModules: [String] = []
