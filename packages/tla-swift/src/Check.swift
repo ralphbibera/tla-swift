@@ -1972,7 +1972,8 @@ final class Checker {
     } catch let error as EvaluationError {
       reportTrace(empty: error.message == SetBound.message)
       if nextPhase, error.isFromModule, error.isCodedEvaluator,
-        error.code == Code.moduleCompareValue, !error.fromSetNormalization
+        error.code == Code.moduleCompareValue, error.isAnyCompare,
+        !error.fromSetNormalization
       {
         throw Stop(code: Code.general)
       }

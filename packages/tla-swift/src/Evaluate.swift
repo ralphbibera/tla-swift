@@ -833,9 +833,6 @@ final class Evaluator {
             domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
         }
       }
-      if let size = try? domain.size(), size > SetBound.maximum {
-        throw EvaluationError(SetBound.message)
-      }
       domains.append(domain)
       if case .interval(let interval) = domain {
         _ = try interval.size()
