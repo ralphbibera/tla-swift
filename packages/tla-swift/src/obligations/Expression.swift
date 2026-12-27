@@ -833,10 +833,8 @@ func mapScoped<State>(
       let current = inner
       let mapped = mapHypScoped(current, hyp, map, hyps)
       inner = bind(current, mapped)
-      if hypTag(mapped) != hypTag(hyp) || mapped.location != hyp.location {
-        if context == nil { context = sequent.context }
-        context?[index] = mapped
-      }
+      if context == nil { context = sequent.context }
+      context?[index] = mapped
     }
     let active = map(inner, sequent.active)
     if context == nil && active === sequent.active { return expression }
@@ -849,10 +847,8 @@ func mapScoped<State>(
       let current = inner
       let mapped = mapDefnBodyScoped(current, definition, map)
       inner = bind(current, getLocalDefn(mapped))
-      if defnTag(mapped) != defnTag(definition) {
-        if mappedDefinitions == nil { mappedDefinitions = definitions }
-        mappedDefinitions?[index] = mapped
-      }
+      if mappedDefinitions == nil { mappedDefinitions = definitions }
+      mappedDefinitions?[index] = mapped
     }
     let mappedBody = map(inner, body)
     if mappedDefinitions == nil && mappedBody === body { return expression }

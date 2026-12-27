@@ -424,8 +424,8 @@ private func lambdifyOperators(
 ) throws -> Expr {
   let bound = try bindVariables(options, onWarning, nil, nil, scope, expression)
   let shifted = try shiftIndices(shift(0), bound)
-  let renamed = try renameParams(isKeepingNames, shifted)
-  return try anonymize(scope, renamed)
+  let anonymized = try anonymize(scope, shifted)
+  return try renameParams(isKeepingNames, anonymized)
 }
 
 func lambdify(
