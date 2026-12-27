@@ -12,6 +12,16 @@ final class SanyParseErrorTests: XCTestCase {
     XCTAssertNil(getSanyParseError(source))
   }
 
+  func testKeywordRecordFieldDoesNotEndDefinition() {
+    let source = """
+      ---- MODULE M ----
+      Op == [THEOREM |-> 3].THEOREM
+      Next == 1
+      ====
+      """
+    XCTAssertNil(getSanyParseError(source))
+  }
+
   func testMissingEqualsReportsSanyMessage() {
     let source = """
       ---- MODULE M ----

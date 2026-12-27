@@ -639,8 +639,7 @@ func createSelectorResolver(
             while let label = walk.node.flatMap(nodeLabel) {
               walk.node = .levelNode(label.body)
             }
-            guard let letIn = walk.node.flatMap({ nodeOpAppl($0) }),
-              let body = selectorLetBody(walk.node!),
+            guard selectorLetBody(walk.node!) != nil,
               let letContext = selectorLetContext(walk.node!)
             else {
               return error("A name selector here must be from a LET clause.")

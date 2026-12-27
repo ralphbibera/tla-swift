@@ -507,6 +507,7 @@ private func generateExcept(
     operands.append(.expr(.opAppl(pair)))
     cursor = valueSpan.end + 1
   }
+  exceptNode.operands = operands.map { Optional($0) }
   return .opAppl(exceptNode)
 }
 

@@ -184,13 +184,13 @@ final class SanyGenerationTests: XCTestCase {
     }
   }
 
-  func testWarningOnlyMessagesAreNotReported() {
+  func testWarningOnlyMessagesAreReported() {
     var output = ""
     let reporter = Reporter { output += $0 }
     let warning = SanyMessage(
       location: .unknown, text: "Warning text", isWarning: true, code: nil)
     XCTAssertFalse(reportSanyMessages([warning], reporter))
-    XCTAssertEqual(output, "")
+    XCTAssertTrue(output.contains("Warning text"))
   }
 
   func testExtendingLaterInnerModuleConflictsWithExtractedModule() throws {
@@ -255,6 +255,46 @@ final class SanyGenerationTests: XCTestCase {
         $0.text.contains("Multiply-defined module 'I'")
           && $0.text.contains("with the one at line 1, col 1")
       }, formatSanyErrors(specification.messages))
+  }
+
+  func testAssumeProveTheoremClauseSelectors() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T == ASSUME 1 = 1 PROVE 2 = 2
+      Test == T!1 /\\ T!2
+      ASSUME Test
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+  }
+
+  func testExceptUpdateOperandIsRejected() throws {
+    let source = """
+      ---- MODULE M ----
+      Op == [<<1>> EXCEPT ![1] = 2]
+      Test == Op!2 = 2
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text == "Selecting subexpression of an EXCEPT not yet implemented."
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testLetNameSelectorThroughColon() throws {
+    let source = """
+      ---- MODULE M ----
+      Op == LET a == 3 IN a = 3
+      Test == Op!:!a = 3
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
   }
 
   func testHideFactAllowsTheoremName() throws {

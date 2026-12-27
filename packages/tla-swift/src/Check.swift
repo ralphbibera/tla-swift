@@ -2368,6 +2368,10 @@ public enum ModelChecker {
       if let source = rootSource, let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
       }
+      var sanyWarningKeys: Set<String> = []
+      func warningKey(_ location: String, _ message: String) -> String {
+        "\(location)\n\(message.trimmingCharacters(in: .whitespacesAndNewlines))"
+      }
       if let source = rootSource {
         do {
           let parsed = try parseSanySpecification(source, loadModule: { module in
@@ -2375,6 +2379,10 @@ public enum ModelChecker {
               ?? Parser.extractModule(source: source, name: module)
           })
           let generated = generateSanySpecification(parsed)
+          for warning in generated.messages where warning.isWarning {
+            sanyWarningKeys.insert(
+              warningKey(formatSanyLocation(warning.location), warning.text))
+          }
           if reportSanyMessages(generated.messages, reporter) { return 150 }
         } catch let error as SanyFatalError {
           reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
@@ -2458,10 +2466,13 @@ public enum ModelChecker {
         }
         if reporter.isToolMode { reporter.report(Code.sanyEnd) }
       }
-      if !loader.lintWarnings.isEmpty {
+      let lintWarnings = loader.lintWarnings.filter {
+        !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
+      }
+      if !lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {
           if !reporter.suppressedCodes.contains(4802) {
-            for warning in loader.lintWarnings {
+            for warning in lintWarnings {
               reporter.line(
                 "Warning treated as error: \(warning.location.description)\n\(warning.message)")
             }
@@ -2470,7 +2481,7 @@ public enum ModelChecker {
           return 150
         }
         if !reporter.suppressedCodes.contains(4802) {
-          for warning in loader.lintWarnings {
+          for warning in lintWarnings {
             reporter.line("\(warning.location.description)\n\(warning.message)")
           }
         }
@@ -2487,10 +2498,16 @@ public enum ModelChecker {
         module.dependencies[extended.name] = extended
       }
       pluscal.report()
-      let diagnosticWarnings = diagnostics.items.filter(\.isWarning)
-      if !loader.warnings.isEmpty || !diagnosticWarnings.isEmpty {
-        reporter.line("*** Warnings: \(loader.warnings.count + diagnosticWarnings.count)")
-        for warning in loader.warnings {
+      let runtimeWarnings = loader.warnings.filter {
+        !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
+      }
+      let diagnosticWarnings = diagnostics.items.filter {
+        $0.isWarning
+          && !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
+      }
+      if !runtimeWarnings.isEmpty || !diagnosticWarnings.isEmpty {
+        reporter.line("*** Warnings: \(runtimeWarnings.count + diagnosticWarnings.count)")
+        for warning in runtimeWarnings {
           reporter.line(warning.location.description)
           reporter.line(warning.message)
         }

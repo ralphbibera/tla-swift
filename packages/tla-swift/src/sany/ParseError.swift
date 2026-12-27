@@ -684,12 +684,26 @@ private func belchDef(_ state: SanyParserState) {
     guard let token else { return false }
     return OPERATOR_KINDS.contains(token.kind)
   }
+  func isFieldName(_ token: SanyToken, _ before: SanyToken?, _ after: SanyToken?) -> Bool {
+    guard FIELD_NAME_KINDS.contains(token.kind) else { return false }
+    if before?.image == "." { return true }
+    guard let after else { return false }
+    return isKind(after, "MAPTO", "COLON")
+  }
   var previous: SanyToken? = state.token
   var current = getNext(state, previous!)
   previous!.next = nil
   var next = getNext(state, current)
   current.next = previous
-  while !stops.contains(next.kind) && !isKind(current, "THEOREM", "PROPOSITION") {
+  while true {
+    var nextIsStop = stops.contains(next.kind)
+    if nextIsStop && FIELD_NAME_KINDS.contains(next.kind) {
+      let afterNext = getNext(state, next)
+      if isFieldName(next, current, afterNext) { nextIsStop = false }
+    }
+    let currentIsStop =
+      isKind(current, "THEOREM", "PROPOSITION") && !isFieldName(current, previous, next)
+    if nextIsStop || currentIsStop { break }
     if isKind(current, "DEF") {
       var head: SanyToken? = previous
       if let first = head, isKind(first, "RBR", "RSB") {

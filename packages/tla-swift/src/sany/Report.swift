@@ -19,7 +19,6 @@ func formatSanyErrors(_ messages: [SanyMessage]) -> String {
 func reportSanyMessages(_ messages: [SanyMessage], _ reporter: Reporter) -> Bool {
   guard !messages.isEmpty else { return false }
   let errors = messages.filter { !$0.isWarning }
-  guard !errors.isEmpty else { return false }
   let warnings = messages.filter { $0.isWarning }
   if !warnings.isEmpty {
     reporter.line("*** Warnings: \(warnings.count)\n")
@@ -27,10 +26,13 @@ func reportSanyMessages(_ messages: [SanyMessage], _ reporter: Reporter) -> Bool
       reporter.line("\(formatSanyMessage(warning))\n\n\n")
     }
   }
-  reporter.line("Semantic errors:\n\n*** Errors: \(errors.count)\n")
-  for error in errors {
-    reporter.line("\(formatSanyMessage(error))\n\n")
+  if !errors.isEmpty {
+    reporter.line("Semantic errors:\n\n*** Errors: \(errors.count)\n")
+    for error in errors {
+      reporter.line("\(formatSanyMessage(error))\n\n")
+    }
+    reporter.error(Code.parsingFailed)
+    return true
   }
-  reporter.error(Code.parsingFailed)
-  return true
+  return false
 }
