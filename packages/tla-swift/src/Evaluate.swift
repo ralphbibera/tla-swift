@@ -1227,7 +1227,9 @@ final class Evaluator {
           if case .tuple = left { return true }
           return false
         }()
-        if !error.isOverriddenCompare,
+        let isIntegerRightOperand =
+          if case .integer = right { true } else { false }
+        if !isIntegerRightOperand, !error.isOverriddenCompare,
           left.isEnumerable || right.isEnumerable || leftIsTupleOrRecord,
           error.message.hasPrefix("Attempted to compare")
             || error.message.hasPrefix("Attempted to check equality")
@@ -1403,12 +1405,11 @@ final class Evaluator {
     try domain.forEachElement { element in
       var extended = context
       if bound.isTuple {
-        guard let tuple = try element.toTuple() else {
-          throw EvaluationError(
-            "Attempted to check if the value:\n\(element.printed)\nis an element of a set of \(bound.symbols.count)-tuples.\n\(expression.location)"
-          )
+        let patternLocation = bound.names.first?.location ?? .unknown
+        guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
+        else {
+          throw EvaluationError(Code.argumentMismatch, [patternLocation.description])
         }
-        guard tuple.elements.count == bound.symbols.count else { return true }
         for (symbol, item) in zip(bound.symbols, tuple.elements) {
           extended = Context(symbol, .value(item), extended)
         }

@@ -907,9 +907,12 @@ extension Value {
     switch self {
     case .set(let set):
       do { try set.normalize() } catch let error as EvaluationError {
-        var wrapped = error.fingerprinted().prependingFingerprint(set.source)
-        wrapped.fromSetNormalization = true
-        throw wrapped
+        if let source = set.source {
+          var wrapped = error.fingerprinted().prependingFingerprint(source)
+          wrapped.fromSetNormalization = true
+          throw wrapped
+        }
+        throw error
       }
       for element in set.elements where try !body(element) { return false }
       return true
@@ -939,12 +942,12 @@ extension Value {
       }
       do {
         for (name, value) in zip(set.names, set.values) {
+          if try value.isEmptySet() { return true }
           guard value.isEnumerable else {
             throw EvaluationError(
               "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(try value.checkedPrinted())"
             )
           }
-          if try value.isEmptySet() { return true }
         }
       } catch let error as EvaluationError {
         throw error.fingerprinted().prependingFingerprint(set.source)
