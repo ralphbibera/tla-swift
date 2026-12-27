@@ -1698,7 +1698,7 @@ final class Checker {
       reporter.error(error.code, error.parameters)
       return error.code
     }
-    if let error = error as? EvaluationError, error.code == Code.expectedValue {
+    if let error = error as? EvaluationError, error.code != Code.general {
       reporter.error(error.code, error.parameters ?? [])
       return error.code
     }
