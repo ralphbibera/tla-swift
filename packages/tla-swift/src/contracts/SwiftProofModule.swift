@@ -460,6 +460,8 @@ extension SwiftProofModule {
       .setRemove(let base, let value), .arrayContains(let base, let value),
       .setContains(let base, let value):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
+    case .setConversion(let base, _):
+      return expressionUsesIntArithmetic(base)
     }
   }
 
@@ -509,6 +511,8 @@ extension SwiftProofModule {
     case .forEachLoop(_, let collection, let body, _, _):
       return expressionUsesIntArithmetic(collection)
         || body.contains(where: statementUsesIntArithmetic)
+    case .forEachCollection(_, _, let body, _, _):
+      return body.contains(where: statementUsesIntArithmetic)
     case .whileLoop(let condition, let body, _, _):
       return expressionUsesIntArithmetic(condition)
         || body.contains(where: statementUsesIntArithmetic)

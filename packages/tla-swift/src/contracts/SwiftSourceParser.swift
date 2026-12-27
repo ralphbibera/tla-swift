@@ -16,6 +16,7 @@ indirect enum SwiftSourceType: Equatable {
   case dictionary(SwiftSourceType, SwiftSourceType)
   case tuple([SwiftSourceType])
   case labeledTuple([SwiftSourceTupleField])
+  case function([SwiftSourceType], SwiftSourceType)
 
   var name: String {
     switch self {
@@ -30,6 +31,8 @@ indirect enum SwiftSourceType: Equatable {
     case .tuple(let elements): return "(\(elements.map(\.name).joined(separator: ", ")))"
     case .labeledTuple(let fields):
       return "(\(fields.map { "\($0.name): \($0.type.name)" }.joined(separator: ", ")))"
+    case .function(let parameters, let result):
+      return "(\(parameters.map(\.name).joined(separator: ", "))) -> \(result.name)"
     }
   }
 }
@@ -172,6 +175,8 @@ indirect enum SwiftSourceStatement {
   case forEachLoop(
     variable: String, collection: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int,
     column: Int)
+  case forEachCollection(
+    base: String, parameters: [String], body: [SwiftSourceStatement], line: Int, column: Int)
   case whileLoop(
     condition: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int, column: Int)
   case throwStatement(SwiftSourceExpr, line: Int, column: Int)
@@ -495,6 +500,16 @@ struct SwiftSourceParser {
           try expectSymbol(")")
           break
         }
+      }
+      if matchSymbol("->") {
+        guard fields.isEmpty else {
+          throw error("function type parameters cannot have labels", at: current)
+        }
+        guard !types.isEmpty else {
+          throw error("function types need at least one parameter", at: current)
+        }
+        let result = try parseTypeAnnotation("function return type")
+        return .function(types, result)
       }
       if !fields.isEmpty {
         guard types.isEmpty else {
@@ -1023,6 +1038,14 @@ struct SwiftSourceParser {
           base: keyword, path: path, operator: operation, value: value, line: nameToken.line,
           column: nameToken.column)
       }
+      if path.count == 1, path[0] == "forEach", case .symbol("{") = peek(offset).kind {
+        let nameToken = advance()
+        for _ in 0..<(path.count * 2) { advance() }
+        let (parameters, body) = try parseForEachClosure()
+        return .forEachCollection(
+          base: keyword, parameters: parameters, body: body, line: nameToken.line,
+          column: nameToken.column)
+      }
       if path.count >= 1, case .symbol("(") = peek(offset).kind {
         let nameToken = advance()
         for _ in 0..<(path.count * 2) { advance() }
@@ -1461,6 +1484,53 @@ struct SwiftSourceParser {
     return .closure(parameters: parameters, body: body)
   }
 
+  private mutating func parseForEachClosure() throws -> ([String], [SwiftSourceStatement]) {
+    try expectSymbol("{")
+    var parameters: [String] = []
+    var scan = index
+    var depth = 0
+    var foundIn = false
+    while scan < tokens.count {
+      let kind = tokens[scan].kind
+      if case .symbol("{") = kind { depth += 1 }
+      if case .symbol("}") = kind {
+        if depth == 0 { break }
+        depth -= 1
+      }
+      if depth == 0, case .identifier("in") = kind {
+        foundIn = true
+        break
+      }
+      if case .symbol(";") = kind { break }
+      scan += 1
+    }
+    if foundIn {
+      var afterColon = false
+      while !isKeyword("in") {
+        if case .identifier(let name) = current.kind {
+          if !afterColon, !Self.keywords.contains(name) { parameters.append(name) }
+        } else if case .symbol(":") = current.kind {
+          afterColon = true
+        } else if case .symbol(",") = current.kind {
+          afterColon = false
+        } else if case .symbol(")") = current.kind {
+          afterColon = false
+        }
+        advance()
+      }
+      advance()
+    }
+    var body: [SwiftSourceStatement] = []
+    while true {
+      if matchSymbol("}") { return (parameters, body) }
+      if current.kind == .endOfFile {
+        throw error("unterminated forEach closure", at: current)
+      }
+      if matchSymbol(";") { continue }
+      body.append(try parseStatement())
+    }
+  }
+
   private mutating func parsePrimary() throws -> SwiftSourceExpr {
     let token = current
     var expression: SwiftSourceExpr
@@ -1481,6 +1551,10 @@ struct SwiftSourceParser {
       } else if name == "nil" {
         advance()
         expression = .nilLiteral
+      } else if name == "Set", case .symbol("(") = peek(1).kind {
+        advance()
+        let arguments = try parseCallArguments()
+        expression = .call("Set", arguments)
       } else {
         if (Self.keywords.contains(name) && name != "self")
           || ["Int", "Bool", "String", "Set", "Optional", "Array", "Dictionary"].contains(name)
@@ -1503,7 +1577,11 @@ struct SwiftSourceParser {
           }
         }
         if case .symbol("(") = current.kind {
-          let arguments = try parseCallArguments()
+          var arguments = try parseCallArguments()
+          if case .symbol("{") = current.kind {
+            let closure = try parseClosure()
+            arguments.append(SwiftSourceCallArgument(label: nil, value: closure))
+          }
           expression = .call(callName, arguments)
         } else {
           expression = .variable(name)
@@ -1601,6 +1679,7 @@ struct SwiftSourceParser {
         }
         let closureMethods: Set<String> = [
           "map", "filter", "reduce", "contains", "allSatisfy", "first", "sorted",
+          "firstIndex", "count", "min", "max",
         ]
         if closureMethods.contains(field), case .symbol("{") = current.kind {
           let closure = try parseClosure()
@@ -1608,7 +1687,9 @@ struct SwiftSourceParser {
             expression, field, [SwiftSourceCallArgument(label: nil, value: closure)])
         } else if case .symbol("(") = current.kind {
           var arguments = try parseCallArguments()
-          if field == "reduce" || field == "sorted", case .symbol("{") = current.kind {
+          if (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
+            case .symbol("{") = current.kind
+          {
             let closure = try parseClosure()
             arguments.append(SwiftSourceCallArgument(label: nil, value: closure))
           }

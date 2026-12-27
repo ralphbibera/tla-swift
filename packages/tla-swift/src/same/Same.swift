@@ -342,6 +342,8 @@ public enum SameCommand {
         expression(base)
         expression(key)
         expression(value)
+      case .setConversion(let base, _):
+        expression(base)
       case .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
         break
       }
@@ -393,6 +395,8 @@ public enum SameCommand {
           statements(body)
         case .forEachLoop(_, let collection, let body, _, _):
           expression(collection)
+          statements(body)
+        case .forEachCollection(_, _, let body, _, _):
           statements(body)
         case .whileLoop(let condition, let body, _, _):
           expression(condition)
@@ -793,6 +797,8 @@ private struct SameValidator {
         var inner = variables
         inner.insert(variable)
         try validateStatements(body, variables: inner, program: program, stack: stack)
+      case .forEachCollection:
+        throw CannotTell("it doesn't model forEach")
       case .whileLoop(let condition, let body, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
         try validateStatements(body, variables: variables, program: program, stack: stack)
@@ -932,6 +938,8 @@ private struct SameValidator {
       try validateExpression(value, variables: variables, program: program, stack: stack)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
+    case .setConversion(let base, _):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
     }
   }
 }
@@ -1050,6 +1058,8 @@ private struct SameEvaluator {
         let result = try execute(inner, environment: &environment, stack: stack)
         if case .void = result { continue }
         return result
+      case .forEachCollection:
+        throw CannotTell("it doesn't model forEach")
       case .returnVoid:
         return .void
       case .returnExpression(let value, _, _):
@@ -1531,6 +1541,8 @@ private struct SameEvaluator {
       return .dictionary(entries)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
+    case .setConversion:
+      throw CannotTell("it doesn't model Set conversion yet")
     }
   }
 
@@ -1616,6 +1628,27 @@ private struct SameEvaluator {
       return .none
     case .sorted:
       throw CannotTell("it doesn't model sorted closures")
+    case .count:
+      var matched = 0
+      for element in elements {
+        guard case .bool(let pass) = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [element],
+          environment: environment, stack: stack)
+        else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+        if pass { matched += 1 }
+      }
+      return .int(.signed(Int64(matched)))
+    case .firstIndex:
+      for (index, element) in elements.enumerated() {
+        guard case .bool(let found) = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [element],
+          environment: environment, stack: stack)
+        else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+        if found { return .int(.signed(Int64(index))) }
+      }
+      return .none
+    case .min, .max:
+      throw CannotTell("it doesn't model \(operation) closures")
     }
   }
 

@@ -48,6 +48,10 @@ enum SwiftSourceClosureOperation: Equatable {
   case contains
   case allSatisfy
   case first
+  case firstIndex
+  case count
+  case min
+  case max
   case reduce
   case sorted
 }
@@ -96,6 +100,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case setRemove(SwiftSourceExpr, SwiftSourceExpr)
   case arrayContains(SwiftSourceExpr, SwiftSourceExpr)
   case setContains(SwiftSourceExpr, SwiftSourceExpr)
+  case setConversion(SwiftSourceExpr, SwiftSourceCollectionKind)
 }
 
 extension SwiftSourceExpr {
@@ -146,6 +151,8 @@ extension SwiftSourceExpr {
       .setRemove(let base, let value), .arrayContains(let base, let value),
       .setContains(let base, let value):
       return base.references.union(value.references)
+    case .setConversion(let base, _):
+      return base.references
     case .arrayUpdate(let base, let index, let value):
       return base.references.union(index.references).union(value.references)
     case .dictionaryUpdate(let base, let key, let value):
@@ -227,6 +234,8 @@ extension SwiftSourceExpr {
     case .dictionaryValueLiteral(let entries):
       return ContractExpression.dictionary(
         entries.map { ($0.key.contract(), $0.value.contract()) })
+    case .setConversion(let base, let kind):
+      return ContractExpression.setConversion(base.contract(), kind: kind)
     case .collectionCount(let base, let kind):
       switch kind {
       case .array: return base.contract().arrayCount()

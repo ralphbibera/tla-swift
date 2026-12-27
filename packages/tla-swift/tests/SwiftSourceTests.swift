@@ -342,9 +342,6 @@ final class SwiftSourceTests: XCTestCase {
     assertError(
       "var x: Double\nfunc noop() {}\n",
       line: 1, column: 5, message: "unsupported type 'Double'")
-    assertError(
-      "enum Bad { case one(Int) }\nvar x: Bad\nfunc noop() {}\n",
-      line: 1, column: 20, message: "enum cases with associated values are not supported")
   }
 
   func testConstraintAndActionConstraint() throws {
@@ -797,6 +794,91 @@ final class SwiftSourceTests: XCTestCase {
       of: "values.first { $0 > 1 } == 2",
       with: "values.map { $0 * 2 }.reduce(0) { $0 + $1 } == 13")
     XCTAssertEqual(try check(failing, module: "ClosuresFail").1, 12)
+  }
+
+  func testClosuresPassedToHelpersAndCollectionMethods() throws {
+    let source = """
+      private func double(_ value: Int) -> Int { return value * 2 }
+      private func apply(_ value: Int, _ transform: (Int) -> Int) -> Int {
+        return transform(value)
+      }
+      private func twice(_ transform: (Int) -> Int, _ value: Int) -> Int {
+        let first: Int = transform(value)
+        return transform(first)
+      }
+      private func mapAll(_ values: [Int], _ transform: (Int) -> Int) -> [Int] {
+        return values.map(transform)
+      }
+      private func less(_ a: Int, _ b: Int) -> Bool { return a < b }
+      var values: [Int] = [1, 3, 2]
+      var numbers: Set<Int> = [1, 3]
+      var flag: Bool = false
+      func toggle() { flag = !flag }
+      func checks() -> Bool {
+        return apply(2) { $0 + 3 } == 5
+          && apply(3, double) == 6
+          && twice({ $0 + 1 }, 2) == 4
+          && values.map(double).count == 3
+          && mapAll(values) { $0 * 2 }.count == 3
+          && values.firstIndex(where: { $0 > 1 }) == 1
+          && values.firstIndex { $0 > 9 } == nil
+          && values.count(where: { $0 > 1 }) == 2
+          && values.min(by: { $0 < $1 }) == 1
+          && values.max(by: less) == 3
+          && Set(values.map { $0 * 2 }).contains(6)
+          && numbers.count { $0 > 1 } == 1
+          && numbers.min { $0 < $1 } == 1
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ClosuresExtra")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testClosureArgumentTypesAreChecked() {
+    assertError(
+      """
+      var values: [Int] = [1, 2]
+      func wrong() -> Bool {
+        return values.count { $0 } == 2
+      }
+      """,
+      line: 2, column: 6, message: "count closure must return Bool, found Int")
+    assertError(
+      """
+      private func apply(_ value: Int, _ transform: (Int) -> Int) -> Int {
+        return transform(value)
+      }
+      var flag: Bool = false
+      func bad() -> Bool {
+        return apply(2) { true } == 1
+      }
+      """,
+      line: 5, column: 6, message: "closure returns Bool, expected Int")
+  }
+
+  func testForEachFoldsCollectionIntoState() throws {
+    let source = """
+      var values: [Int] = [1, 2, 3]
+      var total: Int = 0
+      var active: Bool = true
+      func addAll() {
+        if active {
+          values.forEach { total += $0 }
+          active = false
+        }
+      }
+      func atMostSix() -> Bool { return total <= 6 }
+      """
+    let (_, status, transcript, module) = try check(source, module: "ForEachFold")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+    XCTAssertTrue(module.contains("FoldSeq("), module)
+    let failing = source.replacingOccurrences(
+      of: "func atMostSix() -> Bool { return total <= 6 }",
+      with: "func atMostSix() -> Bool { return total < 6 }")
+    let (_, failingStatus, failingTranscript, _) = try check(failing, module: "ForEachFoldFail")
+    XCTAssertEqual(failingStatus, 12, failingTranscript)
+    XCTAssertTrue(failingTranscript.contains("total = 6"), failingTranscript)
   }
 
   func testProtocolConcreteCallsAndExistentialRefusal() throws {

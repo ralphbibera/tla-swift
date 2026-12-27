@@ -190,6 +190,46 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func isIn(_ set: String) -> Self { Self("(\(text) \\in \(set))", references: references) }
 
+  static func setConversion(_ base: Self, kind: SwiftSourceCollectionKind) -> Self {
+    switch kind {
+    case .set:
+      return base
+    case .array:
+      return Self(
+        "{\(base.text)[TlaSwiftSetIdx] : TlaSwiftSetIdx \\in DOMAIN \(base.text)}",
+        references: base.references)
+    case .dictionary:
+      return Self(
+        "{\(base.text)[TlaSwiftSetKey] : TlaSwiftSetKey \\in DOMAIN \(base.text)}",
+        references: base.references)
+    }
+  }
+
+  private static func substituteIdentifier(
+    _ text: String, _ name: String, with replacement: String
+  ) -> String {
+    var result = ""
+    var current = ""
+    func isIdentifierCharacter(_ character: Character) -> Bool {
+      character.isLetter || character.isNumber || character == "_" || character == "$"
+    }
+    for character in text {
+      if isIdentifierCharacter(character) {
+        current.append(character)
+      } else {
+        if !current.isEmpty {
+          result += current == name ? replacement : current
+          current = ""
+        }
+        result.append(character)
+      }
+    }
+    if !current.isEmpty {
+      result += current == name ? replacement : current
+    }
+    return result
+  }
+
   static func closureOperation(
     _ operation: SwiftSourceClosureOperation, base: Self, initial: Self?,
     kind: SwiftSourceCollectionKind, parameters: [String], body: Self
@@ -218,6 +258,29 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
           "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
         text =
           "(IF \(exists) THEN CHOOSE \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText) ELSE Null)"
+      case .firstIndex:
+        let index = "TlaSwiftFirstIndex"
+        let other = "TlaSwiftFirstIndexOther"
+        let matchIndex = Self.substituteIdentifier(
+          bodyText, p, with: "\(baseText)[\(index)]")
+        let matchOther = Self.substituteIdentifier(
+          bodyText, p, with: "\(baseText)[\(other)]")
+        let exists = "(\\E \(index) \\in DOMAIN \(baseText) : \(matchIndex))"
+        text =
+          "(IF \(exists) THEN (CHOOSE \(index) \\in DOMAIN \(baseText) : (\(matchIndex)) /\\ (\\A \(other) \\in DOMAIN \(baseText) : (\(matchOther)) => \(index) <= \(other))) - 1 ELSE Null)"
+      case .count:
+        text = "Len(SelectSeq(\(baseText), LAMBDA \(p): \(bodyText)))"
+      case .min, .max:
+        let first = key(0, fallback: "TlaSwiftA")
+        let second = key(1, fallback: "TlaSwiftB")
+        let elements = "{\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)}"
+        if operation == .min {
+          text =
+            "(IF DOMAIN \(baseText) = {} THEN Null ELSE CHOOSE \(second) \\in \(elements) : (\\A \(first) \\in \(elements) : ~(\(bodyText))))"
+        } else {
+          text =
+            "(IF DOMAIN \(baseText) = {} THEN Null ELSE CHOOSE \(first) \\in \(elements) : (\\A \(second) \\in \(elements) : ~(\(bodyText))))"
+        }
       case .reduce:
         let acc = key(0, fallback: "TlaSwiftAcc")
         let element = key(1, fallback: "TlaSwiftElement")
@@ -242,6 +305,20 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       case .first:
         text =
           "(IF (\\E \(p) \\in \(baseText) : \(bodyText)) THEN CHOOSE \(p) \\in \(baseText) : \(bodyText) ELSE Null)"
+      case .firstIndex:
+        text = "Null"
+      case .count:
+        text = "Cardinality({\(p) \\in \(baseText) : \(bodyText)})"
+      case .min, .max:
+        let first = key(0, fallback: "TlaSwiftA")
+        let second = key(1, fallback: "TlaSwiftB")
+        if operation == .min {
+          text =
+            "(IF \(baseText) = {} THEN Null ELSE CHOOSE \(second) \\in \(baseText) : (\\A \(first) \\in \(baseText) : ~(\(bodyText))))"
+        } else {
+          text =
+            "(IF \(baseText) = {} THEN Null ELSE CHOOSE \(first) \\in \(baseText) : (\\A \(second) \\in \(baseText) : ~(\(bodyText))))"
+        }
       case .reduce:
         let acc = key(0, fallback: "TlaSwiftAcc")
         let element = key(1, fallback: "TlaSwiftElement")
@@ -267,6 +344,22 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       case .first:
         text =
           "(IF (\\E \(k) \\in DOMAIN \(baseText) : \(bodyText)) THEN LET \(k) == CHOOSE \(k) \\in DOMAIN \(baseText) : \(bodyText) IN <<\(k), \(baseText)[\(k)]>> ELSE Null)"
+      case .firstIndex:
+        text = "Null"
+      case .count:
+        text = "Cardinality({\(k) \\in DOMAIN \(baseText) : \(bodyText)})"
+      case .min, .max:
+        let first = key(0, fallback: "TlaSwiftA")
+        let second = key(1, fallback: "TlaSwiftB")
+        let elements =
+          "{<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)}"
+        if operation == .min {
+          text =
+            "(IF DOMAIN \(baseText) = {} THEN Null ELSE CHOOSE \(second) \\in \(elements) : (\\A \(first) \\in \(elements) : ~(\(bodyText))))"
+        } else {
+          text =
+            "(IF DOMAIN \(baseText) = {} THEN Null ELSE CHOOSE \(first) \\in \(elements) : (\\A \(second) \\in \(elements) : ~(\(bodyText))))"
+        }
       case .reduce:
         let acc = key(0, fallback: "TlaSwiftAcc")
         let element = key(1, fallback: "TlaSwiftElement")

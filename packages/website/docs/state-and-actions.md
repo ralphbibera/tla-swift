@@ -200,27 +200,48 @@ A protocol used as a type, such as `item: any Counted`, is represented as a tagg
 
 ## Non-escaping closures
 
-Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)` and `sorted(by:)` on arrays, sets and dictionaries compile inline. Save this as `Closures.swift`:
+Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)`, `firstIndex(where:)`, `count(where:)`, `min(by:)`, `max(by:)`, `sorted(by:)` and `forEach` on arrays, sets and dictionaries compile inline. A closure can also be passed to a helper whose parameter has a function type such as `(Int) -> Int`, and a named helper can be used as a closure argument to collection methods. `Set(...)` converts a mapped array or set back to a set. Save this as `Closures.swift`:
 
 ```swift
+private func double(_ value: Int) -> Int { return value * 2 }
+private func apply(_ value: Int, _ transform: (Int) -> Int) -> Int {
+  return transform(value)
+}
+
 var values: [Int] = [1, 2, 3]
 var numbers: Set<Int> = [2, 4]
 var map: [Int: Int] = [1: 2, 2: 4]
+var total: Int = 0
 var flag: Bool = false
 
 func toggle() {
   flag = !flag
 }
 
+func sum() {
+  values.forEach { total += $0 }
+}
+
 func checks() -> Bool {
   return values.first { $0 > 1 } == 2
     && values.map { $0 * 2 }.reduce(0) { $0 + $1 } == 12
+    && apply(2) { $0 + 3 } == 5
+    && values.map(double).count == 3
+    && values.firstIndex(where: { $0 > 1 }) == 1
+    && values.count(where: { $0 > 1 }) == 2
+    && values.min(by: { $0 < $1 }) == 1
     && numbers.filter { $0 > 2 }.count == 1
+    && Set(values.map { $0 * 2 }).contains(6)
     && map.contains { key, value in key == 2 }
 }
 ```
 
-Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. 
+Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. `forEach` currently accepts a body with one assignment to a state variable and folds it over the collection. An escaping closure, such as one stored in a local and passed later, is refused:
+
+```text
+Error: Escape.swift:4:7: escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:), sorted(by:) or a function type parameter
+```
+
 ## Local variables and bounded loops
 
 Locals are not state. A `var` local can be reassigned. A `for` loop whose bounds are constant is unrolled into one step per iteration; loops over runtime ranges and arrays use a recursive operator that returns the updated locals and assigns state once at the end of the action:
