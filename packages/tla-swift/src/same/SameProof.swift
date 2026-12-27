@@ -464,6 +464,8 @@ private struct SameProofEngine {
     while index < statements.count {
       let statement = statements[index]
       switch statement {
+      case .asyncLet:
+        throw SameProofRefusal("it doesn't model async let")
       case .bind(let name, _, let expression, _, _):
         let value = try evaluate(
           expression, environment: environment, program: program, stack: stack)

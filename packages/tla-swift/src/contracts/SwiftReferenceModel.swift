@@ -419,7 +419,8 @@ enum SwiftReferenceModel {
   ) -> Bool {
     for statement in statements {
       switch statement {
-      case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
+      case .bind(_, _, let value, _, _), .asyncLet(_, _, let value, _, _),
+        .assign(_, _, let value, _, _),
         .assignPath(_, _, _, let value, _, _), .assignSubscript(_, _, _, let value, _, _):
         if containsClassConstruction(value, classes: classes) { return true }
       case .fieldSubscriptStatement(_, _, let index, _, let value, _, _):

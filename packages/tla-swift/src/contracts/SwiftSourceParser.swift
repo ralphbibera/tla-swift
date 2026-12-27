@@ -213,6 +213,8 @@ indirect enum SwiftSourceStatement {
   case labeledStatement(
     label: String, statement: SwiftSourceStatement, line: Int, column: Int)
   case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
+  case asyncLet(
+    name: String, declaredType: SwiftSourceType?, value: SwiftSourceExpr, line: Int, column: Int)
 }
 
 struct SwiftSourceParser {
@@ -1680,9 +1682,18 @@ struct SwiftSourceParser {
       throw error("'\(keyword)' statements are not supported", at: current)
     case "async":
       let token = advance()
-      if isKeyword("let") || isKeyword("var") {
-        throw error(
-          "async let is not supported; await the call directly", at: token)
+      if isKeyword("let") {
+        advance()
+        let (name, _) = try expectIdentifier("async let name")
+        var declaredType: SwiftSourceType?
+        if matchSymbol(":") {
+          declaredType = try parseTypeAnnotation("async let type")
+        }
+        try expectSymbol("=")
+        let value = try parseExpression()
+        return .asyncLet(
+          name: name, declaredType: declaredType, value: value, line: token.line,
+          column: token.column)
       }
       throw error("unsupported statement starting with 'async'", at: token)
     case "await":
@@ -1699,7 +1710,23 @@ struct SwiftSourceParser {
         column: token.column)
     default:
       if keyword == "Task", case .symbol("{") = peek(1).kind {
-        throw error("Task { } is not supported; call the async function directly", at: current)
+        let token = advance()
+        try expectSymbol("{")
+        var body: [SwiftSourceStatement] = []
+        while !matchSymbol("}") {
+          if current.kind == .endOfFile {
+            throw error("unterminated Task closure", at: current)
+          }
+          body.append(try parseStatement())
+          _ = matchSymbol(";")
+        }
+        guard body.count == 1, case .bind(_, _, let value, _, _) = body[0],
+          case .awaitExpression(let inner) = value
+        else {
+          throw error("Task closures support one awaited call", at: token)
+        }
+        return .asyncLet(
+          name: "", declaredType: nil, value: inner, line: token.line, column: token.column)
       }
       if case .symbol("[") = peek(1).kind {
         let nameToken = advance()

@@ -390,7 +390,7 @@ public enum SameCommand {
     func statements(_ list: [SwiftSourceStatement]) {
       for statement in list {
         switch statement {
-        case .bind(_, _, let value, _, _):
+        case .bind(_, _, let value, _, _), .asyncLet(_, _, let value, _, _):
           expression(value)
         case .assign(_, _, let value, _, _),
           .assignPath(_, _, _, let value, _, _),
@@ -783,6 +783,8 @@ private struct SameValidator {
       case .bind(let name, _, let value, _, _):
         try validateExpression(value, variables: variables, program: program, stack: stack)
         variables.insert(name)
+      case .asyncLet:
+        throw CannotTell("it doesn't model async let")
       case .assign(let name, _, let value, _, _):
         guard variables.contains(name) else {
           throw CannotTell("it doesn't model assigning to the variable \(name)")
@@ -1046,6 +1048,8 @@ private struct SameEvaluator {
       switch statement {
       case .bind(let name, _, let value, _, _):
         environment[name] = try evaluate(value, environment: environment, stack: stack)
+      case .asyncLet:
+        throw CannotTell("it doesn't model async let")
       case .assign(let name, let operation, let value, _, _):
         guard let old = environment[name] else {
           throw CannotTell("it doesn't model assigning to the variable \(name)")

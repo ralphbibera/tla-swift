@@ -3333,11 +3333,43 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("Invariant Bank_nonNegative is violated."), transcript)
   }
 
+  func testAsyncLetStartsChildAndWaitsAtScopeEnd() throws {
+    let source = """
+      var x: Int = 0
+      private func inc() async -> Int { x += 1; return x }
+      func go() async {
+        async let a = inc()
+        x += 1
+      }
+      /// @always
+      func ok() -> Bool { return x <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "AsyncLetRace")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant ok is violated."), transcript)
+  }
+
+  func testTaskClosureStartsDetachedCall() throws {
+    let source = """
+      var n: Int = 0
+      private func f() async { n += 1 }
+      func g() async {
+        Task { await f() }
+        n += 1
+      }
+      /// @always
+      func ok() -> Bool { return n <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "TaskSpawn")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant ok is violated."), transcript)
+  }
+
   func testAsyncUnsupportedConcurrencyFormsExplainRefusal() throws {
     let cases: [(String, String)] = [
-      ("func one() async {}\nfunc go() async { async let a = one() }", "async let is not supported"),
       ("func go() async { await withTaskGroup(of: Void.self) { group in } }", "withTaskGroup is not supported"),
-      ("func one() async {}\nfunc go() async { Task { await one() } }", "Task { } is not supported"),
+      ("func one() async {}\nfunc go() async { for await x in one() {} }", "for await is not supported"),
+      ("func go() async { Task { } }", "Task closures support one awaited call"),
     ]
     for (source, expected) in cases {
       XCTAssertThrowsError(

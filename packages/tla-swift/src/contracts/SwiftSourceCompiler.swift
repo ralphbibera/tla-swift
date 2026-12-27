@@ -2568,6 +2568,9 @@ public enum SwiftSourceCompiler {
     for (statementIndex, statement) in statements.enumerated() {
       if environment.didThrow || environment.didExitTry { return }
       switch statement {
+      case .asyncLet(_, _, _, let line, let column):
+        throw SwiftSourceError(
+          "async let is only supported inside an async function", line: line, column: column)
       case .guardCondition(let condition, let line, let column):
         guard allowGuards, environment.state == startingState else {
           throw SwiftSourceError(

@@ -6,7 +6,7 @@ struct SwiftAsyncTrace {
     let variable: String
     let displayName: String
     let callNumber: Int
-    let locals: [(field: String, name: String)]
+    let locals: [(field: String, name: String, defaultPrinted: String)]
   }
 
   let frames: [Frame]

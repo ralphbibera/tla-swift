@@ -760,8 +760,8 @@ extension SwiftProofModule {
 
   private static func statementUsesIntArithmetic(_ statement: SwiftSourceStatement) -> Bool {
     switch statement {
-    case .bind(_, _, let value, _, _), .returnExpression(let value, _, _),
-      .throwStatement(let value, _, _):
+    case .bind(_, _, let value, _, _), .asyncLet(_, _, let value, _, _),
+      .returnExpression(let value, _, _), .throwStatement(let value, _, _):
       return expressionUsesIntArithmetic(value)
     case .assign(_, let operation, let value, _, _),
       .assignPath(_, _, let operation, let value, _, _):
