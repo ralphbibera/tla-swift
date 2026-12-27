@@ -665,6 +665,32 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("more than 1,000 states"), transcript)
   }
 
+  func testThrowInOneBranchSkipsRemainingStatements() throws {
+    let passing = """
+      var count: Int = 0
+
+      func step() {
+        if count > 0 { return }
+        if count == 0 {
+          count = 1
+          throw Error.zero
+        }
+        count += 1
+      }
+
+      func atMostOne() -> Bool { return count <= 1 }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "ThrowRemaining")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = passing.replacingOccurrences(
+      of: "func atMostOne() -> Bool { return count <= 1 }",
+      with: "func unchanged() -> Bool { return count == 0 }")
+    let (_, failStatus, failTranscript, _) = try check(failing, module: "ThrowRemainingFail")
+    XCTAssertEqual(failStatus, 12)
+    XCTAssertTrue(failTranscript.contains("count = 1"), failTranscript)
+  }
+
   func testAliasingClassInstanceIsRefused() throws {
     assertError(
       """

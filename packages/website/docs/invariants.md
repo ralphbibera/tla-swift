@@ -166,6 +166,25 @@ func safe() -> Bool { return balance >= 0 }
 
 Running `.build/debug/tla catch.swift` reports no error and finds 2 distinct states, including the state where `caught` is `true` and `balance` is 1. Change the invariant to `balance >= 2` and the run fails with that state in the trace.
 
+When an `if` has a throw in one branch, statements after the `if` compile only for the branch that did not throw. Save this as `branch.swift`:
+
+```swift
+var count: Int = 0
+
+func step() {
+  if count > 0 { return }
+  if count == 0 {
+    count = 1
+    throw Error.zero
+  }
+  count += 1
+}
+
+func atMostOne() -> Bool { return count <= 1 }
+```
+
+Running `.build/debug/tla branch.swift` passes: the throw leaves `count = 1` and skips the `count += 1`. Change the invariant to `count == 0` and it fails with `count = 1` in the trace.
+
 ## Write the invariant first
 
 A passing run only says that the invariants you wrote held. It says nothing about a rule you didn't write down. State the rule your code must keep as a function before you trust a pass.

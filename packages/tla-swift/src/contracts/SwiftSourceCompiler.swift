@@ -1280,11 +1280,24 @@ public enum SwiftSourceCompiler {
           guards.append(resolvedCondition)
           continue
         }
-        if thenEnvironment.didThrow != elseEnvironment.didThrow
-          && statementIndex != statements.count - 1
-        {
-          throw SwiftSourceError(
-            "a throw in one branch of an if is not supported yet", line: line, column: column)
+        if thenEnvironment.didThrow != elseEnvironment.didThrow {
+          let thenThrows = thenEnvironment.didThrow
+          var continuing = thenThrows ? elseEnvironment : thenEnvironment
+          let remaining = Array(statements[(statementIndex + 1)...])
+          if !remaining.isEmpty {
+            var remainingGuards: [SwiftSourceExpr] = []
+            try compileStatements(
+              remaining, environment: &continuing, allowGuards: false,
+              guards: &remainingGuards, depth: depth)
+            guards.append(contentsOf: remainingGuards)
+          }
+          environment = mergeBranches(
+            environment: environment,
+            then: thenThrows ? thenEnvironment : continuing,
+            otherwise: thenThrows ? continuing : elseEnvironment,
+            condition: resolvedCondition)
+          environment.didThrow = false
+          return
         }
         environment = mergeBranches(
           environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
@@ -1324,11 +1337,24 @@ public enum SwiftSourceCompiler {
             otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
             guards: &guards, depth: depth)
         }
-        if thenEnvironment.didThrow != elseEnvironment.didThrow
-          && statementIndex != statements.count - 1
-        {
-          throw SwiftSourceError(
-            "a throw in one branch of an if is not supported yet", line: line, column: column)
+        if thenEnvironment.didThrow != elseEnvironment.didThrow {
+          let thenThrows = thenEnvironment.didThrow
+          var continuing = thenThrows ? elseEnvironment : thenEnvironment
+          let remaining = Array(statements[(statementIndex + 1)...])
+          if !remaining.isEmpty {
+            var remainingGuards: [SwiftSourceExpr] = []
+            try compileStatements(
+              remaining, environment: &continuing, allowGuards: false,
+              guards: &remainingGuards, depth: depth)
+            guards.append(contentsOf: remainingGuards)
+          }
+          environment = mergeBranches(
+            environment: environment,
+            then: thenThrows ? thenEnvironment : continuing,
+            otherwise: thenThrows ? continuing : elseEnvironment,
+            condition: condition)
+          environment.didThrow = false
+          return
         }
         environment = mergeBranches(
           environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
