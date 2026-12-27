@@ -34,7 +34,7 @@ public enum SwiftProofModule {
         column: 1)
     }
     let contract = try SwiftSourceCompiler.compile(
-      source: source, moduleName: moduleName, validate: false)
+      source: source, moduleName: moduleName, validate: false, proofLoops: true)
 
     var variables: [ProofVariable] = []
     var optionalSources: [SwiftSourceType] = []

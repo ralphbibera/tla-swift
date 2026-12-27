@@ -46,14 +46,15 @@ public enum SwiftSourceCompiler {
   /// Compiles Swift source text into a `Contract`.
   public static func compile(
     source: String, moduleName: String? = nil, sourceDirectory: URL? = nil,
-    validate: Bool = true
+    validate: Bool = true, proofLoops: Bool = false
   ) throws -> Contract {
     let program = try SwiftSourceParser.parse(source)
     guard let name = moduleName, !name.isEmpty else {
       throw SwiftSourceError("missing module name", line: 1, column: 1)
     }
     let contract = try build(
-      parsedProgram: program, moduleName: name, sourceDirectory: sourceDirectory)
+      parsedProgram: program, moduleName: name, sourceDirectory: sourceDirectory,
+      proofLoops: proofLoops)
     if validate
       && !(contract.actions.isEmpty && !contract.skippedFunctions.isEmpty
         && contract.skippedFunctions.count == contract.exportedFunctionCount)
@@ -106,10 +107,12 @@ public enum SwiftSourceCompiler {
     let loopBuilder: SwiftLoopBuilder
     var localClosures: [String: LocalClosure] = [:]
     var didThrow = false
+    var proofLoops = false
   }
 
   private static func build(
-    parsedProgram: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?
+    parsedProgram: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?,
+    proofLoops: Bool = false
   ) throws -> Contract {
     let protocolNames = Set(parsedProgram.protocols)
     func rejectProtocolType(_ type: SwiftSourceType, line: Int, column: Int) throws {
@@ -366,10 +369,11 @@ public enum SwiftSourceCompiler {
       helpers[function.name] = function
     }
     let loopBuilder = SwiftLoopBuilder()
-    let initialEnvironment = Environment(
+    var initialEnvironment = Environment(
       state: initialState, locals: [:], localTypes: [:], stateTypes: stateTypes,
       mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap,
       classes: classMap, symmetricValues: symmetricValues, loopBuilder: loopBuilder)
+    initialEnvironment.proofLoops = proofLoops
     for (name, (expression, line, column)) in rawInitials {
       var environment = initialEnvironment
       let resolved = try resolve(
@@ -1235,6 +1239,81 @@ public enum SwiftSourceCompiler {
       function.name, parameters: actionParameters, when: condition, updates: updates)
   }
 
+  private static func compileProofLoop(
+    variable: String, collection: SwiftSourceExpr, body: [SwiftSourceStatement],
+    environment: inout Environment, line: Int, column: Int
+  ) throws {
+    let collectionType = try expressionType(
+      collection, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+      helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+      structs: environment.structs)
+    guard case .array(let elementType) = collectionType else {
+      throw SwiftSourceError(
+        "tla-swift can't prove a loop over \(collectionType.name): only an array loop has a summary",
+        line: line, column: column)
+    }
+    var probe = environment
+    let resolvedCollection = try resolve(
+      collection, in: &probe, line: line, column: column, expected: .array(elementType))
+    func refuse(_ reason: String) -> SwiftSourceError {
+      SwiftSourceError(
+        "tla-swift can't prove this loop: \(reason)", line: line, column: column)
+    }
+    guard body.count == 1 else {
+      throw refuse("write a loop with one clear effect, or use literal integer bounds")
+    }
+    switch body[0] {
+    case .assign(let name, let operation, let value, _, _):
+      guard let old = environment.state[name], let targetType = environment.stateTypes[name]
+      else {
+        throw refuse("the loop must change a state variable")
+      }
+      let isCount: Bool
+      if operation == "+=", targetType == .int, (try? constantInt(value, line: line, column: column)) == 1 {
+        isCount = true
+      } else if operation == "=", targetType == .int,
+        case .binary("+", let left, let right) = value,
+        case .variable(let leftName) = left, leftName == name,
+        case .integer(let rightValue) = right, rightValue.int64Value == 1
+      {
+        isCount = true
+      } else {
+        isCount = false
+      }
+      guard isCount else {
+        throw refuse("only a count of one per element has a summary yet")
+      }
+      environment.state[name] = .binary(
+        "+", old, .collectionCount(resolvedCollection, .array))
+    case .branch(let condition, let then, let otherwise, _, _):
+      guard otherwise.isEmpty, then.count == 1,
+        case .assign(let name, "=", let assigned, _, _) = then[0],
+        environment.stateTypes[name] == .bool, let old = environment.state[name],
+        case .boolean(let flag) = assigned
+      else {
+        throw refuse("a conditional loop body must assign true or false to a Bool state variable")
+      }
+      probe.locals[variable] = .variable("swiftLoopElement")
+      probe.localTypes[variable] = elementType
+      let resolvedCondition = try resolve(
+        condition, in: &probe, line: line, column: column, expected: .bool)
+      let conditionText = resolvedCondition.contract().tlaText
+      let collectionText = resolvedCollection.contract().tlaText
+      let elements =
+        "{ (\(collectionText))[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (\(collectionText)) }"
+      let oldText = old.contract().tlaText
+      if flag {
+        environment.state[name] = .modelValue(
+          "((\(oldText)) \\/ (\\E swiftLoopElement \\in \(elements) : \(conditionText)))")
+      } else {
+        environment.state[name] = .modelValue(
+          "((\(oldText)) /\\ (\\A swiftLoopElement \\in \(elements) : ~(\(conditionText))))")
+      }
+    default:
+      throw refuse("write a count, contains or allSatisfy loop, or use literal integer bounds")
+    }
+  }
+
   private static func compileRecursiveLoop(
     body: [SwiftSourceStatement], variable: String, source: SwiftLoopSource,
     environment: inout Environment, depth: Int, line: Int, column: Int
@@ -1258,7 +1337,7 @@ public enum SwiftSourceCompiler {
       localTypes: environment.localTypes, stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
     bodyEnvironment.didThrow = false
     var initialEnvironment = environment
     let termination: SwiftSourceExpr
@@ -2126,6 +2205,20 @@ public enum SwiftSourceCompiler {
           depth: depth)
       case .forEachLoop(let variable, let collection, let body, let line, let column):
         sawStatement = true
+        if environment.proofLoops {
+          guard environment.stateTypes[variable] == nil else {
+            throw SwiftSourceError(
+              "loop variable '\(variable)' shadows a state variable", line: line, column: column)
+          }
+          guard environment.localTypes[variable] == nil else {
+            throw SwiftSourceError(
+              "duplicate local binding '\(variable)'", line: line, column: column)
+          }
+          try compileProofLoop(
+            variable: variable, collection: collection, body: body, environment: &environment,
+            line: line, column: column)
+          continue
+        }
         guard environment.stateTypes[variable] == nil else {
           throw SwiftSourceError(
             "loop variable '\(variable)' shadows a state variable", line: line, column: column)
@@ -2343,6 +2436,11 @@ public enum SwiftSourceCompiler {
         guard lowerType == .int, upperType == .int else {
           throw SwiftSourceError(
             "for loop bounds must be Int", line: line, column: column)
+        }
+        if environment.proofLoops {
+          throw SwiftSourceError(
+            "tla-swift can't prove this for loop: its bounds are not literal integers", line: line,
+            column: column)
         }
         try compileRecursiveLoop(
           body: body, variable: variable,
@@ -3118,7 +3216,7 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
     if let selfValue {
       helperEnvironment.locals["self"] = selfValue.0
       helperEnvironment.localTypes["self"] = selfValue.1
@@ -3358,7 +3456,7 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
     var valueIndex = 0
     for parameter in helper.parameters {
       if let closure = localClosures[parameter.name] {
@@ -3411,7 +3509,7 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
     for (parameter, value) in zip(method.parameters, resolvedValues) {
       methodEnvironment.locals[parameter.name] = value
       methodEnvironment.localTypes[parameter.name] = parameter.type

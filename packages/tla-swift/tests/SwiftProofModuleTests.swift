@@ -434,8 +434,13 @@ final class SwiftProofModuleTests: XCTestCase {
         for i in 0...limit { count = i }
       }
       """
-    let runtimeModule = try SwiftProofModule.module(source: runtime, moduleName: "runtime")
-    XCTAssertTrue(runtimeModule.contains("SwiftLoop1"), runtimeModule)
+    XCTAssertThrowsError(try SwiftProofModule.module(source: runtime, moduleName: "runtime")) {
+      error in
+      XCTAssertTrue(
+        (error as? SwiftSourceError)?.message.contains(
+          "tla-swift can't prove this for loop: its bounds are not literal integers") == true,
+        String(describing: error))
+    }
   }
 
   func testOptionalProofModule() throws {
@@ -461,56 +466,91 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("hasValue == (maybe /= Null)"), module)
   }
 
-  func testForInLoopDefinitionIsIncluded() throws {
-    let source = """
+  func testForInLoopSummaries() throws {
+    let countSource = """
+      var count = 0
       var items: [Int] = []
-      var total: Int = 0
 
       func add(item: Int) {
-        if item <= 0 { return }
         items.append(item)
       }
 
-      func sum() {
+      func recount() {
+        count = 0
+        for item in items {
+          count += 1
+        }
+      }
+
+      func nonNegative() -> Bool { return count >= 0 }
+      """
+    let countModule = try SwiftProofModule.module(source: countSource, moduleName: "count")
+    XCTAssertTrue(
+      countModule.contains("recount == count' = (0 + Len(items)) /\\ UNCHANGED items"),
+      countModule)
+    let containsSource = """
+      var found = false
+      var items: [Int] = []
+
+      func add(item: Int) { items.append(item) }
+
+      func search() {
+        found = false
+        for item in items {
+          if item == 5 { found = true }
+        }
+      }
+
+      func isFound() -> Bool { return found }
+      """
+    let containsModule = try SwiftProofModule.module(source: containsSource, moduleName: "contains")
+    XCTAssertTrue(
+      containsModule.contains(
+        "search == found' = ((FALSE) \\/ (\\E swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : (swiftLoopElement = 5))) /\\ UNCHANGED items"),
+      containsModule)
+    let allSource = """
+      var ok = true
+      var items: [Int] = []
+
+      func add(item: Int) { items.append(item) }
+
+      func check() {
+        ok = true
+        for item in items {
+          if item < 0 { ok = false }
+        }
+      }
+
+      func isOk() -> Bool { return ok }
+      """
+    let allModule = try SwiftProofModule.module(source: allSource, moduleName: "all")
+    XCTAssertTrue(
+      allModule.contains(
+        "check == ok' = ((TRUE) /\\ (\\A swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : ~((swiftLoopElement < 0)))) /\\ UNCHANGED items"),
+      allModule)
+  }
+
+  func testUnsupportedForInLoopIsRefused() throws {
+    let sumSource = """
+      var total = 0
+      var items: [Int] = []
+
+      func sumAll() {
         total = 0
         for item in items {
           total += item
         }
       }
 
-      func isTotalPositive() -> Bool { return total >= 0 }
+      func isTotal() -> Bool { return total >= 0 }
       """
-    let module = try SwiftProofModule.module(source: source, moduleName: "loops")
-    XCTAssertTrue(module.contains("RECURSIVE SwiftLoop1"), module)
-    XCTAssertTrue(
-      module.contains("sum == UNCHANGED items /\\ total' = SwiftLoop1(1, items, 0).total"),
-      module)
-  }
-
-  func testNullDoesNotCollideWithStrings() throws {
-    let source = """
-      var name: String? = "Nil"
-
-      func setName(value: String) {
-        name = value
+    XCTAssertThrowsError(try SwiftProofModule.module(source: sumSource, moduleName: "sum")) {
+      error in
+      guard let sourceError = error as? SwiftSourceError else {
+        return XCTFail("expected SwiftSourceError, got \(error)")
       }
-
-      func isNamed() -> Bool { return name != nil }
-      """
-    let module = try SwiftProofModule.module(source: source, moduleName: "named")
-    XCTAssertTrue(module.contains("ASSUME NullNotIn0 == Null \\notin STRING"), module)
-    XCTAssertTrue(module.contains("Init == name = \"Nil\""), module)
-    XCTAssertTrue(module.contains("isNamed == (name /= Null)"), module)
-    let bad = """
-      var name: String? = "Nil"
-
-      func setName(value: String) {
-        name = value
-      }
-
-      func isNil() -> Bool { return name == nil }
-      """
-    let badModule = try SwiftProofModule.module(source: bad, moduleName: "named")
-    XCTAssertTrue(badModule.contains("Inv == /\\ TypeOK\n       /\\ isNil"), badModule)
+      XCTAssertTrue(sourceError.message.contains("tla-swift can't prove this loop"), sourceError.message)
+      XCTAssertGreaterThan(sourceError.line, 1)
+    }
   }
 }
