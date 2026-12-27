@@ -452,7 +452,7 @@ private func resolveSelectors(
       state.params.isEmpty
       ? withDefinitions
       : Expr(.lambda(state.params, withDefinitions), location: withDefinitions.location)
-    let stripped = stripParensAndAtomic(abstracted)
+    let stripped = stripParensAndAtomic(abstracted).copy()
     stripped.isAtomic = true
     return stripped
   }

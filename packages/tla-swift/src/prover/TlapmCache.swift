@@ -307,6 +307,14 @@ func saveHistory(_ path: String, _ sources: Set<String>) throws {
   }
 }
 
+final class FingerprintStore {
+  var table: FingerprintTable
+
+  init(_ table: FingerprintTable = [:]) {
+    self.table = table
+  }
+}
+
 final class KnownFingerprintResults {
   var results: [String: [String: ProofAttempt]]
   private var table: FingerprintTable
@@ -325,6 +333,8 @@ final class KnownFingerprintResults {
       results[fingerprint] = attempts
     }
   }
+
+  var currentTable: FingerprintTable { table }
 
   func save(_ path: String) throws {
     table.removeAll()

@@ -333,14 +333,8 @@ func getScopeTime(
   _ outer: [Hyp], _ context: [Hyp], _ time: ObligationTime
 ) -> ObligationTime {
   if time == .now { return time }
-  var scope: ObligationScope?
-  for index in context.indices {
-    let hyp = context[index]
+  for hyp in context {
     if case .fact(_, _, let hypTime, _) = hyp.kind, hypTime == .now { return .now }
-    if case .fresh(_, _, _, let domain, _) = hyp.kind, let domain {
-      if scope == nil { scope = adjoinAll(nil, outer) }
-      if !isConstant(adjoinAll(scope, Array(context[0..<index])), domain) { return .now }
-    }
   }
   return time
 }

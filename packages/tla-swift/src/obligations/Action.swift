@@ -25,6 +25,8 @@ private let NESTED_ENABLED =
 private let NESTED_CDOT =
   "Nested occurrence of the operator `\\cdot` found in scope of `ENABLED` when expanding `ENABLED`. Using the proof directive `ExpandCdot` from the module `TLAPS` is expected to avoid this error."
 
+private let NESTED_CDOT_GLUED = "\(NESTED_CDOT)For example, writing `BY ExpandCdot`."
+
 private let NESTED_CDOT_SPACED = "\(NESTED_CDOT) For example, writing `BY ExpandCdot`."
 
 private func actionBuiltin(_ expression: Expr) -> ObligationBuiltin? {
@@ -97,7 +99,7 @@ private func expandDefinitions(
     if case .internal(let builtin) = op.kind {
       if builtin == .cdot && args.count == 2 {
         if level != nil && !options.isCdot {
-          onWarning(getErrorNote(expression.location, NESTED_CDOT_SPACED))
+          onWarning(getErrorNote(expression.location, NESTED_CDOT_GLUED))
           throw TlaProverError("Expr.Action")
         }
         let mappedArgs: [Expr]

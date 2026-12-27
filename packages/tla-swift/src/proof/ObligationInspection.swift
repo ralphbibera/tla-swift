@@ -158,11 +158,13 @@ func inspectObligations(
     }
   }
   var statuses: [Int] = []
+  let fingerprintStore = FingerprintStore()
   for report in reports {
     let directory = tlapmFingerprintDirectory(options, moduleName: report.name)
     let fingerprintsPath = (directory as NSString).appendingPathComponent("fingerprints")
     let fingerprints = try loadTlapmModuleFingerprints(
       options, moduleName: report.name, total: report.summary.total)
+    for (key, value) in fingerprints { fingerprintStore.table[key] = value }
     if options.has("--summary") {
       print(
         formatSummary(
@@ -209,7 +211,7 @@ func inspectObligations(
     if !options.processing { continue }
     try saveHistory(fingerprintsPath, report.sources)
     let failed = try runProveModule(
-      report, directory, fingerprintsPath, options, fingerprints, onUnproved: onUnproved)
+      report, directory, fingerprintsPath, options, fingerprintStore, onUnproved: onUnproved)
     if failed && options.has("--strict") {
       statuses.append(10)
     }

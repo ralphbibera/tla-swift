@@ -155,7 +155,7 @@ func formatNormalized(
   if isReused || FRONTENDS.contains(attempt.method.prover) {
     sequent = try normalizeSequent(try expandDefs(obligation.sequent, !isReused))
   } else {
-    sequent = try normalizeExpand(getMethodObligation(obligation), nil, nil, { _ in }, options.isShowingHidden)
+    sequent = try normalizeExpand(getMethodObligation(obligation), obligation.locus, nil, { _ in }, options.isShowingHidden)
   }
   return formatObligation(sequent, options) + "\n"
 }
@@ -168,7 +168,7 @@ func encodeProofTheory(
   for (index, report) in reports.enumerated() {
     for attempt in report.attempts {
       guard case .decided(_, _, _, _, let proof, _, _) = attempt, let proof else { continue }
-      let sequent = try normalizeExpand(getMethodObligation(obligations[index]))
+      let sequent = try normalizeExpand(getMethodObligation(obligations[index]), obligations[index].locus)
       proofs.append(
         IsabelleProof(
           id: report.obligation.id,
@@ -537,7 +537,7 @@ private func proveWithBackends(
   }
   let expanded: Sequent
   do {
-    expanded = try normalizeExpand(getMethodObligation(obligation), nil, methods, onWarning)
+    expanded = try normalizeExpand(getMethodObligation(obligation), obligation.locus, methods, onWarning)
   } catch let error as TlaProverError {
     guard let prover = failingFrontends.first(where: { methods.frontends.contains($0) }) else {
       throw error
@@ -800,7 +800,7 @@ func encodeForBackend(
     methods.provers.first(where: { $0.prover == prover.rawValue })
     ?? ProofMethod(prover: prover.rawValue, timeLimitMs: .infinity)
   var chunks: [String] = []
-  let sequent = try normalizeExpand(getMethodObligation(obligation), nil, methods)
+  let sequent = try normalizeExpand(getMethodObligation(obligation), obligation.locus, methods)
   let settings = ProverSettings()
   let encoder = getEncoder(prover, .z3)
   let input = BackendInput(

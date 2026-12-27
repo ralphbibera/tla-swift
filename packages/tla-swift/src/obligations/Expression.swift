@@ -1011,7 +1011,17 @@ private func selectorsEqual(_ a: [ObligationSelector], _ b: [ObligationSelector]
 }
 
 private func mappedSpecsEqual(_ a: [ExceptSpec], _ b: [ExceptSpec]) -> Bool {
-  a.count == b.count && zip(a, b).allSatisfy { $0.value === $1.value }
+  guard a.count == b.count else { return false }
+  return zip(a, b).allSatisfy { left, right in
+    guard left.value === right.value, left.trail.count == right.trail.count else { return false }
+    return zip(left.trail, right.trail).allSatisfy { leftPoint, rightPoint in
+      switch (leftPoint, rightPoint) {
+      case (.dot(let l), .dot(let r)): return l == r
+      case (.apply(let l), .apply(let r)): return l === r
+      default: return false
+      }
+    }
+  }
 }
 
 private func mapFieldsScoped<State>(

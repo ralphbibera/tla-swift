@@ -181,7 +181,7 @@ private struct ProofModuleSettings {
   let isProving: Bool
   let workers: Int
   let isFingerprinted: (PrintedObligation) -> Bool
-  let fingerprints: FingerprintTable
+  let fingerprints: FingerprintStore
   let backends: BackendSettings
   let printing: PrinterOptions
   let isKeepingFiles: Bool
@@ -192,7 +192,7 @@ private func proveModule(
   _ module: ProofModuleInput, _ directory: String, _ fingerprintsPath: String,
   _ settings: ProofModuleSettings, onUnproved: (([PrintedObligation]) -> Void)? = nil
 ) async throws -> Bool {
-  let knownResults = getKnownResults(settings.fingerprints)
+  let knownResults = getKnownResults(settings.fingerprints.table)
   let save: ((String, String) -> Void)?
   if settings.isKeepingFiles {
     save = { file, text in
@@ -255,6 +255,7 @@ private func proveModule(
   try theory.write(toFile: theoryPath, atomically: true, encoding: .utf8)
   print("(* created new \(jsonString(theoryPath)) *)")
   try knownResults.save(fingerprintsPath)
+  settings.fingerprints.table = knownResults.currentTable
   print("(* fingerprints written in \(jsonString(fingerprintsPath)) *)")
   if !settings.isProving { return false }
   var unproved: [(report: ObligationProofReport, obligation: PrintedObligation)] = []
@@ -322,7 +323,7 @@ private let unprovedEnding = [
 
 func runProveModule(
   _ module: ProofModuleInput, _ directory: String, _ fingerprintsPath: String,
-  _ options: ProofArguments, _ fingerprints: FingerprintTable,
+  _ options: ProofArguments, _ fingerprints: FingerprintStore,
   onUnproved: (([PrintedObligation]) -> Void)? = nil
 ) throws -> Bool {
   let backends = try tlapmBackendSettings(options)
