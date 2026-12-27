@@ -397,9 +397,13 @@ final class Evaluator {
       if let builtin = definition.builtin {
         return try builtin(builtinArguments(expression, context, state, next, control))
       }
-      return try evaluate(
-        definition.body, bindParameters(definition, expression.arguments, context), state, next,
-        control)
+      let bound = bindParameters(definition, expression.arguments, context)
+      let value = try evaluate(definition.body, bound, state, next, control)
+      if found.isMemoizableConstant, !definition.isRecursive {
+        try? value.normalizeDeeply()
+        found.replacement = .value(value)
+      }
+      return value
     case nil: break
     }
     if control.contains(.primed), !control.contains(.enabled), symbol.kind == .variable {

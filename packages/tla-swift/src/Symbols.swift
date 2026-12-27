@@ -26,6 +26,8 @@ final class Symbol: Hashable {
   /// What the config file or a built-in module puts in place of this symbol.
   // Symbols are resolved before evaluation starts.
   @exclusivity(unchecked) var replacement: Binding?
+  /// A constant definition that is safe to evaluate once on first use.
+  var isMemoizableConstant = false
 
   static let exceptBase = Symbol("@", .parameter, at: .unknown)
 

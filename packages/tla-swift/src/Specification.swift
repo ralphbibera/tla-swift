@@ -93,7 +93,7 @@ final class Specification {
     evaluator.module = module
     for symbol in module.symbols { symbols[symbol.name] = symbol }
     try applyConstants()
-    evaluateConstants()
+    markMemoizableConstants()
     try applyConfig()
   }
 
@@ -260,17 +260,12 @@ final class Specification {
     return false
   }
 
-  private func evaluateConstants() {
+  private func markMemoizableConstants() {
     for symbol in module.definitions where symbol.arity == 0 && symbol.replacement == nil {
       guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant,
         !usesCheckerRuntime(definition.body), !callsDynamicBuiltin(definition.body)
       else { continue }
-      let value =
-        definition.builtin != nil
-        ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
-      guard let value, case .bool = value else { continue }
-      try? value.normalizeDeeply()
-      symbol.replacement = .value(value)
+      symbol.isMemoizableConstant = true
     }
   }
 
