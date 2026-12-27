@@ -105,9 +105,9 @@ final class FunctionValue {
         order = try leftKey.compare(rightKey)
       } catch {
         for key in rightKeys {
-          for other in leftKeys { _ = try key.isEqual(to: other) }
+          for other in leftKeys where try key.isEqual(to: other) { return }
         }
-        return
+        throw error
       }
       if order < 0 { leftIndex += 1 } else { rightIndex += 1 }
     }

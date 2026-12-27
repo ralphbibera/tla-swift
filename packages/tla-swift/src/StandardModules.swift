@@ -762,17 +762,23 @@ public enum StandardModules {
         throw EvaluationError.module(
           Code.moduleArgumentError, labels[index], "@@", "function", argument.printed)
       }
-      if let combined = FunctionValue.combine(functions[0], functions[1]) {
-        try FunctionValue.validateCombine(functions[0], functions[1])
-        return .function(combined)
-      }
       var domain = functions[0].domainElements
       var values = functions[0].values
       let first = domain
       for (key, value) in zip(functions[1].domainElements, functions[1].values)
       where try !first.contains(where: { try key.isEqual(to: $0) }) {
+        guard domain.count < SetBound.maximum else { throw EvaluationError(SetBound.message) }
         domain.append(key)
         values.append(value)
+      }
+      if domain.count > SetBound.maximum { throw EvaluationError(SetBound.message) }
+      if let combined = FunctionValue.combine(functions[0], functions[1]) {
+        do {
+          try FunctionValue.validateCombine(functions[0], functions[1])
+        } catch let error as EvaluationError {
+          throw error.bypassingOverrideWrap()
+        }
+        return .function(combined)
       }
       return .function(FunctionValue(domain: domain, values: values, isNormalized: false))
     },

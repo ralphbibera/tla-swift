@@ -230,3 +230,31 @@ extension StreamedElementsTests {
     XCTAssertTrue(result.output.contains("(1 :> 1 @@ 3 :> 1)"), result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testTimestampsTypedModelProductFingerprintThrows() throws {
+    _ = try CheckSession.$current.withValue(CheckSession(reporter: Reporter { _ in })) {
+      let left = Value.set(EnumeratedSet([.model(ModelValue("a_2")), .model(ModelValue("d_2"))], isNormalized: false))
+      let product = Value.tupleSet(TupleSet([left, left]))
+      XCTAssertThrowsError(try FP64.valueFingerprint(product)) { error in
+        XCTAssertTrue((error as? EvaluationError)?.message.contains("differently-typed model values") == true)
+      }
+    }
+  }
+}
+
+extension StreamedElementsTests {
+  func testCombineFunctionBoundsItsDomain() {
+    let result = runSpec(
+      "ASSUME ([i \\in 1 .. 10 |-> 0] @@ (11 :> 0))[1] = 0", maxSetSize: 10)
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Attempted to construct a set with too many elements (>10)."), result.output)
+  }
+
+  func testRandomElementNormalizesItsComponents() {
+    let result = runSpec(
+      "ASSUME RandomElement([{} -> {0, FALSE}]) = <<>>")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Attempted to compare boolean FALSE with non-boolean"), result.output)
+  }
+}

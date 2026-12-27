@@ -221,7 +221,8 @@ final class Randomization: @unchecked Sendable {
   }
 
   func randomElement(_ set: Value) throws -> Value {
-    try withRandom { try Self.randomElement(set, &$0) }
+    try set.normalizeDeeply()
+    return try withRandom { try Self.randomElement(set, &$0) }
   }
 
   func randomElement(
@@ -234,6 +235,7 @@ final class Randomization: @unchecked Sendable {
       random.setSeed(Int64(bitPattern: stateFingerprint ^ UInt64(bitPattern: seed)))
       lastSeedState = state
     }
+    try set.normalizeDeeply()
     return try Self.randomElement(set, &random)
   }
 
