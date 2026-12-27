@@ -2,7 +2,7 @@ import Foundation
 
 enum SwiftSourceTokenKind: Equatable {
   case identifier(String)
-  case integer(Int32)
+  case integer(SwiftSourceInteger)
   case string(String)
   case symbol(String)
   case docComment(String)
@@ -122,7 +122,7 @@ struct SwiftSourceLexer {
     tokens.append(SwiftSourceToken(kind: .identifier(text), line: start.0, column: start.1))
   }
 
-  private mutating func emitInteger(_ value: Int32, start: (Int, Int)) {
+  private mutating func emitInteger(_ value: SwiftSourceInteger, start: (Int, Int)) {
     tokens.append(SwiftSourceToken(kind: .integer(value), line: start.0, column: start.1))
   }
 
@@ -198,11 +198,11 @@ struct SwiftSourceLexer {
       throw SwiftSourceError(
         "unsupported numeric literal", line: start.0, column: start.1)
     }
-    guard let value = Int64(digits), value <= Int64(Int32.max) else {
+    guard UInt64(digits) != nil else {
       throw SwiftSourceError(
         "integer literal is out of range", line: start.0, column: start.1)
     }
-    emitInteger(Int32(value), start: start)
+    emitInteger(SwiftSourceInteger(digits), start: start)
   }
 
   private mutating func lexString() throws {

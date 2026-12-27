@@ -1,7 +1,7 @@
 import Foundation
 
 enum SameProofValue: Equatable {
-  case int(Int64)
+  case int(SameIntegerValue)
   case bool(Bool)
 }
 
@@ -29,6 +29,7 @@ private struct SameProofEngine {
   let rightFunction: SwiftSourceFunction
   let symbols: [SameSymbol]
   let sorts: [SameSort]
+  let integerType: SameIntegerType
 
   init(
     leftProgram: SwiftSourceProgram, rightProgram: SwiftSourceProgram,
@@ -38,18 +39,39 @@ private struct SameProofEngine {
     self.rightProgram = rightProgram
     self.leftFunction = leftFunction
     self.rightFunction = rightFunction
+    var integerKinds = Set<SameIntegerType>()
+    for parameter in leftFunction.parameters {
+      if let kind = sameIntegerType(for: parameter.type) { integerKinds.insert(kind) }
+    }
+    if let returnType = leftFunction.returnType, let kind = sameIntegerType(for: returnType) {
+      integerKinds.insert(kind)
+    }
+    guard integerKinds.count <= 1 else {
+      throw SameProofRefusal("it doesn't model mixed integer types in one function")
+    }
+    let integerType = integerKinds.first ?? .signed64
+    self.integerType = integerType
     var symbols: [SameSymbol] = []
     var sorts: [SameSort] = []
     for (index, parameter) in leftFunction.parameters.enumerated() {
       let sort: SameSort
+      var symbolIntegerType: SameIntegerType?
       switch parameter.type {
-      case .int: sort = .int
-      case .bool: sort = .bool
+      case .int:
+        sort = .int
+        symbolIntegerType = integerType
+      case .bool:
+        sort = .bool
       default:
-        throw SameProofRefusal(
-          "it doesn't model \(parameter.type.name) inputs in a proof yet")
+        if let kind = sameIntegerType(for: parameter.type) {
+          sort = .int
+          symbolIntegerType = kind
+        } else {
+          throw SameProofRefusal(
+            "it doesn't model \(parameter.type.name) inputs in a proof yet")
+        }
       }
-      symbols.append(SameSymbol(name: "v\(index)", sort: sort))
+      symbols.append(SameSymbol(name: "v\(index)", sort: sort, integerType: symbolIntegerType))
       sorts.append(sort)
     }
     self.symbols = symbols
@@ -80,7 +102,17 @@ private struct SameProofEngine {
           return .cannotTell("the solver found a difference but returned no input")
         }
         switch (sorts[index], found) {
-        case (.int, .int(let value)): input.append(.int(value))
+        case (.int, .int(let value)):
+          if let kind = symbols[index].integerType, !kind.isSigned,
+            case .signed(let number) = value
+          {
+            guard let converted = UInt64(exactly: number), kind.contains(.unsigned(converted)) else {
+              return .cannotTell("the solver returned an out-of-range unsigned input")
+            }
+            input.append(.int(.unsigned(converted)))
+          } else {
+            input.append(.int(value))
+          }
         case (.bool, .bool(let value)): input.append(.bool(value))
         default:
           return .cannotTell("the solver found a difference but returned an invalid input")
@@ -108,12 +140,12 @@ private struct SameProofEngine {
       program: program, stack: [function.name])
   }
 
-  private func symbolicInt(_ value: Int64) -> SameTerm { .integer(value) }
-
   private func overflowTrap(_ value: SameTerm) -> SameTerm {
-    SameTerm.disjunction([
-      SameTerm.less(value, symbolicInt(Int64(Int32.min))),
-      SameTerm.less(symbolicInt(Int64(Int32.max)), value),
+    let minimum = SameTerm.integer(integerType.minimumText)
+    let maximum = SameTerm.integer(integerType.maximumText)
+    return SameTerm.disjunction([
+      SameTerm.less(value, minimum),
+      SameTerm.less(maximum, value),
     ])
   }
 
@@ -192,8 +224,12 @@ private struct SameProofEngine {
   ) throws -> SameSymbolicValue {
     switch expression {
     case .integer(let value):
+      guard let parsed = integerType.parseLiteral(value) else {
+        throw SameProofRefusal(
+          "it doesn't model the integer literal \(value.text) as \(integerType.displayName)")
+      }
       return SameSymbolicValue(
-        sort: .int, value: .integer(Int64(value)), trap: .falseTerm)
+        sort: .int, value: .integer(parsed.description), trap: .falseTerm)
     case .boolean(let value):
       return SameSymbolicValue(sort: .bool, value: .boolean(value), trap: .falseTerm)
     case .string:
@@ -217,10 +253,13 @@ private struct SameProofEngine {
       guard evaluated.sort == .int else {
         throw SameProofRefusal("it doesn't model a negation that is not an Int")
       }
-      let minimum = symbolicInt(Int64(Int32.min))
+      guard integerType.isSigned else {
+        throw SameProofRefusal("it doesn't model negating an unsigned integer")
+      }
+      let minimum = SameTerm.integer(integerType.minimumText)
       return SameSymbolicValue(
         sort: .int,
-        value: SameTerm.difference(.integer(0), evaluated.value),
+        value: SameTerm.difference(.integer("0"), evaluated.value),
         trap: SameTerm.disjunction([
           evaluated.trap,
           SameTerm.equality(evaluated.value, minimum),
@@ -381,7 +420,48 @@ private struct SameProofEngine {
         value: value,
         trap: SameTerm.disjunction([left.trap, right.trap, overflowTrap(value)]))
     }
+    if operation == "/" || operation == "%" {
+      guard left.sort == .int, right.sort == .int else {
+        throw SameProofRefusal("it doesn't model division on values that are not Ints")
+      }
+      let zero = SameTerm.integer("0")
+      let isZero = SameTerm.equality(right.value, zero)
+      let isMinusOneOverflow: SameTerm
+      if integerType.isSigned {
+        isMinusOneOverflow = SameTerm.conjunction([
+          SameTerm.equality(left.value, SameTerm.integer(integerType.minimumText)),
+          SameTerm.equality(right.value, SameTerm.integer("-1")),
+        ])
+      } else {
+        isMinusOneOverflow = .falseTerm
+      }
+      let trap = SameTerm.disjunction([
+        left.trap, right.trap, isZero, isMinusOneOverflow,
+      ])
+      let quotient = self.quotientTerm(left.value, right.value)
+      let value: SameTerm =
+        operation == "/"
+        ? quotient
+        : SameTerm.difference(left.value, SameTerm.product(quotient, right.value))
+      return SameSymbolicValue(sort: .int, value: value, trap: trap)
+    }
     throw SameProofRefusal("it doesn't model the operator \(operation) in a proof yet")
+  }
+}
+
+extension SameProofEngine {
+  fileprivate func quotientTerm(_ left: SameTerm, _ right: SameTerm) -> SameTerm {
+    if !integerType.isSigned {
+      return .raw("(div \(left.smt()) \(right.smt()))")
+    }
+    let zero = SameTerm.integer("0")
+    let leftNegative = SameTerm.less(left, zero)
+    let rightNegative = SameTerm.less(right, zero)
+    let absoluteLeft = SameTerm.ite(leftNegative, SameTerm.difference(zero, left), left)
+    let absoluteRight = SameTerm.ite(rightNegative, SameTerm.difference(zero, right), right)
+    let magnitude = SameTerm.raw("(div \(absoluteLeft.smt()) \(absoluteRight.smt()))")
+    let differentSigns = SameTerm.negation(SameTerm.equality(leftNegative, rightNegative))
+    return SameTerm.ite(differentSigns, SameTerm.difference(zero, magnitude), magnitude)
   }
 }
 

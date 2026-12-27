@@ -24,7 +24,7 @@ private struct CannotTell: Error {
 }
 
 private enum SameValue: Equatable {
-  case int(Int32)
+  case int(SameIntegerValue)
   case bool(Bool)
   case string(String)
   case void
@@ -37,8 +37,8 @@ private enum SameOutcome: Equatable {
   case trap
 }
 
-private enum SameFunctionKind {
-  case int
+private enum SameFunctionKind: Equatable {
+  case int(SameIntegerType)
   case bool
   case string
 }
@@ -69,7 +69,7 @@ public enum SameCommand {
     do {
       guard arguments.count == 2, !arguments.contains(where: { $0.hasPrefix("-") }) else {
         throw SameCommandError(
-          kind: "TlaTypeScriptError",
+          kind: "TlaSwiftError",
           message: "Usage: tla same <file>:<function> <file>:<function>",
           status: 255)
       }
@@ -100,7 +100,7 @@ public enum SameCommand {
       return SameCommandOutput(stdout: "", stderr: "\(error.kind): \(error.message)\n", status: error.status)
     } catch {
       return SameCommandOutput(
-        stdout: "", stderr: "TlaTypeScriptError: \(error)\n", status: 255)
+        stdout: "", stderr: "TlaSwiftError: \(error)\n", status: 255)
     }
   }
 
@@ -115,7 +115,7 @@ public enum SameCommand {
     let split = text.lastIndex(of: ":")
     guard let split, split != text.startIndex, text.index(after: split) != text.endIndex else {
       throw SameCommandError(
-        kind: "TlaTypeScriptError",
+        kind: "TlaSwiftError",
         message: "\(text) isn't a <file>:<function>",
         status: 255)
     }
@@ -127,7 +127,7 @@ public enum SameCommand {
 
   private static func readSource(_ path: String) throws -> String {
     guard let source = try? String(contentsOfFile: path, encoding: .utf8) else {
-      throw SameCommandError(kind: "TlaTypeScriptError", message: "Can't read \(path)", status: 255)
+      throw SameCommandError(kind: "TlaSwiftError", message: "Can't read \(path)", status: 255)
     }
     return source
   }
@@ -146,7 +146,7 @@ public enum SameCommand {
     }
     guard let function = program.functions.first(where: { $0.name == reference.name }) else {
       throw SameCommandError(
-        kind: "TlaTypeScriptError",
+        kind: "TlaSwiftError",
         message: "\(reference.path) has no top-level function \(reference.name)",
         status: 255)
     }
@@ -222,7 +222,7 @@ public enum SameCommand {
       case .different(let values):
         let input = values.map { value -> SameValue in
           switch value {
-          case .int(let number): return .int(Int32(truncatingIfNeeded: number))
+          case .int(let number): return .int(number)
           case .bool(let flag): return .bool(flag)
           }
         }
@@ -261,8 +261,8 @@ public enum SameCommand {
     return parts.isEmpty ? "the inputs" : parts.joined(separator: ", ")
   }
 
-  private static func integerLiterals(in function: SwiftSourceFunction) -> [Int32] {
-    var found: [Int32] = []
+  private static func integerLiterals(in function: SwiftSourceFunction) -> [SwiftSourceInteger] {
+    var found: [SwiftSourceInteger] = []
     func expression(_ value: SwiftSourceExpr) {
       switch value {
       case .integer(let number): found.append(number)
@@ -374,7 +374,7 @@ public enum SameCommand {
   ) throws -> SwiftSourceFunction {
     guard let function = program.functions.first(where: { $0.name == reference.name }) else {
       throw SameCommandError(
-        kind: "TlaTypeScriptError",
+        kind: "TlaSwiftError",
         message: "\(reference.path) has no top-level function \(reference.name)",
         status: 255)
     }
@@ -385,11 +385,29 @@ public enum SameCommand {
     _ type: SwiftSourceType, role: String
   ) throws -> SameFunctionKind {
     switch type {
-    case .int: return .int
+    case .int: return .int(.signed64)
     case .bool: return .bool
     case .string: return .string
-    default: throw CannotTell("it doesn't model \(role) of type \(type.name) yet")
+    default:
+      if let integerType = sameIntegerType(for: type) { return .int(integerType) }
+      throw CannotTell("it doesn't model \(role) of type \(type.name) yet")
     }
+  }
+
+  private static func signatureIntegerType(
+    _ function: SwiftSourceFunction
+  ) throws -> SameIntegerType {
+    var types = Set<SameIntegerType>()
+    for parameter in function.parameters {
+      if let integerType = sameIntegerType(for: parameter.type) { types.insert(integerType) }
+    }
+    if let returnType = function.returnType, let integerType = sameIntegerType(for: returnType) {
+      types.insert(integerType)
+    }
+    guard types.count <= 1 else {
+      throw CannotTell("it doesn't model mixed integer types in one function")
+    }
+    return types.first ?? .signed64
   }
 
   private static func returnKind(_ function: SwiftSourceFunction) throws -> SameFunctionKind {
@@ -400,19 +418,49 @@ public enum SameCommand {
   }
 
   private static func domainValues(
-    for kind: SameFunctionKind, integerLiterals: [Int32]
+    for kind: SameFunctionKind, integerLiterals: [SwiftSourceInteger]
   ) -> [SameValue] {
     switch kind {
-    case .int:
-      var values: [Int32] = Array(-3...3)
+    case .int(let integerType):
+      var values = integerType.baseSample
       var seen = Set(values)
-      var extras = Set<Int32>([Int32.min, Int32.max])
+      var extras = Set(integerType.endpoints)
       for literal in integerLiterals {
-        if let lower = Int32(exactly: Int64(literal) - 1) { extras.insert(lower) }
-        extras.insert(literal)
-        if let upper = Int32(exactly: Int64(literal) + 1) { extras.insert(upper) }
+        guard let parsed = integerType.parseLiteral(literal) else { continue }
+        extras.insert(parsed)
+        switch parsed {
+        case .signed(let number):
+          if let lower = integerType.parseLiteral(
+            SwiftSourceInteger(String(number == Int64.min ? Int64.min : number - 1)))
+          {
+            extras.insert(lower)
+          }
+          if number != Int64.max,
+            let upper = integerType.parseLiteral(SwiftSourceInteger(String(number + 1)))
+          {
+            extras.insert(upper)
+          }
+        case .unsigned(let number):
+          if number > 0,
+            let lower = integerType.parseLiteral(SwiftSourceInteger(String(number - 1)))
+          {
+            extras.insert(lower)
+          }
+          if let maximum = integerType.unsignedMaximum, number < maximum,
+            let upper = integerType.parseLiteral(SwiftSourceInteger(String(number + 1)))
+          {
+            extras.insert(upper)
+          }
+        }
       }
-      for value in extras.sorted() where seen.insert(value).inserted {
+      let sortedExtras = extras.sorted {
+        switch ($0, $1) {
+        case (.signed(let a), .signed(let b)): return a < b
+        case (.unsigned(let a), .unsigned(let b)): return a < b
+        default: return false
+        }
+      }
+      for value in sortedExtras where seen.insert(value).inserted {
         values.append(value)
       }
       return values.map { .int($0) }
@@ -428,7 +476,8 @@ public enum SameCommand {
     for (index, parameter) in function.parameters.enumerated() {
       environment[parameter.name] = arguments[index]
     }
-    let evaluator = SameEvaluator(program: program)
+    let evaluator = SameEvaluator(
+      program: program, integerType: try signatureIntegerType(function))
     do {
       return .value(
         try evaluator.execute(function.body, environment: environment, stack: [function.name]))
@@ -439,7 +488,7 @@ public enum SameCommand {
 
   private static func format(_ value: SameValue) -> String {
     switch value {
-    case .int(let number): return String(number)
+    case .int(let number): return number.description
     case .bool(let flag): return flag ? "true" : "false"
     case .string(let text): return quote(text)
     case .void: return "undefined"
@@ -626,6 +675,7 @@ private struct SameValidator {
 
 private struct SameEvaluator {
   let program: SwiftSourceProgram
+  let integerType: SameIntegerType
 
   func execute(
     _ statements: [SwiftSourceStatement], environment: [String: SameValue], stack: [String]
@@ -671,7 +721,11 @@ private struct SameEvaluator {
   ) throws -> SameValue {
     switch expression {
     case .integer(let value):
-      return .int(value)
+      guard let parsed = integerType.parseLiteral(value) else {
+        throw CannotTell(
+          "it doesn't model the integer literal \(value.text) as \(integerType.displayName)")
+      }
+      return .int(parsed)
     case .boolean(let value):
       return .bool(value)
     case .string(let value):
@@ -692,8 +746,11 @@ private struct SameEvaluator {
       guard case .int(let number) = evaluated else {
         throw CannotTell("it doesn't model a negation that is not an Int")
       }
-      if number == Int32.min { throw SameTrap() }
-      return .int(-number)
+      guard let negated = integerType.negated(number) else {
+        if integerType.isSigned { throw SameTrap() }
+        throw CannotTell("it doesn't model negating an unsigned integer")
+      }
+      return .int(negated)
     case .binary(let operation, let lhs, let rhs):
       return try evaluateBinary(operation, lhs, rhs, environment: environment, stack: stack)
     case .choose(let condition, let then, let otherwise):
@@ -776,19 +833,60 @@ private struct SameEvaluator {
     throw CannotTell("it doesn't model the operator \(operation) on these types")
   }
 
+  private func checked(_ value: SameIntegerValue) throws -> SameIntegerValue {
+    guard integerType.contains(value) else { throw SameTrap() }
+    return value
+  }
+
   private func arithmetic(
     _ operation: String, _ left: SameValue, _ right: SameValue
   ) throws -> SameValue? {
     guard case .int(let lhs) = left, case .int(let rhs) = right else { return nil }
-    let result: (partialValue: Int32, overflow: Bool)
-    switch operation {
-    case "+": result = lhs.addingReportingOverflow(rhs)
-    case "-": result = lhs.subtractingReportingOverflow(rhs)
-    case "*": result = lhs.multipliedReportingOverflow(by: rhs)
-    default: return nil
+    if integerType.isSigned {
+      guard case .signed(let a) = lhs, case .signed(let b) = rhs else { return nil }
+      let signedBounds = integerType.signedBounds
+      switch operation {
+      case "+":
+        let result = a.addingReportingOverflow(b)
+        if result.overflow { throw SameTrap() }
+        return .int(try checked(.signed(result.partialValue)))
+      case "-":
+        let result = a.subtractingReportingOverflow(b)
+        if result.overflow { throw SameTrap() }
+        return .int(try checked(.signed(result.partialValue)))
+      case "*":
+        let result = a.multipliedReportingOverflow(by: b)
+        if result.overflow { throw SameTrap() }
+        return .int(try checked(.signed(result.partialValue)))
+      case "/", "%":
+        guard b != 0 else { throw SameTrap() }
+        if let signedBounds, a == signedBounds.min && b == -1 { throw SameTrap() }
+        let value = operation == "/" ? a / b : a % b
+        return .int(try checked(.signed(value)))
+      default:
+        return nil
+      }
     }
-    if result.overflow { throw SameTrap() }
-    return .int(result.partialValue)
+    guard case .unsigned(let a) = lhs, case .unsigned(let b) = rhs else { return nil }
+    switch operation {
+    case "+":
+      let result = a.addingReportingOverflow(b)
+      if result.overflow { throw SameTrap() }
+      return .int(try checked(.unsigned(result.partialValue)))
+    case "-":
+      let result = a.subtractingReportingOverflow(b)
+      if result.overflow { throw SameTrap() }
+      return .int(try checked(.unsigned(result.partialValue)))
+    case "*":
+      let result = a.multipliedReportingOverflow(by: b)
+      if result.overflow { throw SameTrap() }
+      return .int(try checked(.unsigned(result.partialValue)))
+    case "/", "%":
+      guard b != 0 else { throw SameTrap() }
+      return .int(try checked(.unsigned(operation == "/" ? a / b : a % b)))
+    default:
+      return nil
+    }
   }
 
   private func comparison(
@@ -796,7 +894,9 @@ private struct SameEvaluator {
   ) throws -> SameValue? {
     let ordering: ComparisonResult
     switch (left, right) {
-    case (.int(let lhs), .int(let rhs)):
+    case (.int(.signed(let lhs)), .int(.signed(let rhs))):
+      ordering = lhs < rhs ? .orderedAscending : (lhs > rhs ? .orderedDescending : .orderedSame)
+    case (.int(.unsigned(let lhs)), .int(.unsigned(let rhs))):
       ordering = lhs < rhs ? .orderedAscending : (lhs > rhs ? .orderedDescending : .orderedSame)
     case (.string(let lhs), .string(let rhs)):
       ordering = lhs < rhs ? .orderedAscending : (lhs > rhs ? .orderedDescending : .orderedSame)

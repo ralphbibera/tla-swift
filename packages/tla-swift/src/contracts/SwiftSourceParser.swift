@@ -848,7 +848,7 @@ struct SwiftSourceParser {
           path.append(field)
           offset += 2
         } else if case .integer(let index) = peek(offset + 1).kind {
-          path.append(String(index))
+          path.append(index.text)
           offset += 2
         } else {
           break
@@ -1114,7 +1114,7 @@ struct SwiftSourceParser {
     if matchSymbol("-") {
       let operand = try parseUnary()
       if case .integer(let value) = operand {
-        return .integer(-value)
+        return .integer(SwiftSourceInteger.negated(value))
       }
       if case .negate(let inner) = operand {
         return inner
@@ -1260,7 +1260,7 @@ struct SwiftSourceParser {
           field = name
           advance()
         } else if case .integer(let value) = current.kind {
-          field = String(value)
+          field = value.text
           advance()
         } else {
           throw error("expected member name after '.'", at: current)

@@ -17,6 +17,11 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     self.init(value < 0 ? "(\(value))" : String(value))
   }
 
+  public static func integerText(_ value: String) -> Self {
+    let text = value.hasPrefix("-") ? "(\(value))" : value
+    return Self(text)
+  }
+
   public init(booleanLiteral value: Bool) { self.init(value ? "TRUE" : "FALSE") }
   public init(stringLiteral value: String) { self.init("\"\(Value.escape(value))\"") }
 

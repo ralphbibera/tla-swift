@@ -1388,7 +1388,7 @@ public enum SwiftSourceCompiler {
         let end = inclusive ? upperValue : upperValue - 1
         if lowerValue <= end {
           for value in lowerValue...end {
-            environment.locals[variable] = .integer(value)
+            environment.locals[variable] = .integer(SwiftSourceInteger(String(value)))
             environment.localTypes[variable] = .int
             try compileStatements(
               body, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
@@ -2473,20 +2473,23 @@ public enum SwiftSourceCompiler {
 
   private static func constantInt(
     _ expression: SwiftSourceExpr, line: Int, column: Int
-  ) throws -> Int32 {
+  ) throws -> Int64 {
     switch expression {
     case .integer(let value):
+      guard let value = value.int64Value else {
+        throw SwiftSourceError("integer literal is out of range", line: line, column: column)
+      }
       return value
     case .negate(let inner):
       let value = try constantInt(inner, line: line, column: column)
-      guard value != Int32.min else {
+      guard value != Int64.min else {
         throw SwiftSourceError("integer overflow", line: line, column: column)
       }
       return -value
     case .binary(let operation, let lhs, let rhs):
       let left = try constantInt(lhs, line: line, column: column)
       let right = try constantInt(rhs, line: line, column: column)
-      let result: (partialValue: Int32, overflow: Bool)
+      let result: (partialValue: Int64, overflow: Bool)
       switch operation {
       case "+": result = left.addingReportingOverflow(right)
       case "-": result = left.subtractingReportingOverflow(right)
@@ -2495,7 +2498,7 @@ public enum SwiftSourceCompiler {
         guard right != 0 else {
           throw SwiftSourceError("division by zero", line: line, column: column)
         }
-        guard !(left == Int32.min && right == -1) else {
+        guard !(left == Int64.min && right == -1) else {
           throw SwiftSourceError("integer overflow", line: line, column: column)
         }
         return operation == "/" ? left / right : left % right

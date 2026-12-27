@@ -1,3 +1,26 @@
+struct SwiftSourceInteger: Equatable, ExpressibleByIntegerLiteral, CustomStringConvertible {
+  let text: String
+
+  init(integerLiteral value: Int) {
+    self.text = String(value)
+  }
+
+  init(_ text: String) {
+    self.text = text
+  }
+
+  var description: String { text }
+
+  var int64Value: Int64? { Int64(text) }
+  var uint64Value: UInt64? { UInt64(text) }
+
+  static func negated(_ value: SwiftSourceInteger) -> SwiftSourceInteger {
+    value.text.hasPrefix("-")
+      ? SwiftSourceInteger(String(value.text.dropFirst()))
+      : SwiftSourceInteger("-" + value.text)
+  }
+}
+
 struct SwiftSourceCallArgument: Equatable {
   let label: String?
   let value: SwiftSourceExpr
@@ -20,7 +43,7 @@ enum SwiftSourceCollectionKind: Equatable {
 }
 
 indirect enum SwiftSourceExpr: Equatable {
-  case integer(Int32)
+  case integer(SwiftSourceInteger)
   case boolean(Bool)
   case string(String)
   case variable(String)
@@ -107,7 +130,7 @@ extension SwiftSourceExpr {
   func contract() -> ContractExpression {
     switch self {
     case .integer(let value):
-      return ContractExpression(integerLiteral: value)
+      return ContractExpression.integerText(value.text)
     case .boolean(let value):
       return ContractExpression(booleanLiteral: value)
     case .string(let value):

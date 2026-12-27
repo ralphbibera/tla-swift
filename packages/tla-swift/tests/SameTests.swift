@@ -32,6 +32,15 @@ final class SameTests: XCTestCase {
       func unsupported(x: Int) -> Int { return abs(x) }
       func doubleHit(x: Int) -> Int { if x > 0 && x < 20000 && x * 2 == 24690 { return 1 }; return 0 }
       func neverHit(x: Int) -> Int { return 0 }
+      func above(x: Int) -> Bool { return x / 2 > 1200000000 }
+      func never(x: Int) -> Bool { return false }
+      func tooBig(x: Int) -> Bool { return x > 3000000000 }
+      func int32TimesTwo(x: Int32) -> Int32 { return x * 2 }
+      func int32PlusSelf(x: Int32) -> Int32 { return x + x }
+      func int32MinusOne(x: Int32) -> Int32 { return (x + 1) - 1 }
+      func int32Identity(x: Int32) -> Int32 { return x }
+      func divideByZero(x: Int) -> Int { return x / 0 }
+      func divideByZeroToo(x: Int) -> Int { return x / 0 }
       func boolParameter(x: Bool) -> Bool { return x }
       func boolNotNot(x: Bool) -> Bool { return !(!x) }
       """
@@ -98,6 +107,28 @@ final class SameTests: XCTestCase {
       "different: doubleHit and neverHit differ for (12345)\n  doubleHit returns 1\n  neverHit returns 0\n")
   }
 
+  func testUsesRealIntWidthAndLargeLiterals() {
+    let division = SameCommand.run(arguments: [reference("above"), reference("never")])
+    XCTAssertEqual(division.status, 12, division.stderr)
+    XCTAssertTrue(
+      division.stdout.contains("9223372036854775807") || division.stdout.contains("3000000000"),
+      division.stdout)
+
+    let literal = SameCommand.run(arguments: [reference("tooBig"), reference("never")])
+    XCTAssertEqual(literal.status, 12, literal.stderr)
+    XCTAssertTrue(literal.stdout.contains("differ for (3000000001)"), literal.stdout)
+  }
+
+  func testUsesInt32BoundsForInt32() {
+    let same = SameCommand.run(
+      arguments: [reference("int32TimesTwo"), reference("int32PlusSelf")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("int32MinusOne"), reference("int32Identity")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (2147483647)"), different.stdout)
+  }
+
   func testFindsBoundaryDifference() {
     let output = SameCommand.run(arguments: [reference("less"), reference("atMost")])
     XCTAssertEqual(output.status, 12)
@@ -125,7 +156,7 @@ final class SameTests: XCTestCase {
     let difference = SameCommand.run(
       arguments: [reference("minusOne"), reference("identity")])
     XCTAssertEqual(difference.status, 12, difference.stderr)
-    XCTAssertTrue(difference.stdout.contains("differ for (2147483647)"), difference.stdout)
+    XCTAssertTrue(difference.stdout.contains("differ for (9223372036854775807)"), difference.stdout)
     XCTAssertTrue(difference.stdout.contains("minusOne traps"), difference.stdout)
 
     let same = SameCommand.run(
@@ -134,6 +165,15 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(
       same.stdout,
       "same: overlapping and alsoOverlapping do the same for every input\n")
+  }
+
+  func testDivisionByZeroIsATrapForBothFunctions() {
+    let output = SameCommand.run(
+      arguments: [reference("divideByZero"), reference("divideByZeroToo")])
+    XCTAssertEqual(output.status, 0, output.stderr)
+    XCTAssertEqual(
+      output.stdout,
+      "same: divideByZero and divideByZeroToo do the same for every input\n")
   }
 
   func testRefusesStringEqualityWithoutAProof() {

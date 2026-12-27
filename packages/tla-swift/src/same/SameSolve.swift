@@ -1,7 +1,7 @@
 import Foundation
 
 enum SameModelValue: Equatable {
-  case int(Int64)
+  case int(SameIntegerValue)
   case bool(Bool)
 }
 
@@ -38,8 +38,10 @@ struct SameSolver {
       }
     }
     for symbol in symbols where symbol.sort == .int {
-      script.append(
-        "(assert (and (<= \(symbol.name) 2147483647) (>= \(symbol.name) (- 2147483648))))")
+      let integerType = symbol.integerType ?? .signed64
+      let lower = SameTerm.integer(integerType.minimumText).smt()
+      let upper = SameTerm.integer(integerType.maximumText).smt()
+      script.append("(assert (and (>= \(symbol.name) \(lower)) (<= \(symbol.name) \(upper))))")
     }
     script.append("(assert \(bad.smt()))")
     script.append("(check-sat)")
@@ -93,7 +95,9 @@ struct SameSolver {
       } else if value == "false" {
         result[name] = .bool(false)
       } else if let number = Int64(value) {
-        result[name] = .int(number)
+        result[name] = .int(.signed(number))
+      } else if let number = UInt64(value) {
+        result[name] = .int(.unsigned(number))
       }
     }
     for symbol in symbols where result[symbol.name] == nil { return [:] }
