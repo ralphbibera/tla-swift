@@ -1747,6 +1747,28 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(whereModule.contains("IF (swiftLoopIndex"), whereModule)
   }
 
+  func testRefusesUnknownDeclarationAttribute() {
+    let source = """
+      var count: Int = 0
+      @MainActor
+      func increment() { count += 1 }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: source, moduleName: "Attribute")
+    ) { error in
+      XCTAssertTrue("\(error)".contains("attribute @MainActor is not supported"), "\(error)")
+      XCTAssertTrue("\(error)".hasPrefix("2:2:"), "\(error)")
+    }
+    let allowed = """
+      var count: Int = 0
+      @discardableResult
+      @inlinable
+      func increment() -> Int { count += 1; return count }
+      """
+    XCTAssertNoThrow(
+      try SwiftSourceCompiler.compile(source: allowed, moduleName: "AllowedAttribute"))
+  }
+
   func testRefusesWhileLoopInAction() {
     let source = """
       var count: Int = 0

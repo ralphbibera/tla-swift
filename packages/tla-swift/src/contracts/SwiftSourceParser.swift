@@ -285,11 +285,23 @@ struct SwiftSourceParser {
     SwiftSourceError(message, line: token.line, column: token.column)
   }
 
-  private mutating func skipDeclarationPrefix() -> Bool {
+  private static let harmlessAttributes: Set<String> = [
+    "discardableResult", "inlinable", "available", "escaping", "autoclosure",
+    "usableFromInline", "frozen", "inline",
+  ]
+
+  private mutating func skipDeclarationPrefix() throws -> Bool {
     var isPrivate = false
     while true {
       if matchSymbol("@") {
-        if case .identifier = current.kind { advance() }
+        let attribute = current
+        guard case .identifier(let name) = current.kind else {
+          throw error("unsupported attribute", at: attribute)
+        }
+        guard Self.harmlessAttributes.contains(name) else {
+          throw error("attribute @\(name) is not supported", at: attribute)
+        }
+        advance()
         if matchSymbol("(") {
           var depth = 1
           while depth > 0 {
@@ -369,7 +381,7 @@ struct SwiftSourceParser {
         }
         continue
       }
-      let isPrivate = skipDeclarationPrefix()
+      let isPrivate = try skipDeclarationPrefix()
       guard case .identifier(let keyword) = current.kind else {
         throw error(
           "unsupported top-level construct \(current.kind.description); only declarations such as var, func, enum, struct, and class are supported at file scope",
@@ -848,7 +860,7 @@ struct SwiftSourceParser {
         }
         let previousLine = current.line
         let previousColumn = current.column
-        _ = skipDeclarationPrefix()
+        _ = try skipDeclarationPrefix()
         if current.line == previousLine && current.column == previousColumn { break }
       }
       if case .identifier(let nestedKeyword) = current.kind,
@@ -1105,7 +1117,7 @@ struct SwiftSourceParser {
         advance()
         continue
       }
-      _ = skipDeclarationPrefix()
+      _ = try skipDeclarationPrefix()
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported extension member \(current.kind.description)", at: current)
       }
@@ -1196,7 +1208,7 @@ struct SwiftSourceParser {
         advance()
         continue
       }
-      _ = skipDeclarationPrefix()
+      _ = try skipDeclarationPrefix()
       if case .identifier(let nestedKeyword) = current.kind,
         nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
           || nestedKeyword == "actor"
