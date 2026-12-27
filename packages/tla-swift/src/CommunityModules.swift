@@ -16,6 +16,9 @@ enum CommunityModules {
   static func addBuiltins(to module: Module) -> Bool {
     if CommunityOperators.addBuiltins(to: module) { return true }
     switch module.name {
+    case "CBOR":
+      Cbor.attach(to: module)
+      return true
     case "CSV":
       CSV.attach(to: module)
       return true
