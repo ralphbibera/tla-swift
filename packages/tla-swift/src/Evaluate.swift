@@ -715,7 +715,12 @@ final class Evaluator {
     _ control: Control
   ) throws -> Value {
     guard expression.operation == .operatorArgument, let symbol = expression.symbol else {
-      return try evaluate(expression, context, state, next, control)
+      do {
+        return try evaluate(expression, context, state, next, control)
+      } catch let error as EvaluationError where error.bypassesOverrideWrap {
+        dropTrace(expression.location)
+        throw error
+      }
     }
     switch lookup(symbol, context) {
     case .value(let value): return value

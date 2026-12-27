@@ -648,9 +648,10 @@ extension Value {
       return try lambda.select(argument)
     default:
       try normalizeDeeply()
-      throw EvaluationError(
-        "Attempted to apply EXCEPT construct to the value \(printed)."
-      ).fingerprinted()
+      let error = EvaluationError(
+        "Attempted to apply EXCEPT construct to the value \(printed).")
+      if case .filtered = self { throw error }
+      throw error.fingerprinted()
     }
   }
 
