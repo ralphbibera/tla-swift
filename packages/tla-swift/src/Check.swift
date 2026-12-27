@@ -1448,7 +1448,7 @@ final class Checker {
     } catch let error as EvaluationError {
       reportTrace()
       if nextPhase, error.isFromModule, error.isCodedEvaluator,
-        error.code == Code.moduleCompareValue
+        error.code == Code.moduleCompareValue, error.isAnyCompare
       {
         throw Stop(code: Code.general)
       }

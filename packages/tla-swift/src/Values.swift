@@ -353,6 +353,8 @@ struct EvaluationError: Error {
   let isCodedEvaluator: Bool
   /// Whether TLC attributes the error to fingerprinting a state value.
   var isFingerprint = false
+  /// Whether TLC raises this compare error for an overridden ANY value.
+  var isAnyCompare = false
   /// The source locations of values that TLC lists after the evaluation trace.
   var fingerprintSources: [Location] = []
 

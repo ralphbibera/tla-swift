@@ -21,19 +21,23 @@ extension Value {
       if case .model = other { return false }
       if case .infinite = other {
         if case .any = set.kind {
-          throw EvaluationError(
+          var error = EvaluationError(
             Code.moduleCompareValue,
             [Value.infinite(set).printed, other.printed],
             isFromModule: true, isCodedEvaluator: true)
+          error.isAnyCompare = true
+          throw error
         }
         do {
           return try set.compare(other) == 0
         } catch let error as EvaluationError where
           error.isFromModule && error.code == Code.moduleCompareValue
         {
-          throw EvaluationError(
+          var wrapped = EvaluationError(
             Code.moduleCompareValue, error.parameters ?? [],
             isFromModule: true, isCodedEvaluator: true)
+          wrapped.isAnyCompare = error.isAnyCompare
+          throw wrapped
         }
       }
       throw EvaluationError(
@@ -229,8 +233,10 @@ extension Value {
     case (.infinite(let set), _):
       if case .infinite = other {
         if case .any = set.kind {
-          throw EvaluationError.module(
+          var error = EvaluationError.module(
             Code.moduleCompareValue, Value.infinite(set).printed, other.printed)
+          error.isAnyCompare = true
+          throw error
         }
         return try set.compare(other)
       }

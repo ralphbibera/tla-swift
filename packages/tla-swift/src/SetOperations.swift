@@ -411,12 +411,16 @@ final class InfiniteSet {
       case (.sequences(let left), .sequences(let right)): return try left.compare(right)
       default:
         if case .any = kind {
-          throw EvaluationError.module(
+          var error = EvaluationError.module(
             Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+          error.isAnyCompare = true
+          throw error
         }
         if case .any = set.kind {
-          throw EvaluationError.module(
+          var error = EvaluationError.module(
             Code.moduleCompareValue, Value.infinite(self).printed, other.printed)
+          error.isAnyCompare = true
+          throw error
         }
         throw EvaluationError(
           Code.moduleCompareValue, [Value.infinite(self).printed, other.printed],
