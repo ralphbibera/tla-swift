@@ -279,7 +279,7 @@ public enum SwiftProofModule {
     let fields = declaration.fields.map {
       SwiftSourceField(
         name: $0.name, type: substituteGenericType($0.type, mapping), line: $0.line,
-        column: $0.column)
+        column: $0.column, initial: $0.initial)
     }
     return SwiftSourceStruct(
       name: name, genericParameters: [], genericConstraints: [:],

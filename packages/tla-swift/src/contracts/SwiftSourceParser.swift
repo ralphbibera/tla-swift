@@ -42,6 +42,7 @@ struct SwiftSourceField {
   let type: SwiftSourceType
   let line: Int
   let column: Int
+  let initial: SwiftSourceExpr?
 }
 
 struct SwiftSourceEnumAssociatedValue: Equatable {
@@ -56,6 +57,8 @@ struct SwiftSourceEnum {
   let isSymmetric: Bool
   let line: Int
   let column: Int
+  var rawType: SwiftSourceType? = nil
+  var rawValues: [String: SwiftSourceExpr] = [:]
 }
 
 struct SwiftSourceStruct {
@@ -67,6 +70,7 @@ struct SwiftSourceStruct {
   let line: Int
   let column: Int
   var isClass: Bool = false
+  var initializers: [SwiftSourceClassInitializer] = []
 }
 
 struct SwiftSourceClassField {
@@ -778,9 +782,11 @@ struct SwiftSourceParser {
   private mutating func parseEnum(isSymmetric: Bool) throws -> SwiftSourceEnum {
     advance()
     let (name, nameToken) = try expectIdentifier("enum name")
+    var rawType: SwiftSourceType? = nil
     if matchSymbol(":") {
       while true {
-        _ = try parseTypeAnnotation("enum raw type")
+        let type = try parseTypeAnnotation("enum raw type")
+        if rawType == nil { rawType = type }
         if matchSymbol(",") { continue }
         break
       }
@@ -788,16 +794,41 @@ struct SwiftSourceParser {
     try expectSymbol("{")
     var cases: [String] = []
     var associated: [String: [SwiftSourceEnumAssociatedValue]] = [:]
+    var rawValues: [String: SwiftSourceExpr] = [:]
     var seenCases = Set<String>()
     while true {
       if matchSymbol("}") { break }
       if matchSymbol(";") { continue }
+      if case .docComment = current.kind { advance(); continue }
+      if isKeyword("func") {
+        advance()
+        let (methodName, methodToken) = try expectIdentifier("method name")
+        let method = try parseClassMethod(name: methodName, nameToken: methodToken)
+        extraFunctions.append(
+          SwiftSourceFunction(
+            name: "\(name).\(methodName)", genericParameters: [],
+            genericConstraints: [:], parameters: method.parameters,
+            returnType: method.returnType, body: method.body, tag: nil, isPrivate: true,
+            line: methodToken.line, column: methodToken.column))
+        continue
+      }
+      if isKeyword("var") || isKeyword("let") {
+        advance()
+        let (propertyName, propertyToken) = try expectIdentifier("property name")
+        try expectSymbol(":")
+        let type = try parseTypeAnnotation("property type")
+        let body = try parseComputedPropertyBody()
+        extraFunctions.append(
+          SwiftSourceFunction(
+            name: "\(name).\(propertyName)", genericParameters: [],
+            genericConstraints: [:], parameters: [], returnType: type, body: body,
+            tag: SwiftSourceTag(
+              name: "computedProperty", comment: "", line: propertyToken.line,
+              column: propertyToken.column),
+            isPrivate: true, line: propertyToken.line, column: propertyToken.column))
+        continue
+      }
       guard isKeyword("case") else {
-        if isKeyword("func") || isKeyword("var") || isKeyword("let") || isKeyword("init") {
-          throw error(
-            "methods and properties in enums are not supported; use a helper function outside the enum",
-            at: current)
-        }
         throw error("expected 'case' in enum; list the enum cases first", at: current)
       }
       advance()
@@ -828,7 +859,7 @@ struct SwiftSourceParser {
           associated[caseName] = values
         }
         if matchSymbol("=") {
-          _ = try parseExpression()
+          rawValues[caseName] = try parseExpression()
         }
         cases.append(caseName)
         if matchSymbol(",") { continue }
@@ -837,7 +868,8 @@ struct SwiftSourceParser {
     }
     return SwiftSourceEnum(
       name: name, cases: cases, associated: associated, isSymmetric: isSymmetric,
-      line: nameToken.line, column: nameToken.column)
+      line: nameToken.line, column: nameToken.column, rawType: rawType,
+      rawValues: rawValues)
   }
 
   private mutating func parseClass() throws -> SwiftSourceClass {
@@ -1103,7 +1135,8 @@ struct SwiftSourceParser {
       var fields = inner.fields
       fields = fields.map { field in
         SwiftSourceField(
-          name: field.name, type: field.type, line: field.line, column: field.column)
+          name: field.name, type: field.type, line: field.line, column: field.column,
+          initial: field.initial)
       }
       nestedStructs.append(
         SwiftSourceStruct(
@@ -1115,7 +1148,8 @@ struct SwiftSourceParser {
       nestedEnums.append(
         SwiftSourceEnum(
           name: "\(prefix).\(inner.name)", cases: inner.cases, associated: inner.associated,
-          isSymmetric: inner.isSymmetric, line: inner.line, column: inner.column))
+          isSymmetric: inner.isSymmetric, line: inner.line, column: inner.column,
+          rawType: inner.rawType, rawValues: inner.rawValues))
     default:
       let inner = try parseClass()
       nestedClasses.append(
@@ -1241,6 +1275,7 @@ struct SwiftSourceParser {
     try parseWhereClause(into: &genericConstraints)
     try expectSymbol("{")
     var fields: [SwiftSourceField] = []
+    var initializers: [SwiftSourceClassInitializer] = []
     var seenFields = Set<String>()
     while true {
       if matchSymbol("}") { break }
@@ -1280,6 +1315,15 @@ struct SwiftSourceParser {
             line: methodToken.line, column: methodToken.column))
         continue
       }
+      if keyword == "init" {
+        let token = advance()
+        let parameters = try parseParameterList()
+        let body = try parseBlock()
+        initializers.append(
+          SwiftSourceClassInitializer(
+            parameters: parameters, body: body, line: token.line, column: token.column))
+        continue
+      }
       guard keyword == "var" || keyword == "let" else {
         throw error("unsupported struct member '\(keyword)'", at: current)
       }
@@ -1313,23 +1357,26 @@ struct SwiftSourceParser {
       guard seenFields.insert(fieldName).inserted else {
         throw error("duplicate struct field '\(fieldName)'", at: fieldToken)
       }
+      var fieldInitial: SwiftSourceExpr? = nil
       if matchSymbol("=") {
-        _ = try parseExpression()
+        fieldInitial = try parseExpression()
       }
       fields.append(
         SwiftSourceField(
-          name: fieldName, type: type, line: fieldToken.line, column: fieldToken.column))
+          name: fieldName, type: type, line: fieldToken.line, column: fieldToken.column,
+          initial: fieldInitial))
       if matchSymbol(",") { continue }
     }
     let qualifiedFields = fields.map { field in
       SwiftSourceField(
         name: field.name, type: qualifyNestedType(field.type, prefix: name),
-        line: field.line, column: field.column)
+        line: field.line, column: field.column, initial: field.initial)
     }
     return SwiftSourceStruct(
       name: name, genericParameters: genericParameters.names,
       genericConstraints: genericConstraints, conformances: conformances,
-      fields: qualifiedFields, line: nameToken.line, column: nameToken.column)
+      fields: qualifiedFields, line: nameToken.line, column: nameToken.column,
+      initializers: initializers)
   }
 
   private func qualifyNestedType(_ type: SwiftSourceType, prefix: String) -> SwiftSourceType {

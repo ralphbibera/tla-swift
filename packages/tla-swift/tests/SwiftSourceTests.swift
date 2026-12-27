@@ -3225,6 +3225,81 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(failTranscript.contains("Invariant unique is violated."), failTranscript)
   }
 
+  func testStructDefaultMemberwiseAndOwnInitializers() throws {
+    let source = """
+      struct Counter {
+        var value: Int = 0
+        var step: Int = 1
+        let label: String = "count"
+      }
+      struct Pair {
+        var a: Int
+        var b: Int
+        init(start: Int) {
+          self.a = start
+          self.b = start + 1
+        }
+        mutating func advance() {
+          self.a += 1
+          self.b += 1
+        }
+      }
+      var counter = Counter()
+      var pair = Pair(start: 1)
+      func tick() {
+        if counter.value < 2 { counter.value += counter.step }
+        if pair.b < 3 { pair.advance() }
+      }
+      /// @always
+      func bounded() -> Bool {
+        return counter.value <= 2 && counter.label == "count"
+          && pair.b == pair.a + 1 && pair.a >= 1 && pair.a <= 2
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "StructInitializers")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testEnumMethodsAndRawValues() throws {
+    let source = """
+      enum Priority: Int {
+        case low = 1
+        case medium = 2
+        case high = 3
+        var next: Priority {
+          switch self {
+          case .low: return .medium
+          case .medium: return .high
+          case .high: return .high
+          }
+        }
+        func label() -> String {
+          switch self {
+          case .low: return "low"
+          case .medium: return "medium"
+          case .high: return "high"
+          }
+        }
+      }
+      var level = Priority.low
+      var points = 0
+      func promote() {
+        level = level.next
+        points += level.rawValue
+        if points > 6 {
+          level = .low
+          points = 0
+        }
+      }
+      /// @always
+      func bounded() -> Bool {
+        return points <= 6 && level.label().count > 0
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "EnumMembers")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

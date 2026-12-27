@@ -337,7 +337,8 @@ public enum SwiftSourceCompiler {
         }
         fields.append(
           SwiftSourceField(
-            name: field.name, type: type, line: field.line, column: field.column))
+            name: field.name, type: type, line: field.line, column: field.column,
+            initial: nil))
       }
       let synthesized = SwiftSourceStruct(
         name: declaration.name, genericParameters: [], genericConstraints: [:],
@@ -4470,6 +4471,11 @@ public enum SwiftSourceCompiler {
         baseType = inner
         isOptional = true
       }
+      if case .named(let enumName) = baseType, let declaration = enums[enumName],
+        field == "rawValue", let rawType = declaration.rawType
+      {
+        return rawType
+      }
       let member = try memberType(
         baseType, field: field, helpers: helpers, structs: structs, line: line, column: column)
       if isOptional {
@@ -5217,6 +5223,24 @@ public enum SwiftSourceCompiler {
         if declaration.isClass && arguments.isEmpty {
           return .named(name)
         }
+        if let initializer = declaration.initializers.first {
+          let values = try mapStructInitializerArguments(
+            initializer, owner: declaration.name, arguments: arguments, line: line,
+            column: column)
+          for (parameter, value) in zip(initializer.parameters, values) {
+            let argumentType = try expressionType(
+              value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+              line: line, column: column, enums: enums, structs: structs,
+              expected: parameter.type)
+            guard isAssignable(argumentType, to: parameter.type) else {
+              throw SwiftSourceError(
+                "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
+                line: line, column: column)
+            }
+          }
+          if specialized != nil, let expected { return expected }
+          return .named(name)
+        }
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
         for (field, value) in zip(declaration.fields, values) {
@@ -5354,19 +5378,90 @@ public enum SwiftSourceCompiler {
   private static func mapStructArguments(
     _ declaration: SwiftSourceStruct, arguments: [SwiftSourceCallArgument], line: Int, column: Int
   ) throws -> [SwiftSourceExpr] {
-    guard arguments.count == declaration.fields.count else {
+    var provided = [SwiftSourceExpr?](repeating: nil, count: declaration.fields.count)
+    var position = 0
+    for argument in arguments {
+      if let label = argument.label {
+        guard let index = declaration.fields.firstIndex(where: { $0.name == label }) else {
+          throw SwiftSourceError(
+            "struct '\(declaration.name)' has no field '\(label)'", line: line, column: column)
+        }
+        guard provided[index] == nil else {
+          throw SwiftSourceError(
+            "argument '\(label)' of '\(declaration.name)' is given twice", line: line,
+            column: column)
+        }
+        provided[index] = argument.value
+      } else {
+        while position < declaration.fields.count && provided[position] != nil { position += 1 }
+        guard position < declaration.fields.count else {
+          throw SwiftSourceError(
+            "struct '\(declaration.name)' takes \(declaration.fields.count) field(s), found \(arguments.count)",
+            line: line, column: column)
+        }
+        provided[position] = argument.value
+        position += 1
+      }
+    }
+    var values: [SwiftSourceExpr] = []
+    for (index, field) in declaration.fields.enumerated() {
+      if let value = provided[index] {
+        values.append(value)
+      } else if let initial = field.initial {
+        values.append(initial)
+      } else {
+        throw SwiftSourceError(
+          "struct '\(declaration.name)' needs a value for field '\(field.name)'", line: line,
+          column: column)
+      }
+    }
+    return values
+  }
+
+  private static func mapStructInitializerArguments(
+    _ initializer: SwiftSourceClassInitializer, owner: String,
+    arguments: [SwiftSourceCallArgument], line: Int, column: Int
+  ) throws -> [SwiftSourceExpr] {
+    guard arguments.count <= initializer.parameters.count else {
       throw SwiftSourceError(
-        "struct '\(declaration.name)' takes \(declaration.fields.count) field(s), found \(arguments.count)",
+        "initializer of '\(owner)' takes \(initializer.parameters.count) argument(s), found \(arguments.count)",
         line: line, column: column)
     }
-    for (index, field) in declaration.fields.enumerated() {
-      if let label = arguments[index].label, label != field.name {
+    var values: [SwiftSourceExpr] = []
+    for (index, parameter) in initializer.parameters.enumerated() {
+      if index < arguments.count {
+        let argument = arguments[index]
+        if let label = parameter.label {
+          guard argument.label == label else {
+            throw SwiftSourceError(
+              "argument \(index + 1) of '\(owner)' initializer must have label '\(label)'",
+              line: line, column: column)
+          }
+        } else if argument.label != nil {
+          throw SwiftSourceError(
+            "argument \(index + 1) of '\(owner)' initializer must not have a label",
+            line: line, column: column)
+        }
+        values.append(argument.value)
+      } else if let defaultValue = parameter.defaultValue {
+        values.append(defaultValue)
+      } else {
         throw SwiftSourceError(
-          "argument \(index + 1) of '\(declaration.name)' must have label '\(field.name)'",
+          "initializer of '\(owner)' takes \(initializer.parameters.count) argument(s), found \(arguments.count)",
           line: line, column: column)
       }
     }
-    return arguments.map(\.value)
+    return values
+  }
+
+  private static func placeholderValue(for type: SwiftSourceType) -> SwiftSourceExpr {
+    switch type {
+    case .int: return .integer(0)
+    case .bool: return .boolean(false)
+    case .string: return .string("")
+    case .array, .set, .dictionary: return .arrayLiteral([])
+    default: return .modelValue("Null")
+    }
   }
 
   private static func mapArguments(
@@ -6939,6 +7034,29 @@ public enum SwiftSourceCompiler {
           return .member(.subscriptAccess(heapValue, resolvedBase), field)
         }
       }
+      if case .named(let enumName) = baseType, let declaration = environment.enums[enumName],
+        field == "rawValue"
+      {
+        guard let rawType = declaration.rawType else {
+          throw SwiftSourceError(
+            "enum '\(enumName)' has no raw type", line: line, column: column)
+        }
+        var result: SwiftSourceExpr? = nil
+        for caseName in declaration.cases.reversed() {
+          guard let rawExpression = declaration.rawValues[caseName] else { continue }
+          let rawValue = try resolve(
+            rawExpression, in: &environment, line: line, column: column, depth: depth,
+            expected: rawType)
+          let condition = SwiftSourceExpr.binary(
+            "==", resolvedBase, .enumCase(enumName, caseName))
+          result = result.map { .choose(condition, rawValue, $0) } ?? rawValue
+        }
+        guard let result else {
+          throw SwiftSourceError(
+            "enum '\(enumName)' has no raw values", line: line, column: column)
+        }
+        return result
+      }
       switch baseType {
       case .array:
         if field == "count" { return .collectionCount(resolvedBase, .array) }
@@ -7618,6 +7736,47 @@ public enum SwiftSourceCompiler {
       if let baseDeclaration = structDeclaration(named: name, in: environment.structs) {
         let declaration = specializedStructDeclaration(
           named: name, expected: expected, in: environment.structs) ?? baseDeclaration
+        if let initializer = declaration.initializers.first {
+          let rawValues = try mapStructInitializerArguments(
+            initializer, owner: declaration.name, arguments: arguments, line: line,
+            column: column)
+          var initEnvironment = environment
+          var initialFields: [SwiftSourceRecordField] = []
+          for field in declaration.fields {
+            let initialExpression: SwiftSourceExpr
+            if let declaredInitial = field.initial {
+              initialExpression = declaredInitial
+            } else {
+              initialExpression = placeholderValue(for: field.type)
+            }
+            let resolvedInitial =
+              field.initial == nil
+              ? initialExpression
+              : try resolve(
+                initialExpression, in: &environment, line: line, column: column, depth: depth,
+                expected: field.type)
+            initialFields.append(
+              SwiftSourceRecordField(name: field.name, value: resolvedInitial))
+          }
+          initEnvironment.locals["self"] = .record(initialFields)
+          initEnvironment.localTypes["self"] = .named(declaration.name)
+          for (parameter, rawValue) in zip(initializer.parameters, rawValues) {
+            let resolvedValue = try resolve(
+              rawValue, in: &environment, line: line, column: column, depth: depth + 1,
+              expected: parameter.type)
+            initEnvironment.locals[parameter.name] = resolvedValue
+            initEnvironment.localTypes[parameter.name] = parameter.type
+          }
+          var initGuards: [SwiftSourceExpr] = []
+          try compileStatements(
+            initializer.body, environment: &initEnvironment, allowGuards: false,
+            guards: &initGuards, depth: depth + 1)
+          let selfValue = initEnvironment.locals["self"] ?? .record(initialFields)
+          return .record(
+            declaration.fields.map {
+              SwiftSourceRecordField(name: $0.name, value: .member(selfValue, $0.name))
+            })
+        }
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
         let resolvedValues = try zip(declaration.fields, values).map { field, value in
@@ -8686,7 +8845,8 @@ public enum SwiftSourceCompiler {
       uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
     let fields = declaration.fields.map {
       SwiftSourceField(
-        name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
+        name: $0.name, type: substituteType($0.type, mapping), line: $0.line,
+        column: $0.column, initial: $0.initial)
     }
     return SwiftSourceStruct(
       name: name, genericParameters: [], genericConstraints: [:],
@@ -8704,7 +8864,8 @@ public enum SwiftSourceCompiler {
     let mapping = Dictionary(uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
     let fields = declaration.fields.map {
       SwiftSourceField(
-        name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
+        name: $0.name, type: substituteType($0.type, mapping), line: $0.line,
+        column: $0.column, initial: $0.initial)
     }
     return SwiftSourceStruct(
       name: name, genericParameters: [], genericConstraints: [:],
@@ -8723,7 +8884,8 @@ public enum SwiftSourceCompiler {
     let mapping = Dictionary(uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
     let fields = declaration.fields.map {
       SwiftSourceField(
-        name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
+        name: $0.name, type: substituteType($0.type, mapping), line: $0.line,
+        column: $0.column, initial: $0.initial)
     }
     return SwiftSourceStruct(
       name: name, genericParameters: [], genericConstraints: [:],
