@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            asset: tla-swift-linux-x86_64
+            staticLinux: true
+          - runner: ubuntu-24.04-arm
+            asset: tla-swift-linux-arm64
+            staticLinux: true
+          - runner: macos-14
+            asset: tla-swift-macos-universal
+            staticLinux: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0.3"
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.asset }}" == "tla-swift-macos-universal" ]]; then
+            swift build -c release --arch arm64 --arch x86_64 --product tla
+            BIN="$(find .build -type f -name tla -perm -111 | head -n 1)"
+          else
+            swift build -c release --static-swift-stdlib --product tla
+            BIN=".build/release/tla"
+          fi
+          DEST="dist/${{ matrix.asset }}"
+          mkdir -p "$DEST"
+          cp "$BIN" "$DEST/tla"
+          chmod +x "$DEST/tla"
+          cp -R packages/tla-swift/modules "$DEST/modules"
+          cp LICENSE README.md "$DEST/"
+          tar -czf "${{ matrix.asset }}.tar.gz" -C dist "${{ matrix.asset }}"
+          sha256sum "${{ matrix.asset }}.tar.gz" > "${{ matrix.asset }}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}.tar.gz
+            ${{ matrix.asset }}.tar.gz.sha256
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Combine checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/SHA256SUMS
