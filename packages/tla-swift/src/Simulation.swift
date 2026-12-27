@@ -370,7 +370,6 @@ final class Simulator {
             return SimulationResult(
               errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
           }
-          reportProgress()
           reportSummary()
           reportProgress()
           return SimulationResult(
@@ -404,8 +403,7 @@ final class Simulator {
     if !continuedFailures.isEmpty {
       for failure in continuedFailures {
         _ = printFailure(failure)
-        reportProgress()
-        reportSummary()
+        if !failure.skipsSummary { reportSummary() }
       }
       reportProgress()
       return SimulationResult(
@@ -414,17 +412,16 @@ final class Simulator {
     }
     if let failure = simulationFailure {
       _ = printFailure(failure)
-      let progress = failure.code == Code.stateNotCompletelySpecifiedNext
-        ? max(1, options.traceLimit) : statistics.traces
       if failure.code == Code.moduleValueJavaMethodOverride || failure.skipsSummary {
-        reportProgress(number: progress)
+        reportProgress(number: statistics.traces)
         return SimulationResult(
           errorCode: failure.code, statistics: statistics, trace: visibleTrace(lastTrace))
       }
-      reportProgress(number: progress)
       reportSummary()
       setCounterexample(failure.trace)
       let postcondition = checkPostconditions()
+      let progress = failure.code == Code.stateNotCompletelySpecifiedNext
+        ? max(1, options.traceLimit) : statistics.traces
       reportProgress(number: progress)
       let code = postcondition.map { combine(failure.code, $0) } ?? failure.code
       return SimulationResult(
@@ -441,7 +438,6 @@ final class Simulator {
       return SimulationResult(
         errorCode: possible, statistics: statistics, trace: visibleTrace(lastTrace))
     }
-    reportProgress()
     reportProgress()
     reportSummary()
     return SimulationResult(

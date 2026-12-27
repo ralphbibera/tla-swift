@@ -2,6 +2,51 @@ import XCTest
 @testable import TLA
 
 final class SimulationTests: XCTestCase {
+  func testSummaryFollowsFinalProgress() throws {
+    let source = #"""
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' \in 0..2
+      ====
+      """#
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next",
+      SimulationOptions(seed: 2, traceDepth: 4, traceLimit: 1))
+    XCTAssertEqual(result.errorCode, 0, output)
+    let summary = output.range(of: "The number of states generated:")?.lowerBound
+    let progress = output.range(of: "Progress: ", options: .backwards)?.lowerBound
+    XCTAssertNotNil(summary, output)
+    XCTAssertNotNil(progress, output)
+    if let summary, let progress {
+      XCTAssertLessThan(progress, summary, output)
+    }
+  }
+
+  func testSummaryPrecedesFinalProgressOnViolation() throws {
+    let source = #"""
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      Inv == x = 0
+      ====
+      """#
+    let options = SimulationOptions(seed: 2, traceDepth: 4, traceLimit: 1)
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next\nINVARIANT Inv", options)
+    XCTAssertNotEqual(result.errorCode, 0, output)
+    let summary = output.range(of: "The number of states generated:")?.lowerBound
+    let progress = output.range(of: "Progress: ", options: .backwards)?.lowerBound
+    XCTAssertNotNil(summary, output)
+    XCTAssertNotNil(progress, output)
+    if let summary, let progress {
+      XCTAssertLessThan(summary, progress, output)
+    }
+  }
+
   private func simulate(
     _ source: String, _ config: String, _ options: SimulationOptions
   ) throws -> (Specification, SimulationResult, String) {

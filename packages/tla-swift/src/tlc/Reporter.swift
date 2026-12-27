@@ -23,6 +23,7 @@ public final class Reporter {
   private let write: (String) -> Void
   private var warningHistory: Set<String> = []
   private var pendingEvaluationWarning: String?
+  private var deferredReports: [() -> Void] = []
   private let lock = NSRecursiveLock()
 
   public init(write: @escaping (String) -> Void) {
@@ -44,6 +45,20 @@ public final class Reporter {
   func report(_ code: Int, _ severity: Severity = .none, _ parameters: [String] = []) {
     guard !suppressedCodes.contains(code) else { return }
     line(wrap(code, severity, format(code, parameters)))
+  }
+
+  func deferReport(_ code: Int, _ severity: Severity = .none, _ parameters: [String] = []) {
+    lock.lock()
+    defer { lock.unlock() }
+    deferredReports.append { [weak self] in self?.report(code, severity, parameters) }
+  }
+
+  func flushDeferredReports() {
+    lock.lock()
+    let reports = deferredReports
+    deferredReports = []
+    lock.unlock()
+    for report in reports { report() }
   }
 
   func error(_ code: Int, _ parameters: [String] = []) {
@@ -411,7 +426,7 @@ extension Reporter {
     let heap = ProcessInfo.processInfo.physicalMemory / (1024 * 1024)
     let workers = options.workers
     let workersText =
-      "\(workers) worker\(workers == 1 ? "" : "s") on \(cores) cores with \(heap)MB heap and 64MB offheap memory [pid: \(ProcessInfo.processInfo.processIdentifier)] (\(Self.systemDescription()))"
+      "\(workers) worker\(workers == 1 ? "" : "s") on \(cores) cores with \(heap)MB heap and 64MB offheap memory [pid: \(ProcessInfo.processInfo.processIdentifier)] (\(Self.systemDescription())"
     let seed = options.seed
     let fp = options.fingerprintPolynomial
     if options.isSimulation {
@@ -419,12 +434,12 @@ extension Reporter {
       line(
         wrap(
           Code.modeSimulation, .none,
-          "Running \(scheduler) Simulation with seed \(seed) with \(workersText)."))
+          "Running \(scheduler) Simulation with seed \(seed) with \(workersText))."))
     } else if options.depthFirstDepth != nil {
       line(
         wrap(
           Code.modeDepthFirst, .none,
-          "Running depth-first search Model-Checking with fp \(fp) and seed \(seed) with \(workersText)."))
+          "Running depth-first search Model-Checking with fp \(fp) and seed \(seed) with \(workersText))."))
     } else {
       line(
         wrap(

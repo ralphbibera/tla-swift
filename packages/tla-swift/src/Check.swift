@@ -1878,6 +1878,12 @@ final class Checker {
     let prefix = branches > 1 ? "\(branches) branches of " : ""
     let start = Date()
     if !safetyLike {
+      reporter.report(
+        Code.progressStats, .none,
+        [
+          String(max(level, 1)), String(generatedCount), String(seen.count),
+          String(max(entries.count - position, 0)),
+        ])
       reporter.report(Code.checkingTemporalProperties, .none, ["complete", String(entries.count * branches), prefix])
     }
     defer {
@@ -2281,7 +2287,7 @@ final class Checker {
       at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
     do {
       try text.write(to: target, atomically: true, encoding: .utf8)
-      reporter.report(
+      reporter.deferReport(
         Code.teSpecGenerationComplete, .none,
         [options.traceSpecDisplayPath ?? path])
     } catch {
@@ -2297,7 +2303,7 @@ final class Checker {
       } else {
         reason = javaFileReason(error)
       }
-      reporter.report(Code.teSpecGenerationError, .none, ["\(path) (\(reason))"])
+      reporter.deferReport(Code.teSpecGenerationError, .none, ["\(path) (\(reason))"])
     }
   }
 
@@ -2376,6 +2382,7 @@ public enum ModelChecker {
         Code.finished, .none,
         [reporter.isToolMode ? "\(elapsed)ms" : Reporter.formatDuration(elapsed)])
     }
+    reporter.flushDeferredReports()
     return status
   }
 

@@ -764,8 +764,8 @@ private func checkTLAFile(
     if let output = parsed.traceSpecOutput {
       display = output.contains("/") ? specPath : "./" + specPath
     } else {
-      display = directory.isEmpty || directory == "."
-        ? "./\(moduleName).tla" : specPath
+      let rawDirectory = (spec as NSString).deletingLastPathComponent
+      display = rawDirectory.isEmpty ? "./\(moduleName).tla" : "\(rawDirectory)/\(moduleName).tla"
     }
     options.traceSpecModule = moduleName
     options.traceSpecDirectory = directory
