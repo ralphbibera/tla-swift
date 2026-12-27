@@ -100,7 +100,9 @@ final class ModuleLoader {
       }
     }
     for symbol in module.definitions {
-      if let definition = symbol.definition { visit(definition.body) }
+      if let definition = symbol.definition, definition.module == module.name {
+        visit(definition.body)
+      }
     }
     for (_, expression, _) in module.assumptions { visit(expression) }
     for (_, symbol) in module.theorems {
