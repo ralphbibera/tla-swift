@@ -38,26 +38,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module Oversell
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module Oversell
 Starting... (<time>)
 Computing initial states...
@@ -65,32 +51,32 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant stockIsNotNegative is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ stock = 2
 /\ reserved = 0
-
-State 2: <reserve line 16, col 12 to line 16, col 77 of module Oversell>
 /\ stock = 2
+
+State 2: <reserve line 37, col 12 to line 37, col 77 of module Oversell>
 /\ reserved = 1
-
-State 3: <reserve line 16, col 12 to line 16, col 77 of module Oversell>
 /\ stock = 2
+
+State 3: <reserve line 37, col 12 to line 37, col 77 of module Oversell>
 /\ reserved = 2
-
-State 4: <reserve line 16, col 12 to line 16, col 77 of module Oversell>
 /\ stock = 2
+
+State 4: <reserve line 37, col 12 to line 37, col 77 of module Oversell>
 /\ reserved = 3
+/\ stock = 2
 
-State 5: <ship line 18, col 9 to line 18, col 79 of module Oversell>
-/\ stock = 1
+State 5: <ship line 39, col 9 to line 39, col 79 of module Oversell>
 /\ reserved = 2
+/\ stock = 1
 
-State 6: <ship line 18, col 9 to line 18, col 79 of module Oversell>
-/\ stock = 0
+State 6: <ship line 39, col 9 to line 39, col 79 of module Oversell>
 /\ reserved = 1
+/\ stock = 0
 
-State 7: <ship line 18, col 9 to line 18, col 79 of module Oversell>
-/\ stock = -1
+State 7: <ship line 39, col 9 to line 39, col 79 of module Oversell>
 /\ reserved = 0
+/\ stock = -1
 
 16 states generated, 12 distinct states found, 1 states left on queue.
 The depth of the complete state graph search is 7.

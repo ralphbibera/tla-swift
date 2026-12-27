@@ -33,21 +33,21 @@ The claim under test is that `count` stays below 3. Nothing in `increment` enfor
 The run fails:
 
 ```text
-Starting... (2026-12-26 21:23:38)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 21:23:38.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant small is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 16, col 14 to line 16, col 41 of module Counter>
+State 2: <increment line 37, col 14 to line 37, col 41 of module Counter>
 count = 1
 
-State 3: <increment line 16, col 14 to line 16, col 41 of module Counter>
+State 3: <increment line 37, col 14 to line 37, col 41 of module Counter>
 count = 2
 
-State 4: <increment line 16, col 14 to line 16, col 41 of module Counter>
+State 4: <increment line 37, col 14 to line 37, col 41 of module Counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.

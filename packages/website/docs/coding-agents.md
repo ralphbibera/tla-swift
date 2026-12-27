@@ -48,21 +48,21 @@ func small() -> Bool { return count < 3 }
 the output is:
 
 ```text
-Starting... (2026-12-26 22:30:13)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 22:30:13.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant small is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 16, col 14 to line 16, col 41 of module counter>
+State 2: <increment line 37, col 14 to line 37, col 41 of module counter>
 count = 1
 
-State 3: <increment line 16, col 14 to line 16, col 41 of module counter>
+State 3: <increment line 37, col 14 to line 37, col 41 of module counter>
 count = 2
 
-State 4: <increment line 16, col 14 to line 16, col 41 of module counter>
+State 4: <increment line 37, col 14 to line 37, col 41 of module counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.

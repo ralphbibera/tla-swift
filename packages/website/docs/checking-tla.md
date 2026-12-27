@@ -59,6 +59,13 @@ Next == x < 2 /\ x' = x + 1
 ====
 ```
 
+Save its configuration next to it as `Halt.cfg`:
+
+```text
+INIT Init
+NEXT Next
+```
+
 Without `EXTENDS Naturals`, using `<` fails with status 150:
 
 ```text
@@ -101,15 +108,15 @@ Check it:
 ```
 
 ```text
-Starting... (2026-12-26 20:53:42)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:53:42.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant LampOff is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 lamp = "off"
 
-State 2: <Next line 6, col 6 to line 6, col 33 of module LampBad>
+State 2: <Next line 5, col 6 to line 5, col 33 of module LampBad>
 lamp = "on"
 
 2 states generated, 2 distinct states found, 0 states left on queue.
@@ -127,18 +134,18 @@ In `Halt.tla` above, `x = 2` has no successor because `Next` requires `x < 2`. B
 ```
 
 ```text
-Starting... (2026-12-26 20:53:54)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:53:54.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Deadlock reached.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 x = 0
 
-State 2: <Next line 6, col 9 to line 6, col 27 of module Halt>
+State 2: <Next line 5, col 9 to line 5, col 27 of module Halt>
 x = 1
 
-State 3: <Next line 6, col 9 to line 6, col 27 of module Halt>
+State 3: <Next line 5, col 9 to line 5, col 27 of module Halt>
 x = 2
 
 3 states generated, 3 distinct states found, 0 states left on queue.
@@ -152,9 +159,9 @@ The exit status is 11. Pass `-deadlock` to disable deadlock checking; the same m
 ```
 
 ```text
-Starting... (2026-12-26 20:53:54)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:53:54.
+Finished computing initial states: 1 distinct state generated at <time>.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:

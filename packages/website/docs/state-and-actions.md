@@ -363,26 +363,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module BankBad
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module BankBad
 Starting... (<time>)
 Computing initial states...
@@ -390,16 +376,16 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ bob = 1
 /\ alice = 1
+/\ bob = 1
 
-State 2: <transfer(FALSE) line 16, col 22 to line 16, col 137 of module BankBad>
-/\ bob = 2
+State 2: <transfer(FALSE) line 37, col 22 to line 37, col 137 of module BankBad>
 /\ alice = 0
+/\ bob = 2
 
-State 3: <transfer(FALSE) line 16, col 22 to line 16, col 137 of module BankBad>
-/\ bob = 3
+State 3: <transfer(FALSE) line 37, col 22 to line 37, col 137 of module BankBad>
 /\ alice = -1
+/\ bob = 3
 
 4 states generated, 4 distinct states found, 1 states left on queue.
 The depth of the complete state graph search is 3.
@@ -432,7 +418,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <start line 16, col 10 to line 16, col 48 of module Deadlock2>
+State 2: <start line 37, col 10 to line 37, col 48 of module Deadlock2>
 count = 1
 
 2 states generated, 2 distinct states found, 0 states left on queue.

@@ -74,7 +74,7 @@ Running `.build/debug/tla DomainsFrame.swift -frame` prints:
 
 ```text
 ---- MODULE DomainsFrame ----
-EXTENDS Integers, Sequences, FiniteSets, TLC, SequencesExt
+EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS Null
 
 VARIABLES seen
@@ -87,6 +87,27 @@ TlaSwiftDiv(a, b) ==
   ELSE a \div b
 
 TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b
+
+_TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
+  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET DOMAIN _TlaSwiftSeq] ==
+        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
+             IN _TlaSwiftOp(
+                  _TlaSwiftSeq[_TlaSwiftX],
+                  _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
+  IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+_TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
+  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET _TlaSwiftSet] ==
+        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
+             IN _TlaSwiftOp(_TlaSwiftX, _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
+  IN _TlaSwiftIter[_TlaSwiftSet]
+_TlaSwift_SetToSeq(_TlaSwiftSet) ==
+  CHOOSE _TlaSwiftMap \in [1..Cardinality(_TlaSwiftSet) -> _TlaSwiftSet] :
+    \A _TlaSwiftI, _TlaSwiftJ \in DOMAIN _TlaSwiftMap :
+      _TlaSwiftMap[_TlaSwiftI] = _TlaSwiftMap[_TlaSwiftJ] => _TlaSwiftI = _TlaSwiftJ
+_TlaSwift_SetToSortSeq(_TlaSwiftSet, _TlaSwiftOp(_, _)) ==
+  SortSeq(_TlaSwift_SetToSeq(_TlaSwiftSet), _TlaSwiftOp)
 
 takeBoolean(value) == TRUE /\ seen' = 1
 
@@ -110,26 +131,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module DomainsFrame
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module DomainsFrame
 Starting... (<time>)
 Computing initial states...
@@ -173,26 +180,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module Wide
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module Wide
 Starting... (<time>)
 Computing initial states...
@@ -200,12 +193,12 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ bob = 1
 /\ alice = 1
+/\ bob = 1
 
-State 2: <transfer(-3) line 16, col 21 to line 16, col 93 of module Wide>
-/\ bob = -2
+State 2: <transfer(-3) line 37, col 21 to line 37, col 93 of module Wide>
 /\ alice = 4
+/\ bob = -2
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.

@@ -24,7 +24,7 @@ The command checks Swift files and TLA+ specs:
 .build/debug/tla Counter.tla
 ```
 
-`tla tlapm` runs an installed TLAPS `tlapm` on TLA+ modules, which runs provers such as Z3 and Zenon. It does not translate or prove Swift files. [Proving TLA+](/proving) shows the status.
+`tla tlapm` runs an installed TLAPS `tlapm` on TLA+ modules, which runs provers such as Z3 and Zenon. `tla tlapm File.swift` proves a Swift file's invariants by induction; the proof treats `Int` as unbounded, so it does not cover integer overflow. [Proving TLA+](/proving) shows the status.
 
 
 ## Download a release binary
@@ -85,7 +85,7 @@ The text is TLC's own help page, because the command takes TLC's options. Option
 
 ## Files a run writes
 
-A passing check writes nothing. A failing check of a Swift file or a TLA+ spec writes `Spec_TTrace_<number>.tla` and `Spec_TTrace_<number>.bin` next to the input; pass `-noGenerateSpecTE` to suppress them. `tla tlapm` keeps its results in `.tlacache` in the current folder when TLAPS is installed.
+A passing check writes nothing. A failing check of a TLA+ spec writes `<Spec>_TTrace_<number>.tla` and `<Spec>_TTrace_<number>.bin` next to the input; pass `-noGenerateSpecTE` to suppress them. A failing Swift check writes no trace file. `tla tlapm` keeps its results in `.tlacache` in the current folder when TLAPS is installed.
 
 ## Next step
 

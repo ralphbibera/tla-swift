@@ -21,11 +21,11 @@ The checker is not complete TLC parity. These gaps are the ones described in the
 
 - Some recorded TLC cases still differ or fail.
 - Liveness checking is partial. `PROPERTY` entries and temporal doc tags run through a narrower checker than TLC's, and `-dfid` does not support liveness properties.
-- The CLI is partial. Many TLC options are accepted for compatibility but ignored; for example `-workers` does not start worker threads. Only the options in the [CLI reference](/cli) are known to change how a check runs.
+- The CLI is partial. Many TLC options are accepted for compatibility but ignored. Only the options in the [CLI reference](/cli) are known to change how a check runs.
 - The checker runs one process with an in-memory state set. Checkpointing, disk-backed state queues and JSON output are not implemented.
 - Module lookup reads sibling `.tla` files and the bundled modules; there is no module search path option.
 - Swift source support is a deliberately small subset with its own limits, listed in [Limits](/limits).
-- Proof checking needs an installed TLAPS `tlapm`. There is no Swift proof translator and no built-in prover, and `tla tlapm` does not accept a `.swift` file.
+- Proof checking uses an installed TLAPS `tlapm` when it is found on `PATH`; without it, an in-process prover runs the backends it finds. `tla tlapm File.swift` translates the Swift file and proves its invariants, treating `Int` as unbounded so it does not cover integer overflow.
 
 Any other difference from the reference tool is a bug to fix.
 
@@ -65,9 +65,9 @@ Each context is one recorded check, and `--limit` counts contexts. On the curren
 | Folder | Contexts run | Passed | Failed |
 | --- | ---: | ---: | ---: |
 | `expressions` | 100 | 100 | 0 |
-| `errors` | 50 | 48 | 2 |
-| `standard` | 50 | 49 | 1 |
-| `modules` | 50 | 49 | 1 |
+| `errors` | 50 | 50 | 0 |
+| `standard` | 50 | 50 | 0 |
+| `modules` | 50 | 50 | 0 |
 | `config` | 50 | 50 | 0 |
 | `temporal` | 50 | 50 | 0 |
 

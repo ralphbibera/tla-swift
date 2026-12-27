@@ -19,11 +19,7 @@ export PATH="$PWD/tlapm/bin:$PATH"
 
 TLAPS includes Z3, Zenon, Isabelle and LS4, the provers that the example below needs. Passing `--config` to the tlapm subcommand prints the path of each prover it finds; without TLAPS on the `PATH` it reports each one as not installed with a link to download it.
 
-Without a `tlapm` on the `PATH`, a proof check exits with status 3:
-
-```text
-Error: proof verification requires TLAPM. Install TLAPS and put tlapm on the PATH.
-```
+Without a `tlapm` on the `PATH`, the in-process prover splits the obligations and runs the backends it finds on the `PATH`; if no backend proves an obligation, the check exits with status 3.
 
 ## Prove an invariant
 

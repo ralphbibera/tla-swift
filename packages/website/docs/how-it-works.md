@@ -29,7 +29,8 @@ The top-level `var` is the variable. The function that changes it is the action,
 
 ```tla
 ---- MODULE Counter ----
-EXTENDS Integers, Sequences, FiniteSets
+EXTENDS Integers, Sequences, FiniteSets, TLC
+CONSTANTS Null
 
 VARIABLES count
 
@@ -41,6 +42,27 @@ TlaSwiftDiv(a, b) ==
   ELSE a \div b
 
 TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b
+
+_TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
+  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET DOMAIN _TlaSwiftSeq] ==
+        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
+             IN _TlaSwiftOp(
+                  _TlaSwiftSeq[_TlaSwiftX],
+                  _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
+  IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+_TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
+  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET _TlaSwiftSet] ==
+        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
+             IN _TlaSwiftOp(_TlaSwiftX, _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
+  IN _TlaSwiftIter[_TlaSwiftSet]
+_TlaSwift_SetToSeq(_TlaSwiftSet) ==
+  CHOOSE _TlaSwiftMap \in [1..Cardinality(_TlaSwiftSet) -> _TlaSwiftSet] :
+    \A _TlaSwiftI, _TlaSwiftJ \in DOMAIN _TlaSwiftMap :
+      _TlaSwiftMap[_TlaSwiftI] = _TlaSwiftMap[_TlaSwiftJ] => _TlaSwiftI = _TlaSwiftJ
+_TlaSwift_SetToSortSeq(_TlaSwiftSet, _TlaSwiftOp(_, _)) ==
+  SortSeq(_TlaSwift_SetToSeq(_TlaSwiftSet), _TlaSwiftOp)
 
 increment == TRUE /\ count' = (count + 1)
 
@@ -56,6 +78,7 @@ Pass `-frame` to print this module and its configuration before the check. You c
 The matching configuration is:
 
 ```text
+CONSTANT Null = Null
 INIT Init
 NEXT Next
 INVARIANT small
@@ -68,7 +91,7 @@ The range list is used only where TLA-swift has to choose a value: action parame
 
 The translator has no JavaScript runtime. Every state variable is an ordinary TLA+ variable, and every Swift action becomes one TLA+ action. `increment` assigns `count + 1` directly; there is no interpreter operator to look up. Shared class instances use a hidden heap state variable described on [Separate models](/separate-models).
 
-The module has one operator per Swift function, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the generated module contains one operator per Swift function and the shared division helpers.
+The module has one operator per Swift function, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the generated module contains one operator per Swift function and the shared division and collection helpers.
 
 ## Checking the module
 
@@ -76,7 +99,7 @@ The checker is a port of TLC and of SANY, the TLA+ parser. A Swift run prints ea
 
 | Output line | Stage |
 | --- | --- |
-| `Starting... (2026-12-26 22:22:12)` | Names the time the search starts |
+| `Starting... (<time>)` | Names the time the search starts |
 | `Computing initial states...` | Evaluates the initial-state formula |
 | `Finished computing initial states: 1 distinct state generated at ...` | Reports the initial states found |
 | `Error: Invariant small is violated.` | Names the first invariant that returned `false` |
@@ -87,21 +110,21 @@ The checker is a port of TLC and of SANY, the TLA+ parser. A Swift run prints ea
 The checker checks each invariant on each new state. At the first failure it stops and prints the trace from the initial state:
 
 ```text
-Starting... (2026-12-26 22:22:12)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 22:22:12.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant small is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 16, col 14 to line 16, col 41 of module Counter>
+State 2: <increment line 37, col 14 to line 37, col 41 of module Counter>
 count = 1
 
-State 3: <increment line 16, col 14 to line 16, col 41 of module Counter>
+State 3: <increment line 37, col 14 to line 37, col 41 of module Counter>
 count = 2
 
-State 4: <increment line 16, col 14 to line 16, col 41 of module Counter>
+State 4: <increment line 37, col 14 to line 37, col 41 of module Counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.
@@ -114,7 +137,7 @@ The checker runs one search in one process. `-workers <n|auto>` sets the number 
 
 ## Proving a module
 
-`tla tlapm Module.tla` runs the `tlapm` program from an installed TLAPS on the TLA+ module. It does not translate or prove Swift source files; there is no `tla tlapm file.swift` path. `tla tlapm --config` prints which provers it finds on your machine.
+`tla tlapm Module.tla` runs the `tlapm` program from an installed TLAPS on the TLA+ module. `tla tlapm File.swift` translates the Swift file and proves its invariants; the proof treats `Int` as unbounded, so it does not show that no integer operation overflows. `tla tlapm --config` prints which provers it finds on your machine.
 
 [Proving](/proving) covers the command and its limits. No stage of a check or a proof starts a JVM.
 

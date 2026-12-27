@@ -46,11 +46,11 @@ func finishes() -> Bool { return stage == 2 }
 Every path through `start` and `finish` ends in stage 2. Running `.build/debug/tla Stall.swift`, the run still fails:
 
 ```text
-Starting... (2026-12-26 21:28:42)
+Starting... (<time>)
 Implied-temporal checking--satisfiability problem has 1 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 21:28:42.
-Checking temporal properties for the complete state space with 3 total distinct states at (2026-12-26 21:28:42)
+Finished computing initial states: 1 distinct state generated at <time>.
+Checking temporal properties for the complete state space with 3 total distinct states at <time>
 Error: Temporal property finishes was violated.
 
 Error: The following behavior constitutes a counter-example:
@@ -58,11 +58,11 @@ Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
 stage = 0
 
-State 2: <start line 16, col 10 to line 16, col 38 of module Stall>
+State 2: <start line 37, col 10 to line 37, col 38 of module Stall>
 stage = 1
 
 State 3: Stuttering
-Finished checking temporal properties in 0ms at 2026-12-26 21:28:42
+Finished checking temporal properties in 0ms at <time>
 3 states generated, 3 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 3.
 ```
@@ -95,7 +95,6 @@ func finishes() -> Bool { return stage == 2 }
 Running `.build/debug/tla Fair.swift` passes with 3 distinct states:
 
 ```text
-Finished checking temporal properties in 0ms at (2026-12-26 21:28:42)
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
@@ -139,26 +138,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module Weak
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module Weak
 Starting... (<time>)
 Implied-temporal checking--satisfiability problem has 1 branches.
@@ -170,16 +155,16 @@ Error: Temporal property delivers was violated.
 Error: The following behavior constitutes a counter-example:
 
 State 1: <Initial predicate>
-/\ isSent = FALSE
 /\ serverUp = TRUE
-
-State 2: <flap line 16, col 9 to line 16, col 59 of module Weak>
 /\ isSent = FALSE
+
+State 2: <flap line 37, col 9 to line 37, col 59 of module Weak>
 /\ serverUp = FALSE
+/\ isSent = FALSE
 
-Back to state 1: <flap line 16, col 9 to line 16, col 59 of module Weak>
+Back to state 1: <flap line 37, col 9 to line 37, col 59 of module Weak>
 
-Finished checking temporal properties in <time>
+Finished checking temporal properties in 0ms at <time>
 6 states generated, 4 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 3.
 Finished in 00s at <time>
@@ -216,10 +201,10 @@ Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
 green = FALSE
 
-State 2: <toggle line 16, col 11 to line 16, col 35 of module Light>
+State 2: <toggle line 37, col 11 to line 37, col 35 of module Light>
 green = TRUE
 
-Back to state 1: <toggle line 16, col 11 to line 16, col 35 of module Light>
+Back to state 1: <toggle line 37, col 11 to line 37, col 35 of module Light>
 ```
 
 `turnsGreen` holds, because green comes back again and again. A run with only that property passes. `staysGreen` fails, because the light never settles on green.
@@ -292,16 +277,16 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <step line 16, col 9 to line 16, col 69 of module Order>
+State 2: <step line 37, col 9 to line 37, col 69 of module Order>
 count = 1
 
-State 3: <step line 16, col 9 to line 16, col 69 of module Order>
+State 3: <step line 37, col 9 to line 37, col 69 of module Order>
 count = 2
 
-State 4: <step line 16, col 9 to line 16, col 69 of module Order>
+State 4: <step line 37, col 9 to line 37, col 69 of module Order>
 count = 3
 
-State 5: <reset line 18, col 10 to line 18, col 60 of module Order>
+State 5: <reset line 39, col 10 to line 39, col 60 of module Order>
 count = 0
 
 9 states generated, 4 distinct states found, 0 states left on queue.
@@ -359,7 +344,14 @@ Running `.build/debug/tla constraint_fail.swift` gives exit status 12 and the er
 
 ```text
 Error: Invariant notTwo is violated.
-State 3: <increment line 16, col 14 to line 16, col 41 of module constraint_fail>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <increment line 37, col 14 to line 37, col 41 of module constraint_fail>
+count = 1
+
+State 3: <increment line 37, col 14 to line 37, col 41 of module constraint_fail>
 count = 2
 ```
 
@@ -410,7 +402,14 @@ Running `.build/debug/tla action_constraint_fail.swift` gives exit status 12 and
 
 ```text
 Error: Invariant notTwo is violated.
-State 3: <step line 16, col 9 to line 16, col 69 of module action_constraint_fail>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <step line 37, col 9 to line 37, col 69 of module action_constraint_fail>
+count = 1
+
+State 3: <step line 37, col 9 to line 37, col 69 of module action_constraint_fail>
 count = 2
 ```
 
@@ -464,7 +463,16 @@ Running `.build/debug/tla view_fail.swift` gives exit status 12 and the error:
 
 ```text
 Error: Invariant atMostOne is violated.
-State 3: <step line 16, col 9 to line 16, col 90 of module view_fail>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ nonce = FALSE
+/\ count = 0
+
+State 2: <step line 37, col 9 to line 37, col 90 of module view_fail>
+/\ nonce = TRUE
+/\ count = 1
+
+State 3: <step line 37, col 9 to line 37, col 90 of module view_fail>
 /\ nonce = FALSE
 /\ count = 2
 ```
@@ -526,26 +534,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module symmetric_fail
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module symmetric_fail
 Starting... (<time>)
 Computing initial states...
@@ -556,7 +550,7 @@ State 1: <Initial predicate>
 /\ color = red
 /\ count = 0
 
-State 2: <toggle line 16, col 11 to line 16, col 79 of module symmetric_fail>
+State 2: <toggle line 37, col 11 to line 37, col 79 of module symmetric_fail>
 /\ color = green
 /\ count = 1
 
@@ -611,8 +605,18 @@ func refinesCounter() -> (count: Int) { return (count: count) }
 Running `.build/debug/tla refines_fail.swift` gives exit status 13 and the error:
 
 ```text
-Error: Action property line 24, col 47 to line 24, col 99 of module refines_fail is violated.
-State 4: <step line 16, col 9 to line 16, col 69 of module refines_fail>
+Error: Action property line 45, col 47 to line 45, col 99 of module refines_fail is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <step line 37, col 9 to line 37, col 69 of module refines_fail>
+count = 1
+
+State 3: <step line 37, col 9 to line 37, col 69 of module refines_fail>
+count = 2
+
+State 4: <step line 37, col 9 to line 37, col 69 of module refines_fail>
 count = 3
 ```
 
