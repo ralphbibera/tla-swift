@@ -422,7 +422,7 @@ private struct ConfigTokenizer {
           guard let current = peek(), current != "\n" else {
             let after = "\\" + raw
             return fail(
-              "Lexical error at line \(startLine), column \(column).  Encountered: \"\\n\" (10), after : \"\(Self.escape(after))\"",
+              "Lexical error at line \(startLine), column \(column).  Encountered: \"\\n\" (10), after : \"\(after)\"",
               line: startLine, column: column)
           }
           if current == "\"" {

@@ -566,9 +566,11 @@ final class Checker {
             let states = entries.map(\.state)
             let fingerprints = entries.map(\.fingerprint)
             let levels = entries.map(\.level)
-            if let lasso = try liveChecker.addState(
-              index, states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
-            {
+            if let lasso = try withoutCoverage({
+              try liveChecker.addState(
+                index, states: states, fingerprints: fingerprints, levels: levels,
+                transitions: transitions)
+            }) {
               let sequence = lasso.prefix + lasso.cycle
               let sequenceStates = try reconstructLivenessStates(sequence)
               let names = try liveChecker.getViolatedProperties(
@@ -1214,7 +1216,17 @@ final class Checker {
           ])
       }
       reporter.error(
-        Code.initialState, [attempted, failedInitialState.map { describe($0) } ?? ""])
+        Code.initialState, ["", failedInitialState.map { describe($0) } ?? ""])
+      if traceError.detail != nil {
+        reporter.error(Code.general, [attempted])
+      } else {
+        reporter.report(
+          Code.moduleValueJavaMethodOverride, .none,
+          [
+            "public static tlc2.value.IValue tlc2.module.Json.deserialize(tlc2.value.impl.StringValue) throws java.io.IOException",
+            "\(traceError.path) (\(traceError.reason))",
+          ])
+      }
       let initialLocation = specification.initial.first?.expression.location
       let firstLine =
         initialLocation.map { "0. \($0.stackDescription)\n" } ?? ""

@@ -46,7 +46,6 @@ final class Evaluator {
   }
   // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private var depth = 0
-  private var parameterizedOperatorDepth = 0
   var traceLevel: Int?
   var tracePrefix: [State]?
   var traceVariables: [Symbol]?
@@ -400,8 +399,6 @@ final class Evaluator {
       if let builtin = definition.builtin {
         return try builtin(builtinArguments(expression, context, state, next, control))
       }
-      if !definition.parameters.isEmpty { parameterizedOperatorDepth += 1 }
-      defer { if !definition.parameters.isEmpty { parameterizedOperatorDepth -= 1 } }
       return try evaluate(
         definition.body, bindParameters(definition, expression.arguments, context), state, next,
         control)
@@ -1002,8 +999,13 @@ final class Evaluator {
           throw EvaluationError(
             error.message + "\n\(arguments[0].location.description)")
         }
-        if parameterizedOperatorDepth == 0 {
-          throw error.fingerprinted([arguments[0].location])
+        if error.isFingerprint {
+          if arguments[1].operation == .numeral
+            || arguments[1].symbol?.kind != .parameter
+          {
+            throw error.fingerprinted([arguments[0].location])
+          }
+          error.isFingerprint = false
         }
         throw error
       }
@@ -1275,7 +1277,13 @@ final class Evaluator {
     case .isIn, .isNotIn:
       let element = try value(0)
       let container = try value(1)
-      if case .set(let set) = container, !set.isNormalized, set.elements.count > 1 {
+      let isTypedModelValue: Bool = {
+        if case .model(let model) = element, model.type != nil { return true }
+        return false
+      }()
+      if case .set(let set) = container, !set.isNormalized, set.elements.count > 1,
+        !isTypedModelValue
+      {
         try? set.normalize()
       }
       let catchesMembershipError: Bool = {
