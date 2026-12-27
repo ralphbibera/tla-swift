@@ -114,6 +114,76 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertFalse(specification.root.topLevel.isEmpty)
   }
 
+  func testProofStepReferenceReportsHaveStepError() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T == TRUE
+      <1>1. HAVE TRUE
+      <1>2. <1>1
+      <1> QED
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text == "HAVE proof step selected instead of expression."
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testTemporalEqualityOperandReportsLevelErrors() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM ASSUME NEW TEMPORAL x PROVE x = x
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    let levelErrors = specification.messages.filter {
+      $0.text.contains("Level error in applying operator =")
+    }
+    XCTAssertEqual(levelErrors.count, 2, formatSanyErrors(specification.messages))
+  }
+
+  func testDuplicateNestedModuleReportsExistingModuleLocation() throws {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      ---- MODULE Naturals ----
+      ====
+      INSTANCE Naturals
+      ====
+      """
+    let parsed = try parseSanySpecification(source) {
+      getSanyStandardModuleText($0)
+    }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text.contains("Multiply-defined module 'Naturals'")
+          && $0.text.contains("with the one at line 1, col 1")
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testMissingProofInstanceModuleThrowsFatalError() {
+    let source = """
+      ---- MODULE M ----
+      THEOREM TRUE
+      PROOF <1>a..... INSTANCE Missing
+      <1>b..... QED
+      ====
+      """
+    XCTAssertThrowsError(try parseSanySpecification(source) { _ in nil }) { error in
+      guard let fatal = error as? SanyFatalError else {
+        return XCTFail("Expected SanyFatalError, got \(error)")
+      }
+      XCTAssertEqual(fatal.location, "In module M")
+      XCTAssertEqual(
+        fatal.message,
+        "Cannot find source file for module Missing imported in module M.")
+    }
+  }
+
   func testDuplicateSymbolReportsConflict() {
     let (generation, messages) = generation()
     let location = SanyLocation(

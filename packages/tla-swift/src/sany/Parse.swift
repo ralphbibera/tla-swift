@@ -16,14 +16,18 @@ private func collectDefinitionInstances(_ definition: SyntaxDefinition, _ names:
   }
 }
 
-
-private func innerModuleNames(_ module: SyntaxModule) -> Set<String> {
-  var names = Set<String>()
-  for inner in module.modules {
-    names.insert(inner.name)
-    names.formUnion(innerModuleNames(inner))
+private func collectProofInstances(_ proof: SyntaxProof, _ names: inout [String]) {
+  for step in proof.steps {
+    if let instance = step.body.instance { names.append(instance.module) }
+    for item in step.body.definitions {
+      if case .instance(let instance) = item { names.append(instance.module) }
+      if case .definition(let definition) = item {
+        collectDefinitionInstances(definition, &names)
+      }
+    }
+    if let proof = step.proof { collectProofInstances(proof, &names) }
   }
-  return names
+}
 }
 
 private func collectModuleDependencies(_ module: SyntaxModule) -> [String] {
@@ -40,11 +44,20 @@ private func collectModuleDependencies(_ module: SyntaxModule) -> [String] {
     if let assumption = unit.assumption {
       collectLetInstances(assumption.expression, &names)
     }
+    if let proof = unit.theorem?.proof { collectProofInstances(proof, &names) }
   }
   for inner in module.modules {
     names.append(contentsOf: collectModuleDependencies(inner))
   }
   return names
+}
+
+private func hasNestedModule(_ module: SyntaxModule, name: String) -> Bool {
+  module.modules.contains { $0.name == name || hasNestedModule($0, name: name) }
+    || module.units.contains {
+      guard let nested = $0.module else { return false }
+      return nested.name == name || hasNestedModule(nested, name: name)
+    }
 }
 
 func parseSanySpecification(
@@ -73,10 +86,26 @@ func parseSanySpecification(
     visiting.insert(name)
     let source = try parseSource(name, text)
     sources[name] = source
-    let internalNames = innerModuleNames(source.module)
-    for dependency in collectModuleDependencies(source.module)
-    where dependency != name && !internalNames.contains(dependency) {
-      try visit(dependency, loadModule(dependency))
+    let directExtends = Set(source.module.extends)
+    for dependency in collectModuleDependencies(source.module) where dependency != name {
+      if hasNestedModule(source.module, name: dependency)
+        && !directExtends.contains(dependency)
+      {
+        continue
+      }
+      if let dependencyText = loadModule(dependency) {
+        try visit(dependency, dependencyText)
+      } else if directExtends.contains(dependency),
+        let extracted = Parser.extractModule(source: rootSource, name: dependency)
+      {
+        try visit(dependency, extracted)
+      } else if !hasNestedModule(source.module, name: dependency) {
+        throw SanyFatalError(
+          location: "In module \(name)",
+          message:
+            "Cannot find source file for module \(dependency) imported in module \(name).")
+      }
+    }
     }
     visiting.remove(name)
     order.append(name)

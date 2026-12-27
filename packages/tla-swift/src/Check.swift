@@ -2368,21 +2368,25 @@ public enum ModelChecker {
       if let source = rootSource, let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
       }
-      if let source = rootSource,
-        let parsed = try? parseSanySpecification(source, loadModule: { module in
-          loadSource(module) ?? getSanyStandardModuleText(module)
-        })
-      {
-        let generated = generateSanySpecification(parsed)
-        var messages = generated.messages
-        if messages.allSatisfy(\.isWarning) {
-          let levelCheck = LevelCheck()
-          for module in generated.modules {
-            _ = checkModuleLevels(module, levelCheck)
-          }
-          messages.append(contentsOf: levelCheck.messages)
+      if let source = rootSource {
+        do {
+          let parsed = try parseSanySpecification(source, loadModule: { module in
+            loadSource(module) ?? getSanyStandardModuleText(module)
+          })
+          let generated = generateSanySpecification(parsed)
+          if reportSanyMessages(generated.messages, reporter) { return 150 }
+        } catch let error as SanyFatalError {
+          reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+          if let location = error.location { reporter.line(location) }
+          reporter.line(error.message)
+          reporter.line("*** Errors: 1")
+          if let location = error.location { reporter.line(location) }
+          reporter.line(error.message)
+          reporter.error(Code.parsingFailed)
+          return 150
+        } catch {
         }
-        if reportSanyMessages(messages, reporter) { return 150 }
+      }
       }
       let loaderRead: (String) -> String? = { module in
         loadSource(module) ?? StandardModules.read(module)

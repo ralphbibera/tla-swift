@@ -252,12 +252,12 @@ func generateSanySpecification(
           contexts + [SanyContext()], recursion: generation.recursion)
         currentModule.opDefsInRecursiveSection.append(
           contentsOf: inner.opDefsInRecursiveSection)
-        if resolveModule(generation, name: inner.name) == nil {
-          addToContext(getTopContext(contexts), .module(inner))
-        } else {
+        if let existing = resolveModule(generation, name: inner.name) {
           addError(
             messageLocation(inner.location),
-            "Multiply-defined module '\(inner.name)': this definition or declaration conflicts \nwith the one at \(formatSanyLocation(messageLocation(inner.location))).")
+            "Multiply-defined module '\(inner.name)': this definition or declaration conflicts \nwith the one at \(formatSanyLocation(messageLocation(existing.location))).")
+        } else {
+          addToContext(getTopContext(contexts), .module(inner))
         }
       }
     }
@@ -277,6 +277,11 @@ func generateSanySpecification(
     let file = createGeneratorSourceFile(name: name, source: source.text)
     let module = generateModule(source.module, file, nil, [context])
     externalModules[name] = module
+    if !messages.contains(where: { !$0.isWarning }) {
+      let check = LevelCheck(messages: messages, isTlc174: options.version == "1.7.4")
+      _ = checkModuleLevels(module, check)
+      messages = check.messages
+    }
     options.onModule?(module, messages)
     modules.append(module)
   }
