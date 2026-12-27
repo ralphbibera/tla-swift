@@ -305,6 +305,9 @@ final class Resolver {
               message:
                 "Warning: the \(symbolClassName(existing)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
               location: symbol.location))
+          if symbol.kind == .variable {
+            replaceSymbol(symbol, with: existing, in: extended)
+          }
           continue
         }
         scope.symbols[symbol.name] = symbol
@@ -783,6 +786,31 @@ final class Resolver {
       module: built.module, substitutions: substitutions, location: built.location)
   }
 
+
+  private func replaceSymbol(_ from: Symbol, with replacement: Symbol, in module: Module) {
+    var visited: Set<ObjectIdentifier> = []
+    func visit(_ expression: Expression) {
+      guard visited.insert(ObjectIdentifier(expression)).inserted else { return }
+      if expression.symbol === from { expression.symbol = replacement }
+      for argument in expression.arguments { visit(argument) }
+      for bound in expression.bounds {
+        if let domain = bound.domain { visit(domain) }
+      }
+      if let other = expression.other { visit(other) }
+      for update in expression.updates {
+        for step in update.path { visit(step) }
+        visit(update.value)
+      }
+      for symbol in expression.definedSymbols {
+        if let body = symbol.definition?.body { visit(body) }
+      }
+      for substitution in expression.substitutions { visit(substitution.expression) }
+    }
+    for symbol in module.definitions {
+      if let body = symbol.definition?.body { visit(body) }
+    }
+  }
+
   private func defineInstanceSyntax(_ instance: SyntaxInstance, name: String) throws -> [Symbol] {
     let location = syntaxLowerLocation(instance.location, moduleName)
     if scope.findModule(instance.module) != nil {
@@ -1077,7 +1105,6 @@ final class Resolver {
       let created = OperatorDefinition(
         name: prefix + definition.name, parameters: parameters + definition.parameters, body: body,
         location: location, module: definition.module, isLocal: isLocal)
-      created.isRecursive = definition.isRecursive
       created.isInstance = definition.isInstance
       created.isTheorem = definition.isTheorem
       if let builtin = definition.builtin {

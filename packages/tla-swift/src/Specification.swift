@@ -226,8 +226,7 @@ final class Specification {
     }
     for constant in module.constants where constant.arity == 0 {
       guard case .symbol(let target) = constant.replacement, let definition = target.definition,
-        definition.builtin == nil, getLevel(definition.body, nil) > .constant,
-        !callsDynamicBuiltin(definition.body)
+        definition.builtin == nil, definition.parameters.isEmpty
       else { continue }
       do {
         constant.replacement = .value(try evaluator.evaluate(definition.body))
@@ -356,6 +355,11 @@ final class Specification {
         level = max(level, visit(part, context, overrides: overrides))
       }
       for argument in expression.arguments { include(argument, context) }
+      if expression.operation == .letIn {
+        for symbol in expression.definedSymbols {
+          if let body = symbol.definition?.body { include(body, context) }
+        }
+      }
       for bound in expression.bounds { if let domain = bound.domain { include(domain, context) } }
       if let other = expression.other { include(other, context) }
       for update in expression.updates {
@@ -1043,8 +1047,22 @@ final class Specification {
       }
       throw ConfigError(Code.configOpIsEqual, name, value.description, "spec")
     }
+    if formula.operation == .substitution {
+      try addSpecification(
+        formula.arguments[0], evaluator.bindSubstitutions(formula, inner), owner)
+      return
+    }
+    if formula.operation == .letIn {
+      try addSpecification(
+        formula.arguments[0], evaluator.bindDefinitions(formula, inner), owner)
+      return
+    }
     if formula.operation == .and || formula.operation == .conjunctionList {
       for argument in formula.arguments { try addSpecification(argument, inner, owner) }
+      return
+    }
+    if formula !== expression, expression.operation == .apply, formula.operation == .apply {
+      try addSpecification(formula, inner, owner)
       return
     }
     if level == .state, expression.operation == .apply {
@@ -1167,21 +1185,19 @@ final class Specification {
         return try addProperty(name, formula.arguments[1], inner, propertyName: propertyName)
       }
     case .boundedForall:
-      if getLevel(formula, inner) == .temporal {
-        var contexts: [Context?] = []
-        let isListed = try? evaluator.forEachContext(formula, inner, nil, nil, []) {
-          contexts.append($0)
-          return true
+      var contexts: [Context?] = []
+      let isListed = try? evaluator.forEachContext(formula, inner, nil, nil, []) {
+        contexts.append($0)
+        return true
+      }
+      if isListed != nil {
+        guard !contexts.isEmpty else { throw ConfigError(Code.liveFormulaTautology) }
+        let body = formula.arguments[0]
+        for extended in contexts {
+          try addProperty(
+            body.location.description, body, extended, propertyName: propertyName)
         }
-        if isListed != nil {
-          guard !contexts.isEmpty else { throw ConfigError(Code.liveFormulaTautology) }
-          let body = formula.arguments[0]
-          for extended in contexts {
-            try addProperty(
-              body.location.description, body, extended, propertyName: propertyName)
-          }
-          return
-        }
+        return
       }
     case .always:
       let body = formula.arguments[0]

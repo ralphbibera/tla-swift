@@ -1250,4 +1250,136 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertEqual(result, 0, output)
   }
 
+  func testDuplicateExtendedVariablesShareTheInstanceSubstitution() {
+    let modules = [
+      "P1": "---- MODULE P1 ----\nVARIABLE y\nf1 == y\n====\n",
+      "P2": "---- MODULE P2 ----\nVARIABLE y\nf2 == y\n====\n",
+      "Q": "---- MODULE Q ----\nEXTENDS P1, P2\nval == <<f1, f2, y>>\n====\n",
+      "M": """
+        ---- MODULE M ----
+        EXTENDS Naturals
+        VARIABLE y, z
+        I == INSTANCE Q WITH y <- z
+        Init == y = 1 /\\ z = 2
+        Next == UNCHANGED <<y, z>>
+        Inv == I!val = <<2, 1, 2>>
+        ====
+        """,
+    ]
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv", options: CheckOptions(),
+      reporter: reporter
+    ) { modules[$0] }
+    XCTAssertEqual(result, 12, output)
+  }
+
+  func testEmptyBoundedForallPropertyIsATautology() {
+    let source = """
+      ---- MODULE M ----
+      VARIABLE x
+      Spec == x = 0 /\\ [][x' = x]_x
+      Property == \\A n \\in {} : x # n
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Property", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 77, output)
+    XCTAssertTrue(
+      output.contains("Temporal formula is a tautology (its negation is unsatisfiable)."), output)
+  }
+
+  func testConstantSubstitutionReadingCheckerStatIsRejected() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS TLC
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      CONSTANT C
+      Foo == TLCGet("diameter")
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "CONSTANT C <- Foo\nINIT Init\nNEXT Next",
+      options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : StandardModules.read($0) }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(
+      output.contains("The configuration file substitutes constant C with non-constant Foo"),
+      output)
+  }
+
+  func testLetDefinitionPrimeMakesPropertyActionLevel() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      P == ~~(LET A == x' = x IN x = 0)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(output.contains("is an action-level formula"), output)
+  }
+
+  func testRecursiveInstanceConjunctIsTriviallyFalse() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      ---- MODULE R ----
+      VARIABLE z
+      RECURSIVE Ev(_)
+      Ev(n) == z = n /\\ FALSE
+      ====
+      INSTANCE R WITH z <- x
+      Spec == Init /\\ [][Next]_x /\\ Ev(0)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)
+  }
+
+  func testOperatorArgumentConjunctIsTriviallyFalse() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      H(Op(_)) == Op(x)
+      Spec == Init /\\ [][Next]_x /\\ H(LAMBDA p : p = 0 /\\ FALSE)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)
+  }
+
 }
