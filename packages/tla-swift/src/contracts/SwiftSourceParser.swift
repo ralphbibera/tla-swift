@@ -51,6 +51,7 @@ struct SwiftSourceEnum {
 
 struct SwiftSourceStruct {
   let name: String
+  let genericParameters: [String]
   let fields: [SwiftSourceField]
   let line: Int
   let column: Int
@@ -97,6 +98,7 @@ struct SwiftSourceParameter {
 
 struct SwiftSourceFunction {
   let name: String
+  let genericParameters: [String]
   let parameters: [SwiftSourceParameter]
   let returnType: SwiftSourceType?
   let body: [SwiftSourceStatement]
@@ -112,6 +114,7 @@ struct SwiftSourceProgram {
   let enums: [SwiftSourceEnum]
   let structs: [SwiftSourceStruct]
   let classes: [SwiftSourceClass]
+  let protocols: [String]
 }
 
 struct SwiftSourceSwitchCase {
@@ -230,6 +233,7 @@ struct SwiftSourceParser {
     var enums: [SwiftSourceEnum] = []
     var structs: [SwiftSourceStruct] = []
     var classes: [SwiftSourceClass] = []
+    var protocolNames: [String] = []
     var typeNames = Set<String>()
 
     while true {
@@ -336,6 +340,15 @@ struct SwiftSourceParser {
             column: declaration.column)
         }
         classes.append(declaration)
+      case "protocol":
+        if let tag = pendingTags.first {
+          throw SwiftSourceError(
+            "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
+        }
+        pendingTags.removeAll()
+        let name = try parseProtocol()
+        typeNames.insert(name)
+        protocolNames.append(name)
       default:
         throw error("unsupported top-level declaration '\(keyword)'", at: current)
       }
@@ -343,7 +356,7 @@ struct SwiftSourceParser {
 
     return SwiftSourceProgram(
       variables: variables, functions: functions, enums: enums, structs: structs,
-      classes: classes)
+      classes: classes, protocols: protocolNames)
   }
 
   private mutating func parseStateVariable() throws -> SwiftSourceStateVariable {
@@ -389,6 +402,38 @@ struct SwiftSourceParser {
     return SwiftSourceStateVariable(
       name: name, isMutable: isMutable, declaredType: declaredType, initial: initial,
       line: nameToken.line, column: nameToken.column)
+  }
+
+  private func genericTypeName(_ base: String, _ arguments: [SwiftSourceType]) -> String {
+    "\(base)<\(arguments.map(\.name).joined(separator: ","))>"
+  }
+
+  private mutating func parseGenericParameterNames() throws -> [String] {
+    guard matchSymbol("<") else { return [] }
+    var names: [String] = []
+    while true {
+      let (name, _) = try expectIdentifier("generic parameter name")
+      if matchSymbol(":") {
+        _ = try parseTypeAnnotation("generic constraint")
+      }
+      names.append(name)
+      if matchSymbol(",") { continue }
+      try expectSymbol(">")
+      break
+    }
+    return names
+  }
+
+  private mutating func parseGenericArgumentTypes() throws -> [SwiftSourceType] {
+    try expectSymbol("<")
+    var arguments: [SwiftSourceType] = []
+    while true {
+      arguments.append(try parseTypeAnnotation("generic argument"))
+      if matchSymbol(",") { continue }
+      try expectSymbol(">")
+      break
+    }
+    return arguments
   }
 
   private mutating func parseTypeAnnotation(_ role: String) throws -> SwiftSourceType {
@@ -440,6 +485,11 @@ struct SwiftSourceParser {
       return types.count == 1 ? types[0] : .tuple(types)
     }
     let (name, token) = try expectIdentifier(role)
+    if (name == "any" || name == "some"), case .identifier(let protocolName) = current.kind {
+      throw error(
+        "protocol existentials ('\(name) \(protocolName)') are not supported; use a concrete type",
+        at: token)
+    }
     switch name {
     case "Int": return .int
     case "Bool": return .bool
@@ -476,6 +526,10 @@ struct SwiftSourceParser {
         return .dictionary(arguments[0], arguments[1])
       }
     default:
+      if case .symbol("<") = current.kind {
+        let arguments = try parseGenericArgumentTypes()
+        return .named(genericTypeName(name, arguments))
+      }
       return .named(name)
     }
   }
@@ -484,7 +538,11 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("enum name")
     if matchSymbol(":") {
-      _ = try parseTypeAnnotation("enum raw type")
+      while true {
+        _ = try parseTypeAnnotation("enum raw type")
+        if matchSymbol(",") { continue }
+        break
+      }
     }
     try expectSymbol("{")
     var cases: [String] = []
@@ -521,7 +579,11 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("class name")
     if matchSymbol(":") {
-      _ = try parseTypeAnnotation("superclass")
+      while true {
+        _ = try parseTypeAnnotation("superclass or conformance")
+        if matchSymbol(",") { continue }
+        break
+      }
     }
     try expectSymbol("{")
     var fields: [SwiftSourceClassField] = []
@@ -631,13 +693,48 @@ struct SwiftSourceParser {
     }
     let body = try parseBlock()
     return SwiftSourceFunction(
-      name: name, parameters: parameters, returnType: returnType, body: body, tag: nil,
-      isPrivate: false, line: nameToken.line, column: nameToken.column)
+      name: name, genericParameters: [], parameters: parameters, returnType: returnType,
+      body: body, tag: nil, isPrivate: false, line: nameToken.line, column: nameToken.column)
+  }
+
+  private mutating func parseProtocol() throws -> String {
+    advance()
+    let (name, token) = try expectIdentifier("protocol name")
+    if matchSymbol(":") {
+      while true {
+        _ = try parseTypeAnnotation("protocol inheritance")
+        if matchSymbol(",") { continue }
+        break
+      }
+    }
+    try expectSymbol("{")
+    var depth = 1
+    while depth > 0 {
+      if case .endOfFile = current.kind {
+        throw error("unterminated protocol '\(name)'", at: token)
+      }
+      if matchSymbol("{") {
+        depth += 1
+      } else if matchSymbol("}") {
+        depth -= 1
+      } else {
+        advance()
+      }
+    }
+    return name
   }
 
   private mutating func parseStruct() throws -> SwiftSourceStruct {
     advance()
     let (name, nameToken) = try expectIdentifier("struct name")
+    let genericParameters = try parseGenericParameterNames()
+    if matchSymbol(":") {
+      while true {
+        _ = try parseTypeAnnotation("struct conformance")
+        if matchSymbol(",") { continue }
+        break
+      }
+    }
     try expectSymbol("{")
     var fields: [SwiftSourceField] = []
     var seenFields = Set<String>()
@@ -672,7 +769,8 @@ struct SwiftSourceParser {
       if matchSymbol(",") { continue }
     }
     return SwiftSourceStruct(
-      name: name, fields: fields, line: nameToken.line, column: nameToken.column)
+      name: name, genericParameters: genericParameters, fields: fields,
+      line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseFunction(
@@ -680,6 +778,7 @@ struct SwiftSourceParser {
   ) throws -> SwiftSourceFunction {
     advance()
     let (name, nameToken) = try expectIdentifier("function name")
+    let genericParameters = try parseGenericParameterNames()
     try expectSymbol("(")
     var parameters: [SwiftSourceParameter] = []
     if !matchSymbol(")") {
@@ -724,8 +823,9 @@ struct SwiftSourceParser {
     let functionTag = try validateTag(tag, isPredicate: isPredicate)
     let body = try parseBlock()
     return SwiftSourceFunction(
-      name: name, parameters: parameters, returnType: returnType, body: body,
-      tag: functionTag, isPrivate: isPrivate, line: nameToken.line, column: nameToken.column)
+      name: name, genericParameters: genericParameters, parameters: parameters,
+      returnType: returnType, body: body, tag: functionTag, isPrivate: isPrivate,
+      line: nameToken.line, column: nameToken.column)
   }
 
   private func validateTag(
@@ -882,6 +982,21 @@ struct SwiftSourceParser {
         return .fieldMethodStatement(
           base: keyword, path: Array(path.dropLast()), method: path[path.count - 1],
           arguments: arguments, line: nameToken.line, column: nameToken.column)
+      }
+      if case .symbol("<") = peek(1).kind {
+        let saved = index
+        let nameToken = advance()
+        do {
+          let genericArguments = try parseGenericArgumentTypes()
+          if case .symbol("(") = current.kind {
+            let arguments = try parseCallArguments()
+            return .call(
+              genericTypeName(keyword, genericArguments), arguments, line: nameToken.line,
+              column: nameToken.column)
+          }
+        } catch {
+        }
+        index = saved
       }
       if case .symbol("(") = peek(1).kind {
         let nameToken = advance()
@@ -1165,6 +1280,47 @@ struct SwiftSourceParser {
     }
   }
 
+  private mutating func parseClosure() throws -> SwiftSourceExpr {
+    try expectSymbol("{")
+    var parameters: [String] = []
+    var scan = index
+    var depth = 0
+    var foundIn = false
+    while scan < tokens.count {
+      let kind = tokens[scan].kind
+      if case .symbol("{") = kind { depth += 1 }
+      if case .symbol("}") = kind {
+        if depth == 0 { break }
+        depth -= 1
+      }
+      if depth == 0, case .identifier("in") = kind {
+        foundIn = true
+        break
+      }
+      if case .symbol(";") = kind { break }
+      scan += 1
+    }
+    if foundIn {
+      var afterColon = false
+      while !isKeyword("in") {
+        if case .identifier(let name) = current.kind {
+          if !afterColon, !Self.keywords.contains(name) { parameters.append(name) }
+        } else if case .symbol(":") = current.kind {
+          afterColon = true
+        } else if case .symbol(",") = current.kind {
+          afterColon = false
+        } else if case .symbol(")") = current.kind {
+          afterColon = false
+        }
+        advance()
+      }
+      advance()
+    }
+    let body = try parseExpression()
+    try expectSymbol("}")
+    return .closure(parameters: parameters, body: body)
+  }
+
   private mutating func parsePrimary() throws -> SwiftSourceExpr {
     let token = current
     var expression: SwiftSourceExpr
@@ -1192,9 +1348,23 @@ struct SwiftSourceParser {
           throw error("unexpected keyword '\(name)' in expression", at: token)
         }
         advance()
+        var callName = name
+        if case .symbol("<") = current.kind {
+          let saved = index
+          do {
+            let genericArguments = try parseGenericArgumentTypes()
+            if case .symbol("(") = current.kind {
+              callName = genericTypeName(name, genericArguments)
+            } else {
+              index = saved
+            }
+          } catch {
+            index = saved
+          }
+        }
         if case .symbol("(") = current.kind {
           let arguments = try parseCallArguments()
-          expression = .call(name, arguments)
+          expression = .call(callName, arguments)
         } else {
           expression = .variable(name)
         }
@@ -1237,6 +1407,8 @@ struct SwiftSourceParser {
           expression = .collectionLiteral([first])
         }
       }
+    case .symbol("{"):
+      expression = try parseClosure()
     case .symbol("("):
       advance()
       if case .identifier(let label) = current.kind, case .symbol(":") = peek(1).kind {
@@ -1282,8 +1454,19 @@ struct SwiftSourceParser {
         } else {
           throw error("expected member name after '.'", at: current)
         }
-        if case .symbol("(") = current.kind {
-          let arguments = try parseCallArguments()
+        let closureMethods: Set<String> = [
+          "map", "filter", "reduce", "contains", "allSatisfy", "first", "sorted",
+        ]
+        if closureMethods.contains(field), case .symbol("{") = current.kind {
+          let closure = try parseClosure()
+          expression = .methodCall(
+            expression, field, [SwiftSourceCallArgument(label: nil, value: closure)])
+        } else if case .symbol("(") = current.kind {
+          var arguments = try parseCallArguments()
+          if field == "reduce" || field == "sorted", case .symbol("{") = current.kind {
+            let closure = try parseClosure()
+            arguments.append(SwiftSourceCallArgument(label: nil, value: closure))
+          }
           expression = .methodCall(expression, field, arguments)
         } else {
           expression = .member(expression, field)

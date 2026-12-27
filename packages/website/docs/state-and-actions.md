@@ -117,6 +117,102 @@ func fill() {
 
 The run starts from every `maybe` value, including `Null`, and finishes with `128 states generated, 60 distinct states found, 0 states left on queue`.
 
+## Generics
+
+A generic function or struct is checked for the concrete types it is used with. Generic parameters are inferred at helper calls or written explicitly. Save this as `Generic.swift`:
+
+```swift
+struct Box<T> {
+  var value: T
+}
+
+var box: Box<Int> = Box<Int>(value: 1)
+
+func increment() {
+  if box.value < 2 { box.value += 1 }
+}
+
+func atMostTwo() -> Bool { return box.value <= 2 }
+```
+
+Running `.build/debug/tla Generic.swift` reports no error and finds 2 distinct states. A generic function used with a concrete type is checked the same way:
+
+```swift
+private func identity<T>(_ value: T) -> T {
+  return value
+}
+
+var count: Int = 0
+
+func step() {
+  if count < 2 { count = identity(count) + 1 }
+}
+
+func belowTwo() -> Bool { return count < 2 }
+```
+
+Running `.build/debug/tla GenericFail.swift` fails with exit status 12 at `count = 2`. A generic function or struct that is never used with a concrete type is skipped with a note, such as `generic struct 'Unused' is skipped: it is never used with a concrete type`.
+
+## Protocols
+
+A protocol declaration and conformance list are accepted so long as calls go through a concrete type. Save this as `Protocol.swift`:
+
+```swift
+protocol Counted {
+  func bump()
+}
+
+final class Counter: Counted {
+  var count: Int = 0
+
+  func bump() {
+    if self.count < 2 { self.count += 1 }
+  }
+}
+
+var counter = Counter()
+
+func advance() {
+  counter.bump()
+}
+
+func atMostTwo() -> Bool { return counter.count <= 2 }
+```
+
+Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12. A protocol used as a type, such as `item: any Counted`, is refused instead:
+
+```text
+Error: ProtocolAny.swift:7:20: protocol existentials ('any Counted') are not supported; use a concrete type
+```
+
+## Non-escaping closures
+
+Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)` and `sorted(by:)` on arrays, sets and dictionaries compile inline. Save this as `Closures.swift`:
+
+```swift
+var values: [Int] = [1, 2, 3]
+var numbers: Set<Int> = [2, 4]
+var map: [Int: Int] = [1: 2, 2: 4]
+var flag: Bool = false
+
+func toggle() {
+  flag = !flag
+}
+
+func checks() -> Bool {
+  return values.first { $0 > 1 } == 2
+    && values.map { $0 * 2 }.reduce(0) { $0 + $1 } == 12
+    && numbers.filter { $0 > 2 }.count == 1
+    && map.contains { key, value in key == 2 }
+}
+```
+
+Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. An escaping closure, such as one stored in a local and passed later, is refused:
+
+```text
+Error: Escape.swift:4:7: escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:) or sorted(by:)
+```
+
 ## Local variables and bounded loops
 
 Locals are not state. A `var` local can be reassigned, and a `for` loop whose bounds are constant is unrolled into one step per iteration:

@@ -42,6 +42,16 @@ enum SwiftSourceCollectionKind: Equatable {
   case dictionary
 }
 
+enum SwiftSourceClosureOperation: Equatable {
+  case map
+  case filter
+  case contains
+  case allSatisfy
+  case first
+  case reduce
+  case sorted
+}
+
 indirect enum SwiftSourceExpr: Equatable {
   case integer(SwiftSourceInteger)
   case boolean(Bool)
@@ -60,6 +70,10 @@ indirect enum SwiftSourceExpr: Equatable {
   case modelValue(String)
   case update(SwiftSourceExpr, [String], SwiftSourceExpr)
   case methodCall(SwiftSourceExpr, String, [SwiftSourceCallArgument])
+  case closure(parameters: [String], body: SwiftSourceExpr)
+  case collectionClosure(
+    operation: SwiftSourceClosureOperation, base: SwiftSourceExpr, initial: SwiftSourceExpr?,
+    kind: SwiftSourceCollectionKind, parameters: [String], body: SwiftSourceExpr)
   case subscriptAccess(SwiftSourceExpr, SwiftSourceExpr)
   case collectionLiteral([SwiftSourceExpr])
   case dictionaryLiteral([SwiftSourceDictionaryEntry])
@@ -104,6 +118,11 @@ extension SwiftSourceExpr {
       return base.references.union(value.references)
     case .methodCall(let base, _, let arguments):
       return arguments.reduce(into: base.references) { $0.formUnion($1.value.references) }
+    case .closure(_, let body):
+      return body.references
+    case .collectionClosure(_, let base, let initial, _, let parameters, let body):
+      return base.references.union(initial?.references ?? []).union(
+        body.references.subtracting(parameters))
     case .subscriptAccess(let base, let index):
       return base.references.union(index.references)
     case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
@@ -180,6 +199,12 @@ extension SwiftSourceExpr {
       return base.contract().update(path: path, to: value.contract())
     case .methodCall(let name, _, _):
       preconditionFailure("Unresolved method call \(name)")
+    case .closure:
+      preconditionFailure("Unresolved closure")
+    case .collectionClosure(let operation, let base, let initial, let kind, let parameters, let body):
+      return ContractExpression.closureOperation(
+        operation, base: base.contract(), initial: initial?.contract(), kind: kind,
+        parameters: parameters, body: body.contract())
     case .subscriptAccess(let base, let index):
       return base.contract().subscripted(index.contract())
     case .collectionLiteral, .dictionaryLiteral:

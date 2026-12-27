@@ -92,6 +92,27 @@ public enum SwiftSourceCompiler {
   private static func build(
     parsedProgram: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?
   ) throws -> Contract {
+    let protocolNames = Set(parsedProgram.protocols)
+    func rejectProtocolType(_ type: SwiftSourceType, line: Int, column: Int) throws {
+      if let name = protocolTypeName(type, protocols: protocolNames) {
+        throw SwiftSourceError(
+          "protocol type '\(name)' is not supported; use a concrete type or a value of a concrete class",
+          line: line, column: column)
+      }
+    }
+    for variable in parsedProgram.variables {
+      if let type = variable.declaredType {
+        try rejectProtocolType(type, line: variable.line, column: variable.column)
+      }
+    }
+    for function in parsedProgram.functions {
+      for parameter in function.parameters {
+        try rejectProtocolType(parameter.type, line: function.line, column: function.column)
+      }
+      if let type = function.returnType {
+        try rejectProtocolType(type, line: function.line, column: function.column)
+      }
+    }
     let enumMap = Dictionary(
       uniqueKeysWithValues: parsedProgram.enums.map { ($0.name, $0) })
     let classMap = Dictionary(
@@ -119,8 +140,8 @@ public enum SwiftSourceCompiler {
             name: field.name, type: type, line: field.line, column: field.column))
       }
       let synthesized = SwiftSourceStruct(
-        name: declaration.name, fields: fields, line: declaration.line,
-        column: declaration.column)
+        name: declaration.name, genericParameters: [], fields: fields,
+        line: declaration.line, column: declaration.column)
       mergedStructs.append(synthesized)
       structMap[declaration.name] = synthesized
     }
@@ -161,15 +182,16 @@ public enum SwiftSourceCompiler {
         if method.returnType == .bool && !method.parameters.isEmpty { continue }
         effectiveFunctions.append(
           SwiftSourceFunction(
-            name: "\(declaration.name)_\(method.name)", parameters: method.parameters,
-            returnType: method.returnType,
+            name: "\(declaration.name)_\(method.name)", genericParameters: [],
+            parameters: method.parameters, returnType: method.returnType,
             body: replacingSelf(method.body, with: instanceName), tag: nil, isPrivate: false,
             line: method.line, column: method.column))
       }
     }
     let program = SwiftSourceProgram(
       variables: effectiveVariables, functions: effectiveFunctions,
-      enums: parsedProgram.enums, structs: mergedStructs, classes: parsedProgram.classes)
+      enums: parsedProgram.enums, structs: mergedStructs, classes: parsedProgram.classes,
+      protocols: parsedProgram.protocols)
     let symmetricEnums = program.enums.filter(\.isSymmetric)
     let symmetricValues = Set(symmetricEnums.flatMap(\.cases))
     var classInstanceNames = Set<String>()
@@ -303,9 +325,20 @@ public enum SwiftSourceCompiler {
     }
     var skippedFunctions: [ContractSkippedFunction] = []
     var notes: [String] = []
+    let usedGenericTypes = genericTypeUses(in: program)
+    for declaration in program.structs
+    where !declaration.genericParameters.isEmpty && !usedGenericTypes.contains(declaration.name) {
+      notes.append(
+        "generic struct '\(declaration.name)' is skipped: it is never used with a concrete type")
+    }
     var usedNames = variableNames
     for function in program.functions where !function.isPrivate {
       usedNames.insert(function.name)
+      if !function.genericParameters.isEmpty {
+        notes.append(
+          "generic function '\(function.name)' is skipped: it is never used with a concrete type")
+        continue
+      }
       let tagName = function.tag?.name
       if tagName == "refines" {
         guard function.parameters.isEmpty else {
@@ -631,11 +664,8 @@ public enum SwiftSourceCompiler {
       }
     }
 
-    let usesNull =
-      stateDomains.values.contains(where: { $0.contains("Null") })
-      || actions.contains { action in action.parameters.contains { $0.domain.contains("Null") } }
     var modelValues = symmetricValues
-    if usesNull { modelValues.insert("Null") }
+    modelValues.insert("Null")
     let sortedModelValues = modelValues.sorted()
     return Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
@@ -948,7 +978,7 @@ public enum SwiftSourceCompiler {
         for segment in path {
           switch targetType {
           case .named(let typeName):
-            guard let declaration = environment.structs[typeName],
+            guard let declaration = structDeclaration(named: typeName, in: environment.structs),
               let field = declaration.fields.first(where: { $0.name == segment })
             else {
               throw SwiftSourceError(
@@ -1181,7 +1211,7 @@ public enum SwiftSourceCompiler {
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
         }
         guard case .named(let typeName) = baseType,
-          let declaration = environment.structs[typeName]
+          let declaration = structDeclaration(named: typeName, in: environment.structs)
         else {
           throw SwiftSourceError(
             "type \(baseType.name) has no mutating method '\(method)'", line: line,
@@ -1191,7 +1221,7 @@ public enum SwiftSourceCompiler {
         var index = 0
         for part in path {
           guard case .named(let innerName) = currentType,
-            let inner = environment.structs[innerName],
+            let inner = structDeclaration(named: innerName, in: environment.structs),
             let field = inner.fields.first(where: { $0.name == part })
           else {
             throw SwiftSourceError(
@@ -1575,7 +1605,7 @@ public enum SwiftSourceCompiler {
       }
       switch baseType {
       case .named(let typeName):
-        if let declaration = structs[typeName] {
+        if let declaration = structDeclaration(named: typeName, in: structs) {
           guard let fieldDeclaration = declaration.fields.first(where: { $0.name == field })
           else {
             throw SwiftSourceError(
@@ -1736,6 +1766,12 @@ public enum SwiftSourceCompiler {
       let baseType = try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
+      if let closure = closureArgument(arguments) {
+        return try expressionTypeClosureMethod(
+          baseType: baseType, method: method, arguments: arguments, closure: closure,
+          stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, enums: enums,
+          structs: structs, line: line, column: column)
+      }
       switch baseType {
       case .array(let elementType):
         switch method {
@@ -1905,7 +1941,7 @@ public enum SwiftSourceCompiler {
         "ternary branches must have matching types, found \(thenType.name) and \(elseType.name)",
         line: line, column: column)
     case .call(let name, let arguments):
-      if let declaration = structs[name] {
+      if let declaration = structDeclaration(named: name, in: structs) {
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
         for (field, value) in zip(declaration.fields, values) {
@@ -1920,7 +1956,10 @@ public enum SwiftSourceCompiler {
         }
         return .named(name)
       }
-      guard let helper = helpers[name] else {
+      guard let helper = try resolveGenericHelper(
+        name, arguments: arguments, stateTypes: stateTypes, localTypes: localTypes,
+        helpers: helpers, enums: enums, structs: structs, line: line, column: column)
+      else {
         throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
       }
       guard let returnType = helper.returnType else {
@@ -1940,6 +1979,13 @@ public enum SwiftSourceCompiler {
         }
       }
       return returnType
+    case .closure:
+      throw SwiftSourceError(
+        "escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:) or sorted(by:)",
+        line: line, column: column)
+    case .collectionClosure:
+      throw SwiftSourceError(
+        "this expression is only generated internally", line: line, column: column)
     case .record, .modelValue, .update, .arrayLiteral, .setLiteral, .dictionaryValueLiteral,
       .collectionCount, .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast,
       .arrayDropLast, .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains,
@@ -2000,7 +2046,11 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError(
         "helper recursion is not supported (calling '\(name)')", line: line, column: column)
     }
-    guard let helper = environment.helpers[name] else {
+    guard let helper = try resolveGenericHelper(
+      name, arguments: arguments, stateTypes: environment.stateTypes,
+      localTypes: environment.localTypes, helpers: environment.helpers,
+      enums: environment.enums, structs: environment.structs, line: line, column: column)
+    else {
       throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
     }
     guard let returnType = helper.returnType else {
@@ -2099,7 +2149,11 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError(
         "helper recursion is not supported (calling '\(name)')", line: line, column: column)
     }
-    guard let helper = environment.helpers[name] else {
+    guard let helper = try resolveGenericHelper(
+      name, arguments: arguments, stateTypes: environment.stateTypes,
+      localTypes: environment.localTypes, helpers: environment.helpers,
+      enums: environment.enums, structs: environment.structs, line: line, column: column)
+    else {
       throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
     }
     let values = try mapArguments(helper, arguments: arguments, line: line, column: column)
@@ -2270,6 +2324,14 @@ public enum SwiftSourceCompiler {
         replacingSelf(base, with: instance), replacingSelf(index, with: instance))
     case .tuple(let elements):
       return .tuple(elements.map { replacingSelf($0, with: instance) })
+    case .closure(let parameters, let body):
+      return .closure(parameters: parameters, body: replacingSelf(body, with: instance))
+    case .collectionClosure(
+      let operation, let base, let initial, let kind, let parameters, let body):
+      return .collectionClosure(
+        operation: operation, base: replacingSelf(base, with: instance),
+        initial: initial.map { replacingSelf($0, with: instance) }, kind: kind,
+        parameters: parameters, body: replacingSelf(body, with: instance))
     case .record(let fields):
       return .record(
         fields.map {
@@ -2344,6 +2406,12 @@ public enum SwiftSourceCompiler {
         try elements.map {
           try resolve($0, in: &environment, line: line, column: column, depth: depth)
         })
+    case .closure:
+      throw SwiftSourceError(
+        "escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:) or sorted(by:)",
+        line: line, column: column)
+    case .collectionClosure:
+      return expression
     case .record(let fields):
       return .record(
         try fields.map {
@@ -2410,6 +2478,11 @@ public enum SwiftSourceCompiler {
         base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
         helpers: environment.helpers, line: line, column: column,
         enums: environment.enums, structs: environment.structs)
+      if let closure = closureArgument(arguments) {
+        return try resolveClosureMethod(
+          baseType: baseType, base: base, method: method, arguments: arguments, closure: closure,
+          environment: &environment, line: line, column: column, depth: depth)
+      }
       switch baseType {
       case .array(let elementType):
         switch method {
@@ -2476,7 +2549,7 @@ public enum SwiftSourceCompiler {
         try resolve(base, in: &environment, line: line, column: column, depth: depth), path,
         try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .call(let name, let arguments):
-      if let declaration = environment.structs[name] {
+      if let declaration = structDeclaration(named: name, in: environment.structs) {
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
         let resolvedValues = try zip(declaration.fields, values).map { field, value in
@@ -2549,6 +2622,412 @@ public enum SwiftSourceCompiler {
     return nil
   }
 
+  private static func closureParts(
+    _ closure: SwiftSourceExpr, defaultParameters: [String]
+  ) -> (parameters: [String], body: SwiftSourceExpr)? {
+    guard case .closure(let parameters, let body) = closure else { return nil }
+    return (parameters.isEmpty ? defaultParameters : parameters, body)
+  }
+
+  private static func closureArgument(_ arguments: [SwiftSourceCallArgument]) -> SwiftSourceExpr? {
+    for argument in arguments {
+      if case .closure = argument.value { return argument.value }
+    }
+    return nil
+  }
+
+  private static func closureBodyType(
+    _ body: SwiftSourceExpr, parameters: [String], types: [SwiftSourceType],
+    stateTypes: [String: SwiftSourceType], localTypes: [String: SwiftSourceType],
+    helpers: [String: SwiftSourceFunction], enums: [String: SwiftSourceEnum],
+    structs: [String: SwiftSourceStruct], line: Int, column: Int
+  ) throws -> SwiftSourceType {
+    var locals = localTypes
+    for (name, type) in zip(parameters, types) { locals[name] = type }
+    return try expressionType(
+      body, stateTypes: stateTypes, localTypes: locals, helpers: helpers, line: line,
+      column: column, enums: enums, structs: structs)
+  }
+
+  private static func expressionTypeClosureMethod(
+    baseType: SwiftSourceType, method: String, arguments: [SwiftSourceCallArgument],
+    closure: SwiftSourceExpr, stateTypes: [String: SwiftSourceType],
+    localTypes: [String: SwiftSourceType], helpers: [String: SwiftSourceFunction],
+    enums: [String: SwiftSourceEnum], structs: [String: SwiftSourceStruct], line: Int,
+    column: Int
+  ) throws -> SwiftSourceType {
+    let kind: SwiftSourceCollectionKind
+    let elementType: SwiftSourceType
+    let keyType: SwiftSourceType?
+    let valueType: SwiftSourceType?
+    switch baseType {
+    case .array(let element):
+      kind = .array
+      elementType = element
+      keyType = nil
+      valueType = nil
+    case .set(let element):
+      kind = .set
+      elementType = element
+      keyType = nil
+      valueType = nil
+    case .dictionary(let key, let value):
+      kind = .dictionary
+      elementType = .tuple([key, value])
+      keyType = key
+      valueType = value
+    default:
+      throw SwiftSourceError(
+        "type \(baseType.name) has no method '\(method)' with a closure", line: line,
+        column: column)
+    }
+    func checkedBody(_ parts: (parameters: [String], body: SwiftSourceExpr), _ types: [SwiftSourceType]) throws -> SwiftSourceType {
+      try closureBodyType(
+        parts.body, parameters: parts.parameters, types: types, stateTypes: stateTypes,
+        localTypes: localTypes, helpers: helpers, enums: enums, structs: structs, line: line,
+        column: column)
+    }
+    func requireBool(_ type: SwiftSourceType, role: String) throws {
+      guard type == .bool else {
+        throw SwiftSourceError(
+          "\(role) closure must return Bool, found \(type.name)", line: line, column: column)
+      }
+    }
+    if kind == .dictionary {
+      let key = keyType!
+      let value = valueType!
+      let twoParameters: Bool
+      if case .closure(let given, let body) = closure {
+        twoParameters = given.count >= 2 || body.references.contains("$1")
+      } else {
+        twoParameters = false
+      }
+      let defaultParameters = twoParameters ? ["$0", "$1"] : ["$0"]
+      switch method {
+      case "map":
+        guard let parts = closureParts(closure, defaultParameters: defaultParameters) else { return .bool }
+        let types = twoParameters ? [key, value] : [.tuple([key, value])]
+        let result = try checkedBody(parts, types)
+        return .array(result)
+      case "filter":
+        guard let parts = closureParts(closure, defaultParameters: defaultParameters) else { return .bool }
+        let types = twoParameters ? [key, value] : [.tuple([key, value])]
+        try requireBool(try checkedBody(parts, types), role: "filter")
+        return baseType
+      case "contains", "allSatisfy":
+        guard let parts = closureParts(closure, defaultParameters: defaultParameters) else { return .bool }
+        let types = twoParameters ? [key, value] : [.tuple([key, value])]
+        try requireBool(try checkedBody(parts, types), role: method)
+        return .bool
+      case "first":
+        guard let parts = closureParts(closure, defaultParameters: defaultParameters) else { return .bool }
+        let types = twoParameters ? [key, value] : [.tuple([key, value])]
+        try requireBool(try checkedBody(parts, types), role: "first")
+        return .optional(.tuple([key, value]))
+      case "reduce":
+        guard let initial = arguments.first(where: {
+          if case .closure = $0.value { return false }
+          return true
+        }) else {
+          throw SwiftSourceError("method 'reduce' needs an initial value", line: line, column: column)
+        }
+        let accumulator = try expressionType(
+          initial.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+          line: line, column: column, enums: enums, structs: structs)
+        guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]) else { return .bool }
+        guard parts.parameters.count == 2 else {
+          throw SwiftSourceError(
+            "method 'reduce' takes a closure with 2 parameters, found \(parts.parameters.count)",
+            line: line, column: column)
+        }
+        let result = try checkedBody(parts, [accumulator, .tuple([key, value])])
+        guard isAssignable(result, to: accumulator) else {
+          throw SwiftSourceError(
+            "reduce closure returns \(result.name), expected \(accumulator.name)", line: line,
+            column: column)
+        }
+        return accumulator
+      case "sorted":
+        guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+          parts.parameters.count == 2
+        else {
+          throw SwiftSourceError(
+            "method 'sorted' needs a closure with 2 parameters", line: line, column: column)
+        }
+        let tuple = SwiftSourceType.tuple([key, value])
+        try requireBool(try checkedBody(parts, [tuple, tuple]), role: "sorted")
+        return .array(tuple)
+      default:
+        throw SwiftSourceError(
+          "dictionary has no closure method '\(method)'", line: line, column: column)
+      }
+    }
+    let defaultValue = kind == .array ? elementType : elementType
+    switch method {
+    case "map":
+      let parts = closureParts(closure, defaultParameters: ["$0"])!
+      let result = try checkedBody(parts, [defaultValue])
+      return .array(result)
+    case "filter":
+      let parts = closureParts(closure, defaultParameters: ["$0"])!
+      try requireBool(try checkedBody(parts, [defaultValue]), role: "filter")
+      return baseType
+    case "contains", "allSatisfy":
+      let parts = closureParts(closure, defaultParameters: ["$0"])!
+      try requireBool(try checkedBody(parts, [defaultValue]), role: method)
+      return .bool
+    case "first":
+      let parts = closureParts(closure, defaultParameters: ["$0"])!
+      try requireBool(try checkedBody(parts, [defaultValue]), role: "first")
+      return .optional(elementType)
+    case "reduce":
+      guard let initial = arguments.first(where: {
+        if case .closure = $0.value { return false }
+        return true
+      }) else {
+        throw SwiftSourceError("method 'reduce' needs an initial value", line: line, column: column)
+      }
+      let accumulator = try expressionType(
+        initial.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      let parts = closureParts(closure, defaultParameters: ["$0", "$1"])!
+      guard parts.parameters.count == 2 else {
+        throw SwiftSourceError(
+          "method 'reduce' takes a closure with 2 parameters, found \(parts.parameters.count)",
+          line: line, column: column)
+      }
+      let result = try checkedBody(parts, [accumulator, elementType])
+      guard isAssignable(result, to: accumulator) else {
+        throw SwiftSourceError(
+          "reduce closure returns \(result.name), expected \(accumulator.name)", line: line,
+          column: column)
+      }
+      return accumulator
+    case "sorted":
+      guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+        parts.parameters.count == 2
+      else {
+        throw SwiftSourceError(
+          "method 'sorted' needs a closure with 2 parameters", line: line, column: column)
+      }
+      try requireBool(try checkedBody(parts, [defaultValue, defaultValue]), role: "sorted")
+      return .array(elementType)
+    default:
+      throw SwiftSourceError(
+        "type \(baseType.name) has no closure method '\(method)'", line: line, column: column)
+    }
+  }
+
+  private static func resolveClosureBody(
+    _ closure: SwiftSourceExpr, parameters: [String], types: [SwiftSourceType],
+    values: [SwiftSourceExpr], environment: Environment, line: Int, column: Int
+  ) throws -> SwiftSourceExpr {
+    guard case .closure(_, let body) = closure else {
+      throw SwiftSourceError("expected a closure", line: line, column: column)
+    }
+    var local = environment
+    for (index, name) in parameters.enumerated() where index < values.count {
+      local.locals[name] = values[index]
+      local.localTypes[name] = types[index]
+    }
+    return try resolve(body, in: &local, line: line, column: column)
+  }
+
+  private static func resolveClosureMethod(
+    baseType: SwiftSourceType, base: SwiftSourceExpr, method: String,
+    arguments: [SwiftSourceCallArgument], closure: SwiftSourceExpr, environment: inout Environment,
+    line: Int, column: Int, depth: Int
+  ) throws -> SwiftSourceExpr {
+    var resolvedBase = try resolve(base, in: &environment, line: line, column: column, depth: depth)
+    let prefix = "TlaSwiftClosure\(line)_\(column)"
+    func singleElement() -> (SwiftSourceCollectionKind, SwiftSourceType) {
+      switch baseType {
+      case .array(let element): return (.array, element)
+      case .set(let element): return (.set, element)
+      default: break
+      }
+      return (.array, .int)
+    }
+    if case .dictionary(let keyType, let valueType) = baseType {
+      let keyVar = prefix + "_key"
+      let twoParameters: Bool
+      if case .closure(let given, let body) = closure {
+        twoParameters = given.count >= 2 || body.references.contains("$1")
+      } else {
+        twoParameters = false
+      }
+      let tupleType = SwiftSourceType.tuple([keyType, valueType])
+      if method == "reduce" {
+        guard let initialArg = arguments.first(where: {
+          if case .closure = $0.value { return false }
+          return true
+        }) else {
+          throw SwiftSourceError("method 'reduce' needs an initial value", line: line, column: column)
+        }
+        guard let initialType = try? expressionType(
+          initialArg.value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs)
+        else {
+          throw SwiftSourceError("method 'reduce' needs an initial value", line: line, column: column)
+        }
+        let resolvedInitial = try resolve(
+          initialArg.value, in: &environment, line: line, column: column, depth: depth,
+          expected: initialType)
+        guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+          parts.parameters.count == 2
+        else {
+          throw SwiftSourceError(
+            "method 'reduce' takes a closure with 2 parameters", line: line, column: column)
+        }
+        let accVar = prefix + "_acc"
+        let elemVar = prefix + "_elem"
+        let body = try resolveClosureBody(
+          closure, parameters: parts.parameters, types: [initialType, tupleType],
+          values: [.variable(accVar), .variable(elemVar)], environment: environment, line: line,
+          column: column)
+        return .collectionClosure(
+          operation: .reduce, base: resolvedBase, initial: resolvedInitial, kind: .dictionary,
+          parameters: [accVar, elemVar], body: body)
+      }
+      if method == "sorted" {
+        guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+          parts.parameters.count == 2
+        else {
+          throw SwiftSourceError(
+            "method 'sorted' needs a closure with 2 parameters", line: line, column: column)
+        }
+        let aVar = prefix + "_a"
+        let bVar = prefix + "_b"
+        let body = try resolveClosureBody(
+          closure, parameters: parts.parameters, types: [tupleType, tupleType],
+          values: [.variable(aVar), .variable(bVar)], environment: environment, line: line,
+          column: column)
+        return .collectionClosure(
+          operation: .sorted, base: resolvedBase, initial: nil, kind: .dictionary,
+          parameters: [aVar, bVar], body: body)
+      }
+      let keyValue = SwiftSourceExpr.variable(keyVar)
+      let valueExpr = SwiftSourceExpr.subscriptAccess(resolvedBase, keyValue)
+      let bindings: [String]
+      let values: [SwiftSourceExpr]
+      let types: [SwiftSourceType]
+      if twoParameters {
+        guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+          parts.parameters.count >= 2
+        else {
+          throw SwiftSourceError(
+            "closure for '\(method)' takes 2 parameters", line: line, column: column)
+        }
+        bindings = [parts.parameters[0], parts.parameters[1]]
+        values = [keyValue, valueExpr]
+        types = [keyType, valueType]
+      } else {
+        guard let parts = closureParts(closure, defaultParameters: ["$0"]),
+          parts.parameters.count == 1
+        else {
+          throw SwiftSourceError(
+            "closure for '\(method)' takes 1 parameter", line: line, column: column)
+        }
+        bindings = [parts.parameters[0]]
+        values = [.tuple([keyValue, valueExpr])]
+        types = [tupleType]
+      }
+      let body = try resolveClosureBody(
+        closure, parameters: bindings, types: types, values: values, environment: environment,
+        line: line, column: column)
+      let operation: SwiftSourceClosureOperation
+      switch method {
+      case "map": operation = .map
+      case "filter": operation = .filter
+      case "contains": operation = .contains
+      case "allSatisfy": operation = .allSatisfy
+      case "first": operation = .first
+      default:
+        throw SwiftSourceError(
+          "dictionary has no closure method '\(method)'", line: line, column: column)
+      }
+      return .collectionClosure(
+        operation: operation, base: resolvedBase, initial: nil, kind: .dictionary,
+        parameters: [keyVar], body: body)
+    }
+    let (kind, elementType) = singleElement()
+    if method == "reduce" {
+      guard let initialArg = arguments.first(where: {
+        if case .closure = $0.value { return false }
+        return true
+      }) else {
+        throw SwiftSourceError("method 'reduce' needs an initial value", line: line, column: column)
+      }
+      guard let initialType = try? expressionType(
+        initialArg.value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+        structs: environment.structs)
+      else {
+        throw SwiftSourceError("method 'reduce' needs an initial value", line: line, column: column)
+      }
+      let resolvedInitial = try resolve(
+        initialArg.value, in: &environment, line: line, column: column, depth: depth,
+        expected: initialType)
+      guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+        parts.parameters.count == 2
+      else {
+        throw SwiftSourceError(
+          "method 'reduce' takes a closure with 2 parameters", line: line, column: column)
+      }
+      let accVar = prefix + "_acc"
+      let elemVar = prefix + "_elem"
+      let body = try resolveClosureBody(
+        closure, parameters: parts.parameters, types: [initialType, elementType],
+        values: [.variable(accVar), .variable(elemVar)], environment: environment, line: line,
+        column: column)
+      return .collectionClosure(
+        operation: .reduce, base: resolvedBase, initial: resolvedInitial, kind: kind,
+        parameters: [accVar, elemVar], body: body)
+    }
+    if method == "sorted" {
+      guard let parts = closureParts(closure, defaultParameters: ["$0", "$1"]),
+        parts.parameters.count == 2
+      else {
+        throw SwiftSourceError(
+          "method 'sorted' needs a closure with 2 parameters", line: line, column: column)
+      }
+      let aVar = prefix + "_a"
+      let bVar = prefix + "_b"
+      let body = try resolveClosureBody(
+        closure, parameters: parts.parameters, types: [elementType, elementType],
+        values: [.variable(aVar), .variable(bVar)], environment: environment, line: line,
+        column: column)
+      return .collectionClosure(
+        operation: .sorted, base: resolvedBase, initial: nil, kind: kind,
+        parameters: [aVar, bVar], body: body)
+    }
+    guard let parts = closureParts(closure, defaultParameters: ["$0"]),
+      parts.parameters.count == 1
+    else {
+      throw SwiftSourceError(
+        "closure for '\(method)' takes 1 parameter", line: line, column: column)
+    }
+    let valueVar = prefix + "_value"
+    let body = try resolveClosureBody(
+      closure, parameters: parts.parameters, types: [elementType],
+      values: [.variable(valueVar)], environment: environment, line: line, column: column)
+    let operation: SwiftSourceClosureOperation
+    switch method {
+    case "map": operation = .map
+    case "filter": operation = .filter
+    case "contains": operation = .contains
+    case "allSatisfy": operation = .allSatisfy
+    case "first": operation = .first
+    default:
+      throw SwiftSourceError(
+        "type \(baseType.name) has no closure method '\(method)'", line: line, column: column)
+    }
+    return .collectionClosure(
+      operation: operation, base: resolvedBase, initial: nil, kind: kind,
+      parameters: [valueVar], body: body)
+  }
+
   private static func isAssignable(_ value: SwiftSourceType, to target: SwiftSourceType) -> Bool {
     value == target || optionalInner(target) == value || (value == .string && isNamedType(target))
   }
@@ -2577,11 +3056,17 @@ public enum SwiftSourceCompiler {
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(value, structs: structs)
     case .call(let name, let arguments):
-      if structs[name] == nil { return true }
+      if structDeclaration(named: name, in: structs) == nil { return true }
       return arguments.contains { containsHelperCall($0.value, structs: structs) }
     case .methodCall(let base, _, let arguments):
       return containsHelperCall(base, structs: structs)
         || arguments.contains { containsHelperCall($0.value, structs: structs) }
+    case .closure(_, let body):
+      return containsHelperCall(body, structs: structs)
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return containsHelperCall(base, structs: structs)
+        || (initial.map { containsHelperCall($0, structs: structs) } ?? false)
+        || containsHelperCall(body, structs: structs)
     case .subscriptAccess(let base, let index):
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(index, structs: structs)
@@ -2606,6 +3091,379 @@ public enum SwiftSourceCompiler {
         || containsHelperCall(index, structs: structs)
         || containsHelperCall(value, structs: structs)
     }
+  }
+
+  private static func protocolTypeName(
+    _ type: SwiftSourceType, protocols: Set<String>
+  ) -> String? {
+    switch type {
+    case .named(let name):
+      return protocols.contains(name) ? name : nil
+    case .optional(let inner), .array(let inner), .set(let inner):
+      return protocolTypeName(inner, protocols: protocols)
+    case .dictionary(let key, let value):
+      return protocolTypeName(key, protocols: protocols)
+        ?? protocolTypeName(value, protocols: protocols)
+    case .tuple(let elements):
+      for element in elements {
+        if let match = protocolTypeName(element, protocols: protocols) { return match }
+      }
+      return nil
+    case .labeledTuple(let fields):
+      for field in fields {
+        if let match = protocolTypeName(field.type, protocols: protocols) { return match }
+      }
+      return nil
+    case .int, .bool, .string:
+      return nil
+    }
+  }
+
+  private static func genericTypeUses(in program: SwiftSourceProgram) -> Set<String> {
+    var used = Set<String>()
+    func addType(_ type: SwiftSourceType) {
+      switch type {
+      case .named(let name):
+        if let (base, _) = parseGenericName(name) { used.insert(base) }
+      case .optional(let inner), .array(let inner), .set(let inner):
+        addType(inner)
+      case .dictionary(let key, let value):
+        addType(key)
+        addType(value)
+      case .tuple(let elements):
+        elements.forEach(addType)
+      case .labeledTuple(let fields):
+        fields.forEach { addType($0.type) }
+      case .int, .bool, .string:
+        break
+      }
+    }
+    func addStatements(_ statements: [SwiftSourceStatement]) {
+      for statement in statements {
+        switch statement {
+        case .bind(_, let declaredType, _, _, _):
+          declaredType.map(addType)
+        case .branch(_, let then, let otherwise, _, _):
+          addStatements(then)
+          addStatements(otherwise)
+        case .optionalBranch(_, _, let then, let otherwise, _, _):
+          addStatements(then)
+          addStatements(otherwise)
+        case .switchStatement(_, let cases, _, _):
+          for item in cases { addStatements(item.body) }
+        case .block(let body):
+          addStatements(body)
+        case .forLoop(_, _, _, _, let body, _, _):
+          addStatements(body)
+        case .tryCatch(let tryBody, let catchBody, _, _):
+          addStatements(tryBody)
+          addStatements(catchBody)
+        case .call(let name, _, _, _):
+          if let (base, _) = parseGenericName(name) { used.insert(base) }
+        default:
+          break
+        }
+      }
+    }
+    for variable in program.variables {
+      variable.declaredType.map(addType)
+    }
+    for declaration in program.structs {
+      declaration.fields.forEach { addType($0.type) }
+    }
+    for function in program.functions {
+      function.parameters.forEach { addType($0.type) }
+      function.returnType.map(addType)
+      addStatements(function.body)
+    }
+    for declaration in program.classes {
+      declaration.fields.compactMap(\.declaredType).forEach(addType)
+      for method in declaration.methods {
+        method.parameters.forEach { addType($0.type) }
+        method.returnType.map(addType)
+        addStatements(method.body)
+      }
+    }
+    return used
+  }
+
+  private static func parseGenericName(_ name: String) -> (String, [SwiftSourceType])? {
+    guard let start = name.firstIndex(of: "<"), name.hasSuffix(">") else { return nil }
+    let base = String(name[..<start])
+    let inner = String(name[name.index(after: start)..<name.index(before: name.endIndex)])
+    let parts = splitTopLevel(inner)
+    guard !parts.isEmpty else { return nil }
+    return (base, parts.map(parseTypeText))
+  }
+
+  private static func splitTopLevel(_ text: String) -> [String] {
+    var parts: [String] = []
+    var current = ""
+    var depth = 0
+    for character in text {
+      if character == "<" || character == "[" || character == "(" { depth += 1 }
+      if character == ">" || character == "]" || character == ")" { depth -= 1 }
+      if character == "," && depth == 0 {
+        parts.append(current)
+        current = ""
+      } else {
+        current.append(character)
+      }
+    }
+    parts.append(current)
+    return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+  }
+
+  private static func parseTypeText(_ text: String) -> SwiftSourceType {
+    let value = text.trimmingCharacters(in: .whitespaces)
+    if value.hasSuffix("?") {
+      return .optional(parseTypeText(String(value.dropLast())))
+    }
+    if value.hasPrefix("[") && value.hasSuffix("]") {
+      let inner = String(value.dropFirst().dropLast())
+      var depth = 0
+      for (index, character) in inner.enumerated() {
+        if character == "<" || character == "[" || character == "(" { depth += 1 }
+        if character == ">" || character == "]" || character == ")" { depth -= 1 }
+        if character == ":" && depth == 0 {
+          let key = String(inner[..<inner.index(inner.startIndex, offsetBy: index)])
+          let rest = inner[inner.index(after: inner.index(inner.startIndex, offsetBy: index))...]
+          return .dictionary(parseTypeText(key), parseTypeText(String(rest)))
+        }
+      }
+      return .array(parseTypeText(inner))
+    }
+    if let (base, arguments) = parseGenericName(value) {
+      switch base {
+      case "Set":
+        if arguments.count == 1 { return .set(arguments[0]) }
+      case "Optional":
+        if arguments.count == 1 { return .optional(arguments[0]) }
+      case "Array":
+        if arguments.count == 1 { return .array(arguments[0]) }
+      case "Dictionary":
+        if arguments.count == 2 { return .dictionary(arguments[0], arguments[1]) }
+      default:
+        return .named(value)
+      }
+      return .named(value)
+    }
+    switch value {
+    case "Int": return .int
+    case "Bool": return .bool
+    case "String": return .string
+    default: return .named(value)
+    }
+  }
+
+  private static func encodeGenericName(_ base: String, _ arguments: [SwiftSourceType]) -> String {
+    "\(base)<\(arguments.map(\.name).joined(separator: ","))>"
+  }
+
+  private static func substituteType(
+    _ type: SwiftSourceType, _ mapping: [String: SwiftSourceType]
+  ) -> SwiftSourceType {
+    switch type {
+    case .named(let name):
+      if let replacement = mapping[name] { return replacement }
+      if let (base, arguments) = parseGenericName(name) {
+        let substituted = arguments.map { substituteType($0, mapping) }
+        return .named(encodeGenericName(base, substituted))
+      }
+      return type
+    case .optional(let inner):
+      return .optional(substituteType(inner, mapping))
+    case .array(let inner):
+      return .array(substituteType(inner, mapping))
+    case .set(let inner):
+      return .set(substituteType(inner, mapping))
+    case .dictionary(let key, let value):
+      return .dictionary(substituteType(key, mapping), substituteType(value, mapping))
+    case .tuple(let elements):
+      return .tuple(elements.map { substituteType($0, mapping) })
+    case .labeledTuple(let fields):
+      return .labeledTuple(
+        fields.map { SwiftSourceTupleField(name: $0.name, type: substituteType($0.type, mapping)) })
+    case .int, .bool, .string:
+      return type
+    }
+  }
+
+  private static func structDeclaration(
+    named name: String, in structs: [String: SwiftSourceStruct]
+  ) -> SwiftSourceStruct? {
+    if let declaration = structs[name] { return declaration }
+    guard let (base, arguments) = parseGenericName(name),
+      let declaration = structs[base], declaration.genericParameters.count == arguments.count
+    else { return nil }
+    let mapping = Dictionary(uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
+    let fields = declaration.fields.map {
+      SwiftSourceField(
+        name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
+    }
+    return SwiftSourceStruct(
+      name: name, genericParameters: [], fields: fields, line: declaration.line,
+      column: declaration.column)
+  }
+
+  private static func structDeclaration(
+    named name: String, in structs: [SwiftSourceStruct]
+  ) -> SwiftSourceStruct? {
+    if let declaration = structs.first(where: { $0.name == name }) { return declaration }
+    guard let (base, arguments) = parseGenericName(name),
+      let declaration = structs.first(where: { $0.name == base }),
+      declaration.genericParameters.count == arguments.count
+    else { return nil }
+    let mapping = Dictionary(uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
+    let fields = declaration.fields.map {
+      SwiftSourceField(
+        name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
+    }
+    return SwiftSourceStruct(
+      name: name, genericParameters: [], fields: fields, line: declaration.line,
+      column: declaration.column)
+  }
+
+  private static func matchGenericType(
+    _ pattern: SwiftSourceType, _ actual: SwiftSourceType, parameters: Set<String>,
+    mapping: inout [String: SwiftSourceType]
+  ) -> Bool {
+    switch pattern {
+    case .named(let name):
+      if parameters.contains(name) {
+        if let existing = mapping[name] { return existing == actual }
+        mapping[name] = actual
+        return true
+      }
+      if let (base, arguments) = parseGenericName(name),
+        let (actualBase, actualArguments) = parseGenericName(actual.name),
+        base == actualBase, arguments.count == actualArguments.count
+      {
+        return zip(arguments, actualArguments).allSatisfy {
+          matchGenericType($0, $1, parameters: parameters, mapping: &mapping)
+        }
+      }
+      return pattern == actual
+    case .optional(let inner):
+      guard case .optional(let actualInner) = actual else { return false }
+      return matchGenericType(inner, actualInner, parameters: parameters, mapping: &mapping)
+    case .array(let inner):
+      guard case .array(let actualInner) = actual else { return false }
+      return matchGenericType(inner, actualInner, parameters: parameters, mapping: &mapping)
+    case .set(let inner):
+      guard case .set(let actualInner) = actual else { return false }
+      return matchGenericType(inner, actualInner, parameters: parameters, mapping: &mapping)
+    case .dictionary(let key, let value):
+      guard case .dictionary(let actualKey, let actualValue) = actual else { return false }
+      return matchGenericType(key, actualKey, parameters: parameters, mapping: &mapping)
+        && matchGenericType(value, actualValue, parameters: parameters, mapping: &mapping)
+    case .tuple(let elements):
+      guard case .tuple(let actualElements) = actual, elements.count == actualElements.count
+      else { return false }
+      return zip(elements, actualElements).allSatisfy {
+        matchGenericType($0, $1, parameters: parameters, mapping: &mapping)
+      }
+    default:
+      return pattern == actual
+    }
+  }
+
+  private static func specializeFunction(
+    _ function: SwiftSourceFunction, mapping: [String: SwiftSourceType]
+  ) -> SwiftSourceFunction {
+    SwiftSourceFunction(
+      name: function.name, genericParameters: [],
+      parameters: function.parameters.map {
+        SwiftSourceParameter(
+          label: $0.label, name: $0.name, type: substituteType($0.type, mapping))
+      },
+      returnType: function.returnType.map { substituteType($0, mapping) },
+      body: substituteStatementTypes(function.body, mapping),
+      tag: function.tag, isPrivate: function.isPrivate, line: function.line,
+      column: function.column)
+  }
+
+  private static func substituteStatementTypes(
+    _ statements: [SwiftSourceStatement], _ mapping: [String: SwiftSourceType]
+  ) -> [SwiftSourceStatement] {
+    statements.map { statement in
+      switch statement {
+      case .bind(let name, let declaredType, let value, let line, let column):
+        return .bind(
+          name: name, declaredType: declaredType.map { substituteType($0, mapping) },
+          value: value, line: line, column: column)
+      case .branch(let condition, let then, let otherwise, let line, let column):
+        return .branch(
+          condition: condition, then: substituteStatementTypes(then, mapping),
+          otherwise: substituteStatementTypes(otherwise, mapping), line: line, column: column)
+      case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
+        return .optionalBranch(
+          name: name, value: value, then: substituteStatementTypes(then, mapping),
+          otherwise: substituteStatementTypes(otherwise, mapping), line: line, column: column)
+      case .switchStatement(let value, let cases, let line, let column):
+        return .switchStatement(
+          value: value,
+          cases: cases.map {
+            SwiftSourceSwitchCase(
+              patterns: $0.patterns, body: substituteStatementTypes($0.body, mapping))
+          }, line: line, column: column)
+      case .block(let body):
+        return .block(substituteStatementTypes(body, mapping))
+      case .forLoop(
+        let variable, let lower, let upper, let inclusive, let body, let line, let column):
+        return .forLoop(
+          variable: variable, lower: lower, upper: upper, inclusive: inclusive,
+          body: substituteStatementTypes(body, mapping), line: line, column: column)
+      case .tryCatch(let tryBody, let catchBody, let line, let column):
+        return .tryCatch(
+          tryBody: substituteStatementTypes(tryBody, mapping),
+          catchBody: substituteStatementTypes(catchBody, mapping), line: line, column: column)
+      default:
+        return statement
+      }
+    }
+  }
+
+  private static func resolveGenericHelper(
+    _ name: String, arguments: [SwiftSourceCallArgument],
+    stateTypes: [String: SwiftSourceType], localTypes: [String: SwiftSourceType],
+    helpers: [String: SwiftSourceFunction], enums: [String: SwiftSourceEnum],
+    structs: [String: SwiftSourceStruct], line: Int, column: Int
+  ) throws -> SwiftSourceFunction? {
+    let explicit = parseGenericName(name)
+    let baseName = explicit?.0 ?? name
+    guard let helper = helpers[baseName] ?? helpers[name] else { return nil }
+    guard !helper.genericParameters.isEmpty else { return helper }
+    var mapping: [String: SwiftSourceType] = [:]
+    if let explicit {
+      guard explicit.1.count == helper.genericParameters.count else {
+        throw SwiftSourceError(
+          "function '\(baseName)' takes \(helper.genericParameters.count) type argument(s), found \(explicit.1.count)",
+          line: line, column: column)
+      }
+      mapping = Dictionary(uniqueKeysWithValues: zip(helper.genericParameters, explicit.1))
+    } else {
+      let values = try mapArguments(helper, arguments: arguments, line: line, column: column)
+      for (parameter, value) in zip(helper.parameters, values) {
+        let actual = try expressionType(
+          value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        guard matchGenericType(
+          parameter.type, actual, parameters: Set(helper.genericParameters), mapping: &mapping)
+        else {
+          throw SwiftSourceError(
+            "generic argument for '\(parameter.name)' could not be inferred as \(parameter.type.name)",
+            line: line, column: column)
+        }
+      }
+      let missing = helper.genericParameters.filter { mapping[$0] == nil }
+      guard missing.isEmpty else {
+        throw SwiftSourceError(
+          "cannot infer generic parameter '\(missing[0])' for function '\(baseName)'",
+          line: line, column: column)
+      }
+    }
+    return specializeFunction(helper, mapping: mapping)
   }
 
   private static func isNamedType(_ type: SwiftSourceType) -> Bool {
@@ -2687,7 +3545,7 @@ public enum SwiftSourceCompiler {
       if let declaration = program.enums.first(where: { $0.name == name }) {
         return declaration.cases.count
       }
-      if let declaration = program.structs.first(where: { $0.name == name }) {
+      if let declaration = structDeclaration(named: name, in: program.structs) {
         var total = 1
         for field in declaration.fields {
           guard let count = valueCount(of: field.type, in: program, rung: rung) else {
@@ -2833,7 +3691,7 @@ public enum SwiftSourceCompiler {
         let cases = declaration.cases.map { "\"\($0)\"" }
         return "{\(cases.joined(separator: ", "))}"
       }
-      if let declaration = program.structs.first(where: { $0.name == name }) {
+      if let declaration = structDeclaration(named: name, in: program.structs) {
         let fields = try declaration.fields.map { field -> String in
           let fieldDomain = try domain(
             of: field.type, in: program, line: field.line, column: field.column,
@@ -2870,6 +3728,10 @@ extension SwiftSourceExpr {
     case .update(let base, _, let value): return base.containsCall || value.containsCall
     case .methodCall(let base, _, let arguments):
       return base.containsCall || arguments.contains { $0.value.containsCall }
+    case .closure(_, let body):
+      return body.containsCall
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return base.containsCall || (initial?.containsCall ?? false) || body.containsCall
     case .subscriptAccess(let base, let index):
       return base.containsCall || index.containsCall
     case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):

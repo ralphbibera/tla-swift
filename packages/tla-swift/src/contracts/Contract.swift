@@ -185,6 +185,100 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func isIn(_ set: String) -> Self { Self("(\(text) \\in \(set))", references: references) }
 
+  static func closureOperation(
+    _ operation: SwiftSourceClosureOperation, base: Self, initial: Self?,
+    kind: SwiftSourceCollectionKind, parameters: [String], body: Self
+  ) -> Self {
+    let baseText = base.text
+    let bodyText = body.text
+    let keys = parameters
+    func key(_ index: Int, fallback: String) -> String {
+      index < keys.count ? keys[index] : fallback
+    }
+    let text: String
+    switch kind {
+    case .array:
+      let p = key(0, fallback: "TlaSwiftClosureX")
+      switch operation {
+      case .map:
+        text = "[\(p) \\in DOMAIN \(baseText) |-> \(bodyText)]"
+      case .filter:
+        text = "SelectSeq(\(baseText), LAMBDA \(p): \(bodyText))"
+      case .contains:
+        text = "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
+      case .allSatisfy:
+        text = "(\\A \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
+      case .first:
+        let exists =
+          "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
+        text =
+          "(IF \(exists) THEN CHOOSE \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText) ELSE Null)"
+      case .reduce:
+        let acc = key(0, fallback: "TlaSwiftAcc")
+        let element = key(1, fallback: "TlaSwiftElement")
+        text =
+          "FoldSeq(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), \(baseText))"
+      case .sorted:
+        let lhs = key(0, fallback: "TlaSwiftA")
+        let rhs = key(1, fallback: "TlaSwiftB")
+        text = "SortSeq(\(baseText), LAMBDA \(lhs), \(rhs): \(bodyText))"
+      }
+    case .set:
+      let p = key(0, fallback: "TlaSwiftClosureX")
+      switch operation {
+      case .map:
+        text = "SetToSeq({\(bodyText) : \(p) \\in \(baseText)})"
+      case .filter:
+        text = "{\(p) \\in \(baseText) : \(bodyText)}"
+      case .contains:
+        text = "(\\E \(p) \\in \(baseText) : \(bodyText))"
+      case .allSatisfy:
+        text = "(\\A \(p) \\in \(baseText) : \(bodyText))"
+      case .first:
+        text =
+          "(IF (\\E \(p) \\in \(baseText) : \(bodyText)) THEN CHOOSE \(p) \\in \(baseText) : \(bodyText) ELSE Null)"
+      case .reduce:
+        let acc = key(0, fallback: "TlaSwiftAcc")
+        let element = key(1, fallback: "TlaSwiftElement")
+        text =
+          "FoldSet(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), \(baseText))"
+      case .sorted:
+        let lhs = key(0, fallback: "TlaSwiftA")
+        let rhs = key(1, fallback: "TlaSwiftB")
+        text = "SetToSortSeq(\(baseText), LAMBDA \(lhs), \(rhs): \(bodyText))"
+      }
+    case .dictionary:
+      let k = key(0, fallback: "TlaSwiftKey")
+      switch operation {
+      case .map:
+        text = "[\(k) \\in DOMAIN \(baseText) |-> \(bodyText)]"
+      case .filter:
+        text =
+          "[\(k) \\in {\(k) \\in DOMAIN \(baseText) : \(bodyText)} |-> \(baseText)[\(k)]]"
+      case .contains:
+        text = "(\\E \(k) \\in DOMAIN \(baseText) : \(bodyText))"
+      case .allSatisfy:
+        text = "(\\A \(k) \\in DOMAIN \(baseText) : \(bodyText))"
+      case .first:
+        text =
+          "(IF (\\E \(k) \\in DOMAIN \(baseText) : \(bodyText)) THEN LET \(k) == CHOOSE \(k) \\in DOMAIN \(baseText) : \(bodyText) IN <<\(k), \(baseText)[\(k)]>> ELSE Null)"
+      case .reduce:
+        let acc = key(0, fallback: "TlaSwiftAcc")
+        let element = key(1, fallback: "TlaSwiftElement")
+        text =
+          "FoldSet(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), {<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)})"
+      case .sorted:
+        let lhs = key(0, fallback: "TlaSwiftA")
+        let rhs = key(1, fallback: "TlaSwiftB")
+        text =
+          "SetToSortSeq({<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)}, LAMBDA \(lhs), \(rhs): \(bodyText))"
+      }
+    }
+    let refs = base.references.union(initial?.references ?? []).union(body.references)
+      .subtracting(Set(parameters))
+    return Self(text, references: refs)
+  }
+
   public func choose(then yes: Self, else no: Self) -> Self {
     Self(
       "(IF \(text) THEN \(yes.text) ELSE \(no.text))",
@@ -453,8 +547,7 @@ public struct Contract {
       return "\(key) = \(value.text)"
     }
     let and = " /\\ "
-    var extensions = ["Integers", "Sequences", "FiniteSets"]
-    if !symmetricSets.isEmpty || !classLimitNames.isEmpty { extensions.append("TLC") }
+    var extensions = ["Integers", "Sequences", "FiniteSets", "TLC", "SequencesExt"]
     var header = "---- MODULE \(name) ----\nEXTENDS " + extensions.joined(separator: ", ")
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")

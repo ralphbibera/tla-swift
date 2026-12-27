@@ -149,7 +149,7 @@ struct SwiftSourceLexer {
   }
 
   private static func isIdentifierStart(_ character: Character) -> Bool {
-    character == "_" || (character.isASCII && character.isLetter)
+    character == "_" || character == "$" || (character.isASCII && character.isLetter)
   }
 
   private static func isIdentifierContinue(_ character: Character) -> Bool {

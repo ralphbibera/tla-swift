@@ -691,6 +691,196 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(failTranscript.contains("count = 1"), failTranscript)
   }
 
+  func testGenericFunctionAndStructUseConcreteTypes() throws {
+    let functionPassing = """
+      var count: Int = 0
+
+      private func identity<T>(_ value: T) -> T {
+        return value
+      }
+
+      func step() {
+        if count < 2 { count = identity(count) + 1 }
+      }
+
+      func atMostTwo() -> Bool { return count <= 2 }
+      """
+    let (_, functionStatus, functionTranscript, _) = try check(
+      functionPassing, module: "GenericFunction")
+    XCTAssertEqual(functionStatus, 0, functionTranscript)
+
+    let functionFailing = functionPassing.replacingOccurrences(
+      of: "func atMostTwo() -> Bool { return count <= 2 }",
+      with: "func belowTwo() -> Bool { return count < 2 }")
+    XCTAssertEqual(try check(functionFailing, module: "GenericFunctionFail").1, 12)
+
+    let structPassing = """
+      struct Box<T> {
+        var value: T
+      }
+
+      var box: Box<Int> = Box<Int>(value: 1)
+
+      func increment() {
+        if box.value < 2 { box.value += 1 }
+      }
+
+      func atMostTwo() -> Bool { return box.value <= 2 }
+      """
+    let (_, structStatus, structTranscript, _) = try check(
+      structPassing, module: "GenericStruct")
+    XCTAssertEqual(structStatus, 0, structTranscript)
+
+    let structFailing = structPassing.replacingOccurrences(
+      of: "func atMostTwo() -> Bool { return box.value <= 2 }",
+      with: "func belowTwo() -> Bool { return box.value < 2 }")
+    XCTAssertEqual(try check(structFailing, module: "GenericStructFail").1, 12)
+  }
+
+  func testUnusedGenericsAreSkippedWithNote() throws {
+    let source = """
+      struct Unused<T> {
+        var value: T
+      }
+
+      func genericAction<T>(_ value: T) {
+      }
+
+      var count: Int = 0
+
+      func step() {
+        if count < 1 { count += 1 }
+      }
+
+      func atMostOne() -> Bool { return count <= 1 }
+      """
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "UnusedGenerics")
+    XCTAssertTrue(
+      contract.notes.contains { $0.contains("generic struct 'Unused' is skipped") },
+      contract.notes.joined(separator: "\n"))
+    XCTAssertTrue(
+      contract.notes.contains { $0.contains("generic function 'genericAction' is skipped") },
+      contract.notes.joined(separator: "\n"))
+    let (_, status, transcript, _) = try check(source, module: "UnusedGenerics")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testClosuresCompileInline() throws {
+    let passing = """
+      var values: [Int] = [1, 2, 3]
+      var numbers: Set<Int> = [2, 4]
+      var map: [Int: Int] = [1: 2, 2: 4]
+      var flag: Bool = false
+
+      func toggle() {
+        flag = !flag
+      }
+
+      func checks() -> Bool {
+        return values.first { $0 > 1 } == 2
+          && numbers.map { $0 * 2 }.count == 2
+          && numbers.filter { $0 > 2 }.count == 1
+          && numbers.contains { $0 == 4 }
+          && numbers.allSatisfy { $0 > 1 }
+          && numbers.reduce(0) { $0 + $1 } == 6
+          && numbers.sorted { $0 < $1 }.count == 2
+          && map.map { key, value in key + value }.count == 2
+          && map.filter { key, value in value > 2 }.count == 1
+          && map.contains { key, value in key == 2 }
+          && map.reduce(0) { acc, pair in acc + 1 } == 2
+      }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "Closures")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = passing.replacingOccurrences(
+      of: "values.first { $0 > 1 } == 2",
+      with: "values.map { $0 * 2 }.reduce(0) { $0 + $1 } == 13")
+    XCTAssertEqual(try check(failing, module: "ClosuresFail").1, 12)
+  }
+
+  func testProtocolConcreteCallsAndExistentialRefusal() throws {
+    let passing = """
+      protocol Counted {
+        func bump()
+      }
+
+      final class Counter: Counted {
+        var count: Int = 0
+
+        func bump() {
+          if self.count < 2 { self.count += 1 }
+        }
+      }
+
+      var counter = Counter()
+
+      func advance() {
+        counter.bump()
+      }
+
+      func atMostTwo() -> Bool { return counter.count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "ProtocolConcrete")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = passing.replacingOccurrences(
+      of: "if self.count < 2 { self.count += 1 }",
+      with: "if self.count < 3 { self.count += 1 }")
+      .replacingOccurrences(
+        of: "func atMostTwo() -> Bool { return counter.count <= 2 }",
+        with: "func atMostTwo() -> Bool { return counter.count <= 1 }")
+    XCTAssertEqual(try check(failing, module: "ProtocolFail").1, 12)
+
+    assertError(
+      """
+      protocol Counted {
+        func bump()
+      }
+
+      var count: Int = 0
+
+      func advance(item: any Counted) {
+        count = 1
+      }
+
+      func atMostOne() -> Bool { return count <= 1 }
+      """,
+      line: 7, column: 20,
+      message: "protocol existentials ('any Counted') are not supported")
+
+    assertError(
+      """
+      protocol Counted {
+        func bump()
+      }
+
+      var count: Int = 0
+
+      func advance(item: Counted) {
+        count = 1
+      }
+
+      func atMostOne() -> Bool { return count <= 1 }
+      """,
+      line: 7, column: 6,
+      message: "protocol type 'Counted' is not supported")
+  }
+
+  func testEscapingClosureIsRefused() throws {
+    assertError(
+      """
+      var values: [Int] = [1]
+
+      func keep() {
+        let f = { $0 + 1 }
+        values = values.map(f)
+      }
+      """,
+      line: 4, column: 7,
+      message: "escaping closures are not supported")
+  }
+
   func testAliasingClassInstanceIsRefused() throws {
     assertError(
       """

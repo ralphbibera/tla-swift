@@ -772,6 +772,10 @@ private struct SameValidator {
         return
       }
       throw CannotTell("it doesn't model the method call \(name)")
+    case .closure:
+      throw CannotTell("it doesn't model closures")
+    case .collectionClosure:
+      throw CannotTell("it doesn't model closure methods")
     case .subscriptAccess(let base, let index):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
@@ -1061,6 +1065,10 @@ private struct SameEvaluator {
         }
       }
       throw CannotTell("it doesn't model the method call \(name)")
+    case .closure:
+      throw CannotTell("it doesn't model closures")
+    case .collectionClosure:
+      throw CannotTell("it doesn't model closure methods")
     case .subscriptAccess(let base, let index):
       let receiver = try evaluate(base, environment: environment, stack: stack)
       let position = try arrayIndex(try evaluate(index, environment: environment, stack: stack))
