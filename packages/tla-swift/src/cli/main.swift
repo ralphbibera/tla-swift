@@ -264,7 +264,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
   while index < args.count {
     let flag = args[index]
     index += 1
-    if flag.hasPrefix("-D") {
+    if flag.hasPrefix("-D"), flag.contains("=") {
       let property = String(flag.dropFirst(2))
       if let equals = property.firstIndex(of: "=") {
         let name = String(property[..<equals])

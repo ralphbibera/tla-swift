@@ -744,7 +744,11 @@ extension Value {
       if case .sequences(let base) = set.kind { return try base.isFinite() && base.isEmptySet() }
       if case .boundedSequences = set.kind { return true }
       return false
-    case .lambda:
+    case .lambda(let lambda):
+      if lambda.domains.allSatisfy(\.isEnumerable) {
+        _ = try lambda.convert()
+        return true
+      }
       throw EvaluationError("Attempted to check if the function:\n\(try checkedPrinted())\nis a finite set.")
     case .bool, .integer, .string, .model, .operation:
       throw EvaluationError(
@@ -1185,14 +1189,19 @@ extension Value {
     case .functionSet(let set):
       if let cache = set.cache { return cache }
       do {
-        return EnumeratedSet(try enumerate(), isNormalized: false)
+        return EnumeratedSet(
+          try enumerate(),
+          isNormalized: set.domain.hasNormalizedParts && set.range.hasNormalizedParts)
       } catch let error as EvaluationError where error.isFingerprint {
         throw error.prependingFingerprint(set.source)
       }
     case .recordSet(let set):
-      return try set.cache ?? EnumeratedSet(enumerate(), isNormalized: false)
+      return try set.cache
+        ?? EnumeratedSet(
+          enumerate(), isNormalized: set.values.allSatisfy { $0.hasNormalizedParts })
     case .tupleSet(let set):
-      return try set.cache ?? EnumeratedSet(enumerate(), isNormalized: false)
+      return try set.cache
+        ?? EnumeratedSet(enumerate(), isNormalized: set.sets.allSatisfy { $0.hasNormalizedParts })
     case .powerset(let set):
       if let cache = set.cache { return cache }
       _ = try size()

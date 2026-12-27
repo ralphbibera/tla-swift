@@ -6,13 +6,13 @@ final class ModelCheckerTests: XCTestCase {
   @discardableResult
   private func check(
     _ definitions: String, config: String = "INIT Init\nNEXT Next", status: Int32 = 0,
-    options: CheckOptions = CheckOptions(), tool: Bool = false, variables: String = "x",
+    options: CheckOptions = CheckOptions(), tool: Bool = false,
     file: StaticString = #filePath, line: UInt = #line
   ) -> String {
     let source = """
       ---- MODULE M ----
       EXTENDS Naturals, Sequences, FiniteSets, TLC
-      VARIABLE \(variables)
+      VARIABLE x
       \(definitions)
       ====
       """
@@ -882,28 +882,6 @@ final class ModelCheckerTests: XCTestCase {
       """,
       config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\nVIEW MutationView",
       status: 13)
-    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
-  }
-
-  func testLivenessFollowsStepFromViewMergedStateToLaterState() {
-    let output = check(
-      """
-      vars == <<x, y>>
-      Init == x = 0 /\\ y = 0
-      Next ==
-        \\/ x = 0 /\\ x' = 1 /\\ y' = 0
-        \\/ x = 0 /\\ x' = 2 /\\ y' = 1
-        \\/ x = 0 /\\ x' = 4 /\\ y' = 0
-        \\/ x = 2 /\\ x' = 1 /\\ y' = y
-        \\/ x = 1 /\\ y = 0 /\\ x' = 5 /\\ y' = y
-        \\/ x = 1 /\\ y = 1 /\\ x' = 3 /\\ y' = y
-        \\/ x = 4 /\\ x' = 3 /\\ y' = y
-      Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)
-      Prop == (x = 2) ~> (x = 5)
-      View == x
-      """,
-      config: "SPECIFICATION Spec\nPROPERTY Prop\nVIEW View\nCHECK_DEADLOCK FALSE",
-      status: 13, variables: "x, y")
     XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
   }
 

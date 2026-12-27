@@ -604,7 +604,7 @@ final class Evaluator {
       }
       let source = expression.arguments[0]
       if source.level == .action {
-        return try evaluate(source, context, nil, nil, control)
+        return try evaluate(source, context, state, next, control)
       }
       let closure = try evaluate(expression.arguments[1], context, state, next, control)
       if source.level == .state, state != nil, !CheckSession.current.isSimulation {
