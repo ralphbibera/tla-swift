@@ -114,6 +114,24 @@ final class TypedTier {
       guard case .bool(let value) = try evaluate(words) else { throw Unsupported() }
       return value
     }
+
+    func referencedVariables() -> Set<Int> {
+      switch kind {
+      case .constant: return []
+      case .variable(let index): return [index]
+      case .add(let left, let right), .subtract(let left, let right),
+        .multiply(let left, let right), .divide(let left, let right),
+        .modulo(let left, let right), .less(let left, let right),
+        .lessEqual(let left, let right), .greater(let left, let right),
+        .greaterEqual(let left, let right), .equal(let left, let right),
+        .notEqual(let left, let right), .and(let left, let right), .or(let left, let right):
+        return left.referencedVariables().union(right.referencedVariables())
+      case .not(let child): return child.referencedVariables()
+      case .ifThenElse(let condition, let whenTrue, let whenFalse):
+        return condition.referencedVariables().union(whenTrue.referencedVariables())
+          .union(whenFalse.referencedVariables())
+      }
+    }
   }
 
   struct Branch {
@@ -250,7 +268,8 @@ final class TypedTier {
         let left = unwrap(conjunct.arguments[0])
         guard left.operation == .apply, left.arguments.isEmpty, let symbol = left.symbol,
           symbol.kind == .variable, symbol.index >= 0, !slots.contains(symbol.index),
-          let value = compile(conjunct.arguments[1])
+          let value = compile(conjunct.arguments[1]),
+          value.referencedVariables().isSubset(of: slots)
         else { return false }
         initializers.append((symbol.index, value))
         slots.insert(symbol.index)

@@ -52,6 +52,10 @@ final class TypedTierTests: XCTestCase {
         "Init == x = 0 /\\ y = 0\nNext == x' = (x - 1) \\div 2 /\\ y' = y",
         "INIT Init\nNEXT Next", 0
       ),
+      (
+        "Init == x = y /\\ y = 0\nNext == x' = x /\\ y' = y",
+        "INIT Init\nNEXT Next", 75
+      ),
     ]
     for (body, config, expected) in cases {
       let (code, output) = run(body, config: config)
