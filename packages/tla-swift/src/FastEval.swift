@@ -239,6 +239,327 @@ private final class FastIf: FastNode {
   }
 }
 
+
+final class FastBound {
+  let domain: FastNode
+  let slots: [Int]
+  let isTuple: Bool
+
+  init(domain: FastNode, slots: [Int], isTuple: Bool) {
+    self.domain = domain
+    self.slots = slots
+    self.isTuple = isTuple
+  }
+}
+
+func enumerateBounds(
+  _ bounds: [FastBound], _ frame: FastFrame, _ body: () throws -> Bool
+) throws -> Bool {
+  func visit(_ index: Int) throws -> Bool {
+    guard index < bounds.count else { return try body() }
+    let bound = bounds[index]
+    let domain = try bound.domain.evaluate(frame)
+    guard domain.isEnumerable else { throw FastFallback() }
+    let elements = try domain.enumerateNormalized()
+    guard !elements.isEmpty else { return true }
+    for element in elements {
+      if bound.isTuple {
+        guard let tuple = try? element.toTuple(), tuple.elements.count == bound.slots.count else {
+          throw FastFallback()
+        }
+        for (slot, item) in zip(bound.slots, tuple.elements) { frame.slots[slot] = item }
+      } else {
+        guard bound.slots.count == 1 else { throw FastFallback() }
+        frame.slots[bound.slots[0]] = element
+      }
+      if try !visit(index + 1) { return false }
+    }
+    return true
+  }
+  return try visit(0)
+}
+
+private final class FastForall: FastNode {
+  let bounds: [FastBound]
+  let body: FastNode
+
+  init(_ bounds: [FastBound], _ body: FastNode) {
+    self.bounds = bounds
+    self.body = body
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var result = true
+    _ = try enumerateBounds(bounds, frame) {
+      guard case .bool(let value) = try body.evaluate(frame) else { throw FastFallback() }
+      if !value {
+        result = false
+        return false
+      }
+      return true
+    }
+    return .bool(result)
+  }
+}
+
+private final class FastExists: FastNode {
+  let bounds: [FastBound]
+  let body: FastNode
+
+  init(_ bounds: [FastBound], _ body: FastNode) {
+    self.bounds = bounds
+    self.body = body
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var result = false
+    _ = try enumerateBounds(bounds, frame) {
+      guard case .bool(let value) = try body.evaluate(frame) else { throw FastFallback() }
+      if value {
+        result = true
+        return false
+      }
+      return true
+    }
+    return .bool(result)
+  }
+}
+
+private final class FastChoose: FastNode {
+  let bound: FastBound
+  let body: FastNode
+
+  init(_ bound: FastBound, _ body: FastNode) {
+    self.bound = bound
+    self.body = body
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    let domain = try bound.domain.evaluate(frame)
+    guard domain.isEnumerable else { throw FastFallback() }
+    let elements = try domain.enumerateNormalized()
+    guard !elements.isEmpty else { throw FastFallback() }
+    for element in elements {
+      if bound.isTuple {
+        guard let tuple = try? element.toTuple(), tuple.elements.count == bound.slots.count else {
+          throw FastFallback()
+        }
+        for (slot, item) in zip(bound.slots, tuple.elements) { frame.slots[slot] = item }
+      } else {
+        guard bound.slots.count == 1 else { throw FastFallback() }
+        frame.slots[bound.slots[0]] = element
+      }
+      guard case .bool(let isTrue) = try body.evaluate(frame) else { throw FastFallback() }
+      if isTrue { return element }
+    }
+    throw FastFallback()
+  }
+}
+
+private final class FastFunctionConstruction: FastNode {
+  let bound: FastBound
+  let body: FastNode
+
+  init(_ bound: FastBound, _ body: FastNode) {
+    self.bound = bound
+    self.body = body
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    guard !frame.control.contains(.keepsLazy) else { throw FastFallback() }
+    let domain = try bound.domain.evaluate(frame)
+    guard domain.isEnumerable else { throw FastFallback() }
+    let elements = try domain.enumerateNormalized()
+    guard elements.count <= 2000 else { throw FastFallback() }
+    var values: [Value] = []
+    values.reserveCapacity(elements.count)
+    for element in elements {
+      if bound.isTuple {
+        guard let tuple = try? element.toTuple(), tuple.elements.count == bound.slots.count else {
+          throw FastFallback()
+        }
+        for (slot, item) in zip(bound.slots, tuple.elements) { frame.slots[slot] = item }
+      } else {
+        guard bound.slots.count == 1 else { throw FastFallback() }
+        frame.slots[bound.slots[0]] = element
+      }
+      values.append(try body.evaluate(frame))
+    }
+    let isNormalized: Bool
+    if case .set(let set) = domain { isNormalized = set.isNormalized } else { isNormalized = false }
+    return .function(
+      FunctionValue(domain: elements, values: values, isNormalized: isNormalized))
+  }
+}
+
+private final class FastFunctionApply: FastNode {
+  let function: FastNode
+  let argument: FastNode
+
+  init(_ function: FastNode, _ argument: FastNode) {
+    self.function = function
+    self.argument = argument
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    let target = try function.evaluate(frame)
+    guard case .function = target else { throw FastFallback() }
+    let key = try argument.evaluate(frame)
+    guard let result = try? target.apply(key, control: frame.control) else { throw FastFallback() }
+    return result
+  }
+}
+
+private final class FastRecord: FastNode {
+  let names: [InternedString]
+  let values: [FastNode]
+
+  init(_ names: [InternedString], _ values: [FastNode]) {
+    self.names = names
+    self.values = values
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var evaluated: [Value] = []
+    evaluated.reserveCapacity(values.count)
+    for value in values { evaluated.append(try value.evaluate(frame)) }
+    return .record(RecordValue(names: names, values: evaluated, isNormalized: false))
+  }
+}
+
+private final class FastRecordSelect: FastNode {
+  let base: FastNode
+  let name: InternedString
+
+  init(_ base: FastNode, _ name: InternedString) {
+    self.base = base
+    self.name = name
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    let value = try base.evaluate(frame)
+    guard case .record(let record) = value, let field = record.get(name) else {
+      throw FastFallback()
+    }
+    return field
+  }
+}
+
+private final class FastTuple: FastNode {
+  let elements: [FastNode]
+
+  init(_ elements: [FastNode]) { self.elements = elements }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var evaluated: [Value] = []
+    evaluated.reserveCapacity(elements.count)
+    for element in elements { evaluated.append(try element.evaluate(frame)) }
+    return .tuple(TupleValue(evaluated))
+  }
+}
+
+private final class FastSetEnum: FastNode {
+  let elements: [FastNode]
+
+  init(_ elements: [FastNode]) { self.elements = elements }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var evaluated: [Value] = []
+    evaluated.reserveCapacity(elements.count)
+    for element in elements { evaluated.append(try element.evaluate(frame)) }
+    return .set(EnumeratedSet(evaluated, isNormalized: false))
+  }
+}
+
+private final class FastBinaryValue: FastNode {
+  enum Kind { case isIn, isNotIn }
+
+  let kind: Kind
+  let left: FastNode
+  let right: FastNode
+
+  init(_ kind: Kind, _ left: FastNode, _ right: FastNode) {
+    self.kind = kind
+    self.left = left
+    self.right = right
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    let leftValue = try left.evaluate(frame)
+    let rightValue = try right.evaluate(frame)
+    do {
+      switch kind {
+      case .isIn: return .bool(try rightValue.contains(leftValue))
+      case .isNotIn: return .bool(try !rightValue.contains(leftValue))
+      }
+    } catch {
+      throw FastFallback()
+    }
+  }
+}
+
+private final class FastExcept: FastNode {
+  let base: FastNode
+  let updates: [(path: [FastNode], value: FastNode)]
+
+  init(_ base: FastNode, _ updates: [(path: [FastNode], value: FastNode)]) {
+    self.base = base
+    self.updates = updates
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var result = try base.evaluate(frame)
+    for update in updates {
+      var path: [Value] = []
+      for element in update.path { path.append(try element.evaluate(frame)) }
+      var baseValue: Value? = result
+      for key in path { baseValue = try? baseValue?.select(key) }
+      guard baseValue != nil else { throw FastFallback() }
+      let replacement = try update.value.evaluate(frame)
+      result = try result.updating(Update(path: path[...], value: replacement))
+    }
+    return result
+  }
+}
+
+private final class FastBuiltinCall: FastNode {
+  let builtin: Builtin
+  let arguments: [FastNode]
+
+  init(_ builtin: @escaping Builtin, _ arguments: [FastNode]) {
+    self.builtin = builtin
+    self.arguments = arguments
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    var evaluated: [Value] = []
+    evaluated.reserveCapacity(arguments.count)
+    for argument in arguments { evaluated.append(try argument.evaluate(frame)) }
+    do {
+      return try builtin(BuiltinArguments(evaluated))
+    } catch {
+      throw FastFallback()
+    }
+  }
+}
+
+private final class FastInterval: FastNode {
+  let left: FastNode
+  let right: FastNode
+
+  init(left: FastNode, right: FastNode) {
+    self.left = left
+    self.right = right
+  }
+
+  override func evaluate(_ frame: FastFrame) throws -> Value {
+    guard case .integer(let low) = try left.evaluate(frame),
+      case .integer(let high) = try right.evaluate(frame)
+    else { throw FastFallback() }
+    return .interval(Interval(low, high))
+  }
+}
+
 enum FastCompilation {
   case unchecked, unsupported, program(FastProgram)
 }
@@ -272,7 +593,25 @@ final class FastCompiler {
     return FastProgram(node, slotCount: compiler.slotCount)
   }
 
-  private func compileNode(_ expression: Expression) -> FastNode? {
+  var totalSlots: Int { slotCount }
+
+  func saveBinding(_ symbol: Symbol, _ slot: Int) -> Int? {
+    let key = ObjectIdentifier(symbol)
+    let previous = parameterSlots[key]
+    parameterSlots[key] = slot
+    return previous
+  }
+
+  func restoreBinding(_ symbol: Symbol, _ previous: Int?) {
+    parameterSlots[ObjectIdentifier(symbol)] = previous
+  }
+
+  func allocateSlot() -> Int {
+    defer { slotCount += 1 }
+    return slotCount
+  }
+
+  func compileNode(_ expression: Expression) -> FastNode? {
     budget -= 1
     guard budget >= 0 else { return nil }
     if let value = expression.value { return FastValue(value) }
@@ -320,9 +659,101 @@ final class FastCompiler {
       guard expression.arguments.count == 1, let child = compileNode(expression.arguments[0])
       else { return nil }
       return FastPrime(child)
+    case .record:
+      var names: [InternedString] = []
+      var values: [FastNode] = []
+      for (field, argument) in zip(expression.fields, expression.arguments) {
+        names.append(InternedString.get(field))
+        guard let compiled = compileNode(argument) else { return nil }
+        values.append(compiled)
+      }
+      return FastRecord(names, values)
+    case .recordSelect:
+      guard expression.arguments.count == 1, let base = compileNode(expression.arguments[0])
+      else { return nil }
+      return FastRecordSelect(base, InternedString.get(expression.text))
+    case .functionApply:
+      guard expression.arguments.count == 2,
+        let target = compileNode(expression.arguments[0]),
+        let argument = compileNode(expression.arguments[1])
+      else { return nil }
+      return FastFunctionApply(target, argument)
+    case .tuple:
+      var elements: [FastNode] = []
+      for argument in expression.arguments {
+        guard let compiled = compileNode(argument) else { return nil }
+        elements.append(compiled)
+      }
+      return FastTuple(elements)
+    case .setEnumeration:
+      var elements: [FastNode] = []
+      for argument in expression.arguments {
+        guard let compiled = compileNode(argument) else { return nil }
+        elements.append(compiled)
+      }
+      return FastSetEnum(elements)
+    case .isIn, .isNotIn:
+      guard expression.arguments.count == 2,
+        let left = compileNode(expression.arguments[0]),
+        let right = compileNode(expression.arguments[1])
+      else { return nil }
+      let kind: FastBinaryValue.Kind = expression.operation == .isIn ? .isIn : .isNotIn
+      return FastBinaryValue(kind, left, right)
+    case .except:
+      guard let base = compileNode(expression.arguments[0]) else { return nil }
+      var updates: [(path: [FastNode], value: FastNode)] = []
+      for update in expression.updates {
+        var path: [FastNode] = []
+        for element in update.path {
+          guard let compiled = compileNode(element) else { return nil }
+          path.append(compiled)
+        }
+        guard let value = compileNode(update.value) else { return nil }
+        updates.append((path, value))
+      }
+      return FastExcept(base, updates)
+    case .boundedForall, .boundedExists:
+      guard expression.arguments.count == 1,
+        let bounds = compileBounds(expression), !bounds.isEmpty,
+        let body = compileNode(expression.arguments[0])
+      else { return nil }
+      if expression.operation == .boundedForall {
+        return FastForall(bounds, body)
+      }
+      return FastExists(bounds, body)
+    case .boundedChoose:
+      guard expression.arguments.count == 1, expression.bounds.count == 1,
+        let bounds = compileBounds(expression), bounds.count == 1,
+        let body = compileNode(expression.arguments[0])
+      else { return nil }
+      return FastChoose(bounds[0], body)
+    case .function:
+      guard expression.bounds.count == 1, expression.arguments.count == 1,
+        let bounds = compileBounds(expression), bounds.count == 1,
+        let body = compileNode(expression.arguments[0])
+      else { return nil }
+      return FastFunctionConstruction(bounds[0], body)
     default:
       return nil
     }
+  }
+
+  func compileBounds(_ expression: Expression) -> [FastBound]? {
+    var result: [FastBound] = []
+    for bound in expression.bounds {
+      guard let domainExpression = bound.domain, let domain = compileNode(domainExpression) else {
+        return nil
+      }
+      if !bound.isTuple && bound.symbols.count != 1 { return nil }
+      var slots: [Int] = []
+      for symbol in bound.symbols {
+        let slot = allocateSlot()
+        _ = saveBinding(symbol, slot)
+        slots.append(slot)
+      }
+      result.append(FastBound(domain: domain, slots: slots, isTuple: bound.isTuple))
+    }
+    return result
   }
 
   private func compileApply(_ expression: Expression) -> FastNode? {
@@ -371,27 +802,38 @@ final class FastCompiler {
     return FastVariable(symbol.index)
   }
 
+  private static let impureBuiltins: Set<String> = [
+    "Print", "PrintT", "RandomSubset", "RandomSetOfSubsets", "RandomElement", "JavaTime",
+    "TLCSet", "TLCGet", "TLCGetOrDefault", "TLCFP", "TLCModelValue", "TLCEval", "Trace",
+    "CounterExample", "ToTrace", "AssertError", "TLCCache", "TLCEvalDefinition", "TLCDefer",
+    "TLCGetOr", "Randomization",
+  ]
+
   private func compileBuiltin(
     _ expression: Expression, _ symbol: Symbol, _ definition: OperatorDefinition
   ) -> FastNode? {
-    guard definition.parameters.count == 2, expression.arguments.count == 2,
-      definition.module == "Naturals" || definition.module == "Integers",
+    if definition.module == "Naturals" || definition.module == "Integers",
+      definition.parameters.count == 2, expression.arguments.count == 2,
       let left = compileNode(expression.arguments[0]),
       let right = compileNode(expression.arguments[1])
-    else { return nil }
-    let op: FastIntOp
-    switch symbol.name {
-    case "+": op = .plus
-    case "-": op = .minus
-    case "*": op = .times
-    case "\\div": op = .divide
-    case "%": op = .modulo
-    case "<": op = .less
-    case "\\leq": op = .lessEqual
-    case ">": op = .greater
-    case "\\geq": op = .greaterEqual
-    default: return nil
+    {
+      let op: FastIntOp
+      switch symbol.name {
+      case "+": op = .plus
+      case "-": op = .minus
+      case "*": op = .times
+      case "\\div": op = .divide
+      case "%": op = .modulo
+      case "<": op = .less
+      case "\\leq": op = .lessEqual
+      case ">": op = .greater
+      case "\\geq": op = .greaterEqual
+      case "..":
+        return FastInterval(left: left, right: right)
+      default: return nil
+      }
+      return FastIntBinary(op, left, right)
     }
-    return FastIntBinary(op, left, right)
+    return nil
   }
 }
