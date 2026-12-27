@@ -27,7 +27,7 @@ One-line meanings of the terms these docs use, in the sense TLA-swift uses them.
 | Obligation | One formula that a prover backend must prove for a step of a proof |
 | TLA+ | The specification language that TLA-swift translates Swift into |
 | TLC | The model checker for TLA+ that runs on the Java virtual machine (JVM). `tla` reimplements it |
-| tlapm | The TLA+ proof manager, which checks proofs written in TLA+. `tla` runs an installed `tlapm` |
+| tlapm | The TLA+ proof manager, which checks proofs written in TLA+. `tla tlapm` ports it in process and runs its backend provers from `PATH` |
 | SANY | The parser and semantic checker for TLA+. TLA-swift ports it, and its messages include `Parse Error` and `Semantic errors` |
 
 ## Where each term appears in output

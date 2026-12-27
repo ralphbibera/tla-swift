@@ -89,7 +89,7 @@ Temporal functions and `@always` action properties still reject ordinary paramet
 
 ## Structs, enums, and collections are state too
 
-State variables can be structs, enums, tuples, optionals, arrays, sets, and dictionaries. This file writes a field, switches on an enum, updates an optional with `if let`, and writes a tuple element:
+State variables can be structs, enums, tuples, optionals, arrays, sets, and dictionaries. Enum cases can carry associated values, and `switch`, `if case let`, and `guard case let` bind those values. This file writes a field, switches on an enum, updates an optional with `if let`, and writes a tuple element:
 
 ```swift
 enum Mode {
@@ -166,7 +166,7 @@ func step() {
 func belowTwo() -> Bool { return count < 2 }
 ```
 
-Running `.build/debug/tla GenericFail.swift` fails with exit status 12 at `count = 2`. A generic function or struct that is never used with a concrete type is skipped with a note, such as `generic struct 'Unused' is skipped: it is never used with a concrete type`.
+Running `.build/debug/tla GenericFail.swift` fails with exit status 12 at `count = 2`. Generic parameters can carry constraints inline (`struct Box<T: Equatable>`) or in a `where` clause (`func same<T>(_ a: T, _ b: T) -> Bool where T: Equatable`); a concrete type that does not satisfy a constraint is refused. A generic function or struct that is never used with a concrete type is skipped with a note, such as `generic struct 'Unused' is skipped: it is never used with a concrete type`.
 
 ## Protocols
 
@@ -194,12 +194,22 @@ func advance() {
 func atMostTwo() -> Bool { return counter.count <= 2 }
 ```
 
-Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12. 
+Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12.
+
+A protocol used as a type, such as `item: any Counted`, is represented as a tagged record whose `tag` names the concrete conforming class and whose other fields are that class's fields. Assigning a conforming class value packs the tag, and calling a protocol method dispatches on the tag. Assigning a type that does not conform is refused with `type 'Bad' does not conform to protocol 'P'`.
+
+An `extension` can supply a default method for a protocol, and a conforming class that does not define the method itself inherits the extension implementation. For example, `extension Runner { func tick() { if progress < 1 { progress += 1 } } }` makes `tick()` available on any class conforming to `Runner`.
+
 ## Non-escaping closures
 
-Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)` and `sorted(by:)` on arrays, sets and dictionaries compile inline. Save this as `Closures.swift`:
+Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)`, `firstIndex(where:)`, `count(where:)`, `min(by:)`, `max(by:)`, `sorted(by:)` and `forEach` on arrays, sets and dictionaries compile inline. A closure can also be passed to a helper whose parameter has a function type such as `(Int) -> Int`, and a named helper can be used as a closure argument to collection methods. `Set(...)` converts a mapped array or set back to a set. Save this as `Closures.swift`:
 
 ```swift
+private func double(_ value: Int) -> Int { return value * 2 }
+private func apply(_ value: Int, _ transform: (Int) -> Int) -> Int {
+  return transform(value)
+}
+
 var values: [Int] = [1, 2, 3]
 var numbers: Set<Int> = [2, 4]
 var map: [Int: Int] = [1: 2, 2: 4]
@@ -212,12 +222,45 @@ func toggle() {
 func checks() -> Bool {
   return values.first { $0 > 1 } == 2
     && values.map { $0 * 2 }.reduce(0) { $0 + $1 } == 12
+    && apply(2) { $0 + 3 } == 5
+    && values.map(double).count == 3
+    && values.firstIndex(where: { $0 > 1 }) == 1
+    && values.count(where: { $0 > 1 }) == 2
+    && values.min(by: { $0 < $1 }) == 1
     && numbers.filter { $0 > 2 }.count == 1
+    && Set(values.map { $0 * 2 }).contains(6)
     && map.contains { key, value in key == 2 }
 }
 ```
 
-Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. 
+Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. `forEach` accepts a body with one assignment to a state variable and folds it over the collection. An escaping closure, such as one stored in a local and passed later, is refused:
+
+```text
+Error: Escape.swift:4:7: escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:), sorted(by:) or a function type parameter
+```
+
+## Members, aliases, defaults, and inout
+
+A top-level `typealias` names another Swift type, helper parameters can have default values, and an `inout` parameter updates the caller's mutable variable; `&value` passes it. Structs and classes can declare computed properties and `static` members (`Type.method(...)` and `Type.property`), and nested types use dotted names such as `Outer.Inner`. For example:
+
+```swift
+typealias Count = Int
+
+struct Box {
+  var value: Count
+  var doubled: Count { return self.value * 2 }
+  static let offset: Count = 1
+  static func add(_ value: Count = 2) -> Count { return value + Box.offset }
+}
+
+var box: Box = Box(value: 2)
+var flag: Bool = false
+
+func toggle() { flag = !flag }
+
+func check() -> Bool { return box.doubled == 4 && Box.add() == 3 }
+```
+
 ## Local variables and bounded loops
 
 Locals are not state. A `var` local can be reassigned. A `for` loop whose bounds are constant is unrolled into one step per iteration; loops over runtime ranges and arrays use a recursive operator that returns the updated locals and assigns state once at the end of the action:
@@ -320,26 +363,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module BankBad
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module BankBad
 Starting... (<time>)
 Computing initial states...
@@ -347,16 +376,16 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ bob = 1
 /\ alice = 1
+/\ bob = 1
 
-State 2: <transfer(FALSE) line 16, col 22 to line 16, col 137 of module BankBad>
-/\ bob = 2
+State 2: <transfer(FALSE) line 37, col 22 to line 37, col 137 of module BankBad>
 /\ alice = 0
+/\ bob = 2
 
-State 3: <transfer(FALSE) line 16, col 22 to line 16, col 137 of module BankBad>
-/\ bob = 3
+State 3: <transfer(FALSE) line 37, col 22 to line 37, col 137 of module BankBad>
 /\ alice = -1
+/\ bob = 3
 
 4 states generated, 4 distinct states found, 1 states left on queue.
 The depth of the complete state graph search is 3.
@@ -389,7 +418,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <start line 16, col 10 to line 16, col 48 of module Deadlock2>
+State 2: <start line 37, col 10 to line 37, col 48 of module Deadlock2>
 count = 1
 
 2 states generated, 2 distinct states found, 0 states left on queue.

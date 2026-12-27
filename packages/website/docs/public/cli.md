@@ -20,7 +20,7 @@ The check command takes one or more input files. A quoted glob expands to every 
 tla same <file>:<function> <file>:<function>
 ```
 
-`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (from a complete domain such as `Bool`, enums, or finite structs, or from an SMT solver for integer, Bool, String, array, struct, tuple, dictionary, and optional expressions with `if`, `guard`, `switch`, local `let`, mutable locals, helper calls, thrown outcomes, and collection closures). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. Every integer literal in the functions and one below and above it are also tried. Overflow and division traps are compared, so two functions are the same only if they trap on the same inputs. Counted `for` loops with literal bounds unroll up to 64 iterations; loops over arrays are compared only up to 3 elements and refuse to claim an unconditional `same` for longer arrays; `while` loops are refused. Filter and reduce closures are compared over concrete literal arrays; map, contains(where:), and allSatisfy also have array proofs.
+`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (from a complete domain such as `Bool`, enums, or finite structs, or from an SMT solver for integer, Bool, String, array, struct, tuple, dictionary, and optional expressions with `if`, `guard`, `switch`, local `let`, mutable locals, helper calls, thrown outcomes, and collection closures). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. When Z3 is missing, an input that needs it is also answered `cannot tell` with exit status 75 and a message naming the missing Z3. Every integer literal in the functions and one below and above it are also tried. Overflow and division traps are compared, so two functions are the same only if they trap on the same inputs. Counted `for` loops with literal bounds unroll up to 64 iterations; loops over arrays are compared only up to 3 elements and refuse to claim an unconditional `same` for longer arrays; `while` loops are refused. Filter and reduce closures are compared over concrete literal arrays; map, contains(where:), and allSatisfy also have array proofs.
 
 Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a refusal (`cannot tell`), and 255 for a malformed reference or a missing function.
 
@@ -65,9 +65,9 @@ The parser also accepts a number of other TLC option spellings for compatibility
 ```
 
 ```text
-Starting... (2026-12-26 20:51:49)
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 20:51:49.
+Finished computing initial states: 1 distinct state generated at <time>.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
@@ -86,11 +86,11 @@ The `Lamp.tla` model from [Checking TLA+ files](checking-tla.md) has two states 
 ```
 
 ```text
-Starting... (2026-12-26 21:02:30)
+Starting... (<time>)
 Finished computing initial states: 1 states generated, with 1 of them distinct.
 Starting level 2: 1 states generated, 1 distinct states found.
 2 states generated, 2 distinct states found.
-Finished in 00s at (2026-12-26 21:02:30)
+Finished in 00s at <time>
 ```
 
 ### Tool output
@@ -126,7 +126,7 @@ lamp = "on"
 | 13 | Temporal property violated | A Swift `@eventually` function or a `.cfg` `PROPERTY` fails |
 | 150 | The module could not be read or had semantic errors | Missing `.tla` file, unknown operator |
 | 151 | The configuration could not be read | Missing `.cfg` file |
-| 255 | A Swift source error or unsupported option combination | `Param.swift:3:16: function parameters are not supported` |
+| 255 | A Swift source error or unsupported option combination | `Param.swift:3:16: function parameters are not supported for properties yet` |
 
 Model-checking output and usage errors are printed to standard output; some read failures are written to standard error.
 

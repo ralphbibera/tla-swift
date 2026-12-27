@@ -9,7 +9,7 @@ TLA-swift translates Swift to a TLA+ module, then checks that module with its ow
 3. The checker parses the module, computes the initial states and searches every state the actions reach.
 4. The checker prints the result in TLC's format and sets the exit code.
 
-`tla Spec.tla` starts at step 3 with your own module and configuration. `tla tlapm Module.tla` hands a TLA+ module to an installed TLAPS `tlapm`, as described at the end of this page.
+`tla Spec.tla` starts at step 3 with your own module and configuration. `tla tlapm Module.tla` runs the proof checker on a TLA+ module in process, as described at the end of this page.
 
 ## From Swift to TLA+
 
@@ -137,7 +137,7 @@ The checker runs one search in one process. `-workers <n|auto>` sets the number 
 
 ## Proving a module
 
-`tla tlapm Module.tla` runs the `tlapm` program from an installed TLAPS on the TLA+ module. `tla tlapm File.swift` translates the Swift file and proves its invariants; the proof treats `Int` as unbounded, so it does not show that no integer operation overflows. `tla tlapm --config` prints which provers it finds on your machine.
+`tla tlapm Module.tla` checks the proofs in a TLA+ module with the provers it finds on your `PATH`. It runs TLA-swift's in-process port of the tlapm proof manager rather than an installed `tlapm`. `tla tlapm File.swift` translates the Swift file and proves its invariants; the proof treats `Int` as unbounded, so it does not show that no integer operation overflows. `tla tlapm --config` prints which provers it finds on your machine.
 
 [Proving](/proving) covers the command and its limits. No stage of a check or a proof starts a JVM.
 

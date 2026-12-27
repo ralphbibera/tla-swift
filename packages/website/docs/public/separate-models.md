@@ -147,7 +147,10 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 account = [balance |-> 2]
 
-State 3: <withdraw(2) line 16, col 21 to line 16, col 123 of module ClassFail>
+State 2: <withdraw(1) line 37, col 21 to line 37, col 123 of module ClassFail>
+account = [balance |-> 1]
+
+State 3: <withdraw(2) line 37, col 21 to line 37, col 123 of module ClassFail>
 account = [balance |-> -1]
 ```
 
@@ -176,9 +179,16 @@ Save this as `SelfTransfer.swift` and run `.build/debug/tla SelfTransfer.swift`.
 ```text
 Error: Invariant conserved is violated.
 Error: The behavior up to this point is:
-/\ account = 1
-/\ alias = 1
-/\ TlaSwiftHeap_Account = <<[balance |-> 9]>>
+State 1: <Initial predicate>
+/\ account.balance = 10
+/\ alias === account
+
+State 2: <transfer line 69, col 13 to line 73, col 163 of module SelfTransfer>
+/\ account.balance = 9
+/\ alias === account
+
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
 ```
 
 Correcting the transfer to subtract through one name and add through the other keeps both names on the same record, so the balance returns to 10:
@@ -267,7 +277,7 @@ Model checking completed. No error has been found.
 3 states generated, 2 distinct states found, 0 states left on queue.
 ```
 
-Classes used only as a single unshared instance keep the record form shown above. `deinit`, class inheritance and overrides, and closures that capture `self` are refused with their line and a reason; use explicit actions or a value struct for those patterns.
+Classes used only as a single unshared instance keep the record form shown above. `deinit` and escaping closures are refused with their line and a reason; use explicit actions or a value struct for those patterns.
 
 ### Export a class
 
@@ -333,7 +343,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 History_this = [entries |-> <<>>, index |-> 0]
 
-State 2: <History_undo line 20, col 17 to line 20, col 150 of module ExportClassFail>
+State 2: <History_undo line 41, col 17 to line 41, col 150 of module ExportClassFail>
 History_this = [entries |-> <<>>, index |-> -1]
 ```
 
@@ -384,26 +394,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module save
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module save
 Starting... (<time>)
 Computing initial states...
@@ -411,28 +407,28 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant cleanMeansSaved is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ draft = 0
 /\ pending = -1
-/\ isDirty = FALSE
-/\ saved = 0
-
-State 2: <beginSave line 18, col 14 to line 18, col 112 of module save>
 /\ draft = 0
-/\ pending = 0
-/\ isDirty = FALSE
 /\ saved = 0
+/\ isDirty = FALSE
 
-State 3: <edit line 16, col 9 to line 16, col 105 of module save>
-/\ draft = 1
+State 2: <beginSave line 39, col 14 to line 39, col 112 of module save>
 /\ pending = 0
+/\ draft = 0
+/\ saved = 0
+/\ isDirty = FALSE
+
+State 3: <edit line 37, col 9 to line 37, col 105 of module save>
+/\ pending = 0
+/\ draft = 1
+/\ saved = 0
 /\ isDirty = TRUE
-/\ saved = 0
 
-State 4: <finishSave line 20, col 15 to line 20, col 111 of module save>
-/\ draft = 1
+State 4: <finishSave line 41, col 15 to line 41, col 111 of module save>
 /\ pending = -1
-/\ isDirty = FALSE
+/\ draft = 1
 /\ saved = 0
+/\ isDirty = FALSE
 
 13 states generated, 12 distinct states found, 5 states left on queue.
 The depth of the complete state graph search is 4.

@@ -27,7 +27,7 @@ The 7 states are the levels from -3 to 3 because the parameter and initial value
 
 A pass means no violation exists within the values TLA-swift tried. [Types and bounds](/types-and-bounds) lists those values. Keep the boundary values of your code inside the range you model.
 
-A proof has no such range. `tla tlapm` forwards TLA+ modules to an installed TLAPS `tlapm`; it does not translate or prove Swift files, and there is no Swift proof translator. [Proving TLA+](/proving) covers what exists.
+A proof has no such range. `tla tlapm Module.tla` runs the in-process proof manager on TLA+ modules with the provers on your `PATH`, and `tla tlapm File.swift` proves a Swift file's invariants by induction instead of checking a finite model. The proof treats `Int` as an unbounded integer, so it does not prove that no `Int` operation overflows. [Proving TLA+](/proving) covers what exists.
 
 ## The state count grows with every type you widen
 
@@ -120,7 +120,7 @@ Model checking completed. No error has been found.
 7 states generated, 6 distinct states found, 0 states left on queue.
 ```
 
-`deinit`, class inheritance and overrides, and closures that capture `self` are refused with the file, line and reason. They are not modeled.
+`deinit` and escaping closures are refused with the file, line and reason. They are not modeled.
 
 ## Code TLA-swift doesn't call
 
@@ -216,26 +216,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module bank2
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module bank2
 Starting... (<time>)
 Computing initial states...
@@ -243,12 +229,12 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant keepsTotal is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ bob = 2
 /\ alice = 2
-
-State 2: <transfer line 16, col 13 to line 16, col 67 of module bank2>
 /\ bob = 2
+
+State 2: <transfer line 37, col 13 to line 37, col 67 of module bank2>
 /\ alice = 1
+/\ bob = 2
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.

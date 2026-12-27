@@ -10,14 +10,14 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 | --- | --- | --- |
 | `Int` | The integers from -3 to 3 | 7 |
 | `Bool` | `true` and `false` | 2 |
-| `String` | `""`, `"a"` and `"b"` | 3 |
+| `String` | The string literals in the file, or `""`, `"a"` and `"b"` when the file has none | 3 |
 | `[T]` | Every array of `T` values up to 3 long | 15 for `[Bool]` |
 | `(A, B)` tuple | Every combination of its elements' values | The product of the elements' counts |
 | `T?` | The values of `T` plus `Null` | 8 for `Int?` |
 | `Set<T>` | Every set of `T` values | 4 for `Set<Bool>` |
 | `[K: V]` dictionary | Every map from some of the `K` values to `V` values | 27 for `[String: Bool]` |
 | A struct | Every combination of its fields' values | The product of the fields' counts |
-| An enum | Each case | One per case |
+| An enum | Each case, with every combination of its associated values | The sum of the cases' combinations |
 
 A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 for `Int`. The list is used where TLA-swift has to choose a value: for every action parameter, and for a state variable declared without an initial value. A state variable with an initial value is not held to the list; actions can assign it any `Int32` value.
 
@@ -74,7 +74,7 @@ Running `.build/debug/tla DomainsFrame.swift -frame` prints:
 
 ```text
 ---- MODULE DomainsFrame ----
-EXTENDS Integers, Sequences, FiniteSets, TLC, SequencesExt
+EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS Null
 
 VARIABLES seen
@@ -87,6 +87,27 @@ TlaSwiftDiv(a, b) ==
   ELSE a \div b
 
 TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b
+
+_TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
+  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET DOMAIN _TlaSwiftSeq] ==
+        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
+             IN _TlaSwiftOp(
+                  _TlaSwiftSeq[_TlaSwiftX],
+                  _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
+  IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+_TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
+  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET _TlaSwiftSet] ==
+        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
+             IN _TlaSwiftOp(_TlaSwiftX, _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
+  IN _TlaSwiftIter[_TlaSwiftSet]
+_TlaSwift_SetToSeq(_TlaSwiftSet) ==
+  CHOOSE _TlaSwiftMap \in [1..Cardinality(_TlaSwiftSet) -> _TlaSwiftSet] :
+    \A _TlaSwiftI, _TlaSwiftJ \in DOMAIN _TlaSwiftMap :
+      _TlaSwiftMap[_TlaSwiftI] = _TlaSwiftMap[_TlaSwiftJ] => _TlaSwiftI = _TlaSwiftJ
+_TlaSwift_SetToSortSeq(_TlaSwiftSet, _TlaSwiftOp(_, _)) ==
+  SortSeq(_TlaSwift_SetToSeq(_TlaSwiftSet), _TlaSwiftOp)
 
 takeBoolean(value) == TRUE /\ seen' = 1
 
@@ -110,26 +131,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module DomainsFrame
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module DomainsFrame
 Starting... (<time>)
 Computing initial states...
@@ -173,26 +180,12 @@ Parsing file Naturals.tla
 Parsing file Sequences.tla
 Parsing file FiniteSets.tla
 Parsing file TLC.tla
-Parsing file SequencesExt.tla
-Parsing file FiniteSetsExt.tla
-Parsing file Folds.tla
-Parsing file Functions.tla
-Parsing file Bags.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
-Semantic processing of module Folds
-Semantic processing of module Functions
-Semantic processing of module FiniteSetsExt
-Semantic processing of module Bags
-Semantic processing of module SequencesExt
 Semantic processing of module Wide
-Linting of module Folds
-Linting of module Functions
-Linting of module FiniteSetsExt
-Linting of module SequencesExt
 Linting of module Wide
 Starting... (<time>)
 Computing initial states...
@@ -200,12 +193,12 @@ Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ bob = 1
 /\ alice = 1
+/\ bob = 1
 
-State 2: <transfer(-3) line 16, col 21 to line 16, col 93 of module Wide>
-/\ bob = -2
+State 2: <transfer(-3) line 37, col 21 to line 37, col 93 of module Wide>
 /\ alice = 4
+/\ bob = -2
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.
@@ -303,9 +296,24 @@ Model checking completed. No error has been found.
 
 A class with one never-shared instance keeps the ordinary record form, so existing record traces and state counts do not change.
 
+
+## Standard library support
+
+These are the common Swift standard library members TLA-swift models. A refused member makes the function that uses it untranslatable; keep it out of checked actions or rewrite it with the supported form.
+
+| Type | Supported | Refused |
+| --- | --- | --- |
+| `Array` | `append(_:)`, `append(contentsOf:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst()`, `removeLast()`, `popLast()`, `removeAll()`, `removeAll(where:)`, `swapAt(_:_:)`, `first`, `last`, `count`, `isEmpty`, `contains`, `firstIndex(where:)`, `map`, `filter`, `reduce`, `allSatisfy`, `sorted`, `+` | `prefix`, `suffix`, `dropFirst`, `dropLast`, replacing slices |
+| `Set` | `insert` as a statement or returning `(inserted, memberAfterInsert)`, `remove` as a statement or returning the removed value, `contains`, `union`, `intersection`, `subtracting`, `symmetricDifference`, `isSubset`, `isSuperset`, `count`, `isEmpty` | `formUnion`, `formIntersection`, `update(with:)` |
+| `Dictionary` | subscript reads and writes, `dict[key, default: value]`, `keys`, `values`, `count`, `isEmpty`, `contains(where:)`, `allSatisfy`, `map`, `filter`, `reduce` | `updateValue(_:forKey:)`, `removeValue(forKey:)`, `mapValues`, `for (key, value) in dict` |
+| `String` | `count`, `isEmpty`, `hasPrefix`, `hasSuffix`, `+`, `==`, `!=` | string interpolation, indexing, slicing, case conversion |
+| `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `&+`, `&-`, `&*` (modeled as ordinary integer arithmetic) | `quotientAndRemainder`, `clamped(to:)` |
+| `Optional` | `?.` member reads, `??`, `nil` comparisons, `if let`, `guard let` | `map`, `flatMap` |
+| `Enum` | explicit pattern matching and `switch` | raw-value ordering, `CaseIterable.allCases` |
+
 ## Changing the bounds
 
-The command has no flag that changes the range of `Int`, the three strings or the array length. The ranges are fixed at -3 to 3 for `Int`, `""`, `"a"` and `"b"` for `String`, and up to 3 for an array. To reach other values, model them as separate flags, as a `Bool` for each case you care about.
+The command has no flag that changes the range of `Int` or the array length. `Int` ranges from -3 to 3, and an array holds at most 3 elements. A `String` uses the string literals written in the file; a file with no string literals falls back to `""`, `"a"` and `"b"`. To reach other values, model them as separate flags, as a `Bool` for each case you care about.
 
 ## A result outside its declared type
 

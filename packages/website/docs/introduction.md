@@ -54,7 +54,7 @@ TLA-swift is an early research preview. Know these limits before you rely on a p
 These docs have two kinds of reader:
 
 - Swift developers who don't know formal verification. You write no TLA+ and no proofs. You mark a function that says what must stay true, then run one command.
-- TLA+ users who want TLC without the Java virtual machine. `.build/debug/tla Counter.tla` checks a specification. `.build/debug/tla tlapm Counter.tla` proves a module with an installed TLAPS.
+- TLA+ users who want TLC without the Java virtual machine. `.build/debug/tla Counter.tla` checks a specification. `.build/debug/tla tlapm Counter.tla` proves a module with the provers on your `PATH`.
 
 You can also hand the work to a coding agent. The translation is an ordinary program and not a model call, so it costs no tokens. [Use TLA-swift with a coding agent](/coding-agents) has the prompt.
 

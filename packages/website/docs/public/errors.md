@@ -83,6 +83,30 @@ The second argument of \div is 0.
 
 The lower-level entry points still throw their own errors. `SwiftSourceCompiler.compile` throws `SwiftSourceError` with `message`, `line` and `column`, and `Contract.translate()` throws `ContractError`. The `tla` command reports those errors with the file path and exits with status 255.
 
+## Swift source mistakes
+
+When a `.swift` file cannot be translated, the CLI prints one line with the file, line, column, the reason, and what to change:
+
+```text
+Error: Counter.swift:12:9: unknown variable 'countt'; declare it with var or let, or fix the spelling
+```
+
+The translator reports these groups of mistakes:
+
+| Mistake | What the message says |
+| --- | --- |
+| Misspelled name | `unknown variable`, `unknown function`, `unknown type`, or `struct 'S' has no field 'b'`, with the declaration or spelling to fix |
+| Wrong type | The expected and found type, such as `cannot assign String to state variable 'x' of type Int` or `function 'f' returns Bool, not declared Int` |
+| Missing or extra return | `must contain a single return expression` and where to add or remove the `return` |
+| Missing, extra, or mislabeled argument | The expected argument label and count, such as `function 'f' takes 1 argument(s), found 0` |
+| Duplicate names | `duplicate state variable`, `duplicate function`, or `duplicate type`, naming the collision |
+| Unsupported Swift construct | A sentence that names the construct and the replacement: `async functions are not supported; remove async and await from this function`, `variadic parameters are not supported; pass an array parameter instead`, `closures cannot assign values; move the assignment into an action function`, `computed properties are not supported; define a function that returns the value`, `operator declarations are not supported; define a named function instead`, `switch over non-enum values is not supported; use if/else comparisons`, and `methods and properties in enums are not supported; use a helper function outside the enum` |
+| Empty file, or no state or actions | `the Swift source declares no state variables` or `the Swift source declares no action functions`; declare a `var` state variable or an action function |
+| Ambiguous or unbounded parameter | Give the parameter a finite type, and keep its tested range inside the type's bounds |
+| Invariant that is never true | The check fails with the invariant name and the state that violates it; fix the invariant or the action it describes |
+
+Swift-valid syntax the translator does not know is reported as an unsupported construct rather than as a generic parse failure. A missing brace or parenthesis in invalid Swift still reports the token it expected and the line where it stopped.
+
 ## Exit codes in the CLI
 
 The `tla` command reports every error as an exit status:

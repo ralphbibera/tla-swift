@@ -34,7 +34,7 @@ TLA-swift doesn't ask you for the sequence. It calls every action from every sta
 
 The search is exhaustive over a bounded model. Bounded means each type has a small, fixed set of values. An `Int` takes the integers from -3 to 3, a `Bool` takes `true` and `false`, and a `String` takes `"", "a"` and `"b"`. [Types and bounds](/types-and-bounds) lists every type.
 
-To cover every integer, prove the file instead with `tla tlapm`. Proving is not supported yet in TLA-swift; the source tree contains a front end, but it is not wired into the `tla` command. [Proving TLA+](/proving) describes the status.
+To cover every integer, prove the file instead with `tla tlapm`. The proof treats `Int` as an unbounded integer, so it does not show that no `Int` operation overflows. [Proving TLA+](/proving) describes what is proved.
 
 The model is the code. TLA-swift rebuilds the TLA+ module from the Swift file on every run. There is no separate specification file to keep in sync.
 
@@ -54,7 +54,7 @@ TLA-swift is an early research preview. Know these limits before you rely on a p
 These docs have two kinds of reader:
 
 - Swift developers who don't know formal verification. You write no TLA+ and no proofs. You mark a function that says what must stay true, then run one command.
-- TLA+ users who want TLC without the Java virtual machine. `.build/debug/tla Counter.tla` checks a specification. Proving a module with `tlapm` is not supported yet.
+- TLA+ users who want TLC without the Java virtual machine. `.build/debug/tla Counter.tla` checks a specification. `.build/debug/tla tlapm Counter.tla` proves a module with the provers on your `PATH`.
 
 You can also hand the work to a coding agent. The translation is an ordinary program and not a model call, so it costs no tokens. [Use TLA-swift with a coding agent](/coding-agents) has the prompt.
 

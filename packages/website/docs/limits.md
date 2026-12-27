@@ -27,7 +27,7 @@ The 7 states are the levels from -3 to 3 because the parameter and initial value
 
 A pass means no violation exists within the values TLA-swift tried. [Types and bounds](/types-and-bounds) lists those values. Keep the boundary values of your code inside the range you model.
 
-A proof has no such range. `tla tlapm Module.tla` forwards TLA+ modules to an installed TLAPS `tlapm`, and `tla tlapm File.swift` proves a Swift file's invariants by induction instead of checking a finite model. The proof treats `Int` as an unbounded integer, so it does not prove that no `Int` operation overflows. [Proving TLA+](/proving) covers what exists.
+A proof has no such range. `tla tlapm Module.tla` runs the in-process proof manager on TLA+ modules with the provers on your `PATH`, and `tla tlapm File.swift` proves a Swift file's invariants by induction instead of checking a finite model. The proof treats `Int` as an unbounded integer, so it does not prove that no `Int` operation overflows. [Proving TLA+](/proving) covers what exists.
 
 ## The state count grows with every type you widen
 

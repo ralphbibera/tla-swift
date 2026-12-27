@@ -9,8 +9,10 @@ You need a Swift 6 toolchain. Clone the repository and build:
 ```shell
 git clone https://github.com/ralphbibera/tla-swift
 cd tla-swift
-swift build -j 2
+swift build -c release -j 4
 ```
+
+The release target builds without whole-module optimization, so a machine with 4 GB of memory can build it. Use `.build/release/tla`; for a faster debug build use `swift build -j 2` and `.build/debug/tla`.
 
 The command checks Swift files and TLA+ specs:
 
@@ -22,7 +24,7 @@ The command checks Swift files and TLA+ specs:
 .build/debug/tla Counter.tla
 ```
 
-`tla tlapm` runs an installed TLAPS `tlapm` on TLA+ modules, which runs provers such as Z3 and Zenon. It does not translate or prove Swift files. [Proving TLA+](/proving) shows the status.
+`tla tlapm` checks proofs in TLA+ modules with the provers it finds on your `PATH`, such as Z3 and Zenon; it runs the tlapm proof manager in process and does not need an installed `tlapm`. `tla tlapm File.swift` proves a Swift file's invariants by induction; the proof treats `Int` as unbounded, so it does not cover integer overflow. [Proving TLA+](/proving) shows the status.
 
 
 ## Download a release binary
@@ -83,7 +85,7 @@ The text is TLC's own help page, because the command takes TLC's options. Option
 
 ## Files a run writes
 
-A passing check writes nothing. A failing check of a Swift file or a TLA+ spec writes `Spec_TTrace_<number>.tla` and `Spec_TTrace_<number>.bin` next to the input; pass `-noGenerateSpecTE` to suppress them. `tla tlapm` keeps its results in `.tlacache` in the current folder when TLAPS is installed.
+A passing check writes nothing. A failing check of a TLA+ spec writes `<Spec>_TTrace_<number>.tla` and `<Spec>_TTrace_<number>.bin` next to the input; pass `-noGenerateSpecTE` to suppress them. A failing Swift check writes no trace file. `tla tlapm` keeps its results in `.tlacache` in the current folder.
 
 ## Next step
 
