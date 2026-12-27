@@ -2317,7 +2317,7 @@ struct SwiftSourceParser {
         try expectSymbol("]")
         expression = .subscriptAccess(expression, index)
       } else if matchSymbol("!") {
-        continue
+        expression = .forceUnwrap(expression)
       } else {
         break
       }

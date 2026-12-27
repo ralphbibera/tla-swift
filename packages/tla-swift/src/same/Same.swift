@@ -323,6 +323,11 @@ public enum SameCommand {
       case .subscriptAccess(let base, let index):
         expression(base)
         expression(index)
+      case .dictionaryRead(let base, let key):
+        expression(base)
+        expression(key)
+      case .forceUnwrap(let inner):
+        expression(inner)
       case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
         for element in elements { expression(element) }
       case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
@@ -946,6 +951,11 @@ private struct SameValidator {
     case .subscriptAccess(let base, let index):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
+    case .dictionaryRead(let base, let key):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(key, variables: variables, program: program, stack: stack)
+    case .forceUnwrap(let inner):
+      try validateExpression(inner, variables: variables, program: program, stack: stack)
     case .collectionLiteral(let elements), .arrayLiteral(let elements):
       for element in elements {
         try validateExpression(element, variables: variables, program: program, stack: stack)
@@ -1524,6 +1534,17 @@ private struct SameEvaluator {
         throw SameTrap()
       }
       return elements[position]
+    case .dictionaryRead(let base, let key):
+      let receiver = try evaluate(base, environment: environment, stack: stack)
+      let evaluatedKey = try evaluate(key, environment: environment, stack: stack)
+      guard case .dictionary(let entries) = receiver else {
+        throw CannotTell("it doesn't model a dictionary read on this value")
+      }
+      return entries[try dictionaryKey(evaluatedKey)] ?? .none
+    case .forceUnwrap(let inner):
+      let evaluated = try evaluate(inner, environment: environment, stack: stack)
+      if case .none = evaluated { throw SameTrap() }
+      return evaluated
     case .collectionLiteral(let elements), .arrayLiteral(let elements):
       return .array(try elements.map { try evaluate($0, environment: environment, stack: stack) })
     case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):

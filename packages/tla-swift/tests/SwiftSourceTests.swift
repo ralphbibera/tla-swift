@@ -1137,6 +1137,38 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("table = [dictionaryKey \\in {} |-> dictionaryKey]"), moduleText)
   }
 
+  func testDictionaryReadMissingKeyIsNull() throws {
+    let source = """
+      var counts: [String: Int] = [:]
+
+      func setA() {
+        counts["a"] = 1
+      }
+
+      func missingB() -> Bool { return counts["b"] != 1 }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "DictRead")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(
+      moduleText.contains("IF \"b\" \\in DOMAIN counts THEN counts[\"b\"] ELSE Null"),
+      moduleText)
+  }
+
+  func testForceUnwrapMissingKeyIsATrap() throws {
+    let source = """
+      var counts: [String: Int] = [:]
+
+      func readMissing() {
+        let value = counts["b"]!
+        counts["a"] = value
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "DictUnwrapTrap")
+    XCTAssertNotEqual(status, 0)
+    XCTAssertTrue(transcript.contains("Attempted to access index 1 of tuple"), transcript)
+    XCTAssertTrue(transcript.contains("counts = <<>>"), transcript)
+  }
+
   func testDictionaryUpdateAddsNewKeys() throws {
     let source = """
       var table: [Bool: Bool] = [true: false]
@@ -1531,7 +1563,7 @@ final class SwiftSourceTests: XCTestCase {
         if s.isEmpty { n = 0 } else { n = s.count }
       }
       func dictStep() {
-        let value = d[true]
+        let value = d[true]!
         d[true] = !value
         if d.isEmpty { n = 2 } else { n = d.count }
       }

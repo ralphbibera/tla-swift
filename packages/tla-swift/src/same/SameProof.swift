@@ -942,6 +942,35 @@ private struct SameProofEngine {
           trap: SameTerm.disjunction([receiver.trap, position.trap]))
       }
       return try arraySubscript(receiver, position)
+    case .dictionaryRead(let base, let keyExpression):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let position = try evaluate(
+        keyExpression, environment: environment, program: program, stack: stack)
+      guard case .dictionary(let keySort, let valueSort) = receiver.sort else {
+        throw SameProofRefusal("it doesn't model a dictionary read on this value")
+      }
+      guard position.sort == keySort else {
+        throw SameProofRefusal("it doesn't model a dictionary lookup with this key type")
+      }
+      let key = arrayStoredValue(position)
+      let selected = SameTerm.raw(
+        "(select \(receiver.value.smt()) \(key.smt()))")
+      return SameSymbolicValue(
+        sort: .optional(valueSort),
+        value: selected,
+        trap: SameTerm.disjunction([receiver.trap, position.trap]))
+    case .forceUnwrap(let innerExpression):
+      let evaluated = try evaluate(
+        innerExpression, environment: environment, program: program, stack: stack)
+      guard case .optional(let inner) = evaluated.sort else {
+        throw SameProofRefusal("it doesn't model force unwrapping a non-optional value")
+      }
+      let missing = SameTerm.equality(evaluated.value, optionalSentinel(for: inner))
+      return SameSymbolicValue(
+        sort: inner,
+        value: decodeOptional(evaluated.value, inner: inner),
+        trap: SameTerm.disjunction([evaluated.trap, missing]))
     case .collectionLiteral(let elements), .arrayLiteral(let elements):
       return try arrayLiteral(
         elements, environment: environment, program: program, stack: stack)

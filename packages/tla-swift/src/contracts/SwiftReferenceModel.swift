@@ -158,6 +158,8 @@ enum SwiftReferenceModel {
       return .not(replacingClassIDs(value, ids: ids))
     case .negate(let value):
       return .negate(replacingClassIDs(value, ids: ids))
+    case .forceUnwrap(let value):
+      return .forceUnwrap(replacingClassIDs(value, ids: ids))
     case .binary(let operation, let lhs, let rhs):
       return .binary(
         operation, replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
@@ -207,6 +209,9 @@ enum SwiftReferenceModel {
     case .subscriptAccess(let base, let index):
       return .subscriptAccess(
         replacingClassIDs(base, ids: ids), replacingClassIDs(index, ids: ids))
+    case .dictionaryRead(let base, let key):
+      return .dictionaryRead(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(key, ids: ids))
     case .collectionLiteral(let elements):
       return .collectionLiteral(elements.map { replacingClassIDs($0, ids: ids) })
     case .dictionaryLiteral(let entries):
@@ -308,7 +313,8 @@ enum SwiftReferenceModel {
     case .call(let name, let arguments):
       if classes.contains(name) && arguments.isEmpty { return true }
       return arguments.contains { containsClassConstruction($0.value, classes: classes) }
-    case .not(let value), .negate(let value), .dictionaryValues(let value):
+    case .not(let value), .negate(let value), .forceUnwrap(let value),
+      .dictionaryValues(let value):
       return containsClassConstruction(value, classes: classes)
     case .binary(_, let lhs, let rhs),
       .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
@@ -342,7 +348,7 @@ enum SwiftReferenceModel {
     case .methodCall(let base, _, let arguments):
       return containsClassConstruction(base, classes: classes)
         || arguments.contains { containsClassConstruction($0.value, classes: classes) }
-    case .subscriptAccess(let base, let index):
+    case .subscriptAccess(let base, let index), .dictionaryRead(let base, let index):
       return containsClassConstruction(base, classes: classes)
         || containsClassConstruction(index, classes: classes)
     case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):

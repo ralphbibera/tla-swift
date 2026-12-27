@@ -139,13 +139,24 @@ public enum SwiftProofModule {
           String.init) ?? "SwiftLoop"
       definitions.append(ProofDefinition(name: name, text: definition))
     }
+    let usesNull =
+      contract.initial.values.contains { $0.tlaText.contains("Null") }
+      || contract.actions.contains { action in
+        action.condition.tlaText.contains("Null")
+          || action.updates.values.contains { $0.tlaText.contains("Null") }
+      }
+      || contract.invariants.values.contains { $0.tlaText.contains("Null") }
+      || contract.definitions.contains { $0.contains("Null") }
     var nullDomains = Set<String>()
     for type in optionalSources {
       collectOptionalDomains(type, in: program, into: &nullDomains)
     }
+    if usesNull {
+      for type in optionalSources { collectBaseDomains(type, in: program, into: &nullDomains) }
+    }
     var assumptions: [String] = []
     var assumptionNames: [String] = []
-    if !nullDomains.isEmpty {
+    if usesNull || !nullDomains.isEmpty {
       assumptions.append("CONSTANT Null")
       for (index, domain) in nullDomains.sorted().enumerated() {
         let name = "NullNotIn\(index)"
@@ -197,6 +208,39 @@ public enum SwiftProofModule {
       }
     default:
       break
+    }
+  }
+
+  private static func collectBaseDomains(
+    _ type: SwiftSourceType, in program: SwiftSourceProgram, into domains: inout Set<String>
+  ) {
+    switch type {
+    case .optional(let inner):
+      collectBaseDomains(inner, in: program, into: &domains)
+    case .array(let element), .set(let element):
+      collectBaseDomains(element, in: program, into: &domains)
+    case .dictionary(let key, let value):
+      collectBaseDomains(key, in: program, into: &domains)
+      collectBaseDomains(value, in: program, into: &domains)
+    case .tuple(let elements):
+      for element in elements { collectBaseDomains(element, in: program, into: &domains) }
+    case .labeledTuple(let fields):
+      for field in fields { collectBaseDomains(field.type, in: program, into: &domains) }
+    case .named(let name):
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        for field in declaration.fields { collectBaseDomains(field.type, in: program, into: &domains) }
+      } else if let declaration = program.classes.first(where: { $0.name == name }) {
+        for field in declaration.fields {
+          if let declared = field.declaredType {
+            collectBaseDomains(declared, in: program, into: &domains)
+          } else if let initial = field.initial, let inferred = inferType(initial) {
+            collectBaseDomains(inferred, in: program, into: &domains)
+          }
+        }
+      }
+      if let domain = domain(of: type, in: program) { domains.insert(domain) }
+    default:
+      if let domain = domain(of: type, in: program) { domains.insert(domain) }
     }
   }
 
@@ -500,7 +544,7 @@ extension SwiftProofModule {
     switch expression {
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
       return false
-    case .not(let value), .negate(let value):
+    case .not(let value), .negate(let value), .forceUnwrap(let value):
       return expressionUsesIntArithmetic(value)
     case .binary(let operation, let lhs, let rhs):
       if ["+", "-", "*"].contains(operation) { return true }
@@ -552,7 +596,7 @@ extension SwiftProofModule {
       return expressionUsesIntArithmetic(base)
         || (initial.map(expressionUsesIntArithmetic) ?? false)
         || expressionUsesIntArithmetic(body)
-    case .subscriptAccess(let base, let index):
+    case .subscriptAccess(let base, let index), .dictionaryRead(let base, let index):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(index)
     case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
       return entries.contains {

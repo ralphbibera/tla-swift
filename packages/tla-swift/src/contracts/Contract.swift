@@ -68,6 +68,18 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("\(text)[\(index.text)]", references: references.union(index.references))
   }
 
+  public func dictionaryRead(_ key: Self) -> Self {
+    Self(
+      "(IF \(key.text) \\in DOMAIN \(text) THEN \(text)[\(key.text)] ELSE Null)",
+      references: references.union(key.references))
+  }
+
+  public func forceUnwrap() -> Self {
+    Self(
+      "(IF \(text) = Null THEN <<>>[1] ELSE \(text))",
+      references: references)
+  }
+
   public func subscriptUpdate(_ index: Self, to value: Self) -> Self {
     var key = "TlaSwiftDictKey"
     var suffix = 0

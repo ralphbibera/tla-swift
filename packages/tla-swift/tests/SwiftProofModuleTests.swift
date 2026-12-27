@@ -407,6 +407,11 @@ final class SwiftProofModuleTests: XCTestCase {
       module.contains(
         "bump(key) == counts' = ([TlaSwiftDictKey \\in DOMAIN counts \\cup {key} |-> IF TlaSwiftDictKey = key THEN 1 ELSE counts[TlaSwiftDictKey]])"),
       module)
+    XCTAssertTrue(
+      module.contains(
+        "hasA == ((IF \"a\" \\in DOMAIN counts THEN counts[\"a\"] ELSE Null) = 1)"),
+      module)
+    XCTAssertTrue(module.contains("CONSTANT Null"), module)
   }
 
   func testEmptyDictionaryProofModule() throws {

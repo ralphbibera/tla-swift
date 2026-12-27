@@ -113,6 +113,18 @@ enum SwiftSourceCheckExpression {
       return Checked(
         value: b.value.subscripted(i.value),
         guardExpression: conjoin(conjoin(b.guardExpression, i.guardExpression), valid))
+    case .dictionaryRead(let base, let key):
+      let b = value(base)
+      let k = value(key)
+      return Checked(
+        value: b.value.dictionaryRead(k.value),
+        guardExpression: conjoin(b.guardExpression, k.guardExpression))
+    case .forceUnwrap(let inner):
+      let checked = value(inner)
+      return Checked(
+        value: checked.value,
+        guardExpression: conjoin(
+          checked.guardExpression, checked.value != ContractExpression.modelValue("Null")))
     case .arrayHead(let base):
       let b = value(base)
       let guardExpression = conjoin(

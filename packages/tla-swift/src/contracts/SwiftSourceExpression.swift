@@ -84,6 +84,8 @@ indirect enum SwiftSourceExpr: Equatable {
     operation: SwiftSourceClosureOperation, base: SwiftSourceExpr, initial: SwiftSourceExpr?,
     kind: SwiftSourceCollectionKind, parameters: [String], body: SwiftSourceExpr)
   case subscriptAccess(SwiftSourceExpr, SwiftSourceExpr)
+  case dictionaryRead(SwiftSourceExpr, SwiftSourceExpr)
+  case forceUnwrap(SwiftSourceExpr)
   case collectionLiteral([SwiftSourceExpr])
   case dictionaryLiteral([SwiftSourceDictionaryEntry])
   case arrayLiteral([SwiftSourceExpr])
@@ -154,8 +156,10 @@ extension SwiftSourceExpr {
     case .collectionClosure(_, let base, let initial, _, let parameters, let body):
       return base.references.union(initial?.references ?? []).union(
         body.references.subtracting(parameters))
-    case .subscriptAccess(let base, let index):
+    case .subscriptAccess(let base, let index), .dictionaryRead(let base, let index):
       return base.references.union(index.references)
+    case .forceUnwrap(let value):
+      return value.references
     case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
       return elements.reduce(into: Set<String>()) { $0.formUnion($1.references) }
     case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
@@ -262,6 +266,10 @@ extension SwiftSourceExpr {
         parameters: parameters, body: body.contract())
     case .subscriptAccess(let base, let index):
       return base.contract().subscripted(index.contract())
+    case .dictionaryRead(let base, let key):
+      return base.contract().dictionaryRead(key.contract())
+    case .forceUnwrap(let value):
+      return value.contract().forceUnwrap()
     case .collectionLiteral, .dictionaryLiteral:
       preconditionFailure("Unresolved collection literal")
     case .arrayLiteral(let elements):

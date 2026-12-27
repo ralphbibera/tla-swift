@@ -3450,12 +3450,39 @@ public enum SwiftSourceCompiler {
             "dictionary key has type \(indexType.name), expected \(keyType.name)", line: line,
             column: column)
         }
-        return valueType
+        return .optional(valueType)
       default:
         throw SwiftSourceError(
           "subscript requires an array or dictionary, found \(baseType.name)", line: line,
           column: column)
       }
+    case .dictionaryRead(let base, let index):
+      let baseType = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      guard case .dictionary(let keyType, let valueType) = baseType else {
+        throw SwiftSourceError(
+          "dictionary read requires a dictionary, found \(baseType.name)", line: line,
+          column: column)
+      }
+      let indexType = try expressionType(
+        index, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs, expected: keyType)
+      guard isAssignable(indexType, to: keyType) else {
+        throw SwiftSourceError(
+          "dictionary key has type \(indexType.name), expected \(keyType.name)", line: line,
+          column: column)
+      }
+      return .optional(valueType)
+    case .forceUnwrap(let value):
+      let type = try expressionType(
+        value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs, expected: expected)
+      guard case .optional(let inner) = type else {
+        throw SwiftSourceError(
+          "cannot force unwrap non-optional \(type.name)", line: line, column: column)
+      }
+      return inner
     case .methodCall(let base, let method, let arguments):
       if case .variable(let typeName) = base, helpers["\(typeName).\(method)"] != nil {
         return try expressionType(
@@ -5346,12 +5373,29 @@ public enum SwiftSourceCompiler {
       case .dictionary(let keyType, _):
         let resolvedIndex = try resolve(
           index, in: &environment, line: line, column: column, depth: depth, expected: keyType)
-        return .subscriptAccess(resolvedBase, resolvedIndex)
+        return .dictionaryRead(resolvedBase, resolvedIndex)
       default:
         throw SwiftSourceError(
           "subscript requires an array or dictionary, found \(baseType.name)", line: line,
           column: column)
       }
+    case .dictionaryRead(let base, let key):
+      let baseType = try expressionType(
+        base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+        structs: environment.structs)
+      guard case .dictionary(let keyType, _) = baseType else {
+        throw SwiftSourceError(
+          "dictionary read requires a dictionary, found \(baseType.name)", line: line,
+          column: column)
+      }
+      return .dictionaryRead(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(
+          key, in: &environment, line: line, column: column, depth: depth, expected: keyType))
+    case .forceUnwrap(let value):
+      return .forceUnwrap(
+        try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .methodCall(let base, let method, let arguments):
       if case .binary(let operation, let lower, let upper) = base,
         operation == "..." || operation == "..<", method == "contains", arguments.count == 1
@@ -6436,7 +6480,7 @@ public enum SwiftSourceCompiler {
     switch expression {
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
       return false
-    case .not(let value), .negate(let value):
+    case .not(let value), .negate(let value), .forceUnwrap(let value):
       return containsHelperCall(value, structs: structs)
     case .binary(_, let lhs, let rhs):
       return containsHelperCall(lhs, structs: structs) || containsHelperCall(rhs, structs: structs)
@@ -6483,7 +6527,7 @@ public enum SwiftSourceCompiler {
       return containsHelperCall(base, structs: structs)
         || (initial.map { containsHelperCall($0, structs: structs) } ?? false)
         || containsHelperCall(body, structs: structs)
-    case .subscriptAccess(let base, let index):
+    case .subscriptAccess(let base, let index), .dictionaryRead(let base, let index):
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(index, structs: structs)
     case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
@@ -7599,7 +7643,7 @@ extension SwiftSourceExpr {
     switch self {
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
       return false
-    case .not(let value), .negate(let value): return value.containsCall
+    case .not(let value), .negate(let value), .forceUnwrap(let value): return value.containsCall
     case .binary(_, let lhs, let rhs): return lhs.containsCall || rhs.containsCall
     case .choose(let condition, let then, let otherwise):
       return condition.containsCall || then.containsCall || otherwise.containsCall
@@ -7622,7 +7666,7 @@ extension SwiftSourceExpr {
       return body.containsCall
     case .collectionClosure(_, let base, let initial, _, _, let body):
       return base.containsCall || (initial?.containsCall ?? false) || body.containsCall
-    case .subscriptAccess(let base, let index):
+    case .subscriptAccess(let base, let index), .dictionaryRead(let base, let index):
       return base.containsCall || index.containsCall
     case .collectionLiteral(let elements), .arrayLiteral(let elements), .setLiteral(let elements):
       return elements.contains(where: \.containsCall)
