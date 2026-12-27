@@ -87,6 +87,7 @@ final class Checker {
   private var stateWriter: StateWriter?
   private var livenessDump: LivenessDump?
   private var lastTrace: [(State, Action?)] = []
+  private var counterexampleClosingAction: (from: State, to: State, action: Action)?
   private let coverage: Coverage?
   private var checkSession: CheckSession
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
@@ -518,7 +519,7 @@ final class Checker {
     } catch {
       result = reportLiveError(error)
     }
-    if result == 0, live != nil {
+    if live != nil {
       do {
         try specification.resolvePostconditions()
       } catch let error as ConfigError {
@@ -674,6 +675,28 @@ final class Checker {
           TupleValue([
             indexed(offset, lastTrace[offset - 1].0), .record(actionRecord),
             indexed(offset + 1, step.0),
+          ])))
+    }
+    if let closing = counterexampleClosingAction,
+      let target = lastTrace.firstIndex(where: { $0.0 === closing.to })
+    {
+      let location = closing.action.expression.location
+      let locationRecord = RecordValue(
+        names: ["beginLine", "beginColumn", "endLine", "endColumn", "module"].map(InternedString.get),
+        values: [
+          .integer(Int32(location.beginLine)), .integer(Int32(location.beginColumn)),
+          .integer(Int32(location.endLine)), .integer(Int32(location.endColumn)),
+          .string(location.module),
+        ], isNormalized: false)
+      let name = closing.action.definition?.name ?? closing.action.name ?? "UnnamedAction"
+      let actionRecord = RecordValue(
+        names: ["name", "location"].map(InternedString.get),
+        values: [.string(name), .record(locationRecord)], isNormalized: false)
+      actions.append(
+        .tuple(
+          TupleValue([
+            indexed(lastTrace.count, closing.from), .record(actionRecord),
+            indexed(target + 1, closing.to),
           ])))
     }
     return RecordValue(
@@ -1681,6 +1704,17 @@ final class Checker {
         }
       }
     }
+    if witness.path.count > 1 {
+      lastTrace = Array(witness.path.dropLast()).map {
+        (entries[$0.state].state, $0.action)
+      }
+      if let action = witness.path.last?.action, let last = lastTrace.last {
+        counterexampleClosingAction = (
+          from: last.0, to: entries[witness.path.last!.state].state, action: action
+        )
+      }
+    }
+    try? specification.resolvePostconditions()
     _ = checkPostconditions()
     return Code.temporalPropertyViolated
   }
