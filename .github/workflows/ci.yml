@@ -153,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Python and tools
-        run: apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates git
+        run: apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates git z3
       - uses: oven-sh/setup-bun@v2
       - run: swift build -j 2
       - name: Fetch tla-ts documentation

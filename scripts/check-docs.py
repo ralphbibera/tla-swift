@@ -158,12 +158,47 @@ def exit_code_from_prose(prose, subject=""):
     return codes
 
 
+def swift_build_dirs():
+    candidates = [ROOT / ".build" / "debug"]
+    try:
+        result = subprocess.run(
+            ["swift", "build", "--show-bin-path"], cwd=ROOT, capture_output=True,
+            text=True, timeout=60)
+        if result.returncode == 0 and result.stdout.strip():
+            candidates.insert(0, Path(result.stdout.strip().splitlines()[-1]))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    module_dirs = []
+    library_dirs = []
+    seen = set()
+    for candidate in candidates:
+        for directory in (candidate, candidate / "Modules", candidate / "Products"):
+            if directory in seen or not directory.is_dir():
+                continue
+            seen.add(directory)
+            if any(directory.glob("TLA.swiftmodule*")):
+                module_dirs.append(str(directory))
+            if any(directory.glob("libTLA.*")):
+                library_dirs.append(str(directory))
+    if not module_dirs:
+        module_dirs.append(str(ROOT / ".build" / "debug"))
+    if not library_dirs:
+        library_dirs.append(str(ROOT / ".build" / "debug"))
+    return module_dirs, library_dirs
+
+
 def check_swift_api_example(name, body, expected, sandbox):
-    build = ROOT / ".build" / "debug"
+    module_dirs, library_dirs = swift_build_dirs()
     source = sandbox / "api-example.swift"
     binary = sandbox / "api-example"
     source.write_text(body + "\n")
-    compile_command = f"swiftc -I {build} -L {build} -lTLA {source} -o {binary}"
+    compile_command = (
+        "swiftc "
+        + " ".join(f"-I {directory}" for directory in module_dirs)
+        + " "
+        + " ".join(f"-L {directory}" for directory in library_dirs)
+        + f" -lTLA {source} -o {binary}"
+    )
     rc, out = run(compile_command, sandbox, 120)
     if rc != 0:
         return f"{name}: API example does not compile\n{out}"
@@ -291,11 +326,6 @@ def check_user_docs():
                         cmd = command.replace(".build/debug/tla", str(TLA))
                         if cmd.startswith("tla "):
                             cmd = str(TLA) + cmd[3:]
-                        if " tlapm" in cmd and shutil.which("tlapm") is None:
-                            skipped += 1
-                            if os.environ.get("LIST_SKIPPED"):
-                                print(f"SKIP {page}: proof {command.splitlines()[0][:60]}")
-                            continue
                         rc, out = run(cmd, sandbox)
                         expected = next_text if next_text is not None and (k + 1) not in claimed else None
                         if expected is not None:
