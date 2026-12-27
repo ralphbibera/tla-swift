@@ -424,20 +424,37 @@ final class Resolver {
             if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
           }
         case .definition:
-          if let definition = unit.definition, definition.kind == .operatorDef {
+          if let definition = unit.definition {
             module.definitions += try defineSyntax(definition)
           } else if let lowered = syntaxLowerUnit(unit, moduleName) {
             try resolve(lowered, in: module)
+          }
+        case .instance:
+          if let instance = unit.instance {
+            if let name = instance.name {
+              module.definitions += try defineInstanceSyntax(instance, name: name)
+            } else {
+              let resolved = try resolvedInstance(instance)
+              let created = try instantiate(
+                resolved, prefix: "", parameters: [], isLocal: instance.isLocal,
+                location: resolved.location, resolveSubstitutions: false)
+              let suppress = module.extended.contains(instance.module)
+              for symbol in created {
+                if try declareInstance(
+                  symbol, from: instance.module, suppressWarnings: suppress
+                ) { module.definitions.append(symbol) }
+              }
+            }
           }
         case .assumption:
           if let assumption = unit.assumption {
             let location = syntaxLowerLocation(assumption.location, moduleName)
             try checkRecursiveSection(location, "An ASSUME")
-            let expression = syntaxLowerExpression(assumption.expression, moduleName)
+            let expression: Expression
             if assumption.name != nil {
-              try withLabelScope { try resolve(expression) }
+              expression = try withLabelScope { try resolveExpression(assumption.expression) }
             } else {
-              try resolve(expression)
+              expression = try resolveExpression(assumption.expression)
             }
             statements.append((expression, location, true))
             module.assumptions.append((assumption.name, expression, assumption.isAxiom))
@@ -1083,6 +1100,68 @@ final class Resolver {
     }
   }
 
+  private func resolvedInstance(_ instance: SyntaxInstance) throws -> InstanceSyntax {
+    let built = buildSyntaxInstance(instance, moduleName)
+    var substitutions: [(name: Identifier, expression: Expression)] = []
+    for substitution in instance.substitutions {
+      let name = Identifier(
+        name: Operators.canonical(substitution.name),
+        location: syntaxLowerLocation(
+          SyntaxPoint(
+            line: substitution.nameRange.start.line,
+            column: substitution.nameRange.start.column,
+            range: substitution.nameRange), moduleName))
+      substitutions.append((name, try resolveExpression(substitution.expression)))
+    }
+    return InstanceSyntax(
+      module: built.module, substitutions: substitutions, location: built.location)
+  }
+
+  private func defineInstanceSyntax(_ instance: SyntaxInstance, name: String) throws -> [Symbol] {
+    let location = syntaxLowerLocation(instance.location, moduleName)
+    if let existing = scope.find(name), let definition = existing.definition,
+      definition.isRecursive, definition.body.operation == .name
+    {
+      try emit(
+        SemanticError(
+          message:
+            "Multiply-defined symbol '\(name)': this definition or declaration conflicts \nwith the one at \(existing.location).",
+          location: location))
+      return []
+    }
+    let parameters = instance.params.map {
+      OperatorDeclaration(
+        name: $0.name, arity: $0.arity,
+        location: syntaxLowerLocation($0.location ?? instance.location, moduleName))
+    }
+    let instanceSymbol = Symbol(
+      name, .definition, arity: parameters.count, at: location)
+    let placeholderParameters = (0..<parameters.count).map {
+      Symbol("_parameter\($0)", .parameter, arity: 0, at: location)
+    }
+    let placeholder = OperatorDefinition(
+      name: name, parameters: placeholderParameters, body: Expression(.name, at: location),
+      location: location, module: moduleName, isLocal: instance.isLocal)
+    placeholder.isInstance = true
+    instanceSymbol.definition = placeholder
+    try declare(instanceSymbol)
+    let created = try withScope {
+      let parameterSymbols = try declareParameters(parameters)
+      let resolved = try resolvedInstance(instance)
+      return try instantiate(
+        resolved, prefix: name + "!", parameters: parameterSymbols,
+        isLocal: instance.isLocal, location: location, resolveSubstitutions: false)
+    }
+    var accepted: [Symbol] = []
+    for symbol in created {
+      if try declareInstance(symbol, from: instance.module) {
+        scope.symbols[symbol.name] = symbol
+        accepted.append(symbol)
+      }
+    }
+    return accepted
+  }
+
   private func defineSyntax(_ syntax: SyntaxDefinition) throws -> [Symbol] {
     let name = Operators.canonical(syntax.name)
     let location = syntaxLowerLocation(syntax.location, moduleName)
@@ -1157,13 +1236,13 @@ final class Resolver {
   ) throws -> OperatorDefinition {
     try withScope {
       let parameters = try declareParameters(params)
-      let body = syntaxLowerExpression(syntax.body, moduleName)
+      let location = syntaxLowerLocation(syntax.location, moduleName)
       if syntax.kind == .function {
-        let function = Expression(.function, [body], at: syntaxLowerLocation(syntax.location, moduleName))
-        function.bounds = syntaxLowerBounds(syntax.bounds, moduleName)
+        let body = buildSyntaxExpression(syntax.body, moduleName)
+        let function = Expression(.function, [body], at: location)
+        function.bounds = buildSyntaxBounds(syntax.bounds, moduleName)
         let own = Symbol(
-          Operators.canonical(syntax.name), .parameter,
-          at: syntaxLowerLocation(syntax.location, moduleName))
+          Operators.canonical(syntax.name), .parameter, at: location)
         scope.symbols[own.name] = own
         try withLabelScope { try resolve(function) }
         try validateValueContexts(function)
@@ -1173,15 +1252,13 @@ final class Resolver {
         }
         return OperatorDefinition(
           name: Operators.canonical(syntax.name), parameters: parameters, body: function,
-          location: syntaxLowerLocation(syntax.location, moduleName), module: moduleName,
-          isLocal: syntax.isLocal)
+          location: location, module: moduleName, isLocal: syntax.isLocal)
       }
-      try withLabelScope { try resolve(body) }
+      let body = try withLabelScope { try resolveExpression(syntax.body) }
       try validateValueContexts(body)
       return OperatorDefinition(
         name: Operators.canonical(syntax.name), parameters: parameters, body: body,
-        location: syntaxLowerLocation(syntax.location, moduleName), module: moduleName,
-        isLocal: syntax.isLocal)
+        location: location, module: moduleName, isLocal: syntax.isLocal)
     }
   }
 
@@ -1233,7 +1310,7 @@ final class Resolver {
 
   private func instantiate(
     _ syntax: InstanceSyntax, prefix: String, parameters: [Symbol], isLocal: Bool,
-    location: Location
+    location: Location, resolveSubstitutions: Bool = true
   ) throws -> [Symbol] {
     let name = syntax.module.name
     let inScope = scope.findModule(name)
@@ -1265,11 +1342,12 @@ final class Resolver {
             location: target.location))
         continue
       }
-      if declared.arity == 0
-        || substitution.expression.operation == .operatorArgument
-        || substitution.expression.operation == .lambda
-        || (substitution.expression.operation == .name
-          && substitution.expression.parts.allSatisfy { $0.arguments.isEmpty })
+      if resolveSubstitutions
+        && (declared.arity == 0
+          || substitution.expression.operation == .operatorArgument
+          || substitution.expression.operation == .lambda
+          || (substitution.expression.operation == .name
+            && substitution.expression.parts.allSatisfy { $0.arguments.isEmpty }))
       {
         try resolve(substitution.expression, isOperator: declared.arity > 0)
       }
@@ -1355,6 +1433,12 @@ final class Resolver {
         return symbol
       }
     }
+  }
+
+  private func resolveExpression(_ syntax: SyntaxExpression) throws -> Expression {
+    let expression = buildSyntaxExpression(syntax, moduleName)
+    try resolve(expression)
+    return expression
   }
 
   private func resolve(_ expression: Expression, isOperator: Bool = false) throws {
