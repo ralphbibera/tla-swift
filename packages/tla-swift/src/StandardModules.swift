@@ -208,10 +208,24 @@ enum StandardModules {
     ]
   }
 
+  private static func forceLazySetForTypeError(_ value: Value) throws {
+    switch value {
+    case .set, .filtered, .union, .intersection, .difference, .bigUnion:
+      do {
+        try value.forceForFormatting()
+      } catch let error as EvaluationError where error.bypassesOverrideWrap {
+        throw EvaluationError(error.message)
+      }
+    default:
+      break
+    }
+  }
+
   private static func sequence(_ value: Value, _ code: Int, _ parameters: String...) throws
     -> [Value]
   {
     guard let tuple = try value.toTuple() else {
+      try forceLazySetForTypeError(value)
       throw EvaluationError(code, parameters + ["sequence", value.printed], isFromModule: true)
     }
     return tuple.elements
@@ -691,12 +705,25 @@ enum StandardModules {
       .function(FunctionValue(domain: [$0[0]], values: [$0[1]], isNormalized: true))
     },
     "@@": value("CombineFcn", 2) { arguments in
-      let functions = try zip(["first", "second"], arguments).map { position, argument in
-        guard let function = try argument.toFunction() else {
+      let converted = try arguments.map { try $0.toFunction() }
+      let labels = ["first", "second"]
+      var functions: [FunctionValue] = []
+      for (index, function) in converted.enumerated() {
+        guard let function else {
+          switch arguments[index] {
+          case .set, .filtered, .union, .intersection, .difference, .bigUnion:
+            do {
+              try arguments[index].forceForFormatting()
+            } catch let error as EvaluationError where error.bypassesOverrideWrap {
+              throw EvaluationError(error.message)
+            }
+          default:
+            break
+          }
           throw EvaluationError.module(
-            Code.moduleArgumentError, position, "@@", "function", argument.printed)
+            Code.moduleArgumentError, labels[index], "@@", "function", arguments[index].printed)
         }
-        return function
+        functions.append(function)
       }
       var domain = functions[0].domainElements
       var values = functions[0].values
@@ -710,6 +737,7 @@ enum StandardModules {
     },
     "SortSeq": value("SortSeq", 2) { arguments in
       guard let tuple = try arguments[0].toTuple() else {
+        try forceLazySetForTypeError(arguments[0])
         throw EvaluationError.module(
           Code.moduleArgumentError, "first", "SortSeq", "natural number", arguments[0].printed)
       }

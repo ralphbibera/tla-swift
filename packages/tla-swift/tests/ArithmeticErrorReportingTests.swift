@@ -235,6 +235,22 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("|-> <expression"), output)
   }
 
+  func testCombineFunctionReportsFunctionConversionErrors() {
+    let output = check(
+      "Integers, TLC", "ASSUME PrintT(Nat @@ [x \\in Nat |-> x + 1])", config: "", status: 10)
+    XCTAssertTrue(output.contains("CombineFcn"), output)
+    XCTAssertTrue(output.contains("Attempted to compute the number of elements"), output)
+  }
+
+  func testSelectSequenceExpandsLazySetArguments() {
+    let output = check(
+      "Integers, Sequence, FiniteSets, TLC".replacingOccurrences(of: "Sequence", with: "Sequences"),
+      "ASSUME PrintT(SelectSeq((UNION {<<3, 1, 2>>, {2, 1, 3}}), LAMBDA e : e > 0))",
+      config: "", status: 10)
+    XCTAssertTrue(output.contains("SelectSeq"), output)
+    XCTAssertTrue(output.contains("Attempted to compare the set"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
