@@ -442,7 +442,7 @@ struct SwiftSourceParser {
         }
         declaredTypeNames.insert(declaration.name)
         structs.append(declaration)
-      case "class":
+      case "class", "actor":
         if let tag = pendingTags.first {
           throw SwiftSourceError(
             "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
@@ -491,7 +491,7 @@ struct SwiftSourceParser {
             at: current)
         }
         throw error(
-          "unsupported top-level declaration '\(keyword)'; only var, let, func, enum, struct, class, protocol, extension, and typealias are supported",
+          "unsupported top-level declaration '\(keyword)'; only var, let, func, enum, struct, class, actor, protocol, extension, and typealias are supported",
           at: current)
       }
     }
@@ -853,6 +853,7 @@ struct SwiftSourceParser {
       }
       if case .identifier(let nestedKeyword) = current.kind,
         nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
+          || nestedKeyword == "actor"
       {
         try parseNestedType(keyword: nestedKeyword, prefix: name)
         continue
@@ -1198,6 +1199,7 @@ struct SwiftSourceParser {
       _ = skipDeclarationPrefix()
       if case .identifier(let nestedKeyword) = current.kind,
         nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
+          || nestedKeyword == "actor"
       {
         try parseNestedType(keyword: nestedKeyword, prefix: name)
         continue

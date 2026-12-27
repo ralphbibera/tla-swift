@@ -644,6 +644,45 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ExportedClassFails").1, 12)
   }
 
+  func testActorCreatesInstanceMethodsAsActionsAndInvariants() throws {
+    let passing = """
+      actor Counter {
+        var count: Int = 0
+
+        func increment() {
+          if self.count < 2 { self.count += 1 }
+        }
+
+        func withinBounds() -> Bool {
+          return self.count <= 2
+        }
+      }
+      """
+    let (contract, status, transcript, moduleText) = try check(
+      passing, module: "ActorCounter")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("Counter_this = [count |-> 0]"), moduleText)
+    XCTAssertTrue(moduleText.contains("Counter_increment =="), moduleText)
+    XCTAssertTrue(try contract.translate().config.contains("INVARIANT Counter_withinBounds"))
+
+    let failing = """
+      actor Counter {
+        var count: Int = 0
+
+        func increment() {
+          count += 1
+        }
+
+        func atMostOne() -> Bool {
+          return count <= 1
+        }
+      }
+      """
+    let (_, status2, transcript2, _) = try check(failing, module: "ActorCounterFails")
+    XCTAssertEqual(status2, 12, transcript2)
+    XCTAssertTrue(transcript2.contains("Invariant Counter_atMostOne is violated."), transcript2)
+  }
+
   func testExportedClassStopsAfterThousandStates() throws {
     let source = """
       final class Counter {
