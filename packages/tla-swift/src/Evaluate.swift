@@ -408,7 +408,11 @@ final class Evaluator {
       let bound = bindParameters(definition, expression.arguments, context)
       let value = try evaluate(definition.body, bound, state, next, control)
       if found.isMemoizableConstant, !definition.isRecursive {
-        try? value.normalizeDeeply()
+        do {
+          try value.normalizeDeeply()
+        } catch {
+          return value
+        }
         found.replacement = .value(value)
       }
       return value

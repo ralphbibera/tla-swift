@@ -292,7 +292,11 @@ final class Specification {
         definition.builtin != nil
         ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
       guard let value, case .bool = value else { continue }
-      try? value.normalizeDeeply()
+      do {
+        try value.normalizeDeeply()
+      } catch {
+        continue
+      }
       symbol.replacement = .value(value)
     }
   }
@@ -911,12 +915,19 @@ final class Specification {
         if found.isMemoizableConstant, expression.arguments.isEmpty,
           let value = try? evaluator.evaluate(called.body), case .bool(let isTrue) = value
         {
-          try? value.normalizeDeeply()
-          found.replacement = .value(value)
-          guard isTrue else {
-            throw ConfigError(Code.configSpecIsTrivial, found.name)
+          var isCached = true
+          do {
+            try value.normalizeDeeply()
+          } catch {
+            isCached = false
           }
-          return .constant(true)
+          if isCached {
+            found.replacement = .value(value)
+            guard isTrue else {
+              throw ConfigError(Code.configSpecIsTrivial, found.name)
+            }
+            return .constant(true)
+          }
         }
         let extended = evaluator.bindParameters(called, expression.arguments, context)
         if stops(called) { return .formula(called.body, extended, called) }
