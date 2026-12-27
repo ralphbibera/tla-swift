@@ -420,9 +420,18 @@ private final class Solver {
       mode == .initial || lambda.closure.body.level >= .action
     {
       let match = try lambda.matchUpdates(argument)
-      if match.replacement == nil, match.suffixes.isEmpty,
-        let extended = try lambda.bind(argument, isStrict: true)
+      var bound: Context? = nil
+      do {
+        bound = try lambda.bind(argument, isStrict: true)
+      } catch let error as EvaluationError
+      where error.message.contains("which is not in its domain.")
       {
+        let message = error.message.replacingOccurrences(
+          of: "\nwhich is not in its domain.", with: "which is not in its domain.")
+        throw EvaluationError(
+          message + "\n\(formula.arguments[0].location.description)")
+      }
+      if match.replacement == nil, match.suffixes.isEmpty, let extended = bound {
         do {
           return try solve(lambda.closure.body, extended, pending)
         } catch let error as EvaluationError {

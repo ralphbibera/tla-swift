@@ -746,7 +746,13 @@ final class Evaluator {
         throw EvaluationError(
           "A non-function (\(function.kindDescription)) was applied as a function.\n\(location)")
       }
-      return try function.apply(try value(1), control: control)
+      do {
+        return try function.apply(try value(1), control: control)
+      } catch let error as EvaluationError
+      where control.contains(.keepsLazy) && error.message.contains("which is not in its domain.") {
+        throw EvaluationError(
+          error.message + "\n\(arguments[0].location.description)")
+      }
     case .function, .recursiveFunction:
       let domains = try expression.bounds.map {
         try evaluate($0.domain!, context, state, next, control)

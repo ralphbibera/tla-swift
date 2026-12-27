@@ -332,7 +332,11 @@ final class LambdaFunction {
       let names = bound.symbols.map(\.name).joined(separator: ", ")
       return (bound.isTuple ? "<<\(names)>>" : names) + " \\in \(domain)"
     }
-    let body = closure.body.text.isEmpty ? closure.body.location.description : closure.body.text
+    let body: String
+    switch closure.body.operation {
+    case .numeral, .decimal, .string: body = closure.body.text
+    default: body = closure.body.location.description
+    }
     return "[\(parameters.joined(separator: ", ")) |-> <expression \(body)>]"
   }
 }
