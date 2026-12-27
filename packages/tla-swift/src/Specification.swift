@@ -28,6 +28,9 @@ final class Specification {
   private(set) var possibleChecks: [Check] = []
   private var specification: OperatorDefinition?
   private var symbols: [String: Symbol] = [:]
+  private var definitionLevels: [Symbol: Level] = [:]
+  private var activeLevels: Set<Symbol> = []
+  private var expressionLevels: [ObjectIdentifier: Level] = [:]
   var tlcOrder: TlcOrder?
 
   func impliedTemporalFairnessTautologies() -> [
@@ -260,24 +263,46 @@ final class Specification {
   /// The level once substitutions and overrides are followed.
   func getLevel(_ expression: Expression, _ context: Context?) -> Level {
     var visited: Set<Symbol> = []
-    func visit(_ expression: Expression, _ context: Context?) -> Level {
+    func visit(
+      _ expression: Expression, _ context: Context?, overrides: [Symbol: Level]
+    ) -> Level {
+      if context == nil && overrides.isEmpty,
+        let cached = expressionLevels[ObjectIdentifier(expression)]
+      {
+        return cached
+      }
+      if let symbol = expression.symbol, let override = overrides[symbol] {
+        return override
+      }
       if let name = expression.symbol?.name, name == "TLCGet" || name == "Trace" {
         return .state
       }
       switch expression.operation {
       case .always, .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness,
         .temporalExists, .temporalForall:
+        if context == nil && overrides.isEmpty {
+          expressionLevels[ObjectIdentifier(expression)] = .temporal
+        }
         return .temporal
-      case .prime, .unchanged, .squareAction, .angleAction, .compose: return .action
-      case .enabled: return .state
+      case .prime, .unchanged, .squareAction, .angleAction, .compose:
+        if context == nil && overrides.isEmpty {
+          expressionLevels[ObjectIdentifier(expression)] = .action
+        }
+        return .action
+      case .enabled:
+        if context == nil && overrides.isEmpty {
+          expressionLevels[ObjectIdentifier(expression)] = .state
+        }
+        return .state
       case .substitution:
         return visit(
-          expression.arguments[0], evaluator.bindSubstitutions(expression, context))
+          expression.arguments[0], evaluator.bindSubstitutions(expression, context),
+          overrides: overrides)
       default: break
       }
       var level = Level.constant
       func include(_ part: Expression, _ context: Context?) {
-        level = max(level, visit(part, context))
+        level = max(level, visit(part, context, overrides: overrides))
       }
       for argument in expression.arguments { include(argument, context) }
       for bound in expression.bounds { if let domain = bound.domain { include(domain, context) } }
@@ -290,19 +315,54 @@ final class Specification {
         switch evaluator.lookup(symbol, context) {
         case .lazy(let lazy): include(lazy.expression, lazy.context)
         case .symbol(let found):
-          if let definition = found.definition, visited.insert(found).inserted {
-            include(
-              definition.body,
-              evaluator.bindParameters(definition, expression.arguments, context))
-            visited.remove(found)
+          if let definition = found.definition {
+            if context == nil, let cached = definitionLevels[found] {
+              level = max(level, cached)
+            } else if context == nil {
+              level = max(level, definitionLevel(found, definition, visit: visit))
+            } else if visited.insert(found).inserted {
+              include(
+                definition.body,
+                evaluator.bindParameters(definition, expression.arguments, context))
+              visited.remove(found)
+            }
           }
         case .value: break
         case nil: if symbol.kind == .variable { level = max(level, .state) }
         }
       }
+      if context == nil && overrides.isEmpty {
+        expressionLevels[ObjectIdentifier(expression)] = level
+      }
       return level
     }
-    return visit(expression, context)
+    func definitionLevel(
+      _ symbol: Symbol, _ definition: OperatorDefinition,
+      visit: (Expression, Context?, [Symbol: Level]) -> Level
+    ) -> Level {
+      if let cached = definitionLevels[symbol] { return cached }
+      var overrides: [Symbol: Level] = [:]
+      for parameter in definition.parameters { overrides[parameter] = .constant }
+      func compute() -> Level {
+        visit(definition.body, nil, overrides)
+      }
+      if activeLevels.contains(symbol) { return .constant }
+      activeLevels.insert(symbol)
+      definitionLevels[symbol] = .constant
+      var level = compute()
+      definitionLevels[symbol] = level
+      if definition.isRecursive {
+        for _ in 0..<4 {
+          let next = compute()
+          if next <= level { break }
+          level = next
+          definitionLevels[symbol] = next
+        }
+      }
+      activeLevels.remove(symbol)
+      return level
+    }
+    return visit(expression, context, overrides: [:])
   }
 
   private func hasLevelParameters(_ expression: Expression, _ context: Context?) -> Bool {
