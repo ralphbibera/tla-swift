@@ -1148,8 +1148,11 @@ public enum SwiftSourceCompiler {
           continue
         }
         let assumptions = function.parameters.compactMap { parameter -> String? in
-          guard let rung = parameterRungs[parameter.name], rung > 0 else { return nil }
-          return narrowingAssumption(for: parameter.type, in: program, rung: rung)
+          guard let rung = parameterRungs[parameter.name] else { return nil }
+          if rung > 0 {
+            return narrowingAssumption(for: parameter.type, in: program, rung: rung)
+          }
+          return boundDescription(for: parameter.type, in: program, rung: rung)
         }
         for assumption in assumptions {
           if let index = notes.firstIndex(where: {
@@ -1189,7 +1192,15 @@ public enum SwiftSourceCompiler {
       heapVariables: heapVariables, classes: classMap, structs: structMap)
     if referencePlan?.needsCanonicalization == true {
       notes.append(
-        "TLA-swift allows at most \(classInstanceLimit) instances of each class; a check that reaches the bound stops creating new ones")
+        "TLA-swift checked for at most \(classInstanceLimit) instances of each class; a check that reaches the bound stops creating new ones")
+    }
+    let internalHeapNames = Set(heapVariables.values)
+    for variable in program.variables where !internalHeapNames.contains(variable.name) {
+      guard let type = stateTypes[variable.name],
+        let description = boundDescription(for: type, in: program, rung: 0)
+      else { continue }
+      let note = "TLA-swift checked for \(variable.name) \(description)"
+      if !notes.contains(note) { notes.append(note) }
     }
     let referenceTrace: SwiftReferenceTrace? = referencePlan.map { _ in
       let heapNames = Set(heapVariables.values)
@@ -8854,6 +8865,46 @@ public enum SwiftSourceCompiler {
       }
     }
     return nil
+  }
+
+  private static func boundDescription(
+    for type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int
+  ) -> String? {
+    var hasNumbers = false
+    var hasArrays = false
+    var seen = Set<String>()
+    func visit(_ type: SwiftSourceType) {
+      switch type {
+      case .int:
+        hasNumbers = true
+      case .optional(let inner):
+        visit(inner)
+      case .array(let element):
+        hasArrays = true
+        visit(element)
+      case .set(let element):
+        visit(element)
+      case .dictionary(let key, let value):
+        visit(key)
+        visit(value)
+      case .tuple(let elements):
+        for element in elements { visit(element) }
+      case .labeledTuple(let fields):
+        for field in fields { visit(field.type) }
+      case .named(let name):
+        guard seen.insert(name).inserted,
+          let declaration = program.structs.first(where: { $0.name == name })
+        else { return }
+        for field in declaration.fields { visit(field.type) }
+      default:
+        break
+      }
+    }
+    visit(type)
+    var parts: [String] = []
+    if hasNumbers { parts.append("numbers in \(numberRungs[rung])") }
+    if hasArrays { parts.append("arrays up to length \(arrayLengthRungs[rung])") }
+    return parts.isEmpty ? nil : parts.joined(separator: " and ")
   }
 
   private static func narrowingAssumption(

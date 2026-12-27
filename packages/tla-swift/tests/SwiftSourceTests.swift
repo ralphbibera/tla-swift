@@ -1912,6 +1912,27 @@ final class SwiftSourceTests: XCTestCase {
       "its parameters make 64,000,000 argument lists, more than the 1,000,000 it lists")
   }
 
+  func testSuccessfulRunReportsBounds() throws {
+    let source = """
+      var x: Int = 0
+      var xs: [Int] = []
+      func step(_ n: Int) {
+        if x < 3 && n > 0 { x = n }
+        if xs.count < 3 { xs.append(1) }
+      }
+      /// @always
+      func ok() -> Bool { return x >= 0 && x <= 3 && xs.count <= 3 }
+      """
+    let (contract, status, transcript, _) = try check(source, module: "BoundNotes")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("No error has been found."), transcript)
+    XCTAssertTrue(contract.notes.contains("TLA-swift calls step with numbers in -3..3"), contract.notes.description)
+    XCTAssertTrue(contract.notes.contains("TLA-swift checked for x numbers in -3..3"), contract.notes.description)
+    XCTAssertTrue(
+      contract.notes.contains("TLA-swift checked for xs numbers in -3..3 and arrays up to length 3"),
+      contract.notes.description)
+  }
+
   func testNarrowsStructParametersWithMoreThanAMillionValues() throws {
     let source = """
       struct Span {
@@ -1930,7 +1951,12 @@ final class SwiftSourceTests: XCTestCase {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Narrow")
     XCTAssertEqual(contract.actions.count, 1)
     XCTAssertTrue(contract.actions[0].parameters[0].domain.contains("-1..1"))
-    XCTAssertEqual(contract.notes, ["TLA-swift calls check with numbers in Span as -1..1"])
+    XCTAssertEqual(
+      contract.notes,
+      [
+        "TLA-swift calls check with numbers in Span as -1..1",
+        "TLA-swift checked for seen numbers in -3..3",
+      ])
 
     let fields = (0..<20).map { "  var f\($0): Int" }.joined(separator: "\n")
     let wide = """
