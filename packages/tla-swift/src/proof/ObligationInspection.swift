@@ -9,17 +9,18 @@ private func obligationLocate(_ name: String, _ directories: [String]) -> String
 
 private func emitWarning(_ warning: ObligationWarning, _ options: ProofArguments) {
   switch warning.channel {
+  case .stdout:
+    FileHandle.standardOutput.write(Data((warning.text + "\n").utf8))
   case .toolbox, .toolboxOnly:
     if options.toolbox {
       toolboxMessage(["type:warning", "msg:\(warning.text)"])
-    } else {
-      let text = warning.text.hasSuffix("\n") ? warning.text : warning.text + "\n"
-      FileHandle.standardError.write(Data(text.utf8))
+    } else if warning.channel != .toolboxOnly {
+      FileHandle.standardError.write(Data((warning.text + "\n").utf8))
     }
-  case .stderr, .error:
+  case .stderr:
     FileHandle.standardError.write(Data((warning.text + "\n").utf8))
-  case .stdout:
-    FileHandle.standardOutput.write(Data(warning.text.utf8))
+  case .error:
+    break
   }
 }
 
@@ -112,9 +113,13 @@ func inspectObligations(
       return ObligationInput(file: "\(moduleName).tla", source: source)
     }
     let lines = LineRange(start: options.start, end: options.end == 0 ? Int.max : options.end)
+    var errorSettings: [ObligationWarning] = []
     let obligationOptions = ObligationOptions(
       isRecursionOpaque: nil, lines: lines,
-      onWarning: { warning in emitWarning(warning, options) },
+      onWarning: { warning in
+        if warning.channel == .error { errorSettings.append(warning) }
+        else { emitWarning(warning, options) }
+      },
       printing: PrinterOptions(),
       isContextPruned: nil)
     do {
@@ -129,7 +134,25 @@ func inspectObligations(
             summary: module.summary, file: path, sources: sources))
       }
     } catch let error as TlaProofError {
-      proofError(" tlapm ending abnormally with \(error.exception)")
+      proofError(" tlapm ending abnormally with \(error.exception)\n")
+      if options.toolbox {
+        let lastLocus = errorSettings.last?.locus
+        let locationText = lastLocus.map(getLocusText)
+        let message = errorSettings.reversed().map { "\($0.text)\n\n" }.joined()
+        let msg = "\(locationText.map { $0 + "\n\n" } ?? "")\(message)t tlapm"
+        _ = msg
+        if message.isEmpty {
+          toolboxMessage([
+            "type:error", "url:http://tla.msr-inria.inria.fr/bugs",
+            "msg:Oops, this seems to be a bug in TLAPM.\nPlease give feedback to developers.\n\n\n \(error.exception)\n",
+          ])
+        } else {
+          toolboxMessage([
+            "type:warning",
+            "msg:\(locationText.map { $0 + "\n\n" } ?? "")\(message)",
+          ])
+        }
+      }
       return 3
     }
   }
