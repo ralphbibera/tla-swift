@@ -46,6 +46,7 @@ final class Evaluator {
   }
   // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private var depth = 0
+  private var parameterizedOperatorDepth = 0
   var traceLevel: Int?
   var tracePrefix: [State]?
   var traceVariables: [Symbol]?
@@ -399,6 +400,8 @@ final class Evaluator {
       if let builtin = definition.builtin {
         return try builtin(builtinArguments(expression, context, state, next, control))
       }
+      if !definition.parameters.isEmpty { parameterizedOperatorDepth += 1 }
+      defer { if !definition.parameters.isEmpty { parameterizedOperatorDepth -= 1 } }
       return try evaluate(
         definition.body, bindParameters(definition, expression.arguments, context), state, next,
         control)
@@ -999,12 +1002,8 @@ final class Evaluator {
           throw EvaluationError(
             error.message + "\n\(arguments[0].location.description)")
         }
-        if error.isFingerprint {
-          if arguments[1].operation != .numeral {
-            error.isFingerprint = false
-          } else {
-            throw error.fingerprinted([arguments[0].location])
-          }
+        if parameterizedOperatorDepth == 0 {
+          throw error.fingerprinted([arguments[0].location])
         }
         throw error
       }
@@ -1225,7 +1224,13 @@ final class Evaluator {
           throw error.fingerprintSources.isEmpty
             ? error.fingerprinted([expression.arguments[0].location]) : error
         }
+        let leftIsTupleOrRecord: Bool = {
+          if case .record = left { return true }
+          if case .tuple = left { return true }
+          return false
+        }()
         if !error.isOverriddenCompare,
+          left.isEnumerable || right.isEnumerable || leftIsTupleOrRecord,
           error.message.hasPrefix("Attempted to compare")
             || error.message.hasPrefix("Attempted to check equality")
         {
@@ -1273,9 +1278,14 @@ final class Evaluator {
       if case .set(let set) = container, !set.isNormalized, set.elements.count > 1 {
         try? set.normalize()
       }
+      let catchesMembershipError: Bool = {
+        if case .record = container { return true }
+        if case .tuple = container { return true }
+        return container.isEnumerable
+      }()
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
-      } catch let error as EvaluationError where container.isEnumerable {
+      } catch let error as EvaluationError where catchesMembershipError {
         if case .filtered = container { throw error }
         if case .interval = container { throw error }
         if case .set = container, error.message.hasPrefix("Attempted to compare") { throw error }
