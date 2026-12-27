@@ -52,7 +52,8 @@ final class SanyGenerationTests: XCTestCase {
   func testDefEntryRejectsOneHeir() throws {
     let token = SyntaxToken(
       kind: .number, text: "1", spelling: nil, line: 1, column: 1, endColumn: 1)
-    let file = SourceFile(name: "M", source: "1", tokens: [token], lineOffsets: [0, 0])
+    let file = SourceFile(
+      name: "M", source: "1", characters: Array("1"), tokens: [token], lineOffsets: [0, 0])
     let expression = SyntaxExpression(
       kind: .number, location: SyntaxPoint(line: 1, column: 1))
     let errors = getDefEntryErrors(file, expression)
@@ -64,7 +65,7 @@ final class SanyGenerationTests: XCTestCase {
     let token = SyntaxToken(
       kind: .identifier, text: "x", spelling: nil, line: 1, column: 1, endColumn: 1)
     generation.file = SourceFile(
-      name: "M", source: "x", tokens: [token], lineOffsets: [0, 0])
+      name: "M", source: "x", characters: Array("x"), tokens: [token], lineOffsets: [0, 0])
     let body = SyntaxExpression(kind: .number, location: SyntaxPoint(line: 1, column: 1))
     let expression = SyntaxExpression(kind: .letIn, location: SyntaxPoint(line: 1, column: 1))
     expression.body = body
@@ -87,7 +88,7 @@ final class SanyGenerationTests: XCTestCase {
     let (generation, _) = generation()
     let token = SyntaxToken(kind: .number, text: "42", spelling: nil, line: 1, column: 1, endColumn: 2)
     generation.file = SourceFile(
-      name: "M", source: "42", tokens: [token], lineOffsets: [0, 0])
+      name: "M", source: "42", characters: Array("42"), tokens: [token], lineOffsets: [0, 0])
     let expression = SyntaxExpression(kind: .number, location: SyntaxPoint(line: 1, column: 1))
     expression.text = "42"
     expression.value = 42

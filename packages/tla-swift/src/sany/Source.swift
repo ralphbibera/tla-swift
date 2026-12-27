@@ -17,6 +17,7 @@ struct SourceRange {
 struct SourceFile {
   let name: String
   let source: String
+  let characters: [Character]
   let tokens: [SyntaxToken]
   let lineOffsets: [Int]
 }
@@ -41,7 +42,9 @@ func createSourceFile(
       lineOffsets.append(index + 1)
     }
   }
-  return SourceFile(name: name, source: source, tokens: tokens, lineOffsets: lineOffsets)
+  return SourceFile(
+    name: name, source: source, characters: characters, tokens: tokens,
+    lineOffsets: lineOffsets)
 }
 
 func isToken(_ file: SourceFile, _ index: Int, _ text: String) -> Bool {
@@ -149,7 +152,7 @@ private func sourceTabStop(_ column: Int) -> Int {
 }
 
 private func getOffset(_ file: SourceFile, _ line: Int, _ column: Int) -> Int {
-  let characters = Array(file.source)
+  let characters = file.characters
   var width = 0
   var offset = file.lineOffsets[min(line, file.lineOffsets.count - 1)]
   while offset < characters.count {
@@ -162,14 +165,14 @@ private func getOffset(_ file: SourceFile, _ line: Int, _ column: Int) -> Int {
 
 func getTokenSource(_ file: SourceFile, _ index: Int) -> String {
   let token = file.tokens[index]
-  let characters = Array(file.source)
+  let characters = file.characters
   let start = getOffset(file, token.line, token.column)
   let end = min(getOffset(file, token.line, token.endColumn) + 1, characters.count)
   return String(characters[start..<max(start, end)])
 }
 
 func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
-  let characters = Array(file.source)
+  let characters = file.characters
   let token = file.tokens[index]
   let previous = index > 0 ? file.tokens[index - 1] : nil
   let start =
@@ -178,8 +181,10 @@ func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
   let gap = Array(characters[min(start, end)..<end])
   var comments: [String] = []
   var offset = 0
-  func matches(_ text: String, at position: Int) -> Bool {
-    let prefix = Array(text)
+  let lineComment: [Character] = ["\\", "*"]
+  let blockOpen: [Character] = ["(", "*"]
+  let blockClose: [Character] = ["*", ")"]
+  func matches(_ prefix: [Character], at position: Int) -> Bool {
     guard position + prefix.count <= gap.count else { return false }
     for (index, character) in prefix.enumerated()
     where gap[position + index] != character {
@@ -188,19 +193,19 @@ func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
     return true
   }
   while offset < gap.count {
-    if matches("\\*", at: offset) {
+    if matches(lineComment, at: offset) {
       var lineEnd = offset
       while lineEnd < gap.count, gap[lineEnd] != "\n" { lineEnd += 1 }
       let end = lineEnd == gap.count ? gap.count : lineEnd + 1
       comments.append(String(gap[offset..<end]))
       offset = end
-    } else if matches("(*", at: offset) {
+    } else if matches(blockOpen, at: offset) {
       var depth = 1
       var segmentStart = offset
       var end = offset + 2
       while depth > 0 && end < gap.count {
-        let isOpen = matches("(*", at: end)
-        let isClose = matches("*)", at: end)
+        let isOpen = matches(blockOpen, at: end)
+        let isClose = matches(blockClose, at: end)
         if isOpen || isClose {
           depth += isOpen ? 1 : -1
           end += 2

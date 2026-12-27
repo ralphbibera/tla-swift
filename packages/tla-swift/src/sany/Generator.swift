@@ -249,7 +249,9 @@ func generateSanySpecification(
     for builtin in builtins.reversed() { addToContext(context, .opDef(builtin)) }
     let file =
       (try? createSourceFile(name: name, source: source.text))
-      ?? SourceFile(name: name, source: source.text, tokens: [], lineOffsets: [0, 0])
+      ?? SourceFile(
+        name: name, source: source.text, characters: Array(source.text), tokens: [],
+        lineOffsets: [0, 0])
     let module = generateModule(source.module, file, nil, [context])
     externalModules[name] = module
     if !messages.contains(where: { !$0.isWarning }) {
