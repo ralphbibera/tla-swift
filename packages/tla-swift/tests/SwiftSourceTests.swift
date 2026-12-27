@@ -3333,6 +3333,29 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("Invariant Bank_nonNegative is violated."), transcript)
   }
 
+  func testAsyncActorMethodWithReturnValueIsExported() throws {
+    let source = """
+      actor Cache {
+        var stored: Int = 0
+        var fetches: Int = 0
+        func load() async -> Int { return 2 }
+        func get() async -> Int {
+          if stored != 0 { return stored }
+          fetches += 1
+          let v = await load()
+          stored = v
+          return v
+        }
+      }
+      let cache = Cache()
+      /// @always
+      func once() -> Bool { return cache.fetches <= 1 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ActorValueReturn")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant once is violated."), transcript)
+  }
+
   func testAsyncCallLimitAndIsolationRefusal() throws {
     let source = """
       var inside: Int = 0

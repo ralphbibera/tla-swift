@@ -56,6 +56,7 @@ public struct CheckOptions {
   public var onPrint: (@Sendable (String) -> Void)?
   var outcome: CheckOutcome?
   var referenceTrace: SwiftReferenceTrace?
+  var swiftAsyncTrace: SwiftAsyncTrace?
 
   public init() {}
 }

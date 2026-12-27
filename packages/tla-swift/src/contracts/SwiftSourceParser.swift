@@ -233,6 +233,7 @@ struct SwiftSourceParser {
   private var declaredTypeNames: Set<String> = []
   private var extraFunctions: [SwiftSourceFunction] = []
   private var sawMainActor = false
+  private var mainActorToken: SwiftSourceToken?
   private var nestedStructs: [SwiftSourceStruct] = []
   private var nestedEnums: [SwiftSourceEnum] = []
   private var nestedClasses: [SwiftSourceClass] = []
@@ -321,6 +322,7 @@ struct SwiftSourceParser {
         }
         if name == "MainActor" {
           sawMainActor = true
+          mainActorToken = attribute
           advance()
           if matchSymbol("(") {
             var depth = 1
@@ -423,6 +425,7 @@ struct SwiftSourceParser {
         continue
       }
       sawMainActor = false
+      mainActorToken = nil
       let isPrivate = try skipDeclarationPrefix()
       let isMainActor = sawMainActor
       guard case .identifier(let keyword) = current.kind else {
@@ -454,6 +457,9 @@ struct SwiftSourceParser {
             at: current)
         }
       case "func":
+        if isMainActor {
+          throw error("attribute @MainActor is not supported", at: mainActorToken ?? current)
+        }
         let tag = try consumePendingTags()
         let function = try parseFunction(
           tag: tag, isPrivate: isPrivate, isMainActor: isMainActor)

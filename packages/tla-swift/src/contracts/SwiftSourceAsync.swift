@@ -19,6 +19,7 @@ private final class AsyncCFGBuilder {
     let callee: String
     let arguments: [SwiftSourceCallArgument]
     let resultLocal: String?
+    let line: Int
   }
 
   var blocks: [Block] = []
@@ -194,7 +195,8 @@ private final class AsyncCFGBuilder {
           line: line, column: column)
       }
     }
-    return AwaitCall(callee: resolved, arguments: mapped, resultLocal: resultLocal)
+    return AwaitCall(
+      callee: resolved, arguments: mapped, resultLocal: resultLocal, line: line)
   }
 
   func compileSequence(
@@ -469,7 +471,8 @@ private func asyncInt(_ value: Int) -> SwiftSourceExpr {
 
 enum SwiftSourceAsync {
   static func lower(
-    _ program: SwiftSourceProgram, notes: inout [String], maxCalls: Int = 2
+    _ program: SwiftSourceProgram, notes: inout [String], maxCalls: Int = 2,
+    trace: inout SwiftAsyncTrace?
   ) throws -> SwiftSourceProgram {
     let asyncFunctions = program.functions.filter(\.isAsync)
     guard !asyncFunctions.isEmpty else { return program }
@@ -486,6 +489,9 @@ enum SwiftSourceAsync {
     var generatedVariables: [SwiftSourceStateVariable] = []
     var generatedFunctions: [SwiftSourceFunction] = []
     var replacedNames = Set<String>()
+    var traceFrames: [SwiftAsyncTrace.Frame] = []
+    var actionLabels: [String: String] = [:]
+    var displayNames: [String: String] = [:]
     if !asyncFunctions.isEmpty {
       notes.append(
         "TLA-swift checked for at most \(maxCalls) calls of each async function at the same time")
@@ -529,6 +535,12 @@ enum SwiftSourceAsync {
             line: function.line, column: function.column)
         }
       }
+      displayNames[function.name] = {
+        guard let ownerPrefix, function.name.hasPrefix(ownerPrefix + "_") else {
+          return function.name
+        }
+        return String(function.name.dropFirst(ownerPrefix.count + 1))
+      }()
       let builder = AsyncCFGBuilder(
         localNames: localNames, functions: functionsByName, asyncNames: asyncNames,
         ownerPrefix: ownerPrefix)
@@ -607,32 +619,12 @@ enum SwiftSourceAsync {
           SwiftSourceStateVariable(
             name: frameVarName, isMutable: true, declaredType: .named(frameTypeName),
             initial: .record(fields), line: function.line, column: function.column))
-      }
-      if !function.isPrivate {
-        for slot in 0..<maxCalls {
-          let frame = frameVariables[slot]
-          var body: [SwiftSourceStatement] = [
-            .guardCondition(
-              .binary("==", field(frame, "state"), .integer(0)), line: function.line,
-              column: function.column)
-          ]
-          body.append(assignField(frame, "state", .integer(1), function))
-          body.append(assignField(frame, "pc", asyncInt(entryBlock), function))
-          body.append(assignField(frame, "parent", .integer(0), function))
-          body.append(assignField(frame, "calleeSlot", .integer(0), function))
-          body.append(assignField(frame, "threw", .boolean(false), function))
-          for parameter in function.parameters {
-            body.append(
-              assignField(
-                frame, "v_\(parameter.name)", .variable(parameter.name), function))
-          }
-          generatedFunctions.append(
-            SwiftSourceFunction(
-              name: "async_\(safeName)_start_\(slot)", genericParameters: [],
-              genericConstraints: [:], parameters: function.parameters, returnType: nil,
-              body: body, tag: nil, isPrivate: false, line: function.line,
-              column: function.column))
-        }
+        traceFrames.append(
+          SwiftAsyncTrace.Frame(
+            variable: frameVarName,
+            displayName: displayNames[function.name] ?? function.name,
+            callNumber: slot + 1,
+            locals: functionLocalTypes.keys.sorted().map { ("v_\($0)", $0) }))
       }
       for slot in 0..<maxCalls {
         let frame = frameVariables[slot]
@@ -721,10 +713,39 @@ enum SwiftSourceAsync {
           }
         }
         var entryBody = try emitPath(entryBlock, [])
+        let displayName = displayNames[function.name] ?? function.name
+        if !function.isPrivate {
+          let startName = "async_\(safeName)_start_\(slot)"
+          var setup: [SwiftSourceStatement] = []
+          setup.append(assignField(frame, "state", .integer(1), function))
+          setup.append(assignField(frame, "pc", asyncInt(entryBlock), function))
+          setup.append(assignField(frame, "parent", .integer(0), function))
+          setup.append(assignField(frame, "calleeSlot", .integer(0), function))
+          setup.append(assignField(frame, "threw", .boolean(false), function))
+          for parameter in function.parameters {
+            setup.append(
+              assignField(frame, "v_\(parameter.name)", .variable(parameter.name), function))
+          }
+          let startGuards = [SwiftSourceExpr.binary("==", field(frame, "state"), .integer(0))]
+            + actionGuards
+          let combined = startGuards.dropFirst().reduce(startGuards[0]) {
+            .binary("&&", $0, $1)
+          }
+          generatedFunctions.append(
+            SwiftSourceFunction(
+              name: startName, genericParameters: [], genericConstraints: [:],
+              parameters: function.parameters, returnType: nil,
+              body: [SwiftSourceStatement.guardCondition(
+                combined, line: function.line, column: function.column)] + setup + entryBody,
+              tag: nil, isPrivate: false, line: function.line, column: function.column))
+          actionLabels[startName] = "\(displayName) (call \(slot + 1)) starts"
+        }
+        let entryName = "async_\(safeName)_\(slot)_entry"
         generatedFunctions.append(
           makeAction(
-            name: "async_\(safeName)_\(slot)_entry", frame: frame, blockIndex: entryBlock,
+            name: entryName, frame: frame, blockIndex: entryBlock,
             extraGuards: actionGuards, body: entryBody, function: function))
+        actionLabels[entryName] = "\(displayName) (call \(slot + 1)) starts"
         for (blockIndex, block) in builder.blocks.enumerated() {
           guard case .awaitResume(let call, let nextBlock) = block.terminator else { continue }
           let calleeSlot = slot
@@ -754,14 +775,18 @@ enum SwiftSourceAsync {
             .binary("==", field(calleeFrame, "state"), .integer(2)),
             .binary("==", field(frame, "calleeSlot"), asyncInt(calleeSlot)),
           ] + actionGuards
+          let waitName = "async_\(safeName)_\(slot)_wait_\(blockIndex)"
           generatedFunctions.append(
             makeAction(
-              name: "async_\(safeName)_\(slot)_wait_\(blockIndex)", frame: frame,
+              name: waitName, frame: frame,
               blockIndex: blockIndex, extraGuards: guards, body: body, function: function))
+          actionLabels[waitName] =
+            "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues after the await in line \(call.line)"
         }
       }
     }
     let remainingFunctions = program.functions.filter { !replacedNames.contains($0.name) }
+    trace = SwiftAsyncTrace(frames: traceFrames, actionLabels: actionLabels)
     return SwiftSourceProgram(
       variables: program.variables + generatedVariables,
       functions: remainingFunctions + generatedFunctions,
@@ -1143,6 +1168,11 @@ enum SwiftSourceAsync {
   ) throws -> [String: SwiftSourceType] {
     var types: [String: SwiftSourceType] = [:]
     for parameter in function.parameters { types[parameter.name] = parameter.type }
+    let ownerPrefix: String? = {
+      guard let separator = function.name.firstIndex(of: "_") else { return nil }
+      let prefix = String(function.name[..<separator])
+      return functionsByName.keys.contains(where: { $0.hasPrefix(prefix + "_") }) ? prefix : nil
+    }()
     func infer(_ expression: SwiftSourceExpr, locals: [String: SwiftSourceType]) throws
       -> SwiftSourceType?
     {
@@ -1157,6 +1187,11 @@ enum SwiftSourceAsync {
           if name == "_" { continue }
           if let declaredType {
             types[name] = declaredType
+          } else if case .awaitExpression(.call(let callee, _)) = value,
+            let ownerPrefix, functionsByName[callee] == nil,
+            let calleeFunction = functionsByName["\(ownerPrefix)_\(callee)"]
+          {
+            types[name] = calleeFunction.returnType
           } else if let inferred = try infer(value, locals: types) {
             types[name] = inferred
           } else {

@@ -715,6 +715,7 @@ public struct Contract {
   public var checksDeadlock: Bool
   public let referenceModel: ContractReferenceModel?
   var referenceTrace: SwiftReferenceTrace?
+  var swiftAsyncTrace: SwiftAsyncTrace?
 
   public init(
     name: String, initial: [String: ContractExpression], initialDomains: [String: String] = [:],
@@ -1146,6 +1147,7 @@ public struct Contract {
     let output = try translate()
     var options = options
     options.referenceTrace = referenceTrace
+    options.swiftAsyncTrace = swiftAsyncTrace
     if classLimitNames.isEmpty {
       return ModelChecker.run(module: name, config: output.config, options: options, reporter: reporter) {
         $0 == name ? output.module : externalModules[$0]

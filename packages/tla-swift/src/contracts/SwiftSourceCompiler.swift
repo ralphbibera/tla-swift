@@ -418,7 +418,9 @@ public enum SwiftSourceCompiler {
           name: instanceName, isMutable: true, declaredType: .named(declaration.name),
           initial: .record(entries), line: declaration.line, column: declaration.column))
       for method in declaration.methods {
-        guard method.returnType == nil || method.returnType == .bool else { continue }
+        guard method.returnType == nil || method.returnType == .bool || method.isAsync else {
+          continue
+        }
         if method.returnType == .bool && !method.parameters.isEmpty { continue }
         let fields = Set(declaration.fields.map(\.name))
         let qualified = qualifyingClassMembers(
@@ -447,7 +449,9 @@ public enum SwiftSourceCompiler {
       let fields = Set(declaration.fields.map(\.name))
       let methods = Set(declaration.methods.map(\.name))
       for method in declaration.methods {
-        guard method.returnType == nil || method.returnType == .bool else { continue }
+        guard method.returnType == nil || method.returnType == .bool || method.isAsync else {
+          continue
+        }
         if method.returnType == .bool && !method.parameters.isEmpty { continue }
         let qualified = qualifyingClassMembers(method.body, fields: fields, methods: methods)
         effectiveFunctions.append(
@@ -460,12 +464,13 @@ public enum SwiftSourceCompiler {
       }
     }
     var asyncNotes: [String] = []
+    var asyncTrace: SwiftAsyncTrace? = nil
     let parsedBase = SwiftSourceProgram(
       variables: effectiveVariables, functions: effectiveFunctions,
       enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
       protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
     let baseProgram = try SwiftSourceAsync.lower(
-      parsedBase, notes: &asyncNotes, maxCalls: max(1, calls))
+      parsedBase, notes: &asyncNotes, maxCalls: max(1, calls), trace: &asyncTrace)
     structMap = Dictionary(uniqueKeysWithValues: baseProgram.structs.map { ($0.name, $0) })
     let referencePlan = try SwiftReferenceModel.plan(
       for: baseProgram, classes: classMap, structs: structMap)
@@ -1219,9 +1224,10 @@ public enum SwiftSourceCompiler {
       let heapNames = Set(heapVariables.values)
       return SwiftReferenceTrace(
         variables: program.variables.compactMap { variable in
-          guard !heapNames.contains(variable.name), let type = stateTypes[variable.name] else {
-            return nil
-          }
+          guard !heapNames.contains(variable.name),
+            !variable.name.hasPrefix("asyncFrame_"),
+            let type = stateTypes[variable.name]
+          else { return nil }
           return SwiftReferenceTrace.Variable(name: variable.name, type: type)
         },
         heapVariables: heapVariables, classes: Set(classMap.keys), structs: structMap)
@@ -1238,6 +1244,7 @@ public enum SwiftSourceCompiler {
       definitions: loopBuilder.definitions, checksDeadlock: false,
       referenceModel: referenceModel)
     contract.referenceTrace = referenceTrace
+    contract.swiftAsyncTrace = asyncTrace
     return contract
   }
 
