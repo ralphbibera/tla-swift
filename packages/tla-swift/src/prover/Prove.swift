@@ -669,11 +669,11 @@ func getErrorReport(
   if let proverError = error as? TlaProverError {
     return getUnprovedReport(obligation, .failed, proverError.message)
   }
-  if let proofError = error as? TlaProofError {
-    onWarning(ObligationWarning(text: proofError.message, channel: .toolbox, locus: obligation.locus))
-    return getUnprovedReport(obligation, .failed, proofError.message)
+  if let bugError = error as? TlapmBugError {
+    onWarning(ObligationWarning(text: bugError.message, channel: .toolbox, locus: obligation.locus))
+    return getUnprovedReport(obligation, .failed, bugError.message)
   }
-  return getUnprovedReport(obligation, .failed, String(describing: error))
+  throw error
 }
 
 func proveObligations(

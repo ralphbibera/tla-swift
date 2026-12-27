@@ -33,6 +33,17 @@ final class ProveTests: XCTestCase {
     XCTAssertEqual(warnings.count, 1)
   }
 
+  func testFatalProofErrorPropagates() throws {
+    let input = try obligation(prover: "smt", timeLimitMs: 1000)
+    var warnings: [ObligationWarning] = []
+    XCTAssertThrowsError(
+      try getErrorReport(input.0, TlaProofError("Invalid number of arguments")) { warnings.append($0) }
+    ) { error in
+      XCTAssertTrue("\(error)".contains("Invalid number of arguments"), "\(error)")
+    }
+    XCTAssertTrue(warnings.isEmpty)
+  }
+
   func testMissingSolverEndsUnsupported() async throws {
     let input = try obligation(prover: "z3", timeLimitMs: 1000)
     let path = ProcessInfo.processInfo.environment["PATH"]
