@@ -835,14 +835,21 @@ final class Specification {
       postconditions.append(definition)
     }
     if let next {
-      if next.expression.operation == .numeral || next.expression.operation == .string {
+      let relationFailure = next.expression.operation == .numeral
+        || next.expression.operation == .string
+        || (next.expression.operation == .apply && next.expression.symbol?.kind == .variable
+          && next.expression.arguments.isEmpty)
+      if relationFailure {
+        let found =
+          next.expression.operation == .apply
+          ? next.expression.location.description : next.expression.text
         let message = """
           TLC threw an unexpected exception.
           This was probably caused by an error in the spec or model.
           See the User Output or TLC Console for clues to what happened.
           The exception was a java.lang.RuntimeException
           : The next state relation is not a boolean expression.
-          \(next.expression.text)
+          \(found)
           """
         throw ConfigError(Code.general, message)
       }
