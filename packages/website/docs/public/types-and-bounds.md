@@ -74,7 +74,8 @@ Running `.build/debug/tla DomainsFrame.swift -frame` prints:
 
 ```text
 ---- MODULE DomainsFrame ----
-EXTENDS Integers, Sequences, FiniteSets
+EXTENDS Integers, Sequences, FiniteSets, TLC, SequencesExt
+CONSTANTS Null
 
 VARIABLES seen
 
@@ -89,15 +90,58 @@ TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b
 
 takeBoolean(value) == TRUE /\ seen' = 1
 
+takeBooleanStep == \E value \in BOOLEAN : takeBoolean(value)
+
 takeInt(value) == TRUE /\ seen' = 2
+
+takeIntStep == \E value \in -3..3 : takeInt(value)
 
 Next == (\E value \in BOOLEAN : takeBoolean(value)) \/ (\E value_2 \in -3..3 : takeInt(value_2))
 
 ====
 
+CONSTANT Null = Null
 INIT Init
 NEXT Next
 CHECK_DEADLOCK FALSE
+Parsing file /DomainsFrame.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module DomainsFrame
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module DomainsFrame
+Starting... (<time>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <time>.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.1E-18
+28 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at <time>
 ```
 
 The `BOOLEAN` and `-3..3` bounds are the values listed in the table above. A `var flags: [Bool]` without a value gives 15 initial states, one for each `Bool` array up to length 3, and a `var slot: Int` without a value gives 7.
@@ -123,18 +167,49 @@ func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 Running `.build/debug/tla Wide.swift`, the run now fails in one step:
 
 ```text
+Parsing file /Wide.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module Wide
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module Wide
+Starting... (<time>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ alice = 1
 /\ bob = 1
+/\ alice = 1
 
-State 2: <transfer(-3) line 15, col 21 to line 15, col 93 of module Wide>
-/\ alice = 4
+State 2: <transfer(-3) line 16, col 21 to line 16, col 93 of module Wide>
 /\ bob = -2
+/\ alice = 4
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.
+Finished in 00s at <time>
 ```
 
 A transfer of -3 takes 3 from bob instead of giving to him. The guard doesn't stop it, because 1 is not less than -3. The run exits with status 12 because `noOverdraft` is false, not because of the `Int` list: the state variable itself is allowed to hold 4 and -2. A `Bool` parameter never allows this case.

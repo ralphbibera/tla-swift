@@ -34,7 +34,7 @@ dependencies: [
 ]
 ```
 
-The package exports the `TLA` library: `ModelChecker`, `SwiftSourceCompiler` and the contract types. [API](/api) documents each one.
+The package exports the `TLA` library: `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`, with the lower-level `ModelChecker`, `SwiftSourceCompiler` and contract types still available. [API](/api) documents each one.
 
 ```swift
 import TLA
@@ -42,7 +42,7 @@ import TLA
 
 ## Which Swift version you need
 
-The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It has no external dependencies. It was built and tested here with Swift 6.0.3 on Ubuntu 24.04.
+The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It has no external dependencies. It was built and tested here with Swift 6.0.3 and Swift 6.3.3 on Ubuntu 24.04.
 
 ## Confirm the version
 

@@ -176,18 +176,49 @@ func keepsTotal() -> Bool { return alice + bob == 4 }
 Running `.build/debug/tla bank2.swift` gives:
 
 ```text
+Parsing file /bank2.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module bank2
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module bank2
+Starting... (<time>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant keepsTotal is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
+/\ bob = 2
 /\ alice = 2
-/\ bob = 2
 
-State 2: <transfer line 15, col 13 to line 15, col 67 of module bank2>
-/\ alice = 1
+State 2: <transfer line 16, col 13 to line 16, col 67 of module bank2>
 /\ bob = 2
+/\ alice = 1
 
 2 states generated, 2 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 2.
+Finished in 00s at <time>
 ```
 
 The same holds for a separate model. A pass covers the model you ran and nothing beyond it.

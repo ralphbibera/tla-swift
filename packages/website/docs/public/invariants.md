@@ -44,13 +44,13 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 15, col 14 to line 15, col 41 of module counter>
+State 2: <increment line 16, col 14 to line 16, col 41 of module counter>
 count = 1
 
-State 3: <increment line 15, col 14 to line 15, col 41 of module counter>
+State 3: <increment line 16, col 14 to line 16, col 41 of module counter>
 count = 2
 
-State 4: <increment line 15, col 14 to line 15, col 41 of module counter>
+State 4: <increment line 16, col 14 to line 16, col 41 of module counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.
@@ -152,10 +152,10 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 balance = 2
 
-State 2: <withdraw(1) line 15, col 21 to line 15, col 86 of module bank>
+State 2: <withdraw(1) line 16, col 21 to line 16, col 86 of module bank>
 balance = 1
 
-State 3: <withdraw(2) line 15, col 21 to line 15, col 86 of module bank>
+State 3: <withdraw(2) line 16, col 21 to line 16, col 86 of module bank>
 balance = -1
 ```
 
@@ -184,6 +184,25 @@ func safe() -> Bool { return balance >= 0 }
 ```
 
 Running `.build/debug/tla catch.swift` reports no error and finds 2 distinct states, including the state where `caught` is `true` and `balance` is 1. Change the invariant to `balance >= 2` and the run fails with that state in the trace.
+
+When an `if` has a throw in one branch, statements after the `if` compile only for the branch that did not throw. Save this as `branch.swift`:
+
+```swift
+var count: Int = 0
+
+func step() {
+  if count > 0 { return }
+  if count == 0 {
+    count = 1
+    throw Error.zero
+  }
+  count += 1
+}
+
+func atMostOne() -> Bool { return count <= 1 }
+```
+
+Running `.build/debug/tla branch.swift` passes: the throw leaves `count = 1` and skips the `count += 1`. Change the invariant to `count == 0` and it fails with `count = 1` in the trace.
 
 ## Write the invariant first
 

@@ -1,4 +1,4 @@
-# Checking TLA+ files
+# Checking a TLA+ spec
 
 The same `tla` command checks a TLA+ module with a TLC configuration file. This page writes a small module, checks it, breaks its invariant, and reaches a deadlock.
 
@@ -25,7 +25,7 @@ NEXT Next
 
 The module name must match the file name. The configuration names the initial-state predicate and the next-state relation.
 
-## Run a passing check
+## Run a check that passes
 
 ```sh
 .build/debug/tla Lamp.tla
@@ -64,7 +64,7 @@ Without `EXTENDS Naturals`, using `<` fails with status 150:
 ```text
 Semantic errors:
 
-line 4, col 9 to line 4, col 13 of module Halt
+line 5, col 9 to line 5, col 13 of module Halt
 
 Unknown operator: `<`.
 ```
@@ -109,7 +109,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 lamp = "off"
 
-State 2: <Next line 5, col 6 to line 5, col 33 of module LampBad>
+State 2: <Next line 6, col 6 to line 6, col 33 of module LampBad>
 lamp = "on"
 
 2 states generated, 2 distinct states found, 0 states left on queue.
@@ -135,10 +135,10 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 x = 0
 
-State 2: <Next line 5, col 9 to line 5, col 27 of module Halt>
+State 2: <Next line 6, col 9 to line 6, col 27 of module Halt>
 x = 1
 
-State 3: <Next line 5, col 9 to line 5, col 27 of module Halt>
+State 3: <Next line 6, col 9 to line 6, col 27 of module Halt>
 x = 2
 
 3 states generated, 3 distinct states found, 0 states left on queue.

@@ -1,42 +1,49 @@
 # Benchmarks
 
-This page reports the checked-in measurement of the checker's speed. The numbers come from the project's macOS measurement report, on a cyclic 3D counter spec with 195,112 distinct states and the invariant `Bounded`. The machine was a MacBook running macOS on arm64 with Swift 6.4.2.
+This page reports the timings and conformance results measured in the TLAS-25 report. All times are wall time, median of five runs, release build, single worker, on a 4-vCPU (2 physical core) Linux cloud box.
 
-## The measured spec
+## Commits measured
 
-| Spec | Distinct states | Before | After FP64 table cache | After string fixes |
-| --- | ---: | ---: | ---: | ---: |
-| Cyclic 3D counter (`Counter3D.tla`) | 195,112 | 1.47 s | 1.06 s | 0.70 s |
+The timings cover these commits on main:
 
-The columns are progressive runs of the same spec:
+- `c37bd69` `perf(evaluation): evaluate pure integer and boolean expressions through compiled fast nodes`
+- `e3a837d` `perf(evaluation): resolve parameterless definitions in the fast path`
+- `dabea34` `perf(evaluation): bind operator parameters to fast-path slots`
+- `6dfbc45` `perf(evaluation): hold the session per search and drop per-value locks`
+- `ab07928` `perf(checker): solve linear pure next-state relations with compiled branches`
 
-- **Before**: the first run, at 1.47 s real (1.34 s user).
-- **After FP64 table cache**: the per-polynomial fingerprint tables are cached once instead of rebuilt per fingerprint, at 1.06 s.
-- **After string fixes**: eager string work in the solver is avoided, at 0.70 s real (0.67 s user).
+## Timings
 
-The report notes that timings vary with load from other workers on the machine.
+| Model | Generated / distinct | Baseline `41b7e0d` | After session/locks | After compiled Next | TLC | tla-ts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Counter3D | 195,113 / 195,112 | 8.204 s | 0.980 s | 0.546 s | 0.691 s | 0.284 s |
+| TwoPhase | 83,689 / 21,073 | 9.075 s | 1.794 s | 1.839 s | 0.954 s | 0.351 s |
+| ChooseFns | 279,937 / 46,656 | 10.913 s | 2.524 s | 2.382 s | 0.901 s | 0.329 s |
+| InlineMC | 750,020 / 36,990 | 17.531 s | | 3.5–3.65 s | 1.373 s | 0.323 s |
 
-No multi-worker timing has been measured. The checker accepts `-workers`, but this page makes no speedup claim for it.
+The intermediate measurements in the report also list a first baseline of 8.204 s for Counter3D and a final 0.546 s after the compiled next-state solver. Only the measured numbers above are published here.
 
-## Replay results
+## Conformance
 
-The same macOS report replayed recorded TLC output on three folders, limiting each to 300 contexts:
+With `TLA_VERIFY_FAST=1` enabled, the report recorded:
 
-| Folder | Passed | Failed |
-| --- | ---: | ---: |
-| `expressions` | 274 | 26 |
-| `checker` | 218 | 82 |
-| `standard` | 228 | 72 |
+| Corpus | Passed / reported |
+| --- | ---: |
+| checker | 300 / 300 |
+| expressions | 299 / 1 |
+| standard | 300 / 300 |
+| generated/state_space | 3945 / 55 |
+| temporal | 765 / 108 |
 
-The `expressions` count matched the Linux run, and no case passed on Linux and failed on macOS in these folders.
+The single expressions failure is the pre-existing `nat_with_string_set_incomparable` case.
 
 ## What the numbers measure
 
-Each speed number is wall time from the shell's `time` output. The report does not say whether it used a debug or release build, and it does not time a comparison against TLC. It gives the count of distinct states with the time so the same search can be compared.
+Each timing is wall-clock time from a release build on the Linux cloud box with a single worker. The report gives the count of generated and distinct states with each time so the same search can be compared.
 
 ## Rerun the benchmarks
 
-The repository has no benchmark script and does not include the counter spec used above. To time a spec of your own, build the checker and time one run:
+The repository has no benchmark script and does not include the models used above. To time a spec of your own, build the checker in release mode and time one run:
 
 ```shell
 swift build -c release

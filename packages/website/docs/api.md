@@ -2,7 +2,7 @@
 
 The `TLA` library exports six functions: `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`. This page lists their options and result types, with a runnable program for each.
 
-## A program that compiles and checks
+## A script that compiles and checks
 
 Add the package to a project as [Installation](/installation) shows, and make this an executable target that imports `TLA`:
 
@@ -78,9 +78,14 @@ CHECK_DEADLOCK FALSE
 ```
 
 ```text
-Starting... (2026-12-27 02:37:02)
+Parsing file /Counter.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Counter
+Linting of module Counter
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-27 02:37:02.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant Small is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -97,6 +102,7 @@ count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 4.
+Finished in 00s at <time>
 ```
 
 ## `compile`
@@ -109,7 +115,7 @@ The depth of the complete state graph search is 4.
 | `fileName` | The path of the file. A `.swift` suffix compiles it as Swift; any other suffix is TLA+ |
 | `config` | The TLC configuration for a TLA+ module or an override for a Swift file |
 
-`compile` throws `TlaSyntaxError` for a malformed module, `TlaConfigError` for a malformed configuration, and `TlaUnsupportedError` for a TypeScript or JavaScript file. It does not throw for semantic errors the checker finds later.
+`compile` throws `TlaSyntaxError` for a malformed module, `TlaConfigError` for a malformed configuration, and `TlaUnsupportedError` for a source file that is neither Swift nor TLA+. It does not throw for semantic errors the checker finds later.
 
 | `CompiledSpec` field | Description |
 | --- | --- |
@@ -176,7 +182,7 @@ A state value is a `TlaValue`; `TLA.formatValue(_:)` turns it into TLA+ text.
 
 ## `prove`
 
-`TLA.prove` checks the proofs of a TLA+ module and returns a `ProveResult`. It runs the provers installed on your machine, and [Proving TLA+ and TypeScript](/docs/proving) shows how to install them.
+`TLA.prove` checks the proofs of a TLA+ module and returns a `ProveResult`. It runs the provers installed on your machine, and [Proving TLA+](/proving) shows how to install them.
 
 ```swift
 let result = try TLA.prove(spec)
@@ -202,7 +208,7 @@ A `ProveResult` has three fields: `obligations`, `missingProofCount` and `omitte
 | `failed` | `reason` |
 | `unsupported` | `reason` |
 
-[Proving TLA+ and TypeScript](/docs/proving) shows each status on a real module.
+[Proving TLA+](/proving) shows each status on a real module.
 
 ## `parseModule` and `parseConfig`
 

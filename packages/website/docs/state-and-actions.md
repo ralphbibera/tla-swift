@@ -194,12 +194,7 @@ func advance() {
 func atMostTwo() -> Bool { return counter.count <= 2 }
 ```
 
-Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12. A protocol used as a type, such as `item: any Counted`, is refused instead:
-
-```text
-Error: ProtocolAny.swift:7:20: protocol existentials ('any Counted') are not supported; use a concrete type
-```
-
+Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct states. With `if self.count < 3` and `atMostTwo` changed to `counter.count <= 1`, the run fails at `counter = [count |-> 2]` with exit status 12. 
 ## Non-escaping closures
 
 Closures passed inline to `map`, `filter`, `reduce`, `contains(where:)`, `allSatisfy`, `first(where:)` and `sorted(by:)` on arrays, sets and dictionaries compile inline. Save this as `Closures.swift`:
@@ -222,12 +217,7 @@ func checks() -> Bool {
 }
 ```
 
-Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. An escaping closure, such as one stored in a local and passed later, is refused:
-
-```text
-Error: Escape.swift:4:7: escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:) or sorted(by:)
-```
-
+Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. 
 ## Local variables and bounded loops
 
 Locals are not state. A `var` local can be reassigned. A `for` loop whose bounds are constant is unrolled into one step per iteration; loops over runtime ranges and arrays use a recursive operator that returns the updated locals and assigns state once at the end of the action:
@@ -324,22 +314,53 @@ func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 Running `.build/debug/tla BankBad.swift`, the run fails:
 
 ```text
+Parsing file /BankBad.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module BankBad
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module BankBad
+Starting... (<time>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant noOverdraft is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ alice = 1
 /\ bob = 1
+/\ alice = 1
 
-State 2: <transfer(FALSE) line 15, col 22 to line 15, col 137 of module BankBad>
-/\ alice = 0
+State 2: <transfer(FALSE) line 16, col 22 to line 16, col 137 of module BankBad>
 /\ bob = 2
+/\ alice = 0
 
-State 3: <transfer(FALSE) line 15, col 22 to line 15, col 137 of module BankBad>
-/\ alice = -1
+State 3: <transfer(FALSE) line 16, col 22 to line 16, col 137 of module BankBad>
 /\ bob = 3
+/\ alice = -1
 
 4 states generated, 4 distinct states found, 1 states left on queue.
 The depth of the complete state graph search is 3.
+Finished in 00s at <time>
 ```
 
 Without the guard, alice sends the same coin twice from a balance of 1. Each state names the call that produced it, with its argument.
@@ -368,7 +389,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <start line 15, col 10 to line 15, col 48 of module Deadlock2>
+State 2: <start line 16, col 10 to line 16, col 48 of module Deadlock2>
 count = 1
 
 2 states generated, 2 distinct states found, 0 states left on queue.

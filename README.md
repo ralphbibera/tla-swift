@@ -67,9 +67,9 @@ Pass a Swift file or a TLA+ spec:
 .build/debug/tla Counter.tla
 ```
 
-For a TLA+ spec, TLA-swift reads `Counter.cfg` from the same folder and takes TLC's options. Proving with `tla tlapm` is not supported yet. [Proving](https://ralphbibera.github.io/tla-swift/proving) shows the status.
+For a TLA+ spec, TLA-swift reads `Counter.cfg` from the same folder and takes TLC's options. `tla tlapm` checks proofs with an installed TLAPS. [Proving](https://ralphbibera.github.io/tla-swift/proving) shows the status.
 
-A Swift model is one file. Separate model files and imports are not supported yet.
+Separate model files and imports are covered in [Separate models](https://ralphbibera.github.io/tla-swift/separate-models).
 
 ## Docs
 
@@ -81,7 +81,7 @@ The [docs](https://ralphbibera.github.io/tla-swift/) cover everything TLA-swift 
 - [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds) lists the values each type takes
 - [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties) covers tags such as `@always` and `@fair`
 - [CLI reference](https://ralphbibera.github.io/tla-swift/cli) lists every option and exit status
-- [API reference](https://ralphbibera.github.io/tla-swift/api) covers `ModelChecker` and `SwiftSourceCompiler`
+- [API reference](https://ralphbibera.github.io/tla-swift/api) covers `TLA.compile`, `TLA.check`, `TLA.prove` and the result types
 - [Errors](https://ralphbibera.github.io/tla-swift/errors) lists the errors the command reports
 
 ## Benchmarks
@@ -90,7 +90,7 @@ Benchmarks are not published yet. The port is still widening its Swift language 
 
 ## Development
 
-The toolchain needs Swift 6. The package uses `swift-tools-version: 6.0` and was built with Swift 6.0.3 on Ubuntu 24.04. On a machine with one CPU and little memory, `-j 1` is a safer build flag.
+The toolchain needs Swift 6. The package uses `swift-tools-version: 6.0` and was built with Swift 6.0.3 and Swift 6.3.3 on Ubuntu 24.04. On a machine with one CPU and little memory, `-j 1` is a safer build flag.
 
 ```shell
 swift build -j 2

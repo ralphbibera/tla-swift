@@ -71,58 +71,86 @@ The `read` and `write` functions are the actions. The early `return` lines say w
 ```
 
 ```text
-Starting... (2026-12-26 22:59:37)
+Parsing file /Deposit.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module Deposit
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module Deposit
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 22:59:37.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant countsEveryDeposit is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ balance = 0
-/\ rightPending = FALSE
-/\ leftPending = FALSE
 /\ leftSeen = -1
-/\ rightSeen = -1
 /\ leftDone = FALSE
-/\ rightDone = FALSE
-
-State 2: <readLeft line 15, col 13 to line 15, col 201 of module Deposit>
-/\ balance = 0
-/\ rightPending = FALSE
-/\ leftPending = TRUE
-/\ leftSeen = 0
-/\ rightSeen = -1
-/\ leftDone = FALSE
-/\ rightDone = FALSE
-
-State 3: <readRight line 17, col 14 to line 17, col 204 of module Deposit>
-/\ balance = 0
-/\ rightPending = TRUE
-/\ leftPending = TRUE
-/\ leftSeen = 0
-/\ rightSeen = 0
-/\ leftDone = FALSE
-/\ rightDone = FALSE
-
-State 4: <writeLeft line 19, col 14 to line 19, col 197 of module Deposit>
-/\ balance = 1
-/\ rightPending = TRUE
 /\ leftPending = FALSE
-/\ leftSeen = 0
-/\ rightSeen = 0
-/\ leftDone = TRUE
-/\ rightDone = FALSE
-
-State 5: <writeRight line 21, col 15 to line 21, col 200 of module Deposit>
-/\ balance = 1
 /\ rightPending = FALSE
-/\ leftPending = FALSE
+/\ rightSeen = -1
+/\ rightDone = FALSE
+/\ balance = 0
+
+State 2: <readLeft line 16, col 13 to line 16, col 201 of module Deposit>
 /\ leftSeen = 0
+/\ leftDone = FALSE
+/\ leftPending = TRUE
+/\ rightPending = FALSE
+/\ rightSeen = -1
+/\ rightDone = FALSE
+/\ balance = 0
+
+State 3: <readRight line 18, col 14 to line 18, col 204 of module Deposit>
+/\ leftSeen = 0
+/\ leftDone = FALSE
+/\ leftPending = TRUE
+/\ rightPending = TRUE
 /\ rightSeen = 0
+/\ rightDone = FALSE
+/\ balance = 0
+
+State 4: <writeLeft line 20, col 14 to line 20, col 197 of module Deposit>
+/\ leftSeen = 0
 /\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ rightPending = TRUE
+/\ rightSeen = 0
+/\ rightDone = FALSE
+/\ balance = 1
+
+State 5: <writeRight line 22, col 15 to line 22, col 200 of module Deposit>
+/\ leftSeen = 0
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = 0
 /\ rightDone = TRUE
+/\ balance = 1
 
 12 states generated, 11 distinct states found, 3 states left on queue.
 The depth of the complete state graph search is 5.
+Finished in 00s at <time>
 ```
 
 The command exits with status 12.
@@ -412,58 +440,86 @@ func neverTwo() -> Bool { return balance < 2 }
 Running `.build/debug/tla DepositCheck.swift` fails with:
 
 ```text
-Starting... (2026-12-26 22:59:37)
+Parsing file /DepositCheck.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module DepositCheck
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module DepositCheck
+Starting... (<time>)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 22:59:37.
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant neverTwo is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ balance = 0
-/\ rightPending = FALSE
-/\ leftPending = FALSE
 /\ leftSeen = -1
-/\ rightSeen = -1
 /\ leftDone = FALSE
+/\ leftPending = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = -1
 /\ rightDone = FALSE
-
-State 2: <readLeft line 15, col 13 to line 15, col 201 of module DepositCheck>
 /\ balance = 0
-/\ rightPending = FALSE
-/\ leftPending = TRUE
+
+State 2: <readLeft line 16, col 13 to line 16, col 201 of module DepositCheck>
 /\ leftSeen = 0
-/\ rightSeen = -1
 /\ leftDone = FALSE
-/\ rightDone = FALSE
-
-State 3: <writeLeft line 19, col 14 to line 19, col 227 of module DepositCheck>
-/\ balance = 1
+/\ leftPending = TRUE
 /\ rightPending = FALSE
-/\ leftPending = FALSE
-/\ leftSeen = 0
 /\ rightSeen = -1
-/\ leftDone = TRUE
 /\ rightDone = FALSE
+/\ balance = 0
 
-State 4: <readRight line 17, col 14 to line 17, col 204 of module DepositCheck>
-/\ balance = 1
-/\ rightPending = TRUE
-/\ leftPending = FALSE
+State 3: <writeLeft line 20, col 14 to line 20, col 227 of module DepositCheck>
 /\ leftSeen = 0
-/\ rightSeen = 1
 /\ leftDone = TRUE
-/\ rightDone = FALSE
-
-State 5: <writeRight line 23, col 15 to line 23, col 231 of module DepositCheck>
-/\ balance = 2
+/\ leftPending = FALSE
 /\ rightPending = FALSE
-/\ leftPending = FALSE
+/\ rightSeen = -1
+/\ rightDone = FALSE
+/\ balance = 1
+
+State 4: <readRight line 18, col 14 to line 18, col 204 of module DepositCheck>
 /\ leftSeen = 0
-/\ rightSeen = 1
 /\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ rightPending = TRUE
+/\ rightSeen = 1
+/\ rightDone = FALSE
+/\ balance = 1
+
+State 5: <writeRight line 24, col 15 to line 24, col 231 of module DepositCheck>
+/\ leftSeen = 0
+/\ leftDone = TRUE
+/\ leftPending = FALSE
+/\ rightPending = FALSE
+/\ rightSeen = 1
 /\ rightDone = TRUE
+/\ balance = 2
 
 14 states generated, 13 distinct states found, 3 states left on queue.
 The depth of the complete state graph search is 5.
+Finished in 00s at <time>
 ```
 
 That trace proves the fixed model can complete both deposits. Remove `neverTwo` once you've seen it.

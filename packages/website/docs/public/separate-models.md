@@ -147,7 +147,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 account = [balance |-> 2]
 
-State 3: <withdraw(2) line 15, col 21 to line 15, col 123 of module ClassFail>
+State 3: <withdraw(2) line 16, col 21 to line 16, col 123 of module ClassFail>
 account = [balance |-> -1]
 ```
 
@@ -233,7 +233,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 History_this = [entries |-> <<>>, index |-> 0]
 
-State 2: <History_undo line 19, col 17 to line 19, col 150 of module ExportClassFail>
+State 2: <History_undo line 20, col 17 to line 20, col 150 of module ExportClassFail>
 History_this = [entries |-> <<>>, index |-> -1]
 ```
 
@@ -278,34 +278,65 @@ func cleanMeansSaved() -> Bool { return isDirty || saved == draft }
 Here `pending = -1` stands for "no save in flight". You can also declare `var pending: Int? = nil` and use `if pending == nil`; optionals are supported. Running `.build/debug/tla save.swift` finds an edit that lands while the save is pending:
 
 ```text
+Parsing file /save.swift
+Parsing file Integers.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Parsing file FiniteSets.tla
+Parsing file TLC.tla
+Parsing file SequencesExt.tla
+Parsing file FiniteSetsExt.tla
+Parsing file Folds.tla
+Parsing file Functions.tla
+Parsing file Bags.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Folds
+Semantic processing of module Functions
+Semantic processing of module FiniteSetsExt
+Semantic processing of module Bags
+Semantic processing of module SequencesExt
+Semantic processing of module save
+Linting of module Folds
+Linting of module Functions
+Linting of module FiniteSetsExt
+Linting of module SequencesExt
+Linting of module save
+Starting... (<time>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <time>.
 Error: Invariant cleanMeansSaved is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
+/\ draft = 0
 /\ pending = -1
-/\ draft = 0
-/\ saved = 0
 /\ isDirty = FALSE
-
-State 2: <beginSave line 17, col 14 to line 17, col 112 of module save>
-/\ pending = 0
-/\ draft = 0
 /\ saved = 0
-/\ isDirty = FALSE
 
-State 3: <edit line 15, col 9 to line 15, col 105 of module save>
+State 2: <beginSave line 18, col 14 to line 18, col 112 of module save>
+/\ draft = 0
 /\ pending = 0
+/\ isDirty = FALSE
+/\ saved = 0
+
+State 3: <edit line 16, col 9 to line 16, col 105 of module save>
 /\ draft = 1
-/\ saved = 0
+/\ pending = 0
 /\ isDirty = TRUE
-
-State 4: <finishSave line 19, col 15 to line 19, col 111 of module save>
-/\ pending = -1
-/\ draft = 1
 /\ saved = 0
+
+State 4: <finishSave line 20, col 15 to line 20, col 111 of module save>
+/\ draft = 1
+/\ pending = -1
 /\ isDirty = FALSE
+/\ saved = 0
 
 13 states generated, 12 distinct states found, 5 states left on queue.
 The depth of the complete state graph search is 4.
+Finished in 00s at <time>
 ```
 
 `finishSave` clears `isDirty` after an edit it didn't save.
