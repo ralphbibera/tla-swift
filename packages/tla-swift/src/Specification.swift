@@ -273,11 +273,18 @@ final class Specification {
   /// The level once substitutions and overrides are followed.
   func getLevel(_ expression: Expression, _ context: Context?) -> Level {
     var visited: Set<Symbol> = []
+    var contextualLevels: [ObjectIdentifier: [ObjectIdentifier: Level]] = [:]
     func visit(
       _ expression: Expression, _ context: Context?, overrides: [Symbol: Level]
     ) -> Level {
+      let expressionId = ObjectIdentifier(expression)
+      if overrides.isEmpty, let context {
+        if let cached = contextualLevels[expressionId]?[ObjectIdentifier(context)] {
+          return cached
+        }
+      }
       if context == nil && overrides.isEmpty,
-        let cached = expressionLevels[ObjectIdentifier(expression)]
+        let cached = expressionLevels[expressionId]
       {
         return cached
       }
@@ -341,8 +348,10 @@ final class Specification {
         case nil: if symbol.kind == .variable { level = max(level, .state) }
         }
       }
-      if context == nil && overrides.isEmpty {
-        expressionLevels[ObjectIdentifier(expression)] = level
+      if overrides.isEmpty, let context {
+        contextualLevels[expressionId, default: [:]][ObjectIdentifier(context)] = level
+      } else if context == nil && overrides.isEmpty {
+        expressionLevels[expressionId] = level
       }
       return level
     }
