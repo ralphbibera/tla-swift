@@ -717,10 +717,8 @@ final class Specification {
       if level == .constant,
         let value = try? evaluator.evaluate(definition.body, nil, nil, nil, [])
       {
-        if case .bool(let isTrue) = value {
-          if isTrue { continue }
-          throw ConfigError(Code.configIdHasValue, "property", name, value.description)
-        }
+        if case .bool(let isTrue) = value, isTrue { continue }
+        throw ConfigError(Code.configIdHasValue, "property", name, value.description)
       }
       try addProperty(name, definition.body, nil)
     }
@@ -1236,7 +1234,7 @@ final class Specification {
     func collect(_ expression: Expression, _ context: Context?) -> Bool {
       switch expression.operation {
       case .numeral, .decimal, .string:
-        return false
+        return true
       case .tuple:
         return expression.arguments.allSatisfy { collect($0, context) }
       case .label:
@@ -1247,6 +1245,13 @@ final class Specification {
       if let variable = evaluator.findVariable(expression, context) {
         found.insert(variable)
         return true
+      }
+      if expression.operation == .apply, let symbol = expression.symbol,
+        symbol.kind == .constant, expression.arguments.isEmpty,
+        case .symbol(let foundSym) = evaluator.lookup(symbol, context),
+        let definition = foundSym.definition
+      {
+        return collect(definition.body, context)
       }
       if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
         formula !== expression
