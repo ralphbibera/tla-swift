@@ -47,11 +47,18 @@ git -C "$remote" symbolic-ref HEAD refs/heads/main
 git clone -q "$remote" "$other" 2>/dev/null
 git -C "$other" config user.name "Ralph Bibera"
 git -C "$other" config user.email "git@ralphbibera.com"
+git -C "$repo" remote set-url origin https://github.com/ralphbibera/tla-swift.git
+git -C "$repo" config url."$remote".insteadOf https://github.com/ralphbibera/tla-swift.git
+git -C "$other" remote set-url origin https://github.com/ralphbibera/tla-swift.git
+git -C "$other" config url."$remote".insteadOf https://github.com/ralphbibera/tla-swift.git
 
 mkdir -p "$hooks"
 cat > "$hooks/pre-push" <<'HOOK'
 #!/bin/sh
 printf 'call\n' >> "$PUSH_CALLS"
+if [ -n "${PUSH_SLEEP:-}" ]; then
+  sleep "$PUSH_SLEEP"
+fi
 if [ -n "${PUSH_FAIL:-}" ]; then
   printf '%s\n' "$PUSH_FAIL" >&2
   exit 1
@@ -84,7 +91,12 @@ cat > "$stub/swift" <<'STUB'
 #!/bin/sh
 exit 0
 STUB
-chmod +x "$stub/swift"
+cat > "$stub/gh" <<'STUB'
+#!/bin/sh
+printf 'gh %s\n' "$*" >> "$PUSH_CALLS"
+printf '%s\n' "${GH_CONCLUSION:-success}"
+STUB
+chmod +x "$stub/swift" "$stub/gh"
 
 run_push() {
   (cd "$repo" && env PATH="$stub:$PATH" PUSH_CALLS="$calls" PUSH_OTHER="$other" "$@" sh "$source_root/scripts/push.sh") 2>&1
@@ -103,7 +115,7 @@ resync() {
 }
 
 call_count() {
-  wc -l < "$calls" | tr -d ' '
+  grep -c '^call$' "$calls" | tr -d ' '
 }
 
 printf 'dirty\n' > "$repo/dirty.txt"
@@ -196,6 +208,86 @@ if grep -Eq -- '--force|--no-verify' "$source_root/scripts/push.sh"; then
   not_ok "push.sh neither forces nor bypasses hooks"
 else
   ok "push.sh neither forces nor bypasses hooks"
+fi
+
+resync
+printf 'local\n' > "$repo/red-main.txt"
+git -C "$repo" add red-main.txt
+git -C "$repo" commit -q -m "chore: red main commit"
+before=$(git -C "$remote" rev-parse main)
+out=$(run_push GH_CONCLUSION=failure)
+rc=$?
+after=$(git -C "$remote" rev-parse main)
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'main CI is red' &&
+  [ "$before" = "$after" ]; then
+  ok "refuses a push while main CI is red"
+else
+  not_ok "refuses a push while main CI is red" "status=$rc output=$out"
+fi
+out=$(run_push GH_CONCLUSION=failure TLA_FIX_MAIN=1)
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  ok "allows a main repair when TLA_FIX_MAIN is set"
+else
+  not_ok "allows a main repair when TLA_FIX_MAIN is set" "status=$rc output=$out"
+fi
+
+resync
+printf 'local\n' > "$repo/lock-dead.txt"
+git -C "$repo" add lock-dead.txt
+git -C "$repo" commit -q -m "chore: dead lock commit"
+mkdir -p "$repo/.git/tla-push.lock"
+printf '999999\n' > "$repo/.git/tla-push.lock/pid"
+out=$(run_push)
+rc=$?
+if [ "$rc" -eq 0 ] && [ ! -d "$repo/.git/tla-push.lock" ]; then
+  ok "takes over a lock whose process is dead"
+else
+  not_ok "takes over a lock whose process is dead" "status=$rc output=$out"
+fi
+
+resync
+printf 'local\n' > "$repo/lock-live.txt"
+git -C "$repo" add lock-live.txt
+git -C "$repo" commit -q -m "chore: live lock commit"
+mkdir -p "$repo/.git/tla-push.lock"
+sleep 30 &
+holder=$!
+printf '%s\n' "$holder" > "$repo/.git/tla-push.lock/pid"
+( run_push > "$tmp/lock-wait.out" 2>&1; echo $? > "$tmp/lock-wait.rc" ) &
+waiter=$!
+sleep 1
+rm -rf "$repo/.git/tla-push.lock"
+kill "$holder" 2>/dev/null || true
+wait "$waiter" 2>/dev/null || true
+rc=$(cat "$tmp/lock-wait.rc")
+out=$(cat "$tmp/lock-wait.out")
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'waiting for another push in this clone'; then
+  ok "waits for a live lock and pushes after it clears"
+else
+  not_ok "waits for a live lock and pushes after it clears" "status=$rc output=$out"
+fi
+
+resync
+printf 'local\n' > "$repo/two-pushes.txt"
+git -C "$repo" add two-pushes.txt
+git -C "$repo" commit -q -m "chore: two pushes commit"
+( run_push PUSH_SLEEP=1 > "$tmp/push-a.out" 2>&1; echo $? > "$tmp/push-a.rc" ) &
+first=$!
+sleep 0.2
+( run_push > "$tmp/push-b.out" 2>&1; echo $? > "$tmp/push-b.rc" ) &
+second=$!
+wait "$first" 2>/dev/null || true
+wait "$second" 2>/dev/null || true
+rc_a=$(cat "$tmp/push-a.rc")
+rc_b=$(cat "$tmp/push-b.rc")
+out_a=$(cat "$tmp/push-a.out")
+out_b=$(cat "$tmp/push-b.out")
+if [ "$rc_a" -eq 0 ] && [ "$rc_b" -eq 0 ] &&
+  (printf '%s' "$out_a$out_b" | grep -q 'waiting for another push in this clone'); then
+  ok "serializes two pushes at once"
+else
+  not_ok "serializes two pushes at once" "a=$rc_a b=$rc_b a=$out_a b=$out_b"
 fi
 
 printf '%d passed, %d failed\n' "$passed" "$failed"

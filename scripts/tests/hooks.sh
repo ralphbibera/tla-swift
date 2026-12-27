@@ -58,20 +58,21 @@ mkdir -p "$stub"
 cat > "$stub/swift" <<'STUB'
 #!/bin/sh
 printf 'swift %s\n' "$*" >> "$STUB_LOG"
-if [ -n "${STUB_FAIL_BASELINE_BUILD:-}" ] && [ "$1" = build ]; then
-  case "$PWD" in
-    */main-baseline)
-      echo "stub baseline build failing: $*" >&2
-      exit 1
-      ;;
-  esac
-fi
-if [ "${STUB_FAIL:-}" = "$1" ]; then
-  if [ "$1" = test ] && [ -n "${STUB_FAIL_TEST:-}" ] && [ -z "${TLA_BASELINE_CHECK:-}" ]; then
-    printf "Test Case '%s' failed (0.001 seconds).\n" "$STUB_FAIL_TEST" >&2
-  fi
+if [ "$1" = build ] && [ "${STUB_FAIL:-}" = build ]; then
   echo "stub swift failing: $*" >&2
   exit 1
+fi
+if [ "$1" = test ]; then
+  if [ "${STUB_ZERO_TESTS:-}" != 1 ]; then
+    echo "[1/1] Testing StubTests.testCase"
+  fi
+  if [ "${STUB_FAIL:-}" = test ]; then
+    if [ -n "${STUB_FAIL_TEST:-}" ]; then
+      printf "Test Case '%s' failed (0.001 seconds).\n" "$STUB_FAIL_TEST" >&2
+    fi
+    echo "stub swift failing: $*" >&2
+    exit 1
+  fi
 fi
 exit 0
 STUB
@@ -84,7 +85,44 @@ if [ "${STUB_FAIL:-}" = npm ]; then
 fi
 exit 0
 STUB
-chmod +x "$stub/swift" "$stub/npm"
+cat > "$stub/python3" <<'STUB'
+#!/bin/sh
+printf 'python3 %s\n' "$*" >> "$STUB_LOG"
+case "$*" in
+  *swift-differential.py*)
+    if [ "${STUB_FAIL:-}" = differential ]; then
+      echo "stub differential failing" >&2
+      exit 1
+    fi
+    ;;
+  *check-docs.py*)
+    if [ "${STUB_FAIL:-}" = docs ]; then
+      echo "stub docs failing" >&2
+      exit 1
+    fi
+    ;;
+esac
+exit 0
+STUB
+chmod +x "$stub/swift" "$stub/npm" "$stub/python3"
+printf '.build/\n' >> "$repo/.git/info/exclude"
+fixtures="$tmp/fixtures/tlc"
+mkdir -p "$fixtures" "$tmp/fixtures/tlapm/errors" "$tmp/fixtures/tlapm/obligations"
+git -C "$repo" config tla.fixtures "$fixtures"
+mkdir -p "$repo/.build/debug"
+cat > "$repo/.build/debug/conformance" <<'STUB'
+#!/bin/sh
+printf 'conformance %s\n' "$*" >> "$STUB_LOG"
+if [ "${STUB_FAIL:-}" = conformance ]; then
+  exit 1
+fi
+exit 0
+STUB
+cat > "$repo/.build/debug/tla" <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+chmod +x "$repo/.build/debug/conformance" "$repo/.build/debug/tla"
 
 try_commit() { # message
   printf '%s\n' "$1" | git -C "$repo" commit -q --allow-empty -F - 2>&1
@@ -210,7 +248,7 @@ fi
 expect_contains "pre-push runs swift build --build-tests" "$(cat "$log")" "swift build --build-tests"
 expect_contains "pre-push runs swift test --skip-build" "$(cat "$log")" "swift test --skip-build"
 expect_contains "pre-push prints the total time" "$out" "push check passed in"
-expect_missing "pre-push does not run the conformance suite" "$(cat "$log")" "conformance"
+expect_contains "pre-push runs the regression sample" "$(cat "$log")" "conformance --tla .build/debug/tla --jobs"
 
 # Commit message rules.
 
@@ -431,7 +469,7 @@ stage_content "main.swift" 'func second() -> Int { return 2 }\n'
 try_commit_file "feat(swift): add another function" >/dev/null
 out=$(push_stub "test" "" origin HEAD:main)
 rc=$?
-if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test --skip-build failed"; then
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test --skip-build --parallel failed"; then
   ok "refuses a push when swift test fails"
 else
   not_ok "refuses a push when swift test fails" "status=$rc output=$out"
@@ -486,69 +524,83 @@ else
 fi
 resync
 
-base_sha=$(git -C "$repo" rev-parse HEAD)
-mkdir -p "$repo/.build"
-printf '%s\n%s\n' "$base_sha" "FakeTests.testKnown" > "$repo/.build/main-failing-tests.txt"
-stage_content "known.swift" 'func k() -> Int { return 1 }\n'
-try_commit_file "feat(swift): add a known failing case" >/dev/null
-out=$(push_stub "test" "FakeTests.testKnown" origin HEAD:main)
-rc=$?
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: FakeTests.testKnown"; then
-  ok "accepts a test failure already failing on main"
-else
-  not_ok "accepts a test failure already failing on main" "status=$rc output=$out"
-fi
-resync
-
-base_sha=$(git -C "$repo" rev-parse HEAD)
-printf '%s\n%s\n' "$base_sha" "FakeTests.testOther" > "$repo/.build/main-failing-tests.txt"
-stage_content "newfail.swift" 'func n() -> Int { return 1 }\n'
-try_commit_file "feat(swift): add a new failing case" >/dev/null
+stage_content "failing.swift" 'func f() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a failing test case" >/dev/null
 out=$(push_stub "test" "FakeTests.testNew" origin HEAD:main)
 rc=$?
-if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "new test failure: FakeTests.testNew"; then
-  ok "refuses a test failure that is new against main"
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test --skip-build --parallel failed"; then
+  ok "refuses a test failure even if main has the same failure"
 else
-  not_ok "refuses a test failure that is new against main" "status=$rc output=$out"
+  not_ok "refuses a test failure even if main has the same failure" "status=$rc output=$out"
 fi
 resync
 
-rm -f "$repo/.build/main-failing-tests.txt"
-stage_content "baseline.swift" 'func b() -> Int { return 1 }\n'
-try_commit_file "feat(swift): add a baseline compare case" >/dev/null
-out=$(push_stub "test" "FakeTests.testCompute" origin HEAD:main)
-rc=$?
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: FakeTests.testCompute"; then
-  ok "computes the main baseline when the cached list is missing"
-else
-  not_ok "computes the main baseline when the cached list is missing" "status=$rc output=$out"
-fi
-resync
-
-rm -f "$repo/.build/main-failing-tests.txt"
-base_sha=$(git -C "$repo" rev-parse HEAD)
-stage_content "unbuildable.swift" 'func u() -> Int { return 1 }\n'
-try_commit_file "feat(swift): add an unbuildable baseline case" >/dev/null
+stage_content "zero.swift" 'func z() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a zero test run case" >/dev/null
 : > "$log"
-out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="test" STUB_FAIL_TEST="FakeTests.testBaseline" STUB_FAIL_BASELINE_BUILD="1" git -C "$repo" push origin HEAD:main 2>&1)
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="" STUB_FAIL_TEST="" STUB_ZERO_TESTS=1 git -C "$repo" push origin HEAD:main 2>&1)
 rc=$?
-if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "main does not build"; then
-  ok "blocks test failures when main tests do not build"
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test ran no tests"; then
+  ok "refuses a test run with zero tests"
 else
-  not_ok "blocks test failures when main tests do not build" "status=$rc output=$out"
+  not_ok "refuses a test run with zero tests" "status=$rc output=$out"
 fi
 resync
 
-stage_content "repairs.swift" 'func r() -> Int { return 1 }\n'
-try_commit_file "fix(swift): repair an unbuildable main" >/dev/null
-: > "$log"
-out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="" STUB_FAIL_TEST="" STUB_FAIL_BASELINE_BUILD="1" git -C "$repo" push origin HEAD:main 2>&1)
+stage_content "differential.swift" 'func d() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a differential case" >/dev/null
+out=$(push_stub "differential" "" origin HEAD:main)
 rc=$?
-if [ "$rc" -eq 0 ]; then
-  ok "allows a push whose own build and tests pass while main tests do not build"
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift differential failed" &&
+  grep -qF "swift-differential.py" "$log"; then
+  ok "refuses a push when the differential check fails"
 else
-  not_ok "allows a push whose own build and tests pass while main tests do not build" "status=$rc output=$out"
+  not_ok "refuses a push when the differential check fails" "status=$rc output=$out"
 fi
+resync
+
+stage_content "docs.swift" 'func doc() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a docs case" >/dev/null
+out=$(push_stub "docs" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "documentation examples failed" &&
+  grep -qF "check-docs.py" "$log"; then
+  ok "refuses a push when the documentation examples fail"
+else
+  not_ok "refuses a push when the documentation examples fail" "status=$rc output=$out"
+fi
+resync
+
+stage_content "packages/tla-swift/src/prover/Prove.swift" '// proof change\n'
+try_commit_file "fix(prover): touch the proof engine" >/dev/null
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qF "tlapm/errors" "$log" && grep -qF "tlapm/obligations" "$log"; then
+  ok "runs the proof recordings errors and obligations for proof changes"
+else
+  not_ok "runs the proof recordings errors and obligations for proof changes" "status=$rc output=$out log=$(cat "$log")"
+fi
+resync
+
+git -C "$repo" config --unset tla.fixtures
+stage_content "nofixtures.swift" 'func nf() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a missing fixtures case" >/dev/null
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "git config tla.fixtures"; then
+  ok "refuses a push when the fixture directory is missing"
+else
+  not_ok "refuses a push when the fixture directory is missing" "status=$rc output=$out"
+fi
+: > "$log"
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="" STUB_FAIL_TEST="" TLA_NO_FIXTURES=1 git -C "$repo" push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "TLA_NO_FIXTURES=1"; then
+  ok "skips the fixture sample when TLA_NO_FIXTURES is set"
+else
+  not_ok "skips the fixture sample when TLA_NO_FIXTURES is set" "status=$rc output=$out"
+fi
+git -C "$repo" config tla.fixtures "$fixtures"
 resync
 
 stage_content "packages/website/docs/guide.md" '# Guide\n'
@@ -569,7 +621,7 @@ stage_content "packages/website/docs/notes.md" '# Notes\n'
 try_commit_file "docs(website): add a notes page" >/dev/null
 out=$(push_stub "" "" origin HEAD:main)
 rc=$?
-if [ "$rc" -eq 0 ] && printf '%s' "$(cat "$log")" | grep -qF "npm run build cwd=$repo/packages/website"; then
+if [ "$rc" -eq 0 ] && printf '%s' "$(cat "$log")" | grep -qF "npm run build"; then
   ok "runs npm run build for a website-only push"
 else
   not_ok "runs npm run build for a website-only push" "status=$rc output=$out log=$(cat "$log")"
@@ -679,146 +731,6 @@ git -C "$repo" config --unset tla.requiredEmail
 resync
 
 resync
-base_saved=$(git -C "$repo" rev-parse HEAD)
-stage_content "packages/tla-swift/tests/PatchTests.swift" 'import XCTest\nfinal class PatchTests: XCTestCase {}\n'
-try_commit_file "feat(swift): add a patch test file" >/dev/null
-patch_commit=$(git -C "$repo" rev-parse HEAD)
-patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
-mkdir -p "$repo/.build/push-checked"
-printf '%s\n' "$base_saved" > "$repo/.build/push-checked/patch_${patch_id}"
-git -C "$repo" reset -q --hard "$base_saved"
-stage_content "unrelated.swift" 'func unrelated() -> Int { return 3 }\n'
-stage_content "packages/tla-swift/tests/UnrelatedTests.swift" 'import XCTest\nfinal class UnrelatedTests: XCTestCase {}\n'
-try_commit_file "feat(swift): add unrelated tests" >/dev/null
-out=$(push_stub "" "" origin HEAD:main)
-rc=$?
-if [ "$rc" -ne 0 ]; then
-  not_ok "sets up the rebased patch test" "status=$rc output=$out"
-fi
-git -C "$repo" cherry-pick "$patch_commit" >/dev/null 2>&1 || not_ok "cherry-picks the tested patch"
-new_base=$(git -C "$repo" rev-parse HEAD~1)
-out=$(push_stub "" "" origin HEAD:main)
-rc=$?
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "short run" &&
-  grep -qF "swift build --build-tests" "$log" &&
-  grep -qF "swift test --skip-build --filter" "$log" &&
-  grep -qF "PatchTests" "$log" && grep -qF "UnrelatedTests" "$log"; then
-  ok "takes the short path for the same patch rebased over an unrelated commit"
-else
-  not_ok "takes the short path for the same patch rebased over an unrelated commit" "status=$rc output=$out log=$(cat "$log")"
-fi
-if [ "$(cat "$repo/.build/push-checked/patch_${patch_id}")" = "$new_base" ]; then
-  ok "updates the recorded base after a short pass"
-else
-  not_ok "updates the recorded base after a short pass" "expected $new_base"
-fi
-resync
-
-stage_content "packages/tla-swift/tests/PatchTests.swift" 'import XCTest\nfinal class PatchTests: XCTestCase { var value = 2 }\n'
-try_commit_file "feat(swift): change the patch test file" >/dev/null
-out=$(push_stub "" "" origin HEAD:main)
-rc=$?
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "full run" &&
-  grep -qxF "swift test --skip-build" "$log"; then
-  ok "takes the full path for a changed patch"
-else
-  not_ok "takes the full path for a changed patch" "status=$rc output=$out log=$(cat "$log")"
-fi
-resync
-
-base_saved=$(git -C "$repo" rev-parse HEAD)
-stage_content "buildfix.swift" 'func buildfix() -> Int { return 4 }\n'
-try_commit_file "feat(swift): add a build fix patch" >/dev/null
-patch_commit=$(git -C "$repo" rev-parse HEAD)
-patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
-printf '%s\n' "$base_saved" > "$repo/.build/push-checked/patch_${patch_id}"
-git -C "$repo" reset -q --hard "$base_saved"
-stage_content "unrelated2.swift" 'func unrelated2() -> Int { return 5 }\n'
-try_commit_file "feat(swift): add a second unrelated change" >/dev/null
-out=$(push_stub "" "" origin HEAD:main)
-rc=$?
-if [ "$rc" -ne 0 ]; then
-  not_ok "sets up the broken build short path test" "status=$rc output=$out"
-fi
-git -C "$repo" cherry-pick "$patch_commit" >/dev/null 2>&1 || not_ok "cherry-picks the broken build patch"
-: > "$log"
-out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="build" STUB_FAIL_TEST="" git -C "$repo" push origin HEAD:main 2>&1)
-rc=$?
-if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift build --build-tests failed"; then
-  ok "blocks a broken build on the short path"
-else
-  not_ok "blocks a broken build on the short path" "status=$rc output=$out"
-fi
-if [ "$(cat "$repo/.build/push-checked/patch_${patch_id}")" = "$base_saved" ]; then
-  ok "keeps the recorded base after a failed short run"
-else
-  not_ok "keeps the recorded base after a failed short run" "expected $base_saved"
-fi
-resync
-
-base_saved=$(git -C "$repo" rev-parse HEAD)
-stage_content "failingpatch.swift" 'func failingpatch() -> Int { return 6 }\n'
-stage_content "packages/tla-swift/tests/ShortFailTests.swift" 'import XCTest\nfinal class ShortFailTests: XCTestCase {}\n'
-try_commit_file "feat(swift): add a failing short test patch" >/dev/null
-patch_commit=$(git -C "$repo" rev-parse HEAD)
-patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
-printf '%s\n' "$base_saved" > "$repo/.build/push-checked/patch_${patch_id}"
-git -C "$repo" reset -q --hard "$base_saved"
-stage_content "unrelated3.swift" 'func unrelated3() -> Int { return 7 }\n'
-try_commit_file "feat(swift): add a third unrelated change" >/dev/null
-out=$(push_stub "" "" origin HEAD:main)
-rc=$?
-if [ "$rc" -ne 0 ]; then
-  not_ok "sets up the failing short test" "status=$rc output=$out"
-fi
-git -C "$repo" cherry-pick "$patch_commit" >/dev/null 2>&1 || not_ok "cherry-picks the failing test patch"
-: > "$log"
-out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="test" STUB_FAIL_TEST="ShortFailTests.testBroken" git -C "$repo" push origin HEAD:main 2>&1)
-rc=$?
-if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test --skip-build failed"; then
-  ok "blocks a failing changed test on the short path"
-else
-  not_ok "blocks a failing changed test on the short path" "status=$rc output=$out"
-fi
-if [ "$(cat "$repo/.build/push-checked/patch_${patch_id}")" = "$base_saved" ]; then
-  ok "keeps the recorded base after a failing short test"
-else
-  not_ok "keeps the recorded base after a failing short test" "expected $base_saved"
-fi
-resync
-
-base_saved=$(git -C "$repo" rev-parse HEAD)
-stage_content "failedfull.swift" 'func failedfull() -> Int { return 8 }\n'
-try_commit_file "feat(swift): add a failed full run patch" >/dev/null
-patch_commit=$(git -C "$repo" rev-parse HEAD)
-patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
-rm -f "$repo/.build/push-checked/patch_${patch_id}"
-: > "$log"
-out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="build" STUB_FAIL_TEST="" git -C "$repo" push origin HEAD:main 2>&1)
-rc=$?
-if [ "$rc" -ne 0 ] && [ ! -f "$repo/.build/push-checked/patch_${patch_id}" ]; then
-  ok "leaves no patch record after a failed full run"
-else
-  not_ok "leaves no patch record after a failed full run" "status=$rc output=$out"
-fi
-resync
-
-resync
-rm -f "$repo/.build/main-failing-tests.txt"
-wt="$tmp/main-worktree"
-git -C "$repo" worktree add -q -b wt-check "$wt" HEAD
-printf 'worktree\n' > "$wt/worktree-change.swift"
-git -C "$wt" add worktree-change.swift
-git -C "$wt" commit -q -m "feat(swift): add a worktree baseline case"
-: > "$log"
-out=$(cd "$wt" && PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="test" STUB_FAIL_TEST="FakeTests.testWorktree" git push origin HEAD:main 2>&1)
-rc=$?
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: FakeTests.testWorktree"; then
-  ok "accepts a test failure already failing on main when pushing from a linked worktree"
-else
-  not_ok "accepts a test failure already failing on main when pushing from a linked worktree" "status=$rc output=$out"
-fi
-
 printf '%d passed, %d failed\n' "$passed" "$failed"
 if [ "$failed" -ne 0 ]; then
   exit 1

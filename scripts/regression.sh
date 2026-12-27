@@ -2,8 +2,8 @@
 set -u
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || {
-  echo "regression: not inside a git repository; skipping"
-  exit 0
+  echo "regression: not inside a git repository" >&2
+  exit 1
 }
 cd "$root" || exit 1
 
@@ -12,8 +12,12 @@ if [ -z "$fixtures" ]; then
   fixtures=$(git config --get tla.fixtures 2>/dev/null || true)
 fi
 if [ -z "$fixtures" ] || [ ! -d "$fixtures" ]; then
-  echo "regression: set git config tla.fixtures to the tla-ts TLC fixtures directory; skipping"
-  exit 0
+  if [ "${TLA_NO_FIXTURES:-}" = 1 ]; then
+    echo "regression: TLA_NO_FIXTURES=1, skipping fixture sample" >&2
+    exit 0
+  fi
+  echo "regression: TLA+ fixtures are missing; run: git config tla.fixtures <tla-ts>/packages/conformance/test/tlc" >&2
+  exit 1
 fi
 
 runner=.build/debug/conformance
@@ -23,7 +27,7 @@ if [ ! -x "$runner" ] || [ ! -x "$checker" ]; then
   exit 1
 fi
 
-jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+jobs=${TLA_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
 sample=${REGRESSION_SAMPLE:-scripts/regression-sample.txt}
 log=$(mktemp "${TMPDIR:-/tmp}/tla-swift-regression.XXXXXX") || exit 1
 trap 'rm -f "$log"' EXIT HUP INT TERM

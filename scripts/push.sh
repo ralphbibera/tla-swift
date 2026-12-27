@@ -28,7 +28,44 @@ if [ ! -x "$hooks_dir/pre-push" ]; then
 fi
 
 log=$(mktemp "${TMPDIR:-/tmp}/tla-swift-push.XXXXXX") || fail "could not create a temporary log"
-trap 'rm -f "$log"' EXIT HUP INT TERM
+lock_dir=$(git rev-parse --git-common-dir 2>/dev/null) || fail "could not find the git directory"
+case "$lock_dir" in
+  /*) ;;
+  *) lock_dir="$root/$lock_dir" ;;
+esac
+lock_dir="$lock_dir/tla-push.lock"
+
+release_lock() {
+  if [ -d "$lock_dir" ]; then
+    owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [ "$owner" = "$$" ]; then
+      rm -rf "$lock_dir"
+    fi
+  fi
+}
+
+acquire_lock() {
+  waited=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf "$lock_dir"
+      continue
+    fi
+    if [ "$waited" = 0 ]; then
+      echo "push: waiting for another push in this clone (pid $owner)" >&2
+      waited=1
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$$" > "$lock_dir/pid" || {
+    rm -rf "$lock_dir"
+    fail "could not write the push lock"
+  }
+}
+
+trap 'release_lock; rm -f "$log"' EXIT HUP INT TERM
+acquire_lock
 
 remote_moved() {
   grep -Eq \
@@ -36,21 +73,27 @@ remote_moved() {
     "$log"
 }
 
-last_tested=
-run_regression() {
-  tree=$(git rev-parse 'HEAD^{tree}') || return 1
-  if [ "$tree" = "$last_tested" ]; then
+check_red_main() {
+  command -v gh >/dev/null 2>&1 || return 0
+  url=$(git config --get remote.origin.url 2>/dev/null || true)
+  slug=$(printf '%s' "$url" |
+    sed -n 's#.*github\.com[:/]\([^/]*/[^/]*\)\.git$#\1#p; s#.*github\.com[:/]\([^/]*/[^/]*\)$#\1#p')
+  if [ -z "$slug" ]; then
     return 0
   fi
-  echo "push: building and checking regression sample" >&2
-  if ! swift build --build-tests >"$log" 2>&1; then
-    cat "$log" >&2
-    fail "swift build --build-tests failed before regression check"
-  fi
-  if ! sh scripts/regression.sh; then
-    fail "regression guard found fixtures that no longer pass"
-  fi
-  last_tested=$tree
+  conclusion=$(gh run list -R "$slug" --workflow ci.yml --branch main --status completed \
+    --limit 10 --json conclusion \
+    --jq '[.[] | select(.conclusion != "cancelled")][0].conclusion' 2>/dev/null || true)
+  case "$conclusion" in
+    failure | timed_out | startup_failure | action_required)
+      if [ "${TLA_FIX_MAIN:-}" = 1 ]; then
+        echo "push: main CI is red ($conclusion); pushing a repair (TLA_FIX_MAIN=1)" >&2
+      else
+        fail "main CI is red ($conclusion); set TLA_FIX_MAIN=1 to push a commit that repairs main"
+      fi
+      ;;
+  esac
+  return 0
 }
 
 attempt=1
@@ -68,7 +111,7 @@ while [ "$attempt" -le 15 ]; do
     git rebase --abort >/dev/null 2>&1 || true
     fail "could not rebase on origin/main"
   fi
-  run_regression || exit 1
+  check_red_main || fail "repair main before pushing"
   if git push origin HEAD:main >"$log" 2>&1; then
     grep 'push check' "$log" || true
     echo "push: pushed HEAD to main on attempt $attempt"
