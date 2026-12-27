@@ -90,13 +90,14 @@ func runProcess(
     for pointer in argv where pointer != nil { free(pointer) }
   }
   var pid: pid_t = 0
-  #if canImport(Darwin)
-  let environment = _NSGetEnviron().pointee
-  #else
-  let environment = environ
-  #endif
+  let environmentStrings = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+  var environment = environmentStrings.map { strdup($0) }
+  environment.append(nil)
+  defer {
+    for pointer in environment where pointer != nil { free(pointer) }
+  }
   let spawned = posix_spawn(
-    &pid, executable.path, &actions, &attributes, &argv, environment)
+    &pid, executable.path, &actions, &attributes, &argv, &environment)
   if spawned != 0 {
     close(outFD[0]); close(outFD[1]); close(errFD[0]); close(errFD[1])
     throw ReplayError("Unable to launch checker: \(String(cString: strerror(spawned)))")
