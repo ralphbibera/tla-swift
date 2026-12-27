@@ -167,12 +167,18 @@ extension Value {
       return try right.size == 0 && left.base.isEmptySet()
     default: break
     }
+    guard other.isEnumerable else {
+      let left = try convertToCachedSet()
+      throw try Value.set(left).equalityError(other)
+    }
+    if case .set = self {} else if try cardinality64() != other.cardinality64() {
+      return false
+    }
     var rightCache: EnumeratedSet?
-    if case .set = self, other.isEnumerable, case .set = other {} else if other.isEnumerable {
+    if case .set = self, case .set = other {} else {
       rightCache = try other.convertToCachedSet()
     }
     let left = try convertToCachedSet()
-    guard other.isEnumerable else { throw try Value.set(left).equalityError(other) }
     let right = try rightCache ?? other.convertToCachedSet()
     guard left.elements.count == right.elements.count else { return false }
     for (first, second) in zip(left.elements, right.elements)
@@ -295,8 +301,18 @@ extension Value {
     }
     if isFunctionLike { return try compareFunction(other) }
     guard isEnumerable else { throw try comparisonError(other) }
+    guard other.isEnumerable else {
+      let left = try convertToCachedSet()
+      throw try Value.set(left).comparisonError(other)
+    }
+    var bothSets = false
+    if case .set = self, case .set = other { bothSets = true }
+    if !bothSets {
+      let leftCount = try cardinality64()
+      let rightCount = try other.cardinality64()
+      if leftCount != rightCount { return leftCount < rightCount ? -1 : 1 }
+    }
     let left = try convertToCachedSet()
-    guard other.isEnumerable else { throw try Value.set(left).comparisonError(other) }
     let right = try other.convertToCachedSet()
     guard left !== right else { return 0 }
     let difference = left.elements.count - right.elements.count

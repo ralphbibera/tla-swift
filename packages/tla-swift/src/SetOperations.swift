@@ -578,8 +578,9 @@ extension Value {
       do {
         if try set.domain.isEmptySet() { return 1 }
         if try set.range.isEmptySet() { return 0 }
-        let domainSize = try set.domain.cardinality64()
         let rangeSize = try set.range.cardinality64()
+        if rangeSize == 1 { return 1 }
+        let domainSize = try set.domain.cardinality64()
         var total: Int64 = 1
         var exponent = domainSize
         while exponent > 0 {
@@ -764,7 +765,14 @@ extension Value {
     case .tupleSet(let set): return try set.sets.contains { try $0.isEmptySet() }
     case .powerset: return false
     case .kSubset(let set): return try set.isEmptySet()
-    case .union, .intersection, .difference, .bigUnion, .filtered:
+    case .union(let pair): return try pair.left.isEmptySet() && pair.right.isEmptySet()
+    case .bigUnion(let set):
+      guard set.base.isEnumerable else {
+        throw EvaluationError(
+          "Attempted to check if the nonenumerable set:\nUNION(\(try set.base.checkedPrinted()))\nis empty.")
+      }
+      return try set.base.forEachElement { try $0.isEmptySet() }
+    case .intersection, .difference, .filtered:
       return try !forEachElement { _ in false }
         ? false : true
     case .infinite(let set):
@@ -945,8 +953,8 @@ extension Value {
       do {
         // SetOfRcdsValue.elements() calls isEmpty() before building its enumerator,
         // and Value.isEmpty() asks each field's isEmpty() before testing Enumerable.
+        for value in set.values where try value.isEmptySet() { return true }
         for (name, value) in zip(set.names, set.values) {
-          if try value.isEmptySet() { return true }
           guard value.isEnumerable else {
             throw EvaluationError(
               "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `\(name.text)' field:\n\(try value.checkedPrinted())"
@@ -968,8 +976,8 @@ extension Value {
         }
       }
       do {
+        for base in set.sets where try base.isEmptySet() { return true }
         for (index, base) in set.sets.enumerated() {
-          if try base.isEmptySet() { return true }
           guard base.isEnumerable else {
             throw EvaluationError(
               "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(try base.checkedPrinted())"

@@ -80,7 +80,8 @@ private func liveAtom(
   if level == .constant {
     let value = try spec.evaluator.evaluate(expression, context, nil, nil)
     guard case .bool(let isTrue) = value else {
-      throw EvaluationError(Code.expectedValue, ["boolean", value.description])
+      let detail = if case .string = value { expression.location.description } else { value.description }
+      throw EvaluationError(Code.expectedValue, ["boolean", detail])
     }
     return createLiveBoolean(isTrue)
   }

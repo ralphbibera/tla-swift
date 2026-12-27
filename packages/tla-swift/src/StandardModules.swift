@@ -531,16 +531,12 @@ enum StandardModules {
     case "level":
       return .integer(Int32(session.level))
     case "diameter":
-      if !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.diameter))
     case "generated":
-      if session.isSimulation || !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.generated))
     case "distinct":
-      if session.isSimulation || !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.distinct))
     case "queue":
-      if session.isSimulation || !session.checkerStarted { throw undefined(key) }
       return .integer(Int32(session.queue))
     case "duration":
       return .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))
@@ -936,6 +932,7 @@ extension Value {
         try expandForFormatting()
       }
     case .recordSet(let set):
+      if try isEmptySet() { return }
       for value in set.values { try value.forceForFormatting() }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
@@ -945,6 +942,7 @@ extension Value {
         try validateUnexpandedSetParts()
       }
     case .tupleSet(let set):
+      if try isEmptySet() { return }
       for base in set.sets { try base.forceForFormatting() }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
@@ -997,6 +995,7 @@ extension Value {
       try set.domain.forceForFormatting()
       try set.range.forceForFormatting()
     case .recordSet(let set):
+      if try isEmptySet() { return }
       for value in set.values { try value.forceForFormatting() }
     case .tupleSet(let set):
       for factor in set.sets { try factor.forceForFormatting() }
