@@ -784,7 +784,16 @@ extension Value {
     case .tupleSet(let set): return try set.sets.contains { try $0.isEmptySet() }
     case .powerset: return false
     case .kSubset(let set): return try set.isEmptySet()
-    case .union, .intersection, .difference, .bigUnion, .filtered:
+    case .bigUnion(let set):
+      return try set.base.forEachElement { member in
+        if try member.isEmptySet() { return true }
+        guard member.isEnumerable else {
+          throw EvaluationError(
+            "Attempted to enumerate UNION(s), but some element of s is nonenumerable.")
+        }
+        return false
+      }
+    case .union, .intersection, .difference, .filtered:
       return try !forEachElement { _ in false }
         ? false : true
     case .infinite(let set):

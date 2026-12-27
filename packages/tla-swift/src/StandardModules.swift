@@ -989,7 +989,14 @@ extension Value {
         try expandForFormatting()
       }
     case .recordSet(let set):
-      for value in set.values { try value.forceForFormatting() }
+      for value in set.values {
+        if try value.isEmptySet() { return }
+        try value.forceForFormatting()
+        guard value.isEnumerable else {
+          throw EvaluationError(
+            "Attempted to compute the number of elements in the overridden value \(value.description).")
+        }
+      }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
         try set.normalize()
@@ -998,7 +1005,14 @@ extension Value {
         try validateUnexpandedSetParts()
       }
     case .tupleSet(let set):
-      for base in set.sets { try base.forceForFormatting() }
+      for base in set.sets {
+        if try base.isEmptySet() { return }
+        try base.forceForFormatting()
+        guard base.isEnumerable else {
+          throw EvaluationError(
+            "Attempted to compute the number of elements in the overridden value \(base.description).")
+        }
+      }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
         try set.normalize()
