@@ -287,3 +287,11 @@ extension StreamedElementsTests {
     XCTAssertTrue(result.output.contains("Argument mismatch in operator application"), result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testUnionWithNonSetDoesNotProbeEmptiness() {
+    let result = runSpec("ASSUME (1 \\cup {2}) = {1, 2}")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertFalse(result.output.contains("Shouldn't call isEmpty"), result.output)
+  }
+}

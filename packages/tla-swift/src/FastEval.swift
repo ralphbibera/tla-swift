@@ -543,7 +543,9 @@ private final class FastBinaryValue: FastNode {
     do {
       if !frame.control.contains(.keepsLazy) {
         var checkIntervals = kind != .union
-        if !checkIntervals { checkIntervals = try !leftValue.isEmptySet() }
+        if !checkIntervals, leftValue.isReducible {
+          checkIntervals = try !leftValue.isEmptySet()
+        }
         if checkIntervals {
           try leftValue.checkIntervalSize()
           try rightValue.checkIntervalSize()

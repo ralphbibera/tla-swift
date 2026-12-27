@@ -1271,7 +1271,7 @@ extension Value {
 
   func unite(_ other: Value) throws -> Value {
     if case .interval = other, !other.isReducible {
-      if try isEmptySet() { return other }
+      if isReducible, try isEmptySet() { return other }
       return .union(PairSet(self, other))
     }
     if isReducible { return try reduceUnion(other) }

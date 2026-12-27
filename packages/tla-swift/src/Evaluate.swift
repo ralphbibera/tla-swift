@@ -1568,7 +1568,9 @@ final class Evaluator {
         right = value1
         if !control.contains(.keepsLazy) {
           var checkIntervals = expression.operation != .union
-          if !checkIntervals { checkIntervals = try !value0.isEmptySet() }
+          if !checkIntervals, value0.isReducible {
+            checkIntervals = try !value0.isEmptySet()
+          }
           if checkIntervals {
             try value0.checkIntervalSize()
             try value1.checkIntervalSize()
