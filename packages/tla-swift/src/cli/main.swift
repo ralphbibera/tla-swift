@@ -514,6 +514,10 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
         }
       }
     case "-dump":
+      if state.tlcVersion == "1.7.4" {
+        FileHandle.standardError.write(Data("Error: tla-ts runs the Java classes tlc2.TLC and tla2sany.xml.XMLExporter, not -dump.\n".utf8))
+        exit(1)
+      }
       guard index < args.count else { throw reject("Error: A file name for dumping states required.") }
       let format = args[index]
       if format.hasPrefix("class,") {

@@ -929,6 +929,7 @@ extension Value {
       do {
         return try forEachFunction(set, body)
       } catch let error as EvaluationError {
+        if error.isAnyCompare { throw error }
         throw error.fingerprinted().prependingFingerprint(set.source)
       }
     case .recordSet(let set):

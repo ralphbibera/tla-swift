@@ -515,11 +515,13 @@ final class DepthFirstChecker {
       evaluator.traceLevel = savedLevel
       CheckSession.current.level = savedSessionLevel
     }
+    var expandedCount = 0
     for action in specification.actions {
       var states: [State] = []
       do {
         try evaluator.forEachSuccessor(of: state, action) { next in
-          if states.count == SetBound.value { throw TooManyPossibleStatesError() }
+          if expandedCount == SetBound.value { throw TooManyPossibleStatesError() }
+          expandedCount += 1
           states.append(next)
           return true
         }
