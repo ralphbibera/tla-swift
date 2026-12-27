@@ -372,7 +372,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
         let acc = key(0, fallback: "TlaSwiftAcc")
         let element = key(1, fallback: "TlaSwiftElement")
         text =
-          "FoldSeq(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), \(baseText))"
+          "_TlaSwift_FoldSeq(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), \(baseText))"
       case .sorted:
         let lhs = key(0, fallback: "TlaSwiftA")
         let rhs = key(1, fallback: "TlaSwiftB")
@@ -382,7 +382,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       let p = key(0, fallback: "TlaSwiftClosureX")
       switch operation {
       case .map:
-        text = "SetToSeq({\(bodyText) : \(p) \\in \(baseText)})"
+        text = "_TlaSwift_SetToSeq({\(bodyText) : \(p) \\in \(baseText)})"
       case .filter:
         text = "{\(p) \\in \(baseText) : \(bodyText)}"
       case .contains:
@@ -410,11 +410,11 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
         let acc = key(0, fallback: "TlaSwiftAcc")
         let element = key(1, fallback: "TlaSwiftElement")
         text =
-          "FoldSet(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), \(baseText))"
+          "_TlaSwift_FoldSet(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), \(baseText))"
       case .sorted:
         let lhs = key(0, fallback: "TlaSwiftA")
         let rhs = key(1, fallback: "TlaSwiftB")
-        text = "SetToSortSeq(\(baseText), LAMBDA \(lhs), \(rhs): \(bodyText))"
+        text = "_TlaSwift_SetToSortSeq(\(baseText), LAMBDA \(lhs), \(rhs): \(bodyText))"
       }
     case .dictionary:
       let k = key(0, fallback: "TlaSwiftKey")
@@ -451,12 +451,12 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
         let acc = key(0, fallback: "TlaSwiftAcc")
         let element = key(1, fallback: "TlaSwiftElement")
         text =
-          "FoldSet(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), {<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)})"
+          "_TlaSwift_FoldSet(LAMBDA \(element), \(acc): \(bodyText), \(initial?.text ?? "0"), {<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)})"
       case .sorted:
         let lhs = key(0, fallback: "TlaSwiftA")
         let rhs = key(1, fallback: "TlaSwiftB")
         text =
-          "SetToSortSeq({<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)}, LAMBDA \(lhs), \(rhs): \(bodyText))"
+          "_TlaSwift_SetToSortSeq({<<TlaSwiftKey, \(baseText)[TlaSwiftKey]>> : TlaSwiftKey \\in DOMAIN \(baseText)}, LAMBDA \(lhs), \(rhs): \(bodyText))"
       }
     }
     let refs = base.references.union(initial?.references ?? []).union(body.references)
@@ -755,7 +755,7 @@ public struct Contract {
       assignments.append("\(key) = \(value.text)")
     }
     let and = " /\\ "
-    var extensions = ["Integers", "Sequences", "FiniteSets", "TLC", "SequencesExt"]
+    var extensions = ["Integers", "Sequences", "FiniteSets", "TLC"]
     var header = "---- MODULE \(name) ----\nEXTENDS " + extensions.joined(separator: ", ")
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
@@ -774,6 +774,29 @@ public struct Contract {
         ELSE a \\div b
       """)
     sections.append("TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b")
+    sections.append(
+      """
+      _TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
+        LET _TlaSwiftIter[_TlaSwiftSubset \\in SUBSET DOMAIN _TlaSwiftSeq] ==
+              IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+              ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \\in _TlaSwiftSubset : TRUE
+                   IN _TlaSwiftOp(
+                        _TlaSwiftSeq[_TlaSwiftX],
+                        _TlaSwiftIter[_TlaSwiftSubset \\ {_TlaSwiftX}])
+        IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+      _TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
+        LET _TlaSwiftIter[_TlaSwiftSubset \\in SUBSET _TlaSwiftSet] ==
+              IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
+              ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \\in _TlaSwiftSubset : TRUE
+                   IN _TlaSwiftOp(_TlaSwiftX, _TlaSwiftIter[_TlaSwiftSubset \\ {_TlaSwiftX}])
+        IN _TlaSwiftIter[_TlaSwiftSet]
+      _TlaSwift_SetToSeq(_TlaSwiftSet) ==
+        CHOOSE _TlaSwiftMap \\in [1..Cardinality(_TlaSwiftSet) -> _TlaSwiftSet] :
+          \\A _TlaSwiftI, _TlaSwiftJ \\in DOMAIN _TlaSwiftMap :
+            _TlaSwiftMap[_TlaSwiftI] = _TlaSwiftMap[_TlaSwiftJ] => _TlaSwiftI = _TlaSwiftJ
+      _TlaSwift_SetToSortSeq(_TlaSwiftSet, _TlaSwiftOp(_, _)) ==
+        SortSeq(_TlaSwift_SetToSeq(_TlaSwiftSet), _TlaSwiftOp)
+      """)
     sections.append(contentsOf: definitions)
     if let referenceModel {
       sections.append(contentsOf: referenceModel.preamble)

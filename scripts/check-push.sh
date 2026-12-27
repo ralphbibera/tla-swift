@@ -206,6 +206,13 @@ if [ "$short_run" = 1 ]; then
     git diff --name-only "$base_sha" "$main_sha" --
     git diff --name-only "$recorded_base" "$base_sha" --
   } | awk '
+    /^packages\/tla-swift\/(src\/contracts\/|modules\/)/ ||
+      /^packages\/tla-swift\/src\/Resolve\.swift$/ {
+      if (!("SwiftExampleParityTests" in seen)) {
+        seen["SwiftExampleParityTests"] = 1
+        print "SwiftExampleParityTests"
+      }
+    }
     /^packages\/tla-swift\/tests\/.*\.swift$/ {
       name = $0
       sub(/.*\//, "", name)
