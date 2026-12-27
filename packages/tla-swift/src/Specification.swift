@@ -1276,9 +1276,6 @@ final class Specification {
       if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
         formula !== expression
       {
-        if expression.operation == .apply, getLevel(expression, context) == .constant {
-          return true
-        }
         return collect(formula, inner)
       }
       return true
