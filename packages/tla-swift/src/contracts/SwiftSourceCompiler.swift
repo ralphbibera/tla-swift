@@ -82,6 +82,7 @@ public enum SwiftSourceCompiler {
     let structs: [String: SwiftSourceStruct]
     let classes: [String: SwiftSourceClass]
     let symmetricValues: Set<String>
+    var didThrow = false
   }
 
   private static func build(
@@ -779,7 +780,9 @@ public enum SwiftSourceCompiler {
     guards: inout [SwiftSourceExpr], depth: Int
   ) throws {
     var sawStatement = false
-    for statement in statements {
+    let startingState = environment.state
+    for (statementIndex, statement) in statements.enumerated() {
+      if environment.didThrow { return }
       switch statement {
       case .guardCondition(let condition, let line, let column):
         guard allowGuards, !sawStatement else {
@@ -1224,9 +1227,30 @@ public enum SwiftSourceCompiler {
             otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
             guards: &guards, depth: depth)
         }
+        if thenEnvironment.didThrow && !elseEnvironment.didThrow
+          && thenEnvironment.state == environment.state
+          && environment.state == startingState
+        {
+          guards.append(.not(resolvedCondition))
+          continue
+        }
+        if !thenEnvironment.didThrow && elseEnvironment.didThrow
+          && elseEnvironment.state == environment.state
+          && environment.state == startingState
+        {
+          guards.append(resolvedCondition)
+          continue
+        }
+        if thenEnvironment.didThrow != elseEnvironment.didThrow
+          && statementIndex != statements.count - 1
+        {
+          throw SwiftSourceError(
+            "a throw in one branch of an if is not supported yet", line: line, column: column)
+        }
         environment = mergeBranches(
           environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
           condition: resolvedCondition)
+        environment.didThrow = thenEnvironment.didThrow && elseEnvironment.didThrow
       case .optionalBranch(
         let name, let value, let thenStatements, let otherwiseStatements, let line, let column):
         sawStatement = true
@@ -1261,9 +1285,16 @@ public enum SwiftSourceCompiler {
             otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
             guards: &guards, depth: depth)
         }
+        if thenEnvironment.didThrow != elseEnvironment.didThrow
+          && statementIndex != statements.count - 1
+        {
+          throw SwiftSourceError(
+            "a throw in one branch of an if is not supported yet", line: line, column: column)
+        }
         environment = mergeBranches(
           environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
           condition: condition)
+        environment.didThrow = thenEnvironment.didThrow && elseEnvironment.didThrow
       case .switchStatement(let value, let cases, let line, let column):
         sawStatement = true
         let valueType = try expressionType(
@@ -1328,6 +1359,25 @@ public enum SwiftSourceCompiler {
         }
         environment.locals.removeValue(forKey: variable)
         environment.localTypes.removeValue(forKey: variable)
+      case .throwStatement(_, _, _):
+        environment.didThrow = true
+        return
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        sawStatement = true
+        var tryEnvironment = environment
+        var tryGuards: [SwiftSourceExpr] = []
+        try compileStatements(
+          tryBody, environment: &tryEnvironment, allowGuards: false, guards: &tryGuards,
+          depth: depth + 1)
+        if tryEnvironment.didThrow {
+          tryEnvironment.didThrow = false
+          var catchGuards: [SwiftSourceExpr] = []
+          try compileStatements(
+            catchBody, environment: &tryEnvironment, allowGuards: false, guards: &catchGuards,
+            depth: depth + 1)
+        }
+        environment.state = tryEnvironment.state
+        environment.didThrow = tryEnvironment.didThrow
       case .returnVoid(let line, let column):
         throw SwiftSourceError(
           "return is only supported as a guard at the start of a function", line: line,
@@ -2018,6 +2068,7 @@ public enum SwiftSourceCompiler {
       helper.body, environment: &helperEnvironment, allowGuards: false, guards: &helperGuards,
       depth: depth + 1)
     environment.state = helperEnvironment.state
+    environment.didThrow = environment.didThrow || helperEnvironment.didThrow
   }
 
   private static func inlineClassMethod(
@@ -2054,6 +2105,7 @@ public enum SwiftSourceCompiler {
       replacingSelf(method.body, with: instance), environment: &methodEnvironment,
       allowGuards: false, guards: &methodGuards, depth: 1)
     environment.state = methodEnvironment.state
+    environment.didThrow = environment.didThrow || methodEnvironment.didThrow
   }
 
   private static func replacingSelf(
@@ -2092,6 +2144,13 @@ public enum SwiftSourceCompiler {
           otherwise: replacingSelf(elseStatements, with: instance), line: line, column: column)
       case .block(let body):
         return .block(replacingSelf(body, with: instance))
+      case .throwStatement(let value, let line, let column):
+        return .throwStatement(
+          replacingSelf(value, with: instance), line: line, column: column)
+      case .tryCatch(let tryBody, let catchBody, let line, let column):
+        return .tryCatch(
+          tryBody: replacingSelf(tryBody, with: instance),
+          catchBody: replacingSelf(catchBody, with: instance), line: line, column: column)
       case .guardCondition(let condition, let line, let column):
         return .guardCondition(
           replacingSelf(condition, with: instance), line: line, column: column)

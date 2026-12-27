@@ -308,6 +308,10 @@ private struct SameValidator {
         throw CannotTell("it doesn't model the method call \(method)")
       case .fieldMethodStatement:
         throw CannotTell("it doesn't model a method call on a field")
+      case .throwStatement:
+        throw CannotTell("it doesn't model a throw")
+      case .tryCatch:
+        throw CannotTell("it doesn't model try/catch")
       case .branch(let condition, let then, let otherwise, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
         try validateStatements(then, variables: variables, program: program, stack: stack)
@@ -442,7 +446,8 @@ private struct SameEvaluator {
       case .returnExpression(let value, _, _):
         return try evaluate(value, environment: environment, stack: stack)
       case .assign, .assignPath, .assignSubscript, .methodStatement, .fieldMethodStatement,
-        .optionalBranch, .guardOptionalBind, .switchStatement, .forLoop, .call:
+        .optionalBranch, .guardOptionalBind, .switchStatement, .forLoop, .call,
+        .throwStatement, .tryCatch:
         throw CannotTell("it doesn't model this statement")
       }
     }

@@ -148,6 +148,8 @@ indirect enum SwiftSourceStatement {
   case forLoop(
     variable: String, lower: SwiftSourceExpr, upper: SwiftSourceExpr, inclusive: Bool,
     body: [SwiftSourceStatement], line: Int, column: Int)
+  case throwStatement(SwiftSourceExpr, line: Int, column: Int)
+  case tryCatch(tryBody: [SwiftSourceStatement], catchBody: [SwiftSourceStatement], line: Int, column: Int)
   case returnVoid(line: Int, column: Int)
   case returnExpression(SwiftSourceExpr, line: Int, column: Int)
   case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
@@ -613,6 +615,7 @@ struct SwiftSourceParser {
     name: String, nameToken: SwiftSourceToken
   ) throws -> SwiftSourceFunction {
     let parameters = try parseParameterList()
+    if isKeyword("throws") { advance() }
     var returnType: SwiftSourceType?
     if matchSymbol("->") {
       if isKeyword("Void") {
@@ -699,6 +702,7 @@ struct SwiftSourceParser {
         break
       }
     }
+    if isKeyword("throws") { advance() }
     var returnType: SwiftSourceType?
     if matchSymbol("->") {
       if isKeyword("Void") {
@@ -792,8 +796,28 @@ struct SwiftSourceParser {
       return try parseSwitch()
     case "for":
       return try parseForStatement()
-    case "while", "repeat", "do", "defer", "break", "continue", "throw",
-      "try", "await":
+    case "throw":
+      let token = advance()
+      let value = try parseExpression()
+      return .throwStatement(value, line: token.line, column: token.column)
+    case "do":
+      let token = advance()
+      let tryBody = try parseBlock()
+      guard isKeyword("catch") else {
+        throw error("do must be followed by catch", at: current)
+      }
+      advance()
+      if case .identifier = current.kind {
+        advance()
+      }
+      let catchBody = try parseBlock()
+      return .tryCatch(
+        tryBody: tryBody, catchBody: catchBody, line: token.line, column: token.column)
+    case "try":
+      advance()
+      return try parseStatement()
+    case "while", "repeat", "defer", "break", "continue",
+      "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
       if case .symbol("[") = peek(1).kind {
@@ -1075,6 +1099,10 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseUnary() throws -> SwiftSourceExpr {
+    if isKeyword("try") {
+      advance()
+      return try parseUnary()
+    }
     if matchSymbol("!") {
       return .not(try parseUnary())
     }

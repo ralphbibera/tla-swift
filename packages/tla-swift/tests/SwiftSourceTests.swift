@@ -634,6 +634,72 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ExportedClassFails").1, 12)
   }
 
+  func testThrowAfterStateChangeKeepsTheChange() throws {
+    let failing = """
+      var balance: Int = 2
+
+      func withdraw(amount: Int) throws {
+        if amount < 1 || amount > 2 { return }
+        balance -= amount
+        if balance < 0 { throw Error.insufficient }
+      }
+
+      func noOverdraft() -> Bool { return balance >= 0 }
+      """
+    let (_, status, transcript, _) = try check(failing, module: "ThrowAction")
+    XCTAssertEqual(status, 12)
+    XCTAssertTrue(transcript.contains("balance = -1"), transcript)
+  }
+
+  func testThrowBeforeStateChangeActsAsPrecondition() throws {
+    let passing = """
+      var balance: Int = 2
+
+      func withdraw(amount: Int) throws {
+        if amount < 1 || amount > 2 { return }
+        if amount > balance { throw Error.insufficient }
+        balance -= amount
+      }
+
+      func noOverdraft() -> Bool { return balance >= 0 }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "ThrowGuard")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testTryCatchRunsCatchHandlerAfterThrow() throws {
+    let passing = """
+      var balance: Int = 2
+      var caught: Bool = false
+
+      private func take() throws {
+        throw Error.insufficient
+      }
+
+      func step() {
+        if !caught {
+          do {
+            try take()
+          } catch {
+            caught = true
+            balance -= 1
+          }
+        }
+      }
+
+      func safe() -> Bool { return balance >= 0 }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "TryCatchPass")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = passing.replacingOccurrences(
+      of: "func safe() -> Bool { return balance >= 0 }",
+      with: "func safe() -> Bool { return balance >= 2 }")
+    let (_, failStatus, failTranscript, _) = try check(failing, module: "TryCatchFail")
+    XCTAssertEqual(failStatus, 12)
+    XCTAssertTrue(failTranscript.contains("caught = TRUE"), failTranscript)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
