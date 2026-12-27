@@ -268,6 +268,11 @@ final class LazyValue {
   private func agrees(_ cached: State?, _ current: State?) -> Bool {
     guard let cached else { return current == nil }
     guard let current else { return false }
+    for item in cached.others {
+      guard let other = current.others.first(where: { $0.symbol === item.symbol })?.value,
+        (try? item.value.isEqual(to: other)) == true
+      else { return false }
+    }
     for (index, value) in cached.values.enumerated() {
       guard let value else { continue }
       guard index < current.values.count, let other = current.values[index],
@@ -306,17 +311,21 @@ final class LazyValue {
 final class State {
   // Only the checker thread owning this scope touches the field.
   @exclusivity(unchecked) private(set) var values: [Value?]
+  @exclusivity(unchecked) var others: [(symbol: Symbol, value: Value)] = []
   /// Changes with every assignment, so that cached values know when they are stale.
   // Only the checker thread owning this scope touches the field.
   @exclusivity(unchecked) private(set) var version = 0
 
   init(count: Int) { values = Array(repeating: nil, count: count) }
 
-  private init(values: [Value?]) { self.values = values }
+  private init(values: [Value?], others: [(symbol: Symbol, value: Value)] = []) {
+    self.values = values
+    self.others = others
+  }
 
   var isComplete: Bool { !values.contains { $0 == nil } }
 
-  func copy() -> State { State(values: values) }
+  func copy() -> State { State(values: values, others: others) }
 
   func extended(by count: Int) -> State {
     State(values: values + Array(repeating: nil, count: count))
@@ -327,12 +336,25 @@ final class State {
     for index in values.indices where values[index] != nil {
       merged[index] = values[index]
     }
-    return State(values: merged)
+    var mergedOthers = base.others
+    for item in others {
+      if let position = mergedOthers.firstIndex(where: { $0.symbol === item.symbol }) {
+        mergedOthers[position] = item
+      } else {
+        mergedOthers.append(item)
+      }
+    }
+    return State(values: merged, others: mergedOthers)
   }
 
   func assign(_ value: Value?, to variable: Symbol) {
+    defer { version += 1 }
+    if variable.index < 0 {
+      others.removeAll { $0.symbol === variable }
+      if let value { others.append((variable, value)) }
+      return
+    }
     values[variable.index] = value
-    version += 1
   }
 
   func assignValue(_ value: Value?, at index: Int) {
@@ -341,7 +363,10 @@ final class State {
   }
 
   subscript(variable: Symbol) -> Value? {
-    variable.index < values.count ? values[variable.index] : nil
+    if variable.index < 0 {
+      return others.first { $0.symbol === variable }?.value
+    }
+    return variable.index < values.count ? values[variable.index] : nil
   }
 }
 

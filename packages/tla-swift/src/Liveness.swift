@@ -251,7 +251,7 @@ func liveHoldsState(_ atom: LiveExpr, state: State, spec: Specification) throws 
         EvaluationError(Code.liveStatePredicateNonBool, [])
       }
   case .enabled(let step, let context):
-    return try spec.evaluator.isEnabled(step, context, state)
+    return try spec.evaluator.isEnabled(step, Context.branch(context), state)
   default:
     return try liveHoldsAction(atom, state, state, spec)
   }

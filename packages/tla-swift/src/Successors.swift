@@ -544,7 +544,7 @@ private final class Solver {
       mode == .initial
       ? evaluator.findVariable(target, context)
       : evaluator.findPrimedVariable(target, context, stopsAtBranch: mode == .enabled)
-    guard let variable, variable.index >= 0 else {
+    guard let variable, variable.index >= 0 || mode == .enabled else {
       let value = try evaluate(formula, context)
       adjustConditionCount(formula, value)
       guard case .bool(true) = value else { return true }
