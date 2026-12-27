@@ -783,6 +783,9 @@ final class SyntaxParser {
     let isPostfix = token.kind == .operatorToken
       && syntaxDefinablePostfixOperators.contains(token.text)
     if (isOperator || isPrefix || isPostfix) && isStandalone(token) {
+      if isTlapm && (isPrefix || isCircledOperator(token)) {
+        throw createError("incomplete expression", token)
+      }
       if !isTlapm && token.text == "\\X" && token.spelling != "×" {
         throw createError("\\X may not be used as an infix operator", token)
       }
