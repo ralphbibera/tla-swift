@@ -1,7 +1,25 @@
 import Foundation
 
 let usage =
-  "Usage: conformance [--tla PATH] [--filter TEXT] [--limit N] [--timeout SECONDS] [--jobs N] [FILE|DIRECTORY ...]"
+  "Usage: conformance [--tla PATH] [--filter TEXT] [--limit N] [--timeout SECONDS] [--jobs N] [--shard I/N] [FILE|DIRECTORY ...]"
+
+struct Shard: Equatable {
+  let index: Int
+  let total: Int
+
+  init?(_ text: String) {
+    let parts = text.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count == 2, let index = Int(parts[0]), let total = Int(parts[1]),
+      total > 0, index >= 1, index <= total
+    else { return nil }
+    self.index = index
+    self.total = total
+  }
+
+  func includes(_ position: Int) -> Bool {
+    position % total == index - 1
+  }
+}
 
 struct Options: @unchecked Sendable {
   var executable = URL(fileURLWithPath: ".build/debug/tla")
@@ -9,6 +27,7 @@ struct Options: @unchecked Sendable {
   var limit = Int.max
   var timeout = 30
   var jobs = ProcessInfo.processInfo.activeProcessorCount
+  var shard: Shard?
   var roots: [URL] = []
 
   init() throws {
@@ -31,6 +50,9 @@ struct Options: @unchecked Sendable {
       case "--limit": limit = try positive()
       case "--timeout": timeout = try positive()
       case "--jobs": jobs = try positive()
+      case "--shard":
+        guard let shard = Shard(try value()) else { throw ReplayError("Invalid --shard") }
+        self.shard = shard
       default:
         guard !arg.hasPrefix("-") else { throw ReplayError("Unknown option: \(arg)") }
         roots.append(URL(fileURLWithPath: arg))
@@ -187,7 +209,7 @@ func outcome(for job: ReplayJob, options: Options) -> String {
 
 do {
   let options = try Options()
-  let allFiles = try options.roots.flatMap(options.files)
+  let allFiles = try options.roots.flatMap(options.files).sorted { $0.path < $1.path }
   let tlapmFiles = allFiles.filter { $0.path.contains("/tlapm/") }
   let tlcFiles = allFiles.filter { !$0.path.contains("/tlapm/") }
   var tlapmPassed = 0
@@ -201,11 +223,9 @@ do {
     if tlcFiles.isEmpty { exit(tlapmFailed == 0 ? 0 : 1) }
   }
   var jobs: [ReplayJob] = []
-  roots: for file in tlcFiles {
-    if jobs.count >= options.limit { break }
+  for file in tlcFiles {
     do {
       for replay in try replays(in: file) {
-        if jobs.count >= options.limit { break roots }
         jobs.append(
           ReplayJob(
             file: file, replay: replay, label: "\(file.path) [\(replay.context)]",
@@ -214,6 +234,12 @@ do {
     } catch {
       jobs.append(ReplayJob(file: file, replay: nil, label: file.path, parseError: "\(error)"))
     }
+  }
+  if let shard = options.shard {
+    jobs = jobs.enumerated().filter { shard.includes($0.offset) }.map(\.element)
+  }
+  if jobs.count > options.limit {
+    jobs.removeLast(jobs.count - options.limit)
   }
   guard !jobs.isEmpty else { throw ReplayError("No recorded TLC tests selected") }
   let outcomes = OutcomeStore(count: jobs.count)
