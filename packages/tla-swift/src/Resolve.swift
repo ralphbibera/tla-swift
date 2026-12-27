@@ -538,6 +538,12 @@ final class Resolver {
       if !isRedefinition && !isSameSource {
         let sameKind = existing.kind == symbol.kind && existing.arity == symbol.arity
         if symbol.kind == .parameter || !sameKind {
+          if symbol.kind == .definition, existing.kind == .parameter {
+            try emit(
+              SemanticError(
+                message: "Operator \(symbol.name) already defined or declared.",
+                location: symbol.location))
+          }
           try emit(
             SemanticError(
               message:
@@ -977,7 +983,7 @@ final class Resolver {
       switch syntax.body {
       case .expression(let expression): body = expression
       case .function(let bounds, let expression):
-        body = Expression(.function, [expression], at: syntax.location)
+        body = Expression(.function, [expression], at: expression.location)
         body.bounds = bounds
         let own = Symbol(syntax.name.name, .parameter, at: syntax.name.location)
         scope.symbols[own.name] = own
