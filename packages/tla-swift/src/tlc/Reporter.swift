@@ -42,6 +42,14 @@ public final class Reporter {
     write(text)
   }
 
+  func formatNested(_ code: Int, _ severity: Severity = .none, _ parameters: [String] = [])
+    -> String
+  {
+    let text = format(code, parameters)
+    guard isToolMode else { return text }
+    return "@!@!@STARTMSG \(code):\(severity.rawValue) @!@!@\n\(text)\n@!@!@ENDMSG \(code) @!@!@"
+  }
+
   func report(_ code: Int, _ severity: Severity = .none, _ parameters: [String] = []) {
     guard !suppressedCodes.contains(code) else { return }
     line(wrap(code, severity, format(code, parameters)))

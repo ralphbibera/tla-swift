@@ -1357,12 +1357,14 @@ final class Checker {
       }
       if let evaluation = underlying as? EvaluationError, evaluation.isFromModule {
         if evaluation.code == Code.moduleDivisionByZero {
-          reporter.error(Code.general)
+          reporter.error(
+            Code.general,
+            [reporter.formatNested(evaluation.code, .none, evaluation.parameters ?? [])])
         } else {
           reporter.error(
             Code.initialState, ["", failedInitialState.map { describe($0) } ?? ""])
+          reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
         }
-        reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
       } else if let state = failedInitialState {
         reporter.error(Code.initialState, [Self.describe(underlying), describe(state)])
       } else {
@@ -1393,8 +1395,9 @@ final class Checker {
       return Code.nestedExpression
     }
     if let evaluation = error as? EvaluationError, evaluation.isFromModule {
-      reporter.error(Code.general)
-      reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+      reporter.error(
+        Code.general,
+        [reporter.formatNested(evaluation.code, .none, evaluation.parameters ?? [])])
     } else if let state = failedInitialState {
       reporter.error(Code.initialState, [Self.describe(error), describe(state)])
     } else {
@@ -2579,6 +2582,12 @@ public enum ModelChecker {
     var options = options
     let configText = config
     let reportsCommandLine = options.sourcePath != nil
+    var didReportStarting = false
+    func reportStartingIfNeeded() {
+      guard reportsCommandLine, !didReportStarting else { return }
+      didReportStarting = true
+      reporter.report(Code.starting)
+    }
     if reportsCommandLine {
       reporter.printWelcome()
       reporter.printStartupBanner(options)
@@ -2648,7 +2657,7 @@ public enum ModelChecker {
           reporter.line("*** Errors: 1")
           if let location = error.location { reporter.line(location) }
           reporter.line(error.message)
-          if reportsCommandLine { reporter.report(Code.starting) }
+          if reportsCommandLine { reportStartingIfNeeded() }
           reporter.error(Code.parsingFailed)
           return 150
         } catch {
@@ -2706,7 +2715,7 @@ public enum ModelChecker {
           reporter.line(dependency)
           reporter.line("")
           reporter.line("")
-          reporter.report(Code.starting)
+          reportStartingIfNeeded()
         }
         reporter.error(Code.parsingFailed)
         return 150
@@ -2735,7 +2744,7 @@ public enum ModelChecker {
                 "Warning treated as error: \(warning.location.description)\n\(warning.message)")
             }
           }
-          reporter.report(Code.starting)
+          reportStartingIfNeeded()
           reporter.error(Code.parsingFailed)
           return 150
         }
@@ -2798,11 +2807,11 @@ public enum ModelChecker {
           writeErrors(errors)
           if initialErrors.count != errors.count { writeErrors(errors) }
         }
-        reporter.report(Code.starting)
+        reportStartingIfNeeded()
         reporter.error(Code.parsingFailed)
         return 150
       }
-      reporter.report(Code.starting)
+      reportStartingIfNeeded()
       let runtimeInvariants = try runtimeInvariantDefinitions(
         module, options.runtimeInvariants, readModule)
       let postconditionOperators = options.postConditions.compactMap { target -> (String, String)? in
@@ -2920,11 +2929,13 @@ public enum ModelChecker {
       reporter.runtimeInvariantParseFailure(error.detail)
       return 150
     } catch let error as ConfigError {
+      reportStartingIfNeeded()
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)
     } catch let error as SanyParseFailure {
+      reportStartingIfNeeded()
       return reportSanyParseError(
-        error.message, error.moduleName, reporter, file: name, starting: reportsCommandLine)
+        error.message, error.moduleName, reporter, file: name, starting: false)
     } catch let error as SanyFatalError {
       reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
       if let location = error.location { reporter.line(location) }
@@ -2932,7 +2943,7 @@ public enum ModelChecker {
       reporter.line("*** Errors: 1")
       if let location = error.location { reporter.line(location) }
       reporter.line(error.message)
-      if reportsCommandLine { reporter.report(Code.starting) }
+      if reportsCommandLine { reportStartingIfNeeded() }
       reporter.error(Code.parsingFailed)
       return 150
     } catch let error as SyntaxError {

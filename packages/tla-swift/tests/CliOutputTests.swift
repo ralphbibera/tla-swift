@@ -102,4 +102,26 @@ final class CliOutputTests: XCTestCase {
       XCTAssertLessThan(progress, checking, output)
     }
   }
+  func testNestedModuleErrorJoinsGeneralErrorLine() {
+    let source = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 1 \\div 0\nNext == x' = x\n===="
+    let (status, output) = runModule(
+      source, config: "INIT Init\nNEXT Next\n", options: CheckOptions())
+    XCTAssertEqual(status, 75)
+    XCTAssertTrue(output.contains("Error: The second argument of \\div is 0.\n"), output)
+    XCTAssertFalse(output.contains("Error: TLC threw an unexpected exception."), output)
+  }
+
+  func testNestedModuleErrorWrapsInnerMessageInToolMode() {
+    let source = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 1 \\div 0\nNext == x' = x\n===="
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    reporter.isToolMode = true
+    let status = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\n", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(status, 75)
+    XCTAssertTrue(output.contains("@!@!@STARTMSG 1000:1 @!@!@\n@!@!@STARTMSG 2179:0 @!@!@"), output)
+  }
+
 }
