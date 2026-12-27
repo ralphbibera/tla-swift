@@ -171,7 +171,7 @@ func normalizeTlapmTranscript(_ output: String, _ directory: String) -> String {
     let first = entries[0]
     let last = entries.last!
     obligationText.append(formatToolboxMessage(first))
-    if last.fields != first.fields { obligationText.append(formatToolboxMessage(last)) }
+    if entries.count > 1 { obligationText.append(formatToolboxMessage(last)) }
   }
   let log = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(
     separator: "\n")
