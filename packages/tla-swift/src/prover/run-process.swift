@@ -88,14 +88,8 @@ final class StreamReader {
     thread.start()
   }
 
-  private func isActive() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return !isFinished && !isStopped
-  }
-
   private func run() {
-    while isActive() {
+    while true {
       var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
       let ready = poll(&descriptor, 1, 20)
       if ready < 0 {
@@ -103,9 +97,22 @@ final class StreamReader {
         finish()
         return
       }
-      if ready == 0 { continue }
+      if ready == 0 {
+        lock.lock()
+        let isActive = !isFinished && !isStopped
+        lock.unlock()
+        if !isActive { return }
+        continue
+      }
+      lock.lock()
+      if isFinished || isStopped {
+        lock.unlock()
+        return
+      }
       var buffer = [UInt8](repeating: 0, count: 65536)
       let count = read(handle.fileDescriptor, &buffer, buffer.count)
+      let readError = errno
+      lock.unlock()
       if count > 0 {
         receive(Data(buffer[0..<count]))
         continue
@@ -114,7 +121,7 @@ final class StreamReader {
         finish()
         return
       }
-      if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
+      if readError == EINTR || readError == EAGAIN || readError == EWOULDBLOCK { continue }
       finish()
       return
     }
