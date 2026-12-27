@@ -469,6 +469,8 @@ private struct SameProofEngine {
         environment[name] = value
         traps = SameTerm.disjunction([traps, value.trap])
         index += 1
+      case .fieldSubscriptStatement:
+        throw SameProofRefusal("it doesn't model a subscript assignment on a field")
       case .assign(let name, let operation, let expression, _, _):
         let assigned: SwiftSourceExpr =
           operation == "="

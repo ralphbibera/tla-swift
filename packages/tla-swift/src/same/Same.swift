@@ -396,6 +396,9 @@ public enum SameCommand {
           .assignPath(_, _, _, let value, _, _),
           .assignSubscript(_, _, _, let value, _, _):
           expression(value)
+        case .fieldSubscriptStatement(_, _, let index, _, let value, _, _):
+          expression(index)
+          expression(value)
         case .methodStatement(_, _, let arguments, _, _):
           for argument in arguments { expression(argument.value) }
         case .fieldMethodStatement(_, _, _, let arguments, _, _):
@@ -792,6 +795,8 @@ private struct SameValidator {
         }
         try validateExpression(index, variables: variables, program: program, stack: stack)
         try validateExpression(value, variables: variables, program: program, stack: stack)
+      case .fieldSubscriptStatement:
+        throw CannotTell("it doesn't model a subscript assignment on a field")
       case .methodStatement(_, let method, _, _, _):
         throw CannotTell("it doesn't model the method call \(method)")
       case .fieldMethodStatement:
@@ -1045,6 +1050,8 @@ private struct SameEvaluator {
         let old = try pathValue(oldBase, path: path)
         let updated = try assign(operation, old: old, new: new)
         environment[base] = try replacingPath(oldBase, path: path, with: updated)
+      case .fieldSubscriptStatement:
+        throw CannotTell("it doesn't model a subscript assignment on a field")
       case .assignSubscript(let base, let index, let operation, let value, _, _):
         guard let oldBase = environment[base] else {
           throw CannotTell("it doesn't model assigning to the variable \(base)")

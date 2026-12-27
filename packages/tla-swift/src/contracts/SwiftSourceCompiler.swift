@@ -412,7 +412,8 @@ public enum SwiftSourceCompiler {
         guard method.returnType == nil || method.returnType == .bool else { continue }
         if method.returnType == .bool && !method.parameters.isEmpty { continue }
         let fields = Set(declaration.fields.map(\.name))
-        let qualified = qualifyingClassMembers(method.body, fields: fields)
+        let qualified = qualifyingClassMembers(
+          method.body, fields: fields, methods: Set(declaration.methods.map(\.name)))
         effectiveFunctions.append(
           SwiftSourceFunction(
             name: "\(declaration.name)_\(method.name)", genericParameters: [],
@@ -434,10 +435,11 @@ public enum SwiftSourceCompiler {
         continue
       }
       let fields = Set(declaration.fields.map(\.name))
+      let methods = Set(declaration.methods.map(\.name))
       for method in declaration.methods {
         guard method.returnType == nil || method.returnType == .bool else { continue }
         if method.returnType == .bool && !method.parameters.isEmpty { continue }
-        let qualified = qualifyingClassMembers(method.body, fields: fields)
+        let qualified = qualifyingClassMembers(method.body, fields: fields, methods: methods)
         effectiveFunctions.append(
           SwiftSourceFunction(
             name: "\(variable.name)_\(method.name)", genericParameters: [],
@@ -1291,6 +1293,17 @@ public enum SwiftSourceCompiler {
         value: value, cases: cases, stateTypes: stateTypes, enums: enums, line: line,
         column: column)
     }
+    var replacements: [String: SwiftSourceExpr] = [:]
+    for statement in function.body {
+      switch statement {
+      case .bind(let name, _, let value, _, _):
+        replacements[name] = substitutingVariables(value, with: replacements)
+      case .returnExpression(let expression, _, _):
+        return substitutingVariables(expression, with: replacements)
+      default:
+        return try singleReturnExpression(function)
+      }
+    }
     return try singleReturnExpression(function)
   }
 
@@ -1595,6 +1608,96 @@ public enum SwiftSourceCompiler {
     }
   }
 
+  private static func lowerEarlyReturnBlock(
+    _ statements: [SwiftSourceStatement], continuation: [SwiftSourceStatement]
+  ) -> [SwiftSourceStatement] {
+    guard let first = statements.first else { return continuation }
+    let rest = Array(statements.dropFirst())
+    switch first {
+    case .guardCondition(let condition, let line, let column):
+      return [
+        .branch(
+          condition: condition, then: lowerEarlyReturnBlock(rest, continuation: continuation),
+          otherwise: [], line: line, column: column)
+      ]
+    case .guardOptionalBind(let name, let value, let line, let column):
+      return [
+        .optionalBranch(
+          name: name, value: value, then: lowerEarlyReturnBlock(rest, continuation: continuation),
+          otherwise: [], line: line, column: column)
+      ]
+    case .guardCase(let pattern, let value, let line, let column):
+      return [
+        .caseBranch(
+          pattern: pattern, value: value, then: lowerEarlyReturnBlock(rest, continuation: continuation),
+          otherwise: [], line: line, column: column)
+      ]
+    case .returnVoid:
+      return []
+    case .branch(let condition, let thenBody, let otherwiseBody, let line, let column):
+      let following = lowerEarlyReturnBlock(rest, continuation: continuation)
+      return [
+        .branch(
+          condition: condition,
+          then: lowerEarlyReturnBlock(thenBody, continuation: following),
+          otherwise: lowerEarlyReturnBlock(otherwiseBody, continuation: following),
+          line: line, column: column)
+      ]
+    case .optionalBranch(let name, let value, let thenBody, let otherwiseBody, let line, let column):
+      let following = lowerEarlyReturnBlock(rest, continuation: continuation)
+      return [
+        .optionalBranch(
+          name: name, value: value,
+          then: lowerEarlyReturnBlock(thenBody, continuation: following),
+          otherwise: lowerEarlyReturnBlock(otherwiseBody, continuation: following),
+          line: line, column: column)
+      ]
+    case .caseBranch(let pattern, let value, let thenBody, let otherwiseBody, let line, let column):
+      let following = lowerEarlyReturnBlock(rest, continuation: continuation)
+      return [
+        .caseBranch(
+          pattern: pattern, value: value,
+          then: lowerEarlyReturnBlock(thenBody, continuation: following),
+          otherwise: lowerEarlyReturnBlock(otherwiseBody, continuation: following),
+          line: line, column: column)
+      ]
+    default:
+      return [first] + lowerEarlyReturnBlock(rest, continuation: continuation)
+    }
+  }
+
+  private static func containsEarlyReturn(_ statements: [SwiftSourceStatement]) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .guardCondition, .guardOptionalBind, .guardCase, .returnVoid:
+        return true
+      case .branch(_, let thenBody, let otherwiseBody, _, _),
+        .optionalBranch(_, _, let thenBody, let otherwiseBody, _, _),
+        .caseBranch(_, _, let thenBody, let otherwiseBody, _, _):
+        if containsEarlyReturn(thenBody) || containsEarlyReturn(otherwiseBody) { return true }
+      default:
+        continue
+      }
+    }
+    return false
+  }
+
+  private static func lowerActionEarlyReturns(
+    _ statements: [SwiftSourceStatement]
+  ) -> [SwiftSourceStatement] {
+    for (index, statement) in statements.enumerated() {
+      guard case .branch(
+        _, let thenBody, let otherwiseBody, _, _) = statement
+      else { continue }
+      guard containsEarlyReturn(thenBody) || containsEarlyReturn(otherwiseBody) else {
+        continue
+      }
+      return Array(statements[..<index]) + lowerEarlyReturnBlock(
+        Array(statements[index...]), continuation: [])
+    }
+    return statements
+  }
+
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
     initialEnvironment: Environment, program: SwiftSourceProgram,
@@ -1632,8 +1735,8 @@ public enum SwiftSourceCompiler {
     }
     var guards: [SwiftSourceExpr] = []
     try compileStatements(
-      lowerGuardReturns(statements), environment: &environment, allowGuards: true, guards: &guards,
-      depth: 0)
+      lowerActionEarlyReturns(lowerGuardReturns(statements)), environment: &environment,
+      allowGuards: true, guards: &guards, depth: 0)
 
     guards.append(contentsOf: environment.heapGuards)
     let conditionExpression: SwiftSourceExpr?
@@ -2203,6 +2306,10 @@ public enum SwiftSourceCompiler {
           expected: declaredType ?? valueType)
       case .assign(let name, let operation, let value, let line, let column):
         sawStatement = true
+        if name == "_", operation == "=" {
+          _ = try resolve(value, in: &environment, line: line, column: column)
+          continue
+        }
         let variableType: SwiftSourceType
         let isStateVariable: Bool
         if let stateType = environment.stateTypes[name] {
@@ -2533,6 +2640,125 @@ public enum SwiftSourceCompiler {
             "subscript assignment requires an array or dictionary, found \(baseType.name)",
             line: line, column: column)
         }
+      case .fieldSubscriptStatement(
+        let base, let path, let index, let operation, let value, let line, let column):
+        sawStatement = true
+        guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
+          throw SwiftSourceError(
+            "assignment to undeclared state variable '\(base)'", line: line, column: column)
+        }
+        var fieldType = baseType
+        for segment in path {
+          guard case .named(let typeName) = fieldType,
+            let declaration = structDeclaration(named: typeName, in: environment.structs),
+            let field = declaration.fields.first(where: { $0.name == segment })
+          else {
+            throw SwiftSourceError(
+              "type \(fieldType.name) has no field '\(segment)'", line: line, column: column)
+          }
+          fieldType = field.type
+        }
+        let recordValue: SwiftSourceExpr
+        if let stateValue = environment.state[base] {
+          recordValue = stateValue
+        } else if let localValue = environment.locals[base] {
+          recordValue = localValue
+        } else {
+          throw SwiftSourceError(
+            "assignment to undeclared state variable '\(base)'", line: line, column: column)
+        }
+        let selected = path.reduce(recordValue) { value, field in
+          SwiftSourceExpr.member(value, field)
+        }
+        let updated: SwiftSourceExpr
+        switch fieldType {
+        case .array(let elementType):
+          let indexType = try expressionType(
+            index, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: .int)
+          guard indexType == .int else {
+            throw SwiftSourceError(
+              "array subscript must be Int, found \(indexType.name)", line: line, column: column)
+          }
+          let valueType = try expressionType(
+            value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: elementType)
+          if operation == "=" {
+            guard isAssignable(valueType, to: elementType) else {
+              throw SwiftSourceError(
+                "cannot assign \(valueType.name) to array element of type \(elementType.name)",
+                line: line, column: column)
+            }
+          } else {
+            guard elementType == .int, valueType == .int else {
+              throw SwiftSourceError(
+                "operator '\(operation)' requires Int operands, found \(elementType.name) and \(valueType.name)",
+                line: line, column: column)
+            }
+          }
+          let resolvedIndex = try resolve(
+            index, in: &environment, line: line, column: column, expected: .int)
+          let resolvedValue = try resolve(
+            value, in: &environment, line: line, column: column, expected: elementType)
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = resolvedValue
+          } else {
+            let existing = SwiftSourceExpr.subscriptAccess(selected, resolvedIndex)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          updated = .arrayUpdate(selected, resolvedIndex, rhs)
+        case .dictionary(let keyType, let valueType):
+          let indexType = try expressionType(
+            index, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: keyType)
+          guard isAssignable(indexType, to: keyType) else {
+            throw SwiftSourceError(
+              "dictionary key has type \(indexType.name), expected \(keyType.name)", line: line,
+              column: column)
+          }
+          let assignedType = try expressionType(
+            value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs, expected: valueType)
+          if operation == "=" {
+            guard isAssignable(assignedType, to: valueType) else {
+              throw SwiftSourceError(
+                "cannot assign \(assignedType.name) to dictionary value of type \(valueType.name)",
+                line: line, column: column)
+            }
+          } else {
+            guard valueType == .int, assignedType == .int else {
+              throw SwiftSourceError(
+                "operator '\(operation)' requires Int operands, found \(valueType.name) and \(assignedType.name)",
+                line: line, column: column)
+            }
+          }
+          let resolvedIndex = try resolve(
+            index, in: &environment, line: line, column: column, expected: keyType)
+          let resolvedValue = try resolve(
+            value, in: &environment, line: line, column: column, expected: valueType)
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = resolvedValue
+          } else {
+            let existing = SwiftSourceExpr.subscriptAccess(selected, resolvedIndex)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          updated = .dictionaryUpdate(selected, resolvedIndex, rhs)
+        default:
+          throw SwiftSourceError(
+            "subscript assignment requires an array or dictionary, found \(fieldType.name)",
+            line: line, column: column)
+        }
+        if environment.stateTypes[base] != nil {
+          environment.state[base] = .update(recordValue, path, updated)
+        } else {
+          environment.locals[base] = .update(recordValue, path, updated)
+        }
       case .methodStatement(
         let base, let method, let arguments, let line, let column):
         sawStatement = true
@@ -2829,11 +3055,6 @@ public enum SwiftSourceCompiler {
           currentType = field.type
           index += 1
         }
-        guard case .array(let elementType) = currentType else {
-          throw SwiftSourceError(
-            "type \(currentType.name) has no mutating method '\(method)'", line: line,
-            column: column)
-        }
         guard let recordValue = environment.state[base] else {
           throw SwiftSourceError("unknown variable '\(base)'; declare it with var or let, or fix the spelling", line: line, column: column)
         }
@@ -2841,41 +3062,96 @@ public enum SwiftSourceCompiler {
           SwiftSourceExpr.member(value, field)
         }
         let updated: SwiftSourceExpr
-        switch method {
-        case "append":
-          guard arguments.count == 1 else {
+        switch currentType {
+        case .array(let elementType):
+          switch method {
+          case "append":
+            guard arguments.count == 1 else {
+              throw SwiftSourceError(
+                "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+                column: column)
+            }
+            let argument = arguments[0].value
+            let argumentType = try expressionType(
+              argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+              helpers: environment.helpers, line: line, column: column,
+              enums: environment.enums, structs: environment.structs, expected: elementType)
+            guard isAssignable(argumentType, to: elementType) else {
+              throw SwiftSourceError(
+                "argument for '\(method)' has type \(argumentType.name), expected \(elementType.name)",
+                line: line, column: column)
+            }
+            let resolved = try resolve(
+              argument, in: &environment, line: line, column: column, expected: elementType)
+            updated = .arrayAppend(selected, resolved)
+          case "removeFirst":
+            guard arguments.isEmpty else {
+              throw SwiftSourceError(
+                "method '\(method)' takes no arguments", line: line, column: column)
+            }
+            updated = .arrayTail(selected)
+          case "removeLast":
+            guard arguments.isEmpty else {
+              throw SwiftSourceError(
+                "method '\(method)' takes no arguments", line: line, column: column)
+            }
+            updated = .arrayDropLast(selected)
+          case "removeAll":
+            if arguments.isEmpty {
+              updated = .arrayLiteral([])
+              break
+            }
+            guard arguments.count == 1,
+              case .closure(let parameters, let body) = arguments[0].value
+            else {
+              throw SwiftSourceError(
+                "method 'removeAll' takes a closure", line: line, column: column)
+            }
+            let predicate = SwiftSourceExpr.closure(parameters: parameters, body: .not(body))
+            updated = try resolve(
+              .methodCall(
+                selected, "filter",
+                [SwiftSourceCallArgument(label: nil, value: predicate)]),
+              in: &environment, line: line, column: column, expected: currentType)
+          default:
             throw SwiftSourceError(
-              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
-              column: column)
+              "array has no mutating method '\(method)'", line: line, column: column)
           }
-          let argument = arguments[0].value
-          let argumentType = try expressionType(
-            argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
-            helpers: environment.helpers, line: line, column: column,
-            enums: environment.enums, structs: environment.structs, expected: elementType)
-          guard isAssignable(argumentType, to: elementType) else {
+        case .set(let elementType):
+          switch method {
+          case "insert", "remove":
+            guard arguments.count == 1 else {
+              throw SwiftSourceError(
+                "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+                column: column)
+            }
+            let argument = arguments[0].value
+            let argumentType = try expressionType(
+              argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+              helpers: environment.helpers, line: line, column: column,
+              enums: environment.enums, structs: environment.structs, expected: elementType)
+            guard isAssignable(argumentType, to: elementType) else {
+              throw SwiftSourceError(
+                "argument for '\(method)' has type \(argumentType.name), expected \(elementType.name)",
+                line: line, column: column)
+            }
+            let resolved = try resolve(
+              argument, in: &environment, line: line, column: column, expected: elementType)
+            updated = method == "insert" ? .setInsert(selected, resolved) : .setRemove(selected, resolved)
+          case "removeAll":
+            guard arguments.isEmpty else {
+              throw SwiftSourceError(
+                "method '\(method)' takes no arguments", line: line, column: column)
+            }
+            updated = .setLiteral([])
+          default:
             throw SwiftSourceError(
-              "argument for '\(method)' has type \(argumentType.name), expected \(elementType.name)",
-              line: line, column: column)
+              "set has no mutating method '\(method)'", line: line, column: column)
           }
-          let resolved = try resolve(
-            argument, in: &environment, line: line, column: column, expected: elementType)
-          updated = .arrayAppend(selected, resolved)
-        case "removeFirst":
-          guard arguments.isEmpty else {
-            throw SwiftSourceError(
-              "method '\(method)' takes no arguments", line: line, column: column)
-          }
-          updated = .arrayTail(selected)
-        case "removeLast":
-          guard arguments.isEmpty else {
-            throw SwiftSourceError(
-              "method '\(method)' takes no arguments", line: line, column: column)
-          }
-          updated = .arrayDropLast(selected)
         default:
           throw SwiftSourceError(
-            "array has no mutating method '\(method)'", line: line, column: column)
+            "type \(currentType.name) has no mutating method '\(method)'", line: line,
+            column: column)
         }
         environment.state[base] = .update(recordValue, path, updated)
       case .branch(
@@ -4582,7 +4858,7 @@ public enum SwiftSourceCompiler {
         column: column)
     }
     var returned: SwiftSourceExpr?
-    for statement in statements {
+    for (index, statement) in statements.enumerated() {
       switch statement {
       case .bind(let localName, let declaredType, let value, let line, let column):
         guard environment.stateTypes[localName] == nil else {
@@ -4639,20 +4915,53 @@ public enum SwiftSourceCompiler {
         }
         let resolvedCondition = try resolve(
           condition, in: &environment, line: line, column: column, depth: depth + 1, expected: .bool)
+        let beforeBranch = environment
         var thenEnvironment = environment
         var elseEnvironment = environment
-        guard let thenValue = try helperValue(
+        let thenValue = try helperValue(
           name: name, statements: thenBody, environment: &thenEnvironment, returnType: returnType,
-          depth: depth + 1, line: line, column: column),
-          let elseValue = try helperValue(
-            name: name, statements: otherwiseBody, environment: &elseEnvironment,
+          depth: depth + 1, line: line, column: column)
+        let elseValue = try helperValue(
+          name: name, statements: otherwiseBody, environment: &elseEnvironment,
+          returnType: returnType, depth: depth + 1, line: line, column: column)
+        let remaining = Array(statements[(index + 1)...])
+        switch (thenValue, elseValue) {
+        case (let thenResult?, let elseResult?):
+          environment = mergeBranches(
+            environment: beforeBranch, then: thenEnvironment, otherwise: elseEnvironment,
+            condition: resolvedCondition)
+          return .choose(resolvedCondition, thenResult, elseResult)
+        case (let thenResult?, nil):
+          guard let elseResult = try helperValue(
+            name: name, statements: remaining, environment: &elseEnvironment,
             returnType: returnType, depth: depth + 1, line: line, column: column)
-        else {
-          throw SwiftSourceError(
-            "helper '\(name)' must return a value from both branches of an if", line: line,
-            column: column)
+          else {
+            throw SwiftSourceError(
+              "helper '\(name)' must return a value from both branches of an if", line: line,
+              column: column)
+          }
+          environment = mergeBranches(
+            environment: beforeBranch, then: thenEnvironment, otherwise: elseEnvironment,
+            condition: resolvedCondition)
+          return .choose(resolvedCondition, thenResult, elseResult)
+        case (nil, let elseResult?):
+          guard let thenResult = try helperValue(
+            name: name, statements: remaining, environment: &thenEnvironment,
+            returnType: returnType, depth: depth + 1, line: line, column: column)
+          else {
+            throw SwiftSourceError(
+              "helper '\(name)' must return a value from both branches of an if", line: line,
+              column: column)
+          }
+          environment = mergeBranches(
+            environment: beforeBranch, then: thenEnvironment, otherwise: elseEnvironment,
+            condition: resolvedCondition)
+          return .choose(resolvedCondition, thenResult, elseResult)
+        case (nil, nil):
+          environment = mergeBranches(
+            environment: beforeBranch, then: thenEnvironment, otherwise: elseEnvironment,
+            condition: resolvedCondition)
         }
-        returned = .choose(resolvedCondition, thenValue, elseValue)
       case .switchStatement(let value, let cases, let line, let column):
         guard returned == nil else {
           throw SwiftSourceError(
@@ -4704,6 +5013,12 @@ public enum SwiftSourceCompiler {
         returned = try helperValue(
           name: name, statements: blockStatements, environment: &environment,
           returnType: returnType, depth: depth + 1, line: line, column: column)
+      case .assign, .assignPath, .assignSubscript, .methodStatement, .fieldMethodStatement,
+        .call:
+        var ignoredGuards: [SwiftSourceExpr] = []
+        try compileStatements(
+          [statement], environment: &environment, allowGuards: false, guards: &ignoredGuards,
+          depth: depth + 1)
       default:
         throw SwiftSourceError(
           "helper '\(name)' must consist of local let bindings and a return expression",
@@ -4930,7 +5245,8 @@ public enum SwiftSourceCompiler {
   private static func inlineClassMethodValue(
     _ method: SwiftSourceFunction, className: String, baseType: SwiftSourceType,
     resolvedBase: SwiftSourceExpr, arguments: [SwiftSourceCallArgument],
-    environment: inout Environment, line: Int, column: Int, depth: Int
+    environment: inout Environment, line: Int, column: Int, depth: Int,
+    instanceName: String? = nil
   ) throws -> SwiftSourceExpr {
     guard let returnType = method.returnType else {
       throw SwiftSourceError(
@@ -4971,16 +5287,20 @@ public enum SwiftSourceCompiler {
     if let declaration = environment.structs[className] {
       classFields = Set(declaration.fields.map(\.name))
     }
-    let qualified = qualifyingClassMembers(method.body, fields: classFields)
+    let classMethods = Set(environment.classes[className]?.methods.map(\.name) ?? [])
+    let qualified = qualifyingClassMembers(
+      method.body, fields: classFields, methods: classMethods)
+    let instanceBody = instanceName.map { replacingSelf(qualified, with: $0) } ?? qualified
     var methodGuards: [SwiftSourceExpr] = []
     guard let result = try helperValue(
-      name: "\(className).\(method.name)", statements: qualified,
+      name: "\(className).\(method.name)", statements: instanceBody,
       environment: &methodEnvironment, returnType: returnType, depth: depth + 1, line: line,
       column: column)
     else {
       throw SwiftSourceError(
         "method '\(method.name)' does not return a value", line: line, column: column)
     }
+    environment.state = methodEnvironment.state
     return result
   }
 
@@ -5019,16 +5339,20 @@ public enum SwiftSourceCompiler {
     }
     var methodGuards: [SwiftSourceExpr] = []
     var classFields = Set<String>()
+    var classMethods = Set<String>()
     if let baseType = environment.stateTypes[instance] ?? environment.localTypes[instance],
-      case .named(let className) = baseType,
-      let declaration = environment.structs[className]
+      case .named(let className) = baseType
     {
-      classFields = Set(declaration.fields.map(\.name))
+      if let declaration = environment.structs[className] {
+        classFields = Set(declaration.fields.map(\.name))
+      }
+      classMethods = Set(environment.classes[className]?.methods.map(\.name) ?? [])
     }
-    let qualified = qualifyingClassMembers(method.body, fields: classFields)
+    let qualified = qualifyingClassMembers(
+      method.body, fields: classFields, methods: classMethods)
     try compileStatements(
-      replacingSelf(qualified, with: instance), environment: &methodEnvironment,
-      allowGuards: false, guards: &methodGuards, depth: 1)
+      lowerEarlyReturnBlock(replacingSelf(qualified, with: instance), continuation: []),
+      environment: &methodEnvironment, allowGuards: false, guards: &methodGuards, depth: 1)
     environment.state = methodEnvironment.state
     environment.locals = methodEnvironment.locals
     environment.localTypes = methodEnvironment.localTypes
@@ -5119,23 +5443,108 @@ public enum SwiftSourceCompiler {
     }
     var methodGuards: [SwiftSourceExpr] = []
     try compileStatements(
-      method.body, environment: &methodEnvironment, allowGuards: false, guards: &methodGuards,
-      depth: 1)
+      lowerEarlyReturnBlock(method.body, continuation: []), environment: &methodEnvironment,
+      allowGuards: false, guards: &methodGuards, depth: 1)
     environment.state = methodEnvironment.state
     environment.didThrow = environment.didThrow || methodEnvironment.didThrow
   }
 
+  private static func qualifyingImplicitSelfCalls(
+    _ expression: SwiftSourceExpr, methods: Set<String>
+  ) -> SwiftSourceExpr {
+    if methods.isEmpty { return expression }
+    func transform(_ value: SwiftSourceExpr) -> SwiftSourceExpr {
+      qualifyingImplicitSelfCalls(value, methods: methods)
+    }
+    switch expression {
+    case .call(let name, let arguments) where methods.contains(name):
+      return .methodCall(
+        .variable("self"), name,
+        arguments.map { SwiftSourceCallArgument(label: $0.label, value: transform($0.value)) })
+    case .not(let value):
+      return .not(transform(value))
+    case .negate(let value):
+      return .negate(transform(value))
+    case .binary(let operation, let lhs, let rhs):
+      return .binary(operation, transform(lhs), transform(rhs))
+    case .choose(let condition, let then, let otherwise):
+      return .choose(transform(condition), transform(then), transform(otherwise))
+    case .member(let base, let field):
+      return .member(transform(base), field)
+    case .methodCall(let base, let method, let arguments):
+      return .methodCall(
+        transform(base), method,
+        arguments.map { SwiftSourceCallArgument(label: $0.label, value: transform($0.value)) })
+    case .subscriptAccess(let base, let index):
+      return .subscriptAccess(transform(base), transform(index))
+    case .call(let name, let arguments):
+      return .call(
+        name,
+        arguments.map { SwiftSourceCallArgument(label: $0.label, value: transform($0.value)) })
+    case .tuple(let elements):
+      return .tuple(elements.map(transform))
+    case .record(let fields):
+      return .record(
+        fields.map { SwiftSourceRecordField(name: $0.name, value: transform($0.value)) })
+    case .arrayLiteral(let elements), .collectionLiteral(let elements),
+      .setLiteral(let elements):
+      return .collectionLiteral(elements.map(transform))
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return .dictionaryLiteral(
+        entries.map {
+          SwiftSourceDictionaryEntry(key: transform($0.key), value: transform($0.value))
+        })
+    case .enumCaseValue(let enumName, let caseName, let arguments):
+      return .enumCaseValue(
+        enumName, caseName,
+        arguments.map { SwiftSourceCallArgument(label: $0.label, value: transform($0.value)) })
+    case .enumTag(let base):
+      return .enumTag(transform(base))
+    case .enumPayload(let base, let caseName, let field):
+      return .enumPayload(transform(base), caseName, field)
+    case .collectionCount(let base, let kind):
+      return .collectionCount(transform(base), kind)
+    case .collectionIsEmpty(let base, let kind):
+      return .collectionIsEmpty(transform(base), kind)
+    case .arrayAppend(let base, let value):
+      return .arrayAppend(transform(base), transform(value))
+    case .arrayContains(let base, let value):
+      return .arrayContains(transform(base), transform(value))
+    case .setContains(let base, let value):
+      return .setContains(transform(base), transform(value))
+    case .setInsert(let base, let value):
+      return .setInsert(transform(base), transform(value))
+    case .setRemove(let base, let value):
+      return .setRemove(transform(base), transform(value))
+    case .closure(let parameters, let body):
+      return .closure(parameters: parameters, body: transform(body))
+    case .collectionClosure(
+      let operation, let base, let initial, let kind, let parameters, let body):
+      return .collectionClosure(
+        operation: operation, base: transform(base),
+        initial: initial.map(transform), kind: kind, parameters: parameters, body: transform(body))
+    default:
+      return expression
+    }
+  }
+
   private static func qualifyingClassMembers(
-    _ statements: [SwiftSourceStatement], fields: Set<String>
+    _ statements: [SwiftSourceStatement], fields: Set<String>,
+    methods: Set<String> = []
   ) -> [SwiftSourceStatement] {
-    if fields.isEmpty { return statements }
+    if fields.isEmpty && methods.isEmpty { return statements }
     let replacements = Dictionary(
       uniqueKeysWithValues: fields.map { ($0, SwiftSourceExpr.member(.variable("self"), $0)) })
     func value(_ expression: SwiftSourceExpr) -> SwiftSourceExpr {
-      substitutingVariables(expression, with: replacements)
+      let substituted = substitutingVariables(expression, with: replacements)
+      return qualifyingImplicitSelfCalls(substituted, methods: methods)
     }
     return statements.map { statement in
       switch statement {
+      case .bind(let name, let declaredType, let expression, let line, let column):
+        return .bind(
+          name: name, declaredType: declaredType, value: value(expression), line: line,
+          column: column)
       case .assign(let name, let op, let expression, let line, let column):
         if fields.contains(name) {
           return .assignPath(
@@ -5149,27 +5558,37 @@ public enum SwiftSourceCompiler {
           base: base, path: path, operator: op, value: value(expression), line: line,
           column: column)
       case .assignSubscript(let base, let index, let op, let expression, let line, let column):
+        if fields.contains(base) {
+          return .fieldSubscriptStatement(
+            base: "self", path: [base], index: value(index), operator: op,
+            value: value(expression), line: line, column: column)
+        }
         return .assignSubscript(
           base: base, index: value(index), operator: op, value: value(expression), line: line,
           column: column)
+      case .fieldSubscriptStatement(let base, let path, let index, let op, let expression,
+        let line, let column):
+        return .fieldSubscriptStatement(
+          base: base, path: path, index: value(index), operator: op, value: value(expression),
+          line: line, column: column)
       case .branch(let condition, let then, let otherwise, let line, let column):
         return .branch(
-          condition: value(condition), then: qualifyingClassMembers(then, fields: fields),
-          otherwise: qualifyingClassMembers(otherwise, fields: fields), line: line,
+          condition: value(condition), then: qualifyingClassMembers(then, fields: fields, methods: methods),
+          otherwise: qualifyingClassMembers(otherwise, fields: fields, methods: methods), line: line,
           column: column)
       case .optionalBranch(let name, let expression, let then, let otherwise, let line,
         let column):
         return .optionalBranch(
           name: name, value: value(expression),
-          then: qualifyingClassMembers(then, fields: fields),
-          otherwise: qualifyingClassMembers(otherwise, fields: fields), line: line,
+          then: qualifyingClassMembers(then, fields: fields, methods: methods),
+          otherwise: qualifyingClassMembers(otherwise, fields: fields, methods: methods), line: line,
           column: column)
       case .caseBranch(let pattern, let expression, let then, let otherwise, let line,
         let column):
         return .caseBranch(
           pattern: pattern, value: value(expression),
-          then: qualifyingClassMembers(then, fields: fields),
-          otherwise: qualifyingClassMembers(otherwise, fields: fields), line: line,
+          then: qualifyingClassMembers(then, fields: fields, methods: methods),
+          otherwise: qualifyingClassMembers(otherwise, fields: fields, methods: methods), line: line,
           column: column)
       case .guardCondition(let condition, let line, let column):
         return .guardCondition(value(condition), line: line, column: column)
@@ -5183,10 +5602,10 @@ public enum SwiftSourceCompiler {
           cases: cases.map {
             SwiftSourceSwitchCase(
               patterns: $0.patterns,
-              body: qualifyingClassMembers($0.body, fields: fields))
+              body: qualifyingClassMembers($0.body, fields: fields, methods: methods))
           }, line: line, column: column)
       case .block(let body):
-        return .block(qualifyingClassMembers(body, fields: fields))
+        return .block(qualifyingClassMembers(body, fields: fields, methods: methods))
       case .returnExpression(let expression, let line, let column):
         return .returnExpression(value(expression), line: line, column: column)
       case .throwStatement(let expression, let line, let column):
@@ -5206,15 +5625,18 @@ public enum SwiftSourceCompiler {
             SwiftSourceCallArgument(label: $0.label, value: value($0.value))
           }, line: line, column: column)
       case .call(let name, let arguments, let line, let column):
-        return .call(
-          name,
-          arguments.map {
-            SwiftSourceCallArgument(label: $0.label, value: value($0.value))
-          }, line: line, column: column)
+        let mapped = arguments.map {
+          SwiftSourceCallArgument(label: $0.label, value: value($0.value))
+        }
+        if methods.contains(name) {
+          return .methodStatement(
+            base: "self", method: name, arguments: mapped, line: line, column: column)
+        }
+        return .call(name, mapped, line: line, column: column)
       case .forEachCollection(let base, let parameters, let body, let line, let column):
         return .forEachCollection(
           base: base, parameters: parameters,
-          body: qualifyingClassMembers(body, fields: fields), line: line, column: column)
+          body: qualifyingClassMembers(body, fields: fields, methods: methods), line: line, column: column)
       default:
         return statement
       }
@@ -5238,6 +5660,12 @@ public enum SwiftSourceCompiler {
         return .assignSubscript(
           base: base == "self" ? instance : base, index: replacingSelf(index, with: instance),
           operator: op, value: replacingSelf(value, with: instance), line: line, column: column)
+      case .fieldSubscriptStatement(let base, let path, let index, let op, let value,
+        let line, let column):
+        return .fieldSubscriptStatement(
+          base: base == "self" ? instance : base, path: path,
+          index: replacingSelf(index, with: instance), operator: op,
+          value: replacingSelf(value, with: instance), line: line, column: column)
       case .methodStatement(let base, let method, let args, let line, let column):
         return .methodStatement(
           base: base == "self" ? instance : base, method: method,
@@ -5261,6 +5689,33 @@ public enum SwiftSourceCompiler {
           otherwise: replacingSelf(elseStatements, with: instance), line: line, column: column)
       case .block(let body):
         return .block(replacingSelf(body, with: instance))
+      case .bind(let name, let declaredType, let value, let line, let column):
+        return .bind(
+          name: name, declaredType: declaredType,
+          value: replacingSelf(value, with: instance), line: line, column: column)
+      case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
+        return .optionalBranch(
+          name: name, value: replacingSelf(value, with: instance),
+          then: replacingSelf(then, with: instance),
+          otherwise: replacingSelf(otherwise, with: instance), line: line, column: column)
+      case .caseBranch(let pattern, let value, let then, let otherwise, let line, let column):
+        return .caseBranch(
+          pattern: pattern, value: replacingSelf(value, with: instance),
+          then: replacingSelf(then, with: instance),
+          otherwise: replacingSelf(otherwise, with: instance), line: line, column: column)
+      case .guardOptionalBind(let name, let value, let line, let column):
+        return .guardOptionalBind(
+          name: name, value: replacingSelf(value, with: instance), line: line, column: column)
+      case .guardCase(let pattern, let value, let line, let column):
+        return .guardCase(
+          pattern: pattern, value: replacingSelf(value, with: instance), line: line, column: column)
+      case .switchStatement(let value, let cases, let line, let column):
+        return .switchStatement(
+          value: replacingSelf(value, with: instance),
+          cases: cases.map {
+            SwiftSourceSwitchCase(
+              patterns: $0.patterns, body: replacingSelf($0.body, with: instance))
+          }, line: line, column: column)
       case .throwStatement(let value, let line, let column):
         return .throwStatement(
           replacingSelf(value, with: instance), line: line, column: column)
@@ -5452,80 +5907,7 @@ public enum SwiftSourceCompiler {
   private static func replacingSelf(
     _ expression: SwiftSourceExpr, with instance: String
   ) -> SwiftSourceExpr {
-    switch expression {
-    case .variable(let name):
-      return name == "self" ? .variable(instance) : expression
-    case .not(let value):
-      return .not(replacingSelf(value, with: instance))
-    case .negate(let value):
-      return .negate(replacingSelf(value, with: instance))
-    case .binary(let op, let lhs, let rhs):
-      return .binary(
-        op, replacingSelf(lhs, with: instance), replacingSelf(rhs, with: instance))
-    case .choose(let condition, let then, let otherwise):
-      return .choose(
-        replacingSelf(condition, with: instance), replacingSelf(then, with: instance),
-        replacingSelf(otherwise, with: instance))
-    case .call(let name, let args):
-      return .call(
-        name,
-        args.map {
-          SwiftSourceCallArgument(label: $0.label, value: replacingSelf($0.value, with: instance))
-        })
-    case .member(let base, let field):
-      return .member(replacingSelf(base, with: instance), field)
-    case .methodCall(let base, let method, let args):
-      return .methodCall(
-        replacingSelf(base, with: instance), method,
-        args.map {
-          SwiftSourceCallArgument(label: $0.label, value: replacingSelf($0.value, with: instance))
-        })
-    case .subscriptAccess(let base, let index):
-      return .subscriptAccess(
-        replacingSelf(base, with: instance), replacingSelf(index, with: instance))
-    case .tuple(let elements):
-      return .tuple(elements.map { replacingSelf($0, with: instance) })
-    case .closure(let parameters, let body):
-      return .closure(parameters: parameters, body: replacingSelf(body, with: instance))
-    case .collectionClosure(
-      let operation, let base, let initial, let kind, let parameters, let body):
-      return .collectionClosure(
-        operation: operation, base: replacingSelf(base, with: instance),
-        initial: initial.map { replacingSelf($0, with: instance) }, kind: kind,
-        parameters: parameters, body: replacingSelf(body, with: instance))
-    case .record(let fields):
-      return .record(
-        fields.map {
-          SwiftSourceRecordField(name: $0.name, value: replacingSelf($0.value, with: instance))
-        })
-    case .arrayInsertAt(let base, let index, let value):
-      return .arrayInsertAt(
-        replacingSelf(base, with: instance), replacingSelf(index, with: instance),
-        replacingSelf(value, with: instance))
-    case .arrayConcat(let base, let value):
-      return .arrayConcat(
-        replacingSelf(base, with: instance), replacingSelf(value, with: instance))
-    case .arrayRemoveAt(let base, let index):
-      return .arrayRemoveAt(
-        replacingSelf(base, with: instance), replacingSelf(index, with: instance))
-    case .stringLength(let base):
-      return .stringLength(replacingSelf(base, with: instance))
-    case .stringHasPrefix(let base, let value):
-      return .stringHasPrefix(
-        replacingSelf(base, with: instance), replacingSelf(value, with: instance))
-    case .stringHasSuffix(let base, let value):
-      return .stringHasSuffix(
-        replacingSelf(base, with: instance), replacingSelf(value, with: instance))
-    case .stringConcat(let lhs, let rhs):
-      return .stringConcat(
-        replacingSelf(lhs, with: instance), replacingSelf(rhs, with: instance))
-    case .dictionaryKeys(let base):
-      return .dictionaryKeys(replacingSelf(base, with: instance))
-    case .dictionaryValues(let base):
-      return .dictionaryValues(replacingSelf(base, with: instance))
-    default:
-      return expression
-    }
+    substitutingVariables(expression, with: ["self": .variable(instance)])
   }
 
   @_optimize(none)
@@ -5831,12 +6213,19 @@ public enum SwiftSourceCompiler {
         try resolve(length, in: &environment, line: line, column: column, depth: depth,
           expected: .int))
     case .record(let fields):
+      var fieldTypes: [String: SwiftSourceType] = [:]
+      if let expected, case .named(let typeName) = expected,
+        let declaration = structDeclaration(named: typeName, in: environment.structs)
+      {
+        for field in declaration.fields { fieldTypes[field.name] = field.type }
+      }
       return .record(
         try fields.map {
           SwiftSourceRecordField(
             name: $0.name,
             value: try resolve(
-              $0.value, in: &environment, line: line, column: column, depth: depth))
+              $0.value, in: &environment, line: line, column: column, depth: depth,
+              expected: fieldTypes[$0.name]))
         })
     case .collectionLiteral(let elements):
       var target = expected
@@ -5983,10 +6372,16 @@ public enum SwiftSourceCompiler {
       {
         let resolvedBase = try resolve(
           base, in: &environment, line: line, column: column, depth: depth)
+        let instanceName: String? = {
+          guard case .variable(let name) = base, environment.stateTypes[name] != nil else {
+            return nil
+          }
+          return name
+        }()
         return try inlineClassMethodValue(
           methodFunction, className: typeName, baseType: baseType, resolvedBase: resolvedBase,
           arguments: arguments, environment: &environment, line: line, column: column,
-          depth: depth)
+          depth: depth, instanceName: instanceName)
       }
       if let closure = closureArgument(
         arguments, helpers: environment.helpers, localTypes: environment.localTypes)
@@ -6065,23 +6460,46 @@ public enum SwiftSourceCompiler {
             throw SwiftSourceError(
               "method '\(method)' takes no arguments", line: line, column: column)
           }
-          guard case .variable(let name) = base,
+          let old: SwiftSourceExpr
+          let stateName: String
+          let fieldName: String?
+          let record: SwiftSourceExpr
+          if case .variable(let name) = base,
             environment.mutableVariables.contains(name),
-            let old = environment.state[name]
-          else {
+            let value = environment.state[name]
+          {
+            old = value
+            stateName = name
+            fieldName = nil
+            record = value
+          } else if case .member(.variable(let name), let field) = base,
+            let value = environment.state[name]
+          {
+            old = .member(value, field)
+            stateName = name
+            fieldName = field
+            record = value
+          } else {
             throw SwiftSourceError(
               "method '\(method)' requires a mutable state array", line: line, column: column)
           }
+          func store(_ value: SwiftSourceExpr) {
+            if let fieldName {
+              environment.state[stateName] = .update(record, [fieldName], value)
+            } else {
+              environment.state[stateName] = value
+            }
+          }
           if method == "removeFirst" {
-            environment.state[name] = .arrayTail(old)
+            store(.arrayTail(old))
             return .arrayHead(old)
           }
           if method == "popLast" {
-            environment.state[name] = .arrayDropLast(old)
+            store(.arrayDropLast(old))
             return .choose(
               .collectionIsEmpty(old, .array), .modelValue("Null"), .arrayLast(old))
           }
-          environment.state[name] = .arrayDropLast(old)
+          store(.arrayDropLast(old))
           return .arrayLast(old)
         default:
           throw SwiftSourceError(

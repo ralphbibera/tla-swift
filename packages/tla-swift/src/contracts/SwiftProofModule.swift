@@ -737,6 +737,9 @@ extension SwiftProofModule {
     case .assignSubscript(_, let index, let operation, let value, _, _):
       return arithmeticAssignments.contains(operation) || expressionUsesIntArithmetic(index)
         || expressionUsesIntArithmetic(value)
+    case .fieldSubscriptStatement(_, _, let index, let operation, let value, _, _):
+      return arithmeticAssignments.contains(operation) || expressionUsesIntArithmetic(index)
+        || expressionUsesIntArithmetic(value)
     case .methodStatement(_, _, let arguments, _, _):
       return arguments.contains { expressionUsesIntArithmetic($0.value) }
     case .fieldMethodStatement(_, _, _, let arguments, _, _):

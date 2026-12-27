@@ -2409,6 +2409,180 @@ final class SwiftSourceTests: XCTestCase {
       line: 1, column: 5, message: "unsupported type 'Widget'")
   }
 
+  func testOrdinaryClassGuardsAndEarlyReturns() throws {
+    let source = """
+      final class Box {
+        var x: Int = 0
+        var y: Int = 0
+        func step() {
+          if x == 0 {
+            if y == 0 { x = 1 }
+            return
+          }
+          y = 1
+        }
+      }
+      let box = Box()
+      func run() { box.step() }
+      @invariant func inBounds() -> Bool { return box.x <= 1 && box.y <= 1 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "EarlyReturns")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testTrailingCommasInLiterals() throws {
+    let source = """
+      struct Point { var x: Int; var y: Int }
+      var xs: [Int] = [
+        1,
+        2,
+      ]
+      var table: [Int: Int] = [
+        1: 2,
+      ]
+      let p = Point(x: 1, y: 2)
+      func step() { if xs.count < 3 { xs.append(3) } }
+      @invariant func bounded() -> Bool { return xs.count <= 3 && table.count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "TrailingCommas")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testDiscardedResultStillMutatesState() throws {
+    let source = """
+      final class Counter {
+        var n: Int = 0
+        func bump() -> Bool {
+          guard n < 2 else { return false }
+          n += 1
+          return true
+        }
+      }
+      let counter = Counter()
+      func step() { _ = counter.bump() }
+      @invariant func bounded() -> Bool { return counter.n <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "DiscardResult")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("3 distinct states found"), transcript)
+  }
+
+  func testMutatingValueMethodCallPersistsState() throws {
+    let source = """
+      final class Account {
+        var balance: Int = 2
+        func withdraw(_ amount: Int) -> Bool {
+          guard amount > 0 && amount <= balance else { return false }
+          balance -= amount
+          return true
+        }
+      }
+      let account = Account()
+      func withdrawOne() { guard account.withdraw(1) else { return } }
+      @invariant func noOverdraft() -> Bool { return account.balance >= 0 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "Withdraw")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("3 distinct states found"), transcript)
+  }
+
+  func testValueMethodWithLocalMutationAndImplicitSelfCall() throws {
+    let source = """
+      final class Clamp {
+        var limit: Int = 2
+        func bounded(_ value: Int) -> Int {
+          var result = value
+          if result > limit { result = limit }
+          return result
+        }
+        func apply() {
+          guard canApply() else { return }
+          limit = bounded(5)
+        }
+        func canApply() -> Bool { return limit > 0 }
+      }
+      let clamp = Clamp()
+      var seen: Int = 0
+      func run() { clamp.apply(); seen = clamp.limit }
+      @invariant func inRange() -> Bool { return seen <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ValueMethod")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testClassFieldCollectionsMutate() throws {
+    let source = """
+      struct Seat { var occupied: Bool }
+      final class Row {
+        var seats: [Seat] = [Seat(occupied: false), Seat(occupied: false)]
+        var stack: [Int] = []
+        var reserved: Set<Int> = []
+        var flags: [Int: Bool] = [1: false]
+        func book(_ i: Int) {
+          guard i >= 0 && i < 2 && !seats[i].occupied else { return }
+          seats[i].occupied = true
+          stack.append(i)
+          reserved.insert(i)
+          flags[i, default: false] = true
+        }
+        func pop() {
+          guard let value = stack.popLast() else { return }
+          seats[value].occupied = false
+          reserved.remove(value)
+        }
+        func clear() {
+          stack.removeAll()
+          reserved.removeAll()
+        }
+      }
+      let row = Row()
+      func bookSeat(_ i: Int) { row.book(i) }
+      func popSeat() { row.pop() }
+      func clearRow() { row.clear() }
+      @invariant func bounded() -> Bool { return row.stack.count <= 2 && row.reserved.count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "FieldCollections")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testInvariantLocalBindingsAndLoopRefusal() throws {
+    let source = """
+      struct Slice { var start: Int; var end: Int }
+      final class Pager {
+        var items: [Int] = [1, 2]
+        var page: Int = 0
+        func current() -> Slice {
+          let start = page * 2
+          return Slice(start: start, end: start)
+        }
+      }
+      let pager = Pager()
+      func resetPage() { pager.page = 0 }
+      @invariant func valid() -> Bool {
+        let slice = pager.current()
+        return slice.start == 0
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "InvariantBindings")
+    XCTAssertEqual(status, 0, transcript)
+
+    let looped = """
+      var xs: [Int] = [1, 2]
+      @invariant func unique() -> Bool {
+        var seen: Set<Int> = []
+        for x in xs { if seen.contains(x) { return false }; seen.insert(x) }
+        return true
+      }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: looped, moduleName: "LoopedInvariant")
+    ) { error in
+      XCTAssertTrue(
+        (error as? SwiftSourceError)?.message.contains("single return expression") == true,
+        "\(error)")
+    }
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

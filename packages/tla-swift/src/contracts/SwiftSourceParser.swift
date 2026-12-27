@@ -158,6 +158,9 @@ indirect enum SwiftSourceStatement {
   case assignSubscript(
     base: String, index: SwiftSourceExpr, operator: String, value: SwiftSourceExpr, line: Int,
     column: Int)
+  case fieldSubscriptStatement(
+    base: String, path: [String], index: SwiftSourceExpr, operator: String, value: SwiftSourceExpr,
+    line: Int, column: Int)
   case methodStatement(
     base: String, method: String, arguments: [SwiftSourceCallArgument], line: Int, column: Int)
   case fieldMethodStatement(
@@ -2231,22 +2234,32 @@ struct SwiftSourceParser {
         if matchSymbol(":") {
           let firstValue = try parseTernary()
           var entries = [SwiftSourceDictionaryEntry(key: first, value: firstValue)]
+          var closed = false
           while matchSymbol(",") {
+            if matchSymbol("]") {
+              closed = true
+              break
+            }
             let key = try parseTernary()
             try expectSymbol(":")
             let value = try parseTernary()
             entries.append(SwiftSourceDictionaryEntry(key: key, value: value))
           }
-          try expectSymbol("]")
+          if !closed { try expectSymbol("]") }
           expression = .dictionaryLiteral(entries)
         } else if matchSymbol(",") {
           var elements = [first]
+          var closed = false
           while true {
+            if matchSymbol("]") {
+              closed = true
+              break
+            }
             elements.append(try parseTernary())
             if matchSymbol(",") { continue }
-            try expectSymbol("]")
             break
           }
+          if !closed { try expectSymbol("]") }
           expression = .collectionLiteral(elements)
         } else {
           try expectSymbol("]")
