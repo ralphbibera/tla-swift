@@ -1,12 +1,14 @@
 import Foundation
 
-private let md5Shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+private let md5Shifts: [Int] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
 
-private let md5Constants: [UInt32] = (1...64).map { index in
+private let md5Constants: [UInt32] = (1...64).map { (index: Int) -> UInt32 in
   UInt32(floor(abs(sin(Double(index))) * 4_294_967_296.0))
 }
 
-private let md5ByteHex: [String] = (0..<256).map { String(format: "%02x", $0) }
+private let md5ByteHex: [String] = (0..<256).map { (value: Int) -> String in
+  String(format: "%02x", value)
+}
 
 private func rotateLeft(_ value: UInt32, _ count: Int) -> UInt32 {
   (value << UInt32(count)) | (value >> UInt32(32 - count))
@@ -18,10 +20,10 @@ private func md5WordHex(_ word: UInt32) -> String {
 }
 
 func getMd5(_ text: String) -> String {
-  let message = Array(text.utf8)
-  let messageLength = message.count
-  let paddedLength = ((messageLength + 9 + 63) >> 6) << 6
-  var bytes = [UInt8](repeating: 0, count: paddedLength)
+  let message: [UInt8] = Array(text.utf8)
+  let messageLength: Int = message.count
+  let paddedLength: Int = ((messageLength + 9 + 63) >> 6) << 6
+  var bytes: [UInt8] = [UInt8](repeating: 0, count: paddedLength)
   bytes.replaceSubrange(0..<messageLength, with: message)
   bytes[messageLength] = 0x80
   let bitLengthLow = UInt32(truncatingIfNeeded: messageLength * 8)

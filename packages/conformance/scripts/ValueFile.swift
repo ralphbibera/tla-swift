@@ -59,8 +59,8 @@ private func decodeValues(_ data: Data) -> String {
   }
   func readString() -> String {
     _ = readInt()
-    let loc = readInt()
-    let length = Int(readInt())
+    let loc: Int32 = readInt()
+    let length: Int = Int(readInt())
     guard length >= 0, position + length <= data.count else { return "" }
     var text = ""
     for offset in 0..<length { text += String(UnicodeScalar(bytes[position + offset])) }
@@ -75,7 +75,9 @@ private func decodeValues(_ data: Data) -> String {
   }
   func formatFrame(_ frame: Frame) -> String {
     if frame.kind == "interval" {
-      return "(" + frame.parts.enumerated().map { offset, part in "\(frame.low + Int32(offset)) :> \(part)" }.joined(separator: " @@ ") + ")"
+      return "(" + frame.parts.enumerated().map { (offset: Int, part: String) -> String in
+        "\(frame.low + Int32(offset)) :> \(part)"
+      }.joined(separator: " @@ ") + ")"
     }
     if frame.kind == "set" { return "{" + frame.parts.joined(separator: ", ") + "}" }
     if frame.kind == "tuple" { return "<<" + frame.parts.joined(separator: ", ") + ">>" }

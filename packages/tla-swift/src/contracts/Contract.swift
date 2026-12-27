@@ -683,15 +683,17 @@ public struct Contract {
     }
     func quantifiedCall(_ action: ContractAction) -> String {
       guard !action.parameters.isEmpty else { return action.name }
-      let bounds = action.parameters.map { "\($0.name) \\in \($0.domain)" }
-      let args = action.parameters.map(\.name).joined(separator: ", ")
+      let bounds: [String] = action.parameters.map { (parameter: ContractActionParameter) in
+        "\(parameter.name) \\in \(parameter.domain)"
+      }
+      let args: String = action.parameters.map(\.name).joined(separator: ", ")
       return "\\E " + bounds.joined(separator: ", ") + " : \(action.name)(\(args))"
     }
-    let domainAssignments = try variables.compactMap { key -> String? in
+    let domainAssignments: [String] = try variables.compactMap { (key: String) -> String? in
       guard let domain = initialDomains[key] else { return nil }
       return "\(key) \\in \(domain)"
     }
-    var assignments = domainAssignments
+    var assignments: [String] = domainAssignments
     for key in variables where initialDomains[key] == nil {
       guard let value = initial[key] else {
         throw ContractError.nonconstantInitialValue(key)
@@ -707,7 +709,7 @@ public struct Contract {
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
     }
-    var sections = [
+    var sections: [String] = [
       header,
       "VARIABLES " + variables.joined(separator: ", "),
       "Init == " + assignments.joined(separator: and),

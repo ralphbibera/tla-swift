@@ -999,7 +999,7 @@ enum SanyLexerTables {
     "≀": [1],
   ]
 
-  static let specPatterns = createPatterns([
+  static let specPatterns: [String: [SanyTokenPattern]] = createPatterns([
     SanyPatternSource("_BM0", "-", beginModule),
     SanyPatternSource("SEPARATOR", "-", "---+"),
     SanyPatternSource("END_MODULE", "=", "===+"),
@@ -1015,11 +1015,11 @@ enum SanyLexerTables {
     SanyPatternSource("BareLevelLexeme", "<", step),
     SanyPatternSource("UnnumberedStepLexeme", "<", step + "(?:\\*\\.*|-\\.*|\\.+)"),
   ])
-  static let defaultPatterns = createPatterns([
+  static let defaultPatterns: [String: [SanyTokenPattern]] = createPatterns([
     SanyPatternSource("BEGIN_PRAGMA", "-", "-->"),
     SanyPatternSource("_BM1", "-", beginModule),
   ])
-  static let pragmaPatterns = createPatterns([
+  static let pragmaPatterns: [String: [SanyTokenPattern]] = createPatterns([
     SanyPatternSource("NUMBER", digits, "[0-9]*"),
     SanyPatternSource("_BM2", "-", beginModule),
   ] + bandPatterns + borPatterns + identifierPatterns)
