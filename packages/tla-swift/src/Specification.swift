@@ -155,7 +155,8 @@ final class Specification {
         throw ConfigError(Code.configIdDoesNotAppearInSpec, name)
       }
     }
-    let candidates = module.constants + module.definitions
+    let candidates =
+      module.constants + module.definitions.filter { $0.definition?.isTheorem != true }
     try validate(root, candidates)
     let scopes = Set(config.constants.compactMap(\.module) + config.overrides.compactMap(\.module))
     for name in scopes.sorted() {
@@ -619,6 +620,11 @@ final class Specification {
         } else {
           throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
         }
+      } else if let definition = symbol.definition,
+        getLevel(definition.body, nil) == .constant,
+        ![.numeral, .decimal, .string].contains(definition.body.operation)
+      {
+        throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
       } else {
         view = symbol.definition
       }

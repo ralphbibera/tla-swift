@@ -1147,4 +1147,44 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("is not defined in the specification."), output)
   }
 
+  func testConfigCannotTargetATheorem() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Def == 3
+      THEOREM T == TRUE
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "CONSTANT T <- Def\nINIT Init\nNEXT Next", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(
+      output.contains("In the configuration file, the identifier T does not appear in the specification."),
+      output)
+  }
+
+  func testConstantViewIsRejected() {
+    let source = """
+      ---- MODULE M ----
+      CONSTANT N
+      View == N
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "CONSTANT N = 3\nVIEW View", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(output.contains("The view function View cannot be a constant."), output)
+  }
+
 }
