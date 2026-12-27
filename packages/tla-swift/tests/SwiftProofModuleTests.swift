@@ -418,7 +418,7 @@ final class SwiftProofModuleTests: XCTestCase {
       func hasValue() -> Bool { return maybe != nil }
       """
     let module = try SwiftProofModule.module(source: source, moduleName: "maybe")
-    XCTAssertTrue(module.contains("Null == \"Nil\""), module)
+    XCTAssertTrue(module.contains("CONSTANT Null\nASSUME NullNotIn0 == Null \\notin Int"), module)
     XCTAssertTrue(module.contains("TypeOK == maybe \\in (Int \\cup {Null})"), module)
     XCTAssertTrue(module.contains("Init == maybe = Null"), module)
     XCTAssertTrue(module.contains("setValue(value) == maybe' = value"), module)
@@ -450,5 +450,32 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(
       module.contains("sum == UNCHANGED items /\\ total' = SwiftLoop1(1, items, 0).total"),
       module)
+  }
+
+  func testNullDoesNotCollideWithStrings() throws {
+    let source = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNamed() -> Bool { return name != nil }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "named")
+    XCTAssertTrue(module.contains("ASSUME NullNotIn0 == Null \\notin STRING"), module)
+    XCTAssertTrue(module.contains("Init == name = \"Nil\""), module)
+    XCTAssertTrue(module.contains("isNamed == (name /= Null)"), module)
+    let bad = """
+      var name: String? = "Nil"
+
+      func setName(value: String) {
+        name = value
+      }
+
+      func isNil() -> Bool { return name == nil }
+      """
+    let badModule = try SwiftProofModule.module(source: bad, moduleName: "named")
+    XCTAssertTrue(badModule.contains("Inv == /\\ TypeOK\n       /\\ isNil"), badModule)
   }
 }

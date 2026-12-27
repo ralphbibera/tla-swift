@@ -37,6 +37,7 @@ public enum SwiftProofModule {
       source: source, moduleName: moduleName, validate: false)
 
     var variables: [ProofVariable] = []
+    var optionalSources: [SwiftSourceType] = []
     for variable in program.variables {
       let type: SwiftSourceType
       if let declared = variable.declaredType {
@@ -60,6 +61,7 @@ public enum SwiftProofModule {
         initial = "\(variable.name) \\in \(domain)"
       }
       variables.append(ProofVariable(name: variable.name, domain: domain, initial: initial))
+      optionalSources.append(type)
     }
 
     var actions: [ProofAction] = []
@@ -81,6 +83,7 @@ public enum SwiftProofModule {
               line: function.line, column: function.column)
           }
           parameters.append(ProofParameter(name: parameter.name, domain: domain))
+          optionalSources.append(parameter.type)
         }
         let signature =
           parameters.isEmpty
@@ -125,17 +128,65 @@ public enum SwiftProofModule {
           String.init) ?? "SwiftLoop"
       definitions.append(ProofDefinition(name: name, text: definition))
     }
-    let texts =
-      variables.map(\.domain) + variables.map(\.initial) + actions.map(\.text)
-      + invariantDefinitions.map(\.text)
-    if texts.contains(where: { $0.contains("Null") }) {
-      definitions.append(ProofDefinition(name: "Null", text: "Null == \"Nil\""))
+    var nullDomains = Set<String>()
+    for type in optionalSources {
+      collectOptionalDomains(type, in: program, into: &nullDomains)
+    }
+    var assumptions: [String] = []
+    var assumptionNames: [String] = []
+    if !nullDomains.isEmpty {
+      assumptions.append("CONSTANT Null")
+      for (index, domain) in nullDomains.sorted().enumerated() {
+        let name = "NullNotIn\(index)"
+        assumptions.append("ASSUME \(name) == Null \\notin \(domain)")
+        assumptionNames.append(name)
+      }
     }
     return formatProofModule(
       ModuleParts(
         name: moduleName, variables: variables, definitions: definitions, actions: actions,
         invariantDefinitions: invariantDefinitions, invariants: invariants,
+        assumptions: assumptions, assumptionNames: assumptionNames,
         isEachInvariantProved: false))
+  }
+
+  private static func collectOptionalDomains(
+    _ type: SwiftSourceType, in program: SwiftSourceProgram, into domains: inout Set<String>
+  ) {
+    switch type {
+    case .optional(let inner):
+      if case .optional = inner {
+        collectOptionalDomains(inner, in: program, into: &domains)
+      } else if let innerDomain = domain(of: inner, in: program) {
+        domains.insert(innerDomain)
+      }
+      collectOptionalDomains(inner, in: program, into: &domains)
+    case .array(let element), .set(let element):
+      collectOptionalDomains(element, in: program, into: &domains)
+    case .dictionary(let key, let value):
+      collectOptionalDomains(key, in: program, into: &domains)
+      collectOptionalDomains(value, in: program, into: &domains)
+    case .tuple(let elements):
+      for element in elements { collectOptionalDomains(element, in: program, into: &domains) }
+    case .labeledTuple(let fields):
+      for field in fields { collectOptionalDomains(field.type, in: program, into: &domains) }
+    case .named(let name):
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        for field in declaration.fields {
+          collectOptionalDomains(field.type, in: program, into: &domains)
+        }
+      } else if let declaration = program.classes.first(where: { $0.name == name }) {
+        for field in declaration.fields {
+          if let declared = field.declaredType {
+            collectOptionalDomains(declared, in: program, into: &domains)
+          } else if let initial = field.initial, let inferred = inferType(initial) {
+            collectOptionalDomains(inferred, in: program, into: &domains)
+          }
+        }
+      }
+    default:
+      break
+    }
   }
 
   private static func inferType(_ expression: SwiftSourceExpr) -> SwiftSourceType? {
@@ -253,6 +304,8 @@ private struct ModuleParts {
   let actions: [ProofAction]
   let invariantDefinitions: [ProofDefinition]
   let invariants: [ProofOperator]
+  let assumptions: [String]
+  let assumptionNames: [String]
   let isEachInvariantProved: Bool
 }
 
@@ -311,8 +364,11 @@ private func formatProofModule(_ parts: ModuleParts) -> String {
   let definitions = proofHelpers(helperTexts) + parts.definitions
   let definitionNames = (definitions + parts.invariantDefinitions).map(\.name)
   let variableNames = parts.variables.map(\.name)
-  func formatDefs(_ names: String...) -> String {
-    "DEF " + (names + definitionNames).joined(separator: ", ")
+  func formatDefs(_ names: String..., afterStep: Bool = false) -> String {
+    let definitions = "DEF " + (names + definitionNames).joined(separator: ", ")
+    if parts.assumptionNames.isEmpty { return definitions }
+    let facts = parts.assumptionNames.joined(separator: ", ")
+    return (afterStep ? ", " : "") + facts + " " + definitions
   }
   let invariantTexts = parts.invariants.map { invariant in
     invariant.parameters.isEmpty
@@ -344,16 +400,20 @@ private func formatProofModule(_ parts: ModuleParts) -> String {
     let step = "<2>\(index + 1)"
     steps.append(
       "  \(step). ASSUME \(assumed) PROVE Inv'\n"
-        + proveGoals(step, formatDefs("Inv", "TypeOK", action.name, "vars")))
+        + proveGoals(
+          step, formatDefs("Inv", "TypeOK", action.name, "vars", afterStep: true)))
   }
   let unchangedStep = "<2>\(actions.count + 1)"
   steps.append(
-    "  \(unchangedStep). CASE UNCHANGED vars\n    BY \(unchangedStep) \(formatDefs("Inv", "TypeOK", "vars"))"
+    "  \(unchangedStep). CASE UNCHANGED vars\n    BY \(unchangedStep) \(formatDefs("Inv", "TypeOK", "vars", afterStep: true))"
   )
 
   var sections: [String] = []
   sections.append(
     "---- MODULE \(parts.name) ----\nEXTENDS Integers, Sequences, FiniteSets, TLAPS")
+  if !parts.assumptions.isEmpty {
+    sections.append(parts.assumptions.joined(separator: "\n"))
+  }
   sections.append(
     "VARIABLE\(variableNames.count == 1 ? "" : "S") \(variableNames.joined(separator: ", "))")
   sections.append("vars == <<\(variableNames.joined(separator: ", "))>>")
@@ -383,12 +443,12 @@ private func formatProofModule(_ parts: ModuleParts) -> String {
       "<1>2. Inv /\\ [Next]_vars => Inv'",
       "  <2> SUFFICES ASSUME Inv, [Next]_vars PROVE Inv' OBVIOUS",
       steps.joined(separator: "\n"),
-      "  <2>. QED BY \(steps.indices.map { "<2>\($0 + 1)" }.joined(separator: ", ")) DEF Next",
-      "<1>. QED BY <1>1, <1>2, PTL DEF Spec",
+      "  <2>. QED BY \(steps.indices.map { "<2>\($0 + 1)" }.joined(separator: ", "))\(parts.assumptionNames.isEmpty ? "" : ", " + parts.assumptionNames.joined(separator: ", ")) DEF Next",
+      "<1>. QED BY <1>1, <1>2, PTL\(parts.assumptionNames.isEmpty ? "" : ", " + parts.assumptionNames.joined(separator: ", ")) DEF Spec",
     ].joined(separator: "\n"))
   sections.append(
     contentsOf: invariantTexts.map { invariant in
-      "THEOREM Spec => []\(invariant.hasPrefix("\\A") ? "(\(invariant))" : invariant) BY Invariance, PTL DEF Inv"
+      "THEOREM Spec => []\(invariant.hasPrefix("\\A") ? "(\(invariant))" : invariant) BY Invariance, PTL\(parts.assumptionNames.isEmpty ? "" : ", " + parts.assumptionNames.joined(separator: ", ")) DEF Inv"
     })
   sections.append("====")
   return sections.joined(separator: "\n\n") + "\n"
