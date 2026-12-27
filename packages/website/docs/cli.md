@@ -10,7 +10,9 @@ tla <file.tla|file.swift>... [options]
 
 Options may appear before or after the file arguments. To print help, use `-h` or `-help`; both print the TLC-style usage text and exit with status 1. `--help` is not accepted and fails as an unrecognized option. An unknown option prints `Error: Error: unrecognized option: <option>` followed by the TLC usage line and exits with status 1.
 
-The command takes one or more input files. A quoted glob expands to every match in sorted order. With more than one file, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
+`tla translate <file.swift>...` is a separate subcommand that writes the generated TLA+ module and configuration. It takes one or more Swift source files and writes `<module>.tla` and `<module>.cfg` beside each source. Each generated file starts with `\* Written by tla translate`, and the command prints `Wrote <module>.tla`. It refuses to overwrite an existing file that lacks that marker, so a hand-written module is safe.
+
+The check command takes one or more input files. A quoted glob expands to every match in sorted order. With more than one file, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
 
 ## Comparing two functions
 
@@ -86,8 +88,8 @@ The `Lamp.tla` model from [Checking TLA+ files](checking-tla.md) has two states 
 Starting... (2026-12-26 21:02:30)
 Finished computing initial states: 1 states generated, with 1 of them distinct.
 Starting level 2: 1 states generated, 1 distinct states found.
-Progress: 2 states generated, 2 distinct states found.
 2 states generated, 2 distinct states found.
+Finished in 00s at (2026-12-26 21:02:30)
 ```
 
 ### Tool output
@@ -126,3 +128,25 @@ lamp = "on"
 | 255 | A Swift source error or unsupported option combination | `Param.swift:3:16: function parameters are not supported` |
 
 Model-checking output and usage errors are printed to standard output; some read failures are written to standard error.
+
+
+## Translating Swift to TLA+
+
+`tla translate Counter.swift` writes `Counter.tla` and `Counter.cfg` beside the Swift source and prints the generated module name:
+
+```swift
+// Counter.swift
+var count: Int = 0
+func increment() {
+  if count >= 2 { return }
+  count += 1
+}
+```
+
+```sh
+tla translate Counter.swift
+```
+
+```text
+Wrote Counter.tla
+```

@@ -282,7 +282,6 @@ final class Simulator {
         return SimulationResult(errorCode: Code.general, statistics: statistics, trace: [])
       }
     }
-    reporter.report(Code.modeSimulation, .none, [String(options.seed), "1", ""])
     let (initials, initialFailure) = findInitialStates()
     if statistics.generatedStates > 0 || !initEvaluationError {
       reporter.report(Code.computingInitProgress, .none, [String(statistics.generatedStates)])
@@ -368,7 +367,6 @@ final class Simulator {
           }
           reportProgress()
           reportSummary()
-          reportProgress()
           return SimulationResult(
             errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
         }
@@ -437,7 +435,6 @@ final class Simulator {
       return SimulationResult(
         errorCode: possible, statistics: statistics, trace: visibleTrace(lastTrace))
     }
-    reportProgress()
     reportProgress()
     reportSummary()
     return SimulationResult(
@@ -1104,11 +1101,13 @@ final class Simulator {
   }
 
   private func reportProgress(number: Int? = nil) {
+    let variance = statistics.levelM2 / Double(statistics.traces + 1)
     reporter.report(
       Code.progressSimulation, .none,
       [
-        String(statistics.generatedStates), String(number ?? max(1, statistics.traces)), "0",
-        "0", "0",
+        String(statistics.generatedStates), String(number ?? max(1, statistics.traces)),
+        String(Int(statistics.levelMean)), String(Int(variance.rounded())),
+        String(Int(variance.squareRoot().rounded())),
       ])
   }
 

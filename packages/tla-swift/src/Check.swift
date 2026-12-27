@@ -44,6 +44,7 @@ public struct CheckOptions {
   public var maxSetSize: Int32?
   public var workers = 1
   public var clock: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
+  public var sourcePath: String?
 
   public init() {}
 }
@@ -1043,14 +1044,19 @@ final class Checker {
 
   private func reportInitialFailure(_ error: Error) -> Int {
     if let traceError = error as? TraceReplayLoadError {
+      let attempted: String
+      if let detail = traceError.detail {
+        attempted = detail
+      } else {
+        attempted = reporter.format(
+          Code.moduleValueJavaMethodOverride,
+          [
+            "public static tlc2.value.IValue tlc2.module.Json.deserialize(tlc2.value.impl.StringValue) throws java.io.IOException",
+            "\(traceError.path) (\(traceError.reason))",
+          ])
+      }
       reporter.error(
-        Code.initialState, ["", failedInitialState.map { describe($0) } ?? ""])
-      reporter.report(
-        Code.moduleValueJavaMethodOverride, .none,
-        [
-          "public static tlc2.value.IValue tlc2.module.Json.deserialize(tlc2.value.impl.StringValue) throws java.io.IOException",
-          "\(traceError.path) (\(traceError.reason))",
-        ])
+        Code.initialState, [attempted, failedInitialState.map { describe($0) } ?? ""])
       let initialLocation = specification.initial.first?.expression.location
       let firstLine =
         initialLocation.map { "0. \($0.stackDescription)\n" } ?? ""
@@ -1063,8 +1069,10 @@ final class Checker {
         + "5. Line 59, column 25 to line 59, column 29 in _JsonTrace\n"
         + "6. Line 49, column 18 to line 49, column 58 in _JsonTrace\n"
         + "7. Line 49, column 18 to line 49, column 49 in _JsonTrace\n"
-        + "8. Line 49, column 18 to line 49, column 31 in _JsonTrace\n"
-        + "9. Line 26, column 25 to line 26, column 60 in _JsonTrace\n"
+        + (traceError.detail == nil
+          ? "8. Line 49, column 18 to line 49, column 31 in _JsonTrace\n"
+            + "9. Line 26, column 25 to line 26, column 60 in _JsonTrace\n"
+          : "")
       reporter.error(Code.nestedExpression, [nested])
       generatedCount = 1
       level = 1
@@ -1991,9 +1999,15 @@ public enum ModelChecker {
     let session = CheckSession(
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
     session.userFile = options.userFile
-    return runWithLargeStack(session: session) {
+    let start = Date()
+    let status = runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
     }
+    let elapsed = max(1, Int(Date().timeIntervalSince(start) * 1000))
+    reporter.report(
+      Code.finished, .none,
+      [reporter.isToolMode ? "\(elapsed)ms" : Reporter.formatDuration(elapsed)])
+    return status
   }
 
   private static func reportSanyParseError(
@@ -2085,6 +2099,8 @@ public enum ModelChecker {
   ) -> Int32 {
     var options = options
     let configText = config
+    reporter.printWelcome()
+    reporter.printStartupBanner(options)
     do {
       var config = try Config.parse(config)
       if let checksDeadlock = config.checksDeadlock {
@@ -2118,10 +2134,63 @@ public enum ModelChecker {
       let diagnostics = Diagnostics()
       let loader = ModuleLoader(readModule: loaderRead, diagnostics: diagnostics)
       let pluscal = PcalModuleValidator(reporter: reporter, rootName: name)
+      var parsedModules: [String] = []
+      var semanticModules: [String] = []
       loader.onSource = { pluscal.validate(moduleName: $0, source: $1) }
+      loader.onParse = { parsedModules.append($0) }
+      loader.onSemantic = { semanticModules.append($0) }
       let order = loaderRead(name).map { createTlcOrder(source: $0, loadModule: loaderRead) }
       order?.collectStringOrder(config: config) { _ = InternedString.get($0) }
+      if reporter.isToolMode { reporter.report(Code.sanyStart) }
       let module = try loader.load(name)
+      let circularPostcondition = options.postConditions.compactMap { target -> String? in
+        let parts = target.split(separator: "!", maxSplits: 1).map(String.init)
+        return parts.count == 2 ? parts[0] : nil
+      }.first { $0 == name }
+      let sourceDirectory = options.sourcePath.map {
+        URL(fileURLWithPath: $0).deletingLastPathComponent()
+      }
+      func displayPath(_ moduleName: String) -> String {
+        if moduleName == name, let sourcePath = options.sourcePath { return sourcePath }
+        if let directory = sourceDirectory {
+          let candidate = directory.appendingPathComponent(moduleName + ".tla").path
+          if FileManager.default.fileExists(atPath: candidate) { return candidate }
+        }
+        return moduleName + ".tla"
+      }
+      for parsedModule in parsedModules {
+        reporter.line("Parsing file \(displayPath(parsedModule))")
+      }
+      if let circular = circularPostcondition {
+        let dependency = "Circular dependency among .tla files; dependency cycle is:\n\n  \(circular).tla --> \(circular).tla"
+        reporter.line("")
+        reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+        reporter.line("")
+        reporter.line("Unknown location")
+        reporter.line("")
+        reporter.line(dependency)
+        reporter.line("*** Errors: 1")
+        reporter.line("")
+        reporter.line("Unknown location")
+        reporter.line("")
+        reporter.line(dependency)
+        reporter.line("")
+        reporter.line("")
+        reporter.report(Code.starting)
+        reporter.error(Code.parsingFailed)
+        return 150
+      }
+      for semanticModule in semanticModules {
+        reporter.line("Semantic processing of module \(semanticModule)")
+      }
+      let unlintedModules: Set<String> = [
+        "FiniteSets", "Sequences", "Bags", "Naturals", "Integers", "Reals", "RealTime",
+        "Randomization", "TLC",
+      ]
+      for semanticModule in semanticModules where !unlintedModules.contains(semanticModule) {
+        reporter.line("Linting of module \(semanticModule)")
+      }
+      if reporter.isToolMode { reporter.report(Code.sanyEnd) }
       if !loader.lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {
           if !reporter.suppressedCodes.contains(4802) {

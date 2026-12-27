@@ -3,6 +3,7 @@ import Foundation
 struct TraceReplayLoadError: Error {
   let path: String
   let reason: String
+  var detail: String?
 }
 
 /// A trace loaded by `-loadTrace tlc` that constrains states by their level.
@@ -95,13 +96,27 @@ struct TraceReplay {
         states: [], variables: [], lassoLevel: 0,
         loadError: TraceReplayLoadError(path: path, reason: reason))
     }
-    let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    guard let root,
+    let parsed: Any
+    do {
+      parsed = try JSONSerialization.jsonObject(with: data)
+    } catch {
+      return TraceReplay(
+        states: [], variables: [], lassoLevel: 0,
+        loadError: TraceReplayLoadError(
+          path: path, reason: error.localizedDescription,
+          detail: error.localizedDescription))
+    }
+    guard let root = parsed as? [String: Any],
       let counterexample = root["counterexample"] as? [String: Any],
       let statePairs = counterexample["state"] as? [[Any]],
       let vars = root["vars"] as? [String]
     else {
-      throw EvaluationError("The trace file \(path) does not contain a counterexample.")
+      let record = TraceJSON.describe(parsed)
+      return TraceReplay(
+        states: [], variables: [], lassoLevel: 0,
+        loadError: TraceReplayLoadError(
+          path: path, reason: "nonexistent field 'counterexample'",
+          detail: "Attempted to access nonexistent field 'counterexample' of record\n\(record)"))
     }
     var jsonStates: [Int: [String: Any]] = [:]
     var stateLevels: [Int] = []
@@ -170,5 +185,36 @@ struct TraceReplay {
       return jsonStates[level] != nil ? level : lassoLevel
     }
     return states.contains(where: { $0.level == level }) ? level : lassoLevel
+  }
+}
+
+
+extension TraceJSON {
+  static func describe(_ value: Any) -> String {
+    if let record = value as? [String: Any] {
+      let entries = record.keys.sorted().map { key in
+        "\(key) |-> \(describe(record[key] ?? NSNull()))"
+      }
+      return "[" + entries.joined(separator: ", ") + "]"
+    }
+    if let array = value as? [Any] {
+      return "<<" + array.map(describe).joined(separator: ", ") + ">>"
+    }
+    if let string = value as? String {
+      return "\"\(string)\""
+    }
+    if let number = value as? NSNumber {
+      let objCType = String(cString: number.objCType)
+      if objCType == "c" || objCType == "B" {
+        return number.boolValue ? "TRUE" : "FALSE"
+      }
+      let double = number.doubleValue
+      if double.isFinite && double == double.rounded() && abs(double) < 1e18 {
+        return String(number.int64Value)
+      }
+      return "\(double)"
+    }
+    if value is NSNull { return "NULL" }
+    return "\(value)"
   }
 }

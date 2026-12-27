@@ -40,6 +40,8 @@ final class ModuleLoader {
   private(set) var warnings: [SemanticWarning] = []
   private(set) var lintWarnings: [SemanticWarning] = []
   var onSource: ((String, String) -> Void)?
+  var onParse: ((String) -> Void)?
+  var onSemantic: ((String) -> Void)?
 
   init(readModule: @escaping (String) -> String?, diagnostics: Diagnostics? = nil) {
     self.readModule = readModule
@@ -169,6 +171,7 @@ final class ModuleLoader {
     }
     try checkExtends(source: source, moduleName: name)
     onSource?(name, source)
+    onParse?(name)
     let syntax: ModuleSyntax
     do {
       let parsed = try parseModules(source).map { syntaxLowerModule($0, name) }
@@ -198,6 +201,7 @@ final class ModuleLoader {
     StandardModules.addBuiltins(to: module)
     lintRecordFields(module)
     modules[name] = module
+    onSemantic?(name)
     return module
   }
 }

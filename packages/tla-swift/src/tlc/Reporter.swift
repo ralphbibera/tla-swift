@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 enum Severity: Int {
   case none = 0
@@ -343,3 +348,89 @@ enum ExitStatus {
     }
   }
 }
+
+extension Reporter {
+  public static let buildVersion: String = {
+    let now = Date()
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(identifier: "UTC")
+    formatter.dateFormat = "yyyy.MM.dd.HHmmss"
+    return formatter.string(from: now)
+  }()
+
+  public func printWelcome() {
+    report(Code.version, .none, ["Version \(Self.buildVersion) (rev: tla-swift)"])
+  }
+
+  static func formatDuration(_ milliseconds: Int) -> String {
+    let seconds = (milliseconds / 1000) % 60
+    let minutes = (milliseconds / 60_000) % 60
+    let hours = milliseconds / 3_600_000
+    func pad(_ value: Int) -> String { value < 10 ? "0\(value)" : "\(value)" }
+    if milliseconds > 86_400_000 { return "\(hours / 24)d \(pad(hours % 24))h" }
+    if milliseconds > 3_600_000 { return "\(pad(hours % 24))h \(pad(minutes))min" }
+    if milliseconds > 60_000 { return "\(pad(minutes))min \(pad(seconds))s" }
+    return "\(pad(seconds))s"
+  }
+
+  private static func swiftCompilerVersion() -> String {
+    #if compiler(>=6.3)
+    return "6.3"
+    #elseif compiler(>=6.2)
+    return "6.2"
+    #elseif compiler(>=6.1)
+    return "6.1"
+    #elseif compiler(>=6.0)
+    return "6.0"
+    #else
+    return "5"
+    #endif
+  }
+
+  private static func unameField<T>(_ value: inout T) -> String {
+    withUnsafePointer(to: &value) { pointer in
+      pointer.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<T>.size) {
+        String(cString: $0)
+      }
+    }
+  }
+
+  private static func systemDescription() -> String {
+    var info = utsname()
+    uname(&info)
+    let system = unameField(&info.sysname)
+    let release = unameField(&info.release)
+    let machine = unameField(&info.machine)
+    let bits = MemoryLayout<Int>.size * 8
+    return "\(system) \(release) \(machine), Swift \(swiftCompilerVersion()) \(bits)bit"
+  }
+
+  func printStartupBanner(_ options: CheckOptions) {
+    let cores = ProcessInfo.processInfo.activeProcessorCount
+    let heap = ProcessInfo.processInfo.physicalMemory / (1024 * 1024)
+    let workers = options.workers
+    let workersText =
+      "\(workers) worker\(workers == 1 ? "" : "s") on \(cores) cores with \(heap)MB heap and 64MB offheap memory [pid: \(ProcessInfo.processInfo.processIdentifier)] (\(Self.systemDescription()))"
+    let seed = options.seed
+    let fp = options.fingerprintPolynomial
+    if options.isSimulation {
+      let scheduler = options.simulationScheduler == "rl" ? "RL" : "Random"
+      line(
+        wrap(
+          Code.modeSimulation, .none,
+          "Running \(scheduler) Simulation with seed \(seed) with \(workersText)."))
+    } else if options.depthFirstDepth != nil {
+      line(
+        wrap(
+          Code.modeDepthFirst, .none,
+          "Running depth-first search Model-Checking with fp \(fp) and seed \(seed) with \(workersText)."))
+    } else {
+      line(
+        wrap(
+          Code.modeModelChecking, .none,
+          "Running breadth-first search Model-Checking with fp \(fp) and seed \(seed) with \(workersText), MSBDiskFPSet, DiskStateQueue)."))
+    }
+  }
+}
+

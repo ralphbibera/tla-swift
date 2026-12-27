@@ -576,6 +576,7 @@ private func fail(_ message: String, status: Int32 = 255) -> Never {
 private func commandLineFail(_ message: String, status: Int32 = 1, isTool: Bool = false) -> Never {
   let reporter = Reporter { print($0, terminator: "") }
   reporter.isToolMode = isTool
+  reporter.printWelcome()
   reporter.commandLineError(message)
   exit(status)
 }
@@ -718,6 +719,7 @@ private func checkTLAFile(
   let module = URL(fileURLWithPath: spec)
   let base = module.deletingPathExtension()
   var options = parsed.options
+  options.sourcePath = module.standardizedFileURL.path
   let specStem = base.lastPathComponent
   let isTraceSpecGenerated =
     parsed.traceSpecForced
@@ -822,7 +824,9 @@ private func checkInputFile(
       return reportFailure(
         "A Swift source file is checked with its generated configuration; -config is not supported.")
     }
-    return checkSwift(spec, options: parsed.options, reporter: reporter)
+    var options = parsed.options
+    options.sourcePath = URL(fileURLWithPath: spec).standardizedFileURL.path
+    return checkSwift(spec, options: options, reporter: reporter)
   }
   return checkTLAFile(spec, parsed: parsed, reporter: reporter, startSeconds: startSeconds)
 }
@@ -852,6 +856,58 @@ private func checkFiles(
 }
 
 
+private func runTranslate(_ arguments: [String]) -> Int32 {
+  if arguments.isEmpty || arguments.contains(where: { $0.hasPrefix("-") }) {
+    return reportFailure("Usage: tla translate <Spec.swift>...", status: 255)
+  }
+  let mark = "\\* Written by tla translate\n"
+  for path in arguments {
+    guard path.hasSuffix(".swift") else {
+      return reportFailure("\(path) isn't a .swift file that tla translate writes specifications for", status: 255)
+    }
+    let contract: Contract
+    let output: (module: String, config: String)
+    do {
+      contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
+      output = try contract.translate()
+    } catch let error as SwiftSourceError {
+      return reportFailure("\(path):\(error.line):\(error.column): \(error.message)", status: 255)
+    } catch let error as ContractError {
+      return reportFailure("\(path):1:1: \(describe(error))", status: 255)
+    } catch {
+      return reportFailure("\(path):1:1: \(error)", status: 255)
+    }
+    let directory = (path as NSString).deletingLastPathComponent
+    func outputPath(_ suffix: String) -> String {
+      let name = "\(contract.name).\(suffix)"
+      return directory.isEmpty ? name : "\(directory)/\(name)"
+    }
+    let files = [
+      (outputPath("tla"), mark + output.module),
+      (outputPath("cfg"), mark + output.config),
+    ]
+    for (file, _) in files {
+      guard FileManager.default.fileExists(atPath: file) else { continue }
+      guard let existing = try? String(contentsOfFile: file, encoding: .utf8),
+        existing.hasPrefix(mark)
+      else {
+        return reportFailure(
+          "\(file) exists and tla translate didn't write it: move it or delete it first",
+          status: 255)
+      }
+    }
+    for (file, text) in files {
+      do {
+        try text.write(toFile: file, atomically: true, encoding: .utf8)
+      } catch {
+        return reportFailure("cannot write \(file): \(error.localizedDescription)", status: 255)
+      }
+    }
+    print("Wrote \(contract.name).tla")
+  }
+  return 0
+}
+
 private func run() -> Int32 {
   let arguments = Array(CommandLine.arguments.dropFirst())
   if arguments.first == "tlapm" {
@@ -866,6 +922,9 @@ private func run() -> Int32 {
       FileHandle.standardError.write(Data(result.stderr.utf8))
     }
     return result.status
+  }
+  if arguments.first == "translate" {
+    return runTranslate(Array(arguments.dropFirst()))
   }
   do {
     var parsed = try parseCommandLine(arguments)
@@ -936,6 +995,7 @@ private func run() -> Int32 {
   } catch CLIParseError.commandLine(let isTool, let message) {
     let reporter = Reporter { print($0, terminator: "") }
     reporter.isToolMode = isTool
+    reporter.printWelcome()
     reporter.commandLineError(message)
     return 1
   } catch CLIParseError.uncaught(let message) {

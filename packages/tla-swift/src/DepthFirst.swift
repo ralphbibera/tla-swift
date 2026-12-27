@@ -678,9 +678,11 @@ final class DepthFirstChecker {
   }
 
   private func reportSummary() {
-    reporter.report(
-      Code.progressStatsDepthFirst, .none,
-      [String(generatedCount), String(statuses.count)])
+    if reporter.isToolMode {
+      reporter.report(
+        Code.progressStatsDepthFirst, .none,
+        [String(generatedCount), String(statuses.count)])
+    }
     reporter.report(
       Code.statsDfid, .none, [String(generatedCount), String(statuses.count)])
   }
