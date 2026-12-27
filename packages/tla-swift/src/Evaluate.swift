@@ -1293,6 +1293,14 @@ final class Evaluator {
             trimmed + "\n" + arguments[0].location.description)
         }
         if error.isFingerprint {
+          if error.message.hasPrefix("Attempted to access index"),
+            arguments[0].level > .constant
+          {
+            var copy = error
+            copy.isFingerprint = false
+            copy.fingerprintSources = []
+            throw copy
+          }
           if arguments[1].operation == .numeral
             || arguments[1].symbol?.kind != .parameter
           {
