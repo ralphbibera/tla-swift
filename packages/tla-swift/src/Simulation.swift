@@ -206,6 +206,7 @@ final class Simulator {
   private let scheduler: SimulationScheduler
   private let coverage: Coverage?
   private var periodicReported = false
+  private var diffTraceFailureCode: Int?
   private(set) var periodicFailureCode: Int?
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
@@ -394,14 +395,14 @@ final class Simulator {
           }
           if code == Code.general {
             return SimulationResult(
-              errorCode: simulationFailure?.code ?? code, statistics: statistics,
-              trace: visibleTrace(nodes))
+              errorCode: diffTraceFailureCode ?? simulationFailure?.code ?? code,
+              statistics: statistics, trace: visibleTrace(nodes))
           }
           reportSummary()
           reportProgress()
           return SimulationResult(
-            errorCode: simulationFailure?.code ?? code, statistics: statistics,
-            trace: visibleTrace(nodes))
+            errorCode: diffTraceFailureCode ?? simulationFailure?.code ?? code,
+            statistics: statistics, trace: visibleTrace(nodes))
         }
         do {
           try scheduler.learnTrace(nodes)
@@ -411,8 +412,21 @@ final class Simulator {
           more = false
           continue
         }
-        if let behaviorFile = options.behaviorFile {
-          writeBehaviorFile(nodes, prefix: behaviorFile, index: statistics.traces - 1)
+        if let behaviorFile = options.behaviorFile,
+          !writeBehaviorFile(nodes, prefix: behaviorFile, index: statistics.traces - 1)
+        {
+          let name = "\(behaviorFile)_0_\(statistics.traces - 1)"
+          reporter.line("Error: Unable to write to file \(name)")
+          let failure = SimulationFailure(
+            code: Code.general, trace: nodes, parameters: nil, showsBehavior: true, fatal: true,
+            body: unexpectedExceptionBody(
+              NSError(domain: NSPOSIXErrorDomain, code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "\(name) (No such file or directory)"
+              ]), runtimeException: false))
+          _ = printFailure(failure)
+          reportProgress()
+          return SimulationResult(
+            errorCode: Code.general, statistics: statistics, trace: visibleTrace(nodes))
         }
       case .failure(let failure):
         lastTrace = failure.trace
@@ -437,7 +451,7 @@ final class Simulator {
       let postcondition = checkPossible() ?? checkPostconditions()
       reportProgress()
       return SimulationResult(
-        errorCode: postcondition ?? continuedFailures.first?.code ?? 0,
+        errorCode: diffTraceFailureCode ?? postcondition ?? continuedFailures.first?.code ?? 0,
         statistics: statistics, trace: visibleTrace(lastTrace))
     }
     if let failure = simulationFailure {
@@ -453,7 +467,8 @@ final class Simulator {
       setCounterexample(failure.trace)
       let postcondition = checkPostconditions()
       reportProgress(number: progress)
-      let code = postcondition.map { combine(failure.code, $0) } ?? failure.code
+      let code = diffTraceFailureCode
+        ?? postcondition.map { combine(failure.code, $0) } ?? failure.code
       return SimulationResult(
         errorCode: code, statistics: statistics, trace: visibleTrace(lastTrace))
     }
@@ -700,7 +715,7 @@ final class Simulator {
     return (initials, failure)
   }
 
-  private func writeBehaviorFile(_ nodes: [SimulationNode], prefix: String, index: Int) {
+  private func writeBehaviorFile(_ nodes: [SimulationNode], prefix: String, index: Int) -> Bool {
     let name = "\(prefix)_0_\(index)"
     var text = "---------------- MODULE \(name) -----------------\n"
     for (position, step) in visibleTrace(nodes).enumerated() {
@@ -708,7 +723,12 @@ final class Simulator {
       text += "STATE_\(position + 1) == \n\(describe(step.state))\n\n"
     }
     text += "=================================================\n"
-    try? text.write(toFile: name, atomically: true, encoding: .utf8)
+    do {
+      try text.write(toFile: name, atomically: true, encoding: .utf8)
+      return true
+    } catch {
+      return false
+    }
   }
 
 
@@ -1186,6 +1206,18 @@ final class Simulator {
   }
 
   private func printFailure(_ failure: SimulationFailure) -> [SimulationStep] {
+    if options.diffTrace, let view = specification.view {
+      for step in failure.trace {
+        do {
+          _ = try evaluator.evaluate(view.body, nil, step.state, nil, [])
+        } catch {
+          diffTraceFailureCode = 255
+          reporter.unexpectedException(
+            "java.lang.RuntimeException", Self.describe(error))
+          return []
+        }
+      }
+    }
     if let body = failure.body {
       reporter.line(reporter.wrap(failure.code, .error, body))
     } else if let parameters = failure.parameters {

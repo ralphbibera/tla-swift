@@ -72,6 +72,7 @@ private let dumpedTraceFormats: Set<String> = [
 ]
 
 private let dumpedTraceCommunityModules: [String: (format: String, module: String)] = [
+  "dot": ("dot", "GraphViz"),
   "tla": ("tla", "IOUtils"),
   "tlcplain": ("tlcplain", "IOUtils"),
   "tlctespec": ("tlcTESpec", "IOUtils"),
@@ -1064,8 +1065,25 @@ private func run() -> Int32 {
       guard let missing = dumpedTraceCommunityModules[request.format.lowercased()] else {
         continue
       }
+      if parsed.tlcVersion == "1.7.4" { continue }
       let moduleFile = specDirectory.appendingPathComponent("\(missing.module).tla").path
       if FileManager.default.fileExists(atPath: moduleFile) { continue }
+      var onClassPath = false
+      for entry in parsed.classPathEntries where !entry.isEmpty {
+        if entry.hasSuffix(".jar") {
+          if (try? Jar.readJarEntry(entry, name: "\(missing.module).tla")) != nil {
+            onClassPath = true
+            break
+          }
+        } else if FileManager.default.fileExists(
+          atPath: URL(fileURLWithPath: entry)
+            .appendingPathComponent("\(missing.module).tla").path)
+        {
+          onClassPath = true
+          break
+        }
+      }
+      if onClassPath { continue }
       let message = "Parsing or semantic analysis failed.\n-dumpTrace \(missing.format) requires the CommunityModules (https://github.com/tlaplus/CommunityModules) on the classpath, but TLC cannot find its module \(missing.module)."
       if parsed.isTool {
         print("@!@!@STARTMSG 2171:1 @!@!@\n\(message)\n@!@!@ENDMSG 2171 @!@!@")

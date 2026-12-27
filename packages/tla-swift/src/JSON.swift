@@ -157,6 +157,20 @@ enum JSON {
     }
     var isDirectory: ObjCBool = false
     let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+    let parent = (path as NSString).deletingLastPathComponent
+    if exists && isDirectory.boolValue {
+      throw EvaluationError("java.nio.file.FileSystemException: \(path): Is a directory")
+    }
+    if !parent.isEmpty {
+      var parentIsDirectory: ObjCBool = false
+      if !FileManager.default.fileExists(atPath: parent, isDirectory: &parentIsDirectory) {
+        throw EvaluationError("java.nio.file.NoSuchFileException: \(path)")
+      }
+      if !parentIsDirectory.boolValue {
+        throw EvaluationError(
+          "java.nio.file.FileSystemException: \(path): Not a directory")
+      }
+    }
     let existing = exists ? FileManager.default.contents(atPath: path) : nil
     if existing == nil && !options.contains("CREATE") && !options.contains("CREATE_NEW") {
       throw EvaluationError("java.nio.file.NoSuchFileException: \(path)")

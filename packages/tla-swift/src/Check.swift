@@ -540,12 +540,12 @@ final class Checker {
         Code.initGenerated2, .none, [String(generatedCount), plural, String(entries.count)])
     }
     outcome.initialStates = InitialStates(generated: generatedCount, distinct: initialCount)
+    var postconditionResolutionError: ConfigError?
     if liveChecker == nil {
       do {
         try specification.resolvePostconditions()
       } catch let error as ConfigError {
-        reporter.error(error.code, error.parameters)
-        return error.code
+        postconditionResolutionError = error
       } catch {
         return reportLiveError(error)
       }
@@ -655,6 +655,10 @@ final class Checker {
       } catch {
         return reportLiveError(error)
       }
+    }
+    if result == 0, let error = postconditionResolutionError {
+      reporter.error(error.code, error.parameters)
+      return error.code
     }
     let postconditionCode = checkPostconditions()
     if result == 0, let code = postconditionCode { result = code }
