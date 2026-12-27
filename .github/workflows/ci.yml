@@ -61,15 +61,21 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Create case-sensitive build volume
+        id: volume
+        run: |
+          hdiutil create -q -type SPARSE -fs 'Case-sensitive APFS' -size 8g -volname tlaswiftbuild "$RUNNER_TEMP/build.dmg"
+          hdiutil attach -q "$RUNNER_TEMP/build.dmg"
+          echo "path=/Volumes/tlaswiftbuild" >> "$GITHUB_OUTPUT"
       - name: Read Swift version
         id: swift
         run: echo "version=$(swift --version | head -n 1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
       - name: Cache .build
         uses: actions/cache@v4
         with:
-          path: .build
+          path: ${{ steps.volume.outputs.path }}/scratch
           key: ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift') }}
           restore-keys: |
             ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-
-      - run: swift build --build-tests
-      - run: swift test --skip-build
+      - run: swift build --build-tests --scratch-path "${{ steps.volume.outputs.path }}/scratch"
+      - run: swift test --skip-build --scratch-path "${{ steps.volume.outputs.path }}/scratch"
