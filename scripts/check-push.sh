@@ -148,8 +148,7 @@ accept_known_main_failures() { # test log file
   if [ -f "$baseline_file" ] && [ "$(head -n 1 "$baseline_file")" = "$base_sha" ]; then
     tail -n +2 "$baseline_file" | awk 'NF' > "$cached"
   elif ! build_main_baseline "$base_sha" "$failures" "$cached"; then
-    echo "push check: warning: main tests do not build, so test failures cannot be compared" >&2
-    return 0
+    return 1
   fi
   new_failure=0
   while IFS= read -r failing_test; do

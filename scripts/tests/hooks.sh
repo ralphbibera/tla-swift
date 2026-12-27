@@ -58,6 +58,14 @@ mkdir -p "$stub"
 cat > "$stub/swift" <<'STUB'
 #!/bin/sh
 printf 'swift %s\n' "$*" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL_BASELINE_BUILD:-}" ] && [ "$1" = build ]; then
+  case "$PWD" in
+    */main-baseline)
+      echo "stub baseline build failing: $*" >&2
+      exit 1
+      ;;
+  esac
+fi
 if [ "${STUB_FAIL:-}" = "$1" ]; then
   if [ "$1" = test ] && [ -n "${STUB_FAIL_TEST:-}" ] && [ -z "${TLA_BASELINE_CHECK:-}" ]; then
     printf "Test Case '%s' failed (0.001 seconds).\n" "$STUB_FAIL_TEST" >&2
@@ -514,6 +522,32 @@ if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: Fa
   ok "computes the main baseline when the cached list is missing"
 else
   not_ok "computes the main baseline when the cached list is missing" "status=$rc output=$out"
+fi
+resync
+
+rm -f "$repo/.build/main-failing-tests.txt"
+base_sha=$(git -C "$repo" rev-parse HEAD)
+stage_content "unbuildable.swift" 'func u() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add an unbuildable baseline case" >/dev/null
+: > "$log"
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="test" STUB_FAIL_TEST="FakeTests.testBaseline" STUB_FAIL_BASELINE_BUILD="1" git -C "$repo" push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "main does not build"; then
+  ok "blocks test failures when main tests do not build"
+else
+  not_ok "blocks test failures when main tests do not build" "status=$rc output=$out"
+fi
+resync
+
+stage_content "repairs.swift" 'func r() -> Int { return 1 }\n'
+try_commit_file "fix(swift): repair an unbuildable main" >/dev/null
+: > "$log"
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="" STUB_FAIL_TEST="" STUB_FAIL_BASELINE_BUILD="1" git -C "$repo" push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  ok "allows a push whose own build and tests pass while main tests do not build"
+else
+  not_ok "allows a push whose own build and tests pass while main tests do not build" "status=$rc output=$out"
 fi
 resync
 
