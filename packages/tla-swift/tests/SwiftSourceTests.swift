@@ -662,6 +662,27 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("more than 1,000 states"), transcript)
   }
 
+  func testCatchRunsForConditionallyThrowingHelper() throws {
+    let source = """
+      var count: Int = 3
+      var caught: Bool = false
+
+      private func take(_ n: Int) throws {
+        if n <= 0 { throw Failure.bad }
+        count -= n
+      }
+
+      func attempt(_ n: Int) {
+        do { try take(n) } catch { caught = true }
+      }
+
+      func neverCaught() -> Bool { return !caught }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ConditionalCatch")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("caught = TRUE"), transcript)
+  }
+
   func testThrowInOneBranchSkipsRemainingStatements() throws {
     let passing = """
       var count: Int = 0

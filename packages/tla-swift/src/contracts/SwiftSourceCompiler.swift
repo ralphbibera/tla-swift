@@ -108,6 +108,8 @@ public enum SwiftSourceCompiler {
     var localClosures: [String: LocalClosure] = [:]
     var didThrow = false
     var proofLoops = false
+    var didExitTry = false
+    var catchBody: [SwiftSourceStatement]? = nil
   }
 
   private static func build(
@@ -1505,7 +1507,7 @@ public enum SwiftSourceCompiler {
     var sawStatement = false
     let startingState = environment.state
     for (statementIndex, statement) in statements.enumerated() {
-      if environment.didThrow { return }
+      if environment.didThrow || environment.didExitTry { return }
       switch statement {
       case .guardCondition(let condition, let line, let column):
         guard allowGuards, !sawStatement else {
@@ -2036,23 +2038,11 @@ public enum SwiftSourceCompiler {
             otherwiseStatements, environment: &elseEnvironment, allowGuards: false,
             guards: &guards, depth: depth)
         }
-        if thenEnvironment.didThrow && !elseEnvironment.didThrow
-          && thenEnvironment.state == environment.state
-          && environment.state == startingState
-        {
-          guards.append(.not(resolvedCondition))
-          continue
-        }
-        if !thenEnvironment.didThrow && elseEnvironment.didThrow
-          && elseEnvironment.state == environment.state
-          && environment.state == startingState
-        {
-          guards.append(resolvedCondition)
-          continue
-        }
-        if thenEnvironment.didThrow != elseEnvironment.didThrow {
-          let thenThrows = thenEnvironment.didThrow
-          var continuing = thenThrows ? elseEnvironment : thenEnvironment
+        let thenEnds = thenEnvironment.didThrow || thenEnvironment.didExitTry
+        let elseEnds = elseEnvironment.didThrow || elseEnvironment.didExitTry
+        if thenEnds != elseEnds {
+          let thenEndsBranch = thenEnds
+          var continuing = thenEndsBranch ? elseEnvironment : thenEnvironment
           let remaining = Array(statements[(statementIndex + 1)...])
           if !remaining.isEmpty {
             var remainingGuards: [SwiftSourceExpr] = []
@@ -2063,16 +2053,18 @@ public enum SwiftSourceCompiler {
           }
           environment = mergeBranches(
             environment: environment,
-            then: thenThrows ? thenEnvironment : continuing,
-            otherwise: thenThrows ? continuing : elseEnvironment,
+            then: thenEndsBranch ? thenEnvironment : continuing,
+            otherwise: thenEndsBranch ? continuing : elseEnvironment,
             condition: resolvedCondition)
           environment.didThrow = false
+          environment.didExitTry = false
           return
         }
         environment = mergeBranches(
           environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
           condition: resolvedCondition)
         environment.didThrow = thenEnvironment.didThrow && elseEnvironment.didThrow
+        environment.didExitTry = thenEnvironment.didExitTry && elseEnvironment.didExitTry
       case .optionalBranch(
         let name, let value, let thenStatements, let otherwiseStatements, let line, let column):
         sawStatement = true
@@ -2449,24 +2441,42 @@ public enum SwiftSourceCompiler {
           source: .range(lower: lower, upper: upper, inclusive: inclusive),
           environment: &environment, depth: depth, line: line, column: column)
       case .throwStatement(_, _, _):
+        if let catchBody = environment.catchBody {
+          var catchEnvironment = environment
+          catchEnvironment.catchBody = nil
+          catchEnvironment.didThrow = false
+          catchEnvironment.didExitTry = false
+          var catchGuards: [SwiftSourceExpr] = []
+          try compileStatements(
+            catchBody, environment: &catchEnvironment, allowGuards: false,
+            guards: &catchGuards, depth: depth)
+          environment.state = catchEnvironment.state
+          environment.locals = catchEnvironment.locals
+          environment.localTypes = catchEnvironment.localTypes
+          environment.didThrow = catchEnvironment.didThrow
+          environment.didExitTry = true
+          return
+        }
         environment.didThrow = true
         return
       case .tryCatch(let tryBody, let catchBody, _, _):
         sawStatement = true
+        let outerCatch = environment.catchBody
         var tryEnvironment = environment
+        tryEnvironment.catchBody = catchBody
+        tryEnvironment.didThrow = false
+        tryEnvironment.didExitTry = false
         var tryGuards: [SwiftSourceExpr] = []
         try compileStatements(
           tryBody, environment: &tryEnvironment, allowGuards: false, guards: &tryGuards,
           depth: depth + 1)
-        if tryEnvironment.didThrow {
-          tryEnvironment.didThrow = false
-          var catchGuards: [SwiftSourceExpr] = []
-          try compileStatements(
-            catchBody, environment: &tryEnvironment, allowGuards: false, guards: &catchGuards,
-            depth: depth + 1)
-        }
+        tryEnvironment.catchBody = outerCatch
+        tryEnvironment.didExitTry = false
         environment.state = tryEnvironment.state
+        environment.locals = tryEnvironment.locals
+        environment.localTypes = tryEnvironment.localTypes
         environment.didThrow = tryEnvironment.didThrow
+        environment.didExitTry = false
       case .returnVoid(let line, let column):
         throw SwiftSourceError(
           "return is only supported as a guard at the start of a function", line: line,
@@ -3265,7 +3275,8 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
+      proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     if let selfValue {
       helperEnvironment.locals["self"] = selfValue.0
       helperEnvironment.localTypes["self"] = selfValue.1
@@ -3505,7 +3516,8 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
+      proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     var valueIndex = 0
     for parameter in helper.parameters {
       if let closure = localClosures[parameter.name] {
@@ -3532,6 +3544,7 @@ public enum SwiftSourceCompiler {
       }
     }
     environment.didThrow = environment.didThrow || helperEnvironment.didThrow
+    environment.didExitTry = environment.didExitTry || helperEnvironment.didExitTry
   }
 
   private static func inlineClassMethod(
@@ -3558,7 +3571,8 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
+      proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     for (parameter, value) in zip(method.parameters, resolvedValues) {
       methodEnvironment.locals[parameter.name] = value
       methodEnvironment.localTypes[parameter.name] = parameter.type
