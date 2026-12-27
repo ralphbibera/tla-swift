@@ -203,6 +203,38 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Shouldn't call isEmpty() on value <<1>>"), output)
   }
 
+  func testLazyFunctionBodyErrorFallsBackToLazyForm() {
+    let output = check(
+      "Integers, FiniteSets, TLC",
+      "ASSUME PrintT([x \\in {1, 2} |-> Cardinality(TRUE \\/ FALSE)])", config: "", status: 0)
+    XCTAssertTrue(output.contains("|-> <expression"), output)
+  }
+
+  func testLargeIntervalDomainReportsRepresentableSize() {
+    let output = check(
+      "Integers, TLC", "ASSUME PrintT([x \\in (0 .. 2147483647) |-> 1])", config: "", status: 10)
+    XCTAssertTrue(
+      output.contains(
+        "Size of interval value exceeds the maximum representable size (32bits): 0..2147483647."),
+      output)
+  }
+
+  func testHugeIntervalFunctionAppliesFirstElement() {
+    let output = check(
+      "Integers, TLC",
+      "ASSUME PrintT(DOMAIN [b \\in (21 .. 2147483647) |-> ([x \\in 1..2 |-> x])[b]])",
+      config: "", status: 10)
+    XCTAssertTrue(output.contains("In applying the function\n<<1, 2>>"), output)
+  }
+
+  func testLazySetDifferenceKeepsLazyForm() {
+    let output = check(
+      "Integers, FiniteSets, TLC",
+      "ASSUME PrintT([x \\in ({1, 2, 7} \\ ({1, 2} \\cup (SUBSET {1}))) |-> 1])",
+      config: "", status: 0)
+    XCTAssertTrue(output.contains("|-> <expression"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

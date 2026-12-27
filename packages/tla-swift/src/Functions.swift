@@ -607,7 +607,9 @@ extension Value {
     case .function(let function):
       try function.normalize()
       return function.domainValue
-    case .lambda(let lambda): return lambda.domain
+    case .lambda(let lambda):
+      if lambda.domain.isReducible { _ = try lambda.convert() }
+      return lambda.domain
     default:
       throw EvaluationError(
         "Attempted to apply the operator DOMAIN to a non-function\n(\(kindDescription))")

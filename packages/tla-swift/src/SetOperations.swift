@@ -1285,7 +1285,7 @@ extension Value {
   }
 
   func subtract(_ other: Value) throws -> Value {
-    if isReducible { return try reduce { try !other.setOperationContains($0) } }
+    if isReducible && other.isReducible { return try reduce { try !other.setOperationContains($0) } }
     return .difference(PairSet(self, other))
   }
 
