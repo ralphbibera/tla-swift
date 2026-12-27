@@ -21,4 +21,32 @@ final class ConformanceShardTests: XCTestCase {
       XCTAssertEqual(matching, [position % 4 + 1])
     }
   }
+
+  func testFixtureIncludesComeOnlyFromHeader() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("Case.tla")
+    try """
+    (*---
+    description: test
+    outcome: success
+    includes:
+      - Included.tla
+    ---*)
+    ---- MODULE Case ----
+    ====
+    (*--- recorded
+    all:
+      exit: 0
+    ---*)
+    """.write(to: file, atomically: true, encoding: .utf8)
+    try "---- MODULE Included ----\n====\n".write(
+      to: directory.appendingPathComponent("Included.tla"), atomically: true, encoding: .utf8)
+    try "---- MODULE Ignored ----\n====\n".write(
+      to: directory.appendingPathComponent("Ignored.tla"), atomically: true, encoding: .utf8)
+    let replay = try XCTUnwrap(replays(in: file).first)
+    XCTAssertEqual(replay.includes, ["Included.tla"])
+  }
 }
