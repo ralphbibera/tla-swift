@@ -163,13 +163,11 @@ func generateUseOrHide(
   }
   if use.kind == .hide {
     for fact in facts {
-      if case .levelNode(.expr(.expr(.opAppl(let app)))) = fact,
-        app.operator.name != "ThmOrAssumpDef"
-      {
-        generation.addError(
-          messageLocation(app.location),
-          "The only expression allowed as a fact in a HIDE is \nthe name of a theorem, assumption, or step.")
-      }
+      guard case .levelNode(.expr(.expr(.opAppl(let app)))) = fact else { continue }
+      if case .thmOrAssumpDef = app.operator { continue }
+      generation.addError(
+        messageLocation(app.location),
+        "The only expression allowed as a fact in a HIDE is \nthe name of a theorem, assumption, or step.")
     }
   }
   return UseOrHideNode(

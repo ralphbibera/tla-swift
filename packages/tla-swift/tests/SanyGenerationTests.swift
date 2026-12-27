@@ -193,6 +193,98 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertEqual(output, "")
   }
 
+  func testExtendingLaterInnerModuleConflictsWithExtractedModule() throws {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Later
+      ---- MODULE Later ----
+      ====
+      ====
+      """
+    let parsed = try parseSanySpecification(source) {
+      Parser.extractModule(source: source, name: $0)
+    }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text.contains("Multiply-defined module 'Later'")
+          && $0.text.contains("with the one at line 1, col 1")
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testInstanceOfInnerModuleDoesNotExposeItsNestedModule() throws {
+    let source = """
+      ---- MODULE M ----
+      ---- MODULE I ----
+      ---- MODULE J ----
+      A == 7
+      ====
+      ====
+      INSTANCE I
+      INSTANCE J
+      ====
+      """
+    let parsed = try parseSanySpecification(source) {
+      Parser.extractModule(source: source, name: $0)
+    }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text.contains("Multiply-defined module 'J'")
+          && $0.text.contains("with the one at line 1, col 1")
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testInstanceOfLaterSiblingConflictsWithExtractedModule() throws {
+    let source = """
+      ---- MODULE M ----
+      ---- MODULE J ----
+      INSTANCE I
+      ====
+      ---- MODULE I ----
+      A == 8
+      ====
+      ====
+      """
+    let parsed = try parseSanySpecification(source) {
+      Parser.extractModule(source: source, name: $0)
+    }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text.contains("Multiply-defined module 'I'")
+          && $0.text.contains("with the one at line 1, col 1")
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testHideFactAllowsTheoremName() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T == FALSE
+      HIDE T
+      Test == TRUE
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+  }
+
+  func testHideFactRejectsExpression() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T == FALSE
+      HIDE TRUE
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text.contains("The only expression allowed as a fact in a HIDE")
+      }, formatSanyErrors(specification.messages))
+  }
+
   func testDuplicateSymbolReportsConflict() {
     let (generation, messages) = generation()
     let location = SanyLocation(

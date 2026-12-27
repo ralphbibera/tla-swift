@@ -2372,6 +2372,7 @@ public enum ModelChecker {
         do {
           let parsed = try parseSanySpecification(source, loadModule: { module in
             loadSource(module) ?? getSanyStandardModuleText(module)
+              ?? Parser.extractModule(source: source, name: module)
           })
           let generated = generateSanySpecification(parsed)
           if reportSanyMessages(generated.messages, reporter) { return 150 }
@@ -2386,7 +2387,6 @@ public enum ModelChecker {
           return 150
         } catch {
         }
-      }
       }
       let loaderRead: (String) -> String? = { module in
         loadSource(module) ?? StandardModules.read(module)

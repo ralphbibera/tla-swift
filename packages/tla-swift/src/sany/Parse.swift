@@ -1,63 +1,221 @@
 import Foundation
 
-private func collectLetInstances(_ expression: SyntaxExpression, _ names: inout [String]) {
+private struct SanyModuleDependency {
+  var name: String
+  var importer: String
+  var namingModule: String
+}
+
+private struct SanyModuleDependencies {
+  var extendees: [SanyModuleDependency] = []
+  var instancees: [SanyModuleDependency] = []
+}
+
+private func addInstances(
+  _ instance: SyntaxInstance, _ instances: inout [SyntaxInstance]
+) {
+  instances.append(instance)
+  for substitution in instance.substitutions {
+    addLetInstances(substitution.expression, &instances)
+  }
+}
+
+private func addLetInstances(
+  _ expression: SyntaxExpression, _ instances: inout [SyntaxInstance]
+) {
   if expression.kind == .letIn {
-    for instance in expression.instances ?? [] { names.append(instance.module) }
     for definition in expression.definitions {
-      collectDefinitionInstances(definition, &names)
+      addDefinitionInstances(definition, &instances)
+    }
+    for instance in expression.instances ?? [] {
+      addInstances(instance, &instances)
+    }
+    if let body = expression.body { addLetInstances(body, &instances) }
+    return
+  }
+  for child in getChildren(expression) {
+    addLetInstances(child, &instances)
+  }
+}
+
+private func addDefinitionInstances(
+  _ definition: SyntaxDefinition, _ instances: inout [SyntaxInstance]
+) {
+  for expression in getDefinitionExpressions(definition) {
+    addLetInstances(expression, &instances)
+  }
+  if let statement = definition.statement {
+    addAssumeProveInstances(statement, &instances)
+  }
+}
+
+private func addFactInstances(
+  _ facts: [SyntaxFact], _ instances: inout [SyntaxInstance]
+) {
+  for fact in facts {
+    if case .expression(let expression) = fact {
+      addLetInstances(expression, &instances)
     }
   }
-  for child in getChildren(expression) { collectLetInstances(child, &names) }
 }
 
-private func collectDefinitionInstances(_ definition: SyntaxDefinition, _ names: inout [String]) {
-  for expression in getDefinitionExpressions(definition) {
-    collectLetInstances(expression, &names)
+private func addUseOrHideInstances(
+  _ use: SyntaxUseOrHide, _ instances: inout [SyntaxInstance]
+) {
+  addFactInstances(use.facts, &instances)
+  addFactInstances(use.defs, &instances)
+}
+
+private func addAssumeProveInstances(
+  _ assumeProve: SyntaxAssumeProve, _ instances: inout [SyntaxInstance]
+) {
+  for assumption in assumeProve.assumptions {
+    switch assumption {
+    case .expression(let expression):
+      addLetInstances(expression, &instances)
+    case .newSymbol(let newSymbol):
+      if let set = newSymbol.set { addLetInstances(set, &instances) }
+    case .assumeProve(let nested):
+      addAssumeProveInstances(nested, &instances)
+    }
   }
+  addLetInstances(assumeProve.conclusion, &instances)
 }
 
-private func collectProofInstances(_ proof: SyntaxProof, _ names: inout [String]) {
-  for step in proof.steps {
-    if let instance = step.body.instance { names.append(instance.module) }
-    for item in step.body.definitions {
-      if case .instance(let instance) = item { names.append(instance.module) }
-      if case .definition(let definition) = item {
-        collectDefinitionInstances(definition, &names)
+private func addStepInstances(
+  _ body: SyntaxStepBody, _ instances: inout [SyntaxInstance]
+) {
+  switch body.kind {
+  case .useOrHide:
+    if let use = body.useOrHide { addUseOrHideInstances(use, &instances) }
+  case .instance:
+    if let instance = body.instance { addInstances(instance, &instances) }
+  case .define:
+    for item in body.definitions {
+      switch item {
+      case .instance(let instance): addInstances(instance, &instances)
+      case .definition(let definition): addDefinitionInstances(definition, &instances)
       }
     }
-    if let proof = step.proof { collectProofInstances(proof, &names) }
+  case .have, .caseOf:
+    if let expression = body.expression { addLetInstances(expression, &instances) }
+  case .witness:
+    for expression in body.expressions { addLetInstances(expression, &instances) }
+  case .take, .pick:
+    for bound in body.bounds { addLetInstances(bound.set, &instances) }
+    if body.kind == .pick, let expression = body.body {
+      addLetInstances(expression, &instances)
+    }
+  case .assertion:
+    if let statement = body.statement {
+      switch statement {
+      case .expression(let expression): addLetInstances(expression, &instances)
+      case .assumeProve(let assumeProve):
+        addAssumeProveInstances(assumeProve, &instances)
+      }
+    }
+  case .qed:
+    break
   }
-}
 }
 
-private func collectModuleDependencies(_ module: SyntaxModule) -> [String] {
-  var names = module.extends
-  for instance in module.instances { names.append(instance.module) }
-  for definition in module.definitions {
-    collectDefinitionInstances(definition, &names)
+private func addProofInstances(
+  _ proof: SyntaxProof, _ instances: inout [SyntaxInstance]
+) {
+  if proof.kind == .by {
+    addFactInstances(proof.facts, &instances)
+    addFactInstances(proof.defs, &instances)
+    return
   }
+  guard proof.kind == .steps else { return }
+  for step in proof.steps {
+    addStepInstances(step.body, &instances)
+    if let nested = step.proof { addProofInstances(nested, &instances) }
+  }
+}
+
+private func isInternalInstance(_ module: SyntaxModule, _ instance: SyntaxInstance) -> Bool {
+  var seen: Set<String> = []
   for unit in module.units {
-    if let definition = unit.definition {
-      collectDefinitionInstances(definition, &names)
+    if let inner = unit.module { seen.insert(inner.name) }
+    if unit.kind == .instance, let current = unit.instance,
+      current.module == instance.module
+    {
+      return seen.contains(instance.module)
     }
-    if let instance = unit.instance { names.append(instance.module) }
-    if let assumption = unit.assumption {
-      collectLetInstances(assumption.expression, &names)
-    }
-    if let proof = unit.theorem?.proof { collectProofInstances(proof, &names) }
   }
-  for inner in module.modules {
-    names.append(contentsOf: collectModuleDependencies(inner))
+  return module.modules.contains { inner in
+    inner.name == instance.module
+      && (inner.location.line < instance.location.line
+        || (inner.location.line == instance.location.line
+          && inner.location.column < instance.location.column))
   }
-  return names
 }
 
-private func hasNestedModule(_ module: SyntaxModule, name: String) -> Bool {
-  module.modules.contains { $0.name == name || hasNestedModule($0, name: name) }
-    || module.units.contains {
-      guard let nested = $0.module else { return false }
-      return nested.name == name || hasNestedModule(nested, name: name)
+private func getModuleDependencies(_ module: SyntaxModule) -> SanyModuleDependencies {
+  var result = SanyModuleDependencies()
+  func visit(_ current: SyntaxModule, _ context: [String: SyntaxModule]) {
+    func isExternal(_ name: String) -> Bool { context[name] == nil }
+    for name in current.extends where isExternal(name) {
+      result.extendees.append(
+        SanyModuleDependency(name: name, importer: current.name, namingModule: current.name))
     }
+    var instances: [SyntaxInstance] = []
+    for unit in current.units {
+      switch unit.kind {
+      case .instance:
+        if let instance = unit.instance { addInstances(instance, &instances) }
+      case .definition:
+        if let definition = unit.definition {
+          addDefinitionInstances(definition, &instances)
+        }
+      case .theorem:
+        if let theorem = unit.theorem {
+          switch theorem.statement {
+          case .expression(let expression):
+            addLetInstances(expression, &instances)
+          case .assumeProve(let assumeProve):
+            addAssumeProveInstances(assumeProve, &instances)
+          }
+          if let proof = theorem.proof { addProofInstances(proof, &instances) }
+        }
+      case .assumption:
+        if let assumption = unit.assumption {
+          addLetInstances(assumption.expression, &instances)
+        }
+      case .use:
+        if let use = unit.use { addUseOrHideInstances(use, &instances) }
+      default:
+        break
+      }
+    }
+    for instance in instances
+    where isExternal(instance.module) && !isInternalInstance(current, instance) {
+      result.instancees.append(
+        SanyModuleDependency(
+          name: instance.module, importer: current.name, namingModule: current.name))
+    }
+    var peers = context
+    for inner in current.modules {
+      var innerContext = peers
+      var extended: Set<String> = []
+      func addExtendedInnerModules(_ extender: SyntaxModule) {
+        guard extended.insert(extender.name).inserted else { return }
+        for name in extender.extends {
+          guard let extendee = innerContext[name] else { continue }
+          for extendeeInner in extendee.modules where innerContext[extendeeInner.name] == nil {
+            innerContext[extendeeInner.name] = extendeeInner
+          }
+          addExtendedInnerModules(extendee)
+        }
+      }
+      addExtendedInnerModules(inner)
+      visit(inner, innerContext)
+      peers[inner.name] = inner
+    }
+  }
+  visit(module, [:])
+  return result
 }
 
 func parseSanySpecification(
@@ -77,35 +235,23 @@ func parseSanySpecification(
     return SanyParsedSource(text: text, module: module)
   }
 
-  func visit(_ name: String, _ text: String?) throws {
+  func visit(_ name: String, _ text: String) throws {
     if sources[name] != nil { return }
     if visiting.contains(name) { return }
-    guard let text else {
-      throw SanyGeneratorError("Could not find module \(name)")
-    }
     visiting.insert(name)
     let source = try parseSource(name, text)
     sources[name] = source
-    let directExtends = Set(source.module.extends)
-    for dependency in collectModuleDependencies(source.module) where dependency != name {
-      if hasNestedModule(source.module, name: dependency)
-        && !directExtends.contains(dependency)
-      {
-        continue
-      }
-      if let dependencyText = loadModule(dependency) {
-        try visit(dependency, dependencyText)
-      } else if directExtends.contains(dependency),
-        let extracted = Parser.extractModule(source: rootSource, name: dependency)
-      {
-        try visit(dependency, extracted)
-      } else if !hasNestedModule(source.module, name: dependency) {
+    let dependencies = getModuleDependencies(source.module)
+    for dependency in dependencies.extendees + dependencies.instancees
+    where dependency.name != name {
+      if sources[dependency.name] != nil { continue }
+      guard let dependencyText = loadModule(dependency.name) else {
         throw SanyFatalError(
-          location: "In module \(name)",
+          location: "In module \(dependency.namingModule)",
           message:
-            "Cannot find source file for module \(dependency) imported in module \(name).")
+            "Cannot find source file for module \(dependency.name) imported in module \(dependency.namingModule).")
       }
-    }
+      try visit(dependency.name, dependencyText)
     }
     visiting.remove(name)
     order.append(name)
