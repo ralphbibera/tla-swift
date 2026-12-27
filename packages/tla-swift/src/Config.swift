@@ -306,9 +306,9 @@ private struct ConfigReader {
 
 
 private struct ConfigTokenizer {
-  private static let sanyOperators: [String] =
+  private static let sanyOperators: [[Character]] =
     #"\sqsubseteq \sqsupseteq \intersect \sqsubset \sqsupset \subseteq \supseteq \bigcirc \approx \bullet \exists \forall \ominus \oslash \otimes \preceq \propto \subset \succeq \supset \asymp \doteq \equiv \notin \oplus \simeq \sqcap \sqcup \times \union \uplus \cdot \circ \cong \land \lnot \odot \prec \star \succ -+-> \cap \cup \div \geq \leq \lor \neg \sim (+) (-) (.) (/) -|- ... ::= <=> \AA \EE \gg \in \ll \wr |-> !! ## $$ %% && ** ++ -- -. -> -| .. // /= /\ :: := :> <- <: << <= <> =< == => =| >= >> ?? @@ [] \/ \A \E \X \o ^# ^* ^+ ^^ |- |= || ~>"#
-    .split(separator: " ").map(String.init).sorted { $0.count > $1.count }
+    .split(separator: " ").map { Array($0) }.sorted { $0.count > $1.count }
 
   private let characters: [Character]
   private var index = 0
@@ -492,8 +492,13 @@ private struct ConfigTokenizer {
       }
       if "=<>+-*/^&|%$#~@!:.,()[]{}'_\\".contains(character) {
         let start = index
-        let remaining = String(characters[index...])
-        let length = Self.sanyOperators.first { remaining.hasPrefix($0) }?.count ?? 1
+        let length =
+          Self.sanyOperators.first { operatorCharacters in
+            index + operatorCharacters.count <= characters.count
+              && operatorCharacters.indices.allSatisfy {
+                characters[index + $0] == operatorCharacters[$0]
+              }
+          }?.count ?? 1
         for _ in 0..<length { advance() }
         emit(.symbol, from: start, line: startLine, column: startColumn)
         continue
