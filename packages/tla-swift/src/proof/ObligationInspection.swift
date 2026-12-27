@@ -75,7 +75,7 @@ func inspectObligations(_ options: ProofArguments) throws -> Int {
         var fields = [
           "type:obligation", "id:\(obligation.id)", "loc:\(locus)", "status:to be proved",
         ]
-        if options.has("--printallobs") { fields.append("obl:\(obligation.text)\n") }
+        if options.has("--printallobs") { fields.append("obl:\(obligation.text)") }
         toolboxMessage(fields)
       }
       toolboxMessage(["type:obligationsnumber", "count:\(count)"])

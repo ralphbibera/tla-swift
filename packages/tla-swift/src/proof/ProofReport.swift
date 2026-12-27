@@ -101,7 +101,7 @@ struct ProofReport {
           "type:obligation", "id:\(index + 1)", "loc:\(goal.span.coordinates)",
           "status:to be proved",
         ]
-        if options.has("--printallobs") { fields.append("obl:\(goal.text)\n") }
+        if options.has("--printallobs") { fields.append("obl:\(goal.text)") }
         toolboxMessage(fields)
       }
       toolboxMessage(["type:obligationsnumber", "count:\(count)"])
