@@ -117,15 +117,20 @@ func inspectObligations(
       onWarning: { warning in emitWarning(warning, options) },
       printing: PrinterOptions(),
       isContextPruned: nil)
-    let modules = getObligations(
-      [ObligationInput(file: path, source: input)], loadModule, obligationOptions)
-    for module in modules {
-      var sources = loadedSources
-      sources.insert(path)
-      reports.append(
-        InspectedProofModule(
-          name: module.name, location: module.location, obligations: module.obligations,
-          summary: module.summary, file: path, sources: sources))
+    do {
+      let modules = try getObligations(
+        [ObligationInput(file: path, source: input)], loadModule, obligationOptions)
+      for module in modules {
+        var sources = loadedSources
+        sources.insert(path)
+        reports.append(
+          InspectedProofModule(
+            name: module.name, location: module.location, obligations: module.obligations,
+            summary: module.summary, file: path, sources: sources))
+      }
+    } catch let error as TlaProofError {
+      proofError(" tlapm ending abnormally with \(error.exception)")
+      return 3
     }
   }
   var statuses: [Int] = []

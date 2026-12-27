@@ -35,7 +35,7 @@ private func lambdifyTheorem(
 
 private func lambdifyUnit(
   _ pipeline: Pipeline, _ scope: ObligationScope?, _ unit: ModuleUnit
-) -> ModuleUnit {
+) throws -> ModuleUnit {
   switch unit.kind {
   case .theorem(let name, let sequent, let axiomCount, let proof):
     return ModuleUnit(
@@ -45,7 +45,7 @@ private func lambdifyUnit(
       location: unit.location)
   case .definition(let definition, let whereDefined, let visibility, let isLocal):
     guard let body = definition.body else { return unit }
-    let lambdified = try! lambdify(
+    let lambdified = try lambdify(
       pipeline.anonymizer.expr, pipeline.onWarning, scope, body, .lambdifyAll)
     let updated = Defn(
       kind: .operator(definition.name, lambdified, false), location: definition.location)
@@ -61,19 +61,19 @@ private func lambdifyUnit(
 
 private func lambdifyUnits(
   _ pipeline: Pipeline, _ scope: ObligationScope?, _ units: [ModuleUnit]
-) -> (ObligationScope?, [ModuleUnit]) {
+) throws -> (ObligationScope?, [ModuleUnit]) {
   var current = scope
   var result: [ModuleUnit] = []
   for unit in units {
     if case .submod(let module) = unit.kind {
-      let (inner, body) = lambdifyUnits(pipeline, current, module.body)
+      let (inner, body) = try lambdifyUnits(pipeline, current, module.body)
       var copy = module
       copy.body = body
       result.append(ModuleUnit(kind: .submod(copy), location: unit.location))
       current = inner
       continue
     }
-    let lambdified = lambdifyUnit(pipeline, current, unit)
+    let lambdified = try lambdifyUnit(pipeline, current, unit)
     current = adjoinAll(current, getUnitHyps(lambdified))
     result.append(lambdified)
   }
@@ -82,7 +82,7 @@ private func lambdifyUnits(
 
 private func applyParameters(
   _ units: [ModuleUnit], _ substitutes: [String: Expr]
-) -> [ModuleUnit] {
+) throws -> [ModuleUnit] {
   var body: [ModuleUnit] = []
   var outPos: [Int] = []
   var exprs: [ExprKind?] = []
@@ -121,7 +121,7 @@ private func applyParameters(
       TableSubstitution(
         inLen: inLen, outLen: outLen, outPos: outPos, exprs: exprs,
         tailDelta: outLen - inLen, isIdentity: isIdentity))
-    let mapped = isIdentity ? unit : (try! substituteUnit(sub, unit))
+    let mapped = isIdentity ? unit : (try substituteUnit(sub, unit))
     body.append(mapped)
     let count = getHypSize(mapped)
     for k in 0..<count {
@@ -157,7 +157,7 @@ private func addParameters(_ expression: Expr, _ args: [String]) -> Expr {
 private func localize(
   _ pipeline: Pipeline, _ units: [ModuleUnit], _ prefix: String,
   _ instance: InstanceDefinition, _ isLocal: Bool, _ location: Locus?
-) -> [ModuleUnit] {
+) throws -> [ModuleUnit] {
   func getLocalizedName(_ name: String) -> String {
     prefix.isEmpty ? name : "\(prefix)!\(name)"
   }
@@ -173,9 +173,9 @@ private func localize(
   var units = units
   for index in units.indices {
     let unit = units[index]
-    func localizeExpr(_ expression: Expr) -> Expr {
+    func localizeExpr(_ expression: Expr) throws -> Expr {
       addParameters(
-        try! substituteExpr(getLocalSubstitution(size, argumentCount, location), expression),
+        try substituteExpr(getLocalSubstitution(size, argumentCount, location), expression),
         instance.args)
     }
     switch unit.kind {
@@ -184,7 +184,7 @@ private func localize(
       let name = unitIsLocal
         ? "\(definition.name)$\(getUnique(pipeline.salts))" : definition.name
       let updated = Defn(
-        kind: .operator(getLocalizedName(name), localizeExpr(definitionBody), false),
+        kind: .operator(getLocalizedName(name), try localizeExpr(definitionBody), false),
         location: definition.location)
       body.append(
         ModuleUnit(
@@ -199,14 +199,14 @@ private func localize(
         "\(getLocusPrefix(location))Instancing produces parametric axioms.\nSuch axioms will be forcibly hidden and cannot be cited.\n(This warning appears at-most once per INSTANCE declaration.)")
       let updated = ModuleUnit(
         kind: .axiom(
-          name: name.map(getLocalizedName), expression: localizeExpr(expression)),
+          name: name.map(getLocalizedName), expression: try localizeExpr(expression)),
         location: unit.location)
       body.append(updated)
       size += getHypSize(updated)
     case .theorem(let name, let sequent, let axiomCount, _):
       complain(
         "\(getAtPrefix(location))Warning: Instancing produces parametric theorems.\nSuch theorems will be forcibly hidden and cannot be cited.\n(This warning appears at-most once per INSTANCE declaration.)")
-      let expression = localizeExpr(
+      let expression = try localizeExpr(
         Expr(exprifySequent(sequent), location: unit.location))
       let updatedSequent: Sequent
       if case .sequent(let inner) = expression.kind {
@@ -235,7 +235,7 @@ private func localize(
   return body
 }
 
-private func localizeAxioms(_ units: [ModuleUnit]) -> [ModuleUnit] {
+private func localizeAxioms(_ units: [ModuleUnit]) throws -> [ModuleUnit] {
   var body: [ModuleUnit] = []
   var units = units
   for index in units.indices {
@@ -256,7 +256,7 @@ private func localizeAxioms(_ units: [ModuleUnit]) -> [ModuleUnit] {
     }
     let hyp = getFact(
       name == nil
-        ? (try! shiftExpr(1, expression))
+        ? (try shiftExpr(1, expression))
         : Expr(.ix(2), location: location),
       .visible, .always, location)
     var distance = 0
@@ -266,8 +266,8 @@ private func localizeAxioms(_ units: [ModuleUnit]) -> [ModuleUnit] {
       distance += getHypSize(next)
       guard case .theorem(let theoremName, let sequent, let axiomCount, let proof) =
         next.kind else { continue }
-      let substituted = try! substituteSequent(shift(1), sequent)
-      let intros = try! substituteHyp(shift(size), hyp)
+      let substituted = try substituteSequent(shift(1), sequent)
+      let intros = try substituteHyp(shift(size), hyp)
       units[offset] = ModuleUnit(
         kind: .theorem(
           name: theoremName,
@@ -298,7 +298,7 @@ private func getParameters(_ module: Mule) -> Set<String> {
 private func instantiate(
   _ pipeline: Pipeline, _ modules: [String: Mule], _ scope: ObligationScope?,
   _ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String, _ location: Locus?
-) -> [ModuleUnit] {
+) throws -> [ModuleUnit] {
   guard let module = modules[instance.module] else {
     fatalError("Module \"\(instance.module)\" unknown")
   }
@@ -333,7 +333,7 @@ private func instantiate(
   }
   var anonymized: [String: Expr] = [:]
   for (name, expression) in substitutes {
-    anonymized[name] = try! pipeline.anonymizer.expr(instanceScope, expression)
+    anonymized[name] = try pipeline.anonymizer.expr(instanceScope, expression)
   }
   let depthShift = shift((instanceScope?.size ?? 0) - (module.depth ?? 0))
   var body = module.body.map { unit -> ModuleUnit in
@@ -347,15 +347,15 @@ private func instantiate(
     return unit
   }
   substituteUnitsInPlace(depthShift, &body)
-  let (_, lambdified) = lambdifyUnits(pipeline, instanceScope, body)
-  return localizeAxioms(
+  let (_, lambdified) = try lambdifyUnits(pipeline, instanceScope, body)
+  return try localizeAxioms(
     localize(
-      pipeline, applyParameters(lambdified, anonymized), prefix, instance, isLocal, location))
+      pipeline, try applyParameters(lambdified, anonymized), prefix, instance, isLocal, location))
 }
 
 func expandInstance(
   _ pipeline: Pipeline, _ scope: ObligationScope?, _ definition: Defn
-) -> [Defn] {
+) throws -> [Defn] {
   guard case .instance(let name, let instance) = definition.kind else { return [] }
   let moduleName = instance.module
   if pipeline.latestModules[moduleName] == nil {
@@ -365,7 +365,7 @@ func expandInstance(
         channel: .toolbox, locus: nil))
     fatalError("Module \(jsonString(moduleName)) unknown")
   }
-  var units = instantiate(
+  var units = try instantiate(
     pipeline, pipeline.latestModules, scope, instance, true, name, definition.location)
   var definitions: [Defn] = []
   var index = 0
@@ -384,7 +384,7 @@ func expandInstance(
 
 func normalize(
   _ pipeline: Pipeline, _ modules: inout [String: Mule], _ scope: ObligationScope?, _ module: Mule
-) -> Mule {
+) throws -> Mule {
   var pipeline = pipeline
   var body: [ModuleUnit] = []
   var current = scope
@@ -405,20 +405,20 @@ func normalize(
   while index < queue.count {
     let entry = queue[index]
     let unit = entry.unit
-    func expand(_ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String) {
-      let units = instantiate(
+    func expand(_ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String) throws {
+      let units = try instantiate(
         pipeline, modules, current, instance, isLocal, prefix, unit.location)
       let inserted = units.map { QueueEntry(unit: $0, isAnonymized: true) }
       queue.insert(contentsOf: inserted, at: index + 1)
     }
     switch unit.kind {
     case .anoninst(let instance, let isLocal):
-      expand(instance, isLocal, "")
+      try expand(instance, isLocal, "")
       index += 1
       continue
     case .definition(let definition, let whereDefined, let visibility, let isLocal):
       if case .instance(let name, let instance) = definition.kind {
-        expand(instance, isLocal, name)
+        try expand(instance, isLocal, name)
         index += 1
         continue
       }
@@ -428,7 +428,7 @@ func normalize(
       } else if entry.isAnonymized {
         anonymized = definition
       } else {
-        anonymized = try! pipeline.anonymizer.defn(current, definition)
+        anonymized = try pipeline.anonymizer.defn(current, definition)
       }
       let normalizedUnit = ModuleUnit(
         kind: .definition(
@@ -448,7 +448,7 @@ func normalize(
         if case .recursive = foundDefinition.kind {
           isMerged = true
         } else {
-          isMerged = try! isEqualHypShifted(hyp, found.hyp, found.depth + 1)
+          isMerged = try isEqualHypShifted(hyp, found.hyp, found.depth + 1)
         }
         if isMerged {
           if index + 1 < queue.count && queue[index + 1].isAnonymized {
@@ -458,7 +458,7 @@ func normalize(
             while k < queue.count && queue[k].isAnonymized {
               let inner = queue[k]
               let next = bumpBy(getHypSize(inner.unit), sub)
-              queue[k].unit = try! substituteUnit(sub, inner.unit)
+              queue[k].unit = try substituteUnit(sub, inner.unit)
               sub = next
               k += 1
             }
@@ -484,7 +484,7 @@ func normalize(
         ModuleUnit(
           kind: .axiom(
             name: name,
-            expression: try! pipeline.anonymizer.expr(current, expression)),
+            expression: try pipeline.anonymizer.expr(current, expression)),
           location: unit.location))
       index += 1
       continue
@@ -495,7 +495,7 @@ func normalize(
         isDuplicate
         ? Proof(.obvious, props: ProofProps(location: proof.location)) : proof
       pipeline.latestModules = modules
-      let anonymizedSequent = try! pipeline.anonymizer.sequent(current, sequent)
+      let anonymizedSequent = try pipeline.anonymizer.sequent(current, sequent)
       let binding = bindTheoremName(newName, anonymizedSequent, unit.location)
       var bindingHyps = binding.hyps
       for i in bindingHyps.indices {
@@ -507,7 +507,7 @@ func normalize(
       }
       let proofScope = adjoinAll(
         adjoinAll(current, bindingHyps), binding.sequent.context)
-      let anonymized = try! pipeline.anonymizer.proof(proofScope, newProof)
+      let anonymized = try pipeline.anonymizer.proof(proofScope, newProof)
       let proofContext: [Hyp]?
       if module.isImportant, case .omitted = anonymized.kind {
         proofContext = nil
@@ -521,9 +521,9 @@ func normalize(
       let simplified: Proof
       if let proofContext {
         let time = getScopeTime([], proofContext, .always)
-        let inner = try! pipeline.simplify(
+        let inner = try pipeline.simplify(
           proofContext, binding.sequent.active, anonymized, time)
-        simplified = try! checkEnabledAxioms(proofContext, inner, pipeline.onWarning)
+        simplified = try checkEnabledAxioms(proofContext, inner, pipeline.onWarning)
       } else {
         simplified = anonymized
       }
@@ -537,7 +537,7 @@ func normalize(
       continue
     case .mutate(let mode, let usable):
       pipeline.latestModules = modules
-      let anonymizedUsable = try! pipeline.anonymizer.usable(current, usable)
+      let anonymizedUsable = try pipeline.anonymizer.usable(current, usable)
       emit(
         ModuleUnit(
           kind: .mutate(mode: mode, usable: anonymizedUsable), location: unit.location))
@@ -551,7 +551,7 @@ func normalize(
     case .submod(let submodule):
       emit(
         ModuleUnit(
-          kind: .submod(normalize(pipeline, &modules, current, submodule)),
+          kind: .submod(try normalize(pipeline, &modules, current, submodule)),
           location: unit.location))
       index += 1
       continue

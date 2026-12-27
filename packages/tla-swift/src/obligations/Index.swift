@@ -200,7 +200,7 @@ private final class LoadState {
     pipeline = Pipeline(
       anonymizer: createAnonymizer(
         { "_a\(getUnique(self.counter))" },
-        { scope, definition in expandInstance(pipeline, scope, definition) },
+        { scope, definition in try expandInstance(pipeline, scope, definition) },
         onWarning,
         isRecursionOpaque: options.isRecursionOpaque ?? false),
       simplify: createSimplifier(counter),
@@ -353,7 +353,7 @@ private func useModules<Result>(
   _ loadModule: (String) -> ObligationInput?,
   _ options: ObligationOptions,
   _ use: (Set<String>, Mule) -> Result
-) -> [Result] {
+) throws -> [Result] {
   let onWarning = options.onWarning ?? { _ in }
   let state = LoadState(STANDARD_MODULES, onWarning)
   for main in mains {
@@ -373,7 +373,7 @@ private func useModules<Result>(
   var results: [Result] = []
   for module in order {
     if module.isStandard == true { continue }
-    let result = normalize(pipeline, &normalized, nil, module)
+    let result = try normalize(pipeline, &normalized, nil, module)
     if module.isImportant { results.append(use(state.inputFiles, result)) }
   }
   return results
@@ -383,8 +383,8 @@ func getObligations(
   _ mains: [ObligationInput],
   _ loadModule: @escaping (String) -> ObligationInput?,
   _ options: ObligationOptions = ObligationOptions()
-) -> [ModuleObligations] {
-  useModules(mains, loadModule, options) { inputFiles, module in
+) throws -> [ModuleObligations] {
+  try useModules(mains, loadModule, options) { inputFiles, module in
     let lines = options.lines ?? WHOLE_MODULE
     let source = GeneratedModule(module: module, inputFiles: inputFiles)
     let sliceReader =
