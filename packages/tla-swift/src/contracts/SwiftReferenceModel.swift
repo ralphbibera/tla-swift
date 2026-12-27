@@ -136,6 +136,8 @@ enum SwiftReferenceModel {
       return .enumPayload(replacingClassIDs(base, ids: ids), enumName, caseName)
     case .setConversion(let base, let kind):
       return .setConversion(replacingClassIDs(base, ids: ids), kind)
+    case .dictionaryValues(let base):
+      return .dictionaryValues(replacingClassIDs(base, ids: ids))
     case .variable(let name):
       if let id = ids[name] { return .integer(SwiftSourceInteger(String(id))) }
       return expression
@@ -272,7 +274,7 @@ enum SwiftReferenceModel {
     case .call(let name, let arguments):
       if classes.contains(name) && arguments.isEmpty { return true }
       return arguments.contains { containsClassConstruction($0.value, classes: classes) }
-    case .not(let value), .negate(let value):
+    case .not(let value), .negate(let value), .dictionaryValues(let value):
       return containsClassConstruction(value, classes: classes)
     case .binary(_, let lhs, let rhs):
       return containsClassConstruction(lhs, classes: classes)
