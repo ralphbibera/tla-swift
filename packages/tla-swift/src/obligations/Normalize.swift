@@ -29,7 +29,7 @@ private func lambdifyTheorem(
       ObligationWarning(text: message, channel: .toolboxOnly, locus: nil))
     return Sequent(context: [], active: getTrue(sequent.active))
   } catch {
-    fatalError("\(error)")
+    obligationFail("\(error)")
   }
 }
 
@@ -95,7 +95,7 @@ private func applyParameters(
       for declaration in declarations {
         let name = declaration.name
         guard let substitute = substitutes[name] else {
-          fatalError("Parameter \(name) has no substitute")
+          obligationFail("Parameter \(name) has no substitute")
         }
         outPos.append(-1)
         exprs.append(stripProps(substitute).kind)
@@ -106,7 +106,7 @@ private func applyParameters(
     case .variables(let names):
       for name in names {
         guard let substitute = substitutes[name] else {
-          fatalError("Parameter \(name) has no substitute")
+          obligationFail("Parameter \(name) has no substitute")
         }
         outPos.append(-1)
         exprs.append(stripProps(substitute).kind)
@@ -180,7 +180,7 @@ private func localize(
     }
     switch unit.kind {
     case .definition(let definition, let whereDefined, let visibility, let unitIsLocal):
-      guard let definitionBody = definition.body else { fatalError("Module.Elab.localize") }
+      guard let definitionBody = definition.body else { obligationFail("Module.Elab.localize") }
       let name = unitIsLocal
         ? "\(definition.name)$\(getUnique(pipeline.salts))" : definition.name
       let updated = Defn(
@@ -229,7 +229,7 @@ private func localize(
     case .submod:
       continue
     default:
-      fatalError("Module.Elab.localize")
+      obligationFail("Module.Elab.localize")
     }
   }
   return body
@@ -300,7 +300,7 @@ private func instantiate(
   _ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String, _ location: Locus?
 ) throws -> [ModuleUnit] {
   guard let module = modules[instance.module] else {
-    fatalError("Module \"\(instance.module)\" unknown")
+    obligationFail("Module \"\(instance.module)\" unknown")
   }
   let parameters = getParameters(module)
   for substitution in instance.substitutions {
@@ -310,7 +310,7 @@ private func instantiate(
           text:
             "\(getLocusPrefix(substitution.location))Parameter \(substitution.name) occurs in the statement `INSTANCE \(instance.module) WITH`, and is not declared in the module \(instance.module)\n",
           channel: .toolbox, locus: nil))
-      fatalError("Module.Elab.instance_substitutes_declared_identifiers")
+      obligationFail("Module.Elab.instance_substitutes_declared_identifiers")
     }
   }
   let instanceScope = adjoinAll(
@@ -327,7 +327,7 @@ private func instantiate(
         ObligationWarning(
           text: "\(getLocusPrefix(instance.instanceLocation))\(message)\n",
           channel: .toolbox, locus: nil))
-      fatalError(message)
+      obligationFail(message)
     }
     substitutes[name] = Expr(.opaque(name), location: location)
   }
@@ -363,7 +363,7 @@ func expandInstance(
       ObligationWarning(
         text: "\(getLocusPrefix(instance.location))Module \(jsonString(moduleName)) unknown\n",
         channel: .toolbox, locus: nil))
-    fatalError("Module \(jsonString(moduleName)) unknown")
+    obligationFail("Module \(jsonString(moduleName)) unknown")
   }
   var units = try instantiate(
     pipeline, pipeline.latestModules, scope, instance, true, name, definition.location)

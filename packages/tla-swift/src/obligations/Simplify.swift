@@ -355,7 +355,7 @@ private final class Simplifier {
       simplified.kind = .assert(
         sequent: try {
           if case .assert(let sequent, _) = step.kind { return sequent }
-          fatalError()
+          obligationFail()
         }(),
         proof: try simplify(inner.context, inner.active, stepProof, inner.time))
       let next = try useAssertion(context, goal, simplified, time)
@@ -367,7 +367,7 @@ private final class Simplifier {
       simplified.kind = .suffices(
         sequent: try {
           if case .suffices(let sequent, _) = step.kind { return sequent }
-          fatalError()
+          obligationFail()
         }(),
         proof: try simplify(inner.context, inner.active, stepProof, time))
       let next = try proveAssertion(context, simplified, time)
@@ -609,7 +609,7 @@ private final class Simplifier {
             proof: Proof(.error(message), props: getProps(step))),
           props: getProps(step))
       }
-      fatalError()
+      obligationFail()
     }
     var unique: [Expr] = []
     for item in sideFacts {

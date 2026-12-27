@@ -498,7 +498,16 @@ func levelComparisonCompare(
     }
   }
 
-
+  func levelComparisonBinder(_ expression: Expr) -> LevelComparisonBinder {
+    switch expression.kind {
+    case .choose(let name, let domain, let body):
+      return LevelComparisonBinder(name: name, domain: domain, body: body)
+    case .setSt(let name, let domain, let body):
+      return LevelComparisonBinder(name: name, domain: domain, body: body)
+    default:
+      obligationFail("Expected binder expression")
+    }
+  }
 
   let isMatch = try isSame(factScope, goalScope, fact, goal)
   let factHyps = getScopeHyps(factScope)

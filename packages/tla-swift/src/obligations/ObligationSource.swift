@@ -129,7 +129,7 @@ private struct SourceConverter {
   func convertBounds(_ bounds: [SyntaxBound], _ isExcept: Bool) -> [ObligationBound] {
     bounds.enumerated().map { index, bound in
       if bound.pattern.kind == .tuple {
-        fatalError("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
+        obligationFail("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
       }
       let range = bound.pattern.ranges?.first
       return ObligationBound(
@@ -158,14 +158,14 @@ private struct SourceConverter {
 
   func convertStepBounds(_ names: [String], _ bounds: [SyntaxBound]) -> [ObligationBound] {
     if hasTuple(bounds) {
-      fatalError("Unexpected tuple declaration: use instead the class `P_visit.map_concrete`")
+      obligationFail("Unexpected tuple declaration: use instead the class `P_visit.map_concrete`")
     }
     return names.count > 0 ? getUnbounded(names) : convertBounds(bounds, false)
   }
 
   func expandTuples(_ expanded: Expr, _ location: Locus) -> Expr {
     if !isExpandingTuples {
-      fatalError("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
+      obligationFail("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
     }
     expanded.location = location
     return expanded
@@ -347,9 +347,9 @@ private struct SourceConverter {
     case .exceptAt:
       return Expr(.at(isExcept), location: location)
     case .enabledVariable:
-      fatalError("Unexpected variable of an instance inside ENABLED")
+      obligationFail("Unexpected variable of an instance inside ENABLED")
     case .bracket:
-      fatalError("Unexpected [ without a function or subscript")
+      obligationFail("Unexpected [ without a function or subscript")
     case .functionApplication:
       return Expr(
         .fcnApp(recurse(expression.function!), expression.args.map(recurse)), location: location)
@@ -411,7 +411,7 @@ private struct SourceConverter {
       return recurse(expression.expression!)
     case .subexpression:
       guard let head = expression.selectors.first, head.kind == .name else {
-        fatalError("Unexpected subexpression reference")
+        obligationFail("Unexpected subexpression reference")
       }
       let op = Expr(.opaque(head.name ?? ""), location: location)
       let base =
@@ -559,7 +559,7 @@ private struct SourceConverter {
   func convertFact(_ fact: SyntaxFact) -> Expr {
     switch fact {
     case .moduleFact:
-      fatalError("MODULE facts in proof obligations are not supported")
+      obligationFail("MODULE facts in proof obligations are not supported")
     case .expression(let expression):
       let converted = convertExpression(expression, false)
       if case .bang(let inner, let selectors) = converted.kind, selectors.isEmpty {
@@ -583,7 +583,7 @@ private struct SourceConverter {
           kind: .dvar(getCanonicalName(expression.operatorName ?? expression.name ?? "")),
           location: location)
       }
-      fatalError("This DEF clause in proof obligations is not supported")
+      obligationFail("This DEF clause in proof obligations is not supported")
     }
   }
 
@@ -718,7 +718,7 @@ private struct SourceConverter {
       return Step(
         .hide(usable: convertUsable(use)), props: ProofProps(location: location, step: number))
     case .instance:
-      fatalError("Unexpected keyword INSTANCE")
+      obligationFail("Unexpected keyword INSTANCE")
     case .define:
       let definitions: [Defn] = body.definitions.map { item in
         switch item {
@@ -755,7 +755,7 @@ private struct SourceConverter {
           : .assert(sequent: sequent, proof: $0)
       }
     case .qed:
-      fatalError("QED in the middle of a proof")
+      obligationFail("QED in the middle of a proof")
     }
   }
 

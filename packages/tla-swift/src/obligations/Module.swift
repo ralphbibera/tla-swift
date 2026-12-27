@@ -237,9 +237,9 @@ func flatten(
   var extensionUnits: [ModuleUnit] = []
   for name in module.extendees {
     if seen.contains(name) { continue }
-    if extending.contains(name) { fatalError("Stack overflow") }
+    if extending.contains(name) { obligationFail("Stack overflow") }
     guard let extended = modules[name] else {
-      fatalError("Module \"\(name)\" unknown")
+      obligationFail("Module \"\(name)\" unknown")
     }
     extensionUnits.append(
       contentsOf: getExports(
@@ -508,7 +508,7 @@ private func substituteUsable(_ substitution: Substitution, _ usable: Usable) ->
       case .dx(let index):
         let substituted = unsafeSubstituteExpr(substitution, Expr(.ix(index)))
         guard case .ix(let newIndex) = substituted.kind else {
-          fatalError("substitution produced bad definition")
+          obligationFail("substitution produced bad definition")
         }
         var copy = definition
         copy.kind = .dx(newIndex)

@@ -519,7 +519,7 @@ func getScopeAt(_ scope: ObligationScope?, _ depth: Int) -> ObligationScope? {
 }
 
 func getHyp(_ scope: ObligationScope?, _ index: Int) -> Hyp {
-  guard let hyp = getScopeAt(scope, index - 1)?.hyp else { fatalError("Hyp not found") }
+  guard let hyp = getScopeAt(scope, index - 1)?.hyp else { obligationFail("Hyp not found") }
   return hyp
 }
 
@@ -1263,4 +1263,9 @@ func getChildren(_ expression: Expr) -> [Expr] {
     for arm in arms { children.append(contentsOf: [arm.body, arm.condition]) }
     return children
   }
+}
+
+func obligationFail(_ message: String = "Oops, this seems to be a bug in TLAPM.") -> Never {
+  FileHandle.standardError.write(Data((message + "\n").utf8))
+  exit(3)
 }

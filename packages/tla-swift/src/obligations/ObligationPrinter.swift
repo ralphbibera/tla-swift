@@ -401,7 +401,7 @@ final class ObligationPrinter {
     case .internal(let builtin):
       form = getStandardForm(builtin)
     default:
-      fatalError("Cannot print this operator")
+      obligationFail("Cannot print this operator")
     }
     func getOperation(_ doc: Doc, _ skeleton: ObligationSkeleton) -> ObligationMinimal {
       .op(name: form.name, doc: doc, low: form.low, high: form.high, skeleton: skeleton)
@@ -429,7 +429,7 @@ final class ObligationPrinter {
       return getOperation(
         doc, .infix(assoc, formatExpr(args[0]), formatExpr(args[1])))
     }
-    fatalError("Arity mismatch for operator \(form.name)")
+    obligationFail("Arity mismatch for operator \(form.name)")
   }
 
   fileprivate func formatExpr(_ expression: Expr) -> ObligationMinimal {
@@ -528,7 +528,7 @@ final class ObligationPrinter {
           formatDelimited(args, printExpr)))
     case .product(let factors):
       if factors.count == 1 { return formatExpr(factors[0]) }
-      if factors.isEmpty { fatalError("Expr.Fmt.fmt_expr: PRODUCT []") }
+      if factors.isEmpty { obligationFail("Expr.Fmt.fmt_expr: PRODUCT []") }
       let rest = Expr(
         .product(Array(factors.dropFirst())), location: expression.location,
         isAtomic: expression.isAtomic)

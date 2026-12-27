@@ -41,7 +41,7 @@ private func getAssumedFacts(_ offset: Int, _ sequent: Sequent) -> [Expr] {
 }
 
 func getStepDefinition(_ step: Step, _ body: Expr, _ time: ObligationTime) -> Hyp {
-  guard let number = step.step else { fatalError("tlapm bug") }
+  guard let number = step.step else { obligationFail("tlapm bug") }
   return getDefinitionHyp(
     Defn(kind: .operator(getStepName(number), body, false), location: step.location),
     .proof(time), .visible, true, step.location)
@@ -71,14 +71,14 @@ enum AssertionStep {
   var sequent: Sequent {
     switch step.kind {
     case .assert(let sequent, _), .suffices(let sequent, _): return sequent
-    default: fatalError("not an assertion")
+    default: obligationFail("not an assertion")
     }
   }
 
   var proof: Proof {
     switch step.kind {
     case .assert(_, let proof), .suffices(_, let proof): return proof
-    default: fatalError("not an assertion")
+    default: obligationFail("not an assertion")
     }
   }
 }
@@ -163,14 +163,14 @@ private func setDefinitions(
   var result = context
   for definition in defs {
     guard case .dx(let offset) = definition.kind else {
-      fatalError("Unknown definition")
+      obligationFail("Unknown definition")
     }
     let index = result.count - offset
     if index < 0 || index >= result.count { continue }
     let hyp = result[index]
     guard case .defn(let def, let whereDefined, let oldVisibility, let isLocal, let isConst) =
       hyp.kind else {
-      fatalError("Indicated point is not a definition")
+      obligationFail("Indicated point is not a definition")
     }
     if oldVisibility == visibility { continue }
     result[index] = Hyp(
@@ -220,7 +220,7 @@ private func hideExpression(_ context: [Hyp], _ fact: Expr, _ onWarning: Warn) -
   if !isFound {
     let message = "This expression does not appear in the context and cannot be hidden."
     onWarning(getErrorNote(fact.location, message + "\n"))
-    fatalError(message)
+    obligationFail(message)
   }
   return result
 }
@@ -353,7 +353,7 @@ final class ObligationGenerator {
       copy.obligation = obligate(sequent, fromProof(proof), .error(message), &summary)
       return copy
     case .by:
-      fatalError("Proof.Gen.generate")
+      obligationFail("Proof.Gen.generate")
     case .steps(let steps, let qed):
       let (inner, generatedSteps) = mapAccumulate(
         (sequent: sequent, time: time), steps
@@ -411,7 +411,7 @@ final class ObligationGenerator {
           step: newStep, time: time)
       }
       if !usable.facts.isEmpty {
-        fatalError("Proof.Gen.gen_step: USE with facts and definitions")
+        obligationFail("Proof.Gen.gen_step: USE with facts and definitions")
       }
       let context = setDefinitions(sequent.context, usable.defs, .visible)
       return GeneratedStep(
@@ -427,7 +427,7 @@ final class ObligationGenerator {
           active: unsafeShiftExpr(definitions.count, sequent.active)),
         step: step, time: time)
     case .assert:
-      guard let assertion = assertionStep(step) else { fatalError("not an assertion") }
+      guard let assertion = assertionStep(step) else { obligationFail("not an assertion") }
       let inner = proveAssertion(sequent.context, assertion, time)
       let proof = generate(
         Sequent(context: inner.context, active: inner.active), assertion.proof, inner.time,
@@ -438,7 +438,7 @@ final class ObligationGenerator {
       return GeneratedStep(
         sequent: Sequent(context: used.context, active: used.active), step: generated, time: time)
     case .suffices:
-      guard let assertion = assertionStep(step) else { fatalError("not an assertion") }
+      guard let assertion = assertionStep(step) else { obligationFail("not an assertion") }
       let used = useAssertion(sequent.context, sequent.active, assertion, time)
       let proof = generate(
         Sequent(context: used.context, active: used.active), assertion.proof, time, &summary)
@@ -449,7 +449,7 @@ final class ObligationGenerator {
         sequent: Sequent(context: next.context, active: next.active), step: generated,
         time: next.time)
     default:
-      fatalError("Proof.Gen.gen_step")
+      obligationFail("Proof.Gen.gen_step")
     }
   }
 

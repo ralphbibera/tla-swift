@@ -132,7 +132,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       let expected = bounds.count
       let message = "Arity mismatch in subexpression instance.\nExpected \(expected) argument\(expected == 1 ? "" : "s"), but found\(args.count < expected ? " only" : "") \(args.count)."
       warnError(onWarning, expression.location, message)
-      fatalError(message)
+      obligationFail(message)
     }
     return try substituteExpr(consAll(args, shift(0)), body)
   case .fcn(let bounds, let body):
@@ -140,7 +140,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       let expected = bounds.count
       let message = "Arity mismatch in subexpression instance.\nExpected \(expected) argument\(expected == 1 ? "" : "s"), but found\(args.count < expected ? " only" : "") \(args.count)."
       warnError(onWarning, expression.location, message)
-      fatalError(message)
+      obligationFail(message)
     }
     return try substituteExpr(consAll(args, shift(0)), body)
   case .setOf(let element, let bounds):
@@ -148,7 +148,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       let expected = bounds.count
       let message = "Arity mismatch in subexpression instance.\nExpected \(expected) argument\(expected == 1 ? "" : "s"), but found\(args.count < expected ? " only" : "") \(args.count)."
       warnError(onWarning, expression.location, message)
-      fatalError(message)
+      obligationFail(message)
     }
     return try substituteExpr(consAll(args, shift(0)), element)
   case .tquant(let quantifier, let names, let body):
@@ -177,12 +177,12 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
     if args.count != 1 {
       let message = "Arity mismatch in subexpression instance.\nExpected 1 argument, but found \(args.count)."
       warnError(onWarning, expression.location, message)
-      fatalError(message)
+      obligationFail(message)
     }
     return try substituteExpr(consAll(args, shift(0)), body)
   default:
     warnError(onWarning, expression.location, "Cannot instantiate non-binding expression")
-    fatalError("Cannot instantiate non-binding expression")
+    obligationFail("Cannot instantiate non-binding expression")
   }
 }
 
@@ -205,7 +205,7 @@ private func abstract(_ onWarning: Warn, _ definitionCount: Int, _ expression: E
     warnError(
       onWarning, expression.location,
       "Cannot abstract over bound variables in a non-binding expression")
-    fatalError("Cannot abstract over bound variables in a non-binding expression")
+    obligationFail("Cannot abstract over bound variables in a non-binding expression")
   }
   let shifted = try substituteExpr(getReversal(definitionCount, params.count), expression)
   return (params, try instantiate(onWarning, shifted, getIndices(params.count)))
@@ -217,7 +217,7 @@ private func getNumbered(
   func checkAtMost(_ count: Int) {
     if position <= count { return }
     warnError(onWarning, origin.location, message)
-    fatalError(message)
+    obligationFail(message)
   }
   func pick(_ items: [Expr]) -> Expr {
     checkAtMost(items.count)
@@ -238,7 +238,7 @@ private func getNumbered(
       } else {
         let hypMessage = "subexpression reference does not resolve to an expression"
         warnError(onWarning, expression.location, hypMessage)
-        fatalError(hypMessage)
+        obligationFail(hypMessage)
       }
     } else {
       factExpression = sequent.active
@@ -247,7 +247,7 @@ private func getNumbered(
     if hasNegativeIndex(shifted) {
       let innerMessage = "Subexpression of ASSUME/PROVE uses identifiers declared therein\n\nTlapm does not handle yet such subexpression namings."
       warnError(onWarning, expression.location, innerMessage)
-      fatalError(innerMessage)
+      obligationFail(innerMessage)
     }
     result = shifted
   case .apply(_, let args):
@@ -273,7 +273,7 @@ private func getNumbered(
     guard let domain else {
       let emptyMessage = "Expression has no subexpressions"
       warnError(onWarning, expression.location, emptyMessage)
-      fatalError(emptyMessage)
+      obligationFail(emptyMessage)
     }
     result = pick([domain])
   case .setSt(_, let domain, _):
@@ -305,12 +305,12 @@ private func getNumbered(
   default:
     let emptyMessage = "Expression has no subexpressions"
     warnError(onWarning, expression.location, emptyMessage)
-    fatalError(emptyMessage)
+    obligationFail(emptyMessage)
   }
   if isUnresolved(result) {
     let badMessage = "Cannot resolve subexpression reference !\(position)"
     warnError(onWarning, expression.location, badMessage)
-    fatalError(badMessage)
+    obligationFail(badMessage)
   }
   if case .letExpr(let definitions, _) = expression.kind {
     return (definitions, result)
@@ -341,7 +341,7 @@ private func resolveLabel(
     let plural = indices.count == 1 ? "" : "s"
     let message = "Expected \(indices.count) argument\(plural) for labelled reference !\(label), but found \(labelArgs.count)"
     warnError(onWarning, found.expression.location, message)
-    fatalError(message)
+    obligationFail(message)
   }
   let params =
     labelArgs.isEmpty
@@ -375,7 +375,7 @@ private func resolveLabel(
       continue
     }
     guard case .quant(_, let bounds, let inner) = body.kind, bounds.count == 1 else {
-      fatalError("File \"src/expr/e_deref.ml\", line 477, characters 21-33: Assertion failed")
+      obligationFail("File \"src/expr/e_deref.ml\", line 477, characters 21-33: Assertion failed")
     }
     body = try substituteExpr(consSubstitution(remaining[0], shift(0)), inner)
     remaining.removeFirst()
@@ -390,7 +390,7 @@ private func resolveLetOperator(
   guard case .letExpr(let definitions, _) = expression.kind else {
     let message = "not a LET expression"
     warnError(onWarning, expression.location, message)
-    fatalError(message)
+    obligationFail(message)
   }
   guard let index = definitions.firstIndex(where: { definition in
     if case .operator(let name, _, _) = definition.kind { return name == label }
@@ -398,13 +398,13 @@ private func resolveLetOperator(
   }) else {
     let message = "no definition of operator \(label)"
     warnError(onWarning, expression.location, message)
-    fatalError(message)
+    obligationFail(message)
   }
   let definition = definitions[index]
   guard case .operator(_, let body, _) = definition.kind else {
     let message = "no definition of operator \(label)"
     warnError(onWarning, expression.location, message)
-    fatalError(message)
+    obligationFail(message)
   }
   let labelled: Expr
   if case .lambda(let params, let lambdaBody) = body.kind {
@@ -476,7 +476,7 @@ private func resolveSelectors(
       nextIsLabel = false
     } else {
       warnError(onWarning, expression.location, "!: is forbidden for this expression.\n")
-      fatalError("!: is forbidden for this expression.\n")
+      obligationFail("!: is forbidden for this expression.\n")
     }
   case .number(let value):
     next = try resolveNumbered(value, "Cannot resolve !\(value)")
@@ -533,7 +533,7 @@ func resolveSubexpression(
   if isUnresolved(result) {
     let message = "Could not resolve subexpression reference"
     warnError(onWarning, op.location, message)
-    fatalError(message)
+    obligationFail(message)
   }
   return result
 }
