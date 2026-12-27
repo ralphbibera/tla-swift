@@ -277,6 +277,12 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
   }
 
+  func testMixedTypeSetComparisonNormalizesTheSet() {
+    let output = check(
+      "Integers", "ASSUME {1, \"a\"} = {1, \"a\"}", config: "", status: 10)
+    XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
+  }
+
   func testViewFingerprintNormalizesTheStateFirst() {
     let output = check(
       "Naturals, TLC",

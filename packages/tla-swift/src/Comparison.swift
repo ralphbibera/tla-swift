@@ -110,6 +110,8 @@ extension Value {
   }
 
   private func isEqualSet(to other: Value) throws -> Bool {
+    if case .set(let set) = self { try set.normalize() }
+    if case .set(let set) = other { try set.normalize() }
     if case .filtered = self { _ = try convertToCachedSet() }
     if case .filtered = other { _ = try other.convertToCachedSet() }
     if try isEmptySet() {
@@ -170,7 +172,6 @@ extension Value {
     let left = try convertToCachedSet()
     guard other.isEnumerable else { throw try Value.set(left).equalityError(other) }
     let right = try rightCache ?? other.convertToCachedSet()
-    guard left !== right else { return true }
     guard left.elements.count == right.elements.count else { return false }
     for (first, second) in zip(left.elements, right.elements)
     where try !first.isEqual(to: second) {
