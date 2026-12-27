@@ -51,7 +51,7 @@ final class SanyStack {
   var elements: [SanyStackElement] = []
 }
 
-struct SanyAnalysis {
+struct SanyAnalysis: Equatable {
   var first: Set<Int>
   var isNullable: Bool
   var hasSemanticStart: Bool
@@ -75,10 +75,17 @@ final class SanyUnit {
   }
 
   let kind: Kind
-  var analysis: SanyAnalysis?
+  fileprivate(set) var analysis: SanyAnalysis?
 
   init(_ kind: Kind) {
     self.kind = kind
+  }
+
+  func requireAnalysis() -> SanyAnalysis {
+    guard let analysis else {
+      preconditionFailure("Sany unit has no analysis; productions must be analyzed when built")
+    }
+    return analysis
   }
 }
 
@@ -1961,6 +1968,7 @@ private func buildProductions() -> [String: SanyProduction] {
       "<CASE>", "<CHOOSE>", "<EXISTS>", "<FORALL>", "<IF>", "<LET>", "<T_EXISTS>", "<T_FORALL>"))
   ])
 
+  analyzeProductions(table)
   return table
 }
 
@@ -1971,48 +1979,108 @@ private func sequenceUnits(_ unit: SanyUnit) -> [SanyUnit] {
   return [unit]
 }
 
-private func analyze(_ unit: SanyUnit) -> SanyAnalysis {
-  if let analysis = unit.analysis { return analysis }
-  var analysis = SanyAnalysis(first: [], isNullable: true, hasSemanticStart: false)
-  func add(_ inner: SanyUnit) -> Bool {
-    let innerAnalysis = analyze(inner)
-    analysis.first.formUnion(innerAnalysis.first)
-    analysis.hasSemanticStart = analysis.hasSemanticStart || innerAnalysis.hasSemanticStart
-    return innerAnalysis.isNullable
-  }
+private func computeAnalysis(
+  _ unit: SanyUnit, _ table: [String: SanyProduction]
+) -> SanyAnalysis {
   switch unit.kind {
   case .tokens(let kinds):
-    analysis.first = kinds
-    analysis.isNullable = false
+    return SanyAnalysis(first: kinds, isNullable: false, hasSemanticStart: false)
   case .call(let name):
-    analysis = analyze(PRODUCTIONS[name]!.body)
-  case .lookahead(_, _, let semantic):
-    analysis.hasSemanticStart = semantic != nil
-  case .sequence(let units):
-    let head = units.first
-    if let head, case .lookahead(_, _, let semantic) = head.kind {
-      analysis.hasSemanticStart = semantic != nil
-    } else {
-      analysis.hasSemanticStart = false
+    guard let production = table[name] else {
+      preconditionFailure("Sany production \(name) has no definition")
     }
+    return production.body.requireAnalysis()
+  case .lookahead(_, _, let semantic):
+    return SanyAnalysis(first: [], isNullable: true, hasSemanticStart: semantic != nil)
+  case .action:
+    return SanyAnalysis(first: [], isNullable: true, hasSemanticStart: false)
+  case .sequence(let units):
+    var first: Set<Int> = []
     var nullable = true
+    var hasSemanticStart = false
+    if let head = units.first, case .lookahead(_, _, let semantic) = head.kind {
+      hasSemanticStart = semantic != nil
+    }
     for (index, inner) in units.enumerated() {
       if index == 0, case .lookahead = inner.kind { continue }
-      if !add(inner) {
+      let innerAnalysis = inner.requireAnalysis()
+      first.formUnion(innerAnalysis.first)
+      hasSemanticStart = hasSemanticStart || innerAnalysis.hasSemanticStart
+      if !innerAnalysis.isNullable {
         nullable = false
         break
       }
     }
-    analysis.isNullable = nullable
+    return SanyAnalysis(
+      first: first, isNullable: nullable, hasSemanticStart: hasSemanticStart)
   case .choice(let alternatives):
-    analysis.isNullable = alternatives.map(add).contains(true)
-  case .action:
-    break
+    var first: Set<Int> = []
+    var nullable = false
+    var hasSemanticStart = false
+    for alternative in alternatives {
+      let analysis = alternative.requireAnalysis()
+      first.formUnion(analysis.first)
+      nullable = nullable || analysis.isNullable
+      hasSemanticStart = hasSemanticStart || analysis.hasSemanticStart
+    }
+    return SanyAnalysis(
+      first: first, isNullable: nullable, hasSemanticStart: hasSemanticStart)
   case .repeatUnit(let type, let body):
-    analysis.isNullable = add(body) || type != "oneOrMore"
+    let analysis = body.requireAnalysis()
+    return SanyAnalysis(
+      first: analysis.first, isNullable: analysis.isNullable || type != "oneOrMore",
+      hasSemanticStart: analysis.hasSemanticStart)
   }
-  unit.analysis = analysis
-  return analysis
+}
+
+private func analyzeProductions(_ table: [String: SanyProduction]) {
+  var units: [SanyUnit] = []
+  var seen = Set<ObjectIdentifier>()
+  func collect(_ unit: SanyUnit) {
+    guard seen.insert(ObjectIdentifier(unit)).inserted else { return }
+    units.append(unit)
+    switch unit.kind {
+    case .tokens, .action:
+      break
+    case .call(let name):
+      guard let production = table[name] else {
+        preconditionFailure("Sany production \(name) has no definition")
+      }
+      collect(production.body)
+    case .sequence(let inner), .choice(let inner):
+      inner.forEach(collect)
+    case .repeatUnit(_, let body):
+      collect(body)
+    case .lookahead(_, let expansion, _):
+      if let expansion { collect(expansion) }
+    }
+  }
+  for production in table.values {
+    collect(production.body)
+  }
+  for unit in units {
+    let analysis: SanyAnalysis
+    switch unit.kind {
+    case .tokens(let kinds):
+      analysis = SanyAnalysis(first: kinds, isNullable: false, hasSemanticStart: false)
+    case .lookahead(_, _, let semantic):
+      analysis = SanyAnalysis(first: [], isNullable: true, hasSemanticStart: semantic != nil)
+    default:
+      analysis = SanyAnalysis(first: [], isNullable: true, hasSemanticStart: false)
+    }
+    unit.analysis = analysis
+  }
+  while true {
+    var changed = false
+    for unit in units {
+      let analysis = computeAnalysis(unit, table)
+      if unit.analysis != analysis {
+        unit.analysis = analysis
+        changed = true
+      }
+    }
+    if !changed { break }
+  }
 }
 
 private func evaluateSemantic(_ state: SanyParserState, _ semantic: SanyPredicate) -> Bool {
@@ -2133,11 +2201,12 @@ private func decide(_ state: SanyParserState, _ alternatives: [SanyUnit]) -> Int
     let amount = explicitAmount ?? 1
     let expansion = explicitExpansion ?? alternative
     let semantic = explicitSemantic
-    if amount == 0 || analyze(expansion).isNullable {
+    let expansionAnalysis = expansion.requireAnalysis()
+    if amount == 0 || expansionAnalysis.isNullable {
       return semantic == nil || semantic!(state)
     }
-    if amount == 1 && semantic == nil && !analyze(expansion).hasSemanticStart {
-      if analyze(expansion).first.contains(getToken(state, 1).kind) { return true }
+    if amount == 1 && semantic == nil && !expansionAnalysis.hasSemanticStart {
+      if expansionAnalysis.first.contains(getToken(state, 1).kind) { return true }
       state.failedSwitchGeneration = state.generation
       return false
     }

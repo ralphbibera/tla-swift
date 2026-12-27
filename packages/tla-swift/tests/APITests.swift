@@ -141,4 +141,38 @@ final class APITests: XCTestCase {
     XCTAssertTrue(results.allSatisfy { $0.violation?.name == "Small" })
     XCTAssertTrue(results.allSatisfy { $0.distinctStates == 4 })
   }
+
+  func testEightInvalidModulesRunConcurrentlyTwentyRounds() throws {
+    let invalid = """
+      ---- MODULE Invalid ----
+      VARIABLE x
+      Init == x =
+      ====
+      """
+    let lock = NSLock()
+    for round in 1...20 {
+      let group = DispatchGroup()
+      var unexpected: [String] = []
+      for _ in 0..<8 {
+        group.enter()
+        DispatchQueue.global().async {
+          do {
+            _ = try TLA.parseModule(invalid)
+            lock.lock()
+            unexpected.append("parsed an invalid module")
+            lock.unlock()
+          } catch is TlaSyntaxError {
+          } catch {
+            lock.lock()
+            unexpected.append("\(error)")
+            lock.unlock()
+          }
+          group.leave()
+        }
+      }
+      XCTAssertEqual(group.wait(timeout: .now() + 60), .success, "round \(round)")
+      XCTAssertTrue(unexpected.isEmpty, "round \(round): \(unexpected)")
+    }
+  }
+
 }
