@@ -1213,7 +1213,9 @@ public enum SwiftSourceCompiler {
     }
     let internalHeapNames = Set(heapVariables.values)
     for variable in program.variables
-    where !internalHeapNames.contains(variable.name) && !variable.name.hasPrefix("asyncFrame_") {
+    where !internalHeapNames.contains(variable.name) && !variable.name.hasPrefix("asyncFrame_")
+      && variable.name != "TlaSwiftRunning" && variable.name != "TlaSwiftLoopTurns"
+    {
       guard let type = stateTypes[variable.name],
         let description = boundDescription(for: type, in: program, rung: 0)
       else { continue }
@@ -1226,6 +1228,7 @@ public enum SwiftSourceCompiler {
         variables: program.variables.compactMap { variable in
           guard !heapNames.contains(variable.name),
             !variable.name.hasPrefix("asyncFrame_"),
+            variable.name != "TlaSwiftRunning", variable.name != "TlaSwiftLoopTurns",
             let type = stateTypes[variable.name]
           else { return nil }
           return SwiftReferenceTrace.Variable(name: variable.name, type: type)
@@ -4415,6 +4418,7 @@ public enum SwiftSourceCompiler {
       }
       return expected
     case .modelValue(let name):
+      if name.hasPrefix("Assert(") { return expected ?? .int }
       if let dot = name.lastIndex(of: ".") {
         let field = String(name[name.index(after: dot)...])
         if field == "swiftControlExit" { return .int }

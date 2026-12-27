@@ -3394,6 +3394,86 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("Invariant ok is violated."), transcript)
   }
 
+  func testAsyncMixedLoopRunsSyncTurnsWithoutInterleaving() throws {
+    let source = """
+      var n: Int = 0
+      var started: Bool = false
+      func go() async {
+        if started { return }
+        started = true
+        var i: Int = 0
+        while i < 3 {
+          i += 1
+          if i == 2 { continue }
+          await Task.yield()
+          n = n + 1
+        }
+      }
+      /// @always
+      func ok() -> Bool { return n <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "MixedLoop")
+    XCTAssertEqual(status, 0, transcript)
+    let failing = source.replacingOccurrences(of: "return n <= 2", with: "return n <= 1")
+    let (_, badStatus, badTranscript, _) = try check(failing, module: "MixedLoopBad")
+    XCTAssertEqual(badStatus, 12, badTranscript)
+  }
+
+  func testAsyncSyncActorSpanIsAtomic() throws {
+    let source = """
+      actor A {
+        var x: Int = 0
+        var done1: Bool = false
+        var done2: Bool = false
+        func one() async {
+          if done1 { return }
+          done1 = true
+          let v = x
+          x = v + 1
+        }
+        func two() async {
+          if done2 { return }
+          done2 = true
+          let v = x
+          x = v + 1
+        }
+      }
+      let a = A()
+      /// @always
+      func ok() -> Bool { return a.x <= 2 && (a.x != 2 || (a.done1 && a.done2)) }
+      """
+    let (_, status, transcript, _) = try check(source, module: "AtomicSpan")
+    XCTAssertEqual(status, 0, transcript)
+    let racing = """
+      actor A {
+        var x: Int = 0
+        var done1: Bool = false
+        var done2: Bool = false
+        private func pause() async {}
+        func one() async {
+          if done1 { return }
+          done1 = true
+          let v = x
+          await pause()
+          x = v + 1
+        }
+        func two() async {
+          if done2 { return }
+          done2 = true
+          let v = x
+          await pause()
+          x = v + 1
+        }
+      }
+      let a = A()
+      /// @always
+      func ok() -> Bool { return a.x != 1 }
+      """
+    let (_, raceStatus, raceTranscript, _) = try check(racing, module: "AtomicSpanRace")
+    XCTAssertEqual(raceStatus, 12, raceTranscript)
+    XCTAssertTrue(raceTranscript.contains("Invariant ok is violated."), raceTranscript)
+  }
+
   func testAsyncUnsupportedConcurrencyFormsExplainRefusal() throws {
     let cases: [(String, String)] = [
       ("func go() async { await withTaskGroup(of: Void.self) { group in } }", "withTaskGroup is not supported"),

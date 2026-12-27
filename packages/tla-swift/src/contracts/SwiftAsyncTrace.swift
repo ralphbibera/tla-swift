@@ -11,6 +11,7 @@ struct SwiftAsyncTrace {
 
   let frames: [Frame]
   let actionLabels: [String: String]
+  var hiddenVariables: Set<String> = []
 
   var frameVariables: Set<String> {
     Set(frames.map(\.variable))

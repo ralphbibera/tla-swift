@@ -993,7 +993,9 @@ final class Checker {
   private func swiftAsyncDescription(_ state: State, trace: SwiftAsyncTrace) -> String {
     var fields: [(String, Value)] = []
     for (name, value) in stateFields(state) {
-      if trace.frameVariables.contains(name) || name.hasPrefix("asyncFrame_") {
+      if trace.frameVariables.contains(name) || trace.hiddenVariables.contains(name)
+        || name.hasPrefix("asyncFrame_")
+      {
         continue
       }
       if case .record(let record) = value {

@@ -641,6 +641,14 @@ enum SwiftSourceAsync {
     let enumMap = Dictionary(uniqueKeysWithValues: program.enums.map { ($0.name, $0) })
 
     var builders: [String: AsyncCFGBuilder] = [:]
+    generatedVariables.append(
+      SwiftSourceStateVariable(
+        name: "TlaSwiftRunning", isMutable: true, declaredType: .int,
+        initial: .integer(0), line: 1, column: 1))
+    generatedVariables.append(
+      SwiftSourceStateVariable(
+        name: "TlaSwiftLoopTurns", isMutable: true, declaredType: .int,
+        initial: .integer(0), line: 1, column: 1))
     var localTypesByName: [String: [String: SwiftSourceType]] = [:]
     var exitBlocks: [String: Int] = [:]
     for function in sortedAsync {
@@ -797,6 +805,7 @@ enum SwiftSourceAsync {
         let parentToken = index * maxCalls + slot + 1
         var actionGuards: [SwiftSourceExpr] = []
         var clearedFrameName: String? = nil
+        var loopContinuationBlocks: Set<Int> = []
         func drainUnawaitedLets() -> (
           guards: [SwiftSourceExpr], statements: [SwiftSourceStatement]
         ) {
@@ -816,9 +825,21 @@ enum SwiftSourceAsync {
           _ blockIndex: Int, _ visited: Set<Int>
         ) throws -> [SwiftSourceStatement] {
           if visited.contains(blockIndex) {
-            throw SwiftSourceError(
-              "an async loop must contain an await in every iteration", line: function.line,
-              column: function.column)
+            loopContinuationBlocks.insert(blockIndex)
+            let limit = SwiftSourceExpr.choose(
+              .binary(">=", .variable("TlaSwiftLoopTurns"), .integer(9999)),
+              .modelValue(
+                "Assert(FALSE, \"loop at Swift:\(function.line) did not end after 10000 turns\")"),
+              .binary("+", .variable("TlaSwiftLoopTurns"), .integer(1)))
+            return [
+              assignField(frame, "pc", asyncInt(blockIndex), function),
+              .assign(
+                name: "TlaSwiftRunning", operator: "=", value: asyncInt(parentToken),
+                line: function.line, column: function.column),
+              .assign(
+                name: "TlaSwiftLoopTurns", operator: "=", value: limit,
+                line: function.line, column: function.column),
+            ]
           }
           var seen = visited
           seen.insert(blockIndex)
@@ -841,6 +862,7 @@ enum SwiftSourceAsync {
             return statements
           case .suspend(let resumeBlock):
             statements.append(assignField(frame, "pc", asyncInt(resumeBlock), function))
+            statements.append(resetRunningStatement(function))
             return statements
           case .suspendResume(let nextBlock):
             statements.append(contentsOf: try emitPath(nextBlock, seen))
@@ -967,6 +989,7 @@ enum SwiftSourceAsync {
             }
             statements.append(assignField(frame, "calleeSlot", asyncInt(calleeSlot), function))
             statements.append(assignField(frame, "pc", asyncInt(waitBlock), function))
+            statements.append(resetRunningStatement(function))
             return statements
           case .awaitResume:
             throw SwiftSourceError(
@@ -1013,12 +1036,18 @@ enum SwiftSourceAsync {
           setup.append(assignField(frame, "parent", .integer(0), function))
           setup.append(assignField(frame, "calleeSlot", .integer(0), function))
           setup.append(assignField(frame, "threw", .boolean(false), function))
+          setup.append(
+            .assign(
+              name: "TlaSwiftLoopTurns", operator: "=", value: .integer(0),
+              line: function.line, column: function.column))
           for parameter in function.parameters {
             setup.append(
               assignField(frame, "v_\(parameter.name)", .variable(parameter.name), function))
           }
-          var startGuards = [SwiftSourceExpr.binary("==", field(frame, "state"), .integer(0))]
-            + actionGuards
+          var startGuards = [
+            SwiftSourceExpr.binary("==", field(frame, "state"), .integer(0)),
+            .binary("==", .variable("TlaSwiftRunning"), .integer(0)),
+          ] + actionGuards
           for parameter in classParameters {
             let candidates = globalVariables(ofClass: parameter.className).map {
               SwiftSourceExpr.binary(
@@ -1045,7 +1074,8 @@ enum SwiftSourceAsync {
         generatedFunctions.append(
           makeAction(
             name: entryName, frame: frame, blockIndex: entryBlock,
-            extraGuards: actionGuards, body: entryBody, function: function))
+            extraGuards: actionGuards, body: entryBody, function: function,
+            runningToken: parentToken))
         actionLabels[entryName] = "\(displayName) (call \(slot + 1)) starts"
         for (blockIndex, block) in builder.blocks.enumerated() {
           guard case .awaitResume(let call, let nextBlock) = block.terminator else { continue }
@@ -1060,12 +1090,14 @@ enum SwiftSourceAsync {
           }
           resumeBody.append(assignField(calleeFrame, "state", .integer(0), function))
           resumeBody.append(assignField(calleeFrame, "parent", .integer(0), function))
+          resumeBody.append(resetRunningStatement(function))
           clearedFrameName = calleeFrame
           resumeBody.append(contentsOf: try emitPath(nextBlock, []))
           clearedFrameName = nil
           var thrownBody: [SwiftSourceStatement] = [
             assignField(calleeFrame, "state", .integer(0), function),
             assignField(calleeFrame, "parent", .integer(0), function),
+            resetRunningStatement(function),
           ]
           thrownBody.append(
             contentsOf: finishStatements(frame: frame, threw: true, function: function))
@@ -1082,7 +1114,8 @@ enum SwiftSourceAsync {
           generatedFunctions.append(
             makeAction(
               name: waitName, frame: frame,
-              blockIndex: blockIndex, extraGuards: guards, body: body, function: function))
+              blockIndex: blockIndex, extraGuards: guards, body: body, function: function,
+              runningToken: parentToken))
           actionLabels[waitName] =
             "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues after the await in line \(call.line)"
         }
@@ -1095,7 +1128,7 @@ enum SwiftSourceAsync {
           generatedFunctions.append(
             makeAction(
               name: suspendName, frame: frame, blockIndex: blockIndex, extraGuards: guards,
-              body: body, function: function))
+              body: body, function: function, runningToken: parentToken))
           actionLabels[suspendName] =
             "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues"
         }
@@ -1114,6 +1147,7 @@ enum SwiftSourceAsync {
           }
           waitBody.append(assignField(calleeFrame, "state", .integer(0), function))
           waitBody.append(assignField(calleeFrame, "parent", .integer(0), function))
+          waitBody.append(resetRunningStatement(function))
           clearedFrameName = calleeFrame
           waitBody.append(contentsOf: try emitPath(nextBlock, []))
           clearedFrameName = nil
@@ -1124,14 +1158,33 @@ enum SwiftSourceAsync {
           generatedFunctions.append(
             makeAction(
               name: waitName, frame: frame, blockIndex: blockIndex, extraGuards: guards,
-              body: waitBody, function: function))
+              body: waitBody, function: function, runningToken: parentToken))
           actionLabels[waitName] =
             "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues after awaiting \(declared) in line \(call.line)"
+        }
+        var emittedLoopBlocks = Set<Int>()
+        while true {
+          guard let blockIndex = loopContinuationBlocks.first(where: {
+            !emittedLoopBlocks.contains($0)
+          }) else { break }
+          emittedLoopBlocks.insert(blockIndex)
+          actionGuards = []
+          let body = try emitPath(blockIndex, [])
+          let guards: [SwiftSourceExpr] = actionGuards
+          let loopName = "async_\(safeName)_\(slot)_loop_\(blockIndex)"
+          generatedFunctions.append(
+            makeAction(
+              name: loopName, frame: frame, blockIndex: blockIndex, extraGuards: guards,
+              body: body, function: function, runningToken: parentToken))
+          actionLabels[loopName] =
+            "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues"
         }
       }
     }
     let remainingFunctions = program.functions.filter { !replacedNames.contains($0.name) }
-    trace = SwiftAsyncTrace(frames: traceFrames, actionLabels: actionLabels)
+    trace = SwiftAsyncTrace(
+      frames: traceFrames, actionLabels: actionLabels,
+      hiddenVariables: ["TlaSwiftRunning", "TlaSwiftLoopTurns"])
     return SwiftSourceProgram(
       variables: program.variables + generatedVariables,
       functions: remainingFunctions + generatedFunctions,
@@ -1160,10 +1213,11 @@ enum SwiftSourceAsync {
         switch statement {
         case .asyncLet(_, _, let value, _, _):
           if expression(value) { return true }
-        case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
-          .assignPath(_, _, _, let value, _, _), .throwStatement(let value, _, _),
+        case .bind(_, _, let value, _, _), .throwStatement(let value, _, _),
           .returnExpression(let value, _, _), .guardCondition(let value, _, _):
           if expression(value) { return true }
+        case .assign(let name, _, let value, _, _), .assignPath(let name, _, _, let value, _, _):
+          if globals.contains(name) || expression(value) { return true }
         case .methodStatement(let base, _, let args, _, _):
           if globals.contains(base) || args.contains(where: { expression($0.value) }) {
             return true
@@ -1193,11 +1247,14 @@ enum SwiftSourceAsync {
 
   private static func makeAction(
     name: String, frame: String, blockIndex: Int, extraGuards: [SwiftSourceExpr],
-    body: [SwiftSourceStatement], function: SwiftSourceFunction
+    body: [SwiftSourceStatement], function: SwiftSourceFunction, runningToken: Int
   ) -> SwiftSourceFunction {
     var guards: [SwiftSourceExpr] = [
       .binary("==", field(frame, "state"), .integer(1)),
       .binary("==", field(frame, "pc"), asyncInt(blockIndex)),
+      .binary(
+        "||", .binary("==", .variable("TlaSwiftRunning"), .integer(0)),
+        .binary("==", .variable("TlaSwiftRunning"), asyncInt(runningToken))),
     ]
     guards.append(contentsOf: extraGuards)
     let combined = guards.dropFirst().reduce(guards[0]) { .binary("&&", $0, $1) }
@@ -1221,10 +1278,23 @@ enum SwiftSourceAsync {
       column: function.column)
   }
 
+  private static func resetRunningStatement(_ function: SwiftSourceFunction)
+    -> SwiftSourceStatement
+  {
+    .assign(
+      name: "TlaSwiftRunning", operator: "=", value: .integer(0), line: function.line,
+      column: function.column)
+  }
+
   private static func finishStatements(
     frame: String, threw: Bool, function: SwiftSourceFunction
   ) -> [SwiftSourceStatement] {
     var result: [SwiftSourceStatement] = []
+    result.append(resetRunningStatement(function))
+    result.append(
+      .assign(
+        name: "TlaSwiftLoopTurns", operator: "=", value: .integer(0), line: function.line,
+        column: function.column))
     if threw {
       result.append(assignField(frame, "threw", .boolean(true), function))
     }
