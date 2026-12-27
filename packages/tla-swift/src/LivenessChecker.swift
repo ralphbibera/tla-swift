@@ -42,24 +42,79 @@ private func liveIsCycleConstrained(_ solution: LiveSolution) -> Bool {
     || solution.models.contains { !liveIsEmptyModel($0) }
 }
 
-private func liveDebugExpr(_ e: LiveExpr) -> String {
-  switch e.kind {
-  case .boolean(let b): return "B(\(b))"
-  case .state(let x, _): return "S(\(x.text))"
-  case .enabled(let x, _): return "E(\(x.text))"
-  case .action(let x, let sub, _, _, let en): return "A(\(x.text),\(sub?.text ?? "-"),\(en == nil ? "-" : liveDebugExpr(en!)))"
-  case .not(let b): return "Not(\(liveDebugExpr(b)))"
-  case .always(let b): return "Always(\(liveDebugExpr(b)))"
-  case .eventually(let b): return "Eventually(\(liveDebugExpr(b)))"
-  case .next(let b): return "Next(\(liveDebugExpr(b)))"
-  case .and(let o): return "And(\(o.map(liveDebugExpr).joined(separator: ",")))"
-  case .or(let o): return "Or(\(o.map(liveDebugExpr).joined(separator: ",")))"
+private final class LiveEvaluationCache {
+  private struct StatePredicateKey: Hashable {
+    let state: ObjectIdentifier
+    let expression: ObjectIdentifier
+  }
+  private struct ActionPredicateKey: Hashable {
+    let from: ObjectIdentifier
+    let to: ObjectIdentifier
+    let expression: ObjectIdentifier
+  }
+  private struct ActionPairKey: Hashable {
+    let from: ObjectIdentifier
+    let to: ObjectIdentifier
+  }
+  private var actionKeyIds: [String: Int] = [:]
+  private var actionResults: [ActionPairKey: [Int8]] = [:]
+  private var actionIdCount = 0
+  private var statePredicateCache: [StatePredicateKey: Bool] = [:]
+  private var actionPredicateCache: [ActionPredicateKey: Bool] = [:]
+
+  func statePredicate(
+    _ predicate: LiveExpr, _ state: State,
+    _ evaluate: () throws -> Bool
+  ) throws -> Bool {
+    let key = StatePredicateKey(
+      state: ObjectIdentifier(state), expression: ObjectIdentifier(predicate))
+    if let cached = statePredicateCache[key] { return cached }
+    let value = try evaluate()
+    statePredicateCache[key] = value
+    return value
+  }
+
+  func actionPredicate(
+    _ predicate: LiveExpr, _ state: State, _ next: State,
+    _ evaluate: () throws -> Bool
+  ) throws -> Bool {
+    let key = ActionPredicateKey(
+      from: ObjectIdentifier(state), to: ObjectIdentifier(next),
+      expression: ObjectIdentifier(predicate))
+    if let cached = actionPredicateCache[key] { return cached }
+    let value = try evaluate()
+    actionPredicateCache[key] = value
+    return value
+  }
+
+  func actionId(_ key: String) -> Int {
+    if let existing = actionKeyIds[key] { return existing }
+    let id = actionIdCount
+    actionIdCount += 1
+    actionKeyIds[key] = id
+    return id
+  }
+
+  func actionResult(
+    _ id: Int, _ state: State, _ next: State, _ evaluate: () throws -> Bool
+  ) throws -> Bool {
+    let pair = ActionPairKey(from: ObjectIdentifier(state), to: ObjectIdentifier(next))
+    let value: Bool
+    if let cached = actionResults[pair]?[id], cached >= 0 {
+      value = cached == 1
+    } else {
+      value = try evaluate()
+      actionResults[pair, default: [Int8](repeating: -1, count: actionIdCount)][id] = value ? 1 : 0
+    }
+    return value
   }
 }
 
 private final class LiveBehavior {
   let solution: LiveSolution
   let writer: LivenessWriter?
+  let cache: LiveEvaluationCache
+  let actionIds: [Int]
   var nodeStates: [Int] = []
   var nodeTableaux: [Int] = []
   var edgeStarts: [Int] = []
@@ -76,15 +131,117 @@ private final class LiveBehavior {
   var isDone: [Int: Bool] = [:]
   var stateCount = 0
   var errorNode: Int?
+  var scannedState = liveNoNode
+  var lastScanned = liveNoNode
+  var scannedNodes: [Int] = []
+  private var stateResultsCache: [ObjectIdentifier: Set<Int>] = [:]
 
-  init(_ solution: LiveSolution, writer: LivenessWriter?) {
+  init(_ solution: LiveSolution, writer: LivenessWriter?, cache: LiveEvaluationCache) {
     self.solution = solution
     self.writer = writer
+    self.cache = cache
+    self.actionIds = solution.actionKeys.map { cache.actionId($0) }
     if let tableau = solution.tableau {
       fulfillments = tableau.nodes.map { node in
         solution.promises.map { solution.isFulfilling(node.particle, $0) }
       }
+      scannedNodes = Array(repeating: liveNoNode, count: tableau.nodes.count)
     }
+  }
+
+  func evaluateStatePredicate(
+    _ predicate: LiveExpr, _ state: State, _ spec: Specification
+  ) throws -> Bool {
+    try cache.statePredicate(predicate, state) {
+      let value: Bool
+      switch predicate.kind {
+      case .boolean(let constant):
+        value = constant
+      case .not(let body):
+        value = try !evaluateStatePredicate(body, state, spec)
+      case .and(let operands):
+        var result = true
+        for operand in operands where !(try evaluateStatePredicate(operand, state, spec)) {
+          result = false
+          break
+        }
+        value = result
+      case .or(let operands):
+        var result = false
+        for operand in operands where try evaluateStatePredicate(operand, state, spec) {
+          result = true
+          break
+        }
+        value = result
+      default:
+        value = try liveHoldsState(predicate, state: state, spec: spec)
+      }
+      return value
+    }
+  }
+
+  func evaluateActionPredicate(
+    _ predicate: LiveExpr, _ state: State, _ next: State, _ spec: Specification
+  ) throws -> Bool {
+    try cache.actionPredicate(predicate, state, next) {
+      let value: Bool
+      switch predicate.kind {
+      case .boolean(let constant):
+        value = constant
+      case .not(let body):
+        value = try !evaluateActionPredicate(body, state, next, spec)
+      case .and(let operands):
+        var result = true
+        for operand in operands {
+          if try !evaluateActionPredicate(operand, state, next, spec) {
+            result = false
+            break
+          }
+        }
+        value = result
+      case .or(let operands):
+        var result = false
+        for operand in operands {
+          if try evaluateActionPredicate(operand, state, next, spec) {
+            result = true
+            break
+          }
+        }
+        value = result
+      case .next(let body):
+        value = try evaluateActionPredicate(body, next, next, spec)
+      case .state, .enabled:
+        value = try evaluateStatePredicate(predicate, state, spec)
+      default:
+        value = try liveHoldsAction(predicate, state, next, spec)
+      }
+      return value
+    }
+  }
+
+  func cachedStateResults(
+    _ state: State, _ spec: Specification
+  ) throws -> Set<Int> {
+    let stateKey = ObjectIdentifier(state)
+    if let cached = stateResultsCache[stateKey] { return cached }
+    var result: Set<Int> = []
+    for (index, check) in solution.stateChecks.enumerated() {
+      if try evaluateStatePredicate(check, state, spec) { result.insert(index) }
+    }
+    stateResultsCache[stateKey] = result
+    return result
+  }
+
+  func cachedActionResults(
+    _ state: State, _ next: State, _ spec: Specification
+  ) throws -> [Int] {
+    var result: [Int] = []
+    for (index, check) in solution.actionChecks.enumerated() {
+      if try cache.actionResult(actionIds[index], state, next, {
+        try evaluateActionPredicate(check, state, next, spec)
+      }) { result.append(index) }
+    }
+    return result
   }
 
   func stateNodes(_ state: Int) -> [Int] {
@@ -120,10 +277,22 @@ private final class LiveBehavior {
 
   func getNodeId(_ state: Int, _ tableauNode: Int) -> Int? {
     guard solution.tableau != nil else { return state }
-    for node in stateNodes(state) where nodeTableaux[node] == tableauNode {
-      return node
+    let known = scannedNodes[tableauNode]
+    if known != liveNoNode, nodeStates[known] == state { return known }
+    if scannedState != state {
+      scannedState = state
+      lastScanned = liveNoNode
     }
-    return nil
+    var last = lastScanned
+    var node = last == liveNoNode ? (firstNode[state] ?? liveNoNode) : (nextSiblings[last] ?? liveNoNode)
+    while node != liveNoNode {
+      last = node
+      scannedNodes[nodeTableaux[node]] = node
+      if nodeTableaux[node] == tableauNode { break }
+      node = nextSiblings[node] ?? liveNoNode
+    }
+    lastScanned = last
+    return node == liveNoNode ? nil : node
   }
 
   func isWritten(_ node: Int) -> Bool {
@@ -143,21 +312,13 @@ private final class LiveBehavior {
 private func liveStateResults(
   _ behavior: LiveBehavior, _ state: State, _ spec: Specification
 ) throws -> Set<Int> {
-  var result: Set<Int> = []
-  for (index, check) in behavior.solution.stateChecks.enumerated() {
-    if try liveHoldsAction(check, state, state, spec) { result.insert(index) }
-  }
-  return result
+  try behavior.cachedStateResults(state, spec)
 }
 
 private func liveActionResults(
   _ behavior: LiveBehavior, _ state: State, _ next: State, _ spec: Specification
 ) throws -> [Int] {
-  var result: [Int] = []
-  for (index, check) in behavior.solution.actionChecks.enumerated() {
-    if try liveHoldsAction(check, state, next, spec) { result.append(index) }
-  }
-  return result
+  try behavior.cachedActionResults(state, next, spec)
 }
 
 private func liveHoldsNode(
@@ -165,7 +326,7 @@ private func liveHoldsNode(
 ) throws -> Bool {
   guard let tableau = behavior.solution.tableau else { return true }
   for predicate in tableau.nodes[tableauNode].statePredicates {
-    if try !liveHoldsState(predicate, state: state, spec: spec) { return false }
+    if try !behavior.evaluateStatePredicate(predicate, state, spec) { return false }
   }
   return true
 }
@@ -195,6 +356,7 @@ private final class LiveGraphBuilder {
   var behaviors: [LiveBehavior]
   private var realStates: [Int: [Int: State]] = [:]
   let getGraphState: ((State, Int, UInt64) -> GraphState)?
+  let cache: LiveEvaluationCache
 
   init(
     solutions: [LiveSolution], spec: Specification,
@@ -203,9 +365,11 @@ private final class LiveGraphBuilder {
   ) throws {
     self.spec = spec
     self.getGraphState = getGraphState
+    let cache = LiveEvaluationCache()
+    self.cache = cache
     self.behaviors = try solutions.map { solution in
       try LiveBehavior(
-        solution, writer: try createWriter?(solution.tableau != nil))
+        solution, writer: try createWriter?(solution.tableau != nil), cache: cache)
     }
   }
 
@@ -277,12 +441,10 @@ private final class LiveGraphBuilder {
             let old = slots
             slots = [Int](repeating: 0, count: old.count * 2 + 1)
             count = 0
-            var retained: [Int] = []
             for item in old where item != 0 {
               let original = item - 1
               let idx = original == successors.count ? index : successors[original]
-              _ = insert(retained.count, idx, successors.count)
-              retained.append(original)
+              _ = insert(original, idx, successors.count)
             }
             slot = Int((fp & 0x7fff_ffff) % UInt64(slots.count))
             while slots[slot] != 0 { slot = (slot + 1) % slots.count }
@@ -396,8 +558,8 @@ private final class LiveGraphBuilder {
       successorSet.append(set)
     }
     for behavior in behaviors {
-      let sourceResults = try liveStateResults(behavior, state, spec)
       guard let tableau = behavior.solution.tableau else {
+        let sourceResults = try liveStateResults(behavior, state, spec)
         behavior.isDone[index] = true
         if behavior.firstNode[index] == nil { behavior.stateCount += 1 }
         while behavior.nodeStates.count <= index {
@@ -421,23 +583,31 @@ private final class LiveGraphBuilder {
         liveWriteNode(behavior, index, targets, actions, results, selfPosition)
         continue
       }
-      var consistency: [[Bool]] = []
-      for node in 0..<tableau.nodes.count {
-        consistency.append(try set.map { try liveHoldsNode(behavior, node, stateFor(index, $0), spec) })
-      }
       if !behavior.hasState(index) { behavior.stateCount += 1 }
       behavior.isDone[index] = true
       let existingNodes = behavior.stateNodes(index)
+      guard !existingNodes.isEmpty else { continue }
+      let sourceResults = try liveStateResults(behavior, state, spec)
+      var neededNodes = Set<Int>()
+      for node in existingNodes {
+        for next in tableau.nodes[behavior.nodeTableaux[node]].successors {
+          neededNodes.insert(next)
+        }
+      }
+      var consistency: [Int: [Bool]] = [:]
+      for node in neededNodes {
+        consistency[node] = try set.map { try liveHoldsNode(behavior, node, stateFor(index, $0), spec) }
+      }
+      let actionResults = try set.map { try liveActionResults(behavior, state, stateFor(index, $0), spec) }
       for node in existingNodes {
         behavior.nodeResults[node] = sourceResults
         var successors: [Int] = []
         var actions: [Int] = []
         var selfPosition = -1
         var seen = Set<Int>()
-        let actionResults = try set.map { try liveActionResults(behavior, state, stateFor(index, $0), spec) }
         for (position, successorIndex) in set.enumerated() {
           for next in tableau.nodes[behavior.nodeTableaux[node]].successors {
-            if !consistency[next][position] { continue }
+            if !(consistency[next]?[position] ?? false) { continue }
             let existing = behavior.getNodeId(successorIndex, next)
             if let existing, seen.contains(existing) { continue }
             let target = existing ?? behavior.recordNode(successorIndex, next)
@@ -1020,13 +1190,11 @@ final class LiveLivenessChecker {
 
   func getViolatedProperties(states: [State], path: [Int], cycleStart: Int) throws -> [String] {
     var names: [String] = []
+    let values = path.map { states[$0] }
     for property in properties {
       let expr = try toLiveExpression(property.expression, property.context, spec)
-      let values = path.map { states[$0] }
-      let value = try evaluateLiveOnLasso(expr, values, cycleStart, 0, spec)
-      if ProcessInfo.processInfo.environment["LIVE_DEBUG"] != nil {
-        FileHandle.standardError.write(Data("LIVE prop \(property.name) expr=\(liveDebugExpr(expr)) value=\(value)\n".utf8))
-      }
+      let value = try evaluateLiveOnLasso(
+        expr, values, cycleStart, 0, spec, LiveLassoCache())
       if !value && !names.contains(property.name) {
         names.append(property.name)
       }

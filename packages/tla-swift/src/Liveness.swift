@@ -38,10 +38,31 @@ func callsPickSuccessor(_ expression: Expression) -> Bool {
   return visit(expression)
 }
 
+private final class LiveLevelCache {
+  private struct Key: Hashable {
+    let expression: ObjectIdentifier
+    let context: ObjectIdentifier?
+  }
+  private let spec: Specification
+  private var values: [Key: Level] = [:]
+
+  init(_ spec: Specification) { self.spec = spec }
+
+  func getLevel(_ expression: Expression, _ context: Context?) -> Level {
+    let key = Key(
+      expression: ObjectIdentifier(expression),
+      context: context.map { ObjectIdentifier($0) })
+    if let existing = values[key] { return existing }
+    let value = spec.getLevel(expression, context)
+    values[key] = value
+    return value
+  }
+}
+
 func toLiveExpression(
   _ expression: Expression, _ context: Context?, _ spec: Specification
 ) throws -> LiveExpr {
-  try convertLive(expression, context, spec, 0)
+  try convertLive(expression, context, spec, 0, LiveLevelCache(spec))
 }
 
 private func liveAtom(
@@ -65,19 +86,20 @@ private func liveAtom(
 }
 
 private func convertLive(
-  _ expression: Expression, _ context: Context?, _ spec: Specification, _ depth: Int
+  _ expression: Expression, _ context: Context?, _ spec: Specification, _ depth: Int,
+  _ levels: LiveLevelCache
 ) throws -> LiveExpr {
   guard depth < 100 else { throw EvaluationError("Maximum liveness expansion depth exceeded") }
   if callsPickSuccessor(expression) {
     throw ConfigError(Code.liveWrongFormulaFormat)
   }
-  let level = spec.getLevel(expression, context)
+  let level = levels.getLevel(expression, context)
   let args = expression.arguments
 
   if expression.operation == .apply, let symbol = expression.symbol, symbol.kind == .definition,
     case .lazy(let lazy) = spec.evaluator.lookup(symbol, context)
   {
-    return try convertLive(lazy.expression, lazy.context, spec, depth + 1)
+    return try convertLive(lazy.expression, lazy.context, spec, depth + 1, levels)
   }
 
   if level == .temporal {
@@ -88,7 +110,7 @@ private func convertLive(
       }
       switch spec.evaluator.lookup(symbol, context) {
       case .lazy(let lazy) where symbol.kind == .definition:
-        return try convertLive(lazy.expression, lazy.context, spec, depth + 1)
+        return try convertLive(lazy.expression, lazy.context, spec, depth + 1, levels)
       case .symbol(let found):
         guard let def = found.definition, def.builtin == nil else {
           return try liveAtom(expression, context, spec, level)
@@ -97,56 +119,56 @@ private func convertLive(
           return try liveAtom(expression, context, spec, level)
         }
         return try convertLive(
-          def.body, spec.evaluator.bindParameters(def, args, context), spec, depth + 1)
+          def.body, spec.evaluator.bindParameters(def, args, context), spec, depth + 1, levels)
       default:
         return try liveAtom(expression, context, spec, level)
       }
     case .label:
-      return try convertLive(args[0], context, spec, depth + 1)
+      return try convertLive(args[0], context, spec, depth + 1, levels)
     case .letIn:
       return try convertLive(
-        args[0], spec.evaluator.bindDefinitions(expression, context), spec, depth + 1)
+        args[0], spec.evaluator.bindDefinitions(expression, context), spec, depth + 1, levels)
     case .substitution:
       return try convertLive(
-        args[0], spec.evaluator.bindSubstitutions(expression, context), spec, depth + 1)
+        args[0], spec.evaluator.bindSubstitutions(expression, context), spec, depth + 1, levels)
     case .not:
-      return createLiveNot(try convertLive(args[0], context, spec, depth + 1))
+      return createLiveNot(try convertLive(args[0], context, spec, depth + 1, levels))
     case .always:
-      return createLiveAlways(try convertLive(args[0], context, spec, depth + 1))
+      return createLiveAlways(try convertLive(args[0], context, spec, depth + 1, levels))
     case .eventually:
-      return createLiveEventually(try convertLive(args[0], context, spec, depth + 1))
+      return createLiveEventually(try convertLive(args[0], context, spec, depth + 1, levels))
     case .leadsTo:
-      let left = try convertLive(args[0], context, spec, depth + 1)
-      let right = try convertLive(args[1], context, spec, depth + 1)
+      let left = try convertLive(args[0], context, spec, depth + 1, levels)
+      let right = try convertLive(args[1], context, spec, depth + 1, levels)
       return createLiveAlways(
         createLivePair(1, createLiveNot(left), createLiveEventually(right)))
     case .and, .conjunctionList:
-      let children = try args.map { try convertLive($0, context, spec, depth + 1) }
+      let children = try args.map { try convertLive($0, context, spec, depth + 1, levels) }
       return createLiveJunction(0, children)
     case .or, .disjunctionList:
-      let children = try args.map { try convertLive($0, context, spec, depth + 1) }
+      let children = try args.map { try convertLive($0, context, spec, depth + 1, levels) }
       return createLiveJunction(1, children)
     case .implies:
-      let left = try convertLive(args[0], context, spec, depth + 1)
-      let right = try convertLive(args[1], context, spec, depth + 1)
+      let left = try convertLive(args[0], context, spec, depth + 1, levels)
+      let right = try convertLive(args[1], context, spec, depth + 1, levels)
       return createLivePair(1, createLiveNot(left), right)
     case .ifThenElse:
-      if spec.getLevel(args[0], context) == .constant {
+      if levels.getLevel(args[0], context) == .constant {
         if try liveConstantBool(args[0], context, spec) {
-          return try convertLive(args[1], context, spec, depth + 1)
+          return try convertLive(args[1], context, spec, depth + 1, levels)
         }
-        return try convertLive(args[2], context, spec, depth + 1)
+        return try convertLive(args[2], context, spec, depth + 1, levels)
       }
-      let guardExpr = try convertLive(args[0], context, spec, depth + 1)
-      let yes = try convertLive(args[1], context, spec, depth + 1)
-      let no = try convertLive(args[2], context, spec, depth + 1)
+      let guardExpr = try convertLive(args[0], context, spec, depth + 1, levels)
+      let yes = try convertLive(args[1], context, spec, depth + 1, levels)
+      let no = try convertLive(args[2], context, spec, depth + 1, levels)
       return createLivePair(1,
         createLivePair(0, guardExpr, yes),
         createLivePair(0, createLiveNot(guardExpr), no))
     case .boundedForall, .boundedExists:
       guard args.count == 1,
         expression.bounds.allSatisfy({
-          $0.domain.map { spec.getLevel($0, context) == .constant } == true
+          $0.domain.map { levels.getLevel($0, context) == .constant } == true
         })
       else {
         throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
@@ -154,7 +176,7 @@ private func convertLive(
       var operands: [LiveExpr] = []
       do {
         _ = try spec.evaluator.forEachContext(expression, context, nil, nil, []) { inner in
-          operands.append(try convertLive(args[0], inner, spec, depth + 1))
+          operands.append(try convertLive(args[0], inner, spec, depth + 1, levels))
           return true
         }
       } catch let error as EvaluationError {
@@ -193,10 +215,10 @@ private func convertLive(
         || def.body.operation == .and || def.body.operation == .conjunctionList
         || def.body.operation == .disjunctionList
       {
-        return try convertLive(def.body, bound, spec, depth + 1)
+        return try convertLive(def.body, bound, spec, depth + 1, levels)
       }
-      if level == .action && spec.getLevel(def.body, bound) != .action {
-        return try convertLive(def.body, bound, spec, depth + 1)
+      if level == .action && levels.getLevel(def.body, bound) != .action {
+        return try convertLive(def.body, bound, spec, depth + 1, levels)
       }
     }
   }
@@ -264,41 +286,77 @@ func liveHoldsAction(
   }
 }
 
+final class LiveLassoCache {
+  private struct Key: Hashable {
+    let expression: ObjectIdentifier
+    let position: Int
+  }
+  private var values: [Key: Bool] = [:]
+
+  func value(_ expression: LiveExpr, _ position: Int) -> Bool? {
+    values[Key(expression: ObjectIdentifier(expression), position: position)]
+  }
+
+  func store(_ expression: LiveExpr, _ position: Int, _ value: Bool) {
+    values[Key(expression: ObjectIdentifier(expression), position: position)] = value
+  }
+}
+
 func evaluateLiveOnLasso(
   _ expression: LiveExpr, _ states: [State], _ cycleStart: Int, _ position: Int,
-  _ spec: Specification
+  _ spec: Specification, _ cache: LiveLassoCache? = nil
 ) throws -> Bool {
+  if let cache, let value = cache.value(expression, position) { return value }
+  let result: Bool
   switch expression.kind {
   case .boolean(let value): return value
   case .state, .enabled:
-    return try liveHoldsState(expression, state: states[position], spec: spec)
+    result = try liveHoldsState(expression, state: states[position], spec: spec)
   case .action:
     let next = position + 1 < states.count ? states[position + 1] : states[cycleStart]
-    return try liveHoldsAction(expression, states[position], next, spec)
+    result = try liveHoldsAction(expression, states[position], next, spec)
   case .not(let body):
-    return try !evaluateLiveOnLasso(body, states, cycleStart, position, spec)
+    result = try !evaluateLiveOnLasso(body, states, cycleStart, position, spec, cache)
   case .and(let operands):
+    var value = true
     for operand in operands {
-      if try !evaluateLiveOnLasso(operand, states, cycleStart, position, spec) { return false }
+      if try !evaluateLiveOnLasso(operand, states, cycleStart, position, spec, cache) {
+        value = false
+        break
+      }
     }
-    return true
+    result = value
   case .or(let operands):
+    var value = false
     for operand in operands {
-      if try evaluateLiveOnLasso(operand, states, cycleStart, position, spec) { return true }
+      if try evaluateLiveOnLasso(operand, states, cycleStart, position, spec, cache) {
+        value = true
+        break
+      }
     }
-    return false
+    result = value
   case .always(let body):
+    var value = true
     for index in min(position, cycleStart)..<states.count {
-      if try !evaluateLiveOnLasso(body, states, cycleStart, index, spec) { return false }
+      if try !evaluateLiveOnLasso(body, states, cycleStart, index, spec, cache) {
+        value = false
+        break
+      }
     }
-    return true
+    result = value
   case .eventually(let body):
+    var value = false
     for index in min(position, cycleStart)..<states.count {
-      if try evaluateLiveOnLasso(body, states, cycleStart, index, spec) { return true }
+      if try evaluateLiveOnLasso(body, states, cycleStart, index, spec, cache) {
+        value = true
+        break
+      }
     }
-    return false
+    result = value
   case .next(let body):
     let nextPosition = position + 1 < states.count ? position + 1 : cycleStart
-    return try evaluateLiveOnLasso(body, states, cycleStart, nextPosition, spec)
+    result = try evaluateLiveOnLasso(body, states, cycleStart, nextPosition, spec, cache)
   }
+  cache?.store(expression, position, result)
+  return result
 }
