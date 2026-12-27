@@ -50,7 +50,11 @@ func runProcess(
   guard pipe(&outFD) == 0, pipe(&errFD) == 0 else {
     throw ReplayError("Unable to create process pipes")
   }
+  #if canImport(Darwin)
+  var actions: posix_spawn_file_actions_t? = nil
+  #else
   var actions = posix_spawn_file_actions_t()
+  #endif
   posix_spawn_file_actions_init(&actions)
   defer { posix_spawn_file_actions_destroy(&actions) }
   posix_spawn_file_actions_addchdir_np(&actions, directory.path)
@@ -61,7 +65,11 @@ func runProcess(
   posix_spawn_file_actions_addclose(&actions, outFD[1])
   posix_spawn_file_actions_addclose(&actions, errFD[1])
 
+  #if canImport(Darwin)
+  var attributes: posix_spawnattr_t? = nil
+  #else
   var attributes = posix_spawnattr_t()
+  #endif
   posix_spawnattr_init(&attributes)
   defer { posix_spawnattr_destroy(&attributes) }
   posix_spawnattr_setflags(
@@ -82,8 +90,13 @@ func runProcess(
     for pointer in argv where pointer != nil { free(pointer) }
   }
   var pid: pid_t = 0
+  #if canImport(Darwin)
+  let environment = _NSGetEnviron().pointee
+  #else
+  let environment = environ
+  #endif
   let spawned = posix_spawn(
-    &pid, executable.path, &actions, &attributes, &argv, environ)
+    &pid, executable.path, &actions, &attributes, &argv, environment)
   if spawned != 0 {
     close(outFD[0]); close(outFD[1]); close(errFD[0]); close(errFD[1])
     throw ReplayError("Unable to launch checker: \(String(cString: strerror(spawned)))")
