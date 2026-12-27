@@ -748,7 +748,6 @@ private func checkArguments(
   }
 }
 
-@_optimize(none)
 private func constrainArguments(
   _ node: OpApplNode,
   _ operatorDef: AnyDefNode,
@@ -897,7 +896,6 @@ private func constrainArguments(
   }
 }
 
-@_optimize(none)
 private func requireLeibnizArgs(
   _ node: OpApplNode, _ operatorDef: AnyDefNode, _ check: LevelCheck
 ) {
@@ -1003,7 +1001,6 @@ private func checkTemporalApplication(_ node: OpApplNode, _ check: LevelCheck) {
   }
 }
 
-@_optimize(none)
 private func checkApplication(
   _ node: OpApplNode, _ iteration: Int, _ check: LevelCheck
 ) -> Bool {
@@ -1278,7 +1275,6 @@ private func checkTemporalProof(_ proof: ProofNode?, _ check: LevelCheck) {
   }
 }
 
-@_optimize(none)
 private func checkInstance(
   _ node: InstanceNode, _ iteration: Int, _ check: LevelCheck
 ) -> Bool {
@@ -1422,7 +1418,6 @@ private func checkInstance(
   return node.levelCorrect
 }
 
-@_optimize(none)
 private func checkLevel(
   _ node: SemanticNode, _ iteration: Int, _ check: LevelCheck
 ) -> Bool {

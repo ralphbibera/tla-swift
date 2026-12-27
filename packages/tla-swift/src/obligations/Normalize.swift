@@ -387,7 +387,6 @@ func expandInstance(
   return definitions
 }
 
-@_optimize(none)
 func normalize(
   _ pipeline: Pipeline, _ modules: inout [String: Mule], _ scope: ObligationScope?, _ module: Mule
 ) throws -> Mule {

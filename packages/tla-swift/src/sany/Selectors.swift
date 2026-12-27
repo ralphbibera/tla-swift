@@ -287,7 +287,6 @@ private func nodeIsNewSymb(_ node: SemanticNode) -> NewSymbNode? {
   return nil
 }
 
-@_optimize(none)
 func createSelectorResolver(
   _ generator: SelectorGenerator
 ) -> ([SelectorItem], Int, Bool, Bool, SanyLocation) -> SemanticNode {

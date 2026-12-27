@@ -5,12 +5,18 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      profile:
+        description: "Build and profile release variants without publishing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.profile) }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,6 +83,7 @@ jobs:
             ${{ matrix.asset }}.tar.gz
             ${{ matrix.asset }}.tar.gz.sha256
   publish:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.profile) }}
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -102,3 +109,53 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/SHA256SUMS
+
+  release-profile:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0.3"
+      - name: Build and profile WMO
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p profile
+          rm -rf .build
+          /usr/bin/time -v -o profile/wmo.time swift build -c release --product tla -j 4 \
+            -Xswiftc -driver-time-compilation \
+            -Xswiftc -Xllvm -Xswiftc -sil-stats-functions > profile/wmo.log 2>&1
+          cp .build/release/tla profile/tla-wmo
+      - name: Build and profile no-WMO
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .build
+          /usr/bin/time -v -o profile/nowmo.time swift build -c release --product tla -j 4 \
+            -Xswiftc -no-whole-module-optimization \
+            -Xswiftc -driver-time-compilation > profile/nowmo.log 2>&1
+          cp .build/release/tla profile/tla-nowmo
+      - name: Time benchmark models
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in wmo nowmo; do
+            for model in Counter3D TwoPhase ChooseFns; do
+              /usr/bin/time -f "$variant $model %e s %M KiB" -o "profile/$variant-$model.time" \
+                profile/tla-$variant ".github/benchmarks/$model.tla" \
+                -config ".github/benchmarks/$model.cfg" \
+                -noGenerateSpecTE > "profile/$variant-$model.stdout" 2>&1 || true
+            done
+          done
+      - name: Upload profile logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-profile
+          path: |
+            profile/*.time
+            profile/wmo.log
+            profile/nowmo.log
+            profile/*.stdout

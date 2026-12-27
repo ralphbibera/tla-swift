@@ -92,7 +92,6 @@ func buildSyntaxInstance(_ instance: SyntaxInstance, _ module: String) -> Instan
     },
     location: syntaxLowerLocation(instance.location, module))
 }
-@_optimize(none)
 func buildSyntaxExpression(_ expression: SyntaxExpression, _ module: String) -> Expression {
   let location = syntaxLowerLocation(expression.location, module)
   func make(_ operation: Operation, _ arguments: [Expression] = []) -> Expression {

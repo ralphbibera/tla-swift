@@ -115,7 +115,6 @@ final class PcalTokenizerState {
 
 func createPcalTokenizerState() -> PcalTokenizerState { PcalTokenizerState() }
 
-@_optimize(none)
 private func tokenizePcal(
   _ state: PcalTokenizerState,
   _ reader: PcalCharReader,

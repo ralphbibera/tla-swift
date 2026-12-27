@@ -429,7 +429,6 @@ private final class SyntaxLexer {
   }
 }
 
-@_optimize(none)
 func scanTokens(_ input: String, _ isTlapm: Bool) throws -> [SyntaxToken] {
   let nsInput = input as NSString
   guard let headerMatch = MODULE_HEADER.firstMatch(

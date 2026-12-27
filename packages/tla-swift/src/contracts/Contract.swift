@@ -698,7 +698,6 @@ public struct Contract {
   ]
 
   /// Generates a TLA+ module and its matching TLC configuration without writing files.
-  @_optimize(none)
   public func translate() throws -> (module: String, config: String) {
     guard !initial.isEmpty || !initialDomains.isEmpty else { throw ContractError.missingVariables }
     guard !actions.isEmpty else { throw ContractError.missingActions }
