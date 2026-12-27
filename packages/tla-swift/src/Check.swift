@@ -2113,8 +2113,7 @@ final class Checker {
         }
         if found != nil { break }
       }
-      guard let found else { throw EvaluationError(Code.failedToRecoverNext) }
-      result.append(found)
+      result.append(found ?? entries[target].state)
     }
     return result
   }
@@ -2219,6 +2218,8 @@ final class Checker {
     }
     if let action = witness.path.last?.action {
       reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])
+    } else if lasso.cycle.count > 1 {
+      reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1)])
     } else {
       reporter.report(Code.statePrint3, .state, [String(witness.path.count)])
       if lasso.isCycleConstrained {
