@@ -226,15 +226,13 @@ private func generateAssumeProve(
   }
   let id = generation.getId()
   if depth > 1 { generation.contexts.append(SanyContext()) }
-  if isBoxed && generation.contexts.contains(where: {
-    generation.assumeContexts.contains(ObjectIdentifier($0))
-  }) {
+  if isBoxed && generation.contexts.contains(where: { $0.isAssumeContext }) {
     generation.addError(
       messageLocation(assumeLocation),
       "[]ASSUME used within the scope of an ordinary ASSUME's assumptions")
   }
   if !isBoxed {
-    generation.assumeContexts.insert(ObjectIdentifier(getTopContext(generation.contexts)))
+    getTopContext(generation.contexts).isAssumeContext = true
   }
   var scope = AssumeProveScope(
     isDeclaredBefore: [false], hasGoal: goal != nil, isSuffices: goal ?? false,
@@ -478,6 +476,7 @@ private func generateProof(
   let file = generation.file!
   let proofContext = SanyContext()
   generation.contexts.append(proofContext)
+  var sufficesContexts: [SanyContext] = []
   var instances: [InstanceNode] = []
   let atSteps = getAtSteps(proof.steps)
   var previousRight: ExprOrOpArgNode? = nil
@@ -582,13 +581,21 @@ private func generateProof(
     let stepProof = step.proof.map { generateProof(generation, $0) }
     if isScoped { generation.contexts.removeLast() }
     endProof(generation, statement: stepBody)
-    if isAssumeProve && isSuffices { generation.contexts.append(assumeContext) }
+    if isAssumeProve && isSuffices {
+      sufficesContexts.append(assumeContext)
+      generation.contexts.append(assumeContext)
+    }
     for symbol in pickContext?.symbols ?? [] { addSymbol(generation, symbol) }
     steps.append(
       .theorem(
         TheoremNode(
           id: generation.getId(), definition: definition, body: stepBody, proof: stepProof,
           isSuffices: isSuffices, location: getSpanLocation(file, stepSpan))))
+  }
+  for _ in sufficesContexts {
+    for symbol in generation.contexts.removeLast().symbols {
+      addToContext(proofContext, symbol)
+    }
   }
   generation.contexts.removeLast()
   return .nonLeafProof(

@@ -115,6 +115,27 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertFalse(specification.root.topLevel.isEmpty)
   }
 
+  func testSufficesAssumeContextDoesNotLeakAcrossTheorems() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T1 == TRUE
+      <1>. SUFFICES ASSUME NEW n \\in Nat PROVE n = n
+        OBVIOUS
+      <1>. QED OBVIOUS
+      THEOREM T2 == TRUE
+      <1>. SUFFICES ASSUME NEW n \\in Nat PROVE n = n
+        OBVIOUS
+      <1>. QED OBVIOUS
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    let warnings = specification.messages.filter {
+      $0.text.contains("Multiple declarations or definitions for symbol n")
+    }
+    XCTAssertTrue(warnings.isEmpty, formatSanyErrors(specification.messages))
+  }
+
   func testProofStepReferenceReportsHaveStepError() throws {
     let source = """
       ---- MODULE M ----

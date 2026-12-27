@@ -873,6 +873,7 @@ enum SemanticNode {
 final class SanyContext {
   var table = JavaHashtable<SymbolNode>()
   var symbols: [SymbolNode] = []
+  var isAssumeContext = false
 }
 
 func createContext() -> SanyContext {

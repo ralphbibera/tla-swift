@@ -54,7 +54,6 @@ final class ModuleGeneration {
   var exceptStack: [OpApplNode] = []
   var exceptSpecStack: [OpApplNode] = []
   var labelScopes: [LabelScope] = []
-  var assumeContexts: Set<ObjectIdentifier> = []
   var assumeProveState = AssumeProveState()
   var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
   var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
