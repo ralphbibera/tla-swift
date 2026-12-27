@@ -123,6 +123,7 @@ public enum SwiftSourceCompiler {
     var effectiveVariables = parsedProgram.variables
     var effectiveFunctions = parsedProgram.functions
     var exportedClassNames: [String] = []
+    var classLimitNames: [String] = []
     let instantiatedClasses = Set(
       parsedProgram.variables.compactMap { variable -> String? in
         if case .call(let callee, let arguments) = variable.initial, arguments.isEmpty,
@@ -134,6 +135,9 @@ public enum SwiftSourceCompiler {
       })
     for declaration in parsedProgram.classes where !instantiatedClasses.contains(declaration.name) {
       exportedClassNames.append(declaration.name)
+      if declaration.methods.contains(where: { containsStateMutation($0.body) }) {
+        classLimitNames.append(declaration.name)
+      }
       let instanceName = "\(declaration.name)_this"
       var entries: [SwiftSourceRecordField] = []
       for field in declaration.fields {
@@ -635,6 +639,7 @@ public enum SwiftSourceCompiler {
       properties: properties, fairness: fairness, view: view,
       symmetricSets: symmetricEnums.map(\.cases), refinements: refinements,
       externalModules: externalModules, configExtras: configExtras,
+      classLimitNames: classLimitNames,
       modelValues: sortedModelValues, skippedFunctions: skippedFunctions,
       exportedFunctionCount: exportedFunctions.count, notes: notes, checksDeadlock: false)
   }

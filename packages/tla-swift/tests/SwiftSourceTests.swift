@@ -634,6 +634,21 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ExportedClassFails").1, 12)
   }
 
+  func testExportedClassStopsAfterThousandStates() throws {
+    let source = """
+      final class Counter {
+        var count: Int = 0
+
+        func increment() {
+          if self.count < 1005 { self.count += 1 }
+        }
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ClassLimit")
+    XCTAssertEqual(status, 75, transcript)
+    XCTAssertTrue(transcript.contains("more than 1,000 states"), transcript)
+  }
+
   func testAliasingClassInstanceIsRefused() throws {
     assertError(
       """
