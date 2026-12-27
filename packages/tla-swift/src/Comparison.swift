@@ -125,6 +125,8 @@ extension Value {
       return false
     }
     if case .interval(let left) = self, case .interval(let right) = other {
+      _ = try left.size()
+      _ = try right.size()
       return left.isEmpty ? right.isEmpty : left.low == right.low && left.high == right.high
     }
     switch (self, other) {

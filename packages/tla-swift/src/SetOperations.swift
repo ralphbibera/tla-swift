@@ -755,7 +755,9 @@ extension Value {
     switch self {
     case .set(let set):
       return set.elements.isEmpty
-    case .interval(let interval): return interval.isEmpty
+    case .interval(let interval):
+      _ = try interval.size()
+      return interval.isEmpty
     case .functionSet(let set):
       return try !set.domain.isEmptySet() && set.range.isEmptySet()
     case .recordSet(let set): return try set.values.contains { try $0.isEmptySet() }

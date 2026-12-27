@@ -311,6 +311,18 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
   }
 
+  func testIntervalSizeIsCheckedWhenComparingAndCheckingEmptiness() {
+    let equal = check(
+      "Integers", "ASSUME (0..2147483647) = (1..2)", config: "", status: 10)
+    XCTAssertTrue(
+      equal.contains("Size of interval value exceeds the maximum representable size"), equal)
+    let quantified = check(
+      "Integers", "ASSUME \\E p \\in (0..2147483647) \\X {1} : TRUE", config: "", status: 10)
+    XCTAssertTrue(
+      quantified.contains("Size of interval value exceeds the maximum representable size"),
+      quantified)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
