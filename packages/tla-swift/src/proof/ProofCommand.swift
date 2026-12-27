@@ -153,32 +153,6 @@ private func quoteArgument(_ value: String) -> String {
   return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-private func runManager(
-  _ executable: String, args: [String], toolbox: Bool, currentDirectory: String? = nil
-) throws -> Int {
-  let task = Process()
-  task.executableURL = URL(fileURLWithPath: executable)
-  task.arguments = args
-  if let currentDirectory { task.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
-  let output = Pipe()
-  if toolbox { task.standardOutput = output }
-  try task.run()
-  if toolbox {
-    var lines = 0
-    while true {
-      var data = output.fileHandleForReading.availableData
-      if data.isEmpty { break }
-      while lines < 5, let index = data.firstIndex(of: 10) {
-        data.removeSubrange(...index)
-        lines += 1
-      }
-      if lines == 5 { FileHandle.standardOutput.write(data) }
-    }
-  }
-  task.waitUntilExit()
-  return Int(task.terminationStatus)
-}
-
 func tlapmCacheDirectory(_ options: ProofArguments) -> String {
   options.value("--cache-dir") ?? ProcessInfo.processInfo.environment["TLAPM_CACHE_DIR"] ?? ".tlacache"
 }
@@ -289,9 +263,6 @@ public func runTlapm(_ args: [String]) -> Int {
     }
   }
   do {
-    if let manager = environment.manager {
-      return try runManager(manager, args: args, toolbox: options.toolbox)
-    }
     return try inspectObligations(options)
   } catch let error as TlaProofError {
     proofError("\(getAtPrefix(error.locus))Error: \(error.message)")
@@ -331,34 +302,12 @@ private func runSwiftProof(_ file: String, args: [String], _ options: ProofArgum
   let module = try SwiftProofModule.module(file: url)
   let base = url.deletingPathExtension().lastPathComponent
   let source = try? String(contentsOf: url, encoding: .utf8)
-  let status: Int
-  if let manager = ProofEnvironment().manager {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "tla-swift-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let modulePath = directory.appendingPathComponent("\(base).tla")
-    try module.write(to: modulePath, atomically: true, encoding: .utf8)
-    var managerArgs: [String] = []
-    var replaced = false
-    for argument in args {
-      if !replaced, argument == file {
-        managerArgs.append("\(base).tla")
-        replaced = true
-      } else {
-        managerArgs.append(argument)
-      }
-    }
-    status = try runManager(
-      manager, args: managerArgs, toolbox: options.toolbox, currentDirectory: directory.path)
-  } else {
-    let directory = url.deletingLastPathComponent().path
-    let virtualPath =
-      directory.isEmpty || directory == "."
-      ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
-    status = try inspectObligations(
-      options, virtualSource: (name: file, path: virtualPath, source: module))
-  }
+  let directory = url.deletingLastPathComponent().path
+  let virtualPath =
+    directory.isEmpty || directory == "."
+    ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
+  let status = try inspectObligations(
+    options, virtualSource: (name: file, path: virtualPath, source: module))
   if options.processing, status == 0, let source, SwiftProofModule.usesIntArithmetic(source: source)
   {
     print(SwiftProofModule.intOverflowNote)

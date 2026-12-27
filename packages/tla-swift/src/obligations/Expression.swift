@@ -1119,7 +1119,15 @@ func mapChildren(_ expression: Expr, _ map: (Expr) -> Expr, hyps: String = "all"
   case .letExpr(let definitions, let body):
     let mappedDefinitions = definitions.map { mapDefnBody($0, map) }
     let mappedBody = map(body)
-    if mappedDefinitions.elementsEqual(definitions, by: { defnTag($0) == defnTag($1) }) && mappedBody === body { return expression }
+    let unchanged = zip(mappedDefinitions, definitions).allSatisfy { mapped, original in
+      if case .operator(_, let mappedBody, _) = mapped.kind,
+        case .operator(_, let originalBody, _) = original.kind
+      {
+        return mappedBody === originalBody
+      }
+      return false
+    } && mappedBody === body
+    if unchanged { return expression }
     return Expr(.letExpr(mappedDefinitions, mappedBody), location: expression.location, isAtomic: expression.isAtomic)
   case .setOf(let element, let bounds):
     let mappedBounds = mapBoundDomains(bounds, map)
@@ -1189,7 +1197,24 @@ func mapChildren(_ expression: Expr, _ map: (Expr) -> Expr, hyps: String = "all"
 }
 
 private func hypEqual(_ a: Hyp, _ b: Hyp) -> Bool {
-  hypTag(a) == hypTag(b) && a.location == b.location
+  guard hypTag(a) == hypTag(b), a.location == b.location else { return false }
+  switch (a.kind, b.kind) {
+  case (.fresh(_, _, _, let left, _), .fresh(_, _, _, let right, _)):
+    return left === right
+  case (.fact(let left, _, _, _), .fact(let right, _, _, _)):
+    return left === right
+  case (.defn(let left, _, _, _, _), .defn(let right, _, _, _, _)):
+    if case .operator(_, let leftBody, _) = left.kind,
+      case .operator(_, let rightBody, _) = right.kind
+    {
+      return leftBody === rightBody
+    }
+    return false
+  case (.flex, .flex):
+    return true
+  default:
+    return false
+  }
 }
 
 func getHypExpression(_ hyp: Hyp) -> Expr? {

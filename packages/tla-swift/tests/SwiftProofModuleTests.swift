@@ -117,6 +117,41 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertEqual(module, expected)
   }
 
+  private func requireTLAPMSolvers() throws {
+    try requireSolver(.z3)
+    try requireSolver(.ls4)
+    try requireSolver(.zenon)
+  }
+
+  func testDepositProvesWithEngine() throws {
+    try requireTLAPMSolvers()
+    let swift = directory.appendingPathComponent("deposit.swift")
+    try depositSource.write(to: swift, atomically: true, encoding: .utf8)
+    let result = run([
+      "--strict", "--toolbox", "0", "0", "--threads", "1", "--cache-dir", ".cache", "deposit.swift",
+    ])
+    XCTAssertEqual(result.status, 0, result.stderr)
+    XCTAssertTrue(result.stderr.contains("[INFO]: All 16 obligations proved."), result.stderr)
+  }
+
+  func testWithdrawWithoutGuardFails() throws {
+    try requireTLAPMSolvers()
+    let source = """
+      var balance = 0
+
+      func withdraw(amount: Int) {
+        balance -= amount
+      }
+
+      func isSolvent() -> Bool { return balance >= 0 }
+      """
+    let swift = directory.appendingPathComponent("withdraw.swift")
+    try source.write(to: swift, atomically: true, encoding: .utf8)
+    let result = run(["--threads", "1", "--cache-dir", ".cache", "withdraw.swift"])
+    XCTAssertEqual(result.status, 3, result.stderr)
+    XCTAssertTrue(result.stderr.contains("[ERROR]: 1/16 obligations failed."), result.stderr)
+  }
+
   func testDepositObligations() throws {
     let swift = directory.appendingPathComponent("deposit.swift")
     try depositSource.write(to: swift, atomically: true, encoding: .utf8)
