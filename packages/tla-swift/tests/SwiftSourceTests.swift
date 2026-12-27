@@ -1433,7 +1433,8 @@ final class SwiftSourceTests: XCTestCase {
     let fairModule = try fairContract.translate().module
     XCTAssertTrue(
       fairModule.contains("setStep == \\E value \\in -3..3 : set(value)"), fairModule)
-    XCTAssertTrue(fairModule.contains("WF_vars(setStep)"), fairModule)
+    XCTAssertTrue(
+      fairModule.contains("\\A value \\in -3..3 : WF_vars(set(value))"), fairModule)
 
     let failing = """
       var count: Int = 0
