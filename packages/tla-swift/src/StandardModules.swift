@@ -887,15 +887,19 @@ extension Value {
       for value in function.values { try value.forceForFormatting() }
       try function.normalize()
     case .lambda(let lambda):
-      for domain in lambda.domains { try domain.validateEnumerableForFormatting() }
-      if lambda.domains.allSatisfy(\.isEnumerable) {
+      for domain in lambda.domains {
+        guard case .set = domain else { continue }
         do {
-          let function = try lambda.convert()
-          for value in function.values { try value.forceForFormatting() }
+          try domain.forceForFormatting()
         } catch let error as EvaluationError {
-          throw error.fingerprinted().bypassingOverrideWrap()
+          throw EvaluationError(message: error.message, isFromModule: true)
         }
       }
+      guard lambda.domains.allSatisfy(\.isEnumerable) else { break }
+      do {
+        let function = try lambda.convert()
+        for value in function.values { try value.forceForFormatting() }
+      } catch is EvaluationError {}
     default: break
     }
   }

@@ -926,26 +926,6 @@ final class Evaluator {
       {
         return .function(try lambda.convert())
       }
-      if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
-        expression.bounds.count == 1, !expression.bounds[0].isTuple,
-        expression.bounds[0].symbols.count == 1, let domain = domains.first, domain.isEnumerable,
-        shouldAnalyzeBound(domain)
-      {
-        var first: Value?
-        try domain.forEachElement { element in
-          first = element
-          return false
-        }
-        if let first {
-          do {
-            _ = try lambda.apply(first, control: control)
-          } catch var error as EvaluationError {
-            error.isFingerprint = false
-            error.fingerprintSources = []
-            throw error
-          }
-        }
-      }
       return .lambda(lambda)
     case .ifThenElse:
       let isTrue = try boolean(0) {
@@ -1190,7 +1170,7 @@ final class Evaluator {
     let bound = expression.bounds[0]
     let predicate = expression.arguments[0]
     let domain = try evaluate(bound.domain!, context, state, next, control)
-    if domain.isEnumerable, shouldAnalyzeBound(domain),
+    if domain.isReducible, domain.isEnumerable, shouldAnalyzeBound(domain),
       !referencesAnySymbol(predicate, Set(bound.symbols))
     {
       let description = expression.booleanErrorMessageDescription
@@ -1260,6 +1240,9 @@ extension Operation {
 
 extension Value {
   func nonEnumerableMessage(describedAt location: String) -> String {
+    if case .integer(let number) = self, number >= 0 {
+      return "TLC encountered a non-enumerable quantifier bound\n\(printed).\n\(printed)"
+    }
     if case .infinite(let set) = self {
       switch set.kind {
       case .naturals, .integers, .reals:
