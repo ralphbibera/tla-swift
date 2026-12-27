@@ -457,6 +457,7 @@ final class Checker {
           try makeLiveChecker(properties: properties, temporals: temporals)
         }
       }
+      reportPropertyFairnessTautology()
       if let liveChecker {
         reporter.report(Code.liveImplied, .none, [String(liveChecker.branches)])
       }
@@ -464,6 +465,13 @@ final class Checker {
       return reportLiveError(error)
     }
     let checking = liveChecker != nil && options.lnCheck.lowercased() != "off"
+    if liveChecker != nil {
+      do {
+        try liveChecker?.beginIncremental()
+      } catch {
+        return reportLiveError(error)
+      }
+    }
     if let code = checkAssumptions() { return code }
     session.checkerStarted = true
     reporter.report(Code.computingInit)
@@ -507,19 +515,6 @@ final class Checker {
       }
       reportSuccess()
       return 0
-    }
-    if let liveChecker {
-      do {
-        try liveChecker.beginIncremental()
-        let states = entries.map(\.state)
-        let fingerprints = entries.map(\.fingerprint)
-        let levels = entries.map(\.level)
-        for index in entries.indices where entries[index].predecessor == nil {
-          try liveChecker.addInitialState(index, states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
-        }
-      } catch {
-        return reportLiveError(error)
-      }
     }
     var result = 0
     do {
@@ -1144,6 +1139,19 @@ final class Checker {
           Entry(state: state, predecessor: nil, action: nil, level: 1, fingerprint: fingerprint))
         initialCount += 1
         if liveChecker != nil { transitions.append([]) }
+        if let liveChecker {
+          do {
+            try liveChecker.addInitialState(
+              index, states: entries.map(\.state), fingerprints: entries.map(\.fingerprint),
+              levels: entries.map(\.level), transitions: transitions)
+          } catch let evaluation as EvaluationError {
+            reporter.error(Code.initialState, ["", describe(state)])
+            reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+            level = 1
+            reportSummary()
+            throw Stop(code: 255)
+          }
+        }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
         for (index, (_, action)) in specification.possibleChecks.enumerated()
         where specification.isStateLevel(action) && (try? holds(action, state)) == true {
@@ -1694,6 +1702,12 @@ final class Checker {
   // MARK: Output
 
   private func reportLiveError(_ error: Error) -> Int {
+    if let error = error as? EvaluationError,
+      error.message == "Maximum liveness expansion depth exceeded"
+    {
+      reporter.error(Code.systemStackOverflow)
+      return Code.systemStackOverflow
+    }
     if let error = error as? ConfigError {
       reporter.error(error.code, error.parameters)
       return error.code
@@ -1704,6 +1718,33 @@ final class Checker {
     }
     reporter.error(Code.general, [Self.describe(error)])
     return Code.general
+  }
+
+
+  private func reportPropertyFairnessTautology() {
+    guard let specName,
+      let specDefinition = specification.module.definitions.first(where: { $0.name == specName })?.definition
+    else { return }
+    func isFairness(_ expression: Expression) -> Bool {
+      expression.operation == .weakFairness || expression.operation == .strongFairness
+    }
+    func references(_ expression: Expression, _ name: String) -> Bool {
+      if expression.symbol?.name == name || expression.parts.first?.name == name
+        || expression.text == name
+      {
+        return true
+      }
+      return expression.arguments.contains { references($0, name) }
+    }
+    for (name, action) in specification.impliedTemporals + specification.temporals where isFairness(action.expression) {
+      guard let definition = specification.module.definitions.first(where: { $0.name == name })?.definition,
+        references(specDefinition.body, name)
+      else { continue }
+      reporter.warn(
+        Code.liveFormulaAndFairnessTautology,
+        [name, definition.location.description, specName, specDefinition.location.description])
+      return
+    }
   }
 
   private func makeLiveChecker(
