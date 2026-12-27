@@ -878,7 +878,7 @@ final class Evaluator {
       }
       do {
         return .bool(try left.isSubset(of: right))
-      } catch let error as EvaluationError where !error.isFromModule {
+      } catch let error as EvaluationError {
         throw error.fingerprinted([expression.arguments[0].location])
       }
     case .isIn, .isNotIn:
