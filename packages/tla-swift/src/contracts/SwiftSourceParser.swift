@@ -2336,7 +2336,7 @@ struct SwiftSourceParser {
           try expectSymbol("]")
           let lookup = SwiftSourceExpr.subscriptAccess(expression, index)
           expression = .choose(
-            .binary("!=", lookup, .nilLiteral), lookup, fallback)
+            .binary("!=", lookup, .nilLiteral), .forceUnwrap(lookup), fallback)
         } else {
           try expectSymbol("]")
           expression = .subscriptAccess(expression, index)
