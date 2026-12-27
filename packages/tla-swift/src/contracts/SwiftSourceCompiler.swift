@@ -115,6 +115,7 @@ public enum SwiftSourceCompiler {
     var catchBody: [SwiftSourceStatement]? = nil
   }
 
+  @_optimize(none)
   private static func build(
     parsedProgram: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?,
     proofLoops: Bool = false
@@ -1661,6 +1662,7 @@ public enum SwiftSourceCompiler {
     return (condition, bindings)
   }
 
+  @_optimize(none)
   private static func compileStatements(
     _ statements: [SwiftSourceStatement], environment: inout Environment, allowGuards: Bool,
     guards: inout [SwiftSourceExpr], depth: Int
@@ -2900,6 +2902,7 @@ public enum SwiftSourceCompiler {
     }
   }
 
+  @_optimize(none)
   private static func expressionType(
     _ expression: SwiftSourceExpr, stateTypes: [String: SwiftSourceType],
     localTypes: [String: SwiftSourceType], helpers: [String: SwiftSourceFunction], line: Int,
@@ -4756,6 +4759,7 @@ public enum SwiftSourceCompiler {
     }
   }
 
+  @_optimize(none)
   private static func resolve(
     _ expression: SwiftSourceExpr, in environment: inout Environment, line: Int, column: Int,
     depth: Int = 0, expected: SwiftSourceType? = nil

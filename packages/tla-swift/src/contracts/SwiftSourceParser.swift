@@ -329,6 +329,7 @@ struct SwiftSourceParser {
     }
   }
 
+  @_optimize(none)
   private mutating func parseProgram() throws -> SwiftSourceProgram {
     var variables: [SwiftSourceStateVariable] = []
     var variableNames = Set<String>()

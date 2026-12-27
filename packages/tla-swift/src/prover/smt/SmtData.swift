@@ -53,7 +53,8 @@ private func getSetOperationDef(_ name: String, _ condition: String) -> SmtAxiom
     "(forall ((a Idv) (b Idv) (x Idv)) (! (= (\(MEM) x (\(tla(name)) a b)) \(condition)) :pattern ((\(MEM) x (\(tla(name)) a b))) :pattern ((\(MEM) x a) (\(tla(name)) a b)) :pattern ((\(MEM) x b) (\(tla(name)) a b))))")
 }
 
-private let STATIC_SPECS: [String: SmtSymbolSpec] = {
+@_optimize(none)
+private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
   var specs: [String: SmtSymbolSpec] = [:]
   func add(_ name: String, _ spec: SmtSymbolSpec) { specs[name] = spec }
   add(
@@ -284,7 +285,9 @@ private let STATIC_SPECS: [String: SmtSymbolSpec] = {
   add("TIntTimes", createSpec(nil, ["IntTimes"], []))
   add("TIntUminus", createSpec(nil, ["IntUminus"], []))
   return specs
-}()
+}
+
+private let STATIC_SPECS = buildStaticSpecs()
 
 private let TYPED_OPERATOR_SPECS: [String: SmtSymbolSpec] = {
   var specs: [String: SmtSymbolSpec] = [:]

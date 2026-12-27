@@ -928,7 +928,8 @@ private struct OrderScanner {
     return end
   }
 
-  mutating func scan() throws -> [OrderToken] {
+    @_optimize(none)
+mutating func scan() throws -> [OrderToken] {
     var moduleDepth = 0
     scanLoop: while index < source.count {
       let code = source[index]

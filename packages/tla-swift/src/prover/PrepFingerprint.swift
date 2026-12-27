@@ -120,6 +120,7 @@ private enum FingerprintPurpose {
   case frontends(Set<String>)
 }
 
+@_optimize(none)
 private func computeFingerprint(
   _ sequent: Sequent, _ purpose: FingerprintPurpose, _ prefix: String
 ) throws -> ProofFingerprint {

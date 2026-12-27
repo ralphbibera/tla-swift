@@ -926,7 +926,8 @@ private func production(
 
 private let isAboveCurrentSemantic: SanyPredicate = { state in isAboveCurrent(state) }
 
-private let PRODUCTIONS: [String: SanyProduction] = {
+@_optimize(none)
+private func buildProductions() -> [String: SanyProduction] {
   var table: [String: SanyProduction] = [:]
 
   table["CompilationUnit"] = production(nil, [U(voidAction(belchDef)), U(optional("Prelude")), "Module"])
@@ -1961,7 +1962,9 @@ private let PRODUCTIONS: [String: SanyProduction] = {
   ])
 
   return table
-}()
+}
+
+private let PRODUCTIONS = buildProductions()
 
 private func sequenceUnits(_ unit: SanyUnit) -> [SanyUnit] {
   if case .sequence(let units) = unit.kind { return units }

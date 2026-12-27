@@ -622,6 +622,7 @@ private func getUnresolvedOperator(
   )
 }
 
+@_optimize(none)
 func generateExpression(
   _ generation: ModuleGeneration, _ expression: SyntaxExpression
 ) -> ExprNode {

@@ -374,7 +374,8 @@ private struct ConfigTokenizer {
         kind: kind, text: String(characters[startIndex..<index]), line: line, column: column))
   }
 
-  private mutating func run() -> [ConfigToken] {
+    @_optimize(none)
+private mutating func run() -> [ConfigToken] {
     while index < characters.count {
       let character = characters[index]
       if character == " " || character == "\t" || character == "\r" || character == "\n" {

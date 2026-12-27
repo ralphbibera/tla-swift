@@ -1413,6 +1413,7 @@ private func checkInstance(
   return node.levelCorrect
 }
 
+@_optimize(none)
 private func checkLevel(
   _ node: SemanticNode, _ iteration: Int, _ check: LevelCheck
 ) -> Bool {
