@@ -912,12 +912,12 @@ extension Value {
       }
       do {
         for (index, base) in set.sets.enumerated() {
+          if try base.isEmptySet() { return true }
           guard base.isEnumerable else {
             throw EvaluationError(
               "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(try base.checkedPrinted())"
             )
           }
-          if try base.isEmptySet() { return true }
         }
         return try visit(0, [])
       } catch let error as EvaluationError {

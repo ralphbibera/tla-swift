@@ -197,6 +197,12 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       output.contains("TLC encountered a non-enumerable quantifier bound\n1.\n1"), output)
   }
 
+  func testProductSetFormattingChecksEmptinessBeforeEnumeration() {
+    let output = check(
+      "Integers, Bags, TLC", "ASSUME PrintT(SetToBag({1}) \\X {9})", config: "", status: 10)
+    XCTAssertTrue(output.contains("Shouldn't call isEmpty() on value <<1>>"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
