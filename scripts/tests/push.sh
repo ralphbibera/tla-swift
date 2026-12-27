@@ -106,6 +106,16 @@ else
 fi
 rm -f "$repo/dirty.txt"
 
+git -C "$repo" config --unset core.hooksPath
+out=$(run_push)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'hooks are not active' && [ "$(call_count)" = 0 ]; then
+  ok "refuses to push when the git hooks are not active"
+else
+  not_ok "refuses to push when the git hooks are not active" "status=$rc calls=$(call_count) output=$out"
+fi
+git -C "$repo" config core.hooksPath "$hooks"
+
 resync
 printf 'local\n' > "$repo/local.txt"
 git -C "$repo" add local.txt

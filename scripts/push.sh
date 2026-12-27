@@ -15,6 +15,18 @@ if [ -n "$(git status --porcelain)" ]; then
   fail "working tree is dirty; commit or stash changes before pushing"
 fi
 
+hooks_path=$(git config --get core.hooksPath 2>/dev/null || true)
+if [ -z "$hooks_path" ]; then
+  fail "git hooks are not active; run sh scripts/setup.sh first"
+fi
+case "$hooks_path" in
+  /*) hooks_dir=$hooks_path ;;
+  *) hooks_dir="$root/$hooks_path" ;;
+esac
+if [ ! -x "$hooks_dir/pre-push" ]; then
+  fail "git hooks are not active; run sh scripts/setup.sh first"
+fi
+
 log=$(mktemp "${TMPDIR:-/tmp}/tla-swift-push.XXXXXX") || fail "could not create a temporary log"
 trap 'rm -f "$log"' EXIT HUP INT TERM
 
