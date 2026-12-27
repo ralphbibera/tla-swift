@@ -1104,6 +1104,21 @@ final class SwiftSourceTests: XCTestCase {
       message: "escaping closures are not supported")
   }
 
+  func testEmptyDictionaryInitializerIsAFunction() throws {
+    let source = """
+      var table: [Bool: Bool] = [:]
+
+      func setKey(_ key: Bool) {
+        table[key] = true
+      }
+
+      func atMostTwoKeys() -> Bool { return table.count <= 2 }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "EmptyDict")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("table = [dictionaryKey \\in {} |-> dictionaryKey]"), moduleText)
+  }
+
   func testDictionaryUpdateAddsNewKeys() throws {
     let source = """
       var table: [Bool: Bool] = [true: false]
