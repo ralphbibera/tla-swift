@@ -153,7 +153,10 @@ func generateSanySpecification(
     ))
 
     for name in ast.extends {
-      let extendee = try! getModule(generation, name: name)
+      guard let extendee = resolveModule(generation, name: name) else {
+        addError(messageLocation(BUILTIN_LOCATION), "Could not find module \(name)")
+        continue
+      }
       currentModule.extendees.append(extendee)
       let context = getTopContext(contexts)
       for symbol in extendee.context.symbols {
