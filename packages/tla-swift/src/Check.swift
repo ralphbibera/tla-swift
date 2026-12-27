@@ -2488,7 +2488,8 @@ public enum ModelChecker {
   }
 
   private static func reportSanyParseError(
-    _ message: String, _ name: String, _ reporter: Reporter, file: String? = nil
+    _ message: String, _ name: String, _ reporter: Reporter, file: String? = nil,
+    starting: Bool = false
   ) -> Int32 {
     let rootFile = file ?? name
     reporter.line(message)
@@ -2498,6 +2499,7 @@ public enum ModelChecker {
     reporter.line("*** Errors: 1")
     reporter.line("In module \(name)")
     reporter.line("Could not parse module \(name) from file \(name).tla")
+    if starting { reporter.report(Code.starting) }
     reporter.error(Code.parsingFailed)
     return 150
   }
@@ -2602,7 +2604,8 @@ public enum ModelChecker {
           _ = try parseModules(source)
         } catch {
           if let parseError = getSanyParseError(source) {
-            return reportSanyParseError(parseError, name, reporter)
+            return reportSanyParseError(
+              parseError, name, reporter, starting: reportsCommandLine)
           }
         }
       }
@@ -2645,6 +2648,7 @@ public enum ModelChecker {
           reporter.line("*** Errors: 1")
           if let location = error.location { reporter.line(location) }
           reporter.line(error.message)
+          if reportsCommandLine { reporter.report(Code.starting) }
           reporter.error(Code.parsingFailed)
           return 150
         } catch {
@@ -2919,7 +2923,8 @@ public enum ModelChecker {
       reporter.error(error.code, error.parameters)
       return ExitStatus.get(for: error.code)
     } catch let error as SanyParseFailure {
-      return reportSanyParseError(error.message, error.moduleName, reporter, file: name)
+      return reportSanyParseError(
+        error.message, error.moduleName, reporter, file: name, starting: reportsCommandLine)
     } catch let error as SanyFatalError {
       reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
       if let location = error.location { reporter.line(location) }
@@ -2927,11 +2932,12 @@ public enum ModelChecker {
       reporter.line("*** Errors: 1")
       if let location = error.location { reporter.line(location) }
       reporter.line(error.message)
+      if reportsCommandLine { reporter.report(Code.starting) }
       reporter.error(Code.parsingFailed)
       return 150
     } catch let error as SyntaxError {
       if let source = readModule(name), let parseError = getSanyParseError(source) {
-        return reportSanyParseError(parseError, name, reporter)
+        return reportSanyParseError(parseError, name, reporter, starting: reportsCommandLine)
       }
       if error.message.hasPrefix("Lexical") {
         reporter.line(error.message)

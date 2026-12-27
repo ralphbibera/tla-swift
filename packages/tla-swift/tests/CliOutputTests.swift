@@ -61,6 +61,26 @@ final class CliOutputTests: XCTestCase {
     }
   }
 
+  func testParseErrorPrintsStartingBeforeParsingFailed() {
+    var options = CheckOptions()
+    options.sourcePath = "/tmp/M.tla"
+    let (status, output) = runModule(
+      #"""
+      ---- MODULE M ----
+      VARIABLE x
+      Init == x = = 0
+      ====
+      """#, config: "INIT Init", options: options)
+    XCTAssertEqual(status, 150, output)
+    let starting = output.range(of: "Starting...")?.lowerBound
+    let failed = output.range(of: "Error: Parsing or semantic analysis failed.")?.lowerBound
+    XCTAssertNotNil(starting, output)
+    XCTAssertNotNil(failed, output)
+    if let starting, let failed {
+      XCTAssertLessThan(starting, failed, output)
+    }
+  }
+
   func testLivenessCheckReportsProgressBeforeCheckingTemporalProperties() {
     let (status, output) = runModule(
       #"""
