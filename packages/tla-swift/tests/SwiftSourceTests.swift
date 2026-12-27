@@ -2782,9 +2782,11 @@ final class SwiftSourceTests: XCTestCase {
           total += a + b
         }
         let table: [Int: Int] = [1: 1, 2: 1]
+        var dictSum = 0
         for (k, v) in table {
-          total += k + v
+          dictSum += k + v
         }
+        total += dictSum
       }
       /// @always
       func bounded() -> Bool { return total <= 14 }
