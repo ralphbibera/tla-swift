@@ -1339,6 +1339,21 @@ public enum SwiftSourceCompiler {
       expression, in: &environment, line: function.line, column: function.column)
   }
 
+  private static func lowerGuardReturns(
+    _ statements: [SwiftSourceStatement]
+  ) -> [SwiftSourceStatement] {
+    statements.map { statement in
+      guard case .branch(
+        let condition, let thenBody, let otherwiseBody, let line, let column) = statement,
+        otherwiseBody.isEmpty, thenBody.count == 1,
+        case .returnExpression(let value, _, _) = thenBody[0],
+        case .boolean(false) = value,
+        case .not(let originalCondition) = condition
+      else { return statement }
+      return .guardCondition(originalCondition, line: line, column: column)
+    }
+  }
+
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
     initialEnvironment: Environment, program: SwiftSourceProgram,
@@ -1376,7 +1391,8 @@ public enum SwiftSourceCompiler {
     }
     var guards: [SwiftSourceExpr] = []
     try compileStatements(
-      statements, environment: &environment, allowGuards: true, guards: &guards, depth: 0)
+      lowerGuardReturns(statements), environment: &environment, allowGuards: true, guards: &guards,
+      depth: 0)
 
     guards.append(contentsOf: environment.heapGuards)
     let conditionExpression: SwiftSourceExpr?
@@ -3934,6 +3950,22 @@ public enum SwiftSourceCompiler {
     name: String, statements: [SwiftSourceStatement], environment: inout Environment,
     returnType: SwiftSourceType, depth: Int, line: Int, column: Int
   ) throws -> SwiftSourceExpr? {
+    if statements.count > 1,
+      case .branch(let condition, let thenBody, let otherwiseBody, let line, let column) =
+        statements[0],
+      otherwiseBody.isEmpty, thenBody.count == 1,
+      case .returnExpression = thenBody[0]
+    {
+      return try helperValue(
+        name: name,
+        statements: [
+          .branch(
+            condition: condition, then: thenBody, otherwise: Array(statements.dropFirst()),
+            line: line, column: column)
+        ],
+        environment: &environment, returnType: returnType, depth: depth, line: line,
+        column: column)
+    }
     var returned: SwiftSourceExpr?
     for statement in statements {
       switch statement {

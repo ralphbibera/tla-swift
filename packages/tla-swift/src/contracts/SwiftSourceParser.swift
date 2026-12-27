@@ -1745,8 +1745,11 @@ struct SwiftSourceParser {
     }
     let condition = try parseConditionExpression()
     let fallback = try parseGuardReturn()
-    if fallback != nil {
-      return .guardCondition(condition, line: keyword.line, column: keyword.column)
+    if let fallback {
+      return .branch(
+        condition: .not(condition),
+        then: [.returnExpression(fallback, line: keyword.line, column: keyword.column)],
+        otherwise: [], line: keyword.line, column: keyword.column)
     }
     return .guardCondition(condition, line: keyword.line, column: keyword.column)
   }

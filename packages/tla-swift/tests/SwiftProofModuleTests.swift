@@ -709,7 +709,7 @@ final class SwiftProofModuleTests: XCTestCase {
     }
   }
 
-  func testEarlyReturnHelperIsRefusedWithLocation() throws {
+  func testEarlyReturnHelperIsSupported() throws {
     let source = """
       var count: Int = 0
 
@@ -724,17 +724,11 @@ final class SwiftProofModuleTests: XCTestCase {
 
       func atMostTen() -> Bool { return count <= 10 }
       """
-    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "count")) {
-      error in
-      guard let sourceError = error as? SwiftSourceError else {
-        return XCTFail("expected SwiftSourceError, got \(error)")
-      }
-      XCTAssertTrue(
-        sourceError.message.contains(
-          "helper 'next' must consist of local let bindings and a return expression"),
-        sourceError.message)
-      XCTAssertEqual(sourceError.line, 3)
-    }
+    let module = try SwiftProofModule.module(source: source, moduleName: "count")
+    XCTAssertTrue(
+      module.contains(
+        "increment == count' = (IF (~(count < 10)) THEN count ELSE (count + 1))"),
+      module)
   }
 
   func testForInLoopSummaries() throws {

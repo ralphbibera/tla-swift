@@ -2047,6 +2047,21 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("limiter_acquire =="), moduleText)
   }
 
+  func testGuardReturnValueInHelper() throws {
+    let source = """
+      var x: Int = 0
+      private func score(_ value: Int) -> Int {
+        guard value > 0 else { return 7 }
+        return value
+      }
+      func set() { x = score(-1) }
+      func ok() -> Bool { return x == 0 || x == 7 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "GuardReturn")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
   func testOrdinarySetAndDictionaryProblem() throws {
     let source = """
       var names: Set<String> = []
