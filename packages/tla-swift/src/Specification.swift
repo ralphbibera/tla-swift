@@ -579,9 +579,16 @@ final class Specification {
       let symbol = try requireNamed(name, "view function")
       if symbol.arity > 0 { throw ConfigError(Code.configIdRequiresNoArg, "view function", name) }
       if case .value = symbol.replacement {
-        throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
+        if let definition = symbol.definition,
+          [.numeral, .decimal, .string].contains(definition.body.operation)
+        {
+          view = definition
+        } else {
+          throw ConfigError(Code.configIdMustNotBeConstant, "view function", name)
+        }
+      } else {
+        view = symbol.definition
       }
-      view = symbol.definition
     }
     if let name = config["ALIAS"] {
       if let symbol = symbols[name], symbol.arity == 0 {
