@@ -111,7 +111,7 @@ Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
 
 The translator accepts `throws`, `throw`, `try` and `do`/`catch` in actions and private helpers. A throw ends the action. State changes made before the throw stay, as they do in Swift. An uncaught throw does not fail the run by itself; an invariant can reject the state it leaves behind.
 
-Save this as `withdraw.swift`:
+Save this as `bank.swift`:
 
 ```swift
 var balance: Int = 2
@@ -125,7 +125,7 @@ func withdraw(amount: Int) throws {
 func noOverdraft() -> Bool { return balance >= 0 }
 ```
 
-Running `.build/debug/tla withdraw.swift` fails with status 12 because the second withdrawal throws after subtracting 2:
+Running `.build/debug/tla bank.swift` fails with status 12 because the second withdrawal throws after subtracting 2:
 
 ```text
 Error: Invariant noOverdraft is violated.
@@ -133,10 +133,10 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 balance = 2
 
-State 2: <withdraw(1) line 15, col 21 to line 15, col 86 of module withdraw>
+State 2: <withdraw(1) line 15, col 21 to line 15, col 86 of module bank>
 balance = 1
 
-State 3: <withdraw(2) line 15, col 21 to line 15, col 86 of module withdraw>
+State 3: <withdraw(2) line 15, col 21 to line 15, col 86 of module bank>
 balance = -1
 ```
 

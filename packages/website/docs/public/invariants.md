@@ -109,20 +109,62 @@ Error: Check.swift:3:6: exported function 'sample' must return Void or Bool
 
 ## Errors you throw yourself
 
-Not supported yet. The Swift translator reads a small straight-line subset and rejects `throws` at parse time. Saved as `thr.swift`:
+The translator accepts `throws`, `throw`, `try` and `do`/`catch` in actions and private helpers. A throw ends the action. State changes made before the throw stay, as they do in Swift. An uncaught throw does not fail the run by itself; an invariant can reject the state it leaves behind.
+
+Save this as `bank.swift`:
 
 ```swift
-var count: Int = 0
-func increment() throws { if count < 2 { count += 1 } }
+var balance: Int = 2
+
+func withdraw(amount: Int) throws {
+  if amount < 1 || amount > 2 { return }
+  balance -= amount
+  if balance < 0 { throw Error.insufficient }
+}
+
+func noOverdraft() -> Bool { return balance >= 0 }
 ```
 
-Running `.build/debug/tla thr.swift` gives:
+Running `.build/debug/tla bank.swift` fails with status 12 because the second withdrawal throws after subtracting 2:
 
 ```text
-Error: thr.swift:2:18: expected '{', found 'throws'
+Error: Invariant noOverdraft is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+balance = 2
+
+State 2: <withdraw(1) line 15, col 21 to line 15, col 86 of module bank>
+balance = 1
+
+State 3: <withdraw(2) line 15, col 21 to line 15, col 86 of module bank>
+balance = -1
 ```
 
-An action that returns nothing and changes state works today; error handling inside a model does not.
+An `if condition { throw ... }` before any state change acts as a precondition: it disables that action instead of creating a state. Wrap a throwing call in `do`/`catch` to run a handler after it throws. This version catches the helper's throw, sets `caught`, and passes:
+
+```swift
+var balance: Int = 2
+var caught: Bool = false
+
+private func take() throws {
+  throw Error.insufficient
+}
+
+func step() {
+  if !caught {
+    do {
+      try take()
+    } catch {
+      caught = true
+      balance -= 1
+    }
+  }
+}
+
+func safe() -> Bool { return balance >= 0 }
+```
+
+Running `.build/debug/tla catch.swift` reports no error and finds 2 distinct states, including the state where `caught` is `true` and `balance` is 1. Change the invariant to `balance >= 2` and the run fails with that state in the trace.
 
 ## Write the invariant first
 
