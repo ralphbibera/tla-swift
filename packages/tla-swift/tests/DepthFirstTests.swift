@@ -66,6 +66,15 @@ final class DepthFirstTests: XCTestCase {
     XCTAssertFalse(outcome.output.contains("Finished computing initial states"), outcome.output)
   }
 
+  func testConstantPostconditionIsRejected() throws {
+    let outcome = try check(
+      "C == TRUE\nVARIABLE x\nInit == x = 0\nNext == x' = x",
+      config: "INIT Init\nNEXT Next\nPOSTCONDITION C", maxDepth: 4)
+    XCTAssertEqual(outcome.code, Code.configIdMustNotBeConstant, outcome.output)
+    XCTAssertEqual(outcome.exit, 151)
+    XCTAssertTrue(outcome.output.contains("cannot be a constant"), outcome.output)
+  }
+
   func testDeadlockIsDetectedOnceTheLeafIsDeepEnough() throws {
     let outcome = try check(
       "VARIABLE x\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1",

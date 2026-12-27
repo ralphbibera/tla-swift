@@ -129,6 +129,17 @@ final class DepthFirstChecker {
     }
     var postconditionCode = 0
     if levelCode == 0 {
+      do {
+        try specification.resolvePostconditions()
+      } catch let error as ConfigError {
+        reporter.error(error.code, error.parameters)
+        reportSummary()
+        return error.code
+      } catch {
+        reporter.error(Code.general, [Self.describe(error)])
+        reportSummary()
+        return Code.general
+      }
       if let code = checkPostconditions() { postconditionCode = code }
     }
     let possibleCode = checkPossible()
@@ -238,7 +249,6 @@ final class DepthFirstChecker {
   }
 
   private func checkPostconditions() -> Int? {
-    _ = try? specification.resolvePostconditions()
     let session = CheckSession.current
     let savedLevel = session.level
     session.level = 0
