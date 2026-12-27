@@ -451,6 +451,14 @@ final class Checker {
     session.specificationRecord = { [weak self] in self?.specificationValue() ?? .emptyTuple }
     session.checkDeadlock = options.checksDeadlock
     possibleCounts = [Int](repeating: 0, count: specification.possibleChecks.count)
+    for tautology in specification.impliedTemporalFairnessTautologies() {
+      EvaluationError.reporter.warn(
+        Code.liveFormulaAndFairnessTautology,
+        [
+          tautology.name, tautology.location.description,
+          tautology.specName, tautology.specLocation.description,
+        ])
+    }
     do {
       if !specification.impliedTemporals.isEmpty {
         let properties = specification.impliedTemporals.map {

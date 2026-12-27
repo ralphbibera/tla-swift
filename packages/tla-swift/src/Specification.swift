@@ -30,6 +30,35 @@ final class Specification {
   private var symbols: [String: Symbol] = [:]
   var tlcOrder: TlcOrder?
 
+  func impliedTemporalFairnessTautologies() -> [
+    (name: String, location: Location, specName: String, specLocation: Location)
+  ] {
+    guard let specification, !temporals.isEmpty, !impliedTemporals.isEmpty,
+      Set(impliedTemporals.map(\.name)).count == 1
+    else { return [] }
+    func signatures(_ expression: Expression, _ context: Context?) -> [String] {
+      guard let live = try? toLiveExpression(expression, context, self) else { return [] }
+      return liveConjunctSignatures(live).sorted()
+    }
+    let fairness = temporals.flatMap { signatures($0.action.expression, $0.action.context) }.sorted()
+    guard !fairness.isEmpty else { return [] }
+    var grouped: [String: (location: Location, signatures: [String])] = [:]
+    for item in impliedTemporals {
+      let found = signatures(item.action.expression, item.action.context)
+      if var existing = grouped[item.name] {
+        existing.signatures.append(contentsOf: found)
+        grouped[item.name] = existing
+      } else {
+        let location = symbols[item.name]?.location ?? item.action.expression.location
+        grouped[item.name] = (location, found)
+      }
+    }
+    return grouped.compactMap { name, entry in
+      guard entry.signatures.sorted() == fairness else { return nil }
+      return (name, entry.location, specification.name, specification.location)
+    }.sorted { $0.name < $1.name }
+  }
+
   var orderedVariables: [Symbol] {
     let variables = module.variables
     guard variables.count > 1, let tlcOrder else { return variables }
@@ -971,4 +1000,46 @@ private func getConstantDeclarationOrder(_ module: Module) -> [String] {
   return table.values.reversed().compactMap { entry in
     entry.kind == .constant ? entry.name : nil
   }
+}
+
+
+private func liveConjunctSignatures(_ expression: LiveExpr) -> [String] {
+  if case .and(let operands) = expression.kind {
+    return operands.flatMap(liveConjunctSignatures)
+  }
+  return [liveSignature(expression)]
+}
+
+private func liveSignature(_ expression: LiveExpr) -> String {
+  switch expression.kind {
+  case .boolean(let value): return "bool:\(value)"
+  case .state(let expr, _): return "state:\(expressionSignature(expr))"
+  case .enabled(let expr, _): return "enabled:\(expressionSignature(expr))"
+  case .action(let expr, let subscriptExpr, let argumentIds, _, let enabled):
+    return "action:\(expressionSignature(expr))|\(subscriptExpr.map(expressionSignature) ?? "")|\(argumentIds ?? [])|\(enabled.map(liveSignature) ?? "")"
+  case .not(let body): return "not(\(liveSignature(body)))"
+  case .always(let body): return "always(\(liveSignature(body)))"
+  case .eventually(let body): return "eventually(\(liveSignature(body)))"
+  case .next(let body): return "next(\(liveSignature(body)))"
+  case .and(let operands): return "and(" + operands.map(liveSignature).sorted().joined(separator: ",") + ")"
+  case .or(let operands): return "or(" + operands.map(liveSignature).sorted().joined(separator: ",") + ")"
+  }
+}
+
+private func expressionSignature(_ expression: Expression) -> String {
+  var pieces: [String] = [String(describing: expression.operation), expression.text]
+  if !expression.parts.isEmpty {
+    pieces.append("parts:" + expression.parts.map(\.name).joined(separator: ","))
+  }
+  if let symbol = expression.symbol { pieces.append("symbol:\(symbol.name)") }
+  if !expression.fields.isEmpty { pieces.append("fields:" + expression.fields.joined(separator: ",")) }
+  for argument in expression.arguments {
+    pieces.append(expressionSignature(argument))
+  }
+  if let other = expression.other { pieces.append(expressionSignature(other)) }
+  for bound in expression.bounds {
+    pieces.append("bound:" + bound.names.map(\.name).joined(separator: ","))
+    if let domain = bound.domain { pieces.append(expressionSignature(domain)) }
+  }
+  return "(" + pieces.joined(separator: "|") + ")"
 }
