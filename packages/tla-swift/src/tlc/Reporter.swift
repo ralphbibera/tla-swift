@@ -332,16 +332,18 @@ extension Reporter {
 
   static func formatProbability(_ value: Double) -> String {
     if value == 0 { return "0.0" }
+    let magnitude = abs(value)
+    if magnitude < 1e-3 || magnitude >= 1e7 {
+      let parts = String(format: "%.2e", value).lowercased().split(separator: "e")
+      var mantissa = String(parts[0])
+      while mantissa.hasSuffix("0") { mantissa.removeLast() }
+      if mantissa.hasSuffix(".") { mantissa += "0" }
+      return "\(mantissa)E\(Int(parts[1])!)"
+    }
     var text = String(format: "%.2g", value)
     text = text.replacingOccurrences(of: "e", with: "E")
     text = text.replacingOccurrences(of: "E+", with: "E")
-    if !text.contains(".") {
-      if let marker = text.firstIndex(of: "E") {
-        text.insert(contentsOf: ".0", at: marker)
-      } else {
-        text += ".0"
-      }
-    }
+    if !text.contains(".") { text += ".0" }
     return text
   }
 }

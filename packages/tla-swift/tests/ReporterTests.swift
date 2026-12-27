@@ -57,6 +57,13 @@ final class ReporterTests: XCTestCase {
     XCTAssertTrue(output.contains("@!@!@STARTMSG 2000:2 @!@!@\n"))
   }
 
+  func testProbabilityUsesJavaDoubleFormatting() {
+    XCTAssertEqual(Reporter.formatProbability(1.4e-9), "1.4E-9")
+    XCTAssertEqual(Reporter.formatProbability(1.0e-10), "1.0E-10")
+    XCTAssertEqual(Reporter.formatProbability(0.001), "0.001")
+    XCTAssertEqual(Reporter.formatProbability(1.0e-4), "1.0E-4")
+  }
+
   func testSuccessVariantAndUnresolvedPlaceholder() {
     let reporter = Reporter { _ in }
     XCTAssertTrue(reporter.format(Code.success, ["val = 1.0E-5"]).hasSuffix("val = 1.0E-5"))
