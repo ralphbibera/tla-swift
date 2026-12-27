@@ -399,15 +399,14 @@ final class Resolver {
             }
           }
         case .theorem:
-          if let theorem = unit.theorem,
-            let expression = syntaxLowerTheoremExpression(theorem.statement, moduleName)
-          {
+          if let theorem = unit.theorem {
             let location = syntaxLowerLocation(theorem.location, moduleName)
             try checkRecursiveSection(location, "A THEOREM")
+            let expression: Expression
             if theorem.name != nil {
-              try withLabelScope { try resolve(expression) }
+              expression = try withLabelScope { try resolveTheoremStatement(theorem.statement) }
             } else {
-              try resolve(expression)
+              expression = try resolveTheoremStatement(theorem.statement)
             }
             statements.append((expression, location, false))
             if let name = theorem.name {
@@ -575,6 +574,54 @@ final class Resolver {
     }
     scope.symbols[symbol.name] = symbol
     return true
+  }
+
+  private func resolveTheoremStatement(_ statement: SyntaxTheoremStatement) throws -> Expression {
+    switch statement {
+    case .expression(let item):
+      return try resolveExpression(item)
+    case .assumeProve(let assume):
+      return try resolveAssumeProve(assume)
+    }
+  }
+
+  private func resolveAssumeProve(_ assume: SyntaxAssumeProve) throws -> Expression {
+    try withScope {
+      var clauses: [Expression] = []
+      for assumption in assume.assumptions {
+        switch assumption {
+        case .newSymbol(let symbol):
+          let location = syntaxLowerLocation(symbol.location, moduleName)
+          let declared = Symbol(symbol.name, .constant, arity: symbol.arity, at: location)
+          try declare(declared)
+          if let set = symbol.set {
+            let domain = buildSyntaxExpression(set, moduleName)
+            try attempt { try resolve(domain) }
+          }
+          let placeholder = Expression(.name, at: location)
+          placeholder.symbol = declared
+          clauses.append(placeholder)
+        case .expression(let item):
+          let expression = buildSyntaxExpression(item, moduleName)
+          try attempt { try resolve(expression) }
+          clauses.append(expression)
+        case .assumeProve(let nested):
+          clauses.append(try resolveAssumeProve(nested))
+        }
+      }
+      let conclusion = buildSyntaxExpression(assume.conclusion, moduleName)
+      try attempt { try resolve(conclusion) }
+      clauses.append(conclusion)
+      let list = Expression(
+        .conjunctionList, clauses, at: syntaxLowerLocation(assume.location, moduleName))
+      guard let label = assume.label else { return list }
+      let labelLocation = syntaxLowerLocation(label.location, moduleName)
+      let labeled = Expression(.label, [list], at: labelLocation)
+      labeled.text = label.name
+      labeled.parts = [NamePart(name: label.name, arguments: [], location: labelLocation)]
+      if hasLabelScope { try checkLabel(labeled) }
+      return labeled
+    }
   }
 
   private func checkRecursiveSection(_ location: Location, _ type: String) throws {
@@ -1017,18 +1064,6 @@ final class Resolver {
       try inScope
       ?? loader.load(name, at: syntax.module.location, importedIn: moduleName)
     if inScope == nil { dependencies[module.name] = module }
-    for (nestedName, nested) in module.nestedModules
-    where module.ownNestedModules.contains(nestedName) && !module.usedNestedModules.contains(nestedName) {
-      if let existing = try? loader.load(
-        nestedName, at: nested.location ?? .unknown, importedIn: moduleName), existing !== nested
-      {
-        try emit(
-          SemanticError(
-            message:
-              "Multiply-defined module '\(nestedName)': this definition or declaration conflicts \nwith the one at \(existing.location ?? .unknown).",
-            location: nested.location ?? .unknown))
-      }
-    }
     let declarations = module.constants + module.variables
     var given: [String: Expression] = [:]
     for substitution in syntax.substitutions {
@@ -1066,7 +1101,7 @@ final class Resolver {
       } else if let own = scope.find(symbol.name) {
         guard own !== symbol else { continue }
         if symbol.arity == 0 {
-          guard own.arity == 0 else {
+          guard own.arity == 0 || own.kind == .parameter else {
             throw SemanticError(
               message:
                 "Wrong number of arguments (0) given to operator '\(own.name)', \nwhich requires \(own.arity) arguments.",
@@ -1378,6 +1413,16 @@ final class Resolver {
     return info.fixity == .infix ? 2 : 1
   }
 
+  private func effectiveArgument(_ expression: Expression) -> Expression {
+    var current = expression
+    while current.operation == .substitution || current.operation == .letIn
+      || current.operation == .label, let first = current.arguments.first
+    {
+      current = first
+    }
+    return current
+  }
+
   private func resolveName(_ expression: Expression, isOperator: Bool = false) throws {
     let name = expression.parts.map(\.name).joined(separator: "!")
     let canonicalName = Operators.canonical(name)
@@ -1516,13 +1561,14 @@ final class Resolver {
       let converted = asArgument(argument, for: parameter)
       if parameter.arity > 0 {
         let operatorLocation = expression.parts.first?.location ?? expression.location
-        let actualArity = converted.operation == .operatorArgument
-          ? (converted.symbol?.arity ?? 0) : 0
-        let isLambda = converted.operation == .operatorArgument && converted.symbol?.name == "LAMBDA"
-        let hasHigherOrder = converted.symbol?.definition?.parameters.contains {
-          $0.arity > 0
-        } ?? false
-        let isMatching = converted.operation == .operatorArgument
+        let target = effectiveArgument(converted)
+        let actualArity = target.operation == .operatorArgument
+          ? (target.symbol?.arity ?? 0) : 0
+        let isLambda = target.operation == .operatorArgument && target.symbol?.name == "LAMBDA"
+        let hasHigherOrder =
+          target.symbol?.definition?.isTheorem != true
+          && target.symbol?.definition?.parameters.contains { $0.arity > 0 } == true
+        let isMatching = target.operation == .operatorArgument
           && actualArity == parameter.arity
         if !isMatching {
           let isIncompleteInstance = argument.symbol?.definition?.isInstance == true

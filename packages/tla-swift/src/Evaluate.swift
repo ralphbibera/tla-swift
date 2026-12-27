@@ -67,10 +67,55 @@ final class Evaluator {
   }
 
   func bind(_ argument: Expression, _ context: Context?, isCachable: Bool = true) -> Binding {
-    guard argument.operation == .operatorArgument, let symbol = argument.symbol else {
+    guard let target = operatorArgumentTarget(argument) else {
       return .lazy(LazyValue(argument, context, isCachable: isCachable))
     }
-    return lookup(symbol, context) ?? .symbol(symbol)
+    let symbol = target.symbol
+    guard let definition = wrappedOperatorDefinition(symbol, target.wrappers) else {
+      return lookup(symbol, context) ?? .symbol(symbol)
+    }
+    let wrappedSymbol = Symbol(symbol.name, .definition, arity: symbol.arity, at: symbol.location)
+    wrappedSymbol.definition = definition
+    return .symbol(wrappedSymbol)
+  }
+
+  private func wrappedOperatorDefinition(
+    _ symbol: Symbol, _ wrappers: [Expression]
+  ) -> OperatorDefinition? {
+    guard !wrappers.isEmpty, let original = symbol.definition else { return nil }
+    var body = original.body
+    for wrapper in wrappers.reversed() {
+      switch wrapper.operation {
+      case .substitution:
+        let wrapped = Expression(.substitution, [body], at: wrapper.location)
+        wrapped.substitutions = wrapper.substitutions
+        body = wrapped
+      case .letIn:
+        let wrapped = Expression(.letIn, [body], at: wrapper.location)
+        wrapped.definedSymbols = wrapper.definedSymbols
+        body = wrapped
+      default:
+        break
+      }
+    }
+    return OperatorDefinition(
+      name: original.name, parameters: original.parameters, body: body,
+      location: original.location, module: original.module, isLocal: original.isLocal)
+  }
+
+  private func operatorArgumentTarget(_ expression: Expression) -> (
+    symbol: Symbol, wrappers: [Expression]
+  )? {
+    var wrappers: [Expression] = []
+    var current = expression
+    while current.operation == .substitution || current.operation == .letIn
+      || current.operation == .label, let first = current.arguments.first
+    {
+      wrappers.append(current)
+      current = first
+    }
+    guard current.operation == .operatorArgument, let symbol = current.symbol else { return nil }
+    return (symbol, wrappers)
   }
 
   func bindParameters(
@@ -718,13 +763,20 @@ final class Evaluator {
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
     _ control: Control
   ) throws -> Value {
-    guard expression.operation == .operatorArgument, let symbol = expression.symbol else {
+    guard let target = operatorArgumentTarget(expression) else {
       do {
         return try evaluate(expression, context, state, next, control)
       } catch let error as EvaluationError where error.bypassesOverrideWrap {
         dropTrace(expression.location)
         throw error
       }
+    }
+    let symbol = target.symbol
+    if let definition = wrappedOperatorDefinition(symbol, target.wrappers) {
+      return .operation(
+        OperatorValue(
+          definition: definition,
+          closure: Closure(self, definition.body, context, state, next, control)))
     }
     switch lookup(symbol, context) {
     case .value(let value): return value

@@ -184,6 +184,7 @@ extension Subexpressions {
     private var deferredError: (String, Location)?
     var deferredSelectionError: (String, Location)? { deferredError }
     private var resolvedArguments: Set<ObjectIdentifier> = []
+    private var unwrappedSelections: Set<ObjectIdentifier> = []
 
     init(
       reference: Expression,
@@ -609,7 +610,6 @@ extension Subexpressions {
     }
 
     private func operands(_ expression: Expression) -> [Expression]? {
-      if expression.isSelectedSubexpression { return [expression] }
       switch expression.operation {
       case .apply, .and, .or, .conjunctionList, .disjunctionList, .ifThenElse,
         .tuple, .setEnumeration, .record, .setOfRecords, .product,
@@ -650,6 +650,17 @@ extension Subexpressions {
       }
       if case .colon = selector.kind { return nil }
       let range = selector.location
+      if selectedNode.isSelectedSubexpression,
+        !unwrappedSelections.contains(ObjectIdentifier(selectedNode))
+      {
+        guard case .operand(let operandName) = selector.kind,
+          operandIndex(operandName, 1) == 0
+        else {
+          return try report(range, "Nonexistent operand specified by `\(selector.displayName)'.")
+        }
+        unwrappedSelections.insert(ObjectIdentifier(selectedNode))
+        return nil
+      }
       if selectedNode.operation == .label {
         current = selectedNode.arguments[0]
         return try selectOperand(selector)
@@ -809,13 +820,17 @@ extension Subexpressions {
     }
 
     private func operatorArgument(_ operand: Expression, arity: Int) -> Expression {
-      if operand.operation == .operatorArgument { return operand }
+      if operand.operation == .operatorArgument, operand.symbol?.name == "LAMBDA" {
+        return operand
+      }
       let names = (0..<arity).map { index in
         let symbol = Symbol("_a\(index)", .parameter, at: operand.location)
         return symbol
       }
       let application = Expression(.apply, at: operand.location)
-      if operand.operation == .apply, let symbol = operand.symbol {
+      if operand.operation == .apply || operand.operation == .operatorArgument,
+        let symbol = operand.symbol
+      {
         application.symbol = symbol
       } else if operand.operation == .name, let part = operand.parts.first {
         application.operation = .name
@@ -865,12 +880,13 @@ extension Subexpressions {
         _ = try report(location, "Selected operator argument when expression expected.")
         return .failed
       }
-      var body = wrapLets(current)
-      if !substitutions.isEmpty {
+      let base = wrapLets(current)
+      func wrapSubstitutions(_ body: Expression) -> Expression {
+        guard !substitutions.isEmpty else { return body }
         let wrapper = Expression(
           .substitution, [body], at: substitutionLocation ?? location)
         wrapper.substitutions = substitutions
-        body = wrapper
+        return wrapper
       }
       if paramsCount > 0 && argsCount == paramsCount {
         let symbols = params.compactMap { $0.symbol }
@@ -878,8 +894,8 @@ extension Subexpressions {
           let lambdaSymbol = Symbol(
             "LAMBDA", .definition, arity: symbols.count, at: location)
           let lambdaDefinition = OperatorDefinition(
-            name: "LAMBDA", parameters: symbols, body: body, location: location,
-            module: moduleName, isLocal: false)
+            name: "LAMBDA", parameters: symbols, body: wrapSubstitutions(base),
+            location: location, module: moduleName, isLocal: false)
           lambdaDefinition.isSelection = true
           lambdaSymbol.definition = lambdaDefinition
           let application = Expression(.apply, args, at: location)
@@ -890,10 +906,19 @@ extension Subexpressions {
       if paramsCount > 0 && argsCount == 0 {
         let symbols = params.compactMap { $0.symbol }
         if symbols.count == paramsCount {
+          var lambdaParameters = symbols
+          var lambdaBody = base
+          if base.operation == .operatorArgument, base.symbol?.name == "LAMBDA",
+            let inner = base.symbol?.definition
+          {
+            lambdaParameters += inner.parameters
+            lambdaBody = inner.body
+          }
           let lambdaSymbol = Symbol(
-            "LAMBDA", .definition, arity: symbols.count, at: location)
+            "LAMBDA", .definition, arity: lambdaParameters.count, at: location)
           let lambdaDefinition = OperatorDefinition(
-            name: "LAMBDA", parameters: symbols, body: body, location: location,
+            name: "LAMBDA", parameters: lambdaParameters,
+            body: wrapSubstitutions(lambdaBody), location: location,
             module: moduleName, isLocal: false)
           lambdaDefinition.isSelection = true
           lambdaSymbol.definition = lambdaDefinition
@@ -902,7 +927,7 @@ extension Subexpressions {
           return .selected(lambda)
         }
       }
-      return .selected(body)
+      return .selected(wrapSubstitutions(base))
     }
 
     func run() throws -> Outcome {
