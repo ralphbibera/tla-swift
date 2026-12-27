@@ -203,7 +203,10 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
     let operation: Operation = expression.kind == .and ? .and : .or
     guard var result = operands.first else { return make(operation) }
     for operand in operands.dropFirst() {
-      result = make(operation, [result, operand])
+      var prefixLocation = location
+      prefixLocation.endLine = operand.location.endLine
+      prefixLocation.endColumn = operand.location.endColumn
+      result = Expression(operation, [result, operand], at: prefixLocation)
     }
     return result
   case .prime:

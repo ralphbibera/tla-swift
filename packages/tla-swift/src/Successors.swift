@@ -389,6 +389,8 @@ private final class Solver {
     do {
       function = try evaluate(
         formula.arguments[0], context, mode == .initial ? [] : .keepsLazy)
+    } catch let error as EvaluationError {
+      throw error.fingerprinted()
     } catch {
       throw FingerprintFailure(error: error)
     }
@@ -407,6 +409,8 @@ private final class Solver {
       {
         do {
           return try solve(lambda.closure.body, extended, pending)
+        } catch let error as EvaluationError {
+          throw error.fingerprinted()
         } catch {
           throw FingerprintFailure(error: error)
         }
@@ -417,6 +421,8 @@ private final class Solver {
       result = try evaluator.nest(formula.arguments[0].location) {
         try function.apply(argument, control: control)
       }
+    } catch let error as EvaluationError where function.isFunctionLike {
+      throw error.fingerprinted()
     } catch {
       if function.isFunctionLike { throw FingerprintFailure(error: error) }
       throw error
