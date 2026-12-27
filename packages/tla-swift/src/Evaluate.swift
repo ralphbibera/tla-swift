@@ -669,7 +669,7 @@ final class Evaluator {
       return Int64(interval.high) - Int64(interval.low) + 1 > 64
     case .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
       .difference, .bigUnion:
-      return true
+      return (try? domain.isFinite()) == true
     default: return false
     }
   }
