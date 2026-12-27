@@ -308,8 +308,8 @@ final class LambdaFunction {
       } else {
         let lists = try parameterDomains.map { try $0.enumerateNormalized() }
         var arguments: [Value] = []
-        try Value.forEachCombination(lists) {
-          arguments.append(.tuple(TupleValue($0)))
+        try Value.forEachCombination(Array(lists.reversed())) {
+          arguments.append(.tuple(TupleValue(Array($0.reversed()))))
           return true
         }
         result = FunctionValue(

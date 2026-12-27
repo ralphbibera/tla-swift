@@ -110,6 +110,8 @@ extension Value {
   }
 
   private func isEqualSet(to other: Value) throws -> Bool {
+    if case .filtered = self { _ = try convertToCachedSet() }
+    if case .filtered = other { _ = try other.convertToCachedSet() }
     if try isEmptySet() {
       guard other.isEnumerable else { throw try Value.set(try convertToCachedSet()).equalityError(other) }
       _ = try other.convertToCachedSet()
