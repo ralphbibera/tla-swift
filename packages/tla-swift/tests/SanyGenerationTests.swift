@@ -184,6 +184,15 @@ final class SanyGenerationTests: XCTestCase {
     }
   }
 
+  func testWarningOnlyMessagesAreNotReported() {
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let warning = SanyMessage(
+      location: .unknown, text: "Warning text", isWarning: true, code: nil)
+    XCTAssertFalse(reportSanyMessages([warning], reporter))
+    XCTAssertEqual(output, "")
+  }
+
   func testDuplicateSymbolReportsConflict() {
     let (generation, messages) = generation()
     let location = SanyLocation(
