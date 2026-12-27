@@ -212,6 +212,39 @@ private final class AsyncCFGBuilder {
       callee: resolved, arguments: mapped, resultLocal: resultLocal, line: line)
   }
 
+  private func statementsContainAwait(_ statements: [SwiftSourceStatement]) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
+        .assignPath(_, _, _, let value, _, _), .returnExpression(let value, _, _),
+        .throwStatement(let value, _, _), .guardCondition(let value, _, _):
+        if containsAwait(value) { return true }
+      case .asyncLet(_, _, let value, _, _):
+        if containsAwait(value) { return true }
+      case .branch(let condition, let then, let otherwise, _, _),
+        .optionalBranch(_, let condition, let then, let otherwise, _, _):
+        if containsAwait(condition) || statementsContainAwait(then)
+          || statementsContainAwait(otherwise)
+        { return true }
+      case .whileLoop(let condition, let body, _, _):
+        if containsAwait(condition) || statementsContainAwait(body) { return true }
+      case .repeatWhile(let condition, let body, _, _):
+        if containsAwait(condition) || statementsContainAwait(body) { return true }
+      case .forLoop(_, let lower, let upper, _, let body, _, _):
+        if containsAwait(lower) || containsAwait(upper) || statementsContainAwait(body) {
+          return true
+        }
+      case .block(let body):
+        if statementsContainAwait(body) { return true }
+      case .labeledStatement(_, let inner, _, _):
+        if statementsContainAwait([inner]) { return true }
+      default:
+        break
+      }
+    }
+    return false
+  }
+
   func compileSequence(
     _ statements: [SwiftSourceStatement], entry: Int, exit: Int, currentFunction: String
   ) throws {
@@ -389,6 +422,11 @@ private final class AsyncCFGBuilder {
             "await in a loop condition is not supported; bind it to a local first", line: line,
             column: column)
         }
+        if !statementsContainAwait(body) {
+          blocks[current].statements.append(
+            .whileLoop(condition: condition, body: body, line: line, column: column))
+          continue
+        }
         let conditionBlock = newBlock()
         let bodyEntry = newBlock()
         let after = newBlock()
@@ -406,6 +444,11 @@ private final class AsyncCFGBuilder {
           throw SwiftSourceError(
             "await in a loop condition is not supported; bind it to a local first", line: line,
             column: column)
+        }
+        if !statementsContainAwait(body) {
+          blocks[current].statements.append(
+            .repeatWhile(condition: condition, body: body, line: line, column: column))
+          continue
         }
         let bodyEntry = newBlock()
         let conditionBlock = newBlock()
@@ -427,6 +470,13 @@ private final class AsyncCFGBuilder {
           throw SwiftSourceError(
             "await in a for-loop bound is not supported; bind it to a local first", line: line,
             column: column)
+        }
+        if !statementsContainAwait(body) {
+          blocks[current].statements.append(
+            .forLoop(
+              variable: variable, lower: lower, upper: upper, inclusive: inclusive, body: body,
+              line: line, column: column))
+          continue
         }
         let conditionBlock = newBlock()
         let bodyEntry = newBlock()
@@ -1505,6 +1555,45 @@ enum SwiftSourceAsync {
           operator: operation,
           value: rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals), line: line,
           column: column)
+      case .whileLoop(let condition, let body, let line, let column):
+        return .whileLoop(
+          condition: rewriteExpression(
+            condition, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          body: rewriteStatements(
+            body, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          line: line, column: column)
+      case .repeatWhile(let condition, let body, let line, let column):
+        return .repeatWhile(
+          condition: rewriteExpression(
+            condition, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          body: rewriteStatements(
+            body, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          line: line, column: column)
+      case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
+        let column):
+        return .forLoop(
+          variable: variable,
+          lower: rewriteExpression(
+            lower, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          upper: rewriteExpression(
+            upper, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          inclusive: inclusive,
+          body: rewriteStatements(
+            body, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          line: line, column: column)
+      case .branch(let condition, let then, let otherwise, let line, let column):
+        return .branch(
+          condition: rewriteExpression(
+            condition, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          then: rewriteStatements(
+            then, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          otherwise: rewriteStatements(
+            otherwise, locals: locals, frameVar: frameVar, classLocals: classLocals),
+          line: line, column: column)
+      case .block(let body):
+        return .block(
+          rewriteStatements(
+            body, locals: locals, frameVar: frameVar, classLocals: classLocals))
       default:
         return statement
       }
