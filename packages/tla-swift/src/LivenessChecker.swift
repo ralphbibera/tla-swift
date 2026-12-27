@@ -927,6 +927,7 @@ final class LiveLivenessChecker {
     self.getGraphState = getGraphState
     let formula = try liveFormula(properties: properties, temporals: temporals, spec: spec)
     self.solutions = try getLiveSolutions(formula)
+    if self.solutions.isEmpty { throw ConfigError(Code.liveFormulaTautology) }
   }
 
   func findViolation(
