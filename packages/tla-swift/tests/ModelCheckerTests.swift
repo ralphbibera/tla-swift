@@ -1018,4 +1018,69 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertFalse(output.contains("Implied-temporal checking is a tautology."), output)
   }
 
+  func testSemanticFailurePrintsStartingBeforeError() throws {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' ~> []x
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    var options = CheckOptions()
+    options.sourcePath = "/tmp/M.tla"
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next", options: options, reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 150, output)
+    let starting = try XCTUnwrap(output.range(of: "Starting..."))
+    let failed = try XCTUnwrap(output.range(of: "Parsing or semantic analysis failed."))
+    XCTAssertLessThan(starting.lowerBound, failed.lowerBound, output)
+  }
+
+  func testMissingConfigPrintsBanner() throws {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    var tla: URL?
+    for start in [Bundle.main.executableURL, Bundle(for: ModelCheckerTests.self).bundleURL] {
+      var directory = start?.deletingLastPathComponent()
+      while let current = directory {
+        let candidate = current.appendingPathComponent("tla")
+        if FileManager.default.isExecutableFile(atPath: candidate.path) {
+          tla = candidate
+          break
+        }
+        if current.path == "/" { break }
+        directory = current.deletingLastPathComponent()
+      }
+      if tla != nil { break }
+    }
+    let executable = try XCTUnwrap(tla, "built tla executable not found")
+    let directory = NSTemporaryDirectory() + "/tla-missing-config-\(UUID().uuidString)"
+    try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let spec = URL(fileURLWithPath: directory).appendingPathComponent("M.tla")
+    try "---- MODULE M ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\n====\n".write(
+      to: spec, atomically: true, encoding: .utf8)
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = [spec.path]
+    process.currentDirectoryURL = URL(fileURLWithPath: directory)
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = pipe
+    try process.run()
+    let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    XCTAssertEqual(process.terminationStatus, 151, output)
+    XCTAssertTrue(output.contains("TLC2 Version"), output)
+    XCTAssertTrue(output.contains("Running breadth-first search"), output)
+    XCTAssertTrue(output.contains("M.cfg"), output)
+  }
+
 }

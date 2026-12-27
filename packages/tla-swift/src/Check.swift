@@ -2617,6 +2617,7 @@ public enum ModelChecker {
                 "Warning treated as error: \(warning.location.description)\n\(warning.message)")
             }
           }
+          reporter.report(Code.starting)
           reporter.error(Code.parsingFailed)
           return 150
         }
@@ -2679,6 +2680,7 @@ public enum ModelChecker {
           writeErrors(errors)
           if initialErrors.count != errors.count { writeErrors(errors) }
         }
+        reporter.report(Code.starting)
         reporter.error(Code.parsingFailed)
         return 150
       }

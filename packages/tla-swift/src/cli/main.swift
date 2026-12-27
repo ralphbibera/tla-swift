@@ -796,24 +796,29 @@ private func checkTLAFile(
   guard let source = readText(module) else {
     return reportFailure("Cannot read module \(module.path)", status: 150)
   }
+  func reportMissingConfig(_ path: String) -> Int32 {
+    reporter.printWelcome()
+    reporter.printStartupBanner(options)
+    return ModelChecker.reportConfigReadError(path, reporter)
+  }
   let configuration: String
   if let configPath = parsed.configPath {
     if configPath.hasSuffix(".tla") {
       guard let embedded = readText(URL(fileURLWithPath: configPath)) else {
-        return ModelChecker.reportConfigReadError(configPath, reporter)
+        return reportMissingConfig(configPath)
       }
       configuration = EmbeddedConfig.extract(source: embedded, name: base.lastPathComponent)
     } else {
       let name = configPath.hasSuffix(".cfg") ? configPath : configPath + ".cfg"
       guard let text = readText(URL(fileURLWithPath: name)) else {
-        return ModelChecker.reportConfigReadError(name, reporter)
+        return reportMissingConfig(name)
       }
       configuration = text
     }
   } else {
     let name = base.lastPathComponent + ".cfg"
     guard let text = readText(URL(fileURLWithPath: name)) else {
-      return ModelChecker.reportConfigReadError(name, reporter)
+      return reportMissingConfig(name)
     }
     configuration = text
   }

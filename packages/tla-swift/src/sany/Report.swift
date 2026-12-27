@@ -35,6 +35,7 @@ func reportSanyMessages(
         reporter.line("\(formatSanyMessage(error))\n\n")
       }
     }
+    reporter.report(Code.starting)
     reporter.error(Code.parsingFailed)
     return true
   }

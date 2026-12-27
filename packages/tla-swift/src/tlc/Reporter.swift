@@ -406,7 +406,7 @@ extension Reporter {
     return "\(system) \(release) \(machine), Swift \(swiftCompilerVersion()) \(bits)bit"
   }
 
-  func printStartupBanner(_ options: CheckOptions) {
+  public func printStartupBanner(_ options: CheckOptions) {
     let cores = ProcessInfo.processInfo.activeProcessorCount
     let heap = ProcessInfo.processInfo.physicalMemory / (1024 * 1024)
     let workers = options.workers
