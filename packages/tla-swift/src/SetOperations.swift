@@ -295,7 +295,7 @@ final class FilteredSet {
     self.expression = expression
   }
 
-  func accepts(_ element: Value) throws -> Bool {
+  func accepts(_ element: Value, isMember: Bool = false) throws -> Bool {
     if let expression {
       closure.evaluator.coverage?.charge(expression, 2)
     }
@@ -314,7 +314,7 @@ final class FilteredSet {
     }
     guard case .bool(let isAccepted) = try closure.evaluate(in: context) else {
       throw EvaluationError(
-        "Evaluating predicate \(closure.body.location) yielded non-Boolean value.")
+        "\(isMember ? "The evaluation of predicate" : "Evaluating predicate") \(closure.body.location) yielded non-Boolean value.")
     }
     return isAccepted
   }
@@ -807,7 +807,7 @@ extension Value {
     case .kSubset(let set): return try set.contains(element)
     case .filtered(let set):
       if let cache = set.cache { return try cache.contains(element) }
-      return try set.base.contains(element) && set.accepts(element)
+      return try set.base.contains(element) && set.accepts(element, isMember: true)
     case .union(let pair): return try pair.left.contains(element) || pair.right.contains(element)
     case .intersection(let pair):
       return try pair.left.contains(element) && pair.right.contains(element)
