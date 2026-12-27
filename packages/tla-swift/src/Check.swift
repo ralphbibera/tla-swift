@@ -2374,7 +2374,15 @@ public enum ModelChecker {
         })
       {
         let generated = generateSanySpecification(parsed)
-        if reportSanyMessages(generated.messages, reporter) { return 150 }
+        var messages = generated.messages
+        if messages.allSatisfy(\.isWarning) {
+          let levelCheck = LevelCheck()
+          for module in generated.modules {
+            _ = checkModuleLevels(module, levelCheck)
+          }
+          messages.append(contentsOf: levelCheck.messages)
+        }
+        if reportSanyMessages(messages, reporter) { return 150 }
       }
       let loaderRead: (String) -> String? = { module in
         loadSource(module) ?? StandardModules.read(module)
