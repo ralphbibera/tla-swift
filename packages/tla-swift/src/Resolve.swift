@@ -427,6 +427,52 @@ final class Resolver {
           } else if let lowered = syntaxLowerUnit(unit, moduleName) {
             try resolve(lowered, in: module)
           }
+        case .assumption:
+          if let assumption = unit.assumption {
+            let location = syntaxLowerLocation(assumption.location, moduleName)
+            try checkRecursiveSection(location, "An ASSUME")
+            let expression = syntaxLowerExpression(assumption.expression, moduleName)
+            if assumption.name != nil {
+              try withLabelScope { try resolve(expression) }
+            } else {
+              try resolve(expression)
+            }
+            statements.append((expression, location, true))
+            module.assumptions.append((assumption.name, expression, assumption.isAxiom))
+            if let name = assumption.name {
+              let identifier = Identifier(name: name, location: location)
+              try declareNamed(identifier, expression, location)
+              if let symbol = scope.symbols[name],
+                !module.definitions.contains(where: { $0 === symbol })
+              {
+                module.definitions.append(symbol)
+              }
+            }
+          }
+        case .theorem:
+          if let theorem = unit.theorem, case .expression(let item) = theorem.statement {
+            let location = syntaxLowerLocation(theorem.location, moduleName)
+            try checkRecursiveSection(location, "A THEOREM")
+            let expression = syntaxLowerExpression(item, moduleName)
+            if theorem.name != nil {
+              try withLabelScope { try resolve(expression) }
+            } else {
+              try resolve(expression)
+            }
+            statements.append((expression, location, false))
+            if let name = theorem.name {
+              let identifier = Identifier(name: name, location: location)
+              try declareNamed(identifier, expression, location)
+              if let symbol = scope.symbols[name] {
+                if !module.theorems.contains(where: { $0.symbol === symbol }) {
+                  module.theorems.append((name, symbol))
+                }
+                if !module.definitions.contains(where: { $0 === symbol }) {
+                  module.definitions.append(symbol)
+                }
+              }
+            }
+          }
         default:
           if let lowered = syntaxLowerUnit(unit, moduleName) {
             try resolve(lowered, in: module)
@@ -1108,7 +1154,7 @@ final class Resolver {
           Operators.canonical(syntax.name), .parameter,
           at: syntaxLowerLocation(syntax.location, moduleName))
         scope.symbols[own.name] = own
-        try resolve(function)
+        try withLabelScope { try resolve(function) }
         try validateValueContexts(function)
         if uses(own, in: body) {
           function.operation = .recursiveFunction
@@ -1119,7 +1165,7 @@ final class Resolver {
           location: syntaxLowerLocation(syntax.location, moduleName), module: moduleName,
           isLocal: syntax.isLocal)
       }
-      try resolve(body)
+      try withLabelScope { try resolve(body) }
       try validateValueContexts(body)
       return OperatorDefinition(
         name: Operators.canonical(syntax.name), parameters: parameters, body: body,
