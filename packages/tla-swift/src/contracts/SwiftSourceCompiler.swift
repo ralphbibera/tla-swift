@@ -1073,6 +1073,11 @@ public enum SwiftSourceCompiler {
               "the order of a Set is not defined; collect the elements into an array first",
               line: function.line, column: function.column)
           }
+          if function.returnType != .bool,
+            error.message.contains("single return expression")
+          {
+            continue
+          }
           throw error
         }
         let actualType = try expressionType(
@@ -2364,15 +2369,49 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError(
         "throw inside a loop is not supported yet", line: line, column: column)
     }
-    var carried: [SwiftLoopCarriedVariable] = []
+    var referenced = Set<String>()
+    referenced.formUnion(termination.contract().references)
+    referenced.formUnion(nextIndex.contract().references)
     for name in stateNames {
+      let initial = SwiftSourceExpr.variable(stateParameters[name]!)
+      if bodyEnvironment.state[name]! != initial {
+        referenced.formUnion(bodyEnvironment.state[name]!.contract().references)
+      }
+    }
+    for name in localNames {
+      let initial = SwiftSourceExpr.variable(localParameters[name]!)
+      if bodyEnvironment.locals[name]! != initial {
+        referenced.formUnion(bodyEnvironment.locals[name]!.contract().references)
+      }
+    }
+    if let exitName = environment.controlFlowExit {
+      referenced.insert(localParameters[exitName] ?? exitName)
+    }
+    func carriedStateNames() -> [String] {
+      stateNames.filter { name in
+        let initial = SwiftSourceExpr.variable(stateParameters[name]!)
+        return bodyEnvironment.state[name]! != initial
+          || referenced.contains(stateParameters[name]!)
+      }
+    }
+    func carriedLocalNames() -> [String] {
+      localNames.filter { name in
+        let initial = SwiftSourceExpr.variable(localParameters[name]!)
+        return bodyEnvironment.locals[name]! != initial
+          || referenced.contains(localParameters[name]!)
+      }
+    }
+    let selectedStateNames = carriedStateNames()
+    let selectedLocalNames = carriedLocalNames()
+    var carried: [SwiftLoopCarriedVariable] = []
+    for name in selectedStateNames {
       let parameter = stateParameters[name]!
       let finalValue = bodyEnvironment.state[name]!
       carried.append(
         SwiftLoopCarriedVariable(
           name: name, parameter: parameter, next: finalValue.contract()))
     }
-    for name in localNames {
+    for name in selectedLocalNames {
       let parameter = localParameters[name]!
       let finalValue = bodyEnvironment.locals[name]!
       carried.append(
@@ -2405,8 +2444,8 @@ public enum SwiftSourceCompiler {
     environment.loopBuilder.add(definition.rendered())
     var initialArgumentList =
       [initialIndex.contract().tlaText]
-      + stateNames.map { environment.state[$0]!.contract().tlaText }
-      + localNames.map { environment.locals[$0]!.contract().tlaText }
+      + selectedStateNames.map { environment.state[$0]!.contract().tlaText }
+      + selectedLocalNames.map { environment.locals[$0]!.contract().tlaText }
     if syntheticDummy { initialArgumentList.append("0") }
     let initialArguments = initialArgumentList
     let call = "\(loopName)(\(initialArguments.joined(separator: ", ")))"
@@ -4224,22 +4263,6 @@ public enum SwiftSourceCompiler {
           "cannot infer the type of nil; declare an optional type", line: line, column: column)
       }
       return expected
-    case .choose(let condition, let then, let otherwise):
-      let _ = try expressionType(
-        condition, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
-        line: line, column: column, enums: enums, structs: structs, expected: .bool)
-      let thenType = try expressionType(
-        then, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
-        line: line, column: column, enums: enums, structs: structs)
-      let otherwiseType = try expressionType(
-        otherwise, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
-        line: line, column: column, enums: enums, structs: structs)
-      guard thenType == otherwiseType else {
-        throw SwiftSourceError(
-          "conditional expression has mismatched types \(thenType.name) and \(otherwiseType.name)",
-          line: line, column: column)
-      }
-      return thenType
     case .modelValue(let name):
       if let dot = name.lastIndex(of: ".") {
         let field = String(name[name.index(after: dot)...])

@@ -2950,6 +2950,38 @@ final class SwiftSourceTests: XCTestCase {
     }
   }
 
+  func testHelperWithLocalLoopReturnsValue() throws {
+    let source = """
+      func countToThree(_ a: Int) -> Int {
+        var i = a
+        while i < 3 { i += 1 }
+        return i
+      }
+      var x: Int = 0
+      func step() {
+        if x == 0 { x = countToThree(0) }
+      }
+      /// @always
+      func ok() -> Bool { return x == 0 || x == 3 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "HelperWhile")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testOptionalAssignmentInfersNilBranch() throws {
+    let source = """
+      var value: Int? = nil
+      func step(_ n: Int) {
+        if n <= 0 || value != nil { return }
+        value = n > 0 ? n : nil
+      }
+      /// @always
+      func ok() -> Bool { return value == nil || value! >= 1 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OptionalBranch")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   func testValueHelperWithLoopAndEarlyReturn() throws {
     let source = """
       final class Leaderboard {

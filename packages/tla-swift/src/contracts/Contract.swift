@@ -953,7 +953,14 @@ public struct Contract {
         action.parameters.isEmpty
         ? action.name
         : "\(action.name)(\(action.parameters.map(\.name).joined(separator: ", ")))"
-      sections.append("\(signature) == " + terms.joined(separator: and))
+      let hoisted = hoistLoopCalls(in: terms, declared: declared)
+      if hoisted.bindings.isEmpty {
+        sections.append("\(signature) == " + terms.joined(separator: and))
+      } else {
+        sections.append(
+          "\(signature) == LET " + hoisted.bindings.joined(separator: "\n      ")
+            + "\n    IN " + hoisted.terms.joined(separator: and))
+      }
       if !action.parameters.isEmpty {
         var stepName = "\(action.name)Step"
         var suffix = 2
@@ -1164,4 +1171,56 @@ public struct Contract {
     }
     return status
   }
+}
+
+
+private func hoistLoopCalls(
+  in terms: [String], declared: Set<String>
+) -> (bindings: [String], terms: [String]) {
+  var calls: [String] = []
+  for term in terms {
+    var search = term.startIndex
+    while let range = term.range(of: "SwiftLoop", range: search..<term.endIndex) {
+      var cursor = range.upperBound
+      while cursor < term.endIndex, term[cursor].isNumber {
+        cursor = term.index(after: cursor)
+      }
+      guard cursor > range.upperBound, cursor < term.endIndex, term[cursor] == "(" else {
+        search = range.upperBound
+        continue
+      }
+      var depth = 0
+      var index = cursor
+      var end = term.endIndex
+      while index < term.endIndex {
+        let character = term[index]
+        if character == "(" { depth += 1 }
+        if character == ")" {
+          depth -= 1
+          if depth == 0 {
+            end = term.index(after: index)
+            break
+          }
+        }
+        index = term.index(after: index)
+      }
+      let call = String(term[range.lowerBound..<end])
+      if !calls.contains(call) { calls.append(call) }
+      search = end
+    }
+  }
+  guard !calls.isEmpty else { return ([], terms) }
+  var bindings: [String] = []
+  var rewritten = terms
+  for (offset, call) in calls.enumerated() {
+    var name = "SwiftLoopCall\(offset + 1)"
+    var suffix = 2
+    while declared.contains(name) {
+      name = "SwiftLoopCall\(offset + 1)_\(suffix)"
+      suffix += 1
+    }
+    bindings.append("\(name) == \(call)")
+    rewritten = rewritten.map { $0.replacingOccurrences(of: call, with: name) }
+  }
+  return (bindings, rewritten)
 }

@@ -58,7 +58,7 @@ struct SwiftLoopDefinition {
     if let turnLimit {
       let failure =
         "Assert(FALSE, \"loop at \(turnLimit.source):\(turnLimit.line) did not end after \(turnLimit.turns) turns\")"
-      let chunk = 4
+      let chunk = 8
       func stepName(_ step: Int, _ variable: SwiftLoopCarriedVariable) -> String {
         step == 0 ? variable.parameter : "\(variable.parameter)_swiftStep\(step)"
       }
