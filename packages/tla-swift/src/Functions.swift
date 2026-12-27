@@ -275,6 +275,14 @@ final class LambdaFunction {
 
   /// Evaluates the function at every argument once and keeps the result.
   func convert() throws -> FunctionValue {
+    do {
+      return try convertBody()
+    } catch let error as EvaluationError {
+      throw error.fingerprinted()
+    }
+  }
+
+  private func convertBody() throws -> FunctionValue {
     if let converted { return converted }
     let result: FunctionValue
     if parameterCount == 1, case .interval(let interval) = domains[0] {

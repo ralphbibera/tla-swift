@@ -1012,6 +1012,28 @@ final class Checker {
       reportSummary()
       return Code.nestedExpression
     }
+    if let evaluation = error as? EvaluationError, evaluation.isFingerprint {
+      if let state = failedInitialState, !evaluation.isFromModule {
+        reporter.error(Code.initialState, [Self.describe(evaluation), describe(state)])
+      } else if evaluation.isFromModule {
+        reporter.error(Code.general)
+        reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+      } else {
+        reporter.error(Code.general, [Self.describe(evaluation)])
+      }
+      evaluator.isTracing = true
+      var reason = Self.describe(evaluation)
+      do {
+        try findInitialStates(forcesChecks: true)
+      } catch let retraced as EvaluationError {
+        reason = retraced.message
+      } catch {}
+      reportFingerprintTrace(reason, sources: evaluation.fingerprintSources)
+      evaluator.isTracing = false
+      generatedCount = 0
+      reportSummary()
+      return Code.fingerprintException
+    }
     if let fingerprint = error as? FingerprintFailure {
       let underlying = fingerprint.error
       if let evaluation = underlying as? EvaluationError, evaluation.isFromModule {
@@ -1315,7 +1337,11 @@ final class Checker {
   }
 
   private func failToExpand(_ index: Int, _ successor: (State, Action)?, _ error: Error) throws {
-    if let fingerprint = error as? FingerprintFailure {
+    let fingerprint =
+      error as? FingerprintFailure
+      ?? ((error as? EvaluationError)?.isFingerprint == true
+        ? FingerprintFailure(error: error) : nil)
+    if let fingerprint {
       try reportFingerprintFailure(fingerprint.error, index: index, then: successor)
     }
     guard let error = error as? EvaluationError else {
@@ -1342,7 +1368,9 @@ final class Checker {
     if !specification.postconditions.isEmpty {
       _ = checkPostconditions()
     }
-    try retrace(index, fallback: error.isFromModule ? error.code : Code.general)
+    try retrace(
+      index, fallback: error.isFromModule ? error.code : Code.general,
+      nextPhase: true)
   }
 
   private func reportFingerprintFailure(
@@ -1351,6 +1379,18 @@ final class Checker {
     let evaluation = error as? EvaluationError
     if let evaluation, evaluation.isFromModule {
       reporter.error(evaluation.code, evaluation.parameters ?? [])
+    } else if let evaluation, evaluation.isFingerprint {
+      reporter.error(
+        Code.general,
+        [
+          """
+          TLC threw an unexpected exception.
+          This was probably caused by an error in the spec or model.
+          See the User Output or TLC Console for clues to what happened.
+          The exception was a java.lang.RuntimeException
+          : \(evaluation.message)
+          """
+        ])
     } else {
       reporter.error(Code.general, [Self.describe(error)])
     }
@@ -1361,16 +1401,20 @@ final class Checker {
       try expand(index, isRepeat: true) { _ in }
     } catch let retraced as EvaluationError {
       reason = retraced.message
+    } catch let failure as FingerprintFailure {
+      if let retraced = failure.error as? EvaluationError { reason = retraced.message }
     } catch {}
-    reportFingerprintTrace(reason)
+    reportFingerprintTrace(reason, sources: evaluation?.fingerprintSources ?? [])
     evaluator.isTracing = false
     throw Stop(code: Code.fingerprintException)
   }
 
-  private func reportFingerprintTrace(_ reason: String) {
+  private func reportFingerprintTrace(_ reason: String, sources: [Location] = []) {
     var previous: Location?
     var lines: [String] = []
-    for location in evaluator.trace where location != previous {
+    var locations = evaluator.trace
+    locations.append(contentsOf: sources)
+    for location in locations where location != previous {
       lines.append("\(lines.count). \(location.stackDescription)\n")
       previous = location
     }
@@ -1380,13 +1424,16 @@ final class Checker {
   }
 
   /// Expands a state again to report the expressions around its error.
-  private func retrace(_ index: Int, fallback: Int) throws -> Never {
+  private func retrace(_ index: Int, fallback: Int, nextPhase: Bool = false) throws -> Never {
     evaluator.isTracing = true
     defer { evaluator.isTracing = false }
     do {
       try expand(index, isRepeat: true) { _ in }
     } catch let error as EvaluationError {
       reportTrace()
+      if nextPhase, error.isFromModule, error.code == Code.moduleCompareValue {
+        throw Stop(code: Code.general)
+      }
       throw Stop(
         code: error.isCodedEvaluator
           ? Code.nestedExpression : error.isFromModule ? error.code : Code.nestedExpression)

@@ -866,7 +866,11 @@ final class Evaluator {
           "Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n\(location)"
         )
       }
-      return .bool(try left.isSubset(of: right))
+      do {
+        return .bool(try left.isSubset(of: right))
+      } catch let error as EvaluationError where !error.isFromModule {
+        throw error.fingerprinted([expression.arguments[0].location])
+      }
     case .isIn, .isNotIn:
       let element = try value(0)
       return .bool(try value(1).contains(element) == (expression.operation == .isIn))

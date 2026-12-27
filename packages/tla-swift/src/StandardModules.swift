@@ -633,7 +633,11 @@ enum StandardModules {
       return arguments[1]
     },
     "PrintT": value("PrintT", 1) { arguments in
-      try arguments[0].forceForFormatting()
+      do {
+        try arguments[0].forceForFormatting()
+      } catch let error as EvaluationError {
+        throw error.fingerprinted()
+      }
       CheckSession.current.line(arguments[0].printed)
       return .bool(true)
     },
@@ -826,6 +830,8 @@ extension Value {
       try function.normalize()
     case .lambda(let lambda):
       for domain in lambda.domains { try domain.validateEnumerableForFormatting() }
+      let function = try lambda.convert()
+      for value in function.values { try value.forceForFormatting() }
     default: break
     }
   }

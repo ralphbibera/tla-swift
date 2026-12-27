@@ -351,6 +351,10 @@ struct EvaluationError: Error {
   let isFromModule: Bool
   /// Whether TLC reports a coded evaluator exception rather than a module error.
   let isCodedEvaluator: Bool
+  /// Whether TLC attributes the error to fingerprinting a state value.
+  var isFingerprint = false
+  /// The source locations of values that TLC lists after the evaluation trace.
+  var fingerprintSources: [Location] = []
 
   /// The reporter that formats messages nested in other messages.
   static var reporter: Reporter { CheckSession.current.reporter }
@@ -384,6 +388,13 @@ struct EvaluationError: Error {
 
   static func module(_ code: Int, _ parameters: String...) -> EvaluationError {
     EvaluationError(code, parameters, isFromModule: true)
+  }
+
+  func fingerprinted(_ sources: [Location] = []) -> EvaluationError {
+    var copy = self
+    copy.isFingerprint = true
+    copy.fingerprintSources.append(contentsOf: sources)
+    return copy
   }
 }
 
