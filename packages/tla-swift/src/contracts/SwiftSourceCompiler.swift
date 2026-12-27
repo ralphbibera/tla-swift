@@ -7633,6 +7633,7 @@ public enum SwiftSourceCompiler {
 
   private static let listLimit = 1_000_000
   private static let countCap = 1_000_000_000
+  private static let stringDomainValues = ["", "a", "b"]
   private static let numberRungs = ["-3..3", "-1..1", "0..1"]
   private static let arrayLengthRungs = [3, 2, 1]
 
@@ -7665,8 +7666,7 @@ public enum SwiftSourceCompiler {
     case .int:
       return [7, 3, 2][rung]
     case .string:
-      let literals = stringLiterals(in: program)
-      return literals.isEmpty ? 3 : literals.count
+      return 3
     case .optional(let inner):
       guard let count = valueCount(of: inner, in: program, rung: rung) else { return nil }
       return cappedSum(count, 1)
@@ -7830,129 +7830,6 @@ public enum SwiftSourceCompiler {
     return result
   }
 
-  private static func stringLiterals(in program: SwiftSourceProgram) -> Set<String> {
-    var found = Set<String>()
-    func expression(_ value: SwiftSourceExpr) {
-      switch value {
-      case .string(let text): found.insert(text)
-      case .not(let inner), .negate(let inner): expression(inner)
-      case .binary(_, let lhs, let rhs):
-        expression(lhs)
-        expression(rhs)
-      case .choose(let condition, let then, let otherwise):
-        expression(condition)
-        expression(then)
-        expression(otherwise)
-      case .call(_, let arguments), .enumCaseValue(_, _, let arguments):
-        for argument in arguments { expression(argument.value) }
-      case .member(let base, _), .enumTag(let base), .enumPayload(let base, _, _),
-        .collectionCount(let base, _), .collectionIsEmpty(let base, _), .arrayHead(let base),
-        .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base),
-        .setConversion(let base, _), .dictionaryKeys(let base), .dictionaryValues(let base):
-        expression(base)
-      case .methodCall(let base, _, let arguments):
-        expression(base)
-        for argument in arguments { expression(argument.value) }
-      case .tuple(let elements), .collectionLiteral(let elements), .arrayLiteral(let elements),
-        .setLiteral(let elements):
-        for element in elements { expression(element) }
-      case .record(let fields):
-        for field in fields { expression(field.value) }
-      case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
-        for entry in entries {
-          expression(entry.key)
-          expression(entry.value)
-        }
-      case .update(let base, _, let value):
-        expression(base)
-        expression(value)
-      case .closure(_, let body): expression(body)
-      case .collectionClosure(_, let base, let initial, _, _, let body):
-        expression(base)
-        if let initial { expression(initial) }
-        expression(body)
-      case .subscriptAccess(let base, let index):
-        expression(base)
-        expression(index)
-      case .arrayAppend(let base, let value), .setInsert(let base, let value),
-        .setRemove(let base, let value), .arrayContains(let base, let value),
-        .setContains(let base, let value):
-        expression(base)
-        expression(value)
-      case .arrayInsertAt(let base, let index, let value):
-        expression(base)
-        expression(index)
-        expression(value)
-      case .arrayRemoveAt(let base, let index):
-        expression(base)
-        expression(index)
-      case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
-        .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
-        expression(base)
-        expression(value)
-      case .stringLength(let base): expression(base)
-      case .arrayUpdate(let base, let index, let value),
-        .dictionaryUpdate(let base, let index, let value):
-        expression(base)
-        expression(index)
-        expression(value)
-      default:
-        break
-      }
-    }
-    func statements(_ list: [SwiftSourceStatement]) {
-      for statement in list {
-        switch statement {
-        case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
-          .assignPath(_, _, _, let value, _, _), .assignSubscript(_, _, _, let value, _, _),
-          .returnExpression(let value, _, _), .throwStatement(let value, _, _):
-          expression(value)
-        case .assignSubscript(_, let index, _, _, _, _):
-          expression(index)
-        case .methodStatement(_, _, let arguments, _, _),
-          .fieldMethodStatement(_, _, _, let arguments, _, _), .call(_, let arguments, _, _):
-          for argument in arguments { expression(argument.value) }
-        case .branch(let condition, let then, let otherwise, _, _),
-          .optionalBranch(_, let condition, let then, let otherwise, _, _),
-          .caseBranch(_, let condition, let then, let otherwise, _, _):
-          expression(condition)
-          statements(then)
-          statements(otherwise)
-        case .guardCondition(let condition, _, _), .guardOptionalBind(_, let condition, _, _),
-          .guardCase(_, let condition, _, _):
-          expression(condition)
-        case .switchStatement(let value, let cases, _, _):
-          expression(value)
-          for entry in cases { statements(entry.body) }
-        case .block(let body): statements(body)
-        case .forLoop(_, let lower, let upper, _, let body, _, _):
-          expression(lower)
-          expression(upper)
-          statements(body)
-        case .forEachLoop(_, let collection, let body, _, _):
-          expression(collection)
-          statements(body)
-        case .forEachCollection(_, _, let body, _, _): statements(body)
-        case .whileLoop(let condition, let body, _, _):
-          expression(condition)
-          statements(body)
-        case .tryCatch(let tryBody, let catchBody, _, _):
-          statements(tryBody)
-          statements(catchBody)
-        default: break
-        }
-      }
-    }
-    for variable in program.variables { if let initial = variable.initial { expression(initial) } }
-    for function in program.functions { statements(function.body) }
-    for declaration in program.classes {
-      for field in declaration.fields { if let initial = field.initial { expression(initial) } }
-      for method in declaration.methods { statements(method.body) }
-    }
-    for declaration in program.extensions.values.flatMap({ $0 }) { statements(declaration.body) }
-    return found
-  }
-
   private static func programContainsLoggingCall(_ program: SwiftSourceProgram) -> Bool {
     func expression(_ value: SwiftSourceExpr) -> Bool {
       switch value {
@@ -8114,9 +7991,7 @@ public enum SwiftSourceCompiler {
     case .int:
       return numberRungs[rung]
     case .string:
-      let literals = stringLiterals(in: program)
-      let values = literals.isEmpty ? ["", "a", "b"] : literals.sorted()
-      return "{" + values.map { ContractExpression(stringLiteral: $0).tlaText }.joined(separator: ", ") + "}"
+      return "{" + stringDomainValues.map { ContractExpression(stringLiteral: $0).tlaText }.joined(separator: ", ") + "}"
     case .function:
       throw SwiftSourceError(
         "function type \(type.name) is not a finite state domain", line: line, column: column)

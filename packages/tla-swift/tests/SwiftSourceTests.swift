@@ -2228,6 +2228,17 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
   }
 
+  func testUnboundedStringLabelCanBreakInvariant() throws {
+    let source = """
+      var label: String = "none"
+      func finish(_ s: String) { label = s }
+      @invariant func known() -> Bool { return label == "none" || label == "ok" }
+      """
+    let (_, status, transcript, _) = try check(source, module: "KnownLabel")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant known is violated."), transcript)
+  }
+
   func testOrdinarySetAndDictionaryProblem() throws {
     let source = """
       var names: Set<String> = []
@@ -2242,7 +2253,7 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("a |-> 3"), transcript)
   }
 
-  func testNoisyLinesAreIgnoredAndStringBoundsComeFromLiterals() throws {
+  func testNoisyLinesAreIgnoredAndStringDomainIsBounded() throws {
     let source = """
       import Foundation
       struct S {
@@ -2275,7 +2286,7 @@ final class SwiftSourceTests: XCTestCase {
     let output = try contract.translate()
     XCTAssertTrue(contract.notes.contains("TLA-swift ignores print and logging calls"), contract.notes.description)
     XCTAssertTrue(
-      output.module.contains("name \\in {\"ada\", \"bump\"}"), output.module)
+      output.module.contains("name \\in {\"\", \"a\", \"b\"}"), output.module)
     XCTAssertTrue(output.module.contains("box' = [box EXCEPT !.count"), output.module)
   }
 
