@@ -872,6 +872,19 @@ final class ModelCheckerTests: XCTestCase {
     }
   }
 
+  func testLivenessActionUnderViewFindsViolation() {
+    let output = check(
+      """
+      Next == x' = (x + 1) % 2
+      Spec == x = 0 /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == <>[](LET a == x' # 0 IN a)
+      MutationView == 0
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\nVIEW MutationView",
+      status: 13)
+    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+  }
+
   func testLivenessLateExpansionWithMultipleActionSuccessors() {
     let output = check(
       """

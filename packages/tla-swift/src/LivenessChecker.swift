@@ -140,6 +140,20 @@ private final class LiveEvaluationCache {
   }
 }
 
+private struct LiveSuccessor {
+  let index: Int
+  let state: State
+}
+
+private func liveSameState(_ left: State, _ right: State) -> Bool {
+  guard left.values.count == right.values.count else { return false }
+  for (first, second) in zip(left.values, right.values) {
+    guard let first, let second else { return false }
+    guard let equal = try? first.isEqual(to: second), equal else { return false }
+  }
+  return true
+}
+
 private final class LiveBehavior {
   let solution: LiveSolution
   let writer: LivenessWriter?
@@ -381,9 +395,8 @@ private final class LiveGraphBuilder {
   var fingerprints: [UInt64] = []
   var levels: [Int] = []
   var transitions: [[LiveStep]] = []
-  var successorSet: [[Int]] = []
+  var successorSet: [[LiveSuccessor]] = []
   var behaviors: [LiveBehavior]
-  private var realStates: [Int: [Int: State]] = [:]
   let getGraphState: ((State, Int, UInt64) -> GraphState)?
   let cache: LiveEvaluationCache
 
@@ -411,21 +424,26 @@ private final class LiveGraphBuilder {
     self.transitions = transitions
   }
 
-  private func computeSuccessorSet(_ index: Int) -> [Int] {
-    var raw: [Int] = []
-    if index < transitions.count {
-      for step in transitions[index] where step.action != nil && step.state != index {
-        if !raw.contains(step.state) { raw.append(step.state) }
-      }
-    }
-    var map: [Int: State] = [:]
+  private func computeSuccessorSet(_ index: Int) -> [LiveSuccessor] {
+    var raw: [LiveSuccessor] = []
     if index < transitions.count {
       for step in transitions[index] where step.action != nil {
-        if map[step.state] == nil, let next = step.nextState { map[step.state] = next }
+        let candidate = LiveSuccessor(
+          index: step.state, state: step.nextState ?? states[step.state])
+        if !raw.contains(where: {
+          $0.index == candidate.index && liveSameState($0.state, candidate.state)
+        }) {
+          raw.append(candidate)
+        }
       }
     }
-    realStates[index] = map
-    return LiveGraphBuilder.hashOrderedSuccessors(index, raw, fingerprints)
+    let selfPair = LiveSuccessor(index: index, state: states[index])
+    if !raw.contains(where: {
+      $0.index == selfPair.index && liveSameState($0.state, selfPair.state)
+    }) {
+      raw.append(selfPair)
+    }
+    return LiveGraphBuilder.hashOrderedSuccessors(raw, fingerprints)
   }
 
   private func writeInitialState(
@@ -438,7 +456,7 @@ private final class LiveGraphBuilder {
 
   private func writeSuccessor(
     _ behavior: LiveBehavior, _ sourceIndex: Int, _ sourceLevel: Int, _ tableauNode: Int,
-    _ successorIndex: Int, _ successorNode: Int, _ actionResults: [Int], _ isSeen: Bool,
+    _ successor: LiveSuccessor, _ successorNode: Int, _ actionResults: [Int], _ isSeen: Bool,
     _ isDotted: Bool
   ) throws {
     guard let writer = behavior.writer, let getGraphState else { return }
@@ -446,22 +464,20 @@ private final class LiveGraphBuilder {
     let actionChecks = actionCount == 0 ? "" : "[" + (0..<actionCount).reversed().map {
       actionResults.contains($0) ? "t" : "f"
     }.joined() + "]"
-    let successorLevel = successorIndex == sourceIndex ? sourceLevel : sourceLevel + 1
+    let successorLevel = successor.index == sourceIndex ? sourceLevel : sourceLevel + 1
     try writer.writeSuccessor(
       getGraphState(states[sourceIndex], sourceLevel, fingerprints[sourceIndex]), tableauNode,
-      getGraphState(states[successorIndex], successorLevel, fingerprints[successorIndex]),
+      getGraphState(successor.state, successorLevel, fingerprints[successor.index]),
       successorNode, actionChecks, isSeen, isDotted)
   }
 
-  private func stateFor(_ source: Int, _ target: Int) -> State {
-    realStates[source]?[target] ?? states[target]
-  }
-
-  private static func hashOrderedSuccessors(_ index: Int, _ successors: [Int], _ fingerprints: [UInt64]) -> [Int] {
+  private static func hashOrderedSuccessors(
+    _ successors: [LiveSuccessor], _ fingerprints: [UInt64]
+  ) -> [LiveSuccessor] {
     var slots = [Int](repeating: 0, count: 16)
     var count = 0
-    func insert(_ position: Int, _ stateIndex: Int, _ length: Int) -> Int {
-      let fp = fingerprints[stateIndex]
+    func insert(_ position: Int, _ candidate: LiveSuccessor, _ length: Int) -> Int {
+      let fp = fingerprints[candidate.index]
       var slot = Int((fp & 0x7fff_ffff) % UInt64(slots.count))
       while true {
         let entry = slots[slot]
@@ -472,8 +488,7 @@ private final class LiveGraphBuilder {
             count = 0
             for item in old where item != 0 {
               let original = item - 1
-              let idx = original == successors.count ? index : successors[original]
-              _ = insert(original, idx, successors.count)
+              _ = insert(original, successors[original], successors.count)
             }
             slot = Int((fp & 0x7fff_ffff) % UInt64(slots.count))
             while slots[slot] != 0 { slot = (slot + 1) % slots.count }
@@ -483,19 +498,19 @@ private final class LiveGraphBuilder {
           return position
         }
         let storedPosition = entry - 1
-        let stored = storedPosition == successors.count ? index : successors[storedPosition]
-        if stored == stateIndex { return storedPosition }
+        let stored = successors[storedPosition]
+        if stored.index == candidate.index && liveSameState(stored.state, candidate.state) {
+          return storedPosition
+        }
         slot = (slot + 1) % slots.count
       }
     }
-    for (position, stateIndex) in successors.enumerated() {
-      _ = insert(position, stateIndex, successors.count)
+    for (position, successor) in successors.enumerated() {
+      _ = insert(position, successor, successors.count)
     }
-    _ = insert(successors.count, index, successors.count)
-    var result: [Int] = []
+    var result: [LiveSuccessor] = []
     for entry in slots where entry != 0 {
-      let position = entry - 1
-      result.append(position == successors.count ? index : successors[position])
+      result.append(successors[entry - 1])
     }
     return result
   }
@@ -553,8 +568,9 @@ private final class LiveGraphBuilder {
       }
     }
     var batches: [[Int]] = [selfResults]
-    for nextIndex in successorSet[sourceIndex] {
-      let nextState = stateFor(sourceIndex, nextIndex)
+    for successor in successorSet[sourceIndex] {
+      let nextIndex = successor.index
+      let nextState = successor.state
       let results = try liveActionResults(behavior, state, nextState, spec)
       let actionIndex = batches.count
       batches.append(results)
@@ -565,7 +581,7 @@ private final class LiveGraphBuilder {
         let target = existing ?? behavior.recordNode(nextIndex, next)
         pushSuccessor(target, actionIndex)
         try writeSuccessor(
-          behavior, sourceIndex, sourceLevel, behavior.nodeTableaux[node], nextIndex, next,
+          behavior, sourceIndex, sourceLevel, behavior.nodeTableaux[node], successor, next,
           results, true, true)
         if existing == nil && behavior.isDone[nextIndex] == true {
           try expandLate(
@@ -599,15 +615,15 @@ private final class LiveGraphBuilder {
         var actions: [Int] = []
         var results: [[Int]] = []
         var selfPosition = -1
-        for (position, target) in set.enumerated() {
-          if target == index && selfPosition == -1 { selfPosition = targets.count }
-          targets.append(target)
+        for (position, successor) in set.enumerated() {
+          if successor.index == index && selfPosition == -1 { selfPosition = targets.count }
+          targets.append(successor.index)
           actions.append(position)
-          let targetResults = try liveActionResults(behavior, state, stateFor(index, target), spec)
+          let targetResults = try liveActionResults(behavior, state, successor.state, spec)
           results.append(targetResults)
           try writeSuccessor(
-            behavior, index, levels[index], -1, target, -1, targetResults,
-            behavior.isWrittenIfRecorded(target), false)
+            behavior, index, levels[index], -1, successor, -1, targetResults,
+            behavior.isWrittenIfRecorded(successor.index), false)
         }
         liveWriteNode(behavior, index, targets, actions, results, selfPosition)
         continue
@@ -625,16 +641,17 @@ private final class LiveGraphBuilder {
       }
       var consistency: [Int: [Bool]] = [:]
       for node in neededNodes {
-        consistency[node] = try set.map { try liveHoldsNode(behavior, node, stateFor(index, $0), spec) }
+        consistency[node] = try set.map { try liveHoldsNode(behavior, node, $0.state, spec) }
       }
-      let actionResults = try set.map { try liveActionResults(behavior, state, stateFor(index, $0), spec) }
+      let actionResults = try set.map { try liveActionResults(behavior, state, $0.state, spec) }
       for node in existingNodes {
         behavior.nodeResults[node] = sourceResults
         var successors: [Int] = []
         var actions: [Int] = []
         var selfPosition = -1
         var seen = Set<Int>()
-        for (position, successorIndex) in set.enumerated() {
+        for (position, successor) in set.enumerated() {
+          let successorIndex = successor.index
           for next in tableau.nodes[behavior.nodeTableaux[node]].successors {
             if !(consistency[next]?[position] ?? false) { continue }
             let existing = behavior.getNodeId(successorIndex, next)
@@ -645,7 +662,7 @@ private final class LiveGraphBuilder {
             actions.append(position)
             seen.insert(target)
             try writeSuccessor(
-              behavior, index, levels[index], behavior.nodeTableaux[node], successorIndex, next,
+              behavior, index, levels[index], behavior.nodeTableaux[node], successor, next,
               actionResults[position], false, false)
             if existing == nil && behavior.isDone[successorIndex] == true {
               try expandLate(
