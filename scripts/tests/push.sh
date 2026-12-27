@@ -94,6 +94,18 @@ STUB
 cat > "$stub/gh" <<'STUB'
 #!/bin/sh
 printf 'gh %s\n' "$*" >> "$PUSH_CALLS"
+if [ -n "${GH_RUNS_JSON:-}" ]; then
+  expr=
+  prev=
+  for arg in "$@"; do
+    if [ "$prev" = "--jq" ]; then
+      expr=$arg
+    fi
+    prev=$arg
+  done
+  printf '%s\n' "$GH_RUNS_JSON" | jq -r "$expr"
+  exit 0
+fi
 printf '%s\n' "${GH_CONCLUSION:-success}"
 STUB
 chmod +x "$stub/swift" "$stub/gh"
@@ -233,6 +245,29 @@ else
 fi
 
 resync
+printf 'local\n' > "$repo/cancelled-runs.txt"
+git -C "$repo" add cancelled-runs.txt
+git -C "$repo" commit -q -m "chore: cancelled run commit"
+before=$(git -C "$remote" rev-parse main)
+out=$(run_push GH_RUNS_JSON='[{"conclusion":"cancelled"},{"conclusion":"failure"}]')
+rc=$?
+after=$(git -C "$remote" rev-parse main)
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'main CI is red' &&
+  [ "$before" = "$after" ]; then
+  ok "uses the newest success or failure run and refuses a red main"
+else
+  not_ok "uses the newest success or failure run and refuses a red main" "status=$rc output=$out"
+fi
+out=$(run_push GH_RUNS_JSON='[{"conclusion":"cancelled"},{"conclusion":"success"}]')
+rc=$?
+after=$(git -C "$remote" rev-parse main)
+if [ "$rc" -eq 0 ] && [ "$before" != "$after" ]; then
+  ok "ignores a cancelled run when main is otherwise green"
+else
+  not_ok "ignores a cancelled run when main is otherwise green" "status=$rc output=$out"
+fi
+
+resync
 printf 'local\n' > "$repo/lock-dead.txt"
 git -C "$repo" add lock-dead.txt
 git -C "$repo" commit -q -m "chore: dead lock commit"
@@ -289,6 +324,34 @@ if [ "$rc_a" -eq 0 ] && [ "$rc_b" -eq 0 ] &&
 else
   not_ok "serializes two pushes at once" "a=$rc_a b=$rc_b a=$out_a b=$out_b"
 fi
+
+resync
+worktree="$tmp/worktree"
+git -C "$repo" worktree add -q -b worktree-push "$worktree" origin/main
+printf 'worktree\n' > "$worktree/worktree.txt"
+git -C "$worktree" add worktree.txt
+git -C "$worktree" commit -q -m "chore: worktree push"
+mkdir -p "$repo/.git/tla-push.lock"
+sleep 30 &
+holder=$!
+printf '%s\n' "$holder" > "$repo/.git/tla-push.lock/pid"
+( cd "$worktree" && env PATH="$stub:$PATH" PUSH_CALLS="$calls" PUSH_OTHER="$other" sh "$source_root/scripts/push.sh" > "$tmp/worktree-push.out" 2>&1; echo $? > "$tmp/worktree-push.rc" ) &
+waiter=$!
+sleep 1
+rm -rf "$repo/.git/tla-push.lock"
+kill "$holder" 2>/dev/null || true
+wait "$waiter" 2>/dev/null || true
+rc=$(cat "$tmp/worktree-push.rc")
+out=$(cat "$tmp/worktree-push.out")
+files=$(git -C "$remote" ls-tree -r --name-only main)
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'waiting for another push in this clone' &&
+  printf '%s' "$files" | grep -q 'worktree.txt'; then
+  ok "shares the push lock between worktrees"
+else
+  not_ok "shares the push lock between worktrees" "status=$rc output=$out"
+fi
+git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1 || true
+git -C "$repo" branch -D worktree-push >/dev/null 2>&1 || true
 
 printf '%d passed, %d failed\n' "$passed" "$failed"
 if [ "$failed" -ne 0 ]; then

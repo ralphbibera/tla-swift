@@ -28,11 +28,12 @@ if [ ! -x "$hooks_dir/pre-push" ]; then
 fi
 
 log=$(mktemp "${TMPDIR:-/tmp}/tla-swift-push.XXXXXX") || fail "could not create a temporary log"
-lock_dir=$(git rev-parse --git-common-dir 2>/dev/null) || fail "could not find the git directory"
-case "$lock_dir" in
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || fail "could not find the git directory"
+case "$common_dir" in
   /*) ;;
-  *) lock_dir="$root/$lock_dir" ;;
+  *) common_dir="$root/$common_dir" ;;
 esac
+lock_dir=$(cd "$common_dir" 2>/dev/null && pwd -P) || fail "could not resolve the git directory"
 lock_dir="$lock_dir/tla-push.lock"
 
 release_lock() {
@@ -83,7 +84,7 @@ check_red_main() {
   fi
   conclusion=$(gh run list -R "$slug" --workflow ci.yml --branch main --status completed \
     --limit 10 --json conclusion \
-    --jq '[.[] | select(.conclusion != "cancelled")][0].conclusion' 2>/dev/null || true)
+    --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")][0].conclusion' 2>/dev/null || true)
   case "$conclusion" in
     failure | timed_out | startup_failure | action_required)
       if [ "${TLA_FIX_MAIN:-}" = 1 ]; then
