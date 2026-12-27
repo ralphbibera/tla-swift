@@ -686,7 +686,19 @@ final class Specification {
           continue
         }
       }
-      guard let definition = try find("invariant", name) else {
+      let found: OperatorDefinition?
+      do {
+        found = try find("invariant", name)
+      } catch let error as ConfigError where error.code == Code.configIdHasValue {
+        guard let symbol = symbols[name] else { throw error }
+        if case .symbol(let target) = symbol.replacement {
+          found = target.definition
+        } else {
+          found = symbol.definition
+        }
+        guard found != nil else { throw error }
+      }
+      guard let definition = found else {
         EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
         continue
       }
