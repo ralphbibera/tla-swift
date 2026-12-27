@@ -198,4 +198,45 @@ final class SwiftProofModuleTests: XCTestCase {
         "bad.swift:1:5: tla-swift can't prove a state variable of type String yet"),
       result.stderr)
   }
+
+  func testActionNamedLikeModule() throws {
+    let file = directory.appendingPathComponent("deposit.swift")
+    try depositSource.write(to: file, atomically: true, encoding: .utf8)
+    let contract = try SwiftSourceCompiler.compile(file: file)
+    let output = try contract.translate()
+    XCTAssertTrue(output.module.contains("deposit(amount) =="), output.module)
+    let module = try SwiftProofModule.module(file: file)
+    XCTAssertTrue(module.hasPrefix("---- MODULE deposit ----"), module)
+    let loader = ModuleLoader { name in
+      name == "deposit" ? module : (StandardModules.read(name) ?? TLAPM_LIBRARY[name])
+    }
+    XCTAssertNoThrow(try loader.load("deposit"))
+  }
+
+  func testIntOverflowNote() throws {
+    XCTAssertTrue(SwiftProofModule.usesIntArithmetic(source: depositSource))
+    XCTAssertTrue(SwiftProofModule.intOverflowNote.contains("unbounded integer"))
+    XCTAssertTrue(SwiftProofModule.intOverflowNote.contains("overflows"))
+    let comparing = """
+      var balance = 0
+
+      func withdraw(amount: Int) {
+        if amount <= 0 || amount > balance { return }
+        balance -= amount
+      }
+
+      func isSolvent() -> Bool { return balance >= 0 }
+      """
+    XCTAssertTrue(SwiftProofModule.usesIntArithmetic(source: comparing))
+    let reading = """
+      var count: Int = 0
+
+      func mark() {
+        count = 1
+      }
+
+      func isMarked() -> Bool { return count = 1 }
+      """
+    XCTAssertFalse(SwiftProofModule.usesIntArithmetic(source: reading))
+  }
 }

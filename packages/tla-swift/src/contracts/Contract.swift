@@ -402,7 +402,7 @@ public struct Contract {
     let actionConstraintNames = actionConstraints.keys.sorted()
     let actionNames = Set(actions.map(\.name))
     var declared = Set<String>()
-    var identifiers = [name] + variables
+    var identifiers = variables
     identifiers += actions.map(\.name)
     identifiers += checks
     identifiers += constraintNames

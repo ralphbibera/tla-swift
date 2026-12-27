@@ -246,6 +246,13 @@ private func runSwiftProof(_ file: String, _ options: ProofArguments) throws -> 
   let directory = url.deletingLastPathComponent().path
   let virtualPath =
     directory.isEmpty || directory == "." ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
-  return try inspectObligations(
+  let status = try inspectObligations(
     options, virtualSource: (name: file, path: virtualPath, source: module))
+  if options.processing, status == 0,
+    let source = try? String(contentsOf: url, encoding: .utf8),
+    SwiftProofModule.usesIntArithmetic(source: source)
+  {
+    print(SwiftProofModule.intOverflowNote)
+  }
+  return status
 }

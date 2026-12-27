@@ -26,10 +26,8 @@ public enum SwiftProofModule {
         "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
         column: 1)
     }
-    var compileName = "\(moduleName)Source"
-    while program.functions.contains(where: { $0.name == compileName }) { compileName += "X" }
     let contract = try SwiftSourceCompiler.compile(
-      source: source, moduleName: compileName, validate: false)
+      source: source, moduleName: moduleName, validate: false)
 
     var variables: [ProofVariable] = []
     for variable in program.variables {
@@ -311,4 +309,111 @@ private func formatProofModule(_ parts: ModuleParts) -> String {
     })
   sections.append("====")
   return sections.joined(separator: "\n\n") + "\n"
+}
+
+extension SwiftProofModule {
+  /// The line printed with a proof of a file whose Int arithmetic can overflow at runtime.
+  public static let intOverflowNote =
+    "Note: the proof treats Int as an unbounded integer, so it does not prove that no Int operation in this file overflows."
+
+  /// Whether the program writes an Int addition, subtraction, or multiplication.
+  public static func usesIntArithmetic(source: String) -> Bool {
+    guard let program = try? SwiftSourceParser.parse(source) else { return false }
+    for variable in program.variables {
+      if let initial = variable.initial, expressionUsesIntArithmetic(initial) { return true }
+    }
+    for function in program.functions {
+      if function.body.contains(where: statementUsesIntArithmetic) { return true }
+    }
+    return false
+  }
+
+  private static func expressionUsesIntArithmetic(_ expression: SwiftSourceExpr) -> Bool {
+    switch expression {
+    case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+      return false
+    case .not(let value), .negate(let value):
+      return expressionUsesIntArithmetic(value)
+    case .binary(let operation, let lhs, let rhs):
+      if ["+", "-", "*"].contains(operation) { return true }
+      return expressionUsesIntArithmetic(lhs) || expressionUsesIntArithmetic(rhs)
+    case .choose(let condition, let then, let otherwise):
+      return expressionUsesIntArithmetic(condition) || expressionUsesIntArithmetic(then)
+        || expressionUsesIntArithmetic(otherwise)
+    case .call(_, let arguments):
+      return arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .member(let base, _), .collectionCount(let base, _), .collectionIsEmpty(let base, _),
+      .arrayHead(let base), .arrayTail(let base), .arrayLast(let base),
+      .arrayDropLast(let base):
+      return expressionUsesIntArithmetic(base)
+    case .tuple(let elements), .collectionLiteral(let elements), .arrayLiteral(let elements),
+      .setLiteral(let elements):
+      return elements.contains(where: expressionUsesIntArithmetic)
+    case .record(let fields):
+      return fields.contains { expressionUsesIntArithmetic($0.value) }
+    case .update(let base, _, let value):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
+    case .methodCall(let base, _, let arguments):
+      return expressionUsesIntArithmetic(base)
+        || arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .subscriptAccess(let base, let index):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(index)
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains {
+        expressionUsesIntArithmetic($0.key) || expressionUsesIntArithmetic($0.value)
+      }
+    case .arrayAppend(let base, let value), .arrayUpdate(let base, _, let value),
+      .dictionaryUpdate(let base, _, let value), .setInsert(let base, let value),
+      .setRemove(let base, let value), .arrayContains(let base, let value),
+      .setContains(let base, let value):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
+    }
+  }
+
+  private static let arithmeticAssignments: Set<String> = ["+=", "-=", "*="]
+
+  private static func statementUsesIntArithmetic(_ statement: SwiftSourceStatement) -> Bool {
+    switch statement {
+    case .bind(_, _, let value, _, _), .returnExpression(let value, _, _),
+      .throwStatement(let value, _, _):
+      return expressionUsesIntArithmetic(value)
+    case .assign(_, let operation, let value, _, _),
+      .assignPath(_, _, let operation, let value, _, _):
+      return arithmeticAssignments.contains(operation) || expressionUsesIntArithmetic(value)
+    case .assignSubscript(_, let index, let operation, let value, _, _):
+      return arithmeticAssignments.contains(operation) || expressionUsesIntArithmetic(index)
+        || expressionUsesIntArithmetic(value)
+    case .methodStatement(_, _, let arguments, _, _):
+      return arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .fieldMethodStatement(_, _, _, let arguments, _, _):
+      return arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .branch(let condition, let then, let otherwise, _, _):
+      return expressionUsesIntArithmetic(condition)
+        || then.contains(where: statementUsesIntArithmetic)
+        || otherwise.contains(where: statementUsesIntArithmetic)
+    case .optionalBranch(_, let value, let then, let otherwise, _, _):
+      return expressionUsesIntArithmetic(value)
+        || then.contains(where: statementUsesIntArithmetic)
+        || otherwise.contains(where: statementUsesIntArithmetic)
+    case .guardCondition(let condition, _, _):
+      return expressionUsesIntArithmetic(condition)
+    case .guardOptionalBind(_, let value, _, _):
+      return expressionUsesIntArithmetic(value)
+    case .switchStatement(let value, let cases, _, _):
+      return expressionUsesIntArithmetic(value)
+        || cases.contains { $0.body.contains(where: statementUsesIntArithmetic) }
+    case .block(let body):
+      return body.contains(where: statementUsesIntArithmetic)
+    case .forLoop(_, let lower, let upper, _, let body, _, _):
+      return expressionUsesIntArithmetic(lower) || expressionUsesIntArithmetic(upper)
+        || body.contains(where: statementUsesIntArithmetic)
+    case .tryCatch(let tryBody, let catchBody, _, _):
+      return tryBody.contains(where: statementUsesIntArithmetic)
+        || catchBody.contains(where: statementUsesIntArithmetic)
+    case .returnVoid:
+      return false
+    case .call(_, let arguments, _, _):
+      return arguments.contains { expressionUsesIntArithmetic($0.value) }
+    }
+  }
 }
