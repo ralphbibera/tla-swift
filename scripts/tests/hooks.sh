@@ -443,6 +443,41 @@ fi
 expect_missing "stops before swift test when swift build fails" "$(cat "$log")" "swift test"
 resync
 
+resync
+stage_content "memo.swift" 'func memo() -> Int { return 1 }\n'
+try_commit_file "feat(swift): add a memoized check case" >/dev/null
+base_sha=$(git -C "$repo" rev-parse HEAD~1)
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+tree_sha=$(git -C "$repo" rev-parse HEAD^{tree})
+if [ "$rc" -eq 0 ] && [ -f "$repo/.build/push-checked/${base_sha}_${tree_sha}" ]; then
+  ok "records a successfully checked tree"
+else
+  not_ok "records a successfully checked tree" "status=$rc output=$out"
+fi
+git -C "$repo" commit -q --amend --no-edit
+amended=$(git -C "$repo" rev-parse HEAD)
+: > "$log"
+out=$(cd "$repo" && printf 'refs/heads/main %s refs/heads/main %s\n' "$amended" "$base_sha" |
+  PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="" STUB_FAIL_TEST="" sh scripts/check-push.sh 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "skipping build and tests" &&
+  ! grep -q "swift" "$log"; then
+  ok "skips the build and tests for a tree already checked against the same base"
+else
+  not_ok "skips the build and tests for a tree already checked against the same base" "status=$rc output=$out log=$(cat "$log")"
+fi
+resync
+git -C "$repo" commit -q --allow-empty -m "feat(swift): reuse the same tree on a new base"
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q "swift build --build-tests" "$log"; then
+  ok "runs the build again when the base changed"
+else
+  not_ok "runs the build again when the base changed" "status=$rc output=$out log=$(cat "$log")"
+fi
+resync
+
 base_sha=$(git -C "$repo" rev-parse HEAD)
 mkdir -p "$repo/.build"
 printf '%s\n%s\n' "$base_sha" "FakeTests.testKnown" > "$repo/.build/main-failing-tests.txt"

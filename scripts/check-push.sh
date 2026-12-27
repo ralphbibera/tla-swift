@@ -20,6 +20,7 @@ status=0
 need_swift=0
 need_website=0
 base_sha=
+main_tree=
 required=$(git config --get tla.requiredEmail 2>/dev/null || true)
 
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -45,6 +46,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   fi
   if [ "$remote_ref" = refs/heads/main ]; then
     base_sha=$remote_sha
+    main_tree=$(git rev-parse "${local_sha}^{tree}")
   fi
   if [ "$remote_sha" != "$zero" ]; then
     if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
@@ -167,7 +169,19 @@ accept_known_main_failures() { # test log file
   return 0
 }
 
-if [ "$status" -eq 0 ] && [ "$need_swift" = 1 ]; then
+cache_dir="$root/.build/push-checked"
+checked_file=
+skip_build=0
+if [ -n "$main_tree" ]; then
+  checked_file="$cache_dir/${base_sha}_${main_tree}"
+  if [ -f "$checked_file" ]; then
+    skip_build=1
+    echo "push check: tree ${main_tree} was already checked against ${base_sha}, skipping build and tests"
+  fi
+fi
+cache_eligible=1
+
+if [ "$status" -eq 0 ] && [ "$need_swift" = 1 ] && [ "$skip_build" = 0 ]; then
   if ! swift build --build-tests; then
     echo "push check: swift build --build-tests failed" >&2
     status=1
@@ -187,13 +201,22 @@ if [ "$status" -eq 0 ] && [ "$need_swift" = 1 ]; then
   fi
 fi
 
-if [ "$status" -eq 0 ] && [ "$need_website" = 1 ]; then
+if [ "$status" -eq 0 ] && [ "$need_website" = 1 ] && [ "$skip_build" = 0 ]; then
   if [ ! -d packages/website/node_modules ]; then
     echo "push check: packages/website/node_modules is missing, skipping npm run build"
+    cache_eligible=0
   elif ! (cd packages/website && npm run build); then
     echo "push check: npm run build failed" >&2
     status=1
   fi
+fi
+
+if [ "$status" -eq 0 ] && [ "$skip_build" = 0 ] && [ -n "$checked_file" ] &&
+  [ "$cache_eligible" = 1 ]
+then
+  mkdir -p "$cache_dir" &&
+    : > "$checked_file" ||
+    echo "push check: could not record the checked tree" >&2
 fi
 
 elapsed=$(( $(date +%s) - start ))
