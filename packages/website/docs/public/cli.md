@@ -31,6 +31,7 @@ Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a r
 | `Lamp.cfg` | The same as `Lamp.tla`; a `.cfg` suffix is replaced with `.tla` |
 | `Lamp` | The same as `Lamp.tla`; `.tla` is appended when there is no suffix |
 | `"models/*.swift"` | Each matching `.swift` file is checked in sorted order |
+| `"models/*.tla"` | Each matching `.tla` file with a sibling `.cfg` is checked in sorted order |
 
 For a TLA+ module, a configuration file is required. Without `-config`, the default is the sibling file with the same base name and a `.cfg` extension. A `.swift` file uses its generated configuration; passing `-config` with a `.swift` file is rejected.
 

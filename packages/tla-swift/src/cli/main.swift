@@ -648,7 +648,7 @@ private func reportFailure(_ message: String, status: Int32 = 255) -> Int32 {
   return status
 }
 
-private func expandInputPaths(_ inputs: [String]) -> [String] {
+private func expandInputPaths(_ inputs: [String], isConfigured: Bool) -> [String] {
   let globCharacters = CharacterSet(charactersIn: "*?[{")
   return inputs.flatMap { argument -> [String] in
     let isGlob =
@@ -665,12 +665,22 @@ private func expandInputPaths(_ inputs: [String]) -> [String] {
     } else {
       matches = [argument]
     }
-    return matches.map { path in
+    return matches.compactMap { path in
       let url = URL(fileURLWithPath: path)
       let ext = url.pathExtension
-      if ext == "cfg" { return path.dropLast(4) + ".tla" }
-      if ext == "tla" || ext == "swift" || isGlob || !ext.isEmpty { return path }
-      return path + ".tla"
+      let normalized: String
+      if ext == "cfg" {
+        normalized = path.dropLast(4) + ".tla"
+      } else if ext == "tla" || ext == "swift" || isGlob || !ext.isEmpty {
+        normalized = path
+      } else {
+        normalized = path + ".tla"
+      }
+      if isGlob && normalized.hasSuffix(".tla") && !isConfigured {
+        let config = String(normalized.dropLast(4)) + ".cfg"
+        if !FileManager.default.fileExists(atPath: config) { return nil }
+      }
+      return normalized
     }
   }
 }
@@ -859,7 +869,7 @@ private func run() -> Int32 {
   }
   do {
     var parsed = try parseCommandLine(arguments)
-    let expandedSpecs = expandInputPaths(parsed.specs)
+    let expandedSpecs = expandInputPaths(parsed.specs, isConfigured: parsed.configPath != nil)
     let eligibleSpecs = expandedSpecs.filter {
       $0.hasSuffix(".tla") || $0.hasSuffix(".swift")
     }
