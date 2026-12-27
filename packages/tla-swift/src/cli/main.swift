@@ -902,9 +902,9 @@ private func run() -> Int32 {
       commandLineFail("Error: Missing input TLA+ module.", status: 1, isTool: parsed.isTool)
     }
     if parsed.configPath != nil && specs.count > 1 {
-      commandLineFail(
-        "Error: -config applies to one specification, but several were given.",
-        status: 1, isTool: parsed.isTool)
+      FileHandle.standardError.write(
+        Data("Error: -config applies to one specification, but several were given.\n".utf8))
+      return 1
     }
     let reporter = makeReporter(parsed)
     if let recover = parsed.recoverDirectory {
