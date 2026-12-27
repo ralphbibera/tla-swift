@@ -29,6 +29,7 @@ final class LambdaDomainTests: XCTestCase {
   func testApplyingLambdaOutsideDomainReportsError() {
     let result = run("ASSUME [x \\in {1, 2} |-> x][3] = 3")
     XCTAssertNotEqual(result.code, 0, result.output)
-    XCTAssertTrue(result.output.contains("which is not in its domain."), result.output)
+    XCTAssertTrue(
+      result.output.contains("which is not in the domain of the function."), result.output)
   }
 }
