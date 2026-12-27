@@ -756,10 +756,12 @@ final class Action {
   let parameters: [Value]
   let name: String?
   let labelLocation: Location?
+  let propertyName: String?
 
   init(
     _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?,
-    parameters: [Value] = [], name: String? = nil, labelLocation: Location? = nil
+    parameters: [Value] = [], name: String? = nil, labelLocation: Location? = nil,
+    propertyName: String? = nil
   ) {
     self.expression = expression
     self.context = context
@@ -767,6 +769,7 @@ final class Action {
     self.parameters = parameters
     self.name = name
     self.labelLocation = labelLocation
+    self.propertyName = propertyName
   }
 
   /// How a trace names the step, such as `Next line 3, col 9 to line 3, col 12 of module M`.

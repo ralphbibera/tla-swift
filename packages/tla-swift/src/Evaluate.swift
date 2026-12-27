@@ -687,7 +687,21 @@ final class Evaluator {
       }
       let argument = expression.arguments[0]
       let cacheKey = "TLCEval:" + expression.location.description
-      let isCached = context == nil && argument.level == .constant
+      func readsRuntime(_ expression: Expression) -> Bool {
+        if let name = expression.symbol?.name, name == "TLCGet" || name == "Trace" {
+          return true
+        }
+        if expression.arguments.contains(where: readsRuntime) { return true }
+        if expression.bounds.contains(where: { $0.domain.map(readsRuntime) ?? false }) {
+          return true
+        }
+        if let other = expression.other, readsRuntime(other) { return true }
+        if expression.updates.contains(where: { update in
+          update.path.contains(where: readsRuntime) || readsRuntime(update.value)
+        }) { return true }
+        return false
+      }
+      let isCached = context == nil && argument.level == .constant && !readsRuntime(argument)
       if isCached, let cached = CheckSession.current.tlcCache[cacheKey] { return cached }
       guard var value = try Optional(
         evaluate(argument, context, state, next, control))

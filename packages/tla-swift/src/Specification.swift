@@ -865,6 +865,7 @@ final class Specification {
       defer { CheckSession.current.isEvaluatingConfig = false }
       value = try evaluator.evaluate(definition.body)
     } catch let error as EvaluationError {
+      if error.code == Code.configUndefinedOrNoOperator { throw error }
       throw symmetryFailure(error.message)
     }
     guard case .set(let set) = value else {
@@ -1408,22 +1409,23 @@ final class Specification {
     case .always:
       let body = formula.arguments[0]
       if body.operation == .squareAction, !fromInstance {
-        impliedActions.append((name, Action(body, inner, nil)))
+        impliedActions.append((name, Action(body, inner, nil, propertyName: propertyName)))
       } else if getLevel(body, inner) <= .state, !callsPickSuccessor(body),
         !usesParameterApplication(body, inner)
       {
         if body.arguments.isEmpty, body.operation == .apply || body.operation == .name {
           name = body.symbol?.name ?? body.parts.first?.name ?? body.text
         }
-        invariants.append((name, Action(body, inner, nil)))
+        invariants.append((name, Action(body, inner, nil, propertyName: propertyName)))
       } else {
-        impliedTemporals.append((propertyName, Action(formula, inner, nil)))
+        impliedTemporals.append((propertyName, Action(formula, inner, nil, propertyName: propertyName)))
       }
       return
     default: break
     }
     switch getLevel(formula, inner) {
-    case .constant, .state: impliedInitials.append((name, Action(formula, inner, nil)))
+    case .constant, .state:
+      impliedInitials.append((name, Action(formula, inner, nil, propertyName: propertyName)))
     case .temporal: impliedTemporals.append((propertyName, Action(formula, inner, nil)))
     case .action:
       let code: Int

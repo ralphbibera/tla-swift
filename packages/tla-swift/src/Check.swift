@@ -257,8 +257,27 @@ final class Checker {
       .set(
         EnumeratedSet(
           actions.map { item in
+            var displayName = item.action.propertyName ?? item.name
+            if displayName == item.action.expression.location.description
+              || displayName == "Initial predicate" || displayName == "Action"
+            {
+              displayName = "UnnamedAction"
+            }
             var names = [InternedString.get("name"), InternedString.get("location")]
-            var values = [Value.string(item.name), locationValue(item.action.expression.location)]
+            var values = [Value.string(displayName), locationValue(item.action.expression.location)]
+            if let definition = item.action.definition, !definition.parameters.isEmpty,
+              item.action.parameters.count == definition.parameters.count
+            {
+              let parameterNames = definition.parameters.map { $0.name }
+              names.append(InternedString.get("context"))
+              values.append(
+                .record(
+                  RecordValue(
+                    names: parameterNames.map { InternedString.get($0) },
+                    values: item.action.parameters, isNormalized: false)))
+              names.append(InternedString.get("parameters"))
+              values.append(.tuple(TupleValue(parameterNames.map { .string($0) })))
+            }
             if let coverage, let kind,
               let counts = coverage.actionCounts(kind: kind, expression: item.action.expression)
             {
@@ -270,7 +289,7 @@ final class Checker {
                     values: counts.map { .integer(Int32($0.1)) }, isNormalized: false)))
             }
             return .record(RecordValue(names: names, values: values, isNormalized: false))
-          }, isNormalized: true))
+          }, isNormalized: false))
     }
     func actionRecords(_ actions: [Action], kind: CoverageKind) -> Value {
       let named = actions.map { action in
@@ -290,7 +309,7 @@ final class Checker {
               RecordValue(
                 names: [InternedString.get("name"), InternedString.get("location")],
                 values: [.string(name), locationValue(location)], isNormalized: false))
-          }, isNormalized: true))
+          }, isNormalized: false))
     }
     let variables = specification.module.variables.map { ($0.name, $0.location) }
     func constraintRecords(_ definitions: [OperatorDefinition]) -> Value {
@@ -2964,6 +2983,14 @@ public enum ModelChecker {
     } catch let error as RuntimeInvariantError {
       reporter.runtimeInvariantParseFailure(error.detail)
       return 150
+    } catch let error as EvaluationError {
+      reportStartingIfNeeded()
+      if error.code == Code.general {
+        reporter.error(Code.general, [error.message])
+        return 255
+      }
+      reporter.error(error.code, error.parameters ?? [])
+      return ExitStatus.get(for: error.code)
     } catch let error as ConfigError {
       if options.tlcVersion == "1.7.4" {
         reporter.unexpectedException(

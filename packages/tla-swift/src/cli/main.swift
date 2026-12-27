@@ -414,7 +414,7 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     case "-checkpoint":
       guard let text = take() else { throw reject("Error: checkpoint interval required.") }
       if let error = intervalFlag("checkpoint", "", "Error: An integer for checkpoint interval is required.", {
-        state.isCheckpointRequested = $0 > 0
+        state.isCheckpointRequested = Int32(truncatingIfNeeded: Int64($0) * 60_000) > 0
       })(text) { throw error }
     case "-fp":
       guard let text = take() else { throw reject("Error: expect an integer for -fp option.") }
@@ -821,7 +821,7 @@ private func checkTLAFile(
   }
 
   if var dumpPath = options.dumpPath {
-    if dumpPath.contains("${metadir}") {
+    if dumpPath.hasPrefix("${metadir}") {
       let metadir = module.deletingLastPathComponent().appendingPathComponent("states").path
       dumpPath = dumpPath.replacingOccurrences(of: "${metadir}", with: metadir)
       options.dumpPath = dumpPath
