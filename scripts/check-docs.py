@@ -1,5 +1,6 @@
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -187,21 +188,48 @@ def swift_build_dirs():
     return module_dirs, library_dirs
 
 
+def swift_library_flags(build):
+    module_dirs = sorted({p.parent for p in build.rglob("TLA.swiftmodule")})
+    include = [f"-I {shlex.quote(str(d))}" for d in module_dirs]
+    if not include:
+        include = [f"-I {shlex.quote(str(build))}"]
+    libraries = sorted(p for p in build.rglob("libTLA.*") if p.is_file())
+    if libraries:
+        link = [f"-L {shlex.quote(str(d))}" for d in sorted({p.parent for p in libraries})]
+        link.append("-lTLA")
+    else:
+        object_dirs = sorted(p for p in build.rglob("TLA.build") if p.is_dir())
+        objects = sorted({o for d in object_dirs for o in d.rglob("*.o")})
+        link = [shlex.quote(str(o)) for o in objects]
+    return include, link
+
+
+def build_artifact_listing(build):
+    if not build.exists():
+        return f"{build} does not exist"
+    entries = []
+    for path in sorted(build.rglob("*")):
+        if path.name in ("TLA.swiftmodule", "TLA.build") or path.name.startswith("libTLA") or path.suffix == ".o":
+            entries.append(str(path.relative_to(build)))
+    if not entries:
+        return f"no TLA build artifacts under {build}"
+    shown = entries[:80]
+    if len(entries) > len(shown):
+        shown.append(f"... {len(entries) - len(shown)} more")
+    return "\n".join(shown)
+
+
 def check_swift_api_example(name, body, expected, sandbox):
-    module_dirs, library_dirs = swift_build_dirs()
+    build = Path(swift_build_dirs()[0])
     source = sandbox / "api-example.swift"
     binary = sandbox / "api-example"
     source.write_text(body + "\n")
-    compile_command = (
-        "swiftc "
-        + " ".join(f"-I {directory}" for directory in module_dirs)
-        + " "
-        + " ".join(f"-L {directory}" for directory in library_dirs)
-        + f" -lTLA {source} -o {binary}"
-    )
+    include, link = swift_library_flags(build)
+    compile_command = " ".join(["swiftc", *include, shlex.quote(str(source)), "-o", shlex.quote(str(binary)), *link])
     rc, out = run(compile_command, sandbox, 120)
     if rc != 0:
-        return f"{name}: API example does not compile\n{out}"
+        listing = build_artifact_listing(build)
+        return f"{name}: API example does not compile\n{out}\nBuild artifacts under {build}:\n{listing}"
     rc, out = run(str(binary), sandbox, 60)
     miss = missing_lines(expected, out)
     if miss:
