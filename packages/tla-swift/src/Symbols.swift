@@ -242,8 +242,10 @@ final class LazyValue {
 }
 
 final class State {
+  // Only the checker thread owning this scope touches the field.
   @exclusivity(unchecked) private(set) var values: [Value?]
   /// Changes with every assignment, so that cached values know when they are stale.
+  // Only the checker thread owning this scope touches the field.
   @exclusivity(unchecked) private(set) var version = 0
 
   init(count: Int) { values = Array(repeating: nil, count: count) }

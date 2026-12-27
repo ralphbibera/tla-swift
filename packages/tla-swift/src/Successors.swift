@@ -56,6 +56,7 @@ extension Evaluator {
         return program
       }
       expression.fastNext = .unsupported
+      FastDiagnostics.record("next-no-program \(expression.operation) at \(expression.location)")
       return nil
     }
   }
@@ -67,6 +68,8 @@ extension Evaluator {
     do {
       return try NextRunner().run(program, state, state.values.count)
     } catch {
+      FastDiagnostics.record(
+        "next-runtime \(expression.operation) at \(expression.location): \(error)")
       return nil
     }
   }
@@ -128,6 +131,7 @@ private final class Solver {
   private let solution: State
   private let emit: (State) throws -> Bool
   private let generator: SuccessorGenerator?
+  // Only the solver that owns this instance touches the field.
   @exclusivity(unchecked) private var countedFormulas: [Expression] = []
 
   init(

@@ -77,17 +77,23 @@ final class Checker {
   private let reporter: Reporter
   private let makeWorkerSpecification: (() throws -> Specification)?
   private(set) var isAbortedForSequential = false
+  // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var seen: [UInt64: Int] = [:]
+  // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var entries: [Entry] = []
+  // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var transitions: [[LiveStep]] = []
   private let specName: String?
   private var liveChecker: LiveLivenessChecker?
+  // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var position = 0
+  // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var continuedViolation: Int?
   private var possibleCounts: [Int] = []
   private var postconditionEvaluated = false
+  // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var level = 1
   private var initialCount = 0
   private var stateWriter: StateWriter?

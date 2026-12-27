@@ -1,6 +1,8 @@
 import Foundation
 
 final class EnumeratedSet {
+  // Mutated only while normalizing, before this set is shared.
+  // Mutated only while normalizing, before this set is shared.
   @exclusivity(unchecked) private(set) var elements: [Value]
   @exclusivity(unchecked) private(set) var isNormalized: Bool
   var source: Location?

@@ -2,7 +2,38 @@ import Foundation
 
 struct FastFallback: Error {}
 
+enum FastDiagnostics {
+  static let enabled = ProcessInfo.processInfo.environment["TLA_FAST_STATS"] == "1"
+  private static var counts: [String: Int] = [:]
+  private static var registered = false
+  private static let lock = NSLock()
+
+  static func record(_ key: String) {
+    guard enabled else { return }
+    lock.lock()
+    if !registered {
+      registered = true
+      atexit { FastDiagnostics.dump() }
+    }
+    counts[key, default: 0] += 1
+    lock.unlock()
+  }
+
+  static func dump() {
+    lock.lock()
+    let snapshot = counts.sorted(by: { $0.value > $1.value })
+    lock.unlock()
+    for (key, count) in snapshot {
+      FileHandle.standardError.write(Data("FAST_STATS \(count) \(key)\n".utf8))
+    }
+  }
+}
+
 final class FastFrame {
+  // A frame is used by one evaluator call chain at a time.
+  // A frame is used by one evaluator call chain at a time.
+  // A frame is used by one evaluator call chain at a time.
+  // A frame is used by one evaluator call chain at a time.
   @exclusivity(unchecked) var state: State?
   @exclusivity(unchecked) var next: State?
   @exclusivity(unchecked) var control: Control = []
@@ -172,7 +203,11 @@ private final class FastEqual: FastNode {
     if case .string(let leftString) = leftValue, case .string(let rightString) = rightValue {
       return .bool((leftString === rightString) != isNegated)
     }
-    throw FastFallback()
+    do {
+      return .bool(try leftValue.isEqual(to: rightValue) != isNegated)
+    } catch {
+      throw FastFallback()
+    }
   }
 }
 
@@ -403,7 +438,6 @@ private final class FastFunctionApply: FastNode {
 
   override func evaluate(_ frame: FastFrame) throws -> Value {
     let target = try function.evaluate(frame)
-    guard case .function = target else { throw FastFallback() }
     let key = try argument.evaluate(frame)
     guard let result = try? target.apply(key, control: frame.control) else { throw FastFallback() }
     return result
@@ -472,7 +506,7 @@ private final class FastSetEnum: FastNode {
 }
 
 private final class FastBinaryValue: FastNode {
-  enum Kind { case isIn, isNotIn }
+  enum Kind { case isIn, isNotIn, union, intersection, difference, isSubset }
 
   let kind: Kind
   let left: FastNode
@@ -491,6 +525,10 @@ private final class FastBinaryValue: FastNode {
       switch kind {
       case .isIn: return .bool(try rightValue.contains(leftValue))
       case .isNotIn: return .bool(try !rightValue.contains(leftValue))
+      case .union: return try leftValue.unite(rightValue)
+      case .intersection: return try leftValue.intersect(rightValue)
+      case .difference: return try leftValue.subtract(rightValue)
+      case .isSubset: return .bool(try leftValue.isSubset(of: rightValue))
       }
     } catch {
       throw FastFallback()
@@ -586,10 +624,14 @@ final class FastCompiler {
   private var active: Set<ObjectIdentifier> = []
   private var parameterSlots: [ObjectIdentifier: Int] = [:]
   private var slotCount = 0
+  private(set) var failure: String?
 
   static func compile(_ expression: Expression) -> FastProgram? {
     let compiler = FastCompiler()
-    guard let node = compiler.compileNode(expression) else { return nil }
+    guard let node = compiler.compileNode(expression) else {
+      FastDiagnostics.record("eval-compile \(compiler.failure ?? "unknown")")
+      return nil
+    }
     return FastProgram(node, slotCount: compiler.slotCount)
   }
 
@@ -612,6 +654,12 @@ final class FastCompiler {
   }
 
   func compileNode(_ expression: Expression) -> FastNode? {
+    if let node = compileNodeImpl(expression) { return node }
+    if failure == nil { failure = "\(expression.operation) at \(expression.location)" }
+    return nil
+  }
+
+  private func compileNodeImpl(_ expression: Expression) -> FastNode? {
     budget -= 1
     guard budget >= 0 else { return nil }
     if let value = expression.value { return FastValue(value) }
@@ -644,6 +692,22 @@ final class FastCompiler {
         default: .equivalent
         }
       return FastLogical(kind, left, right)
+    case .conjunctionList, .disjunctionList:
+      var nodes: [FastNode] = []
+      for argument in expression.arguments {
+        guard let compiled = compileNode(argument) else { return nil }
+        nodes.append(compiled)
+      }
+      let isConjunction = expression.operation == .conjunctionList
+      guard var result = nodes.first else { return FastValue(.bool(isConjunction)) }
+      let kind: FastLogical.Kind = isConjunction ? .and : .or
+      if nodes.count == 1 {
+        return FastLogical(kind, result, FastValue(.bool(isConjunction)))
+      }
+      for node in nodes.dropFirst() {
+        result = FastLogical(kind, result, node)
+      }
+      return result
     case .not:
       guard expression.arguments.count == 1, let child = compileNode(expression.arguments[0])
       else { return nil }
@@ -692,12 +756,17 @@ final class FastCompiler {
         elements.append(compiled)
       }
       return FastSetEnum(elements)
-    case .isIn, .isNotIn:
+    case .isIn, .isNotIn, .isSubset:
       guard expression.arguments.count == 2,
         let left = compileNode(expression.arguments[0]),
         let right = compileNode(expression.arguments[1])
       else { return nil }
-      let kind: FastBinaryValue.Kind = expression.operation == .isIn ? .isIn : .isNotIn
+      let kind: FastBinaryValue.Kind =
+        switch expression.operation {
+        case .isIn: .isIn
+        case .isNotIn: .isNotIn
+        default: .isSubset
+        }
       return FastBinaryValue(kind, left, right)
     case .except:
       guard let base = compileNode(expression.arguments[0]) else { return nil }
@@ -757,7 +826,16 @@ final class FastCompiler {
   }
 
   private func compileApply(_ expression: Expression) -> FastNode? {
-    guard let symbol = expression.symbol, symbol.replacement == nil else { return nil }
+    guard let symbol = expression.symbol else { return nil }
+    if let replacement = symbol.replacement {
+      switch replacement {
+      case .value(let value): return FastValue(value)
+      case .lazy(let lazy):
+        guard lazy.context == nil else { return nil }
+        return compileNode(lazy.expression)
+      case .symbol: return nil
+      }
+    }
     if let definition = symbol.definition, definition.builtin != nil {
       return compileBuiltin(expression, symbol, definition)
     }
@@ -833,6 +911,20 @@ final class FastCompiler {
       default: return nil
       }
       return FastIntBinary(op, left, right)
+    }
+    if definition.parameters.count == 2, expression.arguments.count == 2,
+      let left = compileNode(expression.arguments[0]),
+      let right = compileNode(expression.arguments[1])
+    {
+      let kind: FastBinaryValue.Kind?
+      switch symbol.name {
+      case "\\cup": kind = .union
+      case "\\cap": kind = .intersection
+      case "\\": kind = .difference
+      case "\\subseteq": kind = .isSubset
+      default: kind = nil
+      }
+      if let kind { return FastBinaryValue(kind, left, right) }
     }
     return nil
   }

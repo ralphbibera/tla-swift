@@ -107,10 +107,15 @@ final class FastNextCompiler {
   private var budget = 1024
   private var active: Set<ObjectIdentifier> = []
   private let expressions = FastCompiler()
+  private var failure: String?
 
   static func compile(_ expression: Expression) -> FastNextProgram? {
     let compiler = FastNextCompiler()
-    guard let branches = compiler.compileBranches(expression) else { return nil }
+    guard let branches = compiler.compileBranches(expression) else {
+      FastDiagnostics.record(
+        "next-compile \(compiler.failure ?? compiler.expressions.failure ?? "unknown")")
+      return nil
+    }
     return FastNextProgram(branches: branches, slotCount: compiler.expressions.totalSlots)
   }
 
@@ -120,6 +125,12 @@ final class FastNextCompiler {
   ]
 
   private func compileBranches(_ expression: Expression) -> [[FastNextProgram.Item]]? {
+    if let branches = compileBranchesImpl(expression) { return branches }
+    if failure == nil { failure = "\(expression.operation) at \(expression.location)" }
+    return nil
+  }
+
+  private func compileBranchesImpl(_ expression: Expression) -> [[FastNextProgram.Item]]? {
     budget -= 1
     guard budget >= 0 else { return nil }
     if expression.operation == .label {

@@ -12,6 +12,7 @@ extension Expression {
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
   var session: CheckSession
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private var stackStart: UInt?
 
   init(session: CheckSession? = nil) {
@@ -29,6 +30,9 @@ final class Evaluator {
   var coverage: Coverage?
 
   /// The expressions around the first error, from the outermost, while tracing.
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private(set) var trace: [Location] = []
   @exclusivity(unchecked) private var isTraceFrozen = false
   @exclusivity(unchecked) var isTracing = false {
@@ -37,6 +41,7 @@ final class Evaluator {
       isTraceFrozen = false
     }
   }
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private var depth = 0
   var traceLevel: Int?
   var tracePrefix: [State]?
@@ -196,6 +201,8 @@ final class Evaluator {
     }
   }
 
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
+  // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private let fastFrame = FastFrame()
   @exclusivity(unchecked) private var isVerifyingFastPath = false
 
@@ -211,6 +218,7 @@ final class Evaluator {
         return program
       }
       expression.fast = .unsupported
+      FastDiagnostics.record("eval-no-program \(expression.operation) at \(expression.location)")
       return nil
     }
   }
@@ -262,7 +270,12 @@ final class Evaluator {
       fastFrame.state = state
       fastFrame.next = next
       fastFrame.control = control
-      if let value = try? program.evaluate(fastFrame) { return value }
+      do {
+        return try program.evaluate(fastFrame)
+      } catch {
+        FastDiagnostics.record(
+          "eval-runtime \(expression.operation) at \(expression.location): \(error)")
+      }
     }
     return try evaluateGeneral(expression, context, state, next, control)
   }
