@@ -53,13 +53,6 @@ jobs:
       - name: Install solver build dependencies
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils dpkg-dev build-essential
       - uses: ./.github/actions/solvers
-      - name: Cache .build
-        uses: actions/cache@v4
-        with:
-          path: .build
-          key: ${{ runner.os }}-swift-${{ matrix.swift }}-${{ hashFiles('Package.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-swift-${{ matrix.swift }}-
       - run: swift build --build-tests
       - run: swift test --skip-build
 
@@ -79,13 +72,6 @@ jobs:
       - name: Read Swift version
         id: swift
         run: echo "version=$(swift --version | head -n 1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
-      - name: Cache .build
-        uses: actions/cache@v4
-        with:
-          path: ${{ steps.volume.outputs.path }}/scratch
-          key: ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-swift-${{ steps.swift.outputs.version }}-
       - run: swift build --build-tests --scratch-path "${{ steps.volume.outputs.path }}/scratch"
       - run: swift test --skip-build --scratch-path "${{ steps.volume.outputs.path }}/scratch"
 
@@ -155,13 +141,6 @@ jobs:
       - name: Install Python and tools
         run: apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates git z3
       - uses: oven-sh/setup-bun@v2
-      - name: Cache .build
-        uses: actions/cache@v4
-        with:
-          path: .build
-          key: ${{ runner.os }}-swift-6.0-${{ hashFiles('Package.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-swift-6.0-
       - run: swift build -j 2
       - name: Fetch tla-ts documentation
         run: |
