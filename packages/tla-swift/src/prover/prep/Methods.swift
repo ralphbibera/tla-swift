@@ -239,9 +239,6 @@ private func computeMethod(
     let value: String
     if let argument {
       guard case .string(let stringValue) = argument.kind else {
-        if case .num = argument.kind {
-          throw TlaMethodError("Argument should be a string or @", setting.location)
-        }
         throw TlaMethodError(
           "This argument should be a string (\(setting.hint == "prover" ? "prover name" : "proof tactic"))",
           argument.location)

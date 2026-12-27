@@ -1,0 +1,63 @@
+import XCTest
+@testable import TLA
+
+final class ProveTests: XCTestCase {
+  private func obligation(prover: String, timeLimitMs: Double, isLimitExact: Bool = true)
+    throws -> (PrintedObligation, Method)
+  {
+    let source = """
+      ---- MODULE Probe ----
+      THEOREM ASSUME NEW CONSTANT P, NEW CONSTANT Q, P /\\ Q PROVE Q /\\ P
+        OBVIOUS
+      ====
+      """
+    let results = getObligations(
+      [ObligationInput(file: "Probe.tla", source: source)],
+      { name in TLAPM_LIBRARY[name].map { ObligationInput(file: "\(name).tla", source: $0) } })
+    let printed = try XCTUnwrap(results.first?.obligations.first)
+    return (
+      printed,
+      Method(
+        prover: prover, timeLimitMs: timeLimitMs, isLimitExact: isLimitExact, rlimit: nil,
+        tactic: nil)
+    )
+  }
+
+  func testMissingSolverEndsUnsupported() async throws {
+    let input = try obligation(prover: "z3", timeLimitMs: 1000)
+    let path = ProcessInfo.processInfo.environment["PATH"]
+    setenv("PATH", "/nonexistent", 1)
+    defer {
+      if let path { setenv("PATH", path, 1) } else { unsetenv("PATH") }
+    }
+    let reports = try await proveObligations(
+      [input.0],
+      ObligationsOptions(defaultMethods: [input.1], workers: 1))
+    XCTAssertEqual(reports.count, 1)
+    XCTAssertNotEqual(reports[0].obligation.status, .proved)
+    XCTAssertTrue(reports[0].obligation.reason?.contains("not installed") == true)
+    XCTAssertEqual(reports[0].attempts.first?.isProved, false)
+  }
+
+  func testSolverTimeoutEndsFailed() async throws {
+    let input = try obligation(prover: "smt", timeLimitMs: 100)
+    let reports = try await proveObligations(
+      [input.0],
+      ObligationsOptions(
+        defaultMethods: [input.1], workers: 1, smtCommand: "sleep 5"))
+    XCTAssertEqual(reports[0].obligation.status, .failed)
+    XCTAssertEqual(reports[0].obligation.reason, "smt timed out after 0.1 s")
+    XCTAssertEqual(reports[0].attempts.first?.isProved, false)
+  }
+
+  func testUnreadableSolverAnswerEndsFailed() async throws {
+    let input = try obligation(prover: "smt", timeLimitMs: 1000)
+    let reports = try await proveObligations(
+      [input.0],
+      ObligationsOptions(
+        defaultMethods: [input.1], workers: 1, smtCommand: "printf 'not an answer'"))
+    XCTAssertEqual(reports[0].obligation.status, .failed)
+    XCTAssertEqual(reports[0].obligation.reason, "smt answered unknown")
+    XCTAssertEqual(reports[0].attempts.first?.isProved, false)
+  }
+}

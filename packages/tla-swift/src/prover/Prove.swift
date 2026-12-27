@@ -106,6 +106,26 @@ private func shipFirstOrder(_ sequent: Sequent, _ isFlattened: Bool) throws -> S
   return isFlattened ? try flatten(processed) : processed
 }
 
+private func getMethodObligation(_ obligation: PrintedObligation) -> MethodObligation {
+  MethodObligation(
+    sequent: obligation.sequent, isEnabledAxiomsSound: obligation.isEnabledAxiomsSound,
+    method: obligation.method)
+}
+
+private func resolveHiddenActiveDefinition(_ sequent: Sequent) -> Sequent {
+  var current = sequent
+  for _ in 0..<64 {
+    guard case .ix(let index) = current.active.kind else { break }
+    let position = current.context.count - index
+    guard position >= 0, position < current.context.count,
+      case .defn(let definition, _, _, _, _) = current.context[position].kind,
+      case .operator(_, let body, _) = definition.kind
+    else { break }
+    current.active = body
+  }
+  return current
+}
+
 private func getUnprovedReport(
   _ obligation: PrintedObligation, _ status: ProofStatus, _ reason: String,
   _ attempts: [ProofAttempt] = []
@@ -123,7 +143,7 @@ func formatNormalized(
   if isReused || FRONTENDS.contains(attempt.method.prover) {
     sequent = try normalizeSequent(try expandDefs(obligation.sequent, !isReused))
   } else {
-    sequent = try normalizeExpand(obligation, nil, { _ in }, options.isShowingHidden)
+    sequent = try normalizeExpand(getMethodObligation(obligation), nil, nil, { _ in }, options.isShowingHidden)
   }
   return formatObligation(sequent, options) + "\n"
 }
@@ -136,7 +156,7 @@ func encodeProofTheory(
   for (index, report) in reports.enumerated() {
     for attempt in report.attempts {
       guard case .decided(_, _, _, _, let proof, _, _) = attempt, let proof else { continue }
-      let sequent = try normalizeExpand(obligations[index])
+      let sequent = try normalizeExpand(getMethodObligation(obligations[index]))
       proofs.append(
         IsabelleProof(
           id: report.obligation.id,
@@ -167,7 +187,7 @@ private struct Encoder {
 }
 
 private func encodeSmtProblem(_ input: BackendInput) throws {
-  let encoding = encodeSmt(
+  let encoding = try encodeSmt(
     input.shipped, input.session,
     SmtHeader(
       version: TLAPM_VERSION, id: input.obligation.id,
@@ -218,7 +238,7 @@ private func encodeTptp(_ input: BackendInput) throws {
     method: input.method, session: input.session, name: input.name, settings: input.settings,
     isHeaderOmitted: input.isHeaderOmitted, write: { chunks.append($0) })
   try encodeUninterpreted(next)
-  input.write(convertToTptp(chunks.joined()))
+  input.write(try convertToTptp(chunks.joined()))
 }
 
 private let smtEncoder = Encoder(
@@ -413,10 +433,15 @@ private func attemptMethod(
   }
   let text = saveInput()
   do {
+    let enforcedLimit = getEnforcedLimit(method)
+    let limitMs =
+      enforcedLimit.isFinite
+      ? Int(min(max(0, enforcedLimit.rounded()), Double(Int32.max)))
+      : Int(Int32.max) + 1
     let decision = try await solving.solve(
       SolveRequest(
         backend: backend, launch: launch, file: file, text: text,
-        timeLimitMs: Int(getEnforcedLimit(method).rounded()), rlimit: method.rlimit,
+        timeLimitMs: limitMs, rlimit: method.rlimit,
         signal: signal))
     input.settings.onOutput?("\(file).out", decision.output)
     let isProved = decision.verdict == .unsat
@@ -462,9 +487,7 @@ private func proveWithBackends(
     return getUnprovedReport(obligation, .failed, message)
   }
   let found = try findMethods(
-    MethodObligation(
-      sequent: obligation.sequent, isEnabledAxiomsSound: obligation.isEnabledAxiomsSound,
-      method: obligation.method),
+    getMethodObligation(obligation),
     defaultMethods: run.settings.defaultMethods ?? DEFAULT_METHODS)
   let methods = FoundMethods(
     frontends: found.frontends,
@@ -502,7 +525,7 @@ private func proveWithBackends(
   }
   let expanded: Sequent
   do {
-    expanded = try normalizeExpand(obligation, methods, onWarning)
+    expanded = try normalizeExpand(getMethodObligation(obligation), nil, methods, onWarning)
   } catch let error as TlaProverError {
     guard let prover = failingFrontends.first(where: { methods.frontends.contains($0) }) else {
       throw error
@@ -535,7 +558,9 @@ private func proveWithBackends(
       obligation, .failed, "\(prover) failed: \(error.message)", attempts)
   }
   let sequent = expanded
-  if case .support = obligation.kind, try isTrivial(sequent) {
+  if case .support = obligation.kind,
+    try isTrivial(sequent) || isTrivial(resolveHiddenActiveDefinition(sequent))
+  {
     results.addTrivial()
     return (makeProofObligation(obligation, .trivial), attempts)
   }
@@ -758,15 +783,12 @@ func prove(_ options: ProveOptions) async throws -> ProveResult {
 func encodeForBackend(
   _ obligation: PrintedObligation, _ prover: Backend, _ session: SmtEncodingSession
 ) throws -> String {
-  let methods = try findMethods(
-    MethodObligation(
-      sequent: obligation.sequent, isEnabledAxiomsSound: obligation.isEnabledAxiomsSound,
-      method: obligation.method))
+  let methods = try findMethods(getMethodObligation(obligation))
   let method =
     methods.provers.first(where: { $0.prover == prover.rawValue })
     ?? Method(prover: prover.rawValue, timeLimitMs: .infinity)
   var chunks: [String] = []
-  let sequent = try normalizeExpand(obligation, methods)
+  let sequent = try normalizeExpand(getMethodObligation(obligation), nil, methods)
   let settings = ProverSettings()
   let encoder = getEncoder(prover, .z3)
   let input = BackendInput(
