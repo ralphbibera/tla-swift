@@ -956,7 +956,6 @@ extension Value {
         try expandForFormatting()
       }
     case .recordSet(let set):
-      if try isEmptySet() { return }
       for value in set.values { try value.forceForFormatting() }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
@@ -966,7 +965,6 @@ extension Value {
         try validateUnexpandedSetParts()
       }
     case .tupleSet(let set):
-      if try isEmptySet() { return }
       for base in set.sets { try base.forceForFormatting() }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
@@ -1019,7 +1017,6 @@ extension Value {
       try set.domain.forceForFormatting()
       try set.range.forceForFormatting()
     case .recordSet(let set):
-      if try isEmptySet() { return }
       for value in set.values { try value.forceForFormatting() }
     case .tupleSet(let set):
       for factor in set.sets { try factor.forceForFormatting() }
