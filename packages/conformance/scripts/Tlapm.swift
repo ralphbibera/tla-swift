@@ -314,7 +314,10 @@ private func checkTlapmReplay(
   let standardError =
     (try? String(contentsOf: stderrPath, encoding: .utf8)) ?? ""
   if process.terminationReason != .exit {
-    throw ReplayError("tlapm killed by signal \(process.terminationStatus)")
+    let logs = (standardError + standardOutput).trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let tail = logs.count > 4000 ? String(logs.suffix(4000)) : logs
+    throw ReplayError("tlapm killed by signal \(process.terminationStatus)\n\(tail)")
   }
   if process.terminationStatus != test.expectedExit {
     throw ReplayError("Expected exit \(test.expectedExit), got \(process.terminationStatus)")
