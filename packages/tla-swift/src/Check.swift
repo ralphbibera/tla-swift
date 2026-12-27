@@ -1752,11 +1752,15 @@ final class Checker {
 
 
   private func reportPropertyFairnessTautology() {
-    guard let specName,
+    guard specification.propertyCount == 1, let specName,
       let specDefinition = specification.module.definitions.first(where: { $0.name == specName })?.definition
     else { return }
     func isFairness(_ expression: Expression) -> Bool {
       expression.operation == .weakFairness || expression.operation == .strongFairness
+    }
+    func fairnessCount(_ expression: Expression) -> Int {
+      (isFairness(expression) ? 1 : 0)
+        + expression.arguments.reduce(0) { $0 + fairnessCount($1) }
     }
     func references(_ expression: Expression, _ name: String) -> Bool {
       if expression.symbol?.name == name || expression.parts.first?.name == name
@@ -1766,15 +1770,17 @@ final class Checker {
       }
       return expression.arguments.contains { references($0, name) }
     }
-    for (name, action) in specification.impliedTemporals + specification.temporals where isFairness(action.expression) {
-      guard let definition = specification.module.definitions.first(where: { $0.name == name })?.definition,
-        references(specDefinition.body, name)
-      else { continue }
-      reporter.warn(
-        Code.liveFormulaAndFairnessTautology,
-        [name, definition.location.description, specName, specDefinition.location.description])
-      return
-    }
+    let fairnessProperties = specification.impliedTemporals.filter { isFairness($0.action.expression) }
+    let names = Set(fairnessProperties.map(\.name))
+    guard names.count == 1, let property = fairnessProperties.first,
+      let definition = specification.module.definitions.first(where: { $0.name == property.name })?.definition,
+      references(specDefinition.body, property.name)
+    else { return }
+    let directFairness = specDefinition.body.arguments.reduce(0) { $0 + fairnessCount($1) }
+    if directFairness > 0 { return }
+    reporter.warn(
+      Code.liveFormulaAndFairnessTautology,
+      [property.name, definition.location.description, specName, specDefinition.location.description])
   }
 
   private func makeLiveChecker(
