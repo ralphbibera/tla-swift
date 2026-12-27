@@ -305,7 +305,7 @@ extension StreamedElementsTests {
 
   func testExceptEvaluatesSmallFunctionFieldsEagerly() {
     let result = runSpec(
-      "ASSUME ([a |-> [y \\in 1..2 |-> y], b |-> TRUE] EXCEPT !.a = @ + 1).a = 1")
+      "ASSUME ([[a |-> [y \\in 1..2 |-> y], b |-> TRUE] EXCEPT !.a = @ + 1]).a = 1")
     XCTAssertNotEqual(result.code, 0, result.output)
     XCTAssertTrue(result.output.contains("FcnRcdValue"), result.output)
   }
