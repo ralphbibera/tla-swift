@@ -197,6 +197,27 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       references: references)
   }
 
+  public func arraySlice(lower: Self, upper: Self, inclusive: Bool) -> Self {
+    let stop = inclusive ? upper + 1 : upper
+    return Self(
+      "SubSeq(\(text), \(lower.text) + 1, \(stop.text))",
+      references: references.union(lower.references).union(upper.references))
+  }
+
+  public func arrayPrefix(_ length: Self) -> Self {
+    let count = "Len(\(text))"
+    return Self(
+      "SubSeq(\(text), 1, IF \(length.text) < \(count) THEN \(length.text) ELSE \(count))",
+      references: references.union(length.references))
+  }
+
+  public func arraySuffix(_ length: Self) -> Self {
+    let count = "Len(\(text))"
+    return Self(
+      "SubSeq(\(text), IF \(length.text) < \(count) THEN \(count) - \(length.text) + 1 ELSE 1, \(count))",
+      references: references.union(length.references))
+  }
+
   public func setUnion(_ other: Self) -> Self {
     Self("(\(text) \\cup \(other.text))", references: references.union(other.references))
   }

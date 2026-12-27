@@ -1918,7 +1918,7 @@ public enum SwiftSourceCompiler {
       if environment.didThrow || environment.didExitTry { return }
       switch statement {
       case .guardCondition(let condition, let line, let column):
-        guard allowGuards, !sawStatement else {
+        guard allowGuards, environment.state == startingState else {
           throw SwiftSourceError(
             "guard must appear before any other statement at the start of a function",
             line: line, column: column)
@@ -1928,7 +1928,7 @@ public enum SwiftSourceCompiler {
           column: column)
         guards.append(try resolve(condition, in: &environment, line: line, column: column))
       case .guardOptionalBind(let name, let value, let line, let column):
-        guard allowGuards, !sawStatement else {
+        guard allowGuards, environment.state == startingState else {
           throw SwiftSourceError(
             "guard must appear before any other statement at the start of a function",
             line: line, column: column)
@@ -1955,7 +1955,7 @@ public enum SwiftSourceCompiler {
         environment.locals[name] = resolvedValue
         environment.localTypes[name] = innerType
       case .guardCase(let pattern, let value, let line, let column):
-        guard allowGuards, !sawStatement else {
+        guard allowGuards, environment.state == startingState else {
           throw SwiftSourceError(
             "guard must appear before any other statement at the start of a function",
             line: line, column: column)
@@ -3481,6 +3481,21 @@ public enum SwiftSourceCompiler {
         column: column, enums: enums, structs: structs)
       switch baseType {
       case .array(let elementType):
+        if case .binary(let operation, let lower, let upper) = index,
+          operation == "..<" || operation == "..."
+        {
+          for bound in [lower, upper] {
+            let boundType = try expressionType(
+              bound, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+              column: column, enums: enums, structs: structs, expected: .int)
+            guard boundType == .int else {
+              throw SwiftSourceError(
+                "array slice bound must be Int, found \(boundType.name)", line: line,
+                column: column)
+            }
+          }
+          return .array(elementType)
+        }
         let indexType = try expressionType(
           index, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
           column: column, enums: enums, structs: structs, expected: .int)
@@ -3569,6 +3584,27 @@ public enum SwiftSourceCompiler {
       switch baseType {
       case .array(let elementType):
         switch method {
+        case "dropFirst":
+          guard arguments.isEmpty else {
+            throw SwiftSourceError(
+              "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          return .array(elementType)
+        case "prefix", "suffix":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: .int)
+          guard argumentType == .int else {
+            throw SwiftSourceError(
+              "argument for '\(method)' must be Int, found \(argumentType.name)", line: line,
+              column: column)
+          }
+          return .array(elementType)
         case "removeFirst", "removeLast":
           guard arguments.isEmpty else {
             throw SwiftSourceError(
@@ -3963,6 +3999,23 @@ public enum SwiftSourceCompiler {
         }
         return .int
       }
+      if name == "Array" {
+        guard arguments.count == 1 else {
+          throw SwiftSourceError(
+            "Array initializer takes 1 argument, found \(arguments.count)", line: line,
+            column: column)
+        }
+        let argument = arguments[0].value
+        let argumentType = try expressionType(
+          argument, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+          line: line, column: column, enums: enums, structs: structs)
+        guard case .array(let elementType) = argumentType else {
+          throw SwiftSourceError(
+            "Array initializer requires an array, found \(argumentType.name)", line: line,
+            column: column)
+        }
+        return .array(elementType)
+      }
       if name == "Set" || name.hasPrefix("Set<") {
         guard arguments.count == 1 else {
           throw SwiftSourceError(
@@ -4131,6 +4184,11 @@ public enum SwiftSourceCompiler {
           "values requires a dictionary, found \(baseType.name)", line: line, column: column)
       }
       return .set(valueType)
+    case .arraySlice(let base, _, _, _), .arrayPrefix(let base, _),
+      .arraySuffix(let base, _):
+      return try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
     case .record, .modelValue, .mapUpdate, .mapAdd, .arrayLiteral, .setLiteral,
       .dictionaryValueLiteral, .collectionCount, .collectionIsEmpty, .arrayAppend,
       .arrayInsertAt, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate,
@@ -5366,6 +5424,24 @@ public enum SwiftSourceCompiler {
       return .setSubset(
         try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
         try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
+    case .arraySlice(let base, let lower, let upper, let inclusive):
+      return .arraySlice(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(lower, in: &environment, line: line, column: column, depth: depth,
+          expected: .int),
+        try resolve(upper, in: &environment, line: line, column: column, depth: depth,
+          expected: .int),
+        inclusive)
+    case .arrayPrefix(let base, let length):
+      return .arrayPrefix(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(length, in: &environment, line: line, column: column, depth: depth,
+          expected: .int))
+    case .arraySuffix(let base, let length):
+      return .arraySuffix(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(length, in: &environment, line: line, column: column, depth: depth,
+          expected: .int))
     case .record(let fields):
       return .record(
         try fields.map {
@@ -5414,6 +5490,16 @@ public enum SwiftSourceCompiler {
         base, in: &environment, line: line, column: column, depth: depth)
       switch baseType {
       case .array:
+        if case .binary(let operation, let lower, let upper) = index,
+          operation == "..<" || operation == "..."
+        {
+          let resolvedLower = try resolve(
+            lower, in: &environment, line: line, column: column, depth: depth, expected: .int)
+          let resolvedUpper = try resolve(
+            upper, in: &environment, line: line, column: column, depth: depth, expected: .int)
+          return .arraySlice(
+            resolvedBase, resolvedLower, resolvedUpper, operation == "...")
+        }
         let resolvedIndex = try resolve(
           index, in: &environment, line: line, column: column, depth: depth, expected: .int)
         let oneBased = SwiftSourceExpr.binary("+", resolvedIndex, .integer(1))
@@ -5536,6 +5622,28 @@ public enum SwiftSourceCompiler {
       switch baseType {
       case .array(let elementType):
         switch method {
+        case "dropFirst":
+          guard arguments.isEmpty else {
+            throw SwiftSourceError(
+              "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          let resolvedBase = try resolve(
+            base, in: &environment, line: line, column: column, depth: depth)
+          return .arrayTail(resolvedBase)
+        case "prefix", "suffix":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let resolvedBase = try resolve(
+            base, in: &environment, line: line, column: column, depth: depth)
+          let length = try resolve(
+            arguments[0].value, in: &environment, line: line, column: column, depth: depth,
+            expected: .int)
+          return method == "prefix"
+            ? .arrayPrefix(resolvedBase, length)
+            : .arraySuffix(resolvedBase, length)
         case "contains":
           guard arguments.count == 1 else {
             throw SwiftSourceError(
@@ -5727,6 +5835,44 @@ public enum SwiftSourceCompiler {
           arguments[0].value, in: &environment, line: line, column: column, depth: depth,
           expected: .int)
         return .choose(.binary("<", value, .integer(0)), .negate(value), value)
+      }
+      if name == "Array" {
+        guard arguments.count == 1 else {
+          throw SwiftSourceError(
+            "Array initializer takes 1 argument, found \(arguments.count)", line: line,
+            column: column)
+        }
+        let argument = arguments[0].value
+        let argumentType = try expressionType(
+          argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .array = argumentType else {
+          throw SwiftSourceError(
+            "Array initializer requires an array, found \(argumentType.name)", line: line,
+            column: column)
+        }
+        return try resolve(
+          argument, in: &environment, line: line, column: column, depth: depth)
+      }
+      if name == "Array" {
+        guard arguments.count == 1 else {
+          throw SwiftSourceError(
+            "Array initializer takes 1 argument, found \(arguments.count)", line: line,
+            column: column)
+        }
+        let argument = arguments[0].value
+        let argumentType = try expressionType(
+          argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .array = argumentType else {
+          throw SwiftSourceError(
+            "Array initializer requires an array, found \(argumentType.name)", line: line,
+            column: column)
+        }
+        return try resolve(
+          argument, in: &environment, line: line, column: column, depth: depth)
       }
       if name == "Set" || name.hasPrefix("Set<") {
         guard arguments.count == 1 else {
@@ -6607,6 +6753,13 @@ public enum SwiftSourceCompiler {
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
       return containsHelperCall(lhs, structs: structs)
         || containsHelperCall(rhs, structs: structs)
+    case .arraySlice(let base, let lower, let upper, _):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(lower, structs: structs)
+        || containsHelperCall(upper, structs: structs)
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(length, structs: structs)
     case .arrayUpdate(let base, let index, let value), .dictionaryUpdate(
       let base, let index, let value):
       return containsHelperCall(base, structs: structs)
@@ -7747,6 +7900,10 @@ extension SwiftSourceExpr {
     case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
       return lhs.containsCall || rhs.containsCall
+    case .arraySlice(let base, let lower, let upper, _):
+      return base.containsCall || lower.containsCall || upper.containsCall
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      return base.containsCall || length.containsCall
     }
   }
 }

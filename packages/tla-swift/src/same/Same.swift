@@ -376,6 +376,13 @@ public enum SameCommand {
         .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
         expression(lhs)
         expression(rhs)
+      case .arraySlice(let base, let lower, let upper, _):
+        expression(base)
+        expression(lower)
+        expression(upper)
+      case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+        expression(base)
+        expression(length)
       case .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
         break
       }
@@ -1002,6 +1009,13 @@ private struct SameValidator {
       try validateExpression(base, variables: variables, program: program, stack: stack)
     case .setUnion, .setIntersection, .setSubtracting, .setSubset:
       throw CannotTell("it doesn't model set algebra")
+    case .arraySlice(let base, let lower, let upper, _):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(lower, variables: variables, program: program, stack: stack)
+      try validateExpression(upper, variables: variables, program: program, stack: stack)
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(length, variables: variables, program: program, stack: stack)
     }
   }
 }
@@ -1646,7 +1660,7 @@ private struct SameEvaluator {
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
     case .setConversion, .dictionaryValues, .setUnion, .setIntersection,
-      .setSubtracting, .setSubset:
+      .setSubtracting, .setSubset, .arraySlice, .arrayPrefix, .arraySuffix:
       throw CannotTell("it doesn't model Set conversion yet")
     }
   }

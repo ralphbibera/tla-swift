@@ -612,6 +612,11 @@ extension SwiftProofModule {
     case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
       return expressionUsesIntArithmetic(lhs) || expressionUsesIntArithmetic(rhs)
+    case .arraySlice(let base, let lower, let upper, _):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(lower)
+        || expressionUsesIntArithmetic(upper)
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(length)
     }
   }
 

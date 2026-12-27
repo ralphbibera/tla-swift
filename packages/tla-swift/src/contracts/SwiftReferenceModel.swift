@@ -271,6 +271,16 @@ enum SwiftReferenceModel {
     case .arrayRemoveAt(let base, let index):
       return .arrayRemoveAt(
         replacingClassIDs(base, ids: ids), replacingClassIDs(index, ids: ids))
+    case .arraySlice(let base, let start, let end, let exclusive):
+      return .arraySlice(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(start, ids: ids),
+        replacingClassIDs(end, ids: ids), exclusive)
+    case .arrayPrefix(let base, let count):
+      return .arrayPrefix(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(count, ids: ids))
+    case .arraySuffix(let base, let count):
+      return .arraySuffix(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(count, ids: ids))
     case .arrayConcat(let lhs, let rhs):
       return .arrayConcat(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
     case .dictionaryKeys(let base):
@@ -378,6 +388,13 @@ enum SwiftReferenceModel {
     case .arrayRemoveAt(let base, let index):
       return containsClassConstruction(base, classes: classes)
         || containsClassConstruction(index, classes: classes)
+    case .arraySlice(let base, let start, let end, _):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(start, classes: classes)
+        || containsClassConstruction(end, classes: classes)
+    case .arrayPrefix(let base, let count), .arraySuffix(let base, let count):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(count, classes: classes)
     case .arrayConcat(let lhs, let rhs), .stringHasPrefix(let lhs, let rhs),
       .stringHasSuffix(let lhs, let rhs), .stringConcat(let lhs, let rhs):
       return containsClassConstruction(lhs, classes: classes)

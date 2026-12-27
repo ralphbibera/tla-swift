@@ -118,6 +118,9 @@ indirect enum SwiftSourceExpr: Equatable {
   case setIntersection(SwiftSourceExpr, SwiftSourceExpr)
   case setSubtracting(SwiftSourceExpr, SwiftSourceExpr)
   case setSubset(SwiftSourceExpr, SwiftSourceExpr)
+  case arraySlice(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr, Bool)
+  case arrayPrefix(SwiftSourceExpr, SwiftSourceExpr)
+  case arraySuffix(SwiftSourceExpr, SwiftSourceExpr)
 }
 
 extension SwiftSourceExpr {
@@ -188,6 +191,10 @@ extension SwiftSourceExpr {
     case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
       return lhs.references.union(rhs.references)
+    case .arraySlice(let base, let lower, let upper, _):
+      return base.references.union(lower.references).union(upper.references)
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      return base.references.union(length.references)
     case .arrayUpdate(let base, let index, let value):
       return base.references.union(index.references).union(value.references)
     case .dictionaryUpdate(let base, let key, let value):
@@ -343,6 +350,13 @@ extension SwiftSourceExpr {
       return lhs.contract().setSubtracting(rhs.contract())
     case .setSubset(let lhs, let rhs):
       return lhs.contract().isSubset(rhs.contract())
+    case .arraySlice(let base, let lower, let upper, let inclusive):
+      return base.contract().arraySlice(
+        lower: lower.contract(), upper: upper.contract(), inclusive: inclusive)
+    case .arrayPrefix(let base, let length):
+      return base.contract().arrayPrefix(length.contract())
+    case .arraySuffix(let base, let length):
+      return base.contract().arraySuffix(length.contract())
     }
   }
 }

@@ -840,7 +840,7 @@ private struct SameProofEngine {
     case .enumTag, .enumPayload:
       throw SameProofRefusal("it doesn't model enum payload access")
     case .setConversion, .dictionaryValues, .setUnion, .setIntersection,
-      .setSubtracting, .setSubset:
+      .setSubtracting, .setSubset, .arraySlice, .arrayPrefix, .arraySuffix:
       throw SameProofRefusal("it doesn't model Set conversion yet")
     case .tuple(let elements):
       guard !elements.isEmpty else {
