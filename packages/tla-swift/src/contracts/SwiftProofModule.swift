@@ -60,7 +60,18 @@ public enum SwiftProofModule {
       } else {
         initial = "\(variable.name) \\in \(domain)"
       }
-      variables.append(ProofVariable(name: variable.name, domain: domain, initial: initial))
+      let typeOK: String
+      if case .dictionary(let keyType, let valueType) = type,
+        let keyDomain = Self.domain(of: keyType, in: program),
+        let valueDomain = Self.domain(of: valueType, in: program)
+      {
+        typeOK =
+          "(DOMAIN \(variable.name) \\subseteq \(keyDomain) /\\ \(variable.name) \\in [DOMAIN \(variable.name) -> \(valueDomain)])"
+      } else {
+        typeOK = "\(variable.name) \\in \(domain)"
+      }
+      variables.append(
+        ProofVariable(name: variable.name, domain: domain, initial: initial, typeOK: typeOK))
       optionalSources.append(type)
     }
 
@@ -295,6 +306,7 @@ private struct ProofVariable {
   let name: String
   let domain: String
   let initial: String
+  let typeOK: String
 }
 
 private struct ModuleParts {
@@ -420,7 +432,7 @@ private func formatProofModule(_ parts: ModuleParts) -> String {
   sections.append(contentsOf: definitions.map(\.text))
   sections.append(
     formatList(
-      "TypeOK", "/\\", parts.variables.map { "\($0.name) \\in \($0.domain)" }))
+      "TypeOK", "/\\", parts.variables.map(\.typeOK)))
   sections.append(formatList("Init", "/\\", parts.variables.map(\.initial)))
   sections.append(contentsOf: actions.map(\.text))
   sections.append(

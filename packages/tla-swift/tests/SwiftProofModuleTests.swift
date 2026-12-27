@@ -363,12 +363,28 @@ final class SwiftProofModuleTests: XCTestCase {
       func hasA() -> Bool { return counts["a"] == 1 }
       """
     let module = try SwiftProofModule.module(source: source, moduleName: "counts")
-    XCTAssertTrue(module.contains("TypeOK == counts \\in [STRING -> Int]"), module)
+    XCTAssertTrue(
+      module.contains(
+        "TypeOK == (DOMAIN counts \\subseteq STRING /\\ counts \\in [DOMAIN counts -> Int])"),
+      module)
     XCTAssertTrue(
       module.contains(
         "Init == counts = [dictionaryKey \\in {\"a\"} |-> IF dictionaryKey = \"a\" THEN 0 ELSE 0]"),
       module)
     XCTAssertTrue(module.contains("bump(key) == counts' = [counts EXCEPT ![key] = 1]"), module)
+  }
+
+  func testEmptyDictionaryProofModule() throws {
+    let source = """
+      var counts: [String: Int] = [:]
+
+      func keepEmpty() {}
+
+      func isEmpty() -> Bool { return counts.isEmpty }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "counts")
+    XCTAssertTrue(
+      module.contains("Init == counts = [dictionaryKey \\in {} |-> dictionaryKey]"), module)
   }
 
   func testPrivateHelperCallsAndGuards() throws {

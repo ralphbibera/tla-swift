@@ -159,7 +159,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public static func dictionary(_ pairs: [(key: Self, value: Self)]) -> Self {
     guard let first = pairs.first else {
-      return Self("[dictionaryKey \\in {} |-> dictionaryKey]")
+      return Self("[dictionaryKey \\in {} |-> dictionaryKey]", references: [])
     }
     let keys = pairs.map(\.key)
     let keySet = "{" + keys.map(\.text).joined(separator: ", ") + "}"
