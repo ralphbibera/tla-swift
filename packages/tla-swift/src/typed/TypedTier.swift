@@ -2429,9 +2429,92 @@ final class TypedTier {
     }
   }
 
+  private static func isSafeSpecification(_ specification: Specification) -> Bool {
+    guard specification.supportsTypedSearch else { return false }
+    let safeModules: Set<String> = ["Naturals", "Integers", "Sequences", "FiniteSets"]
+    let allowedOperations: Set<Operation> = [
+      .numeral, .string, .apply, .label, .tuple, .record, .recordSelect, .function,
+      .functionApply, .except, .at, .prime, .unchanged, .setEnumeration, .union,
+      .intersection, .difference, .isIn, .isNotIn, .isSubset, .boundedForall,
+      .boundedExists, .boundedChoose, .equal, .notEqual, .implies, .equivalent, .not,
+      .ifThenElse, .and, .conjunctionList, .or, .disjunctionList,
+    ]
+    var visitedDefinitions = Set<ObjectIdentifier>()
+    var safe = true
+    func visitDefinition(_ definition: OperatorDefinition) {
+      guard safe else { return }
+      if definition.builtin != nil {
+        if !safeModules.contains(definition.module) { safe = false }
+        return
+      }
+      let key = ObjectIdentifier(definition)
+      guard visitedDefinitions.insert(key).inserted else { return }
+      visit(definition.body)
+    }
+    func visitSymbol(_ symbol: Symbol) {
+      guard safe else { return }
+      if let definition = symbol.definition {
+        visitDefinition(definition)
+      } else if let replacement = symbol.replacement {
+        if case .symbol(let target) = replacement { visitSymbol(target) }
+      }
+    }
+    func visit(_ expression: Expression) {
+      guard safe else { return }
+      if !allowedOperations.contains(expression.operation) {
+        safe = false
+        return
+      }
+      if let symbol = expression.symbol { visitSymbol(symbol) }
+      for argument in expression.arguments { visit(argument) }
+      for part in expression.parts {
+        for argument in part.arguments { visit(argument) }
+      }
+      for bound in expression.bounds {
+        if let domain = bound.domain { visit(domain) }
+      }
+      for update in expression.updates {
+        for step in update.path { visit(step) }
+        visit(update.value)
+      }
+      if let other = expression.other { visit(other) }
+      for substitution in expression.substitutions { visit(substitution.expression) }
+      for defined in expression.definedSymbols { visitSymbol(defined) }
+    }
+    for assumption in specification.module.assumptions where !assumption.isAxiom {
+      visit(assumption.expression)
+    }
+    for initial in specification.initial { visit(initial.expression) }
+    for action in specification.actions { visit(action.expression) }
+    if let next = specification.next { visit(next.expression) }
+    for invariant in specification.invariants { visit(invariant.action.expression) }
+    return safe
+  }
+
   static func run(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter
   ) -> Int? {
+    guard options.workers == 1, !options.isSimulation,
+      options.depthFirstDepth == nil,
+      options.loadTracePath == nil, options.loadTraceFormat == nil,
+      options.coverage == nil, options.dumpPath == nil,
+      options.traceExports.isEmpty,
+      options.traceSpecModule == nil, options.traceSpecDirectory == nil,
+      options.traceSpecPath == nil, options.traceSpecDisplayPath == nil,
+      options.traceSpecFile == nil,
+      !options.checksSwiftDeadlock, !options.printsFrame, !options.continuesAfterViolation,
+      options.userFile == nil, !options.terse, !options.useView, options.maxSetSize == nil,
+      options.postConditions.isEmpty, !options.checkTypes, options.referenceTrace == nil,
+      specification.impliedTemporals.isEmpty, specification.impliedActions.isEmpty,
+      specification.impliedInitials.isEmpty,
+      !specification.hasPostconditions,
+      specification.possibleChecks.isEmpty,
+      specification.constraints.isEmpty, specification.actionConstraints.isEmpty,
+      specification.symmetry == nil, specification.view == nil, specification.alias == nil,
+      specification.postconditions.isEmpty, specification.periodic == nil,
+      specification.rlReward == nil,
+      isSafeSpecification(specification)
+    else { return nil }
     let temporalsAreFairness = specification.temporals.allSatisfy {
       let operation = $0.action.expression.operation
       return operation == .weakFairness || operation == .strongFairness
@@ -2442,19 +2525,7 @@ final class TypedTier {
           assumption.expression, nil, nil, nil) { _ in EvaluationError("expected boolean") })
           != nil
     }
-    guard temporalsAreFairness, assumptionsHold, options.workers == 1, !options.isSimulation,
-      options.depthFirstDepth == nil,
-      options.loadTracePath == nil, options.coverage == nil, options.dumpPath == nil,
-      options.traceExports.isEmpty,
-      specification.impliedTemporals.isEmpty, specification.impliedActions.isEmpty,
-      specification.impliedInitials.isEmpty,
-      options.postConditions.isEmpty, !specification.hasPostconditions,
-      specification.possibleChecks.isEmpty,
-      specification.constraints.isEmpty, specification.actionConstraints.isEmpty,
-      specification.symmetry == nil, specification.view == nil, specification.alias == nil,
-      specification.postconditions.isEmpty, specification.periodic == nil,
-      specification.rlReward == nil, !options.checkTypes
-    else { return nil }
+    guard temporalsAreFairness, assumptionsHold else { return nil }
     let variables = specification.module.variables
     guard !variables.isEmpty, variables.count <= 16 else { return nil }
     var byName: [String: Int] = [:]

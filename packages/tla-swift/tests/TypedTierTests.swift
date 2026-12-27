@@ -248,4 +248,89 @@ final class TypedTierTests: XCTestCase {
     XCTAssertEqual(code, 0)
     XCTAssertTrue(output.contains("16 states generated, 8 distinct states found"), output)
   }
+
+  private func runSource(
+    _ source: String, config: String = "INIT Init\nNEXT Next"
+  ) -> (Int32, String) {
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: config, options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    return (code, output)
+  }
+
+  func testPrintTInAssumptionIsEvaluatedOnce() {
+    let (code, output) = runSource(
+      """
+      ---- MODULE M ----
+      EXTENDS Naturals, TLC
+      VARIABLE x
+      ASSUME PrintT("TYPED_ASSUME_MARK")
+      Init == x = 0
+      Next == x' = x
+      ====
+      """, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
+    XCTAssertEqual(code, 0)
+    XCTAssertEqual(output.components(separatedBy: "TYPED_ASSUME_MARK").count - 1, 1, output)
+  }
+
+  func testFalsePostconditionIsReported() {
+    let (code, output) = runSource(
+      """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Post == FALSE
+      ====
+      """, config: "INIT Init\nNEXT Next\nPOSTCONDITION Post")
+    XCTAssertNotEqual(code, 0)
+    XCTAssertTrue(output.contains("post condition"), output)
+  }
+
+  func testTLCGetInNextFallsBack() {
+    let (code, output) = runSource(
+      """
+      ---- MODULE M ----
+      EXTENDS Integers, TLC
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Inv == TLCGet("level") >= 0
+      ====
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE")
+    XCTAssertEqual(code, 0)
+    XCTAssertTrue(output.contains("1 distinct state"), output)
+  }
+
+  func testEnabledFallsBack() {
+    let (code, output) = runSource(
+      """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Inv == ~ENABLED (x = 1)
+      ====
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE")
+    XCTAssertEqual(code, 0)
+    XCTAssertTrue(output.contains("Model checking completed"), output)
+  }
+
+  func testRandomElementFallsBack() {
+    let (code, output) = runSource(
+      """
+      ---- MODULE M ----
+      EXTENDS Integers, TLC
+      VARIABLE x
+      Init == x = 0
+      Next == x' = RandomElement({1, 2})
+      ====
+      """, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
+    XCTAssertEqual(code, 0)
+    XCTAssertTrue(output.contains("Model checking completed"), output)
+  }
 }
