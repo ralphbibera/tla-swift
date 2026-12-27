@@ -462,15 +462,30 @@ extension Value {
         throw error.prependingFingerprint(set.source)
       }
     case .recordSet(let set):
-      if try isEmptySet() { return 0 }
-      return try multiply(try set.values.map { try $0.size() }) {
-        EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrintedSymbolically())"])
+      var total = 1
+      for value in set.values {
+        let component = try value.size()
+        if component == 0 { return 0 }
+        if total > Int(Int32.max) / component {
+          throw EvaluationError(
+            Code.moduleOverflow,
+            ["the number of elements in:\n\(try checkedPrintedSymbolically())"])
+        }
+        total *= component
       }
+      return total
     case .tupleSet(let set):
-      if try isEmptySet() { return 0 }
-      return try multiply(try set.sets.map { try $0.size() }) {
-        EvaluationError("Overflow when computing the number of elements in \(try checkedPrintedSymbolically())")
+      var total = 1
+      for value in set.sets {
+        let component = try value.size()
+        if component == 0 { return 0 }
+        if total > Int(Int32.max) / component {
+          throw EvaluationError(
+            "Overflow when computing the number of elements in \(try checkedPrintedSymbolically())")
+        }
+        total *= component
       }
+      return total
     case .powerset(let set):
       let size = try set.base.size()
       guard size < 31 else {

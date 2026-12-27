@@ -153,6 +153,37 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:"), mixed)
   }
 
+  func testProductFormattingUsesComponentSizesBeforeEnumeration() {
+    let boolean = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      "ASSUME PrintT([f : (<<1, 2>>), g : (FALSE)])", config: "", status: 10)
+    XCTAssertTrue(
+      boolean.contains("Attempted to compute the number of elements in the boolean FALSE."), boolean)
+    let empty = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      "ASSUME PrintT([f : ({}), g : (FALSE)])", config: "", status: 0)
+    XCTAssertFalse(empty.contains("FALSE"), empty)
+  }
+
+  func testMixedSetNormalizesBeforeCompositeSetError() {
+    let output = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      #"ASSUME PrintT(FALSE \ ({1, "a"}))"#, config: "", status: 10)
+    XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
+  }
+
+  func testFunctionApplicationComparesExtraTupleArguments() {
+    let tuple = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      "ASSUME PrintT((SetToBag({1}))[<<1, 2>>])", config: "", status: 10)
+    XCTAssertTrue(tuple.contains("Attempted to check equality of integer 1 with non-integer:"), tuple)
+    let multi = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      #"ASSUME PrintT(([x \in {1}, y \in {2} |-> x + y])[<<1, "a", {TRUE}>>])"#,
+      config: "", status: 10)
+    XCTAssertTrue(multi.contains("Attempted to check equality of integer 2 with non-integer:"), multi)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

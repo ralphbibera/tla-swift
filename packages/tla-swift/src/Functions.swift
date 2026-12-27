@@ -236,7 +236,7 @@ final class LambdaFunction {
     guard let tuple = try argument.toTuple() else {
       throw mismatch("argument list", argument)
     }
-    guard tuple.elements.count == parameterCount else {
+    guard tuple.elements.count >= parameterCount else {
       throw mismatch("argument list", argument)
     }
     var position = 0
@@ -261,6 +261,9 @@ final class LambdaFunction {
           context = Context(symbol, .value(element), context)
         }
       }
+    }
+    if tuple.elements.count != parameterCount {
+      throw mismatch("argument list", argument)
     }
     return context
   }
@@ -437,9 +440,9 @@ extension Value {
   }
 
   func apply(_ argument: Value, control: Control = []) throws -> Value {
+    try argument.normalizeDeeply()
     switch self {
     case .tuple(let tuple):
-      try argument.normalizeDeeply()
       guard case .integer(let index) = argument else {
         throw EvaluationError(
           "Attempted to access tuple at a non integral index: \(argument.printed)")
@@ -475,9 +478,9 @@ extension Value {
 
   /// The value at an argument, or nil when `EXCEPT` should ignore it.
   func select(_ argument: Value) throws -> Value? {
+    try argument.normalizeDeeply()
     switch self {
     case .tuple(let tuple):
-      try argument.normalizeDeeply()
       guard case .integer(let index) = argument else {
         throw EvaluationError(
           "Attempted to access tuple at a non integral index: \(argument.printed)")

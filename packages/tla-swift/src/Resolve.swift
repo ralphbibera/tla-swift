@@ -1178,8 +1178,8 @@ final class Resolver {
     case .except: return try resolveExcept(expression)
     case .functionApply:
       for argument in expression.arguments { try resolve(argument) }
-      if let function = expression.arguments.first, let symbol = function.symbol,
-        let definition = symbol.definition,
+      if let function = expression.arguments.first, function.operation == .name,
+        let symbol = function.symbol, let definition = symbol.definition,
         definition.body.operation == .function || definition.body.operation == .recursiveFunction
       {
         let expected = definition.body.bounds.reduce(0) {

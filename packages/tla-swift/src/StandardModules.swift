@@ -241,6 +241,7 @@ enum StandardModules {
         TupleValue(try sequence($0[0], Code.moduleEvaluating, "Append(s, v)") + [$0[1]]))
     },
     "\\o": value("Concat", 2) { arguments in
+      try arguments[1].normalizeDeeply()
       if case .string(let left) = arguments[0] {
         guard case .string(let right) = arguments[1] else {
           throw EvaluationError.module(
@@ -816,15 +817,26 @@ enum StandardModules {
 extension Value {
   func forceForFormatting() throws {
     switch self {
-    case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet,
-      .powerset, .kSubset:
-      if let elements = try expandedForPrinting() {
-        let set = EnumeratedSet(elements, isNormalized: false)
-        try set.normalize()
-        for element in set.elements { try element.forceForFormatting() }
-      } else {
-        try validateUnexpandedSetParts()
-      }
+    case .filtered(let set):
+      try set.base.forceForFormatting()
+      try expandForFormatting()
+    case .union(let pair), .intersection(let pair), .difference(let pair):
+      try pair.left.forceForFormatting()
+      try pair.right.forceForFormatting()
+      try expandForFormatting()
+    case .bigUnion(let set):
+      try set.base.forceForFormatting()
+      try expandForFormatting()
+    case .functionSet(let set):
+      try set.domain.forceForFormatting()
+      try set.range.forceForFormatting()
+      try expandForFormatting()
+    case .powerset(let set):
+      try set.base.forceForFormatting()
+      try expandForFormatting()
+    case .kSubset(let set):
+      try set.base.forceForFormatting()
+      try expandForFormatting()
     case .recordSet(let set):
       for value in set.values { try value.forceForFormatting() }
       if let elements = try expandedForPrinting() {
@@ -866,6 +878,16 @@ extension Value {
         }
       }
     default: break
+    }
+  }
+
+  private func expandForFormatting() throws {
+    if let elements = try expandedForPrinting() {
+      let set = EnumeratedSet(elements, isNormalized: false)
+      try set.normalize()
+      for element in set.elements { try element.forceForFormatting() }
+    } else {
+      try validateUnexpandedSetParts()
     }
   }
 
