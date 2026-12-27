@@ -4,6 +4,7 @@ final class TypedAtoms {
   private var collectedStrings: Set<String> = []
   private var collectedModels: Set<String> = []
   private(set) var strings: [String] = []
+  private(set) var stringUnits: [[UInt8]] = []
   private(set) var stringIndex: [String: Int] = [:]
   private(set) var models: [String] = []
   private(set) var modelIndex: [String: Int] = [:]
@@ -83,6 +84,9 @@ final class TypedAtoms {
       InternedString.get($0).token < InternedString.get($1).token
     }
     stringIndex = [:]
+    stringUnits = strings.map { text in
+      text.utf16.map { UInt8(truncatingIfNeeded: $0) }
+    }
     for (index, text) in strings.enumerated() { stringIndex[text] = index }
     modelTokens = []
     let orderedModels = collectedModels.sorted {

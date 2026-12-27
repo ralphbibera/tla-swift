@@ -221,7 +221,11 @@ final class TypedTier {
       case .record(let children):
         var offset = 0
         for child in children {
-          try child.evaluate(state, locals, scratch, into: out + offset)
+          if child.shape.words == 1 {
+            out[offset] = try child.word(state, locals, scratch)
+          } else {
+            try child.evaluate(state, locals, scratch, into: out + offset)
+          }
           offset += child.shape.words
         }
       case .recordSelect(let base, let fieldOffset, let fieldWords):
@@ -231,7 +235,11 @@ final class TypedTier {
       case .tuple(let children):
         var offset = 0
         for child in children {
-          try child.evaluate(state, locals, scratch, into: out + offset)
+          if child.shape.words == 1 {
+            out[offset] = try child.word(state, locals, scratch)
+          } else {
+            try child.evaluate(state, locals, scratch, into: out + offset)
+          }
           offset += child.shape.words
         }
       case .tupleSelect(let base, let elementOffset, let elementWords):
@@ -241,7 +249,11 @@ final class TypedTier {
       case .functionMap(let children):
         var offset = 0
         for child in children {
-          try child.evaluate(state, locals, scratch, into: out + offset)
+          if child.shape.words == 1 {
+            out[offset] = try child.word(state, locals, scratch)
+          } else {
+            try child.evaluate(state, locals, scratch, into: out + offset)
+          }
           offset += child.shape.words
         }
       case .functionApply(let base, let key, let info):
@@ -257,23 +269,31 @@ final class TypedTier {
         let baseTemp = scratch + tempOffset
         let updateTemp = baseTemp + baseWords
         let oldTemp = updateTemp + rangeWords
-        try base.evaluate(state, locals, scratch, into: baseTemp)
-        let keyWord = try key.evaluateWord(state, locals, scratch)
+        if case .variable(let stateOffset) = base.kind {
+          for position in 0..<baseWords { out[position] = state[stateOffset + position] }
+        } else {
+          try base.evaluate(state, locals, scratch, into: baseTemp)
+          for position in 0..<baseWords { out[position] = baseTemp[position] }
+        }
+        let keyWord = try key.word(state, locals, scratch)
         guard let index = info.keys.firstIndex(of: keyWord) else { throw Unsupported() }
         let start = index * rangeWords
-        for position in 0..<rangeWords { oldTemp[position] = baseTemp[start + position] }
+        for position in 0..<rangeWords { oldTemp[position] = out[start + position] }
         try value.evaluate(state, locals, scratch, into: updateTemp)
-        for position in 0..<baseWords { out[position] = baseTemp[position] }
         for position in 0..<rangeWords { out[start + position] = updateTemp[position] }
       case .recordExcept(let base, let fieldOffset, let fieldWords, let value):
         let baseWords = base.shape.words
         let baseTemp = scratch + tempOffset
         let updateTemp = baseTemp + baseWords
         let oldTemp = updateTemp + fieldWords
-        try base.evaluate(state, locals, scratch, into: baseTemp)
-        for position in 0..<fieldWords { oldTemp[position] = baseTemp[fieldOffset + position] }
+        if case .variable(let stateOffset) = base.kind {
+          for position in 0..<baseWords { out[position] = state[stateOffset + position] }
+        } else {
+          try base.evaluate(state, locals, scratch, into: baseTemp)
+          for position in 0..<baseWords { out[position] = baseTemp[position] }
+        }
+        for position in 0..<fieldWords { oldTemp[position] = out[fieldOffset + position] }
         try value.evaluate(state, locals, scratch, into: updateTemp)
-        for position in 0..<baseWords { out[position] = baseTemp[position] }
         for position in 0..<fieldWords { out[fieldOffset + position] = updateTemp[position] }
       case .at(let offset):
         let source = scratch + offset
@@ -367,15 +387,125 @@ final class TypedTier {
       }
     }
 
+    func word(
+      _ state: UnsafePointer<Int64>, _ locals: UnsafeMutablePointer<Int64>,
+      _ scratch: UnsafeMutablePointer<Int64>
+    ) throws -> Int64 {
+      switch kind {
+      case .constant(let value):
+        return value
+      case .variable(let offset):
+        let word = state[offset]
+        switch shape {
+        case .int:
+          guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+        case .bool:
+          guard word == 0 || word == 1 else { throw Unsupported() }
+        case .string, .model:
+          guard word >= 0 else { throw Unsupported() }
+        default:
+          break
+        }
+        return word
+      case .local(let offset):
+        let word = locals[offset]
+        switch shape {
+        case .int:
+          guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+        case .bool:
+          guard word == 0 || word == 1 else { throw Unsupported() }
+        default:
+          break
+        }
+        return word
+      case .add(let left, let right):
+        let (a, b) = (try left.integer(state, locals, scratch), try right.integer(state, locals, scratch))
+        guard let result = Int32(exactly: Int64(a) + Int64(b)) else { throw Unsupported() }
+        return Int64(result)
+      case .subtract(let left, let right):
+        let (a, b) = (try left.integer(state, locals, scratch), try right.integer(state, locals, scratch))
+        guard let result = Int32(exactly: Int64(a) - Int64(b)) else { throw Unsupported() }
+        return Int64(result)
+      case .multiply(let left, let right):
+        let (a, b) = (try left.integer(state, locals, scratch), try right.integer(state, locals, scratch))
+        guard let result = Int32(exactly: Int64(a) * Int64(b)) else { throw Unsupported() }
+        return Int64(result)
+      case .divide(let left, let right):
+        let (a, b) = (try left.integer(state, locals, scratch), try right.integer(state, locals, scratch))
+        guard b != 0 else { throw Unsupported() }
+        var quotient = a / b
+        if (a < 0) != (b < 0) && quotient * b != a { quotient -= 1 }
+        return Int64(quotient)
+      case .modulo(let left, let right):
+        let (a, b) = (try left.integer(state, locals, scratch), try right.integer(state, locals, scratch))
+        guard b > 0 else { throw Unsupported() }
+        let remainder = a % b
+        return Int64(remainder < 0 ? remainder + b : remainder)
+      case .less(let left, let right):
+        return try left.integer(state, locals, scratch) < right.integer(state, locals, scratch) ? 1 : 0
+      case .lessEqual(let left, let right):
+        return try left.integer(state, locals, scratch) <= right.integer(state, locals, scratch) ? 1 : 0
+      case .greater(let left, let right):
+        return try left.integer(state, locals, scratch) > right.integer(state, locals, scratch) ? 1 : 0
+      case .greaterEqual(let left, let right):
+        return try left.integer(state, locals, scratch) >= right.integer(state, locals, scratch) ? 1 : 0
+      case .equal(let left, let right):
+        if left.shape.words == 1 {
+          return try left.word(state, locals, scratch) == right.word(state, locals, scratch) ? 1 : 0
+        }
+        return try left.same(as: right, state, locals, scratch) ? 1 : 0
+      case .notEqual(let left, let right):
+        if left.shape.words == 1 {
+          return try left.word(state, locals, scratch) == right.word(state, locals, scratch) ? 0 : 1
+        }
+        return try left.same(as: right, state, locals, scratch) ? 0 : 1
+      case .and(let left, let right):
+        guard try left.word(state, locals, scratch) != 0 else { return 0 }
+        return try right.word(state, locals, scratch) != 0 ? 1 : 0
+      case .or(let left, let right):
+        if try left.word(state, locals, scratch) != 0 { return 1 }
+        return try right.word(state, locals, scratch) != 0 ? 1 : 0
+      case .not(let child):
+        return try child.word(state, locals, scratch) == 0 ? 1 : 0
+      case .ifThenElse(let condition, let whenTrue, let whenFalse):
+        return try condition.word(state, locals, scratch) != 0
+          ? try whenTrue.word(state, locals, scratch)
+          : try whenFalse.word(state, locals, scratch)
+      case .recordSelect(let base, let fieldOffset, _):
+        let temp = scratch + tempOffset
+        try base.evaluate(state, locals, scratch, into: temp)
+        return temp[fieldOffset]
+      case .tupleSelect(let base, let elementOffset, _):
+        let temp = scratch + tempOffset
+        try base.evaluate(state, locals, scratch, into: temp)
+        return temp[elementOffset]
+      case .functionApply(let base, let key, let info):
+        let temp = scratch + tempOffset
+        try base.evaluate(state, locals, scratch, into: temp)
+        let keyWord = try key.word(state, locals, scratch)
+        guard let index = info.keys.firstIndex(of: keyWord) else { throw Unsupported() }
+        return temp[index * info.range.words]
+      case .at(let offset):
+        return scratch[offset]
+      default:
+        var result: Int64 = 0
+        try withUnsafeMutablePointer(to: &result) { pointer in
+          try evaluate(state, locals, scratch, into: pointer)
+        }
+        return result
+      }
+    }
+
     func evaluateWord(
       _ state: UnsafePointer<Int64>, _ locals: UnsafeMutablePointer<Int64>,
       _ scratch: UnsafeMutablePointer<Int64>
     ) throws -> Int64 {
-      var value: Int64 = 0
-      try withUnsafeMutablePointer(to: &value) { pointer in
-        try evaluate(state, locals, scratch, into: pointer)
-      }
-      return value
+      try word(state, locals, scratch)
+    }
+
+    func integerForFold(_ word: Int64) throws -> Int32 {
+      guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+      return Int32(word)
     }
 
     func integer(
@@ -470,6 +600,7 @@ final class TypedTier {
     var visiting: Set<ObjectIdentifier> = []
     var currentAtType: InferredType?
     var currentAtOffset: Int?
+    var localSymbols: [ObjectIdentifier: Symbol] = [:]
     enum LocalBinding {
       case constant(Int64, Shape)
       case constantWords([Int64], Shape)
@@ -1006,6 +1137,7 @@ final class TypedTier {
         let domainValue = try evaluator.evaluate(domainExpression)
         let keys = try makeKeyDomain(domainValue)
         var extended = env
+        localSymbols[ObjectIdentifier(bound.symbols[0])] = bound.symbols[0]
         extended[ObjectIdentifier(bound.symbols[0])] = scalarType(for: keys)
         let range = try infer(
           expression.arguments[0], env: extended, allowedVariables: allowedVariables)
@@ -1310,10 +1442,57 @@ final class TypedTier {
       return try evaluator.evaluate(expression)
     }
 
+    func scalarValue(_ words: [Int64], _ shape: Shape) -> Value? {
+      guard words.count == 1 else { return nil }
+      let word = words[0]
+      switch shape {
+      case .int:
+        guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { return nil }
+        return .integer(Int32(word))
+      case .bool:
+        guard word == 0 || word == 1 else { return nil }
+        return .bool(word == 1)
+      case .string:
+        guard word >= 0, Int(word) < atoms.strings.count else { return nil }
+        return Value.string(atoms.strings[Int(word)])
+      case .model:
+        guard word >= 0, Int(word) < atoms.models.count else { return nil }
+        return .model(ModelValue(atoms.models[Int(word)]))
+      default:
+        return nil
+      }
+    }
+
+    func contextFor(_ env: [ObjectIdentifier: LocalBinding]) -> Context? {
+      var context: Context?
+      for (id, binding) in env {
+        guard let symbol = localSymbols[id] else { continue }
+        let words: [Int64]
+        let shape: Shape
+        switch binding {
+        case .constant(let word, let boundShape):
+          words = [word]
+          shape = boundShape
+        case .constantWords(let stored, let boundShape):
+          words = stored
+          shape = boundShape
+        case .local:
+          return nil
+        }
+        guard let value = scalarValue(words, shape) else { return nil }
+        context = Context(symbol, .value(value), context)
+      }
+      return context
+    }
+
     func constantSet(
       _ expression: Expression, env: [ObjectIdentifier: LocalBinding]
     ) throws -> (UInt64, SetShape)? {
-      guard let value = constantValue(expression, env: env) else { return nil }
+      var value = constantValue(expression, env: env)
+      if value == nil, let context = contextFor(env) {
+        value = try? evaluator.evaluate(expression, context)
+      }
+      guard let value else { return nil }
       let domainShape = try shape(of: expression)
       guard case .set(let info) = domainShape else { throw Unsupported() }
       var words: [Int64] = []
@@ -1575,6 +1754,7 @@ final class TypedTier {
           }
           for (parameter, argument) in zip(definition.parameters, item.arguments) {
             let (words, argumentShape) = try constantArgument(argument, env: env)
+            localSymbols[ObjectIdentifier(parameter)] = parameter
             extended[ObjectIdentifier(parameter)] = .constantWords(words, argumentShape)
           }
         }
@@ -1615,6 +1795,7 @@ final class TypedTier {
         throw Unsupported()
       }
       let symbolId = ObjectIdentifier(bound.symbols[0])
+      localSymbols[symbolId] = bound.symbols[0]
       if let (mask, info) = try constantSet(domain, env: env) {
         for bit in 0..<info.universe.count {
           guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
@@ -1722,6 +1903,7 @@ final class TypedTier {
         throw Unsupported()
       }
       let symbolId = ObjectIdentifier(bound.symbols[0])
+      localSymbols[symbolId] = bound.symbols[0]
       if let (mask, info) = try constantSet(domain, env: env) {
         let words = info.element.words
         var nodes: [Node] = []
@@ -1758,6 +1940,7 @@ final class TypedTier {
         let domain = bound.domain
       else { throw Unsupported() }
       let symbolId = ObjectIdentifier(bound.symbols[0])
+      localSymbols[symbolId] = bound.symbols[0]
       if let (mask, info) = try constantSet(domain, env: env) {
         guard info.element.matches(shape) else { throw Unsupported() }
         var cases: [(Node, Node)] = []
@@ -1785,6 +1968,68 @@ final class TypedTier {
       let bodyNode = try compileExpression(expression.arguments[0], env: extended)
       guard bodyNode.shape == .bool else { throw Unsupported() }
       return Node(.setChoose(domainNode, bodyNode, offset, info), shape)
+    }
+
+    func foldBinary(_ name: String, _ left: Node, _ right: Node) throws -> Node? {
+      guard case .constant(let a) = left.kind, case .constant(let b) = right.kind else {
+        return nil
+      }
+      switch name {
+      case "+", "-", "*", "\\div", "%":
+        let x = try left.integerForFold(a)
+        let y = try right.integerForFold(b)
+        switch name {
+        case "+":
+          guard let r = Int32(exactly: Int64(x) + Int64(y)) else { throw Unsupported() }
+          return Node(.constant(Int64(r)), .int)
+        case "-":
+          guard let r = Int32(exactly: Int64(x) - Int64(y)) else { throw Unsupported() }
+          return Node(.constant(Int64(r)), .int)
+        case "*":
+          guard let r = Int32(exactly: Int64(x) * Int64(y)) else { throw Unsupported() }
+          return Node(.constant(Int64(r)), .int)
+        case "\\div":
+          guard y != 0 else { throw Unsupported() }
+          var quotient = x / y
+          if (x < 0) != (y < 0) && quotient * y != x { quotient -= 1 }
+          return Node(.constant(Int64(quotient)), .int)
+        default:
+          guard y > 0 else { throw Unsupported() }
+          let remainder = x % y
+          return Node(.constant(Int64(remainder < 0 ? remainder + y : remainder)), .int)
+        }
+      case "<", "\\leq", ">", "\\geq":
+        let x = try left.integerForFold(a)
+        let y = try right.integerForFold(b)
+        let result: Bool
+        switch name {
+        case "<": result = x < y
+        case "\\leq": result = x <= y
+        case ">": result = x > y
+        default: result = x >= y
+        }
+        return Node(.constant(result ? 1 : 0), .bool)
+      default:
+        return nil
+      }
+    }
+
+    func foldBoolean(_ kind: Node.Kind, _ shape: Shape, _ left: Node, _ right: Node) -> Node? {
+      guard case .constant(let a) = left.kind, case .constant(let b) = right.kind else {
+        return nil
+      }
+      switch kind {
+      case .equal:
+        return Node(.constant(a == b ? 1 : 0), .bool)
+      case .notEqual:
+        return Node(.constant(a == b ? 0 : 1), .bool)
+      case .and:
+        return Node(.constant(a != 0 && b != 0 ? 1 : 0), .bool)
+      case .or:
+        return Node(.constant(a != 0 || b != 0 ? 1 : 0), .bool)
+      default:
+        return nil
+      }
     }
 
     func compileExpression(
@@ -1847,6 +2092,9 @@ final class TypedTier {
         var offset = 0
         for field in fields {
           if field.name == expression.text {
+            if case .variable(let stateOffset) = base.kind {
+              return Node(.variable(stateOffset + offset), field.shape)
+            }
             return makeNode(
               .recordSelect(base, offset, field.shape.words), shape, temp: base.shape.words)
           }
@@ -1882,11 +2130,20 @@ final class TypedTier {
           var offset = 0
           for element in elements.prefix(index - 1) { offset += element.words }
           let element = elements[index - 1]
+          if case .variable(let stateOffset) = base.kind {
+            return Node(.variable(stateOffset + offset), element)
+          }
           return makeNode(
             .tupleSelect(base, offset, element.words), element, temp: base.shape.words)
         case .function(let info):
           let key = try compileExpression(expression.arguments[1], env: env)
           guard key.shape == info.keyShape else { throw Unsupported() }
+          if case .variable(let stateOffset) = base.kind,
+            case .constant(let keyWord) = key.kind,
+            let index = info.keys.firstIndex(of: keyWord)
+          {
+            return Node(.variable(stateOffset + index * info.range.words), info.range)
+          }
           return makeNode(
             .functionApply(base, key, info), info.range, temp: base.shape.words)
         default:
@@ -2042,6 +2299,7 @@ final class TypedTier {
             }
             for (parameter, argument) in zip(definition.parameters, expression.arguments) {
               let (words, argumentShape) = try constantArgument(argument, env: env)
+              localSymbols[ObjectIdentifier(parameter)] = parameter
               extended[ObjectIdentifier(parameter)] = .constantWords(words, argumentShape)
             }
           }
@@ -2055,6 +2313,7 @@ final class TypedTier {
           let left = try? compileExpression(expression.arguments[0], env: env),
           let right = try? compileExpression(expression.arguments[1], env: env)
         else { throw Unsupported() }
+        if let folded = try foldBinary(symbol.name, left, right) { return folded }
         switch symbol.name {
         case "+":
           guard left.shape == .int, right.shape == .int else { throw Unsupported() }
@@ -2092,6 +2351,8 @@ final class TypedTier {
           let right = try? compileExpression(expression.arguments[1], env: env),
           left.shape.matches(right.shape)
         else { throw Unsupported() }
+        if left.shape.words == 1,
+          let folded = foldBoolean(.equal(left, right), .bool, left, right) { return folded }
         let temp = left.shape.words == 1 ? 0 : left.shape.words * 2
         return makeNode(.equal(left, right), .bool, temp: temp)
       case .notEqual:
@@ -2100,6 +2361,8 @@ final class TypedTier {
           let right = try? compileExpression(expression.arguments[1], env: env),
           left.shape.matches(right.shape)
         else { throw Unsupported() }
+        if left.shape.words == 1,
+          let folded = foldBoolean(.notEqual(left, right), .bool, left, right) { return folded }
         let temp = left.shape.words == 1 ? 0 : left.shape.words * 2
         return makeNode(.notEqual(left, right), .bool, temp: temp)
       case .implies:
@@ -2121,6 +2384,9 @@ final class TypedTier {
           let child = try? compileExpression(expression.arguments[0], env: env),
           child.shape == .bool
         else { throw Unsupported() }
+        if case .constant(let value) = child.kind {
+          return Node(.constant(value == 0 ? 1 : 0), .bool)
+        }
         return Node(.not(child), .bool)
       case .ifThenElse:
         guard expression.arguments.count == 3,
@@ -2129,6 +2395,9 @@ final class TypedTier {
           let whenFalse = try? compileExpression(expression.arguments[2], env: env),
           condition.shape == .bool, whenTrue.shape.matches(whenFalse.shape)
         else { throw Unsupported() }
+        if case .constant(let value) = condition.kind {
+          return value != 0 ? whenTrue : whenFalse
+        }
         return Node(.ifThenElse(condition, whenTrue, whenFalse), whenTrue.shape)
       case .and, .conjunctionList, .or, .disjunctionList:
         guard !expression.arguments.isEmpty else { throw Unsupported() }
@@ -2142,7 +2411,11 @@ final class TypedTier {
         }
         var result = nodes[0]
         for node in nodes.dropFirst() {
-          result = Node(isAnd ? .and(result, node) : .or(result, node), .bool)
+          if let folded = foldBoolean(isAnd ? .and(result, node) : .or(result, node), .bool, result, node) {
+            result = folded
+          } else {
+            result = Node(isAnd ? .and(result, node) : .or(result, node), .bool)
+          }
         }
         if nodes.count == 1 {
           return Node(
@@ -2291,17 +2564,130 @@ final class TypedTier {
     let scratch = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, compiler.tempLimit))
     defer { scratch.deallocate() }
 
+    var hasher = try TypedFingerprint(polynomialIndex: options.fingerprintPolynomial)
+    let fingerprintVariables = specification.module.variables.sorted { $0.index < $1.index }
+      .map { (offset: compiler.offsets[$0.index], shape: compiler.layouts[$0.index]) }
+    let fingerprintPlan = try compileFingerprintPlan(fingerprintVariables, atoms: compiler.atoms)
+    let fixedFingerprint = try compileFixedFingerprint(
+      fingerprintPlan, atoms: compiler.atoms, polynomialIndex: options.fingerprintPolynomial)
+    let stringUnits = compiler.atoms.stringUnits
+    let modelTokens = compiler.atoms.modelTokens
+    func stateFingerprint(_ words: UnsafePointer<Int64>) throws -> UInt64 {
+      if let fixed = fixedFingerprint {
+        var value = fixed.baseline
+        for op in fixed.ops {
+          switch op {
+          case .int(let offset, let base):
+            let word = words[offset]
+            guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+            let number = UInt32(bitPattern: Int32(word))
+            value ^= fixed.tables[base + Int(number & 0xFF)]
+            value ^= fixed.tables[base + 256 + Int((number >> 8) & 0xFF)]
+            value ^= fixed.tables[base + 512 + Int((number >> 16) & 0xFF)]
+            value ^= fixed.tables[base + 768 + Int((number >> 24) & 0xFF)]
+          case .bool(let offset, let falseValue, let trueValue):
+            let word = words[offset]
+            guard word == 0 || word == 1 else { throw Unsupported() }
+            value ^= word == 1 ? trueValue : falseValue
+          case .string(let offset, let contributions):
+            let word = words[offset]
+            guard word >= 0, Int(word) < contributions.count else { throw Unsupported() }
+            value ^= contributions[Int(word)]
+          case .model(let offset, let contributions):
+            let word = words[offset]
+            guard word >= 0, Int(word) < contributions.count else { throw Unsupported() }
+            value ^= contributions[Int(word)]
+          }
+        }
+        return value
+      }
+      hasher.reset()
+      for step in fingerprintPlan {
+        switch step {
+        case .chunk(let word, let length):
+          hasher.extendWord(word, length: length)
+        case .int(let offset):
+          let word = words[offset]
+          guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+          hasher.extendTaggedInt(1, Int32(word))
+        case .bool(let offset):
+          let word = words[offset]
+          guard word == 0 || word == 1 else { throw Unsupported() }
+          hasher.extendBool(word == 1)
+        case .string(let offset):
+          let word = words[offset]
+          guard word >= 0, Int(word) < stringUnits.count else { throw Unsupported() }
+          hasher.extendAtomName(units: stringUnits[Int(word)])
+        case .model(let offset):
+          let word = words[offset]
+          guard word >= 0, Int(word) < modelTokens.count else { throw Unsupported() }
+          hasher.extendModel(token: modelTokens[Int(word)])
+        case .set(let offset, let shape):
+          try encodeFingerprint(words + offset, shape, compiler.atoms, &hasher)
+        }
+      }
+      return hasher.fingerprint
+    }
+
     var arena = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width) * 64)
     var capacity = 64
     var count = 0
-    var seen: [UInt64: Int] = [:]
+    var seenCapacity = 64
+    var seenCount = 0
+    var seenFingerprints: [UInt64] = []
+    var seenKeys = UnsafeMutablePointer<UInt64>.allocate(capacity: seenCapacity)
+    var seenValues = UnsafeMutablePointer<Int32>.allocate(capacity: seenCapacity)
+    for index in 0..<seenCapacity { seenValues[index] = -1 }
+    defer {
+      seenKeys.deallocate()
+      seenValues.deallocate()
+    }
     var queue: [Int] = []
     var head = 0
     var generated = 0
     var levels: [Int] = []
     var outDegreeCounts: [Int: Int] = [:]
 
-    func store(_ words: [Int64]) -> Int {
+    @inline(__always) func seenIndex(_ key: UInt64) -> Int {
+      var index = Int(truncatingIfNeeded: key) & (seenCapacity - 1)
+      while true {
+        if seenValues[index] < 0 { return index }
+        if seenKeys[index] == key { return index }
+        index = (index + 1) & (seenCapacity - 1)
+      }
+    }
+
+    @inline(__always) func seenLookup(_ key: UInt64) -> Int {
+      let index = seenIndex(key)
+      return seenValues[index] < 0 ? -1 : Int(seenValues[index])
+    }
+
+    func seenInsert(_ key: UInt64, _ value: Int32) {
+      if (seenCount + 1) * 2 >= seenCapacity {
+        let oldKeys = seenKeys
+        let oldValues = seenValues
+        let oldCapacity = seenCapacity
+        seenCapacity *= 2
+        seenKeys = UnsafeMutablePointer<UInt64>.allocate(capacity: seenCapacity)
+        seenValues = UnsafeMutablePointer<Int32>.allocate(capacity: seenCapacity)
+        for index in 0..<seenCapacity { seenValues[index] = -1 }
+        for index in 0..<oldCapacity where oldValues[index] >= 0 {
+          let old = oldValues[index]
+          var slot = Int(truncatingIfNeeded: oldKeys[index]) & (seenCapacity - 1)
+          while seenValues[slot] >= 0 { slot = (slot + 1) & (seenCapacity - 1) }
+          seenKeys[slot] = oldKeys[index]
+          seenValues[slot] = old
+        }
+        oldKeys.deallocate()
+        oldValues.deallocate()
+      }
+      let index = seenIndex(key)
+      seenKeys[index] = key
+      seenValues[index] = value
+      seenCount += 1
+    }
+
+    func store(_ words: UnsafePointer<Int64>) -> Int {
       if count == capacity {
         let newCapacity = capacity * 2
         let next = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width) * newCapacity)
@@ -2322,11 +2708,15 @@ final class TypedTier {
     var initialDistinct = 0
     func enumerateInitial(_ index: Int) throws {
       if index == compiler.initializers.count {
+        if initialGenerated > 1, initialGenerated & (initialGenerated - 1) == 0 {
+          reporter.report(Code.computingInitProgress, .none, [String(initialGenerated)])
+        }
         initialGenerated += 1
-        let value = try fingerprint(initialWords, specification, options, compiler)
-        if seen[value] == nil {
-          let newID = store(initialWords)
-          seen[value] = newID
+        let value = try initialWords.withUnsafeBufferPointer { try stateFingerprint($0.baseAddress!) }
+        if seenLookup(value) < 0 {
+          let newID = initialWords.withUnsafeBufferPointer { store($0.baseAddress!) }
+          seenInsert(value, Int32(newID))
+          seenFingerprints.append(value)
           queue.append(newID)
           levels.append(1)
           initialDistinct += 1
@@ -2371,61 +2761,67 @@ final class TypedTier {
     }
 
     var assigned = [Bool](repeating: false, count: compiler.variableCount)
-    var successorWords = [Int64](repeating: 0, count: width)
+    let successorWords = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width))
+    successorWords.initialize(repeating: 0, count: max(1, width))
+    defer { successorWords.deallocate() }
     let assignmentTemp = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width))
     defer { assignmentTemp.deallocate() }
 
-    func visit(_ branch: Branch, _ binderIndex: Int, _ id: Int) throws -> Int {
-      var state = arena.advanced(by: id * width)
-      if binderIndex < branch.binders.count {
-        let binder = branch.binders[binderIndex]
-        let mask = UInt64(
-          bitPattern: try binder.domain.evaluateWord(state, locals, scratch))
-        let words = binder.info.element.words
-        var produced = 0
-        for bit in 0..<binder.info.universe.count {
-          guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
-          let element = binder.info.universe[bit]
-          for position in 0..<words { locals[binder.offset + position] = element[position] }
-          produced += try visit(branch, binderIndex + 1, id)
-        }
-        return produced
-      }
-      var passes = true
+    func visitLeaf(_ branch: Branch, _ id: Int) throws -> Int {
+      let state = arena.advanced(by: id * width)
       for guardNode in branch.guards {
-        if try !guardNode.boolean(state, locals, scratch) {
-          passes = false
-          break
-        }
+        if try !guardNode.boolean(state, locals, scratch) { return 0 }
       }
-      if !passes { return 0 }
       for index in 0..<compiler.variableCount { assigned[index] = false }
+      var assignedCount = 0
       var consistent = true
       for assignment in branch.assignments {
-        try assignment.value.evaluate(state, locals, scratch, into: assignmentTemp)
         let offset = compiler.offsets[assignment.slot]
         let words = compiler.layouts[assignment.slot].words
         if assigned[assignment.slot] {
+          try assignment.value.evaluate(state, locals, scratch, into: assignmentTemp)
           for index in 0..<words where successorWords[offset + index] != assignmentTemp[index] {
             consistent = false
             break
           }
           if !consistent { break }
-        } else {
-          for index in 0..<words { successorWords[offset + index] = assignmentTemp[index] }
+        } else if words == 1 {
+          successorWords[offset] = try assignment.value.word(state, locals, scratch)
           assigned[assignment.slot] = true
+          assignedCount += 1
+        } else {
+          try assignment.value.evaluate(state, locals, scratch, into: successorWords + offset)
+          assigned[assignment.slot] = true
+          assignedCount += 1
         }
       }
       if !consistent { return 0 }
-      guard assigned.allSatisfy({ $0 }) else { throw Unsupported() }
-      let value = try fingerprint(successorWords, specification, options, compiler)
-      if seen[value] == nil {
+      guard assignedCount == compiler.variableCount else { throw Unsupported() }
+      let value = try stateFingerprint(successorWords)
+      if seenLookup(value) < 0 {
         let newID = store(successorWords)
-        seen[value] = newID
+        seenInsert(value, Int32(newID))
+        seenFingerprints.append(value)
         queue.append(newID)
         levels.append(levels[id] + 1)
       }
       return 1
+    }
+
+    func visit(_ branch: Branch, _ binderIndex: Int, _ id: Int) throws -> Int {
+      if binderIndex == branch.binders.count { return try visitLeaf(branch, id) }
+      let state = arena.advanced(by: id * width)
+      let binder = branch.binders[binderIndex]
+      let mask = UInt64(bitPattern: try binder.domain.word(state, locals, scratch))
+      let words = binder.info.element.words
+      var produced = 0
+      for bit in 0..<binder.info.universe.count {
+        guard mask & (UInt64(1) << UInt64(bit)) != 0 else { continue }
+        let element = binder.info.universe[bit]
+        for position in 0..<words { locals[binder.offset + position] = element[position] }
+        produced += try visit(branch, binderIndex + 1, id)
+      }
+      return produced
     }
 
     do {
@@ -2436,7 +2832,11 @@ final class TypedTier {
         var produced = 0
         let countBefore = count
         for branch in compiler.branches {
-          produced += try visit(branch, 0, id)
+          if branch.binders.isEmpty {
+            produced += try visitLeaf(branch, id)
+          } else {
+            produced += try visit(branch, 0, id)
+          }
         }
         generated += produced
         let newlySeen = count - countBefore
@@ -2448,12 +2848,12 @@ final class TypedTier {
         }
       }
     }
-    let distinct = seen.count
+    let distinct = seenCount
     let depth = levels.max() ?? 1
     reporter.report(
       Code.success, .none,
       Reporter.successParameters(
-        distinct: distinct, generated: generated, fingerprints: Array(seen.keys)))
+        distinct: distinct, generated: generated, fingerprints: seenFingerprints))
     reporter.report(
       Code.stats, .none, [String(generated), String(distinct), "0"])
     reporter.report(Code.searchDepth, .none, [String(depth)])
@@ -2479,7 +2879,7 @@ final class TypedTier {
     }
     arena.deallocate()
     return (0, Summary(
-      generated: generated, distinct: distinct, depth: depth, fingerprints: Set(seen.keys)))
+      generated: generated, distinct: distinct, depth: depth, fingerprints: Set(seenFingerprints)))
   }
 
   private static func fingerprint(
@@ -2500,6 +2900,281 @@ final class TypedTier {
     return fingerprint.fingerprint
   }
 
+  private enum FingerprintStep {
+    case chunk(UInt64, Int)
+    case int(Int)
+    case bool(Int)
+    case string(Int)
+    case model(Int)
+    case set(Int, Shape)
+  }
+
+  private static func compileFingerprintPlan(
+    _ variables: [(offset: Int, shape: Shape)], atoms: TypedAtoms
+  ) throws -> [FingerprintStep] {
+    var steps: [FingerprintStep] = []
+    var pending: [UInt8] = []
+    func flush() {
+      guard !pending.isEmpty else { return }
+      var word: UInt64 = 0
+      for (index, byte) in pending.enumerated() { word |= UInt64(byte) << UInt64(index * 8) }
+      steps.append(.chunk(word, pending.count))
+      pending.removeAll(keepingCapacity: true)
+    }
+    func append(_ byte: UInt8) {
+      pending.append(byte)
+      if pending.count == 8 { flush() }
+    }
+    func appendInt(_ number: Int32) {
+      for index in 0..<4 {
+        append(UInt8(truncatingIfNeeded: UInt32(bitPattern: number) >> UInt32(index * 8)))
+      }
+    }
+    func appendName(_ text: String) {
+      append(3)
+      appendInt(Int32(text.utf16.count))
+      for unit in text.utf16 { append(UInt8(truncatingIfNeeded: unit)) }
+    }
+    func addKey(_ word: Int64, _ shape: Shape) throws {
+      switch shape {
+      case .int:
+        guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+        append(1)
+        appendInt(Int32(word))
+      case .bool:
+        guard word == 0 || word == 1 else { throw Unsupported() }
+        append(0)
+        append(word == 1 ? 0x74 : 0x66)
+      case .string:
+        guard word >= 0, Int(word) < atoms.strings.count else { throw Unsupported() }
+        appendName(atoms.strings[Int(word)])
+      case .model:
+        guard word >= 0, Int(word) < atoms.modelTokens.count else { throw Unsupported() }
+        append(21)
+        appendInt(Int32(atoms.modelTokens[Int(word)] + 1))
+      default:
+        throw Unsupported()
+      }
+    }
+    func addShape(_ shape: Shape, _ offset: Int) throws {
+      switch shape {
+      case .int:
+        flush()
+        steps.append(.int(offset))
+      case .bool:
+        flush()
+        steps.append(.bool(offset))
+      case .string:
+        flush()
+        steps.append(.string(offset))
+      case .model:
+        flush()
+        steps.append(.model(offset))
+      case .tuple(let elements):
+        append(9)
+        appendInt(Int32(elements.count))
+        var elementOffset = offset
+        for (index, element) in elements.enumerated() {
+          append(1)
+          appendInt(Int32(index + 1))
+          try addShape(element, elementOffset)
+          elementOffset += element.words
+        }
+      case .record(let fields):
+        append(9)
+        appendInt(Int32(fields.count))
+        var fieldOffset = offset
+        for field in fields {
+          appendName(field.name)
+          try addShape(field.shape, fieldOffset)
+          fieldOffset += field.shape.words
+        }
+      case .function(let info):
+        append(9)
+        appendInt(Int32(info.keys.count))
+        var valueOffset = offset
+        for key in info.keys {
+          try addKey(key, info.keyShape)
+          try addShape(info.range, valueOffset)
+          valueOffset += info.range.words
+        }
+      case .set:
+        flush()
+        steps.append(.set(offset, shape))
+      }
+    }
+    for variable in variables {
+      try addShape(variable.shape, variable.offset)
+    }
+    flush()
+    return steps
+  }
+
+  private enum FixedFingerprintField {
+    case int(Int, Int)
+    case bool(Int, Int)
+    case string(Int, Int, Int)
+    case model(Int, Int)
+  }
+
+  private enum FixedFingerprintOp {
+    case int(Int, Int)
+    case bool(Int, UInt64, UInt64)
+    case string(Int, [UInt64])
+    case model(Int, [UInt64])
+  }
+
+  private struct FixedFingerprint {
+    let baseline: UInt64
+    let tables: [UInt64]
+    let ops: [FixedFingerprintOp]
+  }
+
+  private static func nameBytes(_ text: String) -> [UInt8] {
+    var bytes: [UInt8] = [3]
+    let length = Int32(text.utf16.count)
+    for index in 0..<4 {
+      bytes.append(UInt8(truncatingIfNeeded: UInt32(bitPattern: length) >> UInt32(index * 8)))
+    }
+    for unit in text.utf16 { bytes.append(UInt8(truncatingIfNeeded: unit)) }
+    return bytes
+  }
+
+  private static func modelBytes(_ token: Int) -> [UInt8] {
+    var bytes: [UInt8] = [21]
+    let number = Int32(token + 1)
+    for index in 0..<4 {
+      bytes.append(UInt8(truncatingIfNeeded: UInt32(bitPattern: number) >> UInt32(index * 8)))
+    }
+    return bytes
+  }
+
+  private static func compileFixedFingerprint(
+    _ plan: [FingerprintStep], atoms: TypedAtoms, polynomialIndex: Int
+  ) throws -> FixedFingerprint? {
+    var stringUnitCount: Int?
+    var needsString = false
+    var needsModel = false
+    for step in plan {
+      switch step {
+      case .set:
+        return nil
+      case .string:
+        needsString = true
+      case .model:
+        needsModel = true
+      default:
+        break
+      }
+    }
+    if needsString {
+      guard !atoms.strings.isEmpty else { return nil }
+      let count = atoms.strings[0].utf16.count
+      guard atoms.strings.allSatisfy({ $0.utf16.count == count }) else { return nil }
+      stringUnitCount = count
+    }
+    if needsModel, atoms.modelTokens.isEmpty { return nil }
+
+    var bytes: [UInt8] = []
+    var fields: [FixedFingerprintField] = []
+    for step in plan {
+      switch step {
+      case .chunk(let word, let length):
+        for index in 0..<length {
+          bytes.append(UInt8(truncatingIfNeeded: word >> UInt64(index * 8)))
+        }
+      case .int(let offset):
+        bytes.append(1)
+        fields.append(.int(offset, bytes.count))
+        bytes.append(contentsOf: [UInt8](repeating: 0, count: 4))
+      case .bool(let offset):
+        bytes.append(0)
+        fields.append(.bool(offset, bytes.count))
+        bytes.append(0)
+      case .string(let offset):
+        guard let count = stringUnitCount else { return nil }
+        fields.append(.string(offset, bytes.count, 5 + count))
+        bytes.append(contentsOf: [UInt8](repeating: 0, count: 5 + count))
+      case .model(let offset):
+        fields.append(.model(offset, bytes.count))
+        bytes.append(contentsOf: [UInt8](repeating: 0, count: 5))
+      case .set:
+        return nil
+      }
+    }
+    let total = bytes.count
+    var baselineHasher = try TypedFingerprint(polynomialIndex: polynomialIndex)
+    baselineHasher.reset()
+    for byte in bytes { baselineHasher.extend(byte: byte) }
+    let baseline = baselineHasher.fingerprint
+
+    var cache: [Int: [UInt64]] = [:]
+    func table(for position: Int) throws -> [UInt64] {
+      if let existing = cache[position] { return existing }
+      var basis = [UInt64](repeating: 0, count: 8)
+      for bit in 0..<8 {
+        var hasher = try TypedFingerprint(polynomialIndex: polynomialIndex)
+        hasher.resetToZero()
+        for index in 0..<total {
+          hasher.extend(byte: index == position ? UInt8(1 << bit) : 0)
+        }
+        basis[bit] = hasher.fingerprint
+      }
+      var result = [UInt64](repeating: 0, count: 256)
+      for value in 1..<256 {
+        let lowest = value & -value
+        var bit = 0
+        while lowest & (1 << bit) == 0 { bit += 1 }
+        result[value] = result[value ^ lowest] ^ basis[bit]
+      }
+      cache[position] = result
+      return result
+    }
+
+    var tables: [UInt64] = []
+    var ops: [FixedFingerprintOp] = []
+    for field in fields {
+      switch field {
+      case .int(let offset, let start):
+        let base = tables.count
+        for position in start..<(start + 4) {
+          let entries = try table(for: position)
+          tables.append(contentsOf: entries)
+        }
+        ops.append(.int(offset, base))
+      case .bool(let offset, let position):
+        let entries = try table(for: position)
+        ops.append(.bool(offset, entries[0x66], entries[0x74]))
+      case .string(let offset, let start, let length):
+        var contributions: [UInt64] = []
+        for text in atoms.strings {
+          let encoded = nameBytes(text)
+          guard encoded.count == length else { return nil }
+          var contribution: UInt64 = 0
+          for index in 0..<length {
+            let entries = try table(for: start + index)
+            contribution ^= entries[Int(encoded[index])]
+          }
+          contributions.append(contribution)
+        }
+        ops.append(.string(offset, contributions))
+      case .model(let offset, let start):
+        var contributions: [UInt64] = []
+        for token in atoms.modelTokens {
+          let encoded = modelBytes(token)
+          var contribution: UInt64 = 0
+          for index in 0..<5 {
+            let entries = try table(for: start + index)
+            contribution ^= entries[Int(encoded[index])]
+          }
+          contributions.append(contribution)
+        }
+        ops.append(.model(offset, contributions))
+      }
+    }
+    return FixedFingerprint(baseline: baseline, tables: tables, ops: ops)
+  }
+
   private static func encodeFingerprint(
     _ words: UnsafePointer<Int64>, _ shape: Shape, _ atoms: TypedAtoms,
     _ fingerprint: inout TypedFingerprint
@@ -2516,8 +3191,8 @@ final class TypedTier {
       fingerprint.extendBool(word == 1)
     case .string:
       let word = words[0]
-      guard word >= 0, Int(word) < atoms.strings.count else { throw Unsupported() }
-      fingerprint.extendName(atoms.strings[Int(word)])
+      guard word >= 0, Int(word) < atoms.stringUnits.count else { throw Unsupported() }
+      fingerprint.extendAtomName(units: atoms.stringUnits[Int(word)])
     case .model:
       let word = words[0]
       guard word >= 0, Int(word) < atoms.models.count else { throw Unsupported() }
@@ -2575,8 +3250,8 @@ final class TypedTier {
       guard word == 0 || word == 1 else { throw Unsupported() }
       fingerprint.extendBool(word == 1)
     case .string:
-      guard word >= 0, Int(word) < atoms.strings.count else { throw Unsupported() }
-      fingerprint.extendName(atoms.strings[Int(word)])
+      guard word >= 0, Int(word) < atoms.stringUnits.count else { throw Unsupported() }
+      fingerprint.extendAtomName(units: atoms.stringUnits[Int(word)])
     case .model:
       guard word >= 0, Int(word) < atoms.models.count else { throw Unsupported() }
       fingerprint.extendModel(token: atoms.modelTokens[Int(word)])
