@@ -82,18 +82,36 @@ check_red_main() {
   if [ -z "$slug" ]; then
     return 0
   fi
-  conclusion=$(gh run list -R "$slug" --workflow ci.yml --branch main --status completed \
-    --limit 10 --json conclusion \
-    --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")][0].conclusion' 2>/dev/null || true)
-  case "$conclusion" in
-    failure | timed_out | startup_failure | action_required)
-      if [ "${TLA_FIX_MAIN:-}" = 1 ]; then
-        echo "push: main CI is red ($conclusion); pushing a repair (TLA_FIX_MAIN=1)" >&2
-      else
-        fail "main CI is red ($conclusion); set TLA_FIX_MAIN=1 to push a commit that repairs main"
-      fi
-      ;;
-  esac
+  newest=$(gh run list -R "$slug" --workflow ci.yml --branch main --limit 1 \
+    --json databaseId,status,conclusion \
+    --jq '.[0] // empty | "\(.databaseId) \(.status) \(.conclusion)"' 2>/dev/null || true)
+  [ -n "$newest" ] || return 0
+  set -- $newest
+  run_id=$1
+  run_status=$2
+  run_conclusion=$3
+  if [ "$run_status" != completed ]; then
+    return 0
+  fi
+  bad=""
+  if [ -n "$run_id" ]; then
+    bad=$(gh api "repos/$slug/actions/runs/$run_id/jobs" --paginate \
+      --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.conclusion)"' \
+      2>/dev/null || true)
+  fi
+  conclusion=$run_conclusion
+  if [ -n "$bad" ]; then
+    conclusion=$(printf '%s' "$bad" | paste -sd ';' -)
+  elif [ "$run_conclusion" = success ]; then
+    conclusion=success
+  fi
+  if [ "$conclusion" != success ]; then
+    if [ "${TLA_FIX_MAIN:-}" = 1 ]; then
+      echo "push: main CI is red ($conclusion); pushing a repair (TLA_FIX_MAIN=1)" >&2
+    else
+      fail "main CI is red ($conclusion); set TLA_FIX_MAIN=1 to push a commit that repairs main"
+    fi
+  fi
   return 0
 }
 

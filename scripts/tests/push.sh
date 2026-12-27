@@ -94,19 +94,27 @@ STUB
 cat > "$stub/gh" <<'STUB'
 #!/bin/sh
 printf 'gh %s\n' "$*" >> "$PUSH_CALLS"
+expr=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = "--jq" ]; then
+    expr=$arg
+  fi
+  prev=$arg
+done
+if [ "$1" = api ]; then
+  if [ -n "${GH_JOBS_JSON:-}" ]; then
+    printf '%s\n' "$GH_JOBS_JSON" | jq -r "$expr"
+  elif [ "${GH_CONCLUSION:-}" = failure ]; then
+    printf '%s\n' 'check: failure'
+  fi
+  exit 0
+fi
 if [ -n "${GH_RUNS_JSON:-}" ]; then
-  expr=
-  prev=
-  for arg in "$@"; do
-    if [ "$prev" = "--jq" ]; then
-      expr=$arg
-    fi
-    prev=$arg
-  done
   printf '%s\n' "$GH_RUNS_JSON" | jq -r "$expr"
   exit 0
 fi
-printf '%s\n' "${GH_CONCLUSION:-success}"
+printf '1 completed %s\n' "${GH_CONCLUSION:-success}"
 STUB
 chmod +x "$stub/swift" "$stub/gh"
 
@@ -249,22 +257,34 @@ printf 'local\n' > "$repo/cancelled-runs.txt"
 git -C "$repo" add cancelled-runs.txt
 git -C "$repo" commit -q -m "chore: cancelled run commit"
 before=$(git -C "$remote" rev-parse main)
-out=$(run_push GH_RUNS_JSON='[{"conclusion":"cancelled"},{"conclusion":"failure"}]')
+out=$(run_push GH_RUNS_JSON='[{"databaseId":7,"status":"completed","conclusion":"cancelled"},{"databaseId":6,"status":"completed","conclusion":"success"}]' GH_JOBS_JSON='{"jobs":[{"name":"Documentation examples","conclusion":"cancelled"}]}')
 rc=$?
 after=$(git -C "$remote" rev-parse main)
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'main CI is red' &&
   [ "$before" = "$after" ]; then
-  ok "uses the newest success or failure run and refuses a red main"
+  ok "treats a cancelled job as a red main"
 else
-  not_ok "uses the newest success or failure run and refuses a red main" "status=$rc output=$out"
+  not_ok "treats a cancelled job as a red main" "status=$rc output=$out"
 fi
-out=$(run_push GH_RUNS_JSON='[{"conclusion":"cancelled"},{"conclusion":"success"}]')
+out=$(run_push GH_RUNS_JSON='[{"databaseId":8,"status":"completed","conclusion":"success"},{"databaseId":7,"status":"completed","conclusion":"failure"}]' GH_JOBS_JSON='{"jobs":[{"name":"Linux Swift 6.0","conclusion":"success"}]}')
 rc=$?
 after=$(git -C "$remote" rev-parse main)
 if [ "$rc" -eq 0 ] && [ "$before" != "$after" ]; then
-  ok "ignores a cancelled run when main is otherwise green"
+  ok "uses the newest completed run when main is green"
 else
-  not_ok "ignores a cancelled run when main is otherwise green" "status=$rc output=$out"
+  not_ok "uses the newest completed run when main is green" "status=$rc output=$out"
+fi
+resync
+printf 'local\n' > "$repo/superseded-runs.txt"
+git -C "$repo" add superseded-runs.txt
+git -C "$repo" commit -q -m "chore: superseded run commit"
+out=$(run_push GH_RUNS_JSON='[{"databaseId":9,"status":"in_progress","conclusion":null},{"databaseId":8,"status":"completed","conclusion":"failure"}]')
+rc=$?
+after=$(git -C "$remote" rev-parse main)
+if [ "$rc" -eq 0 ] && [ -n "$after" ]; then
+  ok "ignores an older red run replaced by a newer run"
+else
+  not_ok "ignores an older red run replaced by a newer run" "status=$rc output=$out"
 fi
 
 resync
