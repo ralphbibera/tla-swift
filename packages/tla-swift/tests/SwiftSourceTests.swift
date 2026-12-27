@@ -3333,6 +3333,21 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("Invariant Bank_nonNegative is violated."), transcript)
   }
 
+  func testAsyncUnsupportedConcurrencyFormsExplainRefusal() throws {
+    let cases: [(String, String)] = [
+      ("func one() async {}\nfunc go() async { async let a = one() }", "async let is not supported"),
+      ("func go() async { await withTaskGroup(of: Void.self) { group in } }", "withTaskGroup is not supported"),
+      ("func one() async {}\nfunc go() async { Task { await one() } }", "Task { } is not supported"),
+    ]
+    for (source, expected) in cases {
+      XCTAssertThrowsError(
+        try SwiftSourceCompiler.compile(source: source, moduleName: "ConcurrencyRefusal")
+      ) { error in
+        XCTAssertTrue("\(error)".contains(expected), "\(error)")
+      }
+    }
+  }
+
   func testAsyncActorMethodWithReturnValueIsExported() throws {
     let source = """
       actor Cache {

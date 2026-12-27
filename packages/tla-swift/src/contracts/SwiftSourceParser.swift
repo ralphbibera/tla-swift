@@ -1678,13 +1678,29 @@ struct SwiftSourceParser {
         condition: condition, body: body, line: token.line, column: token.column)
     case "defer":
       throw error("'\(keyword)' statements are not supported", at: current)
+    case "async":
+      let token = advance()
+      if isKeyword("let") || isKeyword("var") {
+        throw error(
+          "async let is not supported; await the call directly", at: token)
+      }
+      throw error("unsupported statement starting with 'async'", at: token)
     case "await":
       let token = advance()
+      if case .identifier(let name) = current.kind,
+        name == "withTaskGroup" || name == "withThrowingTaskGroup"
+      {
+        throw error(
+          "withTaskGroup is not supported; call the async functions directly", at: current)
+      }
       let inner = try parseExpression()
       return .bind(
         name: "_", declaredType: nil, value: .awaitExpression(inner), line: token.line,
         column: token.column)
     default:
+      if keyword == "Task", case .symbol("{") = peek(1).kind {
+        throw error("Task { } is not supported; call the async function directly", at: current)
+      }
       if case .symbol("[") = peek(1).kind {
         let nameToken = advance()
         try expectSymbol("[")
@@ -1803,6 +1819,9 @@ struct SwiftSourceParser {
           base: keyword, parameters: parameters, body: body, line: nameToken.line,
           column: nameToken.column)
       }
+      if path.count == 1, path[0] == "addTask", case .symbol("{") = peek(offset).kind {
+        throw error("task groups are not supported", at: current)
+      }
       if path.count == 1, path[0] == "removeAll", case .symbol("{") = peek(offset).kind {
         let nameToken = advance()
         for _ in 0..<(path.count * 2) { advance() }
@@ -1851,6 +1870,9 @@ struct SwiftSourceParser {
 
   private mutating func parseForStatement() throws -> SwiftSourceStatement {
     let keyword = advance()
+    if isKeyword("await") {
+      throw error("for await is not supported; await the call directly", at: current)
+    }
     let savedTrailingClosures = suppressTrailingClosures
     let savedRangeOperators = suppressRangeOperators
     func whereCondition() throws -> SwiftSourceExpr? {
