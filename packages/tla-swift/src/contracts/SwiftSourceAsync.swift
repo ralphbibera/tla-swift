@@ -917,14 +917,27 @@ enum SwiftSourceAsync {
           }
           return false
         }
-        let globalsHaveClass = program.variables.contains { variable in
-          if case .named(let name)? = variable.declaredType {
-            return program.classes.contains(where: { $0.name == name })
+        func globalVariables(ofClass className: String) -> [String] {
+          program.variables.compactMap { variable in
+            if case .named(let name)? = variable.declaredType, name == className {
+              return variable.name
+            }
+            return nil
           }
-          return false
+        }
+        let classParameters = function.parameters.compactMap { parameter -> (name: String, className: String)? in
+          if case .named(let className) = parameter.type,
+            program.classes.contains(where: { $0.name == className })
+          {
+            return (parameter.name, className)
+          }
+          return nil
+        }
+        let globalsForParameters = classParameters.allSatisfy {
+          !globalVariables(ofClass: $0.className).isEmpty
         }
         let environmentCanStart =
-          !function.isPrivate && !(hasClassParameter && !globalsHaveClass)
+          !function.isPrivate && globalsForParameters
           && (hasContract || functionReferencesGlobal(function, globals: globalNames))
         if environmentCanStart {
           let startName = "async_\(safeName)_start_\(slot)"
@@ -938,8 +951,18 @@ enum SwiftSourceAsync {
             setup.append(
               assignField(frame, "v_\(parameter.name)", .variable(parameter.name), function))
           }
-          let startGuards = [SwiftSourceExpr.binary("==", field(frame, "state"), .integer(0))]
+          var startGuards = [SwiftSourceExpr.binary("==", field(frame, "state"), .integer(0))]
             + actionGuards
+          for parameter in classParameters {
+            let candidates = globalVariables(ofClass: parameter.className).map {
+              SwiftSourceExpr.binary(
+                "==", .variable(parameter.name), .variable($0))
+            }
+            if let first = candidates.first {
+              let reachable = candidates.dropFirst().reduce(first) { .binary("||", $0, $1) }
+              startGuards.append(reachable)
+            }
+          }
           let combined = startGuards.dropFirst().reduce(startGuards[0]) {
             .binary("&&", $0, $1)
           }
