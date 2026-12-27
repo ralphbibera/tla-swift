@@ -46,6 +46,8 @@ jobs:
       image: swift:${{ matrix.swift }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install z3
+        run: apt-get update && apt-get install -y --no-install-recommends z3
       - name: Cache .build
         uses: actions/cache@v4
         with:
@@ -64,9 +66,11 @@ jobs:
       - name: Create case-sensitive build volume
         id: volume
         run: |
-          hdiutil create -q -type SPARSE -fs 'Case-sensitive APFS' -size 8g -volname tlaswiftbuild "$RUNNER_TEMP/build.dmg"
-          hdiutil attach -q "$RUNNER_TEMP/build.dmg"
+          hdiutil create -type SPARSE -fs 'Case-sensitive APFS' -size 8g -volname tlaswiftbuild "$RUNNER_TEMP/build.dmg"
+          hdiutil attach -nobrowse "$RUNNER_TEMP/build.dmg"
           echo "path=/Volumes/tlaswiftbuild" >> "$GITHUB_OUTPUT"
+      - name: Install z3
+        run: brew install z3
       - name: Read Swift version
         id: swift
         run: echo "version=$(swift --version | head -n 1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
