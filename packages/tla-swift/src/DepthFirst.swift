@@ -83,6 +83,7 @@ final class DepthFirstChecker {
         version: .master)
     }
     defer { try? stateWriter?.close() }
+    CheckSession.current.checkerStarted = true
     if let code = checkAssumptions() { return code }
     CheckSession.current.level = 1
     do {

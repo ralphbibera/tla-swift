@@ -511,8 +511,8 @@ final class Checker {
         return reportLiveError(error)
       }
     }
-    if let code = checkAssumptions() { return code }
     session.checkerStarted = true
+    if let code = checkAssumptions() { return code }
     reporter.report(Code.computingInit)
     do {
       try findInitialStates()
