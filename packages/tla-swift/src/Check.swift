@@ -356,8 +356,8 @@ final class Checker {
         reportSummary()
         return stop.code
       }
-      if !specification.postconditions.isEmpty || !specification.missingPostconditions.isEmpty {
-        try? specification.resolvePostconditions()
+      try? specification.resolvePostconditions()
+      if !specification.postconditions.isEmpty {
         _ = checkPostconditions()
       }
       return stop.code
@@ -523,6 +523,10 @@ final class Checker {
           return Code.assumptionFalse
         }
       } catch {
+        if !(error is EvaluationError) {
+          reporter.error(Code.systemStackOverflow, [])
+          return Code.systemStackOverflow
+        }
         reporter.error(
           Code.assumptionEvaluationError,
           [assumption.expression.booleanErrorMessageDescription, Self.describe(error)])
@@ -620,7 +624,9 @@ final class Checker {
         TupleValue(lastTrace.map { stateRecordValue($0.0) }))
     }
     for condition in specification.postconditions {
-      let location = condition.body.location.description
+      let location =
+        condition.body.operation == .numeral || condition.body.operation == .string
+        ? condition.body.text : condition.body.location.description
       do {
         let isTrue = try evaluator.evaluateBoolean(condition.body, nil, nil, nil) { _ in
           EvaluationError(
@@ -1009,7 +1015,15 @@ final class Checker {
     if let fingerprint = error as? FingerprintFailure {
       let underlying = fingerprint.error
       if let evaluation = underlying as? EvaluationError, evaluation.isFromModule {
-        reporter.error(evaluation.code, evaluation.parameters ?? [])
+        if evaluation.code == Code.moduleDivisionByZero {
+          reporter.error(Code.general)
+        } else {
+          reporter.error(
+            Code.initialState, ["", failedInitialState.map { describe($0) } ?? ""])
+        }
+        reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+      } else if let state = failedInitialState {
+        reporter.error(Code.initialState, [Self.describe(underlying), describe(state)])
       } else {
         reporter.error(Code.general, [Self.describe(underlying)])
       }
@@ -1020,11 +1034,12 @@ final class Checker {
       } catch let retraced as EvaluationError {
         reason = retraced.message
       } catch {}
-      reportFingerprintTrace(reason)
+      reportTrace()
       evaluator.isTracing = false
-      generatedCount = 0
+      generatedCount = 1
+      level = 1
       reportSummary()
-      return Code.fingerprintException
+      return Code.nestedExpression
     }
     if let evaluation = error as? EvaluationError, evaluation.isFromModule {
       reporter.error(Code.general)
@@ -1279,6 +1294,11 @@ final class Checker {
         guard try !evaluator.withOwnTrace({ try holds(formula, state, next) }) else { continue }
       } catch {
         if evaluator.isTracing { throw error }
+        if !(error is EvaluationError) {
+          reporter.error(Code.systemStackOverflow, [])
+          reportBehavior(to: index, then: nil)
+          throw Stop(code: Code.systemStackOverflow)
+        }
         reporter.error(failure, [name, Self.describe(error)])
         reportBehavior(to: index, then: successor)
         try retrace(index, fallback: failure)
@@ -1299,7 +1319,7 @@ final class Checker {
     }
     guard let error = error as? EvaluationError else {
       reporter.error(Code.systemStackOverflow, [])
-      reportBehavior(to: index, then: successor)
+      reportBehavior(to: index, then: nil)
       throw Stop(code: Code.systemStackOverflow)
     }
     if error.isFromModule {
