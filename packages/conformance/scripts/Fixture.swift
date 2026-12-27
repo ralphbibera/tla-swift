@@ -5,7 +5,7 @@ struct ReplayError: Error, CustomStringConvertible {
   init(_ description: String) { self.description = description }
 }
 
-private struct Fields {
+struct Fields {
   var values: [String: String] = [:]
 
   init(_ text: String) {
@@ -31,11 +31,46 @@ private struct Fields {
     return try decode(value)
   }
 
+  private func splitListItems(_ text: String) -> [String] {
+    var items: [String] = []
+    var current = ""
+    var quote: Character?
+    var isEscaped = false
+    for character in text {
+      if let activeQuote = quote {
+        current.append(character)
+        if isEscaped {
+          isEscaped = false
+        } else if character == "\\" && activeQuote == "\"" {
+          isEscaped = true
+        } else if character == activeQuote {
+          quote = nil
+        }
+        continue
+      }
+      if character == "\"" || character == "'" {
+        quote = character
+        current.append(character)
+        continue
+      }
+      if character == "," {
+        let item = current.trimmingCharacters(in: .whitespaces)
+        if !item.isEmpty { items.append(item) }
+        current = ""
+        continue
+      }
+      current.append(character)
+    }
+    let item = current.trimmingCharacters(in: .whitespaces)
+    if !item.isEmpty { items.append(item) }
+    return items
+  }
+
   func list(_ key: String) throws -> [String] {
     guard let value = values[key] else { return [] }
     if value.hasPrefix("[") && value.hasSuffix("]") {
-      return try value.dropFirst().dropLast().split(separator: ",").map {
-        try decode($0.trimmingCharacters(in: .whitespaces))
+      return try splitListItems(String(value.dropFirst().dropLast())).map {
+        try decode($0)
       }
     }
     return try value.split(separator: "\n").map {

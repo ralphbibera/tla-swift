@@ -36,7 +36,11 @@ struct Options: @unchecked Sendable {
         roots.append(URL(fileURLWithPath: arg))
       }
     }
-    if roots.isEmpty { roots = [URL(fileURLWithPath: "packages/conformance/test/tlc")] }
+    if roots.isEmpty {
+      roots = ["packages/conformance/test/tlc", "packages/conformance/test/tlapm"]
+        .map { URL(fileURLWithPath: $0) }
+        .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
     guard FileManager.default.isExecutableFile(atPath: executable.path) else {
       throw ReplayError("Checker not executable: \(executable.path)")
     }
@@ -217,8 +221,21 @@ func outcome(for job: ReplayJob, options: Options) -> String {
 
 do {
   let options = try Options()
+  let allFiles = try options.roots.flatMap(options.files)
+  let tlapmFiles = allFiles.filter { $0.path.contains("/tlapm/") }
+  let tlcFiles = allFiles.filter { !$0.path.contains("/tlapm/") }
+  var tlapmPassed = 0
+  var tlapmFailed = 0
+  if !tlapmFiles.isEmpty {
+    let summary = try runTlapmSuite(
+      files: tlapmFiles, compiler: options.executable,
+      timeout: options.timeout, jobs: options.jobs)
+    tlapmPassed = summary.passed
+    tlapmFailed = summary.failed
+    if tlcFiles.isEmpty { exit(tlapmFailed == 0 ? 0 : 1) }
+  }
   var jobs: [ReplayJob] = []
-  roots: for file in try options.roots.flatMap(options.files) {
+  roots: for file in tlcFiles {
     if jobs.count >= options.limit { break }
     do {
       for replay in try replays(in: file) {
@@ -255,8 +272,10 @@ do {
     group.wait()
   }
   let (passed, failed) = outcomes.counts()
-  print("\(passed) passed, \(failed) failed")
-  exit(failed == 0 ? 0 : 1)
+  let totalPassed = passed + tlapmPassed
+  let totalFailed = failed + tlapmFailed
+  print("\(totalPassed) passed, \(totalFailed) failed")
+  exit(totalFailed == 0 ? 0 : 1)
 } catch {
   FileHandle.standardError.write(Data("\(error)\n\(usage)\n".utf8))
   exit(2)
