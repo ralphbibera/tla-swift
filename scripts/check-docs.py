@@ -220,7 +220,7 @@ def build_artifact_listing(build):
 
 
 def check_swift_api_example(name, body, expected, sandbox):
-    build = Path(swift_build_dirs()[0])
+    build = Path(swift_build_dirs()[0][0])
     source = sandbox / "api-example.swift"
     binary = sandbox / "api-example"
     source.write_text(body + "\n")
