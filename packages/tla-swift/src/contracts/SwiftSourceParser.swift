@@ -74,6 +74,8 @@ struct SwiftSourceClassField {
   let declaredType: SwiftSourceType?
   let initial: SwiftSourceExpr?
   let isWeak: Bool
+  let didSet: [SwiftSourceStatement]
+  let willSet: [SwiftSourceStatement]
   let line: Int
   let column: Int
 }
@@ -836,8 +838,9 @@ struct SwiftSourceParser {
             advance()
             continue
           }
-          if modifier == "override" {
-            throw error("method overriding is not supported", at: current)
+          if modifier == "override" || modifier == "lazy" {
+            advance()
+            continue
           }
           if modifier == "deinit" {
             throw error("deinit is not supported", at: current)
@@ -898,18 +901,44 @@ struct SwiftSourceParser {
         if matchSymbol("=") {
           initial = try parseExpression()
         }
+        var didSet: [SwiftSourceStatement] = []
+        var willSet: [SwiftSourceStatement] = []
+        if matchSymbol("{") {
+          while !matchSymbol("}") {
+            let (observerName, observerToken) = try expectIdentifier("property observer")
+            guard observerName == "didSet" || observerName == "willSet" else {
+              throw error(
+                "unsupported property observer '\(observerName)'", at: observerToken)
+            }
+            let body = try parseBlock()
+            if observerName == "didSet" { didSet = body } else { willSet = body }
+          }
+        }
         if isStatic {
-          guard let declaredType, let initial else {
+          guard let initial else {
             throw error(
-              "static property '\(fieldName)' needs a type and an initial value",
+              "static property '\(fieldName)' needs an initial value", at: fieldToken)
+          }
+          let staticType = declaredType ?? {
+            if case .call(let callee, let arguments) = initial, arguments.isEmpty {
+              return SwiftSourceType.named(callee)
+            }
+            return nil
+          }()
+          guard let staticType else {
+            throw error(
+              "static property '\(fieldName)' needs a type or a class initializer",
               at: fieldToken)
           }
           extraFunctions.append(
             SwiftSourceFunction(
               name: "\(name).\(fieldName)", genericParameters: [],
-              genericConstraints: [:], parameters: [], returnType: declaredType,
+              genericConstraints: [:], parameters: [], returnType: staticType,
               body: [.returnExpression(initial, line: fieldToken.line, column: fieldToken.column)],
-              tag: nil, isPrivate: true, line: fieldToken.line, column: fieldToken.column))
+              tag: SwiftSourceTag(
+                name: "staticProperty", comment: "", line: fieldToken.line,
+                column: fieldToken.column),
+              isPrivate: true, line: fieldToken.line, column: fieldToken.column))
           continue
         }
         guard seen.insert(fieldName).inserted else {
@@ -921,7 +950,8 @@ struct SwiftSourceParser {
         fields.append(
           SwiftSourceClassField(
             name: fieldName, declaredType: declaredType, initial: initial, isWeak: isWeak,
-            line: fieldToken.line, column: fieldToken.column))
+            didSet: didSet, willSet: willSet, line: fieldToken.line,
+            column: fieldToken.column))
       case "init":
         let token = advance()
         let parameters = try parseParameterList()

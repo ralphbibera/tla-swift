@@ -16,9 +16,9 @@ final class SwiftReferenceModelTests: XCTestCase {
     let (_, status, transcript, moduleText) = try check(source, module: "SelfTransfer")
     XCTAssertEqual(status, 12, transcript)
     XCTAssertTrue(transcript.contains("Invariant conserved is violated."), transcript)
-    XCTAssertTrue(transcript.contains("account = 1"), transcript)
-    XCTAssertTrue(transcript.contains("alias = 1"), transcript)
-    XCTAssertTrue(transcript.contains("[balance |-> 9]"), transcript)
+    XCTAssertTrue(transcript.contains("account.balance = 9"), transcript)
+    XCTAssertTrue(transcript.contains("alias === account"), transcript)
+    XCTAssertFalse(transcript.contains("TlaSwiftHeap"), transcript)
     XCTAssertTrue(moduleText.contains("TlaSwiftHeap_Account"), moduleText)
   }
 
@@ -182,7 +182,7 @@ final class SwiftReferenceModelTests: XCTestCase {
       transcript.contains("3 states generated, 2 distinct states found"), transcript)
   }
 
-  func testDeinitInheritanceAndSelfCaptureAreRefused() throws {
+  func testDeinitAndSelfCaptureAreRefused() throws {
     XCTAssertThrowsError(
       try SwiftSourceCompiler.compile(
         source: """
@@ -196,18 +196,6 @@ final class SwiftReferenceModelTests: XCTestCase {
       guard let error = error as? SwiftSourceError else { return XCTFail("\(error)") }
       XCTAssertEqual(error.line, 3)
       XCTAssertTrue(error.message.contains("deinit is not supported"), error.message)
-    }
-
-    XCTAssertThrowsError(
-      try SwiftSourceCompiler.compile(
-        source: """
-          class Base { var x: Int = 0 }
-          final class Child: Base { var y: Int = 0 }
-          var child = Child()
-          """, moduleName: "Inherit")
-    ) { error in
-      guard let error = error as? SwiftSourceError else { return XCTFail("\(error)") }
-      XCTAssertTrue(error.message.contains("class inheritance"), error.message)
     }
 
     XCTAssertThrowsError(
@@ -291,6 +279,103 @@ final class SwiftReferenceModelTests: XCTestCase {
     let (_, status, transcript, _) = try check(source, module: "Cycle")
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testWeakReferencePassesAndFails() throws {
+    let passing = """
+      final class Node { var value: Int = 0; weak var buddy: Node? = nil }
+      var first = Node()
+      var second = Node()
+      var spare = Node()
+      func swap() {
+        if first.value == 0 {
+          first.value = 1
+          second.value = 1
+          first.buddy = second
+          second = spare
+        }
+      }
+      func valid() -> Bool { return first.value == 0 || first.buddy == nil }
+      """
+    XCTAssertEqual(try check(passing, module: "WeakPass").1, 0)
+    let failing = passing.replacingOccurrences(
+      of: "first.value == 0 || first.buddy == nil", with: "first.value == 0 || first.buddy != nil")
+    XCTAssertEqual(try check(failing, module: "WeakFail").1, 12)
+  }
+
+  func testInheritanceOverrideAndSuperPassAndFail() throws {
+    let passing = """
+      class Base { var x: Int = 0; func bump() { self.x += 1 } }
+      final class Child: Base { override func bump() { super.bump(); self.x += 1 } }
+      var child = Child()
+      func step() { if child.x < 3 { child.bump() } }
+      func bounded() -> Bool { return child.x <= 4 }
+      """
+    XCTAssertEqual(try check(passing, module: "InheritPass").1, 0)
+    let failing = passing.replacingOccurrences(of: "child.x <= 4", with: "child.x <= 3")
+    XCTAssertEqual(try check(failing, module: "InheritFail").1, 12)
+  }
+
+  func testProtocolTypedClassPassesAndFails() throws {
+    let passing = """
+      protocol Store { func put(_ n: Int) }
+      final class Memory: Store {
+        var count: Int = 0
+        func put(_ n: Int) { if n > 0 && self.count < 2 { self.count += 1 } }
+      }
+      var store: any Store = Memory()
+      var saved: Int = 0
+      func save() { if saved < 2 { store.put(1); saved += 1 } }
+      func bounded() -> Bool { return saved <= 2 }
+      """
+    XCTAssertEqual(try check(passing, module: "ProtocolPass").1, 0)
+    let failing = passing.replacingOccurrences(of: "saved <= 2", with: "saved <= 1")
+    XCTAssertEqual(try check(failing, module: "ProtocolFail").1, 12)
+  }
+
+  func testStaticSharedInstancePassesAndFails() throws {
+    let passing = """
+      final class Store {
+        static let shared = Store()
+        var count: Int = 0
+      }
+      var store = Store.shared
+      func step() { if store.count < 2 { store.count += 1 } }
+      func bounded() -> Bool { return store.count <= 2 }
+      """
+    XCTAssertEqual(try check(passing, module: "StaticPass").1, 0)
+    let failing = passing.replacingOccurrences(of: "store.count <= 2", with: "store.count <= 1")
+    XCTAssertEqual(try check(failing, module: "StaticFail").1, 12)
+  }
+
+  func testLazyPropertyPassesAndFails() throws {
+    let passing = """
+      final class Store { lazy var cached: Int = 1; var count: Int = 0 }
+      var store = Store()
+      func step() { if store.cached < 2 && store.count < 2 { store.count += 1; store.cached = 2 } }
+      func bounded() -> Bool { return store.cached <= 2 }
+      """
+    XCTAssertEqual(try check(passing, module: "LazyPass").1, 0)
+    let failing = passing.replacingOccurrences(of: "store.cached <= 2", with: "store.cached <= 1")
+    XCTAssertEqual(try check(failing, module: "LazyFail").1, 12)
+  }
+
+  func testDidSetPassesAndFails() throws {
+    let passing = """
+      final class Store {
+        var count: Int = 0
+        var changes: Int = 0
+        var observed: Int = 0 { willSet { self.changes += 1 } didSet { self.changes += 1 } }
+      }
+      var store = Store()
+      func step() {
+        if store.count < 2 { store.count += 1; store.observed = store.count }
+      }
+      func bounded() -> Bool { return store.changes <= 4 }
+      """
+    XCTAssertEqual(try check(passing, module: "DidSetPass").1, 0)
+    let failing = passing.replacingOccurrences(of: "store.changes <= 4", with: "store.changes <= 3")
+    XCTAssertEqual(try check(failing, module: "DidSetFail").1, 12)
   }
 
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {

@@ -109,6 +109,7 @@ public enum SwiftSourceCompiler {
     var referenceClasses: Set<String> = []
     var heapVariables: [String: String] = [:]
     var heapGuards: [SwiftSourceExpr] = []
+    var isApplyingObserver = false
     var didThrow = false
     var proofLoops = false
     var didExitTry = false
@@ -162,6 +163,143 @@ public enum SwiftSourceCompiler {
           column: declaration.column)
       }
     }
+    let directClasses = Dictionary(
+      uniqueKeysWithValues: mergedClasses.map { ($0.name, $0) })
+    func rewriteSuperCalls(_ statements: [SwiftSourceStatement]) -> [SwiftSourceStatement] {
+      statements.flatMap { statement -> [SwiftSourceStatement] in
+        switch statement {
+        case .methodStatement(let base, let method, let arguments, let line, let column):
+          if base == "super" {
+            return [
+              .methodStatement(
+                base: "self", method: "__super_\(method)", arguments: arguments, line: line,
+                column: column)
+            ]
+          }
+          return [statement]
+        case .branch(let condition, let then, let otherwise, let line, let column):
+          return [
+            .branch(
+              condition: condition, then: rewriteSuperCalls(then),
+              otherwise: rewriteSuperCalls(otherwise), line: line, column: column)
+          ]
+        case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
+          return [
+            .optionalBranch(
+              name: name, value: value, then: rewriteSuperCalls(then),
+              otherwise: rewriteSuperCalls(otherwise), line: line, column: column)
+          ]
+        case .caseBranch(let pattern, let value, let then, let otherwise, let line, let column):
+          return [
+            .caseBranch(
+              pattern: pattern, value: value, then: rewriteSuperCalls(then),
+              otherwise: rewriteSuperCalls(otherwise), line: line, column: column)
+          ]
+        case .switchStatement(let value, let cases, let line, let column):
+          return [
+            .switchStatement(
+              value: value,
+              cases: cases.map {
+                SwiftSourceSwitchCase(
+                  patterns: $0.patterns, body: rewriteSuperCalls($0.body))
+              }, line: line, column: column)
+          ]
+        case .block(let body):
+          return [.block(rewriteSuperCalls(body))]
+        case .forLoop(
+          let variable, let lower, let upper, let inclusive, let body, let line, let column):
+          return [
+            .forLoop(
+              variable: variable, lower: lower, upper: upper, inclusive: inclusive,
+              body: rewriteSuperCalls(body), line: line, column: column)
+          ]
+        case .forEachLoop(let variable, let collection, let body, let line, let column):
+          return [
+            .forEachLoop(
+              variable: variable, collection: collection, body: rewriteSuperCalls(body),
+              line: line, column: column)
+          ]
+        case .forEachCollection(let base, let parameters, let body, let line, let column):
+          return [
+            .forEachCollection(
+              base: base, parameters: parameters, body: rewriteSuperCalls(body), line: line,
+              column: column)
+          ]
+        case .whileLoop(let condition, let body, let line, let column):
+          return [
+            .whileLoop(
+              condition: condition, body: rewriteSuperCalls(body), line: line, column: column)
+          ]
+        case .tryCatch(let tryBody, let catchBody, let line, let column):
+          return [
+            .tryCatch(
+              tryBody: rewriteSuperCalls(tryBody), catchBody: rewriteSuperCalls(catchBody),
+              line: line, column: column)
+          ]
+        default:
+          return [statement]
+        }
+      }
+    }
+    var flattened: [String: SwiftSourceClass] = [:]
+    func flattenClass(_ name: String, stack: Set<String>) throws -> SwiftSourceClass {
+      if let existing = flattened[name] { return existing }
+      guard let declaration = directClasses[name] else {
+        throw SwiftSourceError("unknown class '\(name)'", line: 1, column: 1)
+      }
+      guard !stack.contains(name) else {
+        throw SwiftSourceError(
+          "class '\(name)' inherits from itself", line: declaration.line,
+          column: declaration.column)
+      }
+      let superclass = declaration.inheritedTypes.compactMap {
+        directClasses[$0.name] == nil ? nil : $0.name
+      }.first
+      let protocols = declaration.inheritedTypes.filter { protocolNames.contains($0.name) }
+      guard let superclass else {
+        let result = SwiftSourceClass(
+          name: declaration.name, conformances: declaration.conformances,
+          fields: declaration.fields, initializers: declaration.initializers,
+          methods: declaration.methods, inheritedTypes: protocols, line: declaration.line,
+          column: declaration.column)
+        flattened[name] = result
+        return result
+      }
+      let parent = try flattenClass(superclass, stack: stack.union([name]))
+      var methods = parent.methods
+      var indices = Dictionary(uniqueKeysWithValues: methods.enumerated().map { ($1.name, $0) })
+      for method in parent.methods where indices["__super_\(method.name)"] == nil {
+        indices["__super_\(method.name)"] = methods.count
+        methods.append(
+          SwiftSourceFunction(
+            name: "__super_\(method.name)", genericParameters: method.genericParameters,
+            genericConstraints: method.genericConstraints, parameters: method.parameters,
+            returnType: method.returnType, body: method.body, tag: method.tag,
+            isPrivate: method.isPrivate, line: method.line, column: method.column))
+      }
+      for method in declaration.methods {
+        let rewritten = SwiftSourceFunction(
+          name: method.name, genericParameters: method.genericParameters,
+          genericConstraints: method.genericConstraints, parameters: method.parameters,
+          returnType: method.returnType, body: rewriteSuperCalls(method.body), tag: method.tag,
+          isPrivate: method.isPrivate, line: method.line, column: method.column)
+        if let existing = indices[method.name] {
+          methods[existing] = rewritten
+        } else {
+          indices[method.name] = methods.count
+          methods.append(rewritten)
+        }
+      }
+      let result = SwiftSourceClass(
+        name: declaration.name,
+        conformances: Array(Set(parent.conformances + declaration.conformances)).sorted(),
+        fields: parent.fields + declaration.fields, initializers: declaration.initializers,
+        methods: methods,
+        inheritedTypes: protocols, line: declaration.line, column: declaration.column)
+      flattened[name] = result
+      return result
+    }
+    mergedClasses = try mergedClasses.map { try flattenClass($0.name, stack: []) }
     let classMap = Dictionary(
       uniqueKeysWithValues: mergedClasses.map { ($0.name, $0) })
     for declaration in mergedClasses {
@@ -169,7 +307,7 @@ public enum SwiftSourceCompiler {
         let inheritedName = inherited.name
         guard protocolNames.contains(inheritedName) else {
           throw SwiftSourceError(
-            "class inheritance from '\(inheritedName)' is not supported; remove the superclass",
+            "class inheritance from '\(inheritedName)' is not supported",
             line: declaration.line, column: declaration.column)
         }
       }
@@ -205,10 +343,27 @@ public enum SwiftSourceCompiler {
     }
     var effectiveVariables = parsedProgram.variables
     var effectiveFunctions = parsedProgram.functions
+    let staticPropertyHelpers = parsedProgram.functions.filter {
+      $0.tag?.name == "staticProperty"
+    }
+    let staticHelperNames = Set(staticPropertyHelpers.map(\.name))
+    effectiveFunctions.removeAll { staticHelperNames.contains($0.name) }
+    var staticVariables: [SwiftSourceStateVariable] = []
+    for helper in staticPropertyHelpers {
+      guard let returnType = helper.returnType,
+        case .returnExpression(let initial, _, _) = helper.body.first
+      else { continue }
+      let variableName = staticPropertyVariableName(helper.name)
+      staticVariables.append(
+        SwiftSourceStateVariable(
+          name: variableName, isMutable: true, declaredType: returnType,
+          initial: initial, line: helper.line, column: helper.column))
+    }
+    effectiveVariables.insert(contentsOf: staticVariables, at: 0)
     var exportedClassNames: [String] = []
     var classLimitNames: [String] = []
-    let instantiatedClasses = Set(
-      parsedProgram.variables.compactMap { variable -> String? in
+    var instantiatedClasses = Set(
+      effectiveVariables.compactMap { variable -> String? in
         if case .call(let callee, let arguments) = variable.initial, arguments.isEmpty,
           classMap[callee] != nil
         {
@@ -216,6 +371,17 @@ public enum SwiftSourceCompiler {
         }
         return nil
       })
+    var addedSuperclasses = true
+    while addedSuperclasses {
+      addedSuperclasses = false
+      for declaration in parsedProgram.classes where instantiatedClasses.contains(declaration.name) {
+        for inherited in declaration.inheritedTypes
+        where classMap[inherited.name] != nil && !instantiatedClasses.contains(inherited.name) {
+          instantiatedClasses.insert(inherited.name)
+          addedSuperclasses = true
+        }
+      }
+    }
     for declaration in mergedClasses where !instantiatedClasses.contains(declaration.name) {
       exportedClassNames.append(declaration.name)
       if declaration.methods.contains(where: { containsStateMutation($0.body) }) {
@@ -922,7 +1088,18 @@ public enum SwiftSourceCompiler {
       notes.append(
         "TLA-swift allows at most \(classInstanceLimit) instances of each class; a check that reaches the bound stops creating new ones")
     }
-    return Contract(
+    let referenceTrace: SwiftReferenceTrace? = referencePlan.map { _ in
+      let heapNames = Set(heapVariables.values)
+      return SwiftReferenceTrace(
+        variables: program.variables.compactMap { variable in
+          guard !heapNames.contains(variable.name), let type = stateTypes[variable.name] else {
+            return nil
+          }
+          return SwiftReferenceTrace.Variable(name: variable.name, type: type)
+        },
+        heapVariables: heapVariables, classes: Set(classMap.keys), structs: structMap)
+    }
+    var contract = Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
       invariants: invariants, constraints: constraints, actionConstraints: actionConstraints,
       properties: properties, fairness: fairness, view: view,
@@ -933,6 +1110,8 @@ public enum SwiftSourceCompiler {
       exportedFunctionCount: exportedFunctions.count, notes: notes, checks: checks,
       definitions: loopBuilder.definitions, checksDeadlock: false,
       referenceModel: referenceModel)
+    contract.referenceTrace = referenceTrace
+    return contract
   }
 
   private static func listedCheckParameters(
@@ -1947,12 +2126,36 @@ public enum SwiftSourceCompiler {
             }
           }
         }
+        let observerPath = heapClassName == nil ? path : heapSuffix
+        let directObservedField: SwiftSourceClassField? = {
+          guard !environment.isApplyingObserver, observerPath.count == 1,
+            let fieldName = observerPath.first,
+            case .named(let typeName) = baseType, let declaration = environment.classes[typeName]
+          else { return nil }
+          return declaration.fields.first(where: { $0.name == fieldName })
+        }()
         if let className = heapClassName,
-          let heapName = environment.heapVariables[className],
-          let heapValue = environment.state[heapName]
+          let heapName = environment.heapVariables[className]
         {
           var idExpression = environment.locals[base] ?? environment.state[base]!
           for segment in heapPrefix { idExpression = .member(idExpression, segment) }
+          let observedField = directObservedField
+          func runObserver(_ statements: [SwiftSourceStatement]) throws {
+            guard !statements.isEmpty else { return }
+            var observerEnvironment = environment
+            observerEnvironment.isApplyingObserver = true
+            observerEnvironment.locals["self"] = idExpression
+            observerEnvironment.localTypes["self"] = .named(className)
+            var ignored: [SwiftSourceExpr] = []
+            try compileStatements(
+              statements, environment: &observerEnvironment, allowGuards: false,
+              guards: &ignored, depth: 1)
+            environment.state = observerEnvironment.state
+          }
+          if let observedField { try runObserver(observedField.willSet) }
+          guard let heapValue = environment.state[heapName] else {
+            throw SwiftSourceError("unknown class heap '\(heapName)'", line: line, column: column)
+          }
           var existing = SwiftSourceExpr.subscriptAccess(heapValue, idExpression)
           for segment in heapSuffix { existing = .member(existing, segment) }
           let rhs: SwiftSourceExpr
@@ -1965,12 +2168,24 @@ public enum SwiftSourceCompiler {
             rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
           }
           environment.state[heapName] = .mapUpdate(heapValue, idExpression, heapSuffix, rhs)
+          if let observedField { try runObserver(observedField.didSet) }
         } else {
           guard stateBase else {
             throw SwiftSourceError(
               "assignment to member '\(path.joined(separator: "."))' requires a state variable",
               line: line, column: column)
           }
+          func runLegacyObserver(_ statements: [SwiftSourceStatement]) throws {
+            guard !statements.isEmpty else { return }
+            var observed: [SwiftSourceExpr] = []
+            let saved = environment.isApplyingObserver
+            environment.isApplyingObserver = true
+            defer { environment.isApplyingObserver = saved }
+            try compileStatements(
+              replacingSelf(statements, with: base), environment: &environment,
+              allowGuards: false, guards: &observed, depth: 1)
+          }
+          if let directObservedField { try runLegacyObserver(directObservedField.willSet) }
           let rhs: SwiftSourceExpr
           if operation == "=" {
             rhs = try resolve(
@@ -1983,6 +2198,7 @@ public enum SwiftSourceCompiler {
             rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
           }
           environment.state[base] = .update(environment.state[base]!, path, rhs)
+          if let directObservedField { try runLegacyObserver(directObservedField.didSet) }
         }
       case .assignSubscript(
         let base, let index, let operation, let value, let line, let column):
@@ -2147,7 +2363,7 @@ public enum SwiftSourceCompiler {
             }
             environment.state[name] = value
           }
-          return
+          break
         }
         func singleArgument(expected: SwiftSourceType) throws -> SwiftSourceExpr {
           guard arguments.count == 1 else {
@@ -3025,6 +3241,11 @@ public enum SwiftSourceCompiler {
       }
       return values[index].type
     case .member(let base, let field):
+      if case .variable(let typeName) = base,
+        let staticType = stateTypes[staticPropertyVariableName("\(typeName).\(field)")]
+      {
+        return staticType
+      }
       if case .variable(let typeName) = base, stateTypes[typeName] == nil,
         localTypes[typeName] == nil, let helper = helpers["\(typeName).\(field)"],
         let returnType = helper.returnType
@@ -4333,6 +4554,10 @@ public enum SwiftSourceCompiler {
     environment.didThrow = environment.didThrow || methodEnvironment.didThrow
   }
 
+  private static func staticPropertyVariableName(_ helperName: String) -> String {
+    "TlaSwiftStatic_" + helperName.replacingOccurrences(of: ".", with: "_")
+  }
+
   private static let classInstanceLimit = 3
 
   private static func classConstructorName(
@@ -4931,6 +5156,12 @@ public enum SwiftSourceCompiler {
         try resolve(then, in: &environment, line: line, column: column, depth: depth),
         try resolve(otherwise, in: &environment, line: line, column: column, depth: depth))
     case .member(let base, let field):
+      if case .variable(let typeName) = base,
+        let staticValue = environment.state[
+          staticPropertyVariableName("\(typeName).\(field)")]
+      {
+        return staticValue
+      }
       if case .variable(let typeName) = base, environment.stateTypes[typeName] == nil,
         environment.localTypes[typeName] == nil,
         environment.helpers["\(typeName).\(field)"] != nil

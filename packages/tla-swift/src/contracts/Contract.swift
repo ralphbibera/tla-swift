@@ -644,6 +644,7 @@ public struct Contract {
   public let definitions: [String]
   public var checksDeadlock: Bool
   public let referenceModel: ContractReferenceModel?
+  var referenceTrace: SwiftReferenceTrace?
 
   public init(
     name: String, initial: [String: ContractExpression], initialDomains: [String: String] = [:],
@@ -1010,6 +1011,8 @@ public struct Contract {
   /// Checks the generated model in memory and returns the TLC exit status.
   public func check(reporter: Reporter, options: CheckOptions = CheckOptions()) throws -> Int32 {
     let output = try translate()
+    var options = options
+    options.referenceTrace = referenceTrace
     if classLimitNames.isEmpty {
       return ModelChecker.run(module: name, config: output.config, options: options, reporter: reporter) {
         $0 == name ? output.module : externalModules[$0]

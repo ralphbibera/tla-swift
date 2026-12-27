@@ -51,6 +51,7 @@ public struct CheckOptions {
   /// Receives each line the checker prints through the public API.
   public var onPrint: (@Sendable (String) -> Void)?
   var outcome: CheckOutcome?
+  var referenceTrace: SwiftReferenceTrace?
 
   public init() {}
 }
@@ -909,6 +910,11 @@ final class Checker {
 
   private func describeBase(_ state: State) -> String {
     let fields = stateFields(state)
+    if let referenceTrace = options.referenceTrace,
+      let formatted = referenceTrace.format(fields)
+    {
+      return formatted
+    }
     let prefix = fields.count == 1 ? "" : "/\\ "
     return fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined()
   }
@@ -1047,6 +1053,7 @@ final class Checker {
   private func describe(
     _ state: State, previous: State?, diff: Bool
   ) -> String {
+    if options.referenceTrace != nil { return describeBase(state) }
     guard diff, let previous else { return describe(state) }
     let changed = specification.module.variables.filter { variable in
       state[variable]?.printed != previous[variable]?.printed
