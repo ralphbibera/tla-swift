@@ -57,3 +57,5 @@ runs:
       with:
         path: packages/conformance/.oracles/tlapm
         key: ${{ steps.tlapm.outputs.cache-primary-key }}
+    - shell: bash
+      run: echo "TLAPM_BACKENDS=$GITHUB_WORKSPACE/packages/conformance/.oracles/tlapm/lib/tlapm/backends/bin" >> "$GITHUB_ENV"

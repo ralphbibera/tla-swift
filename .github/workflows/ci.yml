@@ -42,7 +42,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TLA_REQUIRE_SOLVERS: "1"
-      TLAPM_BACKENDS: ${{ github.workspace }}/packages/conformance/.oracles/tlapm/lib/tlapm/backends/bin
     strategy:
       fail-fast: false
       matrix:
@@ -94,8 +93,6 @@ jobs:
     name: TLAPM recordings
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      TLAPM_BACKENDS: ${{ github.workspace }}/packages/conformance/.oracles/tlapm/lib/tlapm/backends/bin
     container:
       image: swift:6.0
     steps:
