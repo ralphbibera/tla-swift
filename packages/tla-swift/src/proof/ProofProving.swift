@@ -298,13 +298,27 @@ private func proveModule(
 private func runAsyncSynchronously<T>(_ operation: @escaping () async throws -> T) throws -> T {
   let semaphore = DispatchSemaphore(value: 0)
   var result: Result<T, Error>!
-  Task {
-    do {
-      result = .success(try await operation())
-    } catch {
-      result = .failure(error)
+  let start: () -> Void = {
+    Task {
+      do {
+        result = .success(try await operation())
+      } catch {
+        result = .failure(error)
+      }
+      semaphore.signal()
     }
-    semaphore.signal()
+  }
+  if #available(macOS 15.0, *) {
+    Task(executorPreference: LargeStackExecutor.shared) {
+      do {
+        result = .success(try await operation())
+      } catch {
+        result = .failure(error)
+      }
+      semaphore.signal()
+    }
+  } else {
+    start()
   }
   semaphore.wait()
   return try result.get()

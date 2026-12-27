@@ -579,7 +579,10 @@ private func proveWithBackends(
   var shipped: Sequent?
   func getShipped() throws -> Sequent {
     if let shipped { return shipped }
-    let value = try shipFirstOrder(sequent, run.settings.isFlattened)
+    let result = runWithLargeStack(session: CheckSession.current) {
+      Result { try shipFirstOrder(sequent, run.settings.isFlattened) }
+    }
+    let value = try result.get()
     shipped = value
     return value
   }

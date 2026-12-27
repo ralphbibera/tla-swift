@@ -19,6 +19,56 @@ private final class LargeStackResult<Value> {
   var value: Value?
 }
 
+@available(macOS 15.0, *)
+final class LargeStackExecutor: TaskExecutor, SerialExecutor, @unchecked Sendable {
+  static let shared = LargeStackExecutor()
+
+  private let condition = NSCondition()
+  private var jobs: [UnsafeMutablePointer<ExecutorJob>] = []
+
+  private init() {
+    let thread = Thread { [self] in
+      Thread.current.threadDictionary[LargeStackThread.workerKey] = true
+      var marker = 0
+      let start = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+      Thread.current.threadDictionary[LargeStackThread.startKey] = NSNumber(value: start)
+      run()
+    }
+    thread.stackSize = LargeStackThread.stackSize
+    thread.start()
+  }
+
+  func asUnownedSerialExecutor() -> UnownedSerialExecutor {
+    UnownedSerialExecutor(ordinary: self)
+  }
+
+  var isMainExecutor: Bool { false }
+  var isInline: Bool { false }
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let slot = UnsafeMutablePointer<ExecutorJob>.allocate(capacity: 1)
+    slot.initialize(to: job)
+    condition.lock()
+    jobs.append(slot)
+    condition.signal()
+    condition.unlock()
+  }
+
+  private func run() {
+    condition.lock()
+    defer { condition.unlock() }
+    while true {
+      while jobs.isEmpty { condition.wait() }
+      let slot = jobs.removeFirst()
+      condition.unlock()
+      let job = slot.move()
+      slot.deallocate()
+      job.runSynchronously(on: asUnownedSerialExecutor())
+      condition.lock()
+    }
+  }
+}
+
 func runWithLargeStack<Value>(
   session: CheckSession, _ work: @escaping () -> Value
 ) -> Value {
