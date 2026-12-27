@@ -1252,8 +1252,17 @@ final class Evaluator {
         throw error
       }
     case .function, .recursiveFunction:
-      let domains = try expression.bounds.map {
-        try evaluate($0.domain!, context, state, next, control)
+      let domains: [Value]
+      if control.contains(.keepsLazy) {
+        session.deferredSetBounds += 1
+        defer { session.deferredSetBounds -= 1 }
+        domains = try expression.bounds.map {
+          try evaluate($0.domain!, context, state, next, control)
+        }
+      } else {
+        domains = try expression.bounds.map {
+          try evaluate($0.domain!, context, state, next, control)
+        }
       }
       let lambda = LambdaFunction(
         bounds: expression.bounds, domains: domains,
@@ -1263,9 +1272,7 @@ final class Evaluator {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)
       }
-      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
-        canEagerlyConvert(domains)
-      {
+      if domains.allSatisfy(\.isReducible), canEagerlyConvert(domains) {
         return .function(try lambda.convertFingerprinted())
       }
       if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
@@ -1567,8 +1574,8 @@ final class Evaluator {
         let value1 = try value(1)
         right = value1
         if !control.contains(.keepsLazy) {
-          var checkIntervals = expression.operation != .union
-          if !checkIntervals, value0.isReducible {
+          var checkIntervals = true
+          if expression.operation == .union, value0.isReducible {
             checkIntervals = try !value0.isEmptySet()
           }
           if checkIntervals {

@@ -79,6 +79,8 @@ final class CheckSession: @unchecked Sendable {
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var properties: [String: String] = [:]
   @exclusivity(unchecked) var communityModulesOverrides = true
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var deferredSetBounds = 0
   @exclusivity(unchecked) var tlcVersion = "master"
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var level = 0

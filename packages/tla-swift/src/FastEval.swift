@@ -415,7 +415,11 @@ private final class FastFunctionConstruction: FastNode {
     guard !frame.control.contains(.keepsLazy) else { throw FastFallback() }
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
-    if case .interval = domain { throw FastFallback() }
+    if case .interval(let interval) = domain {
+      guard interval.low <= interval.high,
+        Int64(interval.high) - Int64(interval.low) + 1 <= 2000
+      else { throw FastFallback() }
+    }
     let elements = try StreamedElements.collect(domain)
     guard elements.count <= 2000 else { throw FastFallback() }
     var values: [Value] = []
@@ -542,8 +546,8 @@ private final class FastBinaryValue: FastNode {
     let rightValue = try right.evaluate(frame)
     do {
       if !frame.control.contains(.keepsLazy) {
-        var checkIntervals = kind != .union
-        if !checkIntervals, leftValue.isReducible {
+        var checkIntervals = true
+        if kind == .union, leftValue.isReducible {
           checkIntervals = try !leftValue.isEmptySet()
         }
         if checkIntervals {

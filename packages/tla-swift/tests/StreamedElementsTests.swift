@@ -295,3 +295,18 @@ extension StreamedElementsTests {
     XCTAssertFalse(result.output.contains("Shouldn't call isEmpty"), result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testLargeIntervalUnionStillReportsTheSetBound() {
+    let result = runSpec("ASSUME (1 .. 2 \\cup 3 .. 2147483647) = {}")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Attempted to construct a set with too many elements"), result.output)
+  }
+
+  func testExceptEvaluatesSmallFunctionFieldsEagerly() {
+    let result = runSpec(
+      "ASSUME ([a |-> [y \\in 1..2 |-> y], b |-> TRUE] EXCEPT !.a = @ + 1).a = 1")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("FcnRcdValue"), result.output)
+  }
+}

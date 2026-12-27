@@ -1270,10 +1270,6 @@ extension Value {
   }
 
   func unite(_ other: Value) throws -> Value {
-    if case .interval = other, !other.isReducible {
-      if isReducible, try isEmptySet() { return other }
-      return .union(PairSet(self, other))
-    }
     if isReducible { return try reduceUnion(other) }
     if other.isReducible { return try other.reduceUnion(self) }
     if case .interval = other, !isInterval {
@@ -1298,6 +1294,12 @@ extension Value {
     let elements = try writtenElements()
     if elements.isEmpty { return other }
     guard other.isReducible else {
+      if case .interval = other, other.definitelyExceedsSetBound {
+        if isInterval, CheckSession.current.deferredSetBounds == 0 {
+          throw EvaluationError(SetBound.message)
+        }
+        return .union(PairSet(other, self))
+      }
       if other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
       return .union(PairSet(self, other))
     }
