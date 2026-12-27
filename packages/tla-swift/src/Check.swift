@@ -1438,7 +1438,7 @@ final class Checker {
       }
       targetIndex = seen[fingerprint]
       if !transitions.isEmpty, let target = targetIndex {
-        transitions[index].append(LiveStep(target, action))
+        transitions[index].append(LiveStep(target, action, nextState: state))
       }
       if let fingerprintValue = successorFingerprint {
         try stateWriter?.writeSuccessor(
@@ -1759,8 +1759,15 @@ final class Checker {
         levels: entries.map(\.level), transitions: transitions, initial: initial)
     }) else { return 0 }
     let sequence = lasso.prefix + lasso.cycle
+    let sequenceStates = sequence.enumerated().map { offset, stateIndex -> State in
+      if offset == 0 { return entries[stateIndex].state }
+      let previous = sequence[offset - 1]
+      return transitions[previous].first(where: {
+        $0.state == stateIndex && $0.nextState != nil
+      })?.nextState ?? entries[stateIndex].state
+    }
     let names = try liveChecker.getViolatedProperties(
-      states: entries.map(\.state), path: sequence, cycleStart: lasso.prefix.count)
+      states: sequenceStates, path: Array(sequence.indices), cycleStart: lasso.prefix.count)
     var path: [LiveStep] = []
     var full = sequence
     if !safetyLike, let first = lasso.cycle.first { full.append(first) }
@@ -1769,10 +1776,10 @@ final class Checker {
         path.append(LiveStep(stateIndex, nil))
       } else {
         let previous = full[offset - 1]
-        let action = offset == full.count - 1 && previous == stateIndex
+        let step = offset == full.count - 1 && previous == stateIndex
           ? nil
-          : transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })?.action
-        path.append(LiveStep(stateIndex, action))
+          : transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })
+        path.append(LiveStep(stateIndex, step?.action, nextState: step?.nextState))
       }
     }
     let witness = Liveness.Witness(names: names, path: path, loop: lasso.prefix.count)
@@ -1785,8 +1792,8 @@ final class Checker {
     reporter.error(Code.counterExample)
     for (index, step) in witness.path.dropLast().enumerated() {
       let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
-      let previous = index > 0 ? entries[witness.path[index - 1].state].state : nil
-      reporter.report(Code.statePrint2, .state, [String(index + 1), label, describe(entries[step.state].state, previous: previous, diff: options.diffTrace)])
+      let previous = index > 0 ? (witness.path[index - 1].nextState ?? entries[witness.path[index - 1].state].state) : nil
+      reporter.report(Code.statePrint2, .state, [String(index + 1), label, describe(step.nextState ?? entries[step.state].state, previous: previous, diff: options.diffTrace)])
     }
     if let action = witness.path.last?.action {
       reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])

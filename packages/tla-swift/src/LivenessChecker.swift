@@ -182,6 +182,7 @@ private final class LiveGraphBuilder {
   let successorSet: [[Int]]
   let getGraphState: ((State, Int, UInt64) -> GraphState)?
   var behaviors: [LiveBehavior]
+  private var realStates: [Int: [Int: State]] = [:]
 
   init(
     solutions: [LiveSolution], spec: Specification, states: [State], fingerprints: [UInt64],
@@ -206,6 +207,11 @@ private final class LiveGraphBuilder {
         if !raw.contains(step.state) { raw.append(step.state) }
       }
       sets.append(LiveGraphBuilder.hashOrderedSuccessors(index, raw, fingerprints))
+      var map: [Int: State] = [:]
+      for step in transitions[index] where step.action != nil {
+        if map[step.state] == nil, let next = step.nextState { map[step.state] = next }
+      }
+      realStates[index] = map
     }
     self.successorSet = sets
   }
@@ -233,6 +239,8 @@ private final class LiveGraphBuilder {
       getGraphState(states[sourceIndex], sourceLevel, fingerprints[sourceIndex]), tableauNode,
       getGraphState(states[successorIndex], successorLevel, fingerprints[successorIndex]),
       successorNode, actionChecks, isSeen, isDotted)
+  private func stateFor(_ source: Int, _ target: Int) -> State {
+    realStates[source]?[target] ?? states[target]
   }
 
   private static func hashOrderedSuccessors(_ index: Int, _ successors: [Int], _ fingerprints: [UInt64]) -> [Int] {
@@ -334,7 +342,7 @@ private final class LiveGraphBuilder {
     }
     var batches: [[Int]] = [selfResults]
     for nextIndex in successorSet[sourceIndex] {
-      let nextState = states[nextIndex]
+      let nextState = stateFor(sourceIndex, nextIndex)
       let results = try liveActionResults(behavior, state, nextState, spec)
       let actionIndex = batches.count
       batches.append(results)
@@ -378,7 +386,7 @@ private final class LiveGraphBuilder {
           if target == index && selfPosition == -1 { selfPosition = targets.count }
           targets.append(target)
           actions.append(position)
-          let targetResults = try liveActionResults(behavior, state, states[target], spec)
+          let targetResults = try liveActionResults(behavior, state, stateFor(index, target), spec)
           results.append(targetResults)
           try writeSuccessor(
             behavior, index, levels[index], -1, target, -1, targetResults,
@@ -389,7 +397,7 @@ private final class LiveGraphBuilder {
       }
       var consistency: [[Bool]] = []
       for node in 0..<tableau.nodes.count {
-        consistency.append(try set.map { try liveHoldsNode(behavior, node, states[$0], spec) })
+        consistency.append(try set.map { try liveHoldsNode(behavior, node, stateFor(index, $0), spec) })
       }
       if !behavior.hasState(index) { behavior.stateCount += 1 }
       behavior.isDone[index] = true
@@ -400,7 +408,7 @@ private final class LiveGraphBuilder {
         var actions: [Int] = []
         var selfPosition = -1
         var seen = Set<Int>()
-        let actionResults = try set.map { try liveActionResults(behavior, state, states[$0], spec) }
+        let actionResults = try set.map { try liveActionResults(behavior, state, stateFor(index, $0), spec) }
         for (position, successorIndex) in set.enumerated() {
           for next in tableau.nodes[behavior.nodeTableaux[node]].successors {
             if !consistency[next][position] { continue }
