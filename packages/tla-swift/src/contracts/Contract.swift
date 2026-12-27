@@ -129,6 +129,22 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("{\(text)[TlaSwiftValueKey] : TlaSwiftValueKey \\in DOMAIN \(text)}", references: references)
   }
 
+  public func setUnion(_ other: Self) -> Self {
+    Self("(\(text) \\cup \(other.text))", references: references.union(other.references))
+  }
+
+  public func setIntersection(_ other: Self) -> Self {
+    Self("(\(text) \\cap \(other.text))", references: references.union(other.references))
+  }
+
+  public func setSubtracting(_ other: Self) -> Self {
+    Self("(\(text) \\ \(other.text))", references: references.union(other.references))
+  }
+
+  public func isSubset(_ other: Self) -> Self {
+    Self("(\(text) \\subseteq \(other.text))", references: references.union(other.references))
+  }
+
   public static func array(_ elements: [Self]) -> Self {
     let text = "<<" + elements.map(\.text).joined(separator: ", ") + ">>"
     return Self(

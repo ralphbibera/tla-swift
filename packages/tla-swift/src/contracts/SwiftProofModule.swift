@@ -522,6 +522,9 @@ extension SwiftProofModule {
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
     case .setConversion(let base, _), .dictionaryValues(let base):
       return expressionUsesIntArithmetic(base)
+    case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+      return expressionUsesIntArithmetic(lhs) || expressionUsesIntArithmetic(rhs)
     }
   }
 

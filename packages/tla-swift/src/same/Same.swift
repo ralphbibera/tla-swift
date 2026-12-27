@@ -344,6 +344,10 @@ public enum SameCommand {
         expression(value)
       case .setConversion(let base, _), .dictionaryValues(let base):
         expression(base)
+      case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+        .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+        expression(lhs)
+        expression(rhs)
       case .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
         break
       }
@@ -940,6 +944,8 @@ private struct SameValidator {
       throw CannotTell("it doesn't model collection mutation")
     case .setConversion(let base, _), .dictionaryValues(let base):
       try validateExpression(base, variables: variables, program: program, stack: stack)
+    case .setUnion, .setIntersection, .setSubtracting, .setSubset:
+      throw CannotTell("it doesn't model set algebra")
     }
   }
 }
@@ -1541,7 +1547,8 @@ private struct SameEvaluator {
       return .dictionary(entries)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
-    case .setConversion, .dictionaryValues:
+    case .setConversion, .dictionaryValues, .setUnion, .setIntersection,
+      .setSubtracting, .setSubset:
       throw CannotTell("it doesn't model Set conversion yet")
     }
   }

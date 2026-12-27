@@ -394,10 +394,12 @@ public enum SwiftSourceCompiler {
     var configExtras: [String] = []
     let exportedFunctions = Dictionary(
       uniqueKeysWithValues: program.functions.filter { !$0.isPrivate }.map { ($0.name, $0) })
+    let allFunctions = Dictionary(
+      uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
     var leadsToTargets = Set<String>()
     for function in program.functions where function.tag?.name == "leadsTo" {
       let target = function.tag?.comment.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-      guard let targetFunction = exportedFunctions[target], targetFunction.returnType == .bool else {
+      guard let targetFunction = allFunctions[target], targetFunction.returnType == .bool else {
         throw SwiftSourceError(
           "@leadsTo names an unknown function: \(target)", line: function.line,
           column: function.column)
@@ -693,7 +695,7 @@ public enum SwiftSourceCompiler {
           }
         case "leadsTo":
           let target = function.tag?.comment.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-          let targetFunction = exportedFunctions[target]!
+          let targetFunction = allFunctions[target]!
           let targetExpression = try predicateExpression(targetFunction)
           var targetEnvironment = initialEnvironment
           let targetResolved = try resolve(
@@ -2886,6 +2888,38 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
           return .bool
+        case "union", "intersection", "subtracting":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs,
+            expected: .set(elementType))
+          guard isAssignable(argumentType, to: .set(elementType)) else {
+            throw SwiftSourceError(
+              "argument for '\(method)' has type \(argumentType.name), expected Set<\(elementType.name)>",
+              line: line, column: column)
+          }
+          return .set(elementType)
+        case "isSubset", "isSuperset":
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs,
+            expected: .set(elementType))
+          guard isAssignable(argumentType, to: .set(elementType)) else {
+            throw SwiftSourceError(
+              "argument for '\(method)' has type \(argumentType.name), expected Set<\(elementType.name)>",
+              line: line, column: column)
+          }
+          return .bool
         case "insert", "remove":
           throw SwiftSourceError(
             "method '\(method)' does not return a value", line: line, column: column)
@@ -3124,7 +3158,8 @@ public enum SwiftSourceCompiler {
     case .record, .modelValue, .update, .arrayLiteral, .setLiteral, .dictionaryValueLiteral,
       .collectionCount, .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast,
       .arrayDropLast, .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains,
-      .setContains, .setConversion, .dictionaryValues:
+      .setContains, .setConversion, .dictionaryValues, .setUnion, .setIntersection,
+      .setSubtracting, .setSubset:
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
     }
@@ -3800,6 +3835,22 @@ public enum SwiftSourceCompiler {
     case .dictionaryValues(let base):
       return .dictionaryValues(
         try resolve(base, in: &environment, line: line, column: column, depth: depth))
+    case .setUnion(let lhs, let rhs):
+      return .setUnion(
+        try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
+    case .setIntersection(let lhs, let rhs):
+      return .setIntersection(
+        try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
+    case .setSubtracting(let lhs, let rhs):
+      return .setSubtracting(
+        try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
+    case .setSubset(let lhs, let rhs):
+      return .setSubset(
+        try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
     case .record(let fields):
       return .record(
         try fields.map {
@@ -3965,6 +4016,25 @@ public enum SwiftSourceCompiler {
             arguments[0].value, in: &environment, line: line, column: column, depth: depth,
             expected: elementType)
           return .setContains(resolvedBase, argument)
+        }
+        if ["union", "intersection", "subtracting", "isSubset", "isSuperset"].contains(method) {
+          guard arguments.count == 1 else {
+            throw SwiftSourceError(
+              "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+              column: column)
+          }
+          let resolvedBase = try resolve(
+            base, in: &environment, line: line, column: column, depth: depth)
+          let argument = try resolve(
+            arguments[0].value, in: &environment, line: line, column: column, depth: depth,
+            expected: .set(elementType))
+          switch method {
+          case "union": return .setUnion(resolvedBase, argument)
+          case "intersection": return .setIntersection(resolvedBase, argument)
+          case "subtracting": return .setSubtracting(resolvedBase, argument)
+          case "isSubset": return .setSubset(resolvedBase, argument)
+          default: return .setSubset(argument, resolvedBase)
+          }
         }
         throw SwiftSourceError(
           "set has no method '\(method)'", line: line, column: column)
@@ -4832,6 +4902,10 @@ public enum SwiftSourceCompiler {
         || containsHelperCall(value, structs: structs)
     case .setConversion(let base, _), .dictionaryValues(let base):
       return containsHelperCall(base, structs: structs)
+    case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+      return containsHelperCall(lhs, structs: structs)
+        || containsHelperCall(rhs, structs: structs)
     case .arrayUpdate(let base, let index, let value), .dictionaryUpdate(
       let base, let index, let value):
       return containsHelperCall(base, structs: structs)
@@ -5684,6 +5758,9 @@ extension SwiftSourceExpr {
       return base.containsCall || index.containsCall || value.containsCall
     case .setConversion(let base, _), .dictionaryValues(let base):
       return base.containsCall
+    case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+      return lhs.containsCall || rhs.containsCall
     }
   }
 }

@@ -22,6 +22,12 @@ final class SwiftExampleParityTests: XCTestCase {
       name: "transaction-commit", file: "TransactionCommit.swift", distinct: 34, status: 0),
     Example(name: "two-phase", file: "TwoPhase.swift", distinct: 288, status: 0),
     Example(name: "prisoners", file: "Prisoners.swift", distinct: 214, status: nil),
+    Example(name: "inner-fifo", file: "InnerFIFO.swift", distinct: 3864, status: 0),
+    Example(
+      name: "missionaries-and-cannibals", file: "MissionariesAndCannibals.swift",
+      distinct: 61, status: 12),
+    Example(name: "readers-writers", file: "ReadersWriters.swift", distinct: 390, status: 0),
+    Example(name: "game-of-life", file: "GameOfLife.swift", distinct: 512, status: 0),
   ]
 
   func testClassicExamplesMatchTlaTs() throws {

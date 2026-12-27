@@ -839,7 +839,8 @@ private struct SameProofEngine {
       throw SameProofRefusal("it doesn't model enum cases with associated values")
     case .enumTag, .enumPayload:
       throw SameProofRefusal("it doesn't model enum payload access")
-    case .setConversion, .dictionaryValues:
+    case .setConversion, .dictionaryValues, .setUnion, .setIntersection,
+      .setSubtracting, .setSubset:
       throw SameProofRefusal("it doesn't model Set conversion yet")
     case .tuple(let elements):
       guard !elements.isEmpty else {

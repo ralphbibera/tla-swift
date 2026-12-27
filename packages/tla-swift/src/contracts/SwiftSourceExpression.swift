@@ -102,6 +102,10 @@ indirect enum SwiftSourceExpr: Equatable {
   case setContains(SwiftSourceExpr, SwiftSourceExpr)
   case setConversion(SwiftSourceExpr, SwiftSourceCollectionKind)
   case dictionaryValues(SwiftSourceExpr)
+  case setUnion(SwiftSourceExpr, SwiftSourceExpr)
+  case setIntersection(SwiftSourceExpr, SwiftSourceExpr)
+  case setSubtracting(SwiftSourceExpr, SwiftSourceExpr)
+  case setSubset(SwiftSourceExpr, SwiftSourceExpr)
 }
 
 extension SwiftSourceExpr {
@@ -154,6 +158,9 @@ extension SwiftSourceExpr {
       return base.references.union(value.references)
     case .setConversion(let base, _), .dictionaryValues(let base):
       return base.references
+    case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+      return lhs.references.union(rhs.references)
     case .arrayUpdate(let base, let index, let value):
       return base.references.union(index.references).union(value.references)
     case .dictionaryUpdate(let base, let key, let value):
@@ -275,6 +282,14 @@ extension SwiftSourceExpr {
       return base.contract().containsMember(value.contract())
     case .dictionaryValues(let base):
       return base.contract().dictionaryValues()
+    case .setUnion(let lhs, let rhs):
+      return lhs.contract().setUnion(rhs.contract())
+    case .setIntersection(let lhs, let rhs):
+      return lhs.contract().setIntersection(rhs.contract())
+    case .setSubtracting(let lhs, let rhs):
+      return lhs.contract().setSubtracting(rhs.contract())
+    case .setSubset(let lhs, let rhs):
+      return lhs.contract().isSubset(rhs.contract())
     }
   }
 }
