@@ -1,4 +1,3 @@
-import Foundation
 
 typealias ActionRewrite = (ObligationScope?, Expr) -> Expr
 
@@ -496,8 +495,8 @@ private struct DeferredDefnMeta {
   let origInfos: [LevelInfo]
 }
 
-private var deferredDefnMeta: [ObjectIdentifier: DeferredDefnMeta] = [:]
-private var substitutiveArgsCache: [ObjectIdentifier: [Bool]] = [:]
+private var deferredDefnMeta: [DefnIdentity: DeferredDefnMeta] = [:]
+private var substitutiveArgsCache: [DefnIdentity: [Bool]] = [:]
 
 private func hypDefinition(_ hyp: Hyp) -> Defn? {
   if case .defn(let definition, _, _, _, _) = hyp.kind { return definition }
@@ -542,27 +541,25 @@ private func withFreshDefnIdentity(_ definition: Defn) -> Defn {
 
 private func getSubstitutiveArgs(_ scope: ObligationScope?, _ definition: Defn) -> [Bool] {
   if let identity = definition.identity,
-    let cached = substitutiveArgsCache[ObjectIdentifier(identity)]
+    let cached = substitutiveArgsCache[identity]
   {
     return cached
   }
   var actualDef = definition
   if let identity = definition.identity,
-    let meta = deferredDefnMeta[ObjectIdentifier(identity)]
+    let meta = deferredDefnMeta[identity]
   {
     actualDef = materializeDefnForSubstitutive(meta)
   }
-  var result: [Bool] = []
-  if isOperatorDefinition(actualDef), let body = actualDef.body,
+  guard isOperatorDefinition(actualDef), let body = actualDef.body,
     case .lambda(let params, let bodyExpression) = body.kind
-  {
-    let inner = adjoinAll(scope, params.map(getParamFresh))
-    result = params.enumerated().map { index, _ in
-      isSubstitutive(inner, bodyExpression, index + 1, true)
-    }
+  else { return [] }
+  let inner = adjoinAll(scope, params.map(getParamFresh))
+  let result = params.enumerated().map { index, _ in
+    isSubstitutive(inner, bodyExpression, index + 1, true)
   }
   if let identity = definition.identity {
-    substitutiveArgsCache[ObjectIdentifier(identity)] = result
+    substitutiveArgsCache[identity] = result
   }
   return result
 }
@@ -869,7 +866,7 @@ func processObligation(_ sequent: Sequent) throws -> Sequent {
         let renamedDef = withFreshDefnIdentity(
           setOperatorDefn(definition, name: getRenamed(kind, definition.name), body: definitionBody))
         if let identity = renamedDef.identity {
-          deferredDefnMeta[ObjectIdentifier(identity)] = DeferredDefnMeta(
+          deferredDefnMeta[identity] = DeferredDefnMeta(
             table: deferred, outIndex: index, origHyp: hyp, commutedHyps: commutedHyps,
             commutedScopes: commutedScopes, origInfos: origInfos)
         }

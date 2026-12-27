@@ -233,7 +233,10 @@ enum DefnKind {
   case bpragma(String, Expr, [[PragmaSetting]])
 }
 
-final class DefnIdentity {}
+final class DefnIdentity: Hashable {
+  static func == (left: DefnIdentity, right: DefnIdentity) -> Bool { left === right }
+  func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
 
 struct Defn {
   var kind: DefnKind
