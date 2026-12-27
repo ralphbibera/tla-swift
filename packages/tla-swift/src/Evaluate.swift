@@ -822,13 +822,15 @@ final class Evaluator {
         )
       }
       var chosen: Value?
-      let elements: [Value]
       do {
-        elements = try domain.enumerateNormalized()
+        try domain.normalizeDeeply()
       } catch let error as EvaluationError {
-        throw error.fingerprinted([location, bound.domain!.location])
+        if !error.message.hasPrefix("Attempted to enumerate") {
+          throw error.fingerprinted([location, bound.domain!.location])
+        }
+        throw error
       }
-      for element in elements {
+      try domain.forEachElement { element in
         var extended = context
         if bound.isTuple {
           guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
@@ -848,8 +850,9 @@ final class Evaluator {
           EvaluationError(Code.expectedValue, ["boolean", description])
         }) {
           chosen = element
-          break
+          return false
         }
+        return true
       }
       if let chosen { return chosen }
       throw EvaluationError(
