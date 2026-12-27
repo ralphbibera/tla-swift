@@ -80,7 +80,7 @@ enum StandardModules {
         }
         return try run(arguments)
       } catch let error as EvaluationError where !error.isFromModule {
-        if error.isFingerprint { throw error }
+        if error.bypassesOverrideWrap { throw error }
         throw EvaluationError(
           Code.moduleValueJavaMethodOverride, [method, error.message])
       }
@@ -841,7 +841,7 @@ extension Value {
           let function = try lambda.convert()
           for value in function.values { try value.forceForFormatting() }
         } catch let error as EvaluationError {
-          throw error.fingerprinted()
+          throw error.fingerprinted().bypassingOverrideWrap()
         }
       }
     default: break

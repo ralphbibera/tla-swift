@@ -360,6 +360,8 @@ struct EvaluationError: Error {
   var isAnyCompare = false
   /// The source locations of values that TLC lists after the evaluation trace.
   var fingerprintSources: [Location] = []
+  /// Whether a module override must rethrow this error without wrapping it.
+  var bypassesOverrideWrap = false
 
   /// The reporter that formats messages nested in other messages.
   static var reporter: Reporter { CheckSession.current.reporter }
@@ -406,6 +408,12 @@ struct EvaluationError: Error {
     guard let source else { return self }
     var copy = self
     copy.fingerprintSources.insert(source, at: 0)
+    return copy
+  }
+
+  func bypassingOverrideWrap() -> EvaluationError {
+    var copy = self
+    copy.bypassesOverrideWrap = true
     return copy
   }
 }
