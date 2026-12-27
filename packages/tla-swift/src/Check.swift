@@ -1297,11 +1297,15 @@ final class Checker {
   // MARK: Initial states
 
   private var failedInitialState: State?
+  private var initialCandidates = 0
 
   private func findInitialStates(forcesChecks: Bool = false) throws {
     let savedSessionLevel = checkSession.level
     checkSession.level = 0
-    defer { checkSession.level = savedSessionLevel }
+    defer {
+      checkSession.level = savedSessionLevel
+      initialCandidates = generatedCount
+    }
     try evaluator.forEachInitialState(
       specification.initial, variableCount: specification.module.variables.count
     ) { state in
@@ -2402,7 +2406,7 @@ final class Checker {
     replayCoverage(steps)
     lastTrace = steps
     syncOutcome()
-    replayInitial()
+    if initialCandidates <= 1 { replayInitial() }
     reporter.error(Code.behaviorUpToThisPoint)
     var previousFields: [(String, Value)]?
     var previousState: State?
