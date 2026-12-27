@@ -2476,6 +2476,7 @@ public enum ModelChecker {
     let session = CheckSession(
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
     session.userFile = options.userFile
+    session.configWorker = Int32(max(1, options.workers))
     let start = Date()
     let status = runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
@@ -2505,6 +2506,30 @@ public enum ModelChecker {
     if starting { reporter.report(Code.starting) }
     reporter.error(Code.parsingFailed)
     return 150
+  }
+
+  private static func reportSimulationTraceSpec(
+    _ trace: [SimulationStep], _ specification: Specification, _ options: CheckOptions,
+    _ reporter: Reporter
+  ) {
+    guard !trace.isEmpty, let moduleName = options.traceSpecModule,
+      let directory = options.traceSpecDirectory, let path = options.traceSpecPath
+    else { return }
+    let states: [[(String, String)]] = trace.map { step in
+      formatTraceSpecState(specification.module.variables.map { ($0.name, step.state[$0] ?? .string("null")) })
+    }
+    guard
+      let text = writeTraceSpec(
+        TraceSpecInput(
+          module: moduleName, specName: specification.module.name, states: states))
+    else { return }
+    let target = URL(fileURLWithPath: path)
+    try? FileManager.default.createDirectory(
+      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    guard (try? text.write(to: target, atomically: true, encoding: .utf8)) != nil else { return }
+    reporter.deferReport(
+      Code.teSpecGenerationComplete, .none,
+      [options.traceSpecDisplayPath ?? path])
   }
 
   private static func runtimeInvariantDefinitions(
@@ -2852,7 +2877,12 @@ public enum ModelChecker {
             simulation.constantPostconditions.append(name)
           }
         }
-        return ExitStatus.get(for: Simulator(specification, simulation, reporter).run().errorCode)
+        let result = Simulator(specification, simulation, reporter).run()
+        if result.errorCode != 0 {
+          reportSimulationTraceSpec(
+            result.trace, specification, options, reporter)
+        }
+        return ExitStatus.get(for: result.errorCode)
       }
       if let tracePath = options.loadTracePath, let traceFormat = options.loadTraceFormat?.lowercased() {
         if traceFormat == "tlc" {
@@ -2908,6 +2938,7 @@ public enum ModelChecker {
         let session = CheckSession.current
         let bufferSession = CheckSession(
           reporter: buffering, seed: options.seed, strings: session.strings)
+        bufferSession.configWorker = Int32(options.workers)
         let checker = Checker(
           specification, options, buffering, specName: config["SPECIFICATION"],
           makeWorkerSpecification: makeWorkerSpecification)

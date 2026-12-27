@@ -117,6 +117,7 @@ final class CheckSession: @unchecked Sendable {
   @exclusivity(unchecked) var checkDeadlock = true
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var configMode = "bfs"
+  @exclusivity(unchecked) var configWorker: Int32 = 1
   let seed: Int64
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var dynamicVersion: UInt64 = 0

@@ -592,7 +592,7 @@ enum StandardModules {
       return recorded([
         ("mode", .string(session.configMode)),
         ("deadlock", .bool(session.checkDeadlock)),
-        ("worker", .integer(1)),
+        ("worker", .integer(session.configWorker)),
         ("seed", .string(String(session.seed))),
         ("fingerprint", .string("-7992595565342442794")),
         ("install", .string("<install>")),
