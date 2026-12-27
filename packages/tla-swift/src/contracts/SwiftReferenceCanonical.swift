@@ -103,7 +103,7 @@ enum SwiftReferenceCanonical {
     switch type {
     case .named(let name):
       if classes[name] != nil {
-        return "TlaSwiftNewID(\(expression), \"\(name)\", pairs)"
+        return "TlaSwiftNewID(\(expression), \"\(name)\", TlaSwiftPairs)"
       }
       guard let declaration = structs[name] else { return expression }
       let fields = declaration.fields.map { field in
@@ -112,7 +112,7 @@ enum SwiftReferenceCanonical {
       return "[\(fields.joined(separator: ", "))]"
     case .optional(let inner):
       if case .named(let name) = inner, classes[name] != nil {
-        let renamed = "TlaSwiftNewID(\(expression), \"\(name)\", pairs)"
+        let renamed = "TlaSwiftNewID(\(expression), \"\(name)\", TlaSwiftPairs)"
         return "IF \(expression) = Null THEN Null ELSE IF \(renamed) = 0 THEN Null ELSE \(renamed)"
       }
       return "IF \(expression) = Null THEN Null ELSE \(rename(inner, expression: expression, classes: classes, structs: structs, depth: depth))"
@@ -155,37 +155,37 @@ enum SwiftReferenceCanonical {
     let classNames = classes.keys.sorted()
     var preamble: [String] = []
     let rawParameters = variableOrder.map { "TlaSwiftRaw_\($0)" }
-    let buildSignature = (["queue", "seen", "order", "pairs", "heaps"] + rawParameters)
+    let buildSignature = (["TlaSwiftQueue", "TlaSwiftSeen", "TlaSwiftOrder", "TlaSwiftPairs", "TlaSwiftHeaps"] + rawParameters)
       .joined(separator: ", ")
-    let buildRecursiveArgs = (["rest", "seen", "order", "pairs", "heaps"] + rawParameters)
+    let buildRecursiveArgs = (["TlaSwiftRest", "TlaSwiftSeen", "TlaSwiftOrder", "TlaSwiftPairs", "TlaSwiftHeaps"] + rawParameters)
     let placeholders = Array(repeating: "_", count: 5 + rawParameters.count).joined(separator: ", ")
     preamble.append("RECURSIVE TlaSwiftFlatten(_), TlaSwiftBuild(\(placeholders))")
     preamble.append(
       """
-      TlaSwiftFlatten(s) ==
-        IF s = <<>> THEN <<>>
-        ELSE Head(s) \\o TlaSwiftFlatten(Tail(s))
+      TlaSwiftFlatten(TlaSwiftSeq) ==
+        IF TlaSwiftSeq = <<>> THEN <<>>
+        ELSE Head(TlaSwiftSeq) \\o TlaSwiftFlatten(Tail(TlaSwiftSeq))
       """)
     preamble.append(
       """
-      TlaSwiftNewID(oldId, tag, pairs) ==
-        IF \\E p \\in pairs : p[1] = tag /\\ p[2] = oldId
-        THEN (CHOOSE p \\in pairs : p[1] = tag /\\ p[2] = oldId)[3]
+      TlaSwiftNewID(TlaSwiftOldId, TlaSwiftTag, TlaSwiftPairs) ==
+        IF \\E TlaSwiftP \\in TlaSwiftPairs : TlaSwiftP[1] = TlaSwiftTag /\\ TlaSwiftP[2] = TlaSwiftOldId
+        THEN (CHOOSE TlaSwiftP \\in TlaSwiftPairs : TlaSwiftP[1] = TlaSwiftTag /\\ TlaSwiftP[2] = TlaSwiftOldId)[3]
         ELSE 0
       """)
     preamble.append(
       """
-      TlaSwiftClassCount(tag, pairs) == Cardinality({p \\in pairs : p[1] = tag})
+      TlaSwiftClassCount(TlaSwiftTag, TlaSwiftPairs) == Cardinality({TlaSwiftP \\in TlaSwiftPairs : TlaSwiftP[1] = TlaSwiftTag})
       """)
     preamble.append(
       """
-      TlaSwiftRefFor(newId, tag, pairs) == CHOOSE p \\in pairs : p[1] = tag /\\ p[3] = newId
+      TlaSwiftRefFor(TlaSwiftNewId, TlaSwiftTag, TlaSwiftPairs) == CHOOSE TlaSwiftP \\in TlaSwiftPairs : TlaSwiftP[1] = TlaSwiftTag /\\ TlaSwiftP[3] = TlaSwiftNewId
       """)
 
     var refCases: [String] = []
     for className in classNames {
       guard let declaration = classes[className] else { continue }
-      let idExpression = "heaps[\"\(className)\"][ref[2]]"
+      let idExpression = "TlaSwiftHeaps[\"\(className)\"][TlaSwiftRef[2]]"
       let parts = declaration.fields.compactMap { field -> String? in
         guard !field.isWeak, let type = fieldType(field, classes: classes),
           containsReference(type, classes: classes, structs: structs)
@@ -195,12 +195,12 @@ enum SwiftReferenceCanonical {
           structs: structs)
       }.filter { $0 != "<<>>" }
       let body = parts.isEmpty ? "<<>>" : parts.joined(separator: " \\o ")
-      refCases.append("ref[1] = \"\(className)\" -> \(body)")
+      refCases.append("TlaSwiftRef[1] = \"\(className)\" -> \(body)")
     }
     let refsBody = refCases.isEmpty ? "<<>>" : "CASE " + refCases.joined(separator: " [] ")
     preamble.append(
       """
-      TlaSwiftRefs(ref, heaps) ==
+      TlaSwiftRefs(TlaSwiftRef, TlaSwiftHeaps) ==
         \(refsBody)
       """)
 
@@ -209,13 +209,13 @@ enum SwiftReferenceCanonical {
         return "TlaSwiftRaw_\(className)"
       }
       let oldHeap = "TlaSwiftRaw_\(heapName)"
-      let oldID = "(TlaSwiftRefFor(i, \"\(className)\", pairs))[2]"
+      let oldID = "(TlaSwiftRefFor(TlaSwiftIndex, \"\(className)\", TlaSwiftPairs))[2]"
       let fields = declaration.fields.map { field -> String in
         let type = fieldType(field, classes: classes) ?? .int
         let oldExpression = "\(oldHeap)[\(oldID)].\(field.name)"
         return "\(field.name) |-> \(rename(type, expression: oldExpression, classes: classes, structs: structs))"
       }
-      return "[i \\in 1..TlaSwiftClassCount(\"\(className)\", pairs) |-> [\(fields.joined(separator: ", "))]]"
+      return "[TlaSwiftIndex \\in 1..TlaSwiftClassCount(\"\(className)\", TlaSwiftPairs) |-> [\(fields.joined(separator: ", "))]]"
     }
     func canonicalValueExpression(_ name: String) -> String {
       if let className = classNames.first(where: { heapVariables[$0] == name }) {
@@ -228,32 +228,32 @@ enum SwiftReferenceCanonical {
     let recordFields = variableOrder.map { "\($0) |-> \(canonicalValueExpression($0))" }
       .joined(separator: ", ")
     let newPair =
-      "<<ref[1], ref[2], Cardinality({p \\in pairs : p[1] = ref[1]}) + 1>>"
+      "<<TlaSwiftRef[1], TlaSwiftRef[2], Cardinality({TlaSwiftP \\in TlaSwiftPairs : TlaSwiftP[1] = TlaSwiftRef[1]}) + 1>>"
     preamble.append(
       """
       TlaSwiftBuild(\(buildSignature)) ==
-        IF queue = <<>>
+        IF TlaSwiftQueue = <<>>
         THEN [\(recordFields)]
-        ELSE LET ref == Head(queue)
-                 rest == Tail(queue)
-             IN IF ref \\in seen
+        ELSE LET TlaSwiftRef == Head(TlaSwiftQueue)
+                 TlaSwiftRest == Tail(TlaSwiftQueue)
+             IN IF TlaSwiftRef \\in TlaSwiftSeen
                 THEN TlaSwiftBuild(\(buildRecursiveArgs.joined(separator: ", ")))
-                ELSE TlaSwiftBuild(rest \\o TlaSwiftRefs(ref, heaps), seen \\cup {ref}, Append(order, ref), pairs \\cup {\(newPair)}, heaps, \(rawParameters.joined(separator: ", ")))
+                ELSE TlaSwiftBuild(TlaSwiftRest \\o TlaSwiftRefs(TlaSwiftRef, TlaSwiftHeaps), TlaSwiftSeen \\cup {TlaSwiftRef}, Append(TlaSwiftOrder, TlaSwiftRef), TlaSwiftPairs \\cup {\(newPair)}, TlaSwiftHeaps, \(rawParameters.joined(separator: ", ")))
       """)
 
     var wrapperDefinitions: [String] = []
     if !classNames.isEmpty {
       var heapValue = "TlaSwiftRaw_\(heapVariables[classNames.last!] ?? "")"
       for name in classNames.dropLast().reversed() {
-        heapValue = "IF c = \"\(name)\" THEN TlaSwiftRaw_\(heapVariables[name] ?? "") ELSE \(heapValue)"
+        heapValue = "IF TlaSwiftTag = \"\(name)\" THEN TlaSwiftRaw_\(heapVariables[name] ?? "") ELSE \(heapValue)"
       }
       if classNames.count == 1 {
         heapValue = "TlaSwiftRaw_\(heapVariables[classNames[0]] ?? "")"
       }
       wrapperDefinitions.append(
-        "heaps == [c \\in {\"\(classNames.joined(separator: "\", \""))\"} |-> \(heapValue)]")
+        "TlaSwiftHeaps == [TlaSwiftTag \\in {\"\(classNames.joined(separator: "\", \""))\"} |-> \(heapValue)]")
     } else {
-      wrapperDefinitions.append("heaps == [c \\in {} |-> c]")
+      wrapperDefinitions.append("TlaSwiftHeaps == [TlaSwiftTag \\in {} |-> TlaSwiftTag]")
     }
     let rootParts = variableOrder.compactMap { name -> String? in
       guard !heapNames.contains(name), let type = variableTypes[name] else { return nil }
@@ -263,10 +263,10 @@ enum SwiftReferenceCanonical {
     }
     let roots =
       rootParts.isEmpty ? "<<>>" : rootParts.map { "(\($0))" }.joined(separator: " \\o ")
-    wrapperDefinitions.append("roots == \(roots)")
+    wrapperDefinitions.append("TlaSwiftRoots == \(roots)")
     let wrapperSignature = rawParameters.joined(separator: ", ")
     let buildCallArgs =
-      (["roots", "{}", "<<>>", "{}", "heaps"] + rawParameters).joined(separator: ", ")
+      (["TlaSwiftRoots", "{}", "<<>>", "{}", "TlaSwiftHeaps"] + rawParameters).joined(separator: ", ")
     preamble.append(
       """
       TlaSwiftCanonical(\(wrapperSignature)) ==
