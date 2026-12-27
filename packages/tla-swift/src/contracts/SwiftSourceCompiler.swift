@@ -114,6 +114,7 @@ public enum SwiftSourceCompiler {
     var proofLoops = false
     var didExitTry = false
     var catchBody: [SwiftSourceStatement]? = nil
+    var closureSerial: Int = 0
   }
 
   @_optimize(none)
@@ -892,20 +893,53 @@ public enum SwiftSourceCompiler {
           resolved = try previousStateExpression(
             function, states: stateTypes, initialEnvironment: initialEnvironment, program: program)
         } else {
-          expression = try predicateExpression(function, stateTypes: stateTypes, enums: enumMap)
+          var propertyEnvironment = initialEnvironment
+          for parameter in function.parameters {
+            propertyEnvironment.locals[parameter.name] = .variable(parameter.name)
+            propertyEnvironment.localTypes[parameter.name] = parameter.type
+          }
+          if function.parameters.isEmpty {
+            expression = try predicateExpression(function, stateTypes: stateTypes, enums: enumMap)
+          } else {
+            expression = try singleReturnExpression(function)
+          }
           let type = try expressionType(
-            expression, stateTypes: stateTypes, localTypes: [:], helpers: helpers,
-            line: function.line, column: function.column, enums: enumMap, structs: structMap)
+            expression, stateTypes: stateTypes, localTypes: propertyEnvironment.localTypes,
+            helpers: helpers, line: function.line, column: function.column, enums: enumMap,
+            structs: structMap)
           guard type == .bool else {
             let role = isPropertyTag ? "property" : "invariant"
             throw SwiftSourceError(
               "\(role) '\(function.name)' must return Bool, found \(type.name)",
               line: function.line, column: function.column)
           }
-          var environment = initialEnvironment
-          if tagName == "actionConstraint" { environment = primedEnvironment(initialEnvironment) }
+          var environment = propertyEnvironment
+          if tagName == "actionConstraint" {
+            environment = primedEnvironment(propertyEnvironment)
+          }
           resolved = try resolve(
             expression, in: &environment, line: function.line, column: function.column)
+        }
+        let propertyDomains = try function.parameters.map {
+          try domain(
+            of: $0.type, in: program, line: function.line, column: function.column)
+        }
+        func appendTemporal(
+          _ operatorName: ContractTemporalOperator, _ condition: ContractExpression
+        ) {
+          let parameters = function.parameters.map(\.name)
+          if parameters.isEmpty {
+            properties.append(
+              .temporal(name: function.name, temporal: operatorName, condition: condition))
+          } else {
+            let body = ContractExpression(
+              text: "\(operatorName.prefix)(\(condition.text))",
+              references: condition.references)
+            properties.append(
+              .quantified(
+                name: function.name, parameters: parameters, domains: propertyDomains,
+                body: body))
+          }
         }
         switch tagName {
         case "constraint":
@@ -915,16 +949,11 @@ public enum SwiftSourceCompiler {
           actionConstraints[function.name] = resolved.contract()
           continue
         case "eventually":
-          properties.append(
-            .temporal(name: function.name, temporal: .eventually, condition: resolved.contract()))
+          appendTemporal(.eventually, resolved.contract())
         case "alwaysEventually":
-          properties.append(
-            .temporal(
-              name: function.name, temporal: .alwaysEventually, condition: resolved.contract()))
+          appendTemporal(.alwaysEventually, resolved.contract())
         case "eventuallyAlways":
-          properties.append(
-            .temporal(
-              name: function.name, temporal: .eventuallyAlways, condition: resolved.contract()))
+          appendTemporal(.eventuallyAlways, resolved.contract())
         case "always":
           if usesPreviousState {
             properties.append(.action(name: function.name, condition: resolved.contract()))
@@ -934,16 +963,35 @@ public enum SwiftSourceCompiler {
         case "leadsTo":
           let target = function.tag?.comment.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
           let targetFunction = allFunctions[target]!
-          let targetExpression = try predicateExpression(
-            targetFunction, stateTypes: stateTypes, enums: enumMap)
           var targetEnvironment = initialEnvironment
+          for parameter in targetFunction.parameters {
+            targetEnvironment.locals[parameter.name] = .variable(parameter.name)
+            targetEnvironment.localTypes[parameter.name] = parameter.type
+          }
+          let targetExpression =
+            targetFunction.parameters.isEmpty
+            ? try predicateExpression(targetFunction, stateTypes: stateTypes, enums: enumMap)
+            : try singleReturnExpression(targetFunction)
           let targetResolved = try resolve(
             targetExpression, in: &targetEnvironment, line: targetFunction.line,
             column: targetFunction.column)
-          properties.append(
-            .leadsTo(
-              name: function.name, cause: resolved.contract(),
-              effect: targetResolved.contract()))
+          let parameters = function.parameters.map(\.name)
+          if parameters.isEmpty {
+            properties.append(
+              .leadsTo(
+                name: function.name, cause: resolved.contract(),
+                effect: targetResolved.contract()))
+          } else {
+            let cause = resolved.contract()
+            let effect = targetResolved.contract()
+            let body = ContractExpression(
+              text: "(\(cause.text)) ~> (\(effect.text))",
+              references: cause.references.union(effect.references))
+            properties.append(
+              .quantified(
+                name: function.name, parameters: parameters, domains: propertyDomains,
+                body: body))
+          }
         default:
           if !leadsToTargets.contains(function.name) {
             invariants[function.name] = resolved.contract()
@@ -6237,7 +6285,8 @@ public enum SwiftSourceCompiler {
     line: Int, column: Int, depth: Int
   ) throws -> SwiftSourceExpr {
     var resolvedBase = try resolve(base, in: &environment, line: line, column: column, depth: depth)
-    let prefix = "TlaSwiftClosure\(line)_\(column)"
+    environment.closureSerial += 1
+    let prefix = "TlaSwiftClosure\(line)_\(column)_\(environment.closureSerial)"
     func singleElement() -> (SwiftSourceCollectionKind, SwiftSourceType) {
       switch baseType {
       case .array(let element): return (.array, element)

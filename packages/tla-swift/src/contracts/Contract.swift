@@ -558,10 +558,13 @@ public enum ContractProperty {
   case temporal(name: String, temporal: ContractTemporalOperator, condition: ContractExpression)
   case leadsTo(name: String, cause: ContractExpression, effect: ContractExpression)
   case action(name: String, condition: ContractExpression)
+  case quantified(
+    name: String, parameters: [String], domains: [String], body: ContractExpression)
 
   public var name: String {
     switch self {
-    case .temporal(let name, _, _), .leadsTo(let name, _, _), .action(let name, _):
+    case .temporal(let name, _, _), .leadsTo(let name, _, _), .action(let name, _),
+      .quantified(let name, _, _, _):
       return name
     }
   }
@@ -923,10 +926,31 @@ public struct Contract {
       let specName = fresh("Spec")
       sections.append("\(actionVars) == <<" + variables.joined(separator: ", ") + ">>")
       var specTerms = ["Init", "[][Next]_\(actionVars)"]
+      var fairnessNames = declared
       for fairness in fairness {
         let operatorName = fairness.kind == .weak ? "WF" : "SF"
-        specTerms.append(
-          "\(operatorName)_\(actionVars)(\(stepNames[fairness.action] ?? fairness.action))")
+        if let action = actions.first(where: { $0.name == fairness.action }),
+          !action.parameters.isEmpty
+        {
+          var bounds: [String] = []
+          var arguments: [String] = []
+          for parameter in action.parameters {
+            var candidate = parameter.name
+            var suffix = 2
+            while fairnessNames.contains(candidate) {
+              candidate = "\(parameter.name)_\(suffix)"
+              suffix += 1
+            }
+            fairnessNames.insert(candidate)
+            bounds.append("\(candidate) \\in \(parameter.domain)")
+            arguments.append(candidate)
+          }
+          specTerms.append(
+            "\\A \(bounds.joined(separator: ", ")) : \(operatorName)_\(actionVars)(\(action.name)(\(arguments.joined(separator: ", "))))")
+        } else {
+          specTerms.append(
+            "\(operatorName)_\(actionVars)(\(stepNames[fairness.action] ?? fairness.action))")
+        }
       }
       sections.append("\(specName) == " + specTerms.joined(separator: and))
       config.append("SPECIFICATION \(specName)")
@@ -939,6 +963,11 @@ public struct Contract {
         sections.append("\(name) == (\(try render(cause))) ~> (\(try render(effect)))")
       case .action(let name, let condition):
         sections.append("\(name) == [][\(try render(condition))]_\(varsName ?? "vars")")
+      case .quantified(let name, let parameters, let domains, let body):
+        let bounds = zip(parameters, domains).map { "\($0) \\in \($1)" }
+          .joined(separator: ", ")
+        sections.append(
+          "\(name) == \\A \(bounds) : \(try render(body, allowing: Set(parameters)))")
       }
       config.append("PROPERTY \(property.name)")
     }
