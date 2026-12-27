@@ -87,6 +87,32 @@ final class FunctionValue {
     return FunctionValue(overlay: left, right)
   }
 
+  static func validateCombine(_ left: FunctionValue, _ right: FunctionValue) throws {
+    let leftKeys = left.domainElements
+    let rightKeys = right.domainElements
+    var leftIndex = 0
+    var rightIndex = 0
+    while leftIndex < leftKeys.count && rightIndex < rightKeys.count {
+      let leftKey = leftKeys[leftIndex]
+      let rightKey = rightKeys[rightIndex]
+      if try rightKey.isEqual(to: leftKey) {
+        leftIndex += 1
+        rightIndex += 1
+        continue
+      }
+      let order: Int
+      do {
+        order = try leftKey.compare(rightKey)
+      } catch {
+        for key in rightKeys {
+          for other in leftKeys { _ = try key.isEqual(to: other) }
+        }
+        return
+      }
+      if order < 0 { leftIndex += 1 } else { rightIndex += 1 }
+    }
+  }
+
   private func materializeOverlay() {
     guard let base = overlayBase, let right = overlayRight else { return }
     var stack: [FunctionValue] = [right, base]

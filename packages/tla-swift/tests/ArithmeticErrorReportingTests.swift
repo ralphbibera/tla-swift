@@ -244,6 +244,15 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("The second argument of \\div is 0."), output)
   }
 
+  func testCombineFunctionsChecksMixedKeyTypes() {
+    let output = check(
+      "Integers, TLC",
+      "ASSUME ((1 :> 2) @@ (\"a\" :> 3))[1] = 2",
+      config: "", status: 10)
+    XCTAssertTrue(output.contains("CombineFcn"), output)
+    XCTAssertTrue(output.contains("Attempted to check equality of string \"a\" with non-string:"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
