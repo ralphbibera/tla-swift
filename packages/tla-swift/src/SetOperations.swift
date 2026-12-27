@@ -865,8 +865,9 @@ extension Value {
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       do {
         return try forEachFunction(set, body)
-      } catch let error as EvaluationError where error.isFingerprint {
-        throw error.prependingFingerprint(set.source)
+      } catch let error as EvaluationError {
+        throw error.fingerprinted().prependingFingerprint(set.source)
+      }
       }
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
@@ -886,9 +887,6 @@ extension Value {
       return try visit(0, [])
     case .tupleSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
-      for base in set.sets {
-        if try base.isEmptySet() { return true }
-      }
       func visit(_ index: Int, _ values: [Value]) throws -> Bool {
         guard index < set.sets.count else { return try body(.tuple(TupleValue(values))) }
         return try set.sets[index].forEachElement { element in
@@ -897,7 +895,19 @@ extension Value {
           return try visit(index + 1, next)
         }
       }
-      return try visit(0, [])
+      do {
+        for (index, base) in set.sets.enumerated() {
+          guard base.isEnumerable else {
+            throw EvaluationError(
+              "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s\(index):\n\(try base.checkedPrinted())"
+            )
+          }
+          if try base.isEmptySet() { return true }
+        }
+        return try visit(0, [])
+      } catch let error as EvaluationError {
+        throw error.fingerprinted().prependingFingerprint(set.source)
+      }
     case .powerset(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       return try forEachSubset(set, body)
@@ -966,9 +976,6 @@ extension Value {
   }
 
   private func forEachFunction(_ set: FunctionSet, _ body: (Value) throws -> Bool) throws -> Bool {
-    if try !set.domain.isEmptySet() {
-      _ = try set.range.size()
-    }
     if try !set.domain.isEmptySet() && set.range.isEmptySet() { return true }
     let count: Int
     let make: ([Value]) -> Value
@@ -976,7 +983,6 @@ extension Value {
       count = try interval.size()
       make = { .function(FunctionValue(interval: interval, values: $0)) }
     } else {
-      _ = try set.domain.size()
       guard let domain = try set.domain.toEnumeratedSet() else {
         throw EvaluationError(
           "Attempted to enumerate a set of the form [D -> R],but the domain D:\n\(try set.domain.checkedPrinted())\ncannot be enumerated."
