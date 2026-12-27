@@ -153,10 +153,13 @@ private func quoteArgument(_ value: String) -> String {
   return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-private func runManager(_ executable: String, args: [String], toolbox: Bool) throws -> Int {
+private func runManager(
+  _ executable: String, args: [String], toolbox: Bool, currentDirectory: String? = nil
+) throws -> Int {
   let task = Process()
   task.executableURL = URL(fileURLWithPath: executable)
   task.arguments = args
+  if let currentDirectory { task.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
   let output = Pipe()
   if toolbox { task.standardOutput = output }
   try task.run()
@@ -273,7 +276,7 @@ public func runTlapm(_ args: [String]) -> Int {
   }
   if let swiftFile = options.files.first(where: { $0.hasSuffix(".swift") }) {
     do {
-      return try runSwiftProof(swiftFile, options)
+      return try runSwiftProof(swiftFile, args: args, options)
     } catch let error as SwiftSourceError {
       proofError("\(swiftFile):\(error.line):\(error.column): \(error.message)")
       return 1
@@ -319,7 +322,7 @@ private func describeContractError(_ error: ContractError) -> String {
   }
 }
 
-private func runSwiftProof(_ file: String, _ options: ProofArguments) throws -> Int {
+private func runSwiftProof(_ file: String, args: [String], _ options: ProofArguments) throws -> Int {
   guard options.files.count == 1 else {
     proofError("Error: tla tlapm takes one Swift file at a time.")
     return 1
@@ -327,14 +330,36 @@ private func runSwiftProof(_ file: String, _ options: ProofArguments) throws -> 
   let url = URL(fileURLWithPath: file)
   let module = try SwiftProofModule.module(file: url)
   let base = url.deletingPathExtension().lastPathComponent
-  let directory = url.deletingLastPathComponent().path
-  let virtualPath =
-    directory.isEmpty || directory == "." ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
-  let status = try inspectObligations(
-    options, virtualSource: (name: file, path: virtualPath, source: module))
-  if options.processing, status == 0,
-    let source = try? String(contentsOf: url, encoding: .utf8),
-    SwiftProofModule.usesIntArithmetic(source: source)
+  let source = try? String(contentsOf: url, encoding: .utf8)
+  let status: Int
+  if let manager = ProofEnvironment().manager {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "tla-swift-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let modulePath = directory.appendingPathComponent("\(base).tla")
+    try module.write(to: modulePath, atomically: true, encoding: .utf8)
+    var managerArgs: [String] = []
+    var replaced = false
+    for argument in args {
+      if !replaced, argument == file {
+        managerArgs.append("\(base).tla")
+        replaced = true
+      } else {
+        managerArgs.append(argument)
+      }
+    }
+    status = try runManager(
+      manager, args: managerArgs, toolbox: options.toolbox, currentDirectory: directory.path)
+  } else {
+    let directory = url.deletingLastPathComponent().path
+    let virtualPath =
+      directory.isEmpty || directory == "."
+      ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
+    status = try inspectObligations(
+      options, virtualSource: (name: file, path: virtualPath, source: module))
+  }
+  if options.processing, status == 0, let source, SwiftProofModule.usesIntArithmetic(source: source)
   {
     print(SwiftProofModule.intOverflowNote)
   }
