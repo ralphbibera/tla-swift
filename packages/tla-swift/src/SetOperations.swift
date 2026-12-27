@@ -933,6 +933,7 @@ extension Value {
       }
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      try Self.checkProductBound(set.values)
       func visit(_ index: Int, _ values: [Value]) throws -> Bool {
         guard index < set.values.count else {
           return try body(.record(RecordValue(names: set.names, values: values, isNormalized: true)))
@@ -960,6 +961,7 @@ extension Value {
       return try visit(0, [])
     case .tupleSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
+      try Self.checkProductBound(set.sets)
       func visit(_ index: Int, _ values: [Value]) throws -> Bool {
         guard index < set.sets.count else { return try body(.tuple(TupleValue(values))) }
         return try set.sets[index].forEachElement { element in
@@ -1081,6 +1083,7 @@ extension Value {
     }
     let range = try set.range.enumerate()
     guard !range.isEmpty else { return true }
+    if count > SetBound.maximum / range.count { throw EvaluationError(SetBound.message) }
     return try Self.forEachCombination(Array(repeating: range, count: count)) {
       try body(make($0))
     }
@@ -1089,6 +1092,7 @@ extension Value {
   private func forEachSubset(_ set: Powerset, _ body: (Value) throws -> Bool) throws -> Bool {
     let count = try set.base.size()
     if count == 0 { return try body(.emptySet) }
+    if count >= 31 || (1 << count) > SetBound.maximum { throw EvaluationError(SetBound.message) }
     guard let base = try set.base.toEnumeratedSet() else {
       throw EvaluationError(
         "Attempted to compute the value of an expression of form\nSUBSET S, but S is a non-enumerable value:\n\(try set.base.checkedPrinted())"
@@ -1108,6 +1112,16 @@ extension Value {
       }
     }
     return true
+  }
+
+  private static func checkProductBound(_ sets: [Value]) throws {
+    var total = 1
+    for set in sets {
+      let size = try set.size()
+      if size == 0 { return }
+      if total > SetBound.maximum / size { throw EvaluationError(SetBound.message) }
+      total *= size
+    }
   }
 
   /// Visits each choice of one item per list. The last list varies fastest.

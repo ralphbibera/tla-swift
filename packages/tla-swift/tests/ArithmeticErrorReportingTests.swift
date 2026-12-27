@@ -3,7 +3,8 @@ import XCTest
 
 final class ArithmeticErrorReportingTests: XCTestCase {
   private func check(
-    _ extends: String, _ body: String, config: String, status: Int32, tool: Bool = false
+    _ extends: String, _ body: String, config: String, status: Int32, tool: Bool = false,
+    maxSetSize: Int32? = nil
   ) -> String {
     let source = """
       ---- MODULE M ----
@@ -14,7 +15,9 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     var output = ""
     let reporter = Reporter { output += $0 }
     reporter.isToolMode = tool
-    let result = ModelChecker.run(module: "M", config: config, options: .init(), reporter: reporter) {
+    var options = CheckOptions()
+    if let maxSetSize { options.maxSetSize = maxSetSize }
+    let result = ModelChecker.run(module: "M", config: config, options: options, reporter: reporter) {
       $0 == "M" ? source : nil
     }
     XCTAssertEqual(result, status, "\(body)\n\(output)")
@@ -321,6 +324,19 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(
       quantified.contains("Size of interval value exceeds the maximum representable size"),
       quantified)
+  }
+
+  func testProductEnumerationHonorsMaxSetSize() {
+    let output = check(
+      "Integers, FiniteSets",
+      """
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Inv == \\A r \\in [a : 1..4, b : 1..4] : r.a > 0
+      """,
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 75, maxSetSize: 10)
+    XCTAssertTrue(output.contains("Attempted to construct a set with too many elements (>10)."), output)
   }
 
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
