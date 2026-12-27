@@ -142,6 +142,17 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("<<1>>"), output)
   }
 
+  func testRecordSetFormattingChecksFieldsBeforeEmptiness() {
+    let scalar = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      "ASSUME PrintT([f : (<<1, 2>>), g : (1)])", config: "", status: 10)
+    XCTAssertTrue(scalar.contains("Attempted to compute the number of elements in the integer 1."), scalar)
+    let mixed = check(
+      "Integers, Sequences, FiniteSets, Bags, TLC",
+      #"ASSUME PrintT([f : ({}), g : ({1, "a"})])"#, config: "", status: 10)
+    XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:"), mixed)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",

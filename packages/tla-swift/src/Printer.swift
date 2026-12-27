@@ -112,14 +112,18 @@ extension Value: CustomStringConvertible {
       ) { $0 += "[\(set.domain) -> \(set.range)]" }
     case .recordSet(let set):
       writeExpanded(
-        isSmall: { try Self.isSmallProduct(set.values.map { try $0.size() }) }, to: &text
+        isSmall: {
+        try Value.recordSet(set).printingProductSize(set.values) < Self.maximumExpandedSize
+      }, to: &text
       ) {
         let fields = zip(set.names, set.values).map { "\($0.text): \($1)" }
         $0 += "[\(fields.joined(separator: ", "))]"
       }
     case .tupleSet(let set):
       writeExpanded(
-        isSmall: { try Self.isSmallProduct(set.sets.map { try $0.size() }) }, to: &text
+        isSmall: {
+        try Value.tupleSet(set).printingProductSize(set.sets) < Self.maximumExpandedSize
+      }, to: &text
       ) {
         $0 += "(\(set.sets.map(\.description).joined(separator: " \\X ")))"
       }

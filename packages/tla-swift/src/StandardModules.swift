@@ -816,8 +816,26 @@ enum StandardModules {
 extension Value {
   func forceForFormatting() throws {
     switch self {
-    case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet, .recordSet,
-      .tupleSet, .powerset, .kSubset:
+    case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet,
+      .powerset, .kSubset:
+      if let elements = try expandedForPrinting() {
+        let set = EnumeratedSet(elements, isNormalized: false)
+        try set.normalize()
+        for element in set.elements { try element.forceForFormatting() }
+      } else {
+        try validateUnexpandedSetParts()
+      }
+    case .recordSet(let set):
+      for value in set.values { try value.forceForFormatting() }
+      if let elements = try expandedForPrinting() {
+        let set = EnumeratedSet(elements, isNormalized: false)
+        try set.normalize()
+        for element in set.elements { try element.forceForFormatting() }
+      } else {
+        try validateUnexpandedSetParts()
+      }
+    case .tupleSet(let set):
+      for base in set.sets { try base.forceForFormatting() }
       if let elements = try expandedForPrinting() {
         let set = EnumeratedSet(elements, isNormalized: false)
         try set.normalize()
@@ -875,26 +893,15 @@ extension Value {
     }
   }
 
-  private func printingCardinality() throws -> Int {
-    switch self {
-    case .tuple, .record:
-      _ = try isEmptySet()
-      return 0
-    case .powerset, .kSubset, .functionSet, .recordSet, .tupleSet, .set, .interval, .function,
-      .lambda, .infinite, .bool, .integer, .string, .model, .operation, .filtered, .union,
-      .intersection, .difference, .bigUnion:
-      return try size()
-    }
+  func printingCardinality() throws -> Int {
+    try size()
   }
 
-  private func printingProductSize(_ sets: [Value]) throws -> Int {
+  func printingProductSize(_ sets: [Value]) throws -> Int {
     var total = 1
     for set in sets {
       if total == 0 { return 0 }
-      let cardinality = try set.printingCardinality()
-      if total <= 1999 {
-        total = total * cardinality
-      }
+      total *= try set.printingCardinality()
     }
     return total
   }
