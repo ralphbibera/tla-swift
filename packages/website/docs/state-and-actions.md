@@ -198,7 +198,7 @@ Running `.build/debug/tla Protocol.swift` reports no error and finds 3 distinct 
 
 A protocol used as a type, such as `item: any Counted`, is represented as a tagged record whose `tag` names the concrete conforming class and whose other fields are that class's fields. Assigning a conforming class value packs the tag, and calling a protocol method dispatches on the tag. Assigning a type that does not conform is refused with `type 'Bad' does not conform to protocol 'P'`.
 
-An `extension` can supply a default method for a protocol, and a conforming class that does not define the method itself inherits the extension implementation. For example, `extension Runner { func tick() { if self.value < 1 { self.value += 1 } } }` makes `tick()` available on `class Counter: Runner { var value: Int = 0 }`.
+An `extension` can supply a default method for a protocol, and a conforming class that does not define the method itself inherits the extension implementation. For example, `extension Runner { func tick() { if progress < 1 { progress += 1 } } }` makes `tick()` available on any class conforming to `Runner`.
 
 ## Non-escaping closures
 
@@ -213,15 +213,10 @@ private func apply(_ value: Int, _ transform: (Int) -> Int) -> Int {
 var values: [Int] = [1, 2, 3]
 var numbers: Set<Int> = [2, 4]
 var map: [Int: Int] = [1: 2, 2: 4]
-var total: Int = 0
 var flag: Bool = false
 
 func toggle() {
   flag = !flag
-}
-
-func sum() {
-  values.forEach { total += $0 }
 }
 
 func checks() -> Bool {
@@ -238,10 +233,32 @@ func checks() -> Bool {
 }
 ```
 
-Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. `forEach` currently accepts a body with one assignment to a state variable and folds it over the collection. An escaping closure, such as one stored in a local and passed later, is refused:
+Running `.build/debug/tla Closures.swift` reports no error and finds 2 distinct states. Change the sum to 10 and the run fails at the initial state because the closure result no longer matches. `forEach` accepts a body with one assignment to a state variable and folds it over the collection. An escaping closure, such as one stored in a local and passed later, is refused:
 
 ```text
 Error: Escape.swift:4:7: escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:), sorted(by:) or a function type parameter
+```
+
+## Members, aliases, defaults, and inout
+
+A top-level `typealias` names another Swift type, helper parameters can have default values, and an `inout` parameter updates the caller's mutable variable; `&value` passes it. Structs and classes can declare computed properties and `static` members (`Type.method(...)` and `Type.property`), and nested types use dotted names such as `Outer.Inner`. For example:
+
+```swift
+typealias Count = Int
+
+struct Box {
+  var value: Count
+  var doubled: Count { return self.value * 2 }
+  static let offset: Count = 1
+  static func add(_ value: Count = 2) -> Count { return value + Box.offset }
+}
+
+var box: Box = Box(value: 2)
+var flag: Bool = false
+
+func toggle() { flag = !flag }
+
+func check() -> Bool { return box.doubled == 4 && Box.add() == 3 }
 ```
 
 ## Local variables and bounded loops

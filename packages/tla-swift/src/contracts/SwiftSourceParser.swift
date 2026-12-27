@@ -107,6 +107,8 @@ struct SwiftSourceParameter {
   let label: String?
   let name: String
   let type: SwiftSourceType
+  let defaultValue: SwiftSourceExpr?
+  let isInout: Bool
 }
 
 struct SwiftSourceFunction {
@@ -201,6 +203,12 @@ struct SwiftSourceParser {
   private let tokens: [SwiftSourceToken]
   private var index = 0
   private var pendingTags: [SwiftSourceTag] = []
+  private var typeAliases: [String: SwiftSourceType] = [:]
+  private var declaredTypeNames: Set<String> = []
+  private var extraFunctions: [SwiftSourceFunction] = []
+  private var nestedStructs: [SwiftSourceStruct] = []
+  private var nestedEnums: [SwiftSourceEnum] = []
+  private var nestedClasses: [SwiftSourceClass] = []
 
   init(tokens: [SwiftSourceToken]) {
     self.tokens = tokens
@@ -358,6 +366,7 @@ struct SwiftSourceParser {
             "duplicate type '\(declaration.name)'", line: declaration.line,
             column: declaration.column)
         }
+        declaredTypeNames.insert(declaration.name)
         structs.append(declaration)
       case "class":
         if let tag = pendingTags.first {
@@ -371,6 +380,7 @@ struct SwiftSourceParser {
             "duplicate type '\(declaration.name)'", line: declaration.line,
             column: declaration.column)
         }
+        declaredTypeNames.insert(declaration.name)
         classes.append(declaration)
       case "protocol":
         if let tag = pendingTags.first {
@@ -380,6 +390,7 @@ struct SwiftSourceParser {
         pendingTags.removeAll()
         let name = try parseProtocol()
         typeNames.insert(name)
+        declaredTypeNames.insert(name)
         protocolNames.append(name)
       case "extension":
         if let tag = pendingTags.first {
@@ -389,14 +400,25 @@ struct SwiftSourceParser {
         pendingTags.removeAll()
         let (name, methods) = try parseExtension()
         extensions[name, default: []].append(contentsOf: methods)
+      case "typealias":
+        if let tag = pendingTags.first {
+          throw SwiftSourceError(
+            "@\(tag.name) applies only to a function", line: tag.line, column: tag.column)
+        }
+        pendingTags.removeAll()
+        advance()
+        let (name, _) = try expectIdentifier("typealias name")
+        try expectSymbol("=")
+        typeAliases[name] = try parseTypeAnnotation("typealias type")
       default:
         throw error("unsupported top-level declaration '\(keyword)'", at: current)
       }
     }
 
     return SwiftSourceProgram(
-      variables: variables, functions: functions, enums: enums, structs: structs,
-      classes: classes, protocols: protocolNames, extensions: extensions)
+      variables: variables, functions: functions + extraFunctions,
+      enums: enums + nestedEnums, structs: structs + nestedStructs,
+      classes: classes + nestedClasses, protocols: protocolNames, extensions: extensions)
   }
 
   private mutating func parseStateVariable() throws -> SwiftSourceStateVariable {
@@ -578,10 +600,15 @@ struct SwiftSourceParser {
       }
       return types.count == 1 ? types[0] : .tuple(types)
     }
-    let (name, token) = try expectIdentifier(role)
-    if name == "any" || name == "some" {
+    let (firstName, token) = try expectIdentifier(role)
+    if firstName == "any" || firstName == "some" {
       let (protocolName, _) = try expectIdentifier("protocol name")
       return .named("any \(protocolName)")
+    }
+    var name = firstName
+    while matchSymbol(".") {
+      let (part, _) = try expectIdentifier("nested type name")
+      name += ".\(part)"
     }
     switch name {
     case "Int": return .int
@@ -619,6 +646,7 @@ struct SwiftSourceParser {
         return .dictionary(arguments[0], arguments[1])
       }
     default:
+      if let alias = typeAliases[name] { return alias }
       if case .symbol("<") = current.kind {
         let arguments = try parseGenericArgumentTypes()
         return .named(genericTypeName(name, arguments))
@@ -717,23 +745,72 @@ struct SwiftSourceParser {
       {
         advance()
       }
+      if case .identifier(let nestedKeyword) = current.kind,
+        nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
+      {
+        try parseNestedType(keyword: nestedKeyword, prefix: name)
+        continue
+      }
+      var isStatic = false
+      if case .identifier("static") = current.kind {
+        isStatic = true
+        advance()
+      }
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported class member \(current.kind.description)", at: current)
+      }
+      if isStatic && keyword == "func" {
+        advance()
+        let (methodName, methodToken) = try expectIdentifier("method name")
+        let method = try parseClassMethod(name: methodName, nameToken: methodToken)
+        extraFunctions.append(
+          SwiftSourceFunction(
+            name: "\(name).\(methodName)", genericParameters: [],
+            genericConstraints: [:], parameters: method.parameters,
+            returnType: method.returnType, body: method.body, tag: nil, isPrivate: true,
+            line: methodToken.line, column: methodToken.column))
+        continue
       }
       switch keyword {
       case "var", "let":
         advance()
         let (fieldName, fieldToken) = try expectIdentifier("field name")
-        guard seen.insert(fieldName).inserted else {
-          throw error("duplicate class field '\(fieldName)'", at: fieldToken)
-        }
         var declaredType: SwiftSourceType?
         if matchSymbol(":") {
           declaredType = try parseTypeAnnotation("field type")
         }
+        if case .symbol("{") = current.kind {
+          guard let declaredType else {
+            throw error("computed property '\(fieldName)' needs a type", at: fieldToken)
+          }
+          let body = try parseBlock()
+          extraFunctions.append(
+            SwiftSourceFunction(
+              name: "\(name).\(fieldName)", genericParameters: [],
+              genericConstraints: [:], parameters: [], returnType: declaredType, body: body,
+              tag: nil, isPrivate: true, line: fieldToken.line, column: fieldToken.column))
+          continue
+        }
         var initial: SwiftSourceExpr?
         if matchSymbol("=") {
           initial = try parseExpression()
+        }
+        if isStatic {
+          guard let declaredType, let initial else {
+            throw error(
+              "static property '\(fieldName)' needs a type and an initial value",
+              at: fieldToken)
+          }
+          extraFunctions.append(
+            SwiftSourceFunction(
+              name: "\(name).\(fieldName)", genericParameters: [],
+              genericConstraints: [:], parameters: [], returnType: declaredType,
+              body: [.returnExpression(initial, line: fieldToken.line, column: fieldToken.column)],
+              tag: nil, isPrivate: true, line: fieldToken.line, column: fieldToken.column))
+          continue
+        }
+        guard seen.insert(fieldName).inserted else {
+          throw error("duplicate class field '\(fieldName)'", at: fieldToken)
         }
         guard declaredType != nil || initial != nil else {
           throw error("class field '\(fieldName)' needs a type or an initial value", at: fieldToken)
@@ -783,9 +860,20 @@ struct SwiftSourceParser {
           parameterName = first
         }
         try expectSymbol(":")
+        var isInout = false
+        if isKeyword("inout") {
+          advance()
+          isInout = true
+        }
         let type = try parseTypeAnnotation("parameter type")
+        var defaultValue: SwiftSourceExpr?
+        if matchSymbol("=") {
+          defaultValue = try parseExpression()
+        }
         parameters.append(
-          SwiftSourceParameter(label: label, name: parameterName, type: type))
+          SwiftSourceParameter(
+            label: label, name: parameterName, type: type, defaultValue: defaultValue,
+            isInout: isInout))
         if matchSymbol(",") { continue }
         try expectSymbol(")")
         break
@@ -812,6 +900,52 @@ struct SwiftSourceParser {
       name: name, genericParameters: [], genericConstraints: [:], parameters: parameters,
       returnType: returnType, body: body, tag: nil, isPrivate: false, line: nameToken.line,
       column: nameToken.column)
+  }
+
+  private mutating func qualifyNewFunctions(from start: Int, with prefix: String) {
+    guard start < extraFunctions.count else { return }
+    for index in start..<extraFunctions.count {
+      let function = extraFunctions[index]
+      extraFunctions[index] = SwiftSourceFunction(
+        name: "\(prefix).\(function.name)", genericParameters: function.genericParameters,
+        genericConstraints: function.genericConstraints, parameters: function.parameters,
+        returnType: function.returnType, body: function.body, tag: function.tag,
+        isPrivate: function.isPrivate, line: function.line, column: function.column)
+    }
+  }
+
+  private mutating func parseNestedType(
+    keyword: String, prefix: String
+  ) throws {
+    let start = extraFunctions.count
+    switch keyword {
+    case "struct":
+      let inner = try parseStruct()
+      var fields = inner.fields
+      fields = fields.map { field in
+        SwiftSourceField(
+          name: field.name, type: field.type, line: field.line, column: field.column)
+      }
+      nestedStructs.append(
+        SwiftSourceStruct(
+          name: "\(prefix).\(inner.name)", genericParameters: inner.genericParameters,
+          genericConstraints: inner.genericConstraints, conformances: inner.conformances,
+          fields: inner.fields, line: inner.line, column: inner.column))
+    case "enum":
+      let inner = try parseEnum(isSymmetric: false)
+      nestedEnums.append(
+        SwiftSourceEnum(
+          name: "\(prefix).\(inner.name)", cases: inner.cases, associated: inner.associated,
+          isSymmetric: inner.isSymmetric, line: inner.line, column: inner.column))
+    default:
+      let inner = try parseClass()
+      nestedClasses.append(
+        SwiftSourceClass(
+          name: "\(prefix).\(inner.name)", conformances: inner.conformances,
+          fields: inner.fields, initializers: inner.initializers, methods: inner.methods,
+          line: inner.line, column: inner.column))
+    }
+    qualifyNewFunctions(from: start, with: prefix)
   }
 
   private mutating func parseExtension() throws -> (String, [SwiftSourceFunction]) {
@@ -904,17 +1038,62 @@ struct SwiftSourceParser {
       {
         advance()
       }
-      guard case .identifier(let keyword) = current.kind, keyword == "var" || keyword == "let"
-      else {
+      if case .identifier(let nestedKeyword) = current.kind,
+        nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
+      {
+        try parseNestedType(keyword: nestedKeyword, prefix: name)
+        continue
+      }
+      var isStatic = false
+      if case .identifier("static") = current.kind {
+        isStatic = true
+        advance()
+      }
+      guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported struct member \(current.kind.description)", at: current)
+      }
+      if isStatic && keyword == "func" {
+        advance()
+        let (methodName, methodToken) = try expectIdentifier("method name")
+        let method = try parseClassMethod(name: methodName, nameToken: methodToken)
+        extraFunctions.append(
+          SwiftSourceFunction(
+            name: "\(name).\(methodName)", genericParameters: [],
+            genericConstraints: [:], parameters: method.parameters,
+            returnType: method.returnType, body: method.body, tag: nil, isPrivate: true,
+            line: methodToken.line, column: methodToken.column))
+        continue
+      }
+      guard keyword == "var" || keyword == "let" else {
+        throw error("unsupported struct member '\(keyword)'", at: current)
       }
       advance()
       let (fieldName, fieldToken) = try expectIdentifier("field name")
+      try expectSymbol(":")
+      let type = try parseTypeAnnotation("field type")
+      if case .symbol("{") = current.kind {
+        let body = try parseBlock()
+        extraFunctions.append(
+          SwiftSourceFunction(
+            name: "\(name).\(fieldName)", genericParameters: [],
+            genericConstraints: [:], parameters: [], returnType: type, body: body, tag: nil,
+            isPrivate: true, line: fieldToken.line, column: fieldToken.column))
+        continue
+      }
+      if isStatic {
+        try expectSymbol("=")
+        let initial = try parseExpression()
+        extraFunctions.append(
+          SwiftSourceFunction(
+            name: "\(name).\(fieldName)", genericParameters: [],
+            genericConstraints: [:], parameters: [], returnType: type,
+            body: [.returnExpression(initial, line: fieldToken.line, column: fieldToken.column)],
+            tag: nil, isPrivate: true, line: fieldToken.line, column: fieldToken.column))
+        continue
+      }
       guard seenFields.insert(fieldName).inserted else {
         throw error("duplicate struct field '\(fieldName)'", at: fieldToken)
       }
-      try expectSymbol(":")
-      let type = try parseTypeAnnotation("field type")
       if matchSymbol("=") {
         _ = try parseExpression()
       }
@@ -955,9 +1134,20 @@ struct SwiftSourceParser {
           parameterName = first
         }
         try expectSymbol(":")
+        var isInout = false
+        if isKeyword("inout") {
+          advance()
+          isInout = true
+        }
         let type = try parseTypeAnnotation("parameter type")
+        var defaultValue: SwiftSourceExpr?
+        if matchSymbol("=") {
+          defaultValue = try parseExpression()
+        }
         parameters.append(
-          SwiftSourceParameter(label: label, name: parameterName, type: type))
+          SwiftSourceParameter(
+            label: label, name: parameterName, type: type, defaultValue: defaultValue,
+            isInout: isInout))
         if matchSymbol(",") { continue }
         try expectSymbol(")")
         break
@@ -1514,6 +1704,9 @@ struct SwiftSourceParser {
     if matchSymbol("+") {
       return try parseUnary()
     }
+    if matchSymbol("&") {
+      return try parseUnary()
+    }
     return try parsePrimary()
   }
 
@@ -1771,6 +1964,23 @@ struct SwiftSourceParser {
           advance()
         } else {
           throw error("expected member name after '.'", at: current)
+        }
+        if case .symbol("(") = current.kind {
+          var arguments = try parseCallArguments()
+          if case .variable(let typeName) = expression,
+            declaredTypeNames.contains(typeName)
+          {
+            expression = .call("\(typeName).\(field)", arguments)
+          } else {
+            if (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
+              case .symbol("{") = current.kind
+            {
+              let closure = try parseClosure()
+              arguments.append(SwiftSourceCallArgument(label: nil, value: closure))
+            }
+            expression = .methodCall(expression, field, arguments)
+          }
+          continue
         }
         let closureMethods: Set<String> = [
           "map", "filter", "reduce", "contains", "allSatisfy", "first", "sorted",

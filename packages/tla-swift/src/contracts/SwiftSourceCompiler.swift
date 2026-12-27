@@ -2483,6 +2483,12 @@ public enum SwiftSourceCompiler {
       }
       return values[index].type
     case .member(let base, let field):
+      if case .variable(let typeName) = base, stateTypes[typeName] == nil,
+        localTypes[typeName] == nil, let helper = helpers["\(typeName).\(field)"],
+        let returnType = helper.returnType
+      {
+        return returnType
+      }
       if case .variable(let typeName) = base, let declaration = enums[typeName] {
         guard declaration.cases.contains(field) else {
           throw SwiftSourceError(
@@ -2508,6 +2514,9 @@ public enum SwiftSourceCompiler {
       }
       switch baseType {
       case .named(let typeName):
+        if let helper = helpers["\(typeName).\(field)"], let returnType = helper.returnType {
+          return returnType
+        }
         if let declaration = structDeclaration(named: typeName, in: structs) {
           guard let fieldDeclaration = declaration.fields.first(where: { $0.name == field })
           else {
@@ -2666,6 +2675,12 @@ public enum SwiftSourceCompiler {
           column: column)
       }
     case .methodCall(let base, let method, let arguments):
+      if case .variable(let typeName) = base, helpers["\(typeName).\(method)"] != nil {
+        return try expressionType(
+          .call("\(typeName).\(method)", arguments), stateTypes: stateTypes,
+          localTypes: localTypes, helpers: helpers, line: line, column: column, enums: enums,
+          structs: structs)
+      }
       if case .variable(let typeName) = base, let declaration = enums[typeName],
         declaration.cases.contains(method)
       {
@@ -3007,31 +3022,42 @@ public enum SwiftSourceCompiler {
   private static func mapArguments(
     _ helper: SwiftSourceFunction, arguments: [SwiftSourceCallArgument], line: Int, column: Int
   ) throws -> [SwiftSourceExpr] {
-    guard arguments.count == helper.parameters.count else {
+    guard arguments.count <= helper.parameters.count else {
       throw SwiftSourceError(
         "function '\(helper.name)' takes \(helper.parameters.count) argument(s), found \(arguments.count)",
         line: line, column: column)
     }
-    for (index, argument) in arguments.enumerated() {
-      let parameter = helper.parameters[index]
-      if let label = parameter.label {
-        guard argument.label == label else {
+    var values: [SwiftSourceExpr] = []
+    for (index, parameter) in helper.parameters.enumerated() {
+      if index < arguments.count {
+        let argument = arguments[index]
+        if let label = parameter.label {
+          guard argument.label == label else {
+            throw SwiftSourceError(
+              "argument \(index + 1) of '\(helper.name)' must have label '\(label)'", line: line,
+              column: column)
+          }
+        } else if argument.label != nil {
           throw SwiftSourceError(
-            "argument \(index + 1) of '\(helper.name)' must have label '\(label)'", line: line,
+            "argument \(index + 1) of '\(helper.name)' must not have a label", line: line,
             column: column)
         }
-      } else if argument.label != nil {
+        values.append(argument.value)
+      } else if let defaultValue = parameter.defaultValue {
+        values.append(defaultValue)
+      } else {
         throw SwiftSourceError(
-          "argument \(index + 1) of '\(helper.name)' must not have a label", line: line,
-          column: column)
+          "function '\(helper.name)' takes \(helper.parameters.count) argument(s), found \(arguments.count)",
+          line: line, column: column)
       }
     }
-    return arguments.map(\.value)
+    return values
   }
 
   private static func inlineHelperValue(
     _ name: String, arguments: [SwiftSourceCallArgument], environment: inout Environment,
-    line: Int, column: Int, depth: Int
+    line: Int, column: Int, depth: Int,
+    selfValue: (SwiftSourceExpr, SwiftSourceType)? = nil
   ) throws -> SwiftSourceExpr {
     guard depth < 64 else {
       throw SwiftSourceError(
@@ -3076,6 +3102,10 @@ public enum SwiftSourceCompiler {
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+    if let selfValue {
+      helperEnvironment.locals["self"] = selfValue.0
+      helperEnvironment.localTypes["self"] = selfValue.1
+    }
     var valueIndex = 0
     for parameter in helper.parameters {
       if let closure = localClosures[parameter.name] {
@@ -3164,6 +3194,7 @@ public enum SwiftSourceCompiler {
     let values = try mapArguments(helper, arguments: arguments, line: line, column: column)
     var resolvedValues: [SwiftSourceExpr] = []
     var localClosures: [String: LocalClosure] = [:]
+    var inoutBindings: [(parameter: String, target: String, isState: Bool)] = []
     for (parameter, value) in zip(helper.parameters, values) {
       let argumentType = try expressionType(
         value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
@@ -3173,6 +3204,39 @@ public enum SwiftSourceCompiler {
         throw SwiftSourceError(
           "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
           line: line, column: column)
+      }
+      if parameter.isInout {
+        guard case .variable(let target) = value else {
+          throw SwiftSourceError(
+            "inout argument for '\(parameter.name)' must be a variable", line: line,
+            column: column)
+        }
+        if let targetType = environment.stateTypes[target] {
+          guard environment.mutableVariables.contains(target) else {
+            throw SwiftSourceError(
+              "cannot pass immutable state variable '\(target)' as inout", line: line,
+              column: column)
+          }
+          guard targetType == parameter.type else {
+            throw SwiftSourceError(
+              "inout argument for '\(parameter.name)' has type \(targetType.name), expected \(parameter.type.name)",
+              line: line, column: column)
+          }
+          inoutBindings.append((parameter.name, target, true))
+          resolvedValues.append(environment.state[target]!)
+          continue
+        }
+        if let targetType = environment.localTypes[target], let local = environment.locals[target] {
+          guard targetType == parameter.type else {
+            throw SwiftSourceError(
+              "inout argument for '\(parameter.name)' has type \(targetType.name), expected \(parameter.type.name)",
+              line: line, column: column)
+          }
+          inoutBindings.append((parameter.name, target, false))
+          resolvedValues.append(local)
+          continue
+        }
+        throw SwiftSourceError("unknown variable '\(target)'", line: line, column: column)
       }
       if case .function = parameter.type {
         localClosures[parameter.name] = try makeLocalClosure(
@@ -3206,6 +3270,14 @@ public enum SwiftSourceCompiler {
       helper.body, environment: &helperEnvironment, allowGuards: false, guards: &helperGuards,
       depth: depth + 1)
     environment.state = helperEnvironment.state
+    for binding in inoutBindings {
+      guard let updated = helperEnvironment.locals[binding.parameter] else { continue }
+      if binding.isState {
+        environment.state[binding.target] = updated
+      } else {
+        environment.locals[binding.target] = updated
+      }
+    }
     environment.didThrow = environment.didThrow || helperEnvironment.didThrow
   }
 
@@ -3419,6 +3491,14 @@ public enum SwiftSourceCompiler {
         try resolve(then, in: &environment, line: line, column: column, depth: depth),
         try resolve(otherwise, in: &environment, line: line, column: column, depth: depth))
     case .member(let base, let field):
+      if case .variable(let typeName) = base, environment.stateTypes[typeName] == nil,
+        environment.localTypes[typeName] == nil,
+        environment.helpers["\(typeName).\(field)"] != nil
+      {
+        return try inlineHelperValue(
+          "\(typeName).\(field)", arguments: [], environment: &environment, line: line,
+          column: column, depth: depth)
+      }
       if case .variable(let baseName) = base,
         let baseType = environment.localTypes[baseName],
         case .labeledTuple = baseType
@@ -3439,6 +3519,13 @@ public enum SwiftSourceCompiler {
         enums: environment.enums, structs: environment.structs)
       let resolvedBase = try resolve(
         base, in: &environment, line: line, column: column, depth: depth)
+      if case .named(let typeName) = baseType,
+        environment.helpers["\(typeName).\(field)"] != nil
+      {
+        return try inlineHelperValue(
+          "\(typeName).\(field)", arguments: [], environment: &environment, line: line,
+          column: column, depth: depth, selfValue: (resolvedBase, baseType))
+      }
       switch baseType {
       case .array:
         if field == "count" { return .collectionCount(resolvedBase, .array) }
@@ -3543,6 +3630,13 @@ public enum SwiftSourceCompiler {
           column: column)
       }
     case .methodCall(let base, let method, let arguments):
+      if case .variable(let typeName) = base,
+        environment.helpers["\(typeName).\(method)"] != nil
+      {
+        return try inlineHelperValue(
+          "\(typeName).\(method)", arguments: arguments, environment: &environment, line: line,
+          column: column, depth: depth)
+      }
       if case .variable(let typeName) = base, let declaration = environment.enums[typeName],
         declaration.cases.contains(method)
       {
@@ -4873,7 +4967,8 @@ public enum SwiftSourceCompiler {
       name: function.name, genericParameters: [], genericConstraints: [:],
       parameters: function.parameters.map {
         SwiftSourceParameter(
-          label: $0.label, name: $0.name, type: substituteType($0.type, mapping))
+          label: $0.label, name: $0.name, type: substituteType($0.type, mapping),
+          defaultValue: $0.defaultValue, isInout: $0.isInout)
       },
       returnType: function.returnType.map { substituteType($0, mapping) },
       body: substituteStatementTypes(function.body, mapping),

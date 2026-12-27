@@ -767,12 +767,13 @@ final class SwiftSourceTests: XCTestCase {
 
   func testProtocolExtensionDefaultMethods() throws {
     let source = """
+      var progress: Int = 0
       protocol Runner {
         func tick()
       }
       extension Runner {
         func tick() {
-          if self.value < 1 { self.value += 1 }
+          if progress < 1 { progress += 1 }
         }
       }
       class Counter: Runner {
@@ -786,11 +787,84 @@ final class SwiftSourceTests: XCTestCase {
           done = true
         }
       }
-      func atMostOne() -> Bool { return counter.value <= 1 }
+      func atMostOne() -> Bool { return progress <= 1 }
       """
     let (_, status, transcript, _) = try check(source, module: "ExtensionDefault")
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testTypeAliasDefaultArgumentsAndInout() throws {
+    let source = """
+      typealias Count = Int
+      private func add(_ value: Count, _ amount: Count = 2) -> Count {
+        return value + amount
+      }
+      private func bump(_ value: inout Count) {
+        value += 1
+      }
+      var total: Count = 0
+      var done: Bool = false
+      func step() {
+        if !done {
+          total = add(total)
+          bump(&total)
+          done = true
+        }
+      }
+      func atMostThree() -> Bool { return total <= 3 }
+      func checks() -> Bool { return add(1) == 3 && add(1, 4) == 5 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "AliasDefaultsInout")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testStaticMembersAndComputedProperties() throws {
+    let source = """
+      struct Box {
+        var value: Int
+        var doubled: Int { return self.value * 2 }
+        static func triple(_ x: Int) -> Int { return x * 3 }
+        static let offset: Int = 4
+      }
+      var box: Box = Box(value: 2)
+      var total: Int = 0
+      var done: Bool = false
+      func step() {
+        if !done {
+          total = Box.triple(box.doubled) + Box.offset
+          done = true
+        }
+      }
+      func checks() -> Bool {
+        return Box.triple(2) == 6 && box.doubled == 4 && Box.offset == 4 && total <= 20
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "StaticComputed")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testNestedTypesAndClassComputedProperties() throws {
+    let source = """
+      class Counter {
+        var value: Int = 0
+        var doubled: Int { return self.value * 2 }
+      }
+      struct Outer {
+        struct Inner { var x: Int }
+        enum Kind { case one; case two }
+      }
+      var counter = Counter()
+      var inner: Outer.Inner = Outer.Inner(x: 1)
+      var kind: Outer.Kind = .one
+      func step() { if counter.value < 1 { counter.value += 1 } }
+      func check() -> Bool {
+        return counter.doubled <= 2 && inner.x == 1 && kind == .one
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "NestedComputed")
+    XCTAssertEqual(status, 0, transcript)
   }
 
   func testUnusedGenericsAreSkippedWithNote() throws {
