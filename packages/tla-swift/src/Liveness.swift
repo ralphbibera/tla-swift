@@ -91,11 +91,42 @@ private func liveAtom(
   if case .angleAction = expression.operation {
     let body = expression.arguments.count > 0 ? expression.arguments[0] : expression
     let subExpr = expression.arguments.count > 1 ? expression.arguments[1] : nil
-    return LiveExpr(.action(body, subExpr, nil, context, nil))
+    let variables = subExpr.flatMap { liveSubscriptVariables($0, context, spec) }
+    return LiveExpr(.action(body, subExpr, variables, context, nil))
   }
   return LiveExpr(.action(expression, nil, nil, context, nil))
 }
 
+func liveSubscriptVariables(
+  _ expression: Expression, _ context: Context?, _ spec: Specification
+) -> [Int]? {
+  var visited = Set<ObjectIdentifier>()
+  return liveUnchangedVariables(expression, spec, &visited)
+}
+
+func liveIsUnchangedStep(
+  _ atom: LiveExpr, _ state: State, _ next: State, _ spec: Specification
+) throws -> Bool {
+  guard case .action(_, let subscriptExpr?, let variables, let context, _) = atom.kind else {
+    return false
+  }
+  if let variables {
+    var isKnown = true
+    for index in variables {
+      guard index < state.values.count, index < next.values.count,
+        let value = state.values[index], let nextValue = next.values[index]
+      else {
+        isKnown = false
+        break
+      }
+      if try !value.isEqual(to: nextValue) { return false }
+    }
+    if isKnown { return true }
+  }
+  let before = try spec.evaluator.evaluate(subscriptExpr, context, state, nil, [])
+  let after = try spec.evaluator.evaluate(subscriptExpr, context, next, nil, [])
+  return try before.isEqual(to: after)
+}
 
 private func containsParameterLocation(_ expression: Expression, _ location: String) -> Bool {
   if expression.symbol?.kind == .parameter, expression.location.description == location {
@@ -235,7 +266,8 @@ private func convertLive(
       let taken = Expression(.angleAction, [actionBody, subscriptExpr], at: actionBody.location)
       let enabled = LiveExpr(.enabled(taken, context))
       let disabled = createLiveNot(enabled)
-      let takenAtom = LiveExpr(.action(actionBody, subscriptExpr, nil, context, enabled))
+      let variables = liveSubscriptVariables(subscriptExpr, context, spec)
+      let takenAtom = LiveExpr(.action(actionBody, subscriptExpr, variables, context, enabled))
       if expression.operation == .weakFairness {
         return createLiveAlways(createLiveEventually(createLivePair(1, disabled, takenAtom)))
       }
@@ -299,12 +331,8 @@ func liveHoldsAction(
   _ atom: LiveExpr, _ state: State, _ next: State, _ spec: Specification
 ) throws -> Bool {
   switch atom.kind {
-  case .action(let expression, let subscriptExpr, _, let context, _):
-    if let subscriptExpr {
-      let before = try spec.evaluator.evaluate(subscriptExpr, context, state, nil, [])
-      let after = try spec.evaluator.evaluate(subscriptExpr, context, next, nil, [])
-      if try before.isEqual(to: after) { return false }
-    }
+  case .action(let expression, _, _, let context, _):
+    if try liveIsUnchangedStep(atom, state, next, spec) { return false }
     return try spec.evaluator.evaluateBoolean(expression, context, state, next) { _ in
       EvaluationError(Code.liveEncounteredNonboolPredicate, [])
     }

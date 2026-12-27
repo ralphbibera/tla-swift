@@ -594,10 +594,19 @@ private final class Solver {
       }
       return true
     }
-    let domain = formula.operation == .isSubset ? Value.powerset(Powerset(right)) : right
     if let existing {
       do {
-        if try domain.contains(existing) {
+        let contains: Bool
+        if formula.operation == .isSubset {
+          contains = try existing.isSubset(of: right)
+        } else if let direct = try evaluator.containsAssigned(
+          existing, in: formula.arguments[1], context)
+        {
+          contains = direct
+        } else {
+          contains = try right.contains(existing)
+        }
+        if contains {
           evaluator.coverage?.count(formula)
           return try proceed(pending)
         }
@@ -606,6 +615,7 @@ private final class Solver {
       }
       return true
     }
+    let domain = formula.operation == .isSubset ? Value.powerset(Powerset(right)) : right
     guard domain.isEnumerable else {
       throw EvaluationError(
         mode == .enabled

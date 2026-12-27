@@ -89,6 +89,9 @@ final class Checker {
   @exclusivity(unchecked) private var entries: [Entry] = []
   // Only the single checker thread owning this instance touches the field.
   @exclusivity(unchecked) private var transitions: [[LiveStep]] = []
+  @exclusivity(unchecked) private var liveSuccessorLists: [LiveSuccessorList] = []
+  private var livePendingPositions: [UInt64: Int] = [:]
+  private var livePendingFingerprints: [UInt64] = []
   private let specName: String?
   private var liveChecker: LiveLivenessChecker?
   // Only the single checker thread owning this instance touches the field.
@@ -528,13 +531,6 @@ final class Checker {
       return reportLiveError(error)
     }
     let checking = liveChecker != nil && options.lnCheck.lowercased() != "off"
-    if liveChecker != nil {
-      do {
-        try liveChecker?.beginIncremental()
-      } catch {
-        return reportLiveError(error)
-      }
-    }
     session.checkerStarted = true
     if let code = checkAssumptions() { return code }
     reporter.report(Code.computingInit)
@@ -614,22 +610,21 @@ final class Checker {
           }
           try periodicWork()
           if let liveChecker {
-            let states = entries.map(\.state)
-            let fingerprints = entries.map(\.fingerprint)
-            let levels = entries.map(\.level)
             let lasso: LiveLasso?
             evaluator.isTracing = true
             do {
               lasso = try withoutCoverage {
                 try liveChecker.addState(
-                  index, states: states, fingerprints: fingerprints, levels: levels,
-                  transitions: transitions)
+                  index, entries[index].state, liveSuccessorLists[index], isExpanded: true)
               }
               evaluator.isTracing = false
             } catch {
               return reportLiveFailure(error, index: index)
             }
             if let lasso = lasso {
+              if pendingDeadlock && liveChecker.properties.allSatisfy(isEventualProperty) {
+                throw Stop(code: Code.deadlockReached)
+              }
               let sequence = lasso.prefix + lasso.cycle
               let sequenceStates = try reconstructLivenessStates(sequence)
               let names = try liveChecker.getViolatedProperties(
@@ -646,6 +641,11 @@ final class Checker {
                 }
               }
               let witness = TemporalWitness(names: names, path: path, loop: lasso.prefix.count)
+              if names.isEmpty {
+                reportTemporalWitness(witness, safetyLike: false)
+                throw Stop(
+                  code: pendingDeadlock ? Code.deadlockReached : Code.temporalPropertyViolated)
+              }
               reportTemporalWitness(witness, safetyLike: true)
               throw Stop(
                 code: pendingDeadlock ? Code.deadlockReached : Code.invariantViolatedBehavior)
@@ -1204,7 +1204,10 @@ final class Checker {
     position = index + 1
     level = max(level, current.level)
     let before = entries.count
-    if liveChecker != nil { transitions.append([LiveStep(index, nil)]) }
+    if liveChecker != nil {
+      transitions.append([LiveStep(index, nil)])
+      liveSuccessorLists.append(LiveSuccessorList([]))
+    }
     let seenBefore = seen.count
     var successor: (State, Action)?
     var hasSuccessor = false
@@ -1304,12 +1307,16 @@ final class Checker {
         entries.append(
           Entry(state: state, predecessor: nil, action: nil, level: 1, fingerprint: fingerprint))
         initialCount += 1
-        if liveChecker != nil { transitions.append([]) }
+        if liveChecker != nil {
+          transitions.append([])
+          liveSuccessorLists.append(LiveSuccessorList([]))
+        }
         if let liveChecker {
+          if let position = livePendingPositions.removeValue(forKey: fingerprint) {
+            liveChecker.storeState(-2 - position, index)
+          }
           do {
-            try liveChecker.addInitialState(
-              index, states: entries.map(\.state), fingerprints: entries.map(\.fingerprint),
-              levels: entries.map(\.level), transitions: transitions)
+            try liveChecker.addInitialState(index, state)
           } catch let evaluation as EvaluationError {
             if evaluation.code == Code.general {
               reporter.error(
@@ -1589,6 +1596,9 @@ final class Checker {
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
     checkSession.level = current.level
+    if let liveChecker, liveChecker.isTakingSteps {
+      try liveChecker.takeStep(current.state, state, action)
+    }
     checkSession.traceView = TraceView(checker: self, base: index, pending: state)
     var isUnseen = true
     var excludedConstraints: [String] = []
@@ -1653,6 +1663,10 @@ final class Checker {
       if !transitions.isEmpty, let target = targetIndex {
         transitions[index].append(LiveStep(target, action, nextState: state))
       }
+      if liveChecker != nil, let target = targetIndex {
+        liveSuccessorLists[index].items.append(
+          LiveSuccessor(index: target, state: state, action: action))
+      }
       if let fingerprintValue = successorFingerprint {
         try stateWriter?.writeSuccessor(
           graphState(current.state, fingerprint: current.fingerprint, level: current.level),
@@ -1703,7 +1717,15 @@ final class Checker {
         Entry(
           state: state, predecessor: index, action: action, level: current.level + 1,
           fingerprint: successorFingerprint ?? 0))
-      if liveChecker != nil { transitions.append([]) }
+      if liveChecker != nil {
+        transitions.append([])
+        liveSuccessorLists.append(LiveSuccessorList([]))
+        if let targetFingerprint = successorFingerprint,
+          let position = livePendingPositions.removeValue(forKey: targetFingerprint)
+        {
+          liveChecker?.storeState(-2 - position, newIndex ?? (entries.count - 1))
+        }
+      }
     }
   }
 
@@ -2008,9 +2030,63 @@ final class Checker {
       createWriter: livenessDump.map { dump in
         { isTableau in try dump.createWriter(isTableau: isTableau) }
       },
-      getGraphState: { state, level, fingerprint in
-        self.graphState(state, fingerprint: fingerprint, level: level)
-      })
+      getGraphState: { index, state, level in
+        let fingerprint =
+          index >= 0 && index < self.entries.count
+          ? self.entries[index].fingerprint
+          : (try? state.getFingerprint()) ?? 0
+        return self.graphState(state, fingerprint: fingerprint, level: level)
+      },
+      getFingerprint: { successor in
+        if successor.index >= 0 && successor.index < self.entries.count {
+          return self.entries[successor.index].fingerprint
+        }
+        return try self.specification.fingerprint(
+          of: successor.state, polynomialIndex: self.options.fingerprintPolynomial)
+      },
+      getLevel: { index in
+        index >= 0 && index < self.entries.count ? self.entries[index].level : 1
+      },
+      forEachActionSuccessors: { source, onSuccessors in
+        try self.forEachLiveActionSuccessor(source, onSuccessors)
+      },
+      actions: specification.actions)
+  }
+
+  private func livePendingIndex(_ fingerprint: UInt64) -> Int {
+    if let existing = livePendingPositions[fingerprint] { return -2 - existing }
+    let position = livePendingFingerprints.count
+    livePendingFingerprints.append(fingerprint)
+    livePendingPositions[fingerprint] = position
+    return -2 - position
+  }
+
+  private func forEachLiveActionSuccessor(
+    _ source: LiveSource, _ onSuccessors: ([LiveSuccessor]) throws -> Void
+  ) throws {
+    let state = source.state
+    var generated: [LiveSuccessor] = []
+    for action in specification.actions {
+      try evaluator.forEachSuccessor(of: state, action) { successor in
+        guard successor.isComplete else { return true }
+        let inConstraints = try self.specification.constraints.allSatisfy { definition in
+          try self.holds(Action(definition.body, nil, definition), successor)
+        }
+        guard inConstraints else { return true }
+        let inActionConstraints = try self.specification.actionConstraints.allSatisfy {
+          definition in
+          try self.holds(Action(definition.body, nil, definition), state, successor)
+        }
+        guard inActionConstraints else { return true }
+        let fingerprint = try self.specification.fingerprint(
+          of: successor, polynomialIndex: self.options.fingerprintPolynomial,
+          stateLevel: source.level + 1)
+        let target = self.seen[fingerprint] ?? self.livePendingIndex(fingerprint)
+        generated.append(LiveSuccessor(index: target, state: successor))
+        return true
+      }
+    }
+    for successor in generated { try onSuccessors([successor]) }
   }
 
   private func reconstructLivenessStates(_ sequence: [Int]) throws -> [State] {
@@ -2081,12 +2157,8 @@ final class Checker {
         reporter.report(Code.checkingTemporalPropertiesEnd, .none, ["\(Int(-start.timeIntervalSinceNow * 1000))ms"])
       }
     }
-    let initial = entries.indices.filter { entries[$0].predecessor == nil }
-    let fingerprints = try entries.map { try specification.fingerprint(of: $0.state, polynomialIndex: options.fingerprintPolynomial) }
     guard let lasso = try withoutCoverage({
-      try liveChecker.findViolation(
-        states: entries.map(\.state), fingerprints: fingerprints,
-        levels: entries.map(\.level), transitions: transitions, initial: initial)
+      try liveChecker.findViolation()
     }) else { return 0 }
     let sequence = lasso.prefix + lasso.cycle
     let sequenceStates = try reconstructLivenessStates(sequence)

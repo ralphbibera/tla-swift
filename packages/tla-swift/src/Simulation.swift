@@ -524,11 +524,40 @@ final class Simulator {
       }
       previous = index
     }
+    var successorLists = states.indices.map { _ in LiveSuccessorList([]) }
+    for (from, steps) in transitions.enumerated() {
+      for step in steps {
+        let nextState: State
+        if let explicit = step.nextState {
+          nextState = explicit
+        } else if step.state < states.count {
+          nextState = states[step.state]
+        } else {
+          continue
+        }
+        successorLists[from].items.append(
+          LiveSuccessor(index: step.state, state: nextState, action: step.action))
+      }
+    }
     let lasso: LiveLasso?
     do {
-      lasso = try live.findViolation(
-        states: states, fingerprints: fingerprints, levels: levels, transitions: transitions,
-        initial: [0])
+      let checker = try LiveLivenessChecker(
+        properties: live.properties, temporals: live.temporals, spec: specification,
+        allowsEmptySolutions: true,
+        getFingerprint: { successor in
+          successor.index < fingerprints.count ? fingerprints[successor.index] : 0
+        },
+        getLevel: { index in index < levels.count ? levels[index] : 1 },
+        forEachActionSuccessors: { source, onSuccessors in
+          guard source.index >= 0, source.index < successorLists.count else { return }
+          try onSuccessors(successorLists[source.index].items)
+        },
+        actions: specification.actions)
+      if !states.isEmpty { try checker.addInitialState(0, states[0]) }
+      for index in states.indices {
+        _ = try checker.addState(index, states[index], successorLists[index], isExpanded: true)
+      }
+      lasso = try checker.findViolation()
     } catch {
       let evaluation = error as? EvaluationError
       let failure = SimulationFailure(

@@ -6,13 +6,13 @@ final class ModelCheckerTests: XCTestCase {
   @discardableResult
   private func check(
     _ definitions: String, config: String = "INIT Init\nNEXT Next", status: Int32 = 0,
-    options: CheckOptions = CheckOptions(), tool: Bool = false,
+    options: CheckOptions = CheckOptions(), tool: Bool = false, variables: String = "x",
     file: StaticString = #filePath, line: UInt = #line
   ) -> String {
     let source = """
       ---- MODULE M ----
       EXTENDS Naturals, Sequences, FiniteSets, TLC
-      VARIABLE x
+      VARIABLE \(variables)
       \(definitions)
       ====
       """
@@ -885,6 +885,28 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
   }
 
+  func testLivenessFollowsStepFromViewMergedStateToLaterState() {
+    let output = check(
+      """
+      vars == <<x, y>>
+      Init == x = 0 /\\ y = 0
+      Next ==
+        \\/ x = 0 /\\ x' = 1 /\\ y' = 0
+        \\/ x = 0 /\\ x' = 2 /\\ y' = 1
+        \\/ x = 0 /\\ x' = 4 /\\ y' = 0
+        \\/ x = 2 /\\ x' = 1 /\\ y' = y
+        \\/ x = 1 /\\ y = 0 /\\ x' = 5 /\\ y' = y
+        \\/ x = 1 /\\ y = 1 /\\ x' = 3 /\\ y' = y
+        \\/ x = 4 /\\ x' = 3 /\\ y' = y
+      Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)
+      Prop == (x = 2) ~> (x = 5)
+      View == x
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop\nVIEW View\nCHECK_DEADLOCK FALSE",
+      status: 13, variables: "x, y")
+    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+  }
+
   func testLivenessLateExpansionWithMultipleActionSuccessors() {
     let output = check(
       """
@@ -917,6 +939,55 @@ final class ModelCheckerTests: XCTestCase {
       Prop == []<>(1 \\div 0 = 1)
       """,
       config: "INIT Init\nNEXT Next\nPROPERTY Prop", status: 255)
+  }
+
+  func testAngleActionIsFalseOnStutteringStep() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x < 2 /\\ x' = x + 1
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == []<> <<TRUE>>_x
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE", status: 13)
+    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+    XCTAssertTrue(output.contains("Stuttering"), output)
+  }
+
+  func testAngleActionSubscriptErrorPropagates() {
+    check(
+      """
+      Init == x = 0
+      Next == x < 2 /\\ x' = x + 1
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == []<> <<TRUE>>_(x + "a")
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE", status: 255)
+  }
+
+  func testDeadlockSuppressesEventualLivenessReport() {
+    let output = check(
+      """
+      Init == x = 0
+      Spec == Init /\\ [][FALSE]_x
+      Prop == []<>(x = 99)
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop", status: 11)
+    XCTAssertTrue(output.contains("Deadlock reached."), output)
+    XCTAssertFalse(output.contains("Temporal property"), output)
+  }
+
+  func testTemporalViolationAfterDeadlockIsStillReported() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x < 2 /\\ x' = x + 1
+      Spec == Init /\\ [][Next]_x
+      Prop == [](x = 1 => [](x = 1))
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Prop", status: 11)
+    XCTAssertTrue(output.contains("Deadlock reached."), output)
+    XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
   }
 
   func testMixedSetConstantErrorIsNotCached() throws {

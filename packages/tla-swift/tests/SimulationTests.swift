@@ -461,6 +461,46 @@ final class SimulationTests: XCTestCase {
     XCTAssertTrue(output.contains("Stuttering"), output)
   }
 
+  func testSimulationLeadsToViolationUsesTraceTableau() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == x = 1 ~> x = 99
+      ====
+      """
+    for _ in 0..<4 {
+      let (_, result, output) = try simulate(
+        source, "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE",
+        SimulationOptions(seed: 4, traceDepth: 6, traceLimit: 1))
+      XCTAssertEqual(result.errorCode, 2116, output)
+      XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+    }
+  }
+
+  func testSimulationBoxImplicationViolationUsesTraceTableau() throws {
+    let source = """
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == [](x = 1 => [](x = 1))
+      ====
+      """
+    for _ in 0..<4 {
+      let (_, result, output) = try simulate(
+        source, "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE",
+        SimulationOptions(seed: 4, traceDepth: 6, traceLimit: 1))
+      XCTAssertEqual(result.errorCode, 2116, output)
+      XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
+    }
+  }
+
   func testUnwitnessedPossiblePredicateFails() throws {
     let source = """
       ---- MODULE Sim ----
