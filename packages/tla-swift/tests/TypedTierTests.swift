@@ -1,0 +1,61 @@
+import XCTest
+
+@testable import TLA
+
+final class TypedTierTests: XCTestCase {
+  private func run(_ definitions: String, config: String = "INIT Init\nNEXT Next") -> (Int32, String) {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLE x, y
+      \(definitions)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let options = CheckOptions()
+    let code = ModelChecker.run(
+      module: "M", config: config, options: options, reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    return (code, output)
+  }
+
+  func testDuplicateAssignmentIsEquality() {
+    let (code, output) = run(
+      """
+      Init == x = 0 /\\ y = 0
+      Next == x' = x + 1 /\\ x' = 1 /\\ y' = 0
+      Inv == TRUE
+      """,
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE")
+    XCTAssertEqual(code, 0)
+    XCTAssertTrue(output.contains("2 states generated, 2 distinct states found"), output)
+  }
+
+  func testVerifyTypedTierMatchesGeneralOnRepresentativeSpecs() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let cases: [(String, String, Int32)] = [
+      (
+        "Init == x = 0 /\\ y = 0\nNext == x' = 1 /\\ y' = 1",
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE", 0
+      ),
+      (
+        "Init == x = 0 /\\ y = 0\nNext == x' = x + 1 /\\ y' = y\nInv == x <= 2",
+        "INIT Init\nNEXT Next\nINVARIANT Inv", 12
+      ),
+      (
+        "Init == x = 0 /\\ y = 0\nNext == x' = (x + 1) % 3 /\\ y' = y",
+        "INIT Init\nNEXT Next", 0
+      ),
+      (
+        "Init == x = 0 /\\ y = 0\nNext == x' = (x - 1) \\div 2 /\\ y' = y",
+        "INIT Init\nNEXT Next", 0
+      ),
+    ]
+    for (body, config, expected) in cases {
+      let (code, output) = run(body, config: config)
+      XCTAssertEqual(code, expected, output)
+    }
+  }
+}

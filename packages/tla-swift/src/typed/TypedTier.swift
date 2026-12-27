@@ -18,6 +18,13 @@ final class TypedTier {
 
   struct Unsupported: Error {}
 
+  struct Summary {
+    let generated: Int
+    let distinct: Int
+    let depth: Int
+    let fingerprints: Set<UInt64>
+  }
+
   final class Node {
     enum Kind {
       case constant(Value)
@@ -282,8 +289,7 @@ final class TypedTier {
   static func run(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter
   ) -> Int? {
-    guard ProcessInfo.processInfo.environment["TLA_VERIFY_FAST"] != "1",
-      specification.supportsTypedSearch, options.workers == 1, !options.isSimulation,
+    guard specification.supportsTypedSearch, options.workers == 1, !options.isSimulation,
       options.depthFirstDepth == nil,
       options.loadTracePath == nil, options.coverage == nil, options.dumpPath == nil,
       options.traceExports.isEmpty, specification.temporals.isEmpty,
@@ -318,7 +324,71 @@ final class TypedTier {
     let width = variables.count
 
     do {
-      return try search(specification, options, reporter, compiler, width)
+      if ProcessInfo.processInfo.environment["TLA_VERIFY_FAST"] == "1" {
+        var typedOutput = ""
+        let typedReporter = Reporter { typedOutput += $0 }
+        typedReporter.isToolMode = reporter.isToolMode
+        typedReporter.showsWarnings = reporter.showsWarnings
+        typedReporter.suppressedCodes = reporter.suppressedCodes
+        let (code, typedSummary) = try search(
+          specification, options, typedReporter, compiler, width)
+        var generalOutput = ""
+        let generalReporter = Reporter { generalOutput += $0 }
+        generalReporter.isToolMode = reporter.isToolMode
+        generalReporter.showsWarnings = reporter.showsWarnings
+        generalReporter.suppressedCodes = reporter.suppressedCodes
+        let checker = Checker(specification, options, generalReporter)
+        let generalCode = checker.run()
+        let generalSummary = checker.verificationSummary
+        func normalize(_ text: String) -> String {
+          text.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.hasPrefix("Progress") }
+            .map { line in
+              String(line).replacingOccurrences(
+                of: #"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"#, with: "(time)",
+                options: .regularExpression)
+            }
+            .joined(separator: "\n")
+        }
+        var problems: [String] = []
+        if code != generalCode {
+          problems.append("exit code typed \(code) vs general \(generalCode)")
+        }
+        if typedSummary.generated != generalSummary.generated {
+          problems.append(
+            "generated typed \(typedSummary.generated) vs general \(generalSummary.generated)")
+        }
+        if typedSummary.distinct != generalSummary.distinct {
+          problems.append(
+            "distinct typed \(typedSummary.distinct) vs general \(generalSummary.distinct)")
+        }
+        if typedSummary.depth != generalSummary.depth {
+          problems.append("depth typed \(typedSummary.depth) vs general \(generalSummary.depth)")
+        }
+        if typedSummary.fingerprints != generalSummary.fingerprints {
+          let missing = typedSummary.fingerprints.subtracting(generalSummary.fingerprints).first
+          let extra = generalSummary.fingerprints.subtracting(typedSummary.fingerprints).first
+          problems.append(
+            "state sets differ; first typed-only \(missing.map { String($0, radix: 16) } ?? "none"), general-only \(extra.map { String($0, radix: 16) } ?? "none")")
+        }
+        if normalize(typedOutput) != normalize(generalOutput) {
+          problems.append("output differs:\ntyped:\n\(typedOutput)\ngeneral:\n\(generalOutput)")
+        }
+        if !problems.isEmpty {
+          fatalError("TLA_VERIFY_FAST typed mismatch: " + problems.joined(separator: "; "))
+        }
+        reporter.append(generalOutput)
+        if let outcome = options.outcome, code == 0 {
+          outcome.generatedStates = generalSummary.generated
+          outcome.distinctStates = generalSummary.distinct
+          outcome.queuedStates = 0
+          outcome.depth = generalSummary.depth
+          outcome.status = .success
+        }
+        return code
+      }
+      let (code, _) = try search(specification, options, reporter, compiler, width)
+      return code
     } catch {
       return nil
     }
@@ -327,7 +397,7 @@ final class TypedTier {
   private static func search(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter,
     _ compiler: Compiler, _ width: Int
-  ) throws -> Int? {
+  ) throws -> (Int, Summary) {
     reporter.report(Code.computingInit)
     var initialWords = [Int64](repeating: 0, count: width)
     try initialWords.withUnsafeMutableBufferPointer { pointer in
@@ -397,10 +467,19 @@ final class TypedTier {
           }
           if !passes { continue }
           for index in 0..<width { branchAssignments[index] = nil }
+          var consistent = true
           for assignment in branch.assignments {
-            let value = try assignment.value.integer(state)
-            branchAssignments[assignment.slot] = Int64(value)
+            let value = Int64(try assignment.value.integer(state))
+            if let existing = branchAssignments[assignment.slot] {
+              if existing != value {
+                consistent = false
+                break
+              }
+            } else {
+              branchAssignments[assignment.slot] = value
+            }
           }
+          if !consistent { continue }
           guard branchAssignments.allSatisfy({ $0 != nil }) else { throw Unsupported() }
           for index in 0..<width { successorWords[index] = branchAssignments[index]! }
           state = arena.advanced(by: id * width)
@@ -454,7 +533,8 @@ final class TypedTier {
       outcome.status = .success
     }
     arena.deallocate()
-    return 0
+    return (0, Summary(
+      generated: generated, distinct: distinct, depth: depth, fingerprints: Set(seen.keys)))
   }
 
   private static func fingerprint(

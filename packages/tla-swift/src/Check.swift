@@ -640,6 +640,10 @@ final class Checker {
   }
 
 
+  var verificationSummary: (generated: Int, distinct: Int, depth: Int, fingerprints: Set<UInt64>) {
+    (generatedCount, seen.count, generatedCount == 0 ? 0 : level, Set(seen.keys))
+  }
+
   private func periodicWork() throws {
     let now = options.clock()
     guard now >= nextPeriodicAt else { return }
