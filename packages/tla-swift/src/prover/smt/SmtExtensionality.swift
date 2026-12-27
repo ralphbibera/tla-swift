@@ -110,10 +110,9 @@ func getEquality(
   _ setTrigger: String? = nil
 ) -> String {
   let kept = isNegated ? "(distinct \(left) \(right))" : "(= \(left) \(right))"
-  if polarity == nil && setTrigger == nil && !isSetTerm(left) && !isSetTerm(right) {
+  if polarity == nil || (setTrigger == nil && !isSetTerm(left) && !isSetTerm(right)) {
     return kept
   }
-  if polarity == nil && setTrigger == nil { return kept }
   let triggered = "(\(setTrigger ?? TRIG_EQ) \(left) \(right))"
   let text = isNegated ? "(not \(triggered))" : triggered
   let unresolvedPolarity: SmtPolarity = isNegated ? .positive : .negative
