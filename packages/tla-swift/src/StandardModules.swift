@@ -191,7 +191,16 @@ enum StandardModules {
       },
       "..": Entry(
         name: "DotDot", result: "impl.IntervalValue", parameters: ["IntValue", "IntValue"]
-      ) { .interval(Interval(Int32(integer($0[0])), Int32(integer($0[1])))) },
+      ) {
+        let low = Int32(integer($0[0]))
+        let high = Int32(integer($0[1]))
+        if low != Int32.min, low <= high, Int64(high) - Int64(low) + 1 > Int64(Int32.max) {
+          throw EvaluationError(
+            "Size of interval value exceeds the maximum representable size (32bits): \(low)..\(high)."
+          ).bypassingOverrideWrap()
+        }
+        return .interval(Interval(low, high))
+      },
       "<": comparison("LT", "<", <),
       "\\leq": comparison("LE", "<=", <=),
       ">": comparison("GT", ">", >),

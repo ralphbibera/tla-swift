@@ -978,6 +978,36 @@ final class Evaluator {
         } catch is EvaluationError {}
       }
       if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
+        expression.bounds.count == 1, !expression.bounds[0].isTuple,
+        expression.bounds[0].symbols.count == 1, let domain = domains.first
+      {
+        let isAnalyzed: Bool
+        switch domain {
+        case .set(let set): isAnalyzed = set.elements.count > 64
+        case .interval(let interval):
+          isAnalyzed =
+            interval.low <= interval.high
+            && Int64(interval.high) - Int64(interval.low) + 1 > 64
+        default: isAnalyzed = false
+        }
+        if isAnalyzed {
+          var first: Value?
+          try domain.forEachElement { element in
+            first = element
+            return false
+          }
+          if let first {
+            do {
+              _ = try lambda.apply(first, control: control)
+            } catch var error as EvaluationError {
+              error.isFingerprint = false
+              error.fingerprintSources = []
+              throw error
+            }
+          }
+        }
+      }
+      if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
         domains.allSatisfy(\.isReducible), expression.bounds.count == 1,
         !expression.bounds[0].isTuple,
         expression.bounds[0].symbols.count == 1, let domain = domains.first, domain.isEnumerable,
