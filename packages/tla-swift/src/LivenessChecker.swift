@@ -187,22 +187,28 @@ private func liveWriteNode(
 
 private final class LiveGraphBuilder {
   let spec: Specification
-  let states: [State]
-  let fingerprints: [UInt64]
-  let levels: [Int]
-  let transitions: [[LiveStep]]
-  let successorSet: [[Int]]
-  let getGraphState: ((State, Int, UInt64) -> GraphState)?
+  var states: [State] = []
+  var fingerprints: [UInt64] = []
+  var transitions: [[LiveStep]] = []
+  var successorSet: [[Int]] = []
   var behaviors: [LiveBehavior]
   private var realStates: [Int: [Int: State]] = [:]
+  let getGraphState: ((State, Int, UInt64) -> GraphState)?
 
   init(
-    solutions: [LiveSolution], spec: Specification, states: [State], fingerprints: [UInt64],
-    levels: [Int], transitions: [[LiveStep]],
+    solutions: [LiveSolution], spec: Specification,
     createWriter: ((Bool) throws -> LivenessWriter)?,
     getGraphState: ((State, Int, UInt64) -> GraphState)?
   ) throws {
     self.spec = spec
+    self.getGraphState = getGraphState
+    self.behaviors = try solutions.map { solution in
+      try LiveBehavior(
+        solution, writer: try createWriter?(solution.tableau != nil))
+    }
+  }
+
+  func prepare(states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) {
     self.states = states
     self.fingerprints = fingerprints
     self.levels = levels
@@ -212,20 +218,23 @@ private final class LiveGraphBuilder {
       try LiveBehavior(
         solution, writer: try createWriter?(solution.tableau != nil))
     }
-    var sets: [[Int]] = []
-    for index in states.indices {
-      var raw: [Int] = []
+  }
+
+  private func computeSuccessorSet(_ index: Int) -> [Int] {
+    var raw: [Int] = []
+    if index < transitions.count {
       for step in transitions[index] where step.action != nil && step.state != index {
         if !raw.contains(step.state) { raw.append(step.state) }
       }
-      sets.append(LiveGraphBuilder.hashOrderedSuccessors(index, raw, fingerprints))
-      var map: [Int: State] = [:]
+    }
+    var map: [Int: State] = [:]
+    if index < transitions.count {
       for step in transitions[index] where step.action != nil {
         if map[step.state] == nil, let next = step.nextState { map[step.state] = next }
       }
-      realStates[index] = map
     }
-    self.successorSet = sets
+    realStates[index] = map
+    return LiveGraphBuilder.hashOrderedSuccessors(index, raw, fingerprints)
   }
 
   private func writeInitialState(
@@ -380,9 +389,14 @@ private final class LiveGraphBuilder {
     }
   }
 
-  func addState(_ index: Int) throws { 
+  func addState(_ index: Int) throws {
     let state = states[index]
-    let set = successorSet[index]
+    let set = computeSuccessorSet(index)
+    if index < successorSet.count { successorSet[index] = set }
+    else {
+      while successorSet.count < index { successorSet.append([]) }
+      successorSet.append(set)
+    }
     for behavior in behaviors {
       let sourceResults = try liveStateResults(behavior, state, spec)
       guard let tableau = behavior.solution.tableau else {
@@ -914,6 +928,7 @@ final class LiveLivenessChecker {
   let getGraphState: ((State, Int, UInt64) -> GraphState)?
 
   var branches: Int { solutions.count }
+  private var activeBuilder: LiveGraphBuilder?
   var hasSafety: Bool { !properties.isEmpty }
 
   init(
@@ -930,76 +945,75 @@ final class LiveLivenessChecker {
     if self.solutions.isEmpty { throw ConfigError(Code.liveFormulaTautology) }
   }
 
-  func findViolation(
-    states: [State], fingerprints: [UInt64], levels: [Int], transitions: [[LiveStep]],
-    initial: [Int]
-  ) throws -> LiveLasso? {
-    let builder = try LiveGraphBuilder(
-      solutions: solutions, spec: spec, states: states, fingerprints: fingerprints, levels: levels,
-      transitions: transitions, createWriter: createWriter, getGraphState: getGraphState)
-    for index in initial { try builder.addInitialState(index) }
-    for index in states.indices {
-      try builder.addState(index)
-      if builder.behaviors.contains(where: { $0.errorNode != nil }) { break }
-    }
-    if ProcessInfo.processInfo.environment["LIVE_DEBUG"] != nil {
-      FileHandle.standardError.write(Data("LIVE solutions=\(solutions.count) states=\(states.count) behaviors=\(builder.behaviors.count)\n".utf8))
-      for b in builder.behaviors {
-        FileHandle.standardError.write(Data("LIVE nodes=\(b.nodeStates.count) init=\(b.initial) written=\(b.nodeStates.indices.filter { b.isWritten($0) }) models=\(b.solution.models.count)\n".utf8))
-        for (mi, m) in b.solution.models.enumerated() {
-          FileHandle.standardError.write(Data("  model \(mi) ea=\(m.eventuallyAlways) ioA=\(m.infinitelyOftenActions) ioS=\(m.infinitelyOftenStates)\n".utf8))
-        }
-        for (ci, c) in b.solution.actionChecks.enumerated() {
-          FileHandle.standardError.write(Data("  actionCheck \(ci) \(liveDebugExpr(c))\n".utf8))
-        }
-        for (ni,n) in b.nodeStates.enumerated() {
-          let start = b.edgeStarts[ni]
-          if b.solution.tableau == nil {
-            FileHandle.standardError.write(Data("  plain node \(ni) state=\(n) val=\(states[n].values.first.map { String(describing: $0) } ?? "-") fp=\(fingerprints[n])\n".utf8))
-          }
-          let acts = (0..<b.edgeCounts[ni]).map { String(describing: b.edgeActions[start + $0]) }
-          FileHandle.standardError.write(Data("  node \(ni) state=\(n) tab=\(b.nodeTableaux[ni]) edges=\(b.nodeSuccessors(ni).map{String($0)}) acts=\(acts)\n".utf8))
-        }
-      }
-    }
+  private func acceptedLasso(_ builder: LiveGraphBuilder) -> LiveLasso? {
     for behavior in builder.behaviors {
-      if let errorNode = behavior.errorNode {
-        var parents: [Int: Int] = [:]
-        var queue: [Int] = []
-        for node in behavior.initial where behavior.isWritten(node) {
-          queue.append(node)
-          parents[node] = -1
-        }
-        var current = -1
-        var position = 0
-        while position < queue.count {
-          let node = queue[position]
-          position += 1
-          if node == errorNode { current = node; break }
-          for next in behavior.nodeSuccessors(node) {
-            if next == node && behavior.solution.tableau != nil { continue }
-            if !behavior.isWritten(next) || parents[next] != nil { continue }
-            parents[next] = node
-            queue.append(next)
-          }
-        }
-        if current != -1 {
-          var path: [Int] = []
-          var node = current
-          while node != -1 {
-            path.append(behavior.nodeStates[node])
-            node = parents[node] ?? -1
-          }
-          let states = path.reversed().reduce(into: [Int]()) { result, state in
-            if result.last != state { result.append(state) }
-          }
-          if let last = states.last {
-            return LiveLasso(prefix: Array(states.dropLast()), cycle: [last], isCycleConstrained: true)
-          }
+      guard let errorNode = behavior.errorNode else { continue }
+      var parents: [Int: Int] = [:]
+      var queue: [Int] = []
+      for node in behavior.initial where behavior.isWritten(node) {
+        queue.append(node)
+        parents[node] = -1
+      }
+      var current = -1
+      var position = 0
+      while position < queue.count {
+        let node = queue[position]
+        position += 1
+        if node == errorNode { current = node; break }
+        if !behavior.isWritten(node) { continue }
+        for next in behavior.nodeSuccessors(node) {
+          if next == node && behavior.solution.tableau != nil { continue }
+          if parents[next] != nil { continue }
+          if next == errorNode { parents[next] = node; queue.append(next); continue }
+          if !behavior.isWritten(next) { continue }
+          parents[next] = node
+          queue.append(next)
         }
       }
-      let model = behavior.solution.models.count == 1
-        ? behavior.solution.models[0] : try liveFindFirstModel(behavior)
+      if current != -1 {
+        var path: [Int] = []
+        var node = current
+        while node != -1 { path.append(behavior.nodeStates[node]); node = parents[node] ?? -1 }
+        let states = path.reversed().reduce(into: [Int]()) { result, state in
+          if result.last != state { result.append(state) }
+        }
+        if let last = states.last { return LiveLasso(prefix: Array(states.dropLast()), cycle: [last], isCycleConstrained: liveIsCycleConstrained(behavior.solution)) }
+      }
+    }
+    return nil
+  }
+
+  func beginIncremental() throws { activeBuilder = try LiveGraphBuilder(solutions: solutions, spec: spec, createWriter: createWriter, getGraphState: getGraphState) }
+
+  func addInitialState(_ index: Int, states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) throws {
+    guard let builder = activeBuilder else { return }
+    builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+    try builder.addInitialState(index)
+  }
+
+  func addState(_ index: Int, states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) throws -> LiveLasso? {
+    guard let builder = activeBuilder else { return nil }
+    builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+    try builder.addState(index)
+    return acceptedLasso(builder)
+  }
+
+  func findViolation(states: [State], fingerprints: [UInt64], transitions: [[LiveStep]], initial: [Int]) throws -> LiveLasso? {
+    let builder: LiveGraphBuilder
+    if let activeBuilder {
+      builder = activeBuilder
+      if builder.states.count < states.count {
+        builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+      }
+    } else {
+      builder = try LiveGraphBuilder(solutions: solutions, spec: spec, createWriter: createWriter, getGraphState: getGraphState)
+      builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+      for index in initial { try builder.addInitialState(index) }
+      for index in states.indices { try builder.addState(index) }
+    }
+    if let accepted = acceptedLasso(builder) { return accepted }
+    for behavior in builder.behaviors {
+      let model = behavior.solution.models.count == 1 ? behavior.solution.models[0] : try liveFindFirstModel(behavior)
       guard let model else { continue }
       if let lasso = liveFindLassoInModel(behavior, model, states, spec) { return lasso }
     }

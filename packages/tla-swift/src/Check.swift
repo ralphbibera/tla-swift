@@ -445,10 +445,7 @@ final class Checker {
     session.specificationRecord = { [weak self] in self?.specificationValue() ?? .emptyTuple }
     session.checkDeadlock = options.checksDeadlock
     possibleCounts = [Int](repeating: 0, count: specification.possibleChecks.count)
-    let live: Liveness?
     do {
-      live = specification.impliedTemporals.isEmpty
-        ? nil : try withoutCoverage { try Liveness(specification) }
       if !specification.impliedTemporals.isEmpty {
         let properties = specification.impliedTemporals.map {
           LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
@@ -466,7 +463,7 @@ final class Checker {
     } catch {
       return reportLiveError(error)
     }
-    let checking = liveChecker != nil && (options.lnCheck.lowercased() != "off" || liveChecker!.hasSafety)
+    let checking = liveChecker != nil && options.lnCheck.lowercased() != "off"
     if let code = checkAssumptions() { return code }
     session.checkerStarted = true
     reporter.report(Code.computingInit)
@@ -511,6 +508,19 @@ final class Checker {
       reportSuccess()
       return 0
     }
+    if let liveChecker {
+      do {
+        try liveChecker.beginIncremental()
+        let states = entries.map(\.state)
+        let fingerprints = entries.map(\.fingerprint)
+        let levels = entries.map(\.level)
+        for index in entries.indices where entries[index].predecessor == nil {
+          try liveChecker.addInitialState(index, states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
+        }
+      } catch {
+        return reportLiveError(error)
+      }
+    }
     var result = 0
     do {
       if let parallel = createParallelSearch(), liveChecker == nil {
@@ -531,7 +541,7 @@ final class Checker {
           let seenBefore = seen.count
           do {
             try expand(index)
-            if live != nil {
+            if liveChecker != nil {
               try stateWriter?.writeStuttering(
                 graphState(
                   entries[index].state, fingerprint: entries[index].fingerprint,
@@ -542,41 +552,31 @@ final class Checker {
             outDegrees[seen.count - seenBefore, default: 0] += 1
             throw error
           }
-          try periodicWork(live)
-          if let live, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
-            var chain: [Int] = []
-            var current: Int? = index
-            while let step = current {
-              chain.append(step)
-              current = entries[step].predecessor
-            }
-            chain.reverse()
+          try periodicWork()
+          if let liveChecker {
             let states = entries.map(\.state)
-            func path(upTo end: Int) -> [LiveStep] {
-              var result = chain.prefix(end + 1).enumerated().map { offset, state in
-                LiveStep(state, offset == 0 ? nil : entries[state].action)
-              }
-              result.append(LiveStep(chain[end], nil))
-              return result
-            }
-            if let names = try live.safetyViolations(
-              path: path(upTo: chain.count - 1), loop: chain.count, states: states)
+            let fingerprints = entries.map(\.fingerprint)
+            let levels = entries.map(\.level)
+            if let lasso = try liveChecker.addState(
+              index, states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
             {
-              var earliest = chain.count - 1
-              var earliestNames = names
-              for end in 0..<earliest {
-                if let candidate = try live.safetyViolations(
-                  path: path(upTo: end), loop: end + 1, states: states)
-                {
-                  earliest = end
-                  earliestNames = candidate
-                  break
+              let sequence = lasso.prefix + lasso.cycle
+              let sequenceStates = try reconstructLivenessStates(sequence)
+              let names = try liveChecker.getViolatedProperties(
+                states: sequenceStates, path: Array(sequence.indices), cycleStart: lasso.prefix.count)
+              var path: [LiveStep] = []
+              for (offset, stateIndex) in sequence.enumerated() {
+                if offset == 0 {
+                  path.append(LiveStep(stateIndex, nil))
+                } else {
+                  let previous = sequence[offset - 1]
+                  let step = transitions[previous].first(where: { $0.state == stateIndex && $0.action != nil })
+                  let rebuilt = offset < sequenceStates.count ? sequenceStates[offset] : entries[stateIndex].state
+                  path.append(LiveStep(stateIndex, step?.action, nextState: rebuilt))
                 }
               }
-              let witness = Liveness.Witness(
-                names: earliestNames, path: Array(path(upTo: earliest).dropLast()),
-                loop: earliest)
-              reportTemporalWitness(witness, live, safetyLike: true)
+              let witness = TemporalWitness(names: names, path: path, loop: lasso.prefix.count)
+              reportTemporalWitness(witness, safetyLike: true)
               throw Stop(code: Code.invariantViolatedBehavior)
             }
           }
@@ -584,8 +584,8 @@ final class Checker {
           if checkSession.shouldStop { break }
         }
       }
-      if checking, let live {
-        result = try checkLiveness(live)
+      if checking {
+        result = try checkLiveness()
       }
     } catch is ParallelAbort {
       isAbortedForSequential = true
@@ -595,7 +595,7 @@ final class Checker {
     } catch {
       result = reportLiveError(error)
     }
-    if live != nil {
+    if result == 0, liveChecker != nil {
       do {
         try specification.resolvePostconditions()
       } catch let error as ConfigError {
@@ -622,19 +622,19 @@ final class Checker {
   }
 
 
-  private func periodicWork(_ live: Liveness?) throws {
+  private func periodicWork() throws {
     let now = options.clock()
     guard now >= nextPeriodicAt else { return }
-    let branches = newLiveChecker?.solutions.count ?? live?.branches ?? 0
+    let branches = liveChecker?.branches ?? 0
     let checkedAt = now
     let periodicStateCount = max(entries.count, 1)
     let grown = Double(periodicStateCount - lastLivenessStates) / Double(max(lastLivenessStates, 1)) > 0.1
-    let isPeriodic = live != nil && options.lnCheck.lowercased() == "default"
+    let isPeriodic = liveChecker != nil && options.lnCheck.lowercased() == "default"
     if isPeriodic, branches > 0, livenessRuntimeRatio <= 0.2,
       grown || specification.periodic != nil
     {
-      if livenessRuntimeRatio != 0.2, grown, let live {
-        let code = try checkLiveness(live)
+      if livenessRuntimeRatio != 0.2, grown {
+        let code = try checkLiveness()
         if code != 0 { throw Stop(code: code) }
         lastLivenessStates = periodicStateCount
         let after = options.clock()
@@ -1744,9 +1744,10 @@ final class Checker {
     return result
   }
 
-  private func checkLiveness(_ live: Liveness) throws -> Int {
-    let branches = liveChecker?.branches ?? live.branches
-    let safetyLike = specification.temporals.isEmpty && specification.constraints.isEmpty && specification.actionConstraints.isEmpty && live.hasSafety
+  private func checkLiveness() throws -> Int {
+    guard let liveChecker else { return 0 }
+    let branches = liveChecker.branches
+    let safetyLike = false
     let prefix = branches > 1 ? "\(branches) branches of " : ""
     let start = Date()
     if !safetyLike {
@@ -1758,14 +1759,6 @@ final class Checker {
       }
     }
     let initial = entries.indices.filter { entries[$0].predecessor == nil }
-    let properties = specification.impliedTemporals.map {
-      LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
-    }
-    let temporals = specification.temporals.map {
-      LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
-    }
-    let liveChecker = try liveChecker
-      ?? makeLiveChecker(properties: properties, temporals: temporals)
     let fingerprints = try entries.map { try specification.fingerprint(of: $0.state, polynomialIndex: options.fingerprintPolynomial) }
     guard let lasso = try withoutCoverage({
       try liveChecker.findViolation(
@@ -1792,9 +1785,9 @@ final class Checker {
         path.append(LiveStep(stateIndex, step?.action, nextState: rebuilt))
       }
     }
-    let witness = Liveness.Witness(names: names, path: path, loop: lasso.prefix.count)
+    let witness = TemporalWitness(names: names, path: path, loop: lasso.prefix.count)
     if safetyLike {
-      reportTemporalWitness(witness, live, safetyLike: true)
+      reportTemporalWitness(witness, safetyLike: true)
       return Code.invariantViolatedBehavior
     }
     recordViolation(.livenessViolation, witness.names.first, loopStart: witness.loop)
@@ -1809,14 +1802,16 @@ final class Checker {
       reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])
     } else {
       reporter.report(Code.statePrint3, .state, [String(witness.path.count)])
-      if let specName {
-        if specification.temporals.isEmpty,
-          let definition = specification.module.definitions.first(where: { $0.name == specName })?.definition
-        {
-          reporter.warn(Code.configNoFairnessButLiveProperty, [specName, definition.location.description])
+      if lasso.isCycleConstrained {
+        if let specName {
+          if specification.temporals.isEmpty,
+            let definition = specification.module.definitions.first(where: { $0.name == specName })?.definition
+          {
+            reporter.warn(Code.configNoFairnessButLiveProperty, [specName, definition.location.description])
+          }
+        } else {
+          reporter.warn(Code.configNoSpecButProperty, [])
         }
-      } else {
-        reporter.warn(Code.configNoSpecButProperty, [])
       }
     }
     if witness.path.count > 1 {
@@ -1836,7 +1831,7 @@ final class Checker {
 
 
   private func reportTemporalWitness(
-    _ witness: Liveness.Witness, _ live: Liveness, safetyLike: Bool
+    _ witness: TemporalWitness, safetyLike: Bool
   ) {
     reporter.error(Code.temporalPropertyViolated, witness.names)
     reporter.error(Code.counterExample)
