@@ -653,7 +653,7 @@ private func proveWithBackends(
     failures.map(\.reason).joined(separator: ", "), attempts)
 }
 
-private func getErrorReport(
+func getErrorReport(
   _ obligation: PrintedObligation, _ error: Error, _ onWarning: Warn
 ) throws -> (obligation: ProofObligation, attempts: [ProofAttempt]) {
   if let methodError = error as? TlaMethodError {
@@ -669,7 +669,11 @@ private func getErrorReport(
   if let proverError = error as? TlaProverError {
     return getUnprovedReport(obligation, .failed, proverError.message)
   }
-  throw error
+  if let proofError = error as? TlaProofError {
+    onWarning(ObligationWarning(text: proofError.message, channel: .toolbox, locus: obligation.locus))
+    return getUnprovedReport(obligation, .failed, proofError.message)
+  }
+  return getUnprovedReport(obligation, .failed, String(describing: error))
 }
 
 func proveObligations(

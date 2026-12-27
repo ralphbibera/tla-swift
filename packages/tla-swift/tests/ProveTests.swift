@@ -23,6 +23,16 @@ final class ProveTests: XCTestCase {
     )
   }
 
+  func testPreparationBugIsReportedAsAFailedObligation() throws {
+    let input = try obligation(prover: "smt", timeLimitMs: 1000)
+    var warnings: [ObligationWarning] = []
+    let result = try getErrorReport(input.0, TlapmBugError()) { warnings.append($0) }
+    XCTAssertEqual(result.obligation.status, .failed)
+    XCTAssertEqual(result.obligation.reason, "Oops, this seems to be a bug in TLAPM.")
+    XCTAssertEqual(result.obligation.id, input.0.id)
+    XCTAssertEqual(warnings.count, 1)
+  }
+
   func testMissingSolverEndsUnsupported() async throws {
     let input = try obligation(prover: "z3", timeLimitMs: 1000)
     let path = ProcessInfo.processInfo.environment["PATH"]
