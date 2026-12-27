@@ -919,4 +919,69 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertEqual(specification.impliedTemporals.count, 1)
   }
 
+  func testParameterizedInstancePropertyStaysTemporal() throws {
+    let main = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE s
+      Init == s = 0
+      Next == s' = s + 1
+      Spec == Init /\\ [][Next]_s
+      Test(e) == TRUE
+      A == INSTANCE Abstract
+      Prop == A!Double(Test, s)
+      ====
+      """
+    let abstract = """
+      ---- MODULE Abstract ----
+      EXTENDS Naturals
+      VARIABLE s
+      Property(ns(_), a) == [](ns(a))
+      Double(ns(_), a) == Property(ns, a)
+      ====
+      """
+    let loader = ModuleLoader { name in
+      name == "M" ? main : name == "Abstract" ? abstract : StandardModules.read(name)
+    }
+    let specification = try Specification(
+      module: try loader.load("M"),
+      config: try Config.parse("SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE"))
+    XCTAssertEqual(specification.impliedTemporals.map(\.name), ["Prop"])
+    XCTAssertTrue(specification.invariants.isEmpty)
+  }
+
+  func testFairnessWarningUsesPropertySymbolOrigin() throws {
+    let main = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE b
+      Init == b = FALSE
+      Next == b' = TRUE
+      Spec == Init /\\ [][Next]_b /\\ WF_b(Next)
+      A == INSTANCE Abstract
+      Prop == A!Spec
+      ====
+      """
+    let abstract = """
+      ---- MODULE Abstract ----
+      EXTENDS Naturals
+      VARIABLE b
+      Init == b = FALSE
+      Next == b' = TRUE
+      Spec == Init /\\ [][Next]_b /\\ WF_b(Next)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M",
+      config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE",
+      options: CheckOptions(), reporter: reporter
+    ) { name in
+      name == "M" ? main : name == "Abstract" ? abstract : StandardModules.read(name)
+    }
+    XCTAssertEqual(result, 0, output)
+    XCTAssertFalse(output.contains("Implied-temporal checking is a tautology."), output)
+  }
+
 }

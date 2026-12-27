@@ -103,7 +103,8 @@ private func convertLive(
   let level = levels.getLevel(expression, context)
   let args = expression.arguments
 
-  if expression.operation == .apply, let symbol = expression.symbol, symbol.kind == .definition,
+  if expression.operation == .apply, let symbol = expression.symbol,
+    symbol.kind != .parameter, symbol.kind == .definition,
     case .lazy(let lazy) = spec.evaluator.lookup(symbol, context)
   {
     return try convertLive(lazy.expression, lazy.context, spec, depth + 1, levels)
@@ -211,7 +212,9 @@ private func convertLive(
     }
   }
 
-  if expression.operation == .apply, let symbol = expression.symbol {
+  if expression.operation == .apply, let symbol = expression.symbol,
+    symbol.kind != .parameter
+  {
     if case .symbol(let found) = spec.evaluator.lookup(symbol, context),
       let def = found.definition, def.builtin == nil, !def.isRecursive
     {

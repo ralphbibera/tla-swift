@@ -1027,6 +1027,23 @@ final class Specification {
     return expression.arguments.contains(where: containsUnprimedVariable)
   }
 
+  private func usesParameterApplication(_ expression: Expression, _ context: Context?) -> Bool {
+    if expression.operation == .apply, let symbol = expression.symbol, symbol.arity > 0 {
+      if symbol.kind == .parameter { return true }
+      if case .symbol(let found) = evaluator.lookup(symbol, context),
+        found !== symbol, found.definition != nil
+      {
+        return true
+      }
+    }
+    if expression.arguments.contains(where: { usesParameterApplication($0, context) }) { return true }
+    if expression.bounds.contains(where: {
+      $0.domain.map { usesParameterApplication($0, context) } ?? false
+    }) { return true }
+    if let other = expression.other, usesParameterApplication(other, context) { return true }
+    return false
+  }
+
   private func addProperty(
     _ name: String, _ expression: Expression, _ context: Context?,
     propertyName: String? = nil
@@ -1069,7 +1086,9 @@ final class Specification {
       let body = formula.arguments[0]
       if body.operation == .squareAction {
         impliedActions.append((name, Action(body, inner, nil)))
-      } else if getLevel(body, inner) <= .state, !callsPickSuccessor(body) {
+      } else if getLevel(body, inner) <= .state, !callsPickSuccessor(body),
+        !usesParameterApplication(body, inner)
+      {
         if body.operation == .apply, body.arguments.isEmpty, let symbol = body.symbol {
           name = symbol.name
         }
@@ -1165,7 +1184,9 @@ private func expressionSignature(_ expression: Expression) -> String {
   if !expression.parts.isEmpty {
     pieces.append("parts:" + expression.parts.map(\.name).joined(separator: ","))
   }
-  if let symbol = expression.symbol { pieces.append("symbol:\(symbol.name)") }
+  if let symbol = expression.symbol {
+    pieces.append("symbol:\(symbol.location.module).\(symbol.name):\(symbol.location.beginLine)")
+  }
   if !expression.fields.isEmpty { pieces.append("fields:" + expression.fields.joined(separator: ",")) }
   for argument in expression.arguments {
     pieces.append(expressionSignature(argument))
