@@ -36,6 +36,11 @@ private func tlcUsage() -> String {
 }
 
 
+private func readText(_ url: URL) -> String? {
+  guard let data = try? Data(contentsOf: url) else { return nil }
+  return String(decoding: data, as: UTF8.self)
+}
+
 private let maximumInteger: Int32 = 2_147_483_647
 private let maximumLong = Int64.max
 private let fingerprintPolynomialCount = 131
@@ -779,26 +784,26 @@ private func checkTLAFile(
     }
   }
 
-  guard let source = try? String(contentsOf: module, encoding: .utf8) else {
+  guard let source = readText(module) else {
     return reportFailure("Cannot read module \(module.path)", status: 150)
   }
   let configuration: String
   if let configPath = parsed.configPath {
     if configPath.hasSuffix(".tla") {
-      guard let embedded = try? String(contentsOfFile: configPath, encoding: .utf8) else {
+      guard let embedded = readText(URL(fileURLWithPath: configPath)) else {
         return ModelChecker.reportConfigReadError(configPath, reporter)
       }
       configuration = EmbeddedConfig.extract(source: embedded, name: base.lastPathComponent)
     } else {
       let name = configPath.hasSuffix(".cfg") ? configPath : configPath + ".cfg"
-      guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
+      guard let text = readText(URL(fileURLWithPath: name)) else {
         return ModelChecker.reportConfigReadError(name, reporter)
       }
       configuration = text
     }
   } else {
     let name = base.lastPathComponent + ".cfg"
-    guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
+    guard let text = readText(URL(fileURLWithPath: name)) else {
       return ModelChecker.reportConfigReadError(name, reporter)
     }
     configuration = text
@@ -812,7 +817,7 @@ private func checkTLAFile(
     reporter: reporter
   ) { name in
     if name == base.lastPathComponent { return source }
-    return try? String(contentsOf: directory.appendingPathComponent(name + ".tla"), encoding: .utf8)
+    return readText(directory.appendingPathComponent(name + ".tla"))
   }
 }
 

@@ -191,6 +191,17 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("The second argument of \\div is 0."), output)
   }
 
+  func testNonUTF8SourceDecodesLossily() {
+    let prefix = Array("---- MODULE M ----\nEXTENDS Integers\nVARIABLE x\n\\* ".utf8)
+    let suffix = Array("\nInit == x = 0\nNext == x' = x\n====\n".utf8)
+    let source = String(decoding: prefix + [0xFF] + suffix, as: UTF8.self)
+    let reporter = Reporter { _ in }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 0)
+  }
+
   func testConstraintExcludedSuccessorDoesNotInflateDepth() {
     let output = check(
       #"""

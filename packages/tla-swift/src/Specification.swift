@@ -100,7 +100,8 @@ final class Specification {
           throw ConfigError(Code.configWrongSubstitutionNumberOfArgs, symbol.name, name)
         }
       }
-      for name in entries.targets.keys where !candidates.contains(where: { $0.name == name }) {
+      for name in getHashtableOrder(Array(entries.targets.keys))
+      where !candidates.contains(where: { $0.name == name }) {
         throw ConfigError(Code.configIdDoesNotAppearInSpec, name)
       }
     }

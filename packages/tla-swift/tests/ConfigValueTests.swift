@@ -25,6 +25,49 @@ final class ConfigValueTests: XCTestCase {
     }
   }
 
+  func testLexicalErrorDoesNotHideEarlierSyntaxError() {
+    XCTAssertThrowsError(try Config.parse("I6IT Init\n\u{FFFD}")) {
+      let error = $0 as? ConfigError
+      XCTAssertEqual(error?.code, Code.cfgExpectedSymbol)
+      XCTAssertEqual(error?.parameters.first, "1")
+    }
+  }
+
+  func testLexicalErrorAfterValidTokensReports5007() {
+    XCTAssertThrowsError(try Config.parse("INIT Init\n\u{FFFD}")) {
+      let error = $0 as? ConfigError
+      XCTAssertEqual(error?.code, Code.cfgLexicalError)
+      XCTAssertTrue(error?.parameters.first?.contains("\\ufffd") == true)
+      XCTAssertTrue(error?.parameters.first?.contains("(65533)") == true)
+    }
+  }
+
+  func testLoneCarriageReturnCountsAsLineBreakInConfig() {
+    XCTAssertThrowsError(try Config.parse("INIT Init\rBAD")) {
+      let error = $0 as? ConfigError
+      XCTAssertEqual(error?.code, Code.cfgExpectedSymbol)
+      XCTAssertEqual(error?.parameters.first, "2")
+    }
+  }
+
+  func testMissingConfigIdentifierUsesHashtableOrder() throws {
+    let loader = ModuleLoader { name in
+      "---- MODULE \(name) ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\n====\n"
+    }
+    let config = try Config.parse(
+      """
+      CONSTANT CarsRight <- a
+      CONSTANT CarsLeft <- b
+      CONSTANT Bridge <- c
+      CONSTANT Positions <- d
+      """)
+    XCTAssertThrowsError(try Specification(module: loader.load("Root"), config: config)) {
+      let error = $0 as? ConfigError
+      XCTAssertEqual(error?.code, Code.configIdDoesNotAppearInSpec)
+      XCTAssertEqual(error?.parameters.first, "Positions")
+    }
+  }
+
   func testStringSubstitutionKeepsQuotes() throws {
     let config = try Config.parse("CONSTANT c <- \"a\"")
     XCTAssertEqual(config.overrides.first?.target, "\"a\"")

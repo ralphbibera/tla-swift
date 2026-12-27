@@ -107,10 +107,10 @@ struct Config {
       tokens: tokens, endLine: 1 + source.filter(\.isNewline).count)
     var config = Config()
     var assigned: Set<String> = []
-    while let token = reader.next() {
+    while let token = try reader.next() {
       let line = String(token.line)
       if singleKeywords.contains(token.text) {
-        guard let name = reader.next() else {
+        guard let name = try reader.next() else {
           throw ConfigError(Code.cfgMissingId, line, token.text)
         }
         guard assigned.insert(token.text).inserted else {
@@ -120,10 +120,10 @@ struct Config {
       } else if let keyword = listKeywords[token.text] {
         while let name = reader.peek, !isKeyword(name.text) {
           config.names[keyword, default: []].append(name.text)
-          _ = reader.next()
+          _ = try reader.next()
         }
       } else if token.text == "CHECK_DEADLOCK" {
-        guard let answer = reader.next() else {
+        guard let answer = try reader.next() else {
           throw ConfigError(Code.cfgMissingId, line, token.text)
         }
         guard ["TRUE", "FALSE"].contains(answer.text) else {
@@ -145,30 +145,30 @@ struct Config {
   }
 
   private mutating func parseConstant(_ reader: inout ConfigReader, keywordLine: String) throws {
-    var name = reader.next()!.text
-    while reader.takeIf("!") { name += "!" + (reader.next()?.text ?? "") }
+    var name = try reader.next()!.text
+    while try reader.takeIf("!") { name += "!" + (try reader.next()?.text ?? "") }
     func parseModule(after operation: String) throws -> String? {
-      guard reader.takeIf("[") else { return nil }
-      guard let module = reader.next() else {
+      guard try reader.takeIf("[") else { return nil }
+      guard let module = try reader.next() else {
         throw ConfigError(Code.cfgExpectId, reader.line, operation + "[")
       }
-      guard reader.takeIf("]") else { throw ConfigError(Code.cfgExpectedSymbol, reader.line, "]") }
+      guard try reader.takeIf("]") else { throw ConfigError(Code.cfgExpectedSymbol, reader.line, "]") }
       return module.text
     }
-    if reader.takeIf("<-") {
+    if try reader.takeIf("<-") {
       let module = try parseModule(after: "<-")
-      guard let target = reader.next() else {
+      guard let target = try reader.next() else {
         throw ConfigError(Code.cfgExpectId, reader.line, "<-" + (module == nil ? "" : "[mod]"))
       }
       overrides.append(Override(name: name, target: target.text, module: module))
       return
     }
     var arguments: [Value] = []
-    if reader.takeIf("(") {
-      repeat { arguments.append(try parseValue(&reader)) } while reader.takeIf(",")
-      guard reader.takeIf(")") else { throw ConfigError(Code.cfgGeneral, keywordLine) }
+    if try reader.takeIf("(") {
+      repeat { arguments.append(try parseValue(&reader)) } while try reader.takeIf(",")
+      guard try reader.takeIf(")") else { throw ConfigError(Code.cfgGeneral, keywordLine) }
     }
-    guard reader.takeIf("=") else {
+    guard try reader.takeIf("=") else {
       throw ConfigError(Code.cfgExpectedSymbol, reader.line, "= or <-")
     }
     let module = try parseModule(after: "=")
@@ -178,7 +178,7 @@ struct Config {
   }
 
   private func parseValue(_ reader: inout ConfigReader) throws -> Value {
-    guard let token = reader.next() else {
+    guard let token = try reader.next() else {
       throw ConfigError(Code.cfgExpectedSymbol, reader.line, "a value")
     }
     switch token.kind {
@@ -204,9 +204,9 @@ struct Config {
     if token.text == "TRUE" || token.text == "FALSE" { return .bool(token.text == "TRUE") }
     if token.text == "{" {
       var elements: [Value] = []
-      if reader.takeIf("}") { return .emptySet }
-      repeat { elements.append(try parseValue(&reader)) } while reader.takeIf(",")
-      guard reader.takeIf("}") else { throw ConfigError(Code.cfgExpectedSymbol, reader.line, "}") }
+      if try reader.takeIf("}") { return .emptySet }
+      repeat { elements.append(try parseValue(&reader)) } while try reader.takeIf(",")
+      guard try reader.takeIf("}") else { throw ConfigError(Code.cfgExpectedSymbol, reader.line, "}") }
       let set = EnumeratedSet(elements, isNormalized: false)
       do {
         try set.normalize()
@@ -270,7 +270,7 @@ struct Config {
 }
 
 private struct ConfigToken {
-  enum Kind { case identifier, number, string, symbol, moduleEnd, endOfFile }
+  enum Kind { case identifier, number, string, symbol, moduleEnd, endOfFile, error }
   let kind: Kind
   let text: String
   let line: Int
@@ -288,13 +288,17 @@ private struct ConfigReader {
 
   var line: String { String(peek?.line ?? endLine) }
 
-  mutating func next() -> ConfigToken? {
-    defer { index += 1 }
-    return peek
+  mutating func next() throws -> ConfigToken? {
+    guard let token = peek else { return nil }
+    if token.kind == .error { throw ConfigError(Code.cfgLexicalError, token.text) }
+    index += 1
+    return token
   }
 
-  mutating func takeIf(_ text: String) -> Bool {
-    guard peek?.text == text, peek?.kind != .string else { return false }
+  mutating func takeIf(_ text: String) throws -> Bool {
+    guard let token = peek else { return false }
+    if token.kind == .error { throw ConfigError(Code.cfgLexicalError, token.text) }
+    guard token.text == text, token.kind != .string else { return false }
     index += 1
     return true
   }
@@ -309,12 +313,42 @@ private struct ConfigTokenizer {
   private var tokens: [ConfigToken] = []
 
   static func tokenize(_ source: String) throws -> [ConfigToken] {
-    var tokenizer = ConfigTokenizer(Array(source.replacingLineEndings()))
-    try tokenizer.run()
-    return tokenizer.tokens
+    let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    var tokenizer = ConfigTokenizer(Array(normalized))
+    return tokenizer.run()
   }
 
   private init(_ characters: [Character]) { self.characters = characters }
+
+  private static func escape(_ text: String) -> String {
+    var result = ""
+    for character in text {
+      switch character {
+      case "\u{08}": result += "\\b"
+      case "\t": result += "\\t"
+      case "\n": result += "\\n"
+      case "\u{0C}": result += "\\f"
+      case "\r": result += "\\r"
+      case "\"": result += "\\\""
+      case "'": result += "\\'"
+      case "\\": result += "\\\\"
+      default:
+        let code = character.utf16.first ?? 0
+        if code < 0x20 || code == 0x7F || code > 0x7F {
+          result += code == 0 ? "" : String(format: "\\u%04x", code)
+        } else {
+          result.append(character)
+        }
+      }
+    }
+    return result
+  }
+
+  private mutating func fail(_ message: String, line: Int, column: Int) -> [ConfigToken] {
+    tokens.append(ConfigToken(kind: .error, text: message, line: line, column: column))
+    return tokens
+  }
 
   private func peek(_ offset: Int = 0) -> Character? {
     index + offset < characters.count ? characters[index + offset] : nil
@@ -336,7 +370,7 @@ private struct ConfigTokenizer {
         kind: kind, text: String(characters[startIndex..<index]), line: line, column: column))
   }
 
-  private mutating func run() throws {
+  private mutating func run() -> [ConfigToken] {
     while index < characters.count {
       let character = characters[index]
       if character == " " || character == "\t" || character == "\r" || character == "\n" {
@@ -350,9 +384,9 @@ private struct ConfigTokenizer {
         while depth > 0 {
           if index >= characters.count {
             let eofLine = characters.filter { $0 == "\n" }.count + 2
-            throw ConfigError(
-              Code.cfgLexicalError,
-              "Lexical error at line \(eofLine), column 0.  Encountered: <EOF> after : \"\"")
+            return fail(
+              "Lexical error at line \(eofLine), column 0.  Encountered: <EOF> after : \"\"",
+              line: eofLine, column: 0)
           }
           if peek() == "(", peek(1) == "*" {
             depth += 1
@@ -383,9 +417,9 @@ private struct ConfigTokenizer {
         while true {
           guard let current = peek(), current != "\n" else {
             let after = "\\" + raw
-            throw ConfigError(
-              Code.cfgLexicalError,
-              "Lexical error at line \(startLine), column \(column).  Encountered: \"\\n\" (10), after : \"\(after)\"")
+            return fail(
+              "Lexical error at line \(startLine), column \(column).  Encountered: \"\\n\" (10), after : \"\(Self.escape(after))\"",
+              line: startLine, column: column)
           }
           if current == "\"" {
             raw += "\""
@@ -458,12 +492,13 @@ private struct ConfigTokenizer {
         emit(.symbol, from: start, line: startLine, column: startColumn)
         continue
       }
-      let code = character.asciiValue.map(String.init) ?? ""
-      throw ConfigError(
-        Code.cfgLexicalError,
-        "Lexical error at line \(line), column \(column).  Encountered: \"\(character)\" (\(code)), after : \"\"")
+      let code = character.utf16.first ?? 0
+      return fail(
+        "Lexical error at line \(line), column \(column).  Encountered: \"\(Self.escape(String(character)))\" (\(code)), after : \"\"",
+        line: line, column: column)
     }
     tokens.append(ConfigToken(kind: .endOfFile, text: "", line: line, column: column))
+    return tokens
   }
 }
 
