@@ -232,9 +232,7 @@ struct Config {
     var config = ""
     for line in source.replacingLineEndings().split(separator: "\n", omittingEmptySubsequences: false) {
       let text = String(line)
-      if !config.isEmpty && text.hasPrefix("===="),
-        text.allSatisfy({ $0 == "=" || $0 == " " || $0 == "\t" })
-      { break }
+      if !config.isEmpty && text.hasPrefix("====") { break }
       if config.isEmpty && matchesConfigMarker(text, name: name) {
         config = " "
         continue
