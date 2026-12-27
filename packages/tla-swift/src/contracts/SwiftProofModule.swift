@@ -119,6 +119,12 @@ public enum SwiftProofModule {
     }
 
     var definitions: [ProofDefinition] = []
+    for definition in contract.definitions {
+      let name =
+        definition.split(separator: " ").dropFirst().first?.split(separator: "(").first.map(
+          String.init) ?? "SwiftLoop"
+      definitions.append(ProofDefinition(name: name, text: definition))
+    }
     let texts =
       variables.map(\.domain) + variables.map(\.initial) + actions.map(\.text)
       + invariantDefinitions.map(\.text)

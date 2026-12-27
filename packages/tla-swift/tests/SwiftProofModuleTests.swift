@@ -421,4 +421,30 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("clear == maybe' = Null"), module)
     XCTAssertTrue(module.contains("hasValue == (maybe /= Null)"), module)
   }
+
+  func testForInLoopDefinitionIsIncluded() throws {
+    let source = """
+      var items: [Int] = []
+      var total: Int = 0
+
+      func add(item: Int) {
+        if item <= 0 { return }
+        items.append(item)
+      }
+
+      func sum() {
+        total = 0
+        for item in items {
+          total += item
+        }
+      }
+
+      func isTotalPositive() -> Bool { return total >= 0 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "loops")
+    XCTAssertTrue(module.contains("RECURSIVE SwiftLoop1"), module)
+    XCTAssertTrue(
+      module.contains("sum == UNCHANGED items /\\ total' = SwiftLoop1(1, items, 0).total"),
+      module)
+  }
 }

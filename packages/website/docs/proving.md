@@ -210,7 +210,7 @@ func isStarted() -> Bool { return x >= 0 }
 - An exported function that returns a boolean, takes no parameters and changes no state is an invariant. A file without one proves only that each variable keeps its type.
 - The file needs state. Without any, the run stops with `tla-swift finds no state to prove: declare the state with a top-level var`.
 - State variables of `Int`, `Bool`, `String`, an enum, a struct, a tuple, an array, a set or a dictionary get their TLA+ domain: `Int`, `BOOLEAN`, `STRING`, the set of enum cases, a record of field domains, a Cartesian product, `Seq`, `SUBSET`, and a function type.
-- An optional state variable is refused: Swift's `nil` has no TLA+ value the proof can use.
+- An optional state variable gets its inner domain plus `Null`, a nil value the module defines.
 - A `for` loop with literal integer bounds is unrolled. A loop whose bounds change with the state is refused, as is a function that throws.
 - `number`/`Int` means the unbounded integers. The proof doesn't cover fractions. Swift stops the program on overflow, so the proof does not show that the program itself never traps; it only proves the invariants hold for every integer value.
 - The proof uses the exported functions as actions and invariants; a Boolean function tagged as a temporal property is not proved by `tla tlapm` yet and stops the run.
