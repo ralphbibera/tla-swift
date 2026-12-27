@@ -67,7 +67,7 @@ private final class Solver {
   private let solution: State
   private let emit: (State) throws -> Bool
   private let generator: SuccessorGenerator?
-  private var countedFormulas: [Expression] = []
+  @exclusivity(unchecked) private var countedFormulas: [Expression] = []
 
   init(
     _ evaluator: Evaluator, _ mode: Mode, _ current: State?, _ solution: State,
@@ -510,7 +510,7 @@ private final class Solver {
       let kept = generator!.kept
       let elements = try domain.enumerateNormalized()
       guard !elements.isEmpty else { return true }
-      let chosen = try CheckSession.current.randomization.someRandomElement(domain)
+      let chosen = try evaluator.session.randomization.someRandomElement(domain)
       var start = 0
       if let chosen {
         for (index, element) in elements.enumerated()
@@ -518,6 +518,7 @@ private final class Solver {
           start = index
           break
         }
+
       }
       for offset in 0..<elements.count {
         let element = elements[(start + offset) % elements.count]

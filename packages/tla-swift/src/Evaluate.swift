@@ -11,7 +11,13 @@ extension Expression {
 
 /// Evaluates expressions the way TLC's `Tool` does.
 final class Evaluator {
-  private var stackStart: UInt?
+  let session: CheckSession
+  @exclusivity(unchecked) private var stackStart: UInt?
+
+  init(session: CheckSession? = nil) {
+    self.session = session ?? CheckSession.current
+  }
+
   private func hasStackRoom() -> Bool {
     if stackStart == nil { stackStart = LargeStackThread.startAddress }
     guard let start = stackStart else { return true }
@@ -186,8 +192,8 @@ final class Evaluator {
     }
   }
 
-  private let fastFrame = FastFrame()
-  private var isVerifyingFastPath = false
+  @exclusivity(unchecked) private let fastFrame = FastFrame()
+  @exclusivity(unchecked) private var isVerifyingFastPath = false
 
   private func fastProgram(for expression: Expression) -> FastProgram? {
     switch expression.fast {
@@ -209,7 +215,6 @@ final class Evaluator {
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
     _ control: Control
   ) throws -> Value {
-    let session = CheckSession.current
     let previousState = session.evalState
     session.evalState = state
     defer { session.evalState = previousState }
@@ -227,7 +232,7 @@ final class Evaluator {
     if context == nil, coverage == nil, !isTracing, !isVerifyingFastPath,
       let program = fastProgram(for: expression)
     {
-      if CheckSession.current.verifyFastPath {
+      if session.verifyFastPath {
         isVerifyingFastPath = true
         let expected: Value
         do {
@@ -349,7 +354,6 @@ final class Evaluator {
 
 
   private func evaluateTrace() throws -> Value {
-    let session = CheckSession.current
     if let prefix = tracePrefix, let variables = traceVariables {
       let values = prefix.map { item in
         Value.record(
@@ -430,7 +434,7 @@ final class Evaluator {
       let evaluator = self
       let capturedState = state
       _ = next
-      CheckSession.current.pendingDeferred = { chosen in
+      session.pendingDeferred = { chosen in
         _ = try evaluator.evaluate(argument, context, capturedState, chosen, control)
       }
     }
@@ -448,9 +452,9 @@ final class Evaluator {
       }
       let closure = try evaluate(expression.arguments[1], context, state, next, control)
       let key = expression.location.description + "\u{1F}" + closure.printed
-      if let cached = CheckSession.current.tlcCache[key] { return cached }
+      if let cached = session.tlcCache[key] { return cached }
       let value = try evaluate(expression.arguments[0], context, state, next, control)
-      CheckSession.current.tlcCache[key] = value
+      session.tlcCache[key] = value
       return value
     } catch let error as EvaluationError where error.code != Code.moduleValueJavaMethodOverride {
       throw overriddenError(method, error)
@@ -974,8 +978,7 @@ final class Evaluator {
       if case .union(let pair) = result { pair.source = expression.location }
       return result
     case .prime:
-      let session = CheckSession.current
-      let savedLevel = session.level
+        let savedLevel = session.level
       session.level = savedLevel + 1
       defer { session.level = savedLevel }
       return try evaluate(arguments[0], context, next, nil, control.priming)

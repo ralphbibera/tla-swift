@@ -1,9 +1,8 @@
 import Foundation
 
 final class EnumeratedSet {
-  private(set) var elements: [Value]
-  private(set) var isNormalized: Bool
-  private let lock = NSRecursiveLock()
+  @exclusivity(unchecked) private(set) var elements: [Value]
+  @exclusivity(unchecked) private(set) var isNormalized: Bool
 
   init(_ elements: [Value], isNormalized: Bool) {
     self.elements = elements
@@ -11,8 +10,6 @@ final class EnumeratedSet {
   }
 
   func normalize() throws {
-    lock.lock()
-    defer { lock.unlock() }
     guard !isNormalized else { return }
     elements = try Self.sort(elements)
     isNormalized = true

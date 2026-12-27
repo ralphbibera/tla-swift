@@ -7,10 +7,9 @@ final class TupleValue {
 }
 
 final class RecordValue {
-  private(set) var names: [InternedString]
-  private(set) var values: [Value]
-  private(set) var isNormalized: Bool
-  private let lock = NSRecursiveLock()
+  @exclusivity(unchecked) private(set) var names: [InternedString]
+  @exclusivity(unchecked) private(set) var values: [Value]
+  @exclusivity(unchecked) private(set) var isNormalized: Bool
 
   init(names: [InternedString], values: [Value], isNormalized: Bool) {
     self.names = names
@@ -19,8 +18,6 @@ final class RecordValue {
   }
 
   func normalize() {
-    lock.lock()
-    defer { lock.unlock() }
     guard !isNormalized else { return }
     let order = names.indices.sorted { names[$0].compare(names[$1]) < 0 }
     names = order.map { names[$0] }
@@ -36,10 +33,9 @@ final class RecordValue {
 final class FunctionValue {
   /// The domain when it is an interval, in which case `domain` is empty.
   let interval: Interval?
-  private(set) var domain: [Value]
-  private(set) var values: [Value]
-  private(set) var isNormalized: Bool
-  private let lock = NSRecursiveLock()
+  @exclusivity(unchecked) private(set) var domain: [Value]
+  @exclusivity(unchecked) private(set) var values: [Value]
+  @exclusivity(unchecked) private(set) var isNormalized: Bool
 
   init(interval: Interval, values: [Value]) {
     self.interval = interval
@@ -66,8 +62,6 @@ final class FunctionValue {
   }
 
   func normalize() throws {
-    lock.lock()
-    defer { lock.unlock() }
     guard !isNormalized else { return }
     var keys: [Value] = []
     var items: [Value] = []
@@ -134,15 +128,10 @@ final class LambdaFunction {
   let closure: Closure
   let location: Location?
   private(set) var updates: [Update] = []
-  private let convertedLock: NSRecursiveLock = {
-    let lock = NSRecursiveLock()
-    return lock
-  }()
-  private var storedConverted: FunctionValue?
+  @exclusivity(unchecked) private var storedConverted: FunctionValue?
   var converted: FunctionValue? {
-    convertedLock.lock()
-    defer { convertedLock.unlock() }
-    return storedConverted
+    get { storedConverted }
+    set { storedConverted = newValue }
   }
   /// The context of the body, which for a recursive function also binds its own name.
   private(set) var context: Context?

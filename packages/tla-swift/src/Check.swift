@@ -68,23 +68,24 @@ final class Checker {
   private let reporter: Reporter
   private let makeWorkerSpecification: (() throws -> Specification)?
   private(set) var isAbortedForSequential = false
-  private var seen: [UInt64: Int] = [:]
-  private var entries: [Entry] = []
-  private var transitions: [[LiveStep]] = []
+  @exclusivity(unchecked) private var seen: [UInt64: Int] = [:]
+  @exclusivity(unchecked) private var entries: [Entry] = []
+  @exclusivity(unchecked) private var transitions: [[LiveStep]] = []
   private let specName: String?
   private var liveChecker: Liveness?
   private var newLiveChecker: LiveLivenessChecker?
-  private var position = 0
-  private var generatedCount = 0
+  @exclusivity(unchecked) private var position = 0
+  @exclusivity(unchecked) private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var continuedViolation: Int?
   private var possibleCounts: [Int] = []
   private var postconditionEvaluated = false
-  private var level = 1
+  @exclusivity(unchecked) private var level = 1
   private var initialCount = 0
   private var stateWriter: StateWriter?
   private var lastTrace: [(State, Action?)] = []
   private let coverage: Coverage?
+  private let checkSession: CheckSession
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
 
   init(
@@ -92,11 +93,12 @@ final class Checker {
     specName: String? = nil, makeWorkerSpecification: (() throws -> Specification)? = nil
   ) {
     self.specName = specName
+    checkSession = CheckSession.current
     self.specification = specification
     evaluator = specification.evaluator
     self.options = options
     self.reporter = reporter
-    CheckSession.current.fingerprintState = { state in
+    checkSession.fingerprintState = { state in
       try specification.fingerprint(of: state, polynomialIndex: options.fingerprintPolynomial)
     }
     self.makeWorkerSpecification = makeWorkerSpecification
@@ -260,7 +262,7 @@ final class Checker {
   }
 
   func fields(_ state: State) -> [(String, Value)] {
-    CheckSession.current.traceBuilds += 1
+    checkSession.traceBuilds += 1
     return specification.module.variables.compactMap { variable in
       state[variable].map { (variable.name, $0) }
     }
@@ -277,7 +279,7 @@ final class Checker {
   }
 
   private func syncSession() {
-    let session = CheckSession.current
+    let session = checkSession
     session.generated = generatedCount
     session.distinct = seen.count
     session.queue = max(0, entries.count - position)
@@ -303,7 +305,7 @@ final class Checker {
         version: .master)
     }
     defer { try? stateWriter?.close() }
-    let session = CheckSession.current
+    let session = checkSession
     session.variableNames = specification.module.variables.map(\.name)
     session.registers = [:]
     session.namedRegisters = [:]
@@ -397,7 +399,7 @@ final class Checker {
           for (offset, index) in range.enumerated() {
             try mergeSuccessors(index, plans[offset], live: live)
             syncSession()
-            if CheckSession.current.shouldStop { return }
+            if checkSession.shouldStop { return }
           }
         }
       } else {
@@ -452,7 +454,7 @@ final class Checker {
             }
           }
           syncSession()
-          if CheckSession.current.shouldStop { break }
+          if checkSession.shouldStop { break }
         }
       }
       if let live, checking {
@@ -586,18 +588,18 @@ final class Checker {
     if postconditionEvaluated { return nil }
     postconditionEvaluated = true
     let savedLevel = evaluator.traceLevel
-    let savedSessionLevel = CheckSession.current.level
+    let savedSessionLevel = checkSession.level
     evaluator.traceLevel = 0
-    CheckSession.current.level = 0
+    checkSession.level = 0
     defer {
       evaluator.traceLevel = savedLevel
-      CheckSession.current.level = savedSessionLevel
+      checkSession.level = savedSessionLevel
     }
-    CheckSession.current.stats = TLCStats(
+    checkSession.stats = TLCStats(
       generated: generatedCount, distinct: seen.count,
       initial: entries.filter { $0.predecessor == nil }.count, diameter: level,
       queue: max(0, entries.count - position))
-    CheckSession.current.tlcLevel = 0
+    checkSession.tlcLevel = 0
     if !specification.possibleChecks.isEmpty {
       let names = specification.possibleChecks.map { InternedString.get($0.name) }
       var values: [Value] = []
@@ -608,7 +610,7 @@ final class Checker {
         }
         values.append(.integer(count))
       }
-      CheckSession.current.namedRegisters["s:_possible"] = .record(
+      checkSession.namedRegisters["s:_possible"] = .record(
         RecordValue(names: names, values: values, isNormalized: false))
     }
     if let missing = specification.missingPostconditions.first {
@@ -616,7 +618,7 @@ final class Checker {
         "Could not find operator: \(missing.operator) in module: \(missing.module)")
       return 255
     }
-    let session = CheckSession.current
+    let session = checkSession
     syncSession()
     if !lastTrace.isEmpty {
       session.counterexampleRecord = counterexampleRecordValue()
@@ -847,7 +849,7 @@ final class Checker {
   }
 
   private func forEachPendingLevel(_ body: (Range<Int>) throws -> Void) rethrows {
-    while position < entries.count && !CheckSession.current.shouldStop {
+    while position < entries.count && !checkSession.shouldStop {
       let start = position
       let startLevel = entries[start].level
       var end = start + 1
@@ -922,8 +924,8 @@ final class Checker {
   }
 
   private func addInitialState(_ state: State, forcesChecks: Bool) throws {
-    CheckSession.current.level = 1
-    CheckSession.current.traceView = TraceView(checker: self, base: nil, pending: state)
+    checkSession.level = 1
+    checkSession.traceView = TraceView(checker: self, base: nil, pending: state)
     guard state.isComplete else {
       reporter.error(
         Code.initialState, ["current state is not a legal state", describe(state)])
@@ -965,9 +967,9 @@ final class Checker {
         throw Stop(code: error.code)
       }
     }
-    let previousLevel = CheckSession.current.tlcLevel
-    CheckSession.current.tlcLevel = 1
-    defer { CheckSession.current.tlcLevel = previousLevel }
+    let previousLevel = checkSession.tlcLevel
+    checkSession.tlcLevel = 1
+    defer { checkSession.tlcLevel = previousLevel }
     for (name, action) in specification.invariants where try !holds(action, state) {
       reporter.error(Code.invariantViolatedInitial, [name, describe(state)])
       writeTraceExports([(state, nil)])
@@ -1128,8 +1130,8 @@ final class Checker {
     _ index: Int, isRepeat: Bool, _ track: @escaping ((State, Action)?) -> Void
   ) throws {
     let current = entries[index]
-    CheckSession.current.level = current.level
-    CheckSession.current.traceView = TraceView(checker: self, base: index, pending: nil)
+    checkSession.level = current.level
+    checkSession.traceView = TraceView(checker: self, base: index, pending: nil)
     syncSession()
     var hasSuccessor = false
     for action in specification.actions {
@@ -1163,14 +1165,14 @@ final class Checker {
   }
 
   private func check(_ state: State, _ action: Action, from index: Int, _ current: Entry) throws {
-    CheckSession.current.level = current.level
-    CheckSession.current.traceView = TraceView(checker: self, base: index, pending: state)
+    checkSession.level = current.level
+    checkSession.traceView = TraceView(checker: self, base: index, pending: state)
     var isUnseen = true
     var excludedConstraints: [String] = []
-    CheckSession.current.level = current.level + 1
+    checkSession.level = current.level + 1
     let inModel = try evaluator.withOwnTrace {
       var model = try isInModel(state, level: current.level + 1)
-      CheckSession.current.level = current.level
+      checkSession.level = current.level
       if !model && options.dumpDotConstrained {
         for definition in specification.constraints
         where try !holds(Action(definition.body, nil, definition), state) {
@@ -1254,16 +1256,16 @@ final class Checker {
     }
     syncSession()
     if isUnseen {
-      let previousLevel = CheckSession.current.tlcLevel
-      CheckSession.current.tlcLevel = Int32(current.level + 1)
-      defer { CheckSession.current.tlcLevel = previousLevel }
-      CheckSession.current.level = current.level + 1
-      CheckSession.current.traceView = TraceView(checker: self, base: index, pending: state)
+      let previousLevel = checkSession.tlcLevel
+      checkSession.tlcLevel = Int32(current.level + 1)
+      defer { checkSession.tlcLevel = previousLevel }
+      checkSession.level = current.level + 1
+      checkSession.traceView = TraceView(checker: self, base: index, pending: state)
       try check(
         specification.invariants, state, nil, action, from: index,
         violation: Code.invariantViolatedBehavior, failure: Code.invariantEvaluationFailed)
-      CheckSession.current.level = current.level
-      CheckSession.current.traceView = TraceView(checker: self, base: index, pending: nil)
+      checkSession.level = current.level
+      checkSession.traceView = TraceView(checker: self, base: index, pending: nil)
     }
     try check(
       specification.impliedActions, current.state, state, action, from: index,
@@ -1655,16 +1657,16 @@ final class Checker {
       let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let next = number + 1 < steps.count ? steps[number + 1].0 : step.0
       let savedLevel = evaluator.traceLevel
-      let savedSessionLevel = CheckSession.current.level
+      let savedSessionLevel = checkSession.level
       let savedPrefix = evaluator.tracePrefix
       let savedVariables = evaluator.traceVariables
       evaluator.traceLevel = number + 1
-      CheckSession.current.level = number + 1
+      checkSession.level = number + 1
       evaluator.tracePrefix = steps.prefix(number + 1).map(\.0)
       evaluator.traceVariables = specification.module.variables
       defer {
         evaluator.traceLevel = savedLevel
-        CheckSession.current.level = savedSessionLevel
+        checkSession.level = savedSessionLevel
         evaluator.tracePrefix = savedPrefix
         evaluator.traceVariables = savedVariables
       }

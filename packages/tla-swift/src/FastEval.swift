@@ -3,10 +3,10 @@ import Foundation
 struct FastFallback: Error {}
 
 final class FastFrame {
-  var state: State?
-  var next: State?
-  var control: Control = []
-  var slots: [Value] = []
+  @exclusivity(unchecked) var state: State?
+  @exclusivity(unchecked) var next: State?
+  @exclusivity(unchecked) var control: Control = []
+  @exclusivity(unchecked) var slots: [Value] = []
 }
 
 class FastNode {
