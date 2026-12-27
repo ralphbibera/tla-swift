@@ -148,4 +148,18 @@ final class SanyXmlTests: XCTestCase {
     XCTAssertTrue(output?.stdout.hasPrefix("<?xml version=\"1.0\"") == true)
     XCTAssertTrue(output?.stdout.contains("<RootModule>Probe</RootModule>") == true)
   }
+
+  func testExportsOtherLeavesIn174() throws {
+    let source = """
+      ---- MODULE Other ----
+      A == CASE TRUE -> 1 [] OTHER -> 2
+      Op == <<{1 + 2}>>
+      ====
+      """
+    let xml = try exportSanyXml(
+      generate(source, version: .v174),
+      options: XmlExportOptions(
+        version: .v174, isRestricted: false, isUncommented: false, isTerse: false))
+    XCTAssertEqual(xml.components(separatedBy: "<StringNode>$Other</StringNode>").count - 1, 2)
+  }
 }

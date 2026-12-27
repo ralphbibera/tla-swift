@@ -822,8 +822,10 @@ private struct XmlExporter {
           + [xmlUnsupportedKindFrame])
     }
     if let last = node.operands.last, node.operator.name == "$Case", node.operands.count > 1,
-      case .expr(.opAppl(let lastAppl))? = last, lastAppl.operator.name == "$Pair",
-      lastAppl.operands.first == nil
+      let lastOperand = last,
+      case .expr(.opAppl(let lastAppl)) = lastOperand,
+      lastAppl.operator.name == "$Pair",
+      let firstOperand = lastAppl.operands.first, firstOperand == nil
     {
       isOtherBugSet = true
     }
