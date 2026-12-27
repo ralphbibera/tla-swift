@@ -553,7 +553,8 @@ private func isClosedLevel(_ node: LevelNode) -> Bool {
 }
 
 private func setSectionAppliedParams(_ members: [OpDefNode]) {
-  let allParams = members.flatMap { Array($0.allParams) }
+  var allParams = Set<SymbolNode>()
+  for member in members { allParams.formUnion(member.allParams) }
   for definition in members {
     guard let body = definition.body else { continue }
     if isClosedExpr(body) {
@@ -561,7 +562,11 @@ private func setSectionAppliedParams(_ members: [OpDefNode]) {
       definition.appliedParams = bodyFields.appliedParams ?? bodyFields.levelParams
     } else {
       let params = (definition.params ?? []).map(SymbolNode.formalParam)
-      definition.appliedParams = Set(params + allParams)
+      if params.isEmpty {
+        definition.appliedParams = allParams
+      } else {
+        definition.appliedParams = allParams.union(params)
+      }
     }
   }
 }
