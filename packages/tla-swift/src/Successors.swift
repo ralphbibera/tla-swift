@@ -28,8 +28,25 @@ extension Evaluator {
     _ action: Expression, _ context: Context?, _ state: State?, pending: PendingFormula? = nil
   ) throws -> Bool {
     let count = state?.values.count ?? 0
-    return try !Solver(self, .enabled, state, State(count: count)) { _ in false }
-      .solve(action, context, pending)
+    do {
+      return try !Solver(self, .enabled, state, State(count: count)) { _ in false }
+        .solve(action, context, pending)
+    } catch let error as EvaluationError
+      where error.code == Code.configUndefinedOrNoOperator && state?.isComplete == true
+        && !(error.parameters?.first.map { referencesName(action, $0) } ?? true)
+    {
+      return try !Solver(self, .enabled, state, state!.copy()) { _ in false }
+        .solve(action, context, pending)
+    }
+  }
+
+  private func referencesName(_ expression: Expression, _ name: String) -> Bool {
+    if expression.text == name || expression.symbol?.name == name
+      || expression.parts.contains(where: { $0.name == name })
+    {
+      return true
+    }
+    return expression.arguments.contains { referencesName($0, name) }
   }
 
   func forEachInitialState(

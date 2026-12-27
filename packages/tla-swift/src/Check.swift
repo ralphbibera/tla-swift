@@ -1169,8 +1169,7 @@ final class Checker {
             reporter.error(Code.initialState, ["", describe(state)])
             reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
             level = 1
-            reportSummary()
-            throw Stop(code: 255)
+            throw Stop(code: evaluation.code)
           }
         }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
