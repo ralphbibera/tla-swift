@@ -370,6 +370,7 @@ final class Simulator {
           }
           reportProgress()
           reportSummary()
+          reportProgress()
           return SimulationResult(
             errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
         }
@@ -438,6 +439,7 @@ final class Simulator {
       return SimulationResult(
         errorCode: possible, statistics: statistics, trace: visibleTrace(lastTrace))
     }
+    reportProgress()
     reportProgress()
     reportSummary()
     return SimulationResult(
@@ -579,11 +581,6 @@ final class Simulator {
         if initials.count == SetBound.value { throw TooManyPossibleStatesError() }
         self.statistics.generatedStates += 1
         CheckSession.current.generated = self.statistics.generatedStates
-        if !self.reportedInitProgress {
-          self.reporter.report(
-            Code.computingInitProgress, .none, [String(self.statistics.generatedStates)])
-          self.reportedInitProgress = true
-        }
         guard state.isComplete else {
           failure = SimulationFailure(
             code: Code.stateNotCompletelySpecifiedInitial,
