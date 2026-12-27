@@ -2512,7 +2512,9 @@ public enum ModelChecker {
     module name: String, config: String, options: CheckOptions, reporter: Reporter,
     readModule: @escaping (String) -> String?
   ) -> Int32 {
+    let savedSetBound = SetBound.value
     if let bound = options.maxSetSize { SetBound.value = Int(bound) }
+    defer { SetBound.value = savedSetBound }
     let session = CheckSession(
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
     session.userFile = options.userFile

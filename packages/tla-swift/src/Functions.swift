@@ -435,12 +435,8 @@ final class LambdaFunction {
         throw EvaluationError("The domains of formal parameters must be enumerable.")
       }
       func domainElements(_ domain: Value) throws -> [Value] {
-        switch domain {
-        case .set, .difference, .union, .intersection, .filtered, .interval:
-          return try domain.enumerateNormalized()
-        default:
-          return try EnumeratedSet.sort(StreamedElements.collect(domain))
-        }
+        if case .difference = domain { return try domain.enumerateNormalized() }
+        return try EnumeratedSet.sort(StreamedElements.collect(domain))
       }
       if parameterCount == 1 {
         let arguments = try domainElements(domains[0])
