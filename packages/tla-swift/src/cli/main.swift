@@ -643,9 +643,9 @@ private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporte
   }
 }
 
-private func reportFailure(_ message: String) -> Int32 {
+private func reportFailure(_ message: String, status: Int32 = 255) -> Int32 {
   FileHandle.standardError.write(Data("Error: \(message)\n".utf8))
-  return 255
+  return status
 }
 
 private func expandInputPaths(_ inputs: [String]) -> [String] {
@@ -690,15 +690,137 @@ private func githubFailureAnnotation(path: String, status: Int32) -> String {
   return "::error file=\(file),title=tla-swift::\(githubEscapeData("tla-swift stops with exit status \(status). The job log has its output."))"
 }
 
-private func checkSwiftFiles(
-  _ paths: [String], options: CheckOptions, parsed: ParsedCommandLine
+private func checkTLAFile(
+  _ spec: String, parsed: ParsedCommandLine, reporter: Reporter, startSeconds: Int
+) -> Int32 {
+  let module = URL(fileURLWithPath: spec)
+  let base = module.deletingPathExtension()
+  var options = parsed.options
+  let specStem = base.lastPathComponent
+  let isTraceSpecGenerated =
+    parsed.traceSpecForced
+    || (!parsed.traceSpecDisabled && !parsed.isTool && !parsed.isContinued
+      && !specStem.contains("_TTrace"))
+  if isTraceSpecGenerated {
+    let defaultModule = "\(specStem)_TTrace_\(startSeconds)"
+    let moduleName: String
+    let directory: String
+    if let output = parsed.traceSpecOutput {
+      if output.lowercased().hasSuffix(".tla") {
+        let name = (output as NSString).lastPathComponent
+        let parent = (output as NSString).deletingLastPathComponent
+        directory = parent
+        moduleName = String(name.dropLast(4))
+      } else {
+        directory = output
+        moduleName = defaultModule
+      }
+    } else {
+      directory = base.deletingLastPathComponent().path
+      moduleName = defaultModule
+    }
+    let specPath =
+      directory.isEmpty || directory == "."
+      ? "\(moduleName).tla" : "\(directory)/\(moduleName).tla"
+    let display: String
+    if let output = parsed.traceSpecOutput {
+      display = output.contains("/") ? specPath : "./" + specPath
+    } else {
+      display = directory.isEmpty || directory == "."
+        ? "./\(moduleName).tla" : specPath
+    }
+    options.traceSpecModule = moduleName
+    options.traceSpecDirectory = directory
+    options.traceSpecPath = specPath
+    options.traceSpecDisplayPath = display
+    if !parsed.traceBinaryDisabled {
+      options.traceSpecFile =
+        directory.isEmpty || directory == "."
+        ? "\(moduleName).bin" : "\(directory)/\(moduleName).bin"
+    }
+  }
+
+  if var dumpPath = options.dumpPath {
+    if dumpPath.contains("${metadir}") {
+      let metadir = module.deletingLastPathComponent().appendingPathComponent("states").path
+      dumpPath = dumpPath.replacingOccurrences(of: "${metadir}", with: metadir)
+      options.dumpPath = dumpPath
+      try? FileManager.default.createDirectory(atPath: metadir, withIntermediateDirectories: true)
+    }
+    guard FileManager.default.createFile(atPath: dumpPath, contents: nil) else {
+      print("Error: Unable to write to file \(dumpPath)")
+      commandLineFail(
+        "Error: Given file name \(dumpPath) for dumping states invalid.", status: 1,
+        isTool: parsed.isTool)
+    }
+  }
+
+  guard let source = try? String(contentsOf: module, encoding: .utf8) else {
+    return reportFailure("Cannot read module \(module.path)", status: 150)
+  }
+  let configuration: String
+  if let configPath = parsed.configPath {
+    if configPath.hasSuffix(".tla") {
+      guard let embedded = try? String(contentsOfFile: configPath, encoding: .utf8) else {
+        return ModelChecker.reportConfigReadError(configPath, reporter)
+      }
+      configuration = EmbeddedConfig.extract(source: embedded, name: base.lastPathComponent)
+    } else {
+      let name = configPath.hasSuffix(".cfg") ? configPath : configPath + ".cfg"
+      guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
+        return ModelChecker.reportConfigReadError(name, reporter)
+      }
+      configuration = text
+    }
+  } else {
+    let name = base.lastPathComponent + ".cfg"
+    guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
+      return ModelChecker.reportConfigReadError(name, reporter)
+    }
+    configuration = text
+  }
+  let directory = module.deletingLastPathComponent()
+  options.runtimeInvariants = parsed.invariants
+  options.postConditions = parsed.postConditions
+  options.userFile = parsed.userFile
+  return ModelChecker.run(
+    module: base.lastPathComponent, config: configuration, options: options,
+    reporter: reporter
+  ) { name in
+    if name == base.lastPathComponent { return source }
+    return try? String(contentsOf: directory.appendingPathComponent(name + ".tla"), encoding: .utf8)
+  }
+}
+
+private func checkInputFile(
+  _ spec: String, parsed: ParsedCommandLine, reporter: Reporter, startSeconds: Int
+) -> Int32 {
+  if spec.hasSuffix(".swift") {
+    guard parsed.configPath == nil else {
+      return reportFailure(
+        "A Swift source file is checked with its generated configuration; -config is not supported.")
+    }
+    return checkSwift(spec, options: parsed.options, reporter: reporter)
+  }
+  return checkTLAFile(spec, parsed: parsed, reporter: reporter, startSeconds: startSeconds)
+}
+
+private func checkFiles(
+  _ paths: [String], parsed: ParsedCommandLine, startSeconds: Int
 ) -> Int32 {
   var exitCodes: [Int32] = []
   for (index, path) in paths.enumerated() {
     if index > 0 { print("") }
-    print("Checking \(URL(fileURLWithPath: path).lastPathComponent)")
+    let url = URL(fileURLWithPath: path)
+    if path.hasSuffix(".swift") {
+      print("Checking \(url.lastPathComponent)")
+    } else {
+      let stem = url.deletingPathExtension().lastPathComponent
+      print("Checking \(url.lastPathComponent) with \(stem).cfg")
+    }
     fflush(stdout)
-    let status = checkSwift(path, options: options, reporter: makeReporter(parsed))
+    let status = checkInputFile(
+      path, parsed: parsed, reporter: makeReporter(parsed), startSeconds: startSeconds)
     exitCodes.append(status)
     if parsed.isGithub && status != 0 {
       print(githubFailureAnnotation(path: path, status: status))
@@ -776,116 +898,12 @@ private func run() -> Int32 {
     if parsed.isCheckpointRequested {
       return reportFailure("tla-swift doesn't write checkpoints.")
     }
-    if specs.count > 1 && specs.allSatisfy({ $0.hasSuffix(".swift") }) {
-      return checkSwiftFiles(specs, options: parsed.options, parsed: parsed)
-    }
-    let module = URL(fileURLWithPath: spec)
-    let base = module.deletingPathExtension()
-    var options = parsed.options
     let startSeconds = Int(Date().timeIntervalSince1970)
-    let specStem = base.lastPathComponent
-    let isTraceSpecGenerated =
-      parsed.traceSpecForced
-      || (!parsed.traceSpecDisabled && !parsed.isTool && !parsed.isContinued
-        && !specStem.contains("_TTrace"))
-    if isTraceSpecGenerated {
-      let defaultModule = "\(specStem)_TTrace_\(startSeconds)"
-      let moduleName: String
-      let directory: String
-      if let output = parsed.traceSpecOutput {
-        if output.lowercased().hasSuffix(".tla") {
-          let name = (output as NSString).lastPathComponent
-          let parent = (output as NSString).deletingLastPathComponent
-          directory = parent
-          moduleName = String(name.dropLast(4))
-        } else {
-          directory = output
-          moduleName = defaultModule
-        }
-      } else {
-        directory = base.deletingLastPathComponent().path
-        moduleName = defaultModule
-      }
-      let specPath =
-        directory.isEmpty || directory == "."
-        ? "\(moduleName).tla" : "\(directory)/\(moduleName).tla"
-      let display: String
-      if let output = parsed.traceSpecOutput {
-        display = output.contains("/") ? specPath : "./" + specPath
-      } else {
-        display = directory.isEmpty || directory == "."
-          ? "./\(moduleName).tla" : specPath
-      }
-      options.traceSpecModule = moduleName
-      options.traceSpecDirectory = directory
-      options.traceSpecPath = specPath
-      options.traceSpecDisplayPath = display
-      if !parsed.traceBinaryDisabled {
-        options.traceSpecFile =
-          directory.isEmpty || directory == "."
-          ? "\(moduleName).bin" : "\(directory)/\(moduleName).bin"
-      }
+    if specs.count > 1 {
+      return checkFiles(specs, parsed: parsed, startSeconds: startSeconds)
     }
-
-    if var dumpPath = parsed.options.dumpPath {
-      if dumpPath.contains("${metadir}") {
-        let metadir = module.deletingLastPathComponent().appendingPathComponent("states").path
-        dumpPath = dumpPath.replacingOccurrences(of: "${metadir}", with: metadir)
-        parsed.options.dumpPath = dumpPath
-        try? FileManager.default.createDirectory(atPath: metadir, withIntermediateDirectories: true)
-      }
-      guard FileManager.default.createFile(atPath: dumpPath, contents: nil) else {
-        print("Error: Unable to write to file \(dumpPath)")
-        commandLineFail(
-          "Error: Given file name \(dumpPath) for dumping states invalid.", status: 1,
-          isTool: parsed.isTool)
-      }
-    }
-    if spec.hasSuffix(".swift") {
-      guard parsed.configPath == nil else {
-        fail("A Swift source file is checked with its generated configuration; -config is not supported.")
-      }
-      let status = checkSwift(spec, options: options, reporter: reporter)
-      if parsed.isGithub && status != 0 {
-        print(githubFailureAnnotation(path: spec, status: status))
-      }
-      return status
-    }
-    guard let source = try? String(contentsOf: module, encoding: .utf8) else {
-      fail("Cannot read module \(module.path)", status: 150)
-    }
-    let configuration: String
-    if let configPath = parsed.configPath {
-      if configPath.hasSuffix(".tla") {
-        guard let embedded = try? String(contentsOfFile: configPath, encoding: .utf8) else {
-          return ModelChecker.reportConfigReadError(configPath, reporter)
-        }
-        configuration = EmbeddedConfig.extract(source: embedded, name: base.lastPathComponent)
-      } else {
-        let name = configPath.hasSuffix(".cfg") ? configPath : configPath + ".cfg"
-        guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
-          return ModelChecker.reportConfigReadError(name, reporter)
-        }
-        configuration = text
-      }
-    } else {
-      let name = base.lastPathComponent + ".cfg"
-      guard let text = try? String(contentsOfFile: name, encoding: .utf8) else {
-        return ModelChecker.reportConfigReadError(name, reporter)
-      }
-      configuration = text
-    }
-    let directory = module.deletingLastPathComponent()
-    options.runtimeInvariants = parsed.invariants
-    options.postConditions = parsed.postConditions
-    options.userFile = parsed.userFile
-    let status = ModelChecker.run(
-      module: base.lastPathComponent, config: configuration, options: options,
-      reporter: reporter
-    ) { name in
-      if name == base.lastPathComponent { return source }
-      return try? String(contentsOf: directory.appendingPathComponent(name + ".tla"), encoding: .utf8)
-    }
+    let status = checkInputFile(
+      spec, parsed: parsed, reporter: reporter, startSeconds: startSeconds)
     if parsed.isGithub && status != 0 {
       print(githubFailureAnnotation(path: spec, status: status))
     }
