@@ -897,6 +897,40 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
   }
 
+  func testLivenessChainLongerThan256States() throws {
+    let output = check(
+      """
+      Init == x = 0
+      Next == IF x < 300 THEN x' = x + 1 ELSE x' = 0
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Fair == []<>(x = 0)
+      """,
+      config: "SPECIFICATION Spec\nPROPERTY Fair\nCHECK_DEADLOCK FALSE", status: 0)
+    XCTAssertTrue(output.contains("No error has been found"), output)
+  }
+
+  func testLivenessEvaluationErrorIsReported() throws {
+    check(
+      """
+      Init == x = 0
+      Next == x' = 1
+      Prop == []<>(1 \\div 0 = 1)
+      """,
+      config: "INIT Init\nNEXT Next\nPROPERTY Prop", status: 255)
+  }
+
+  func testMixedSetConstantErrorIsNotCached() throws {
+    check(
+      """
+      C == {1, "a"}
+      C2 == C
+      Init == x = 0
+      Next == x' = x
+      Inv == C2 /= {}
+      """,
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 75)
+  }
+
   func testPropertySplitListsImpliedInitsActionsAndTemporals() throws {
     let source = """
       ---- MODULE M ----

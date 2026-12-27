@@ -145,11 +145,51 @@ private struct LiveSuccessor {
   let state: State
 }
 
-private func liveSameState(_ left: State, _ right: State) -> Bool {
+private final class LiveExpandFrame {
+  let sourceIndex: Int
+  let sourceLevel: Int
+  let node: Int
+  let tableauNode: LiveTableauNode
+  let state: State
+  let selfResults: [Int]
+  var actions: [Int] = []
+  var successors: [Int] = []
+  var selfPosition = -1
+  var batches: [[Int]]
+  var phase = 0
+  var index = 0
+  var successor: LiveSuccessor?
+  var results: [Int] = []
+  var actionIndex = 0
+  var nextIndex = 0
+
+  init(
+    sourceIndex: Int, sourceLevel: Int, node: Int, tableauNode: LiveTableauNode, state: State,
+    selfResults: [Int]
+  ) {
+    self.sourceIndex = sourceIndex
+    self.sourceLevel = sourceLevel
+    self.node = node
+    self.tableauNode = tableauNode
+    self.state = state
+    self.selfResults = selfResults
+    self.batches = [selfResults]
+  }
+
+  func pushSuccessor(_ target: Int, _ action: Int) {
+    if target == node && selfPosition == -1 { selfPosition = successors.count }
+    successors.append(target)
+    actions.append(action)
+  }
+
+  func hasSuccessor(_ target: Int) -> Bool { successors.contains(target) }
+}
+
+private func liveSameState(_ left: State, _ right: State) throws -> Bool {
   guard left.values.count == right.values.count else { return false }
   for (first, second) in zip(left.values, right.values) {
     guard let first, let second else { return false }
-    guard let equal = try? first.isEqual(to: second), equal else { return false }
+    guard try first.isEqual(to: second) else { return false }
   }
   return true
 }
@@ -424,26 +464,28 @@ private final class LiveGraphBuilder {
     self.transitions = transitions
   }
 
-  private func computeSuccessorSet(_ index: Int) -> [LiveSuccessor] {
+  private func computeSuccessorSet(_ index: Int) throws -> [LiveSuccessor] {
     var raw: [LiveSuccessor] = []
     if index < transitions.count {
       for step in transitions[index] where step.action != nil {
         let candidate = LiveSuccessor(
           index: step.state, state: step.nextState ?? states[step.state])
-        if !raw.contains(where: {
-          $0.index == candidate.index && liveSameState($0.state, candidate.state)
+        if try !raw.contains(where: { item in
+          if item.index != candidate.index { return false }
+          return try liveSameState(item.state, candidate.state)
         }) {
           raw.append(candidate)
         }
       }
     }
     let selfPair = LiveSuccessor(index: index, state: states[index])
-    if !raw.contains(where: {
-      $0.index == selfPair.index && liveSameState($0.state, selfPair.state)
+    if try !raw.contains(where: { item in
+      if item.index != selfPair.index { return false }
+      return try liveSameState(item.state, selfPair.state)
     }) {
       raw.append(selfPair)
     }
-    return LiveGraphBuilder.hashOrderedSuccessors(raw, fingerprints)
+    return try LiveGraphBuilder.hashOrderedSuccessors(raw, fingerprints)
   }
 
   private func writeInitialState(
@@ -473,10 +515,10 @@ private final class LiveGraphBuilder {
 
   private static func hashOrderedSuccessors(
     _ successors: [LiveSuccessor], _ fingerprints: [UInt64]
-  ) -> [LiveSuccessor] {
+  ) throws -> [LiveSuccessor] {
     var slots = [Int](repeating: 0, count: 16)
     var count = 0
-    func insert(_ position: Int, _ candidate: LiveSuccessor, _ length: Int) -> Int {
+    func insert(_ position: Int, _ candidate: LiveSuccessor, _ length: Int) throws -> Int {
       let fp = fingerprints[candidate.index]
       var slot = Int((fp & 0x7fff_ffff) % UInt64(slots.count))
       while true {
@@ -488,7 +530,7 @@ private final class LiveGraphBuilder {
             count = 0
             for item in old where item != 0 {
               let original = item - 1
-              _ = insert(original, successors[original], successors.count)
+              _ = try insert(original, successors[original], successors.count)
             }
             slot = Int((fp & 0x7fff_ffff) % UInt64(slots.count))
             while slots[slot] != 0 { slot = (slot + 1) % slots.count }
@@ -499,14 +541,14 @@ private final class LiveGraphBuilder {
         }
         let storedPosition = entry - 1
         let stored = successors[storedPosition]
-        if stored.index == candidate.index && liveSameState(stored.state, candidate.state) {
-          return storedPosition
+        if stored.index == candidate.index {
+          if try liveSameState(stored.state, candidate.state) { return storedPosition }
         }
         slot = (slot + 1) % slots.count
       }
     }
     for (position, successor) in successors.enumerated() {
-      _ = insert(position, successor, successors.count)
+      _ = try insert(position, successor, successors.count)
     }
     var result: [LiveSuccessor] = []
     for entry in slots where entry != 0 {
@@ -533,70 +575,91 @@ private final class LiveGraphBuilder {
 
   private func expandLate(
     _ behavior: LiveBehavior, _ tableau: LiveTableau, _ sourceIndex: Int, _ sourceLevel: Int,
-    _ node: Int, _ depth: Int = 0
+    _ node: Int
   ) throws {
-    guard depth < 256 else { return }
-    let state = states[sourceIndex]
-    behavior.nodeResults[node] = try liveStateResults(behavior, state, spec)
-    let tableauNode = tableau.nodes[behavior.nodeTableaux[node]]
-    var actions: [Int] = []
-    var successors: [Int] = []
-    var selfPosition = -1
-    var seen = Set<Int>()
-    func hasSuccessor(_ target: Int) -> Bool { successors.contains(target) }
-    func pushSuccessor(_ target: Int, _ action: Int) {
-      if target == node && selfPosition == -1 { selfPosition = successors.count }
-      successors.append(target)
-      actions.append(action)
-      seen.insert(target)
+    var stack: [LiveExpandFrame] = []
+    func makeFrame(_ sourceIndex: Int, _ sourceLevel: Int, _ node: Int) throws -> LiveExpandFrame {
+      let state = states[sourceIndex]
+      behavior.nodeResults[node] = try liveStateResults(behavior, state, spec)
+      let tableauNode = tableau.nodes[behavior.nodeTableaux[node]]
+      let selfResults =
+        tableauNode.successors.isEmpty ? [] : try liveActionResults(behavior, state, state, spec)
+      return LiveExpandFrame(
+        sourceIndex: sourceIndex, sourceLevel: sourceLevel, node: node, tableauNode: tableauNode,
+        state: state, selfResults: selfResults)
     }
-    let selfResults = tableauNode.successors.isEmpty ? [] : try liveActionResults(behavior, state, state, spec)
-    for next in tableauNode.successors {
-      if try !liveHoldsNode(behavior, next, state, spec) { continue }
-      if liveIsAccepting(tableau, next) && behavior.errorNode == nil
-        && behavior.solution.models.contains(where: liveIsEmptyModel)
-      {
-        behavior.errorNode = node
-        return
-      }
-      let existing = behavior.getNodeId(sourceIndex, next)
-      if let existing, hasSuccessor(existing) { continue }
-      let target = existing ?? behavior.recordNode(sourceIndex, next)
-      pushSuccessor(target, 0)
-      if existing == nil {
-        try expandLate(behavior, tableau, sourceIndex, sourceLevel, target, depth + 1)
-      }
-    }
-    var batches: [[Int]] = [selfResults]
-    for successor in successorSet[sourceIndex] {
-      let nextIndex = successor.index
-      let nextState = successor.state
-      let results = try liveActionResults(behavior, state, nextState, spec)
-      let actionIndex = batches.count
-      batches.append(results)
-      for next in tableauNode.successors {
-        if try !liveHoldsNode(behavior, next, nextState, spec) { continue }
-        let existing = behavior.getNodeId(nextIndex, next)
-        if let existing, hasSuccessor(existing) { continue }
-        let target = existing ?? behavior.recordNode(nextIndex, next)
-        pushSuccessor(target, actionIndex)
-        try writeSuccessor(
-          behavior, sourceIndex, sourceLevel, behavior.nodeTableaux[node], successor, next,
-          results, true, true)
-        if existing == nil && behavior.isDone[nextIndex] == true {
-          try expandLate(
-            behavior, tableau, nextIndex, sourceLevel + 1, target, depth + 1)
+    stack.append(try makeFrame(sourceIndex, sourceLevel, node))
+    while let frame = stack.last {
+      if frame.phase == 0 {
+        if frame.index < frame.tableauNode.successors.count {
+          let next = frame.tableauNode.successors[frame.index]
+          frame.index += 1
+          if try !liveHoldsNode(behavior, next, frame.state, spec) { continue }
+          if liveIsAccepting(tableau, next) && behavior.errorNode == nil
+            && behavior.solution.models.contains(where: liveIsEmptyModel)
+          {
+            behavior.errorNode = frame.node
+            continue
+          }
+          let existing = behavior.getNodeId(frame.sourceIndex, next)
+          if let existing, frame.hasSuccessor(existing) { continue }
+          let target = existing ?? behavior.recordNode(frame.sourceIndex, next)
+          frame.pushSuccessor(target, 0)
+          if existing == nil {
+            stack.append(try makeFrame(frame.sourceIndex, frame.sourceLevel, target))
+          }
+          continue
         }
+        frame.phase = 1
+        frame.index = 0
       }
-    }
-    if !successors.isEmpty {
-      liveWriteNode(behavior, node, successors, actions, batches, selfPosition)
+      if frame.phase == 1 {
+        if frame.successor == nil {
+          let successors = successorSet[frame.sourceIndex]
+          if frame.index >= successors.count {
+            frame.phase = 2
+            continue
+          }
+          let successor = successors[frame.index]
+          frame.index += 1
+          frame.successor = successor
+          frame.results = try liveActionResults(behavior, frame.state, successor.state, spec)
+          frame.actionIndex = frame.batches.count
+          frame.batches.append(frame.results)
+          frame.nextIndex = 0
+        }
+        guard let successor = frame.successor else { continue }
+        if frame.nextIndex < frame.tableauNode.successors.count {
+          let next = frame.tableauNode.successors[frame.nextIndex]
+          frame.nextIndex += 1
+          if try !liveHoldsNode(behavior, next, successor.state, spec) { continue }
+          let existing = behavior.getNodeId(successor.index, next)
+          if let existing, frame.hasSuccessor(existing) { continue }
+          let target = existing ?? behavior.recordNode(successor.index, next)
+          frame.pushSuccessor(target, frame.actionIndex)
+          try writeSuccessor(
+            behavior, frame.sourceIndex, frame.sourceLevel, behavior.nodeTableaux[frame.node],
+            successor, next, frame.results, true, true)
+          if existing == nil && behavior.isDone[successor.index] == true {
+            stack.append(try makeFrame(successor.index, frame.sourceLevel + 1, target))
+          }
+          continue
+        }
+        frame.successor = nil
+        continue
+      }
+      if !frame.successors.isEmpty {
+        liveWriteNode(
+          behavior, frame.node, frame.successors, frame.actions, frame.batches,
+          frame.selfPosition)
+      }
+      stack.removeLast()
     }
   }
 
   func addState(_ index: Int) throws {
     let state = states[index]
-    let set = computeSuccessorSet(index)
+    let set = try computeSuccessorSet(index)
     if index < successorSet.count { successorSet[index] = set }
     else {
       while successorSet.count < index { successorSet.append([]) }
@@ -711,7 +774,7 @@ private func liveFindFirstModel(_ behavior: LiveBehavior) throws -> LiveErrorMod
   var lastRegion = 0
   var firstModel = solution.models.count
 
-  func isFulfilled(_ members: [Int], _ promise: Int) -> Bool {
+  func isFulfilled(_ members: [Int], _ promise: Int) throws -> Bool {
     for node in members {
       if behavior.fulfillments[behavior.nodeTableaux[node]][promise] { return true }
     }
@@ -756,7 +819,7 @@ private func liveFindFirstModel(_ behavior: LiveBehavior) throws -> LiveErrorMod
       let edge = behavior.selfEdges[node]
       if edge == liveNoNode || !hasActions(edge, allowed) { return }
     }
-    for promise in 0..<solution.promises.count where !isFulfilled(members, promise) { return }
+    for promise in 0..<solution.promises.count where try !isFulfilled(members, promise) { return }
     var taken: Set<Int> = []
     var held: Set<Int> = []
     for node in members {
@@ -847,7 +910,7 @@ private func liveFindFirstModel(_ behavior: LiveBehavior) throws -> LiveErrorMod
 
 private func liveFindLassoInModel(
   _ behavior: LiveBehavior, _ model: LiveErrorModel, _ states: [State], _ spec: Specification
-) -> LiveLasso? {
+) throws -> LiveLasso? {
   let solution = behavior.solution
   let allowed = Set(model.eventuallyAlways)
   let nodeCount = behavior.nodeStates.count
@@ -861,13 +924,13 @@ private func liveFindLassoInModel(
     let edge = behavior.selfEdges[node]
     return edge != liveNoNode && edgeHasAllowed(edge)
   }
-  func isFulfilled(_ node: Int, _ promise: Int) -> Bool {
+  func isFulfilled(_ node: Int, _ promise: Int) throws -> Bool {
     if behavior.fulfillments[behavior.nodeTableaux[node]][promise] { return true }
     let stateIndex = behavior.nodeStates[node]
     guard stateIndex >= 0, stateIndex < states.count else { return false }
     let expression = solution.promises[promise]
     if case .eventually(let body) = expression.kind, liveLevel(body) <= .state {
-      return (try? liveHoldsState(body, state: states[stateIndex], spec: spec)) ?? false
+      return try liveHoldsState(body, state: states[stateIndex], spec: spec)
     }
     return false
   }
@@ -946,7 +1009,7 @@ private func liveFindLassoInModel(
       position += 1
     }
   }
-  func getLasso(_ root: Int, _ members: Set<Int>, _ membersByState: [Int: [Int]]) -> LiveLasso {
+  func getLasso(_ root: Int, _ members: Set<Int>, _ membersByState: [Int: [Int]]) throws -> LiveLasso {
     let prefix = getStatePath(root)
     var cycleStack: [Int] = []
     var seen: Set<Int> = [root]
@@ -964,10 +1027,11 @@ private func liveFindLassoInModel(
           stateDone[slot] = true
           remainingCount -= 1
         }
-        for position in solution.promises.indices
-        where !promiseDone[position] && isFulfilled(currentNode, position) {
-          promiseDone[position] = true
-          remainingCount -= 1
+        for position in solution.promises.indices where !promiseDone[position] {
+          if try isFulfilled(currentNode, position) {
+            promiseDone[position] = true
+            remainingCount -= 1
+          }
         }
         if remainingCount <= 0 { break }
         var lastNext = -1
@@ -1046,7 +1110,7 @@ private func liveFindLassoInModel(
   var stack: [Int] = []
   var components: [Int] = []
   var component: [Int] = []
-  func checkComponent(_ root: Int) -> LiveLasso? {
+  func checkComponent(_ root: Int) throws -> LiveLasso? {
     guard let innerTop = components.popLast() else { return nil }
     if innerTop == root && !isStuttering(innerTop) {
       links[innerTop] = 2_000_000_000
@@ -1082,14 +1146,14 @@ private func liveFindLassoInModel(
     if !Set(model.infinitelyOftenActions).isSubset(of: taken) { return nil }
     for promise in solution.promises.indices {
       var found = false
-      for index in 0..<size where isFulfilled(component[index], promise) { found = true; break }
+      for index in 0..<size where try isFulfilled(component[index], promise) { found = true; break }
       if !found { return nil }
     }
     var byState: [Int: [Int]] = [:]
     for index in 0..<size {
       byState[behavior.nodeStates[component[index]], default: []].append(component[index])
     }
-    return getLasso(root, Set(component), byState)
+    return try getLasso(root, Set(component), byState)
   }
   let sccMarker = -2
   var position = 0
@@ -1107,7 +1171,7 @@ private func liveFindLassoInModel(
       let location = stack.removeLast()
       let node = stack.removeLast()
       if location == sccMarker {
-        if links[node] == lowLink, let lasso = checkComponent(node) { return lasso }
+        if links[node] == lowLink, let lasso = try checkComponent(node) { return lasso }
         if stack.isEmpty { stack.append(lowLink) }
         else { stack[stack.count - 1] = min(stack[stack.count - 1], lowLink) }
         continue
@@ -1244,7 +1308,7 @@ final class LiveLivenessChecker {
     for behavior in builder.behaviors {
       let model = behavior.solution.models.count == 1 ? behavior.solution.models[0] : try liveFindFirstModel(behavior)
       guard let model else { continue }
-      if let lasso = liveFindLassoInModel(behavior, model, states, spec) { return lasso }
+      if let lasso = try liveFindLassoInModel(behavior, model, states, spec) { return lasso }
     }
     return nil
   }
