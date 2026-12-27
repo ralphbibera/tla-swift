@@ -431,35 +431,33 @@ private struct SmtEncodedContext {
 }
 
 private func prepareSmtHyps(_ hyps: [Hyp], _ isAll: Bool) -> [Hyp] {
-  var result: [Hyp] = []
-  for hyp in hyps {
+  var result = hyps
+  for (index, hyp) in hyps.enumerated() {
     if isAll {
-      result.append(mapHyp(hyp, simplifyAndSortRecords, "all"))
+      result[index] = mapHyp(hyp, simplifyAndSortRecords, "all")
       continue
     }
     switch hyp.kind {
     case .fact(let expression, let visibility, let time, let useLocation):
       if visibility == .hidden { continue }
       let mapped = simplifyAndSortRecords(expression)
-      result.append(
-        mapped === expression
-          ? hyp
-          : Hyp(
-            kind: .fact(
-              expression: mapped, visibility: visibility, time: time,
-              useLocation: useLocation),
-            location: hyp.location))
+      if mapped !== expression {
+        result[index] = Hyp(
+          kind: .fact(
+            expression: mapped, visibility: visibility, time: time,
+            useLocation: useLocation),
+          location: hyp.location)
+      }
     case .fresh(let name, let shape, let level, let domain, let domainVisibility):
       guard let domain, domainVisibility != .hidden else { continue }
       let mapped = simplifyAndSortRecords(domain)
-      result.append(
-        mapped === domain
-          ? hyp
-          : Hyp(
-            kind: .fresh(
-              name: name, shape: shape, level: level, domain: mapped,
-              domainVisibility: domainVisibility),
-            location: hyp.location))
+      if mapped !== domain {
+        result[index] = Hyp(
+          kind: .fresh(
+            name: name, shape: shape, level: level, domain: mapped,
+            domainVisibility: domainVisibility),
+          location: hyp.location)
+      }
     default:
       continue
     }
