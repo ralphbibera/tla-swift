@@ -745,14 +745,20 @@ final class Evaluator {
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
     _ control: Control, _ body: (Context?) throws -> Bool
   ) throws -> Bool {
-    func visit(_ index: Int, _ context: Context?) throws -> Bool {
-      guard index >= 0 else { return try body(context) }
-      let bound = expression.bounds[index]
+    var domains: [Value] = []
+    domains.reserveCapacity(expression.bounds.count)
+    for bound in expression.bounds {
       let domain = try evaluate(bound.domain!, context, state, next, control)
       guard domain.isEnumerable else {
         throw EvaluationError(
           domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
       }
+      domains.append(domain)
+    }
+    func visit(_ index: Int, _ context: Context?) throws -> Bool {
+      guard index >= 0 else { return try body(context) }
+      let bound = expression.bounds[index]
+      let domain = domains[index]
       let patternLocation = bound.names.first?.location ?? .unknown
       if bound.isTuple {
         return try domain.forEachElement { element in

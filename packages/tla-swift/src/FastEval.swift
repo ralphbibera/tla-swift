@@ -294,12 +294,17 @@ final class FastBound {
 func enumerateBounds(
   _ bounds: [FastBound], _ frame: FastFrame, _ body: () throws -> Bool
 ) throws -> Bool {
+  var lists: [[Value]] = []
+  lists.reserveCapacity(bounds.count)
+  for bound in bounds {
+    let domain = try bound.domain.evaluate(frame)
+    guard domain.isEnumerable else { throw FastFallback() }
+    lists.append(try domain.enumerateNormalized())
+  }
   func visit(_ index: Int) throws -> Bool {
     guard index < bounds.count else { return try body() }
     let bound = bounds[index]
-    let domain = try bound.domain.evaluate(frame)
-    guard domain.isEnumerable else { throw FastFallback() }
-    let elements = try domain.enumerateNormalized()
+    let elements = lists[index]
     guard !elements.isEmpty else { return true }
     for element in elements {
       if bound.isTuple {

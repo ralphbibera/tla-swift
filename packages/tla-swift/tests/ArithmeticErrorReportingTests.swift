@@ -236,6 +236,14 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to compare the set"), output)
   }
 
+  func testQuantifierEvaluatesEveryBoundBeforeAnEmptyOne() {
+    let output = check(
+      "Integers",
+      "ASSUME \\A x \\in {}, y \\in 1 \\div 0 .. 1 : TRUE",
+      config: "", status: 10)
+    XCTAssertTrue(output.contains("The second argument of \\div is 0."), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
