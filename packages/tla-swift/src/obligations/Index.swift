@@ -146,6 +146,10 @@ private final class LoadState {
     let fileName = URL(fileURLWithPath: input.file).lastPathComponent
     let name = fileName.replacingOccurrences(of: "\\.tla$", with: "", options: .regularExpression)
     if mule.name == name { return mule }
+    onWarning(
+      ObligationWarning(
+        text: "\(getLocusPrefix(mule.location))Warning: module name \(jsonString(mule.name)) does not match file name \(jsonString(fileName)).",
+        channel: .toolbox, locus: nil))
     var copy = mule
     copy.name = name
     return copy

@@ -23,6 +23,53 @@ private func emitWarning(_ warning: ObligationWarning, _ options: ProofArguments
   }
 }
 
+private func getCharacterPosition(_ source: String, _ index: String.Index) -> (line: Int, column: Int) {
+  let prefix = source[..<index]
+  let line = prefix.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+  let lineStart = prefix.lastIndex(of: "\n").map { source.index(after: $0) } ?? source.startIndex
+  return (line, source.distance(from: lineStart, to: index) + 1)
+}
+
+private func reportTabCharacter(_ source: String, _ path: String, _ options: ProofArguments) -> Int? {
+  guard let tabIndex = source.firstIndex(of: "\t") else { return nil }
+  let tabPosition = getCharacterPosition(source, tabIndex)
+  let tabReason = "Unexpected TAB character. TLAPS does not handle TAB characters in source files."
+  let eofReason = "Unexpected EOF"
+  var eofLine = tabPosition.line
+  var eofColumn = tabPosition.column
+  if let tokens = try? tokenizeSyntax(source, isTlapm: true), tokens.count >= 2 {
+    let last = tokens[tokens.count - 2]
+    eofLine = last.line
+    eofColumn = last.endColumn + 1
+  }
+  let tabLocus = Locus(
+    file: path, startLine: tabPosition.line, startColumn: tabPosition.column,
+    endLine: tabPosition.line, endColumn: tabPosition.column + 1)
+  let eofLocus = Locus(
+    file: path, startLine: eofLine, startColumn: eofColumn,
+    endLine: eofLine, endColumn: eofColumn + 1)
+  let failures = [(tabLocus, tabReason), (eofLocus, eofReason)]
+  for (locus, reason) in failures {
+    let text = "\(getLocusText(locus))\n\(reason)"
+    proofError(text)
+    if options.toolbox {
+      toolboxMessage(["type:warning", "msg:\(text)\n"])
+    }
+  }
+  let parseMessage = "Could not parse \(jsonString(path)) successfully."
+  proofError("File \"<unknown>\":\nError: \(parseMessage)")
+  proofError(" tlapm ending abnormally with Failure(\"Module.Parser.parse_file\")\n")
+  if options.toolbox {
+    let message =
+      "\(eofReason)\n\n\n\(tabReason)\n\n"
+    toolboxMessage([
+      "type:warning",
+      "msg:\(getLocusText(eofLocus))\n\n\(message)",
+    ])
+  }
+  return 3
+}
+
 func inspectObligations(
   _ options: ProofArguments, virtualSource: (name: String, path: String, source: String)? = nil
 ) throws -> Int {
@@ -51,6 +98,7 @@ func inspectObligations(
       path = located
       input = text
     }
+    if let status = reportTabCharacter(input, path, options) { return status }
     var loadedSources = Set<String>()
     let loadModule: (String) -> ObligationInput? = { name in
       if let modulePath = obligationLocate(name, directories),

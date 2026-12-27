@@ -290,6 +290,17 @@ public func runTlapm(_ args: [String]) -> Int {
       return try runManager(manager, args: args, toolbox: options.toolbox)
     }
     return try inspectObligations(options)
+  } catch let error as TlaProofError {
+    proofError("\(getAtPrefix(error.locus))Error: \(error.message)")
+    proofError(" tlapm ending abnormally with \(error.exception)\n")
+    if options.toolbox {
+      let location = error.locus.map(getLocusText)
+      toolboxMessage([
+        "type:warning",
+        "msg:\(location.map { "\($0)\n\n" } ?? "")\(error.message)",
+      ])
+    }
+    return 3
   } catch {
     proofError("Error: \(error)")
     return 3
