@@ -328,6 +328,7 @@ final class SyntaxExpression {
   var resolution: SyntaxLocalResolution? = nil
   var writtenKey: String? = nil
   var operatorName: String? = nil
+  var operatorRange: SyntaxSourceRange? = nil
   var args: [SyntaxExpression] = []
   var argumentCounts: [Int]? = nil
   var argumentsRange: SyntaxSourceRange? = nil

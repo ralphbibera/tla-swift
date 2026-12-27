@@ -911,7 +911,7 @@ final class Resolver {
             location: target.location))
         continue
       }
-      try resolve(substitution.expression)
+      try resolve(substitution.expression, isOperator: declared.arity > 0)
       if given[target.name] != nil {
         throw SemanticError(
           message: "Multiple substitutions for symbol '\(target.name)' in substitution.",
@@ -1336,7 +1336,7 @@ final class Resolver {
       let errorLocation = Location(
         module: unknownLocation.module, beginLine: unknownLocation.beginLine,
         beginColumn: unknownLocation.beginColumn, endLine: unknownLocation.beginLine,
-        endColumn: unknownLocation.beginColumn + max(canonicalName.count, 1) - 1)
+        endColumn: unknownLocation.beginColumn + max(name.count, 1) - 1)
       try emit(
         SemanticError(
           message: "Unknown operator: `\(canonicalName)'.", location: errorLocation))

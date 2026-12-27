@@ -176,6 +176,7 @@ extension Subexpressions {
     private var args: [Expression] = []
     private var lets: [[Symbol]] = []
     private var substitutions: [(Symbol, Expression)] = []
+    private var substitutionLocation: Location?
     private var selectorIndex = 0
     private var operatorIndex = -1
     private var current: Expression?
@@ -363,6 +364,7 @@ extension Subexpressions {
       let definition = symbol.definition!
       var body = definition.body
       while body.operation == .substitution {
+        if substitutionLocation == nil { substitutionLocation = body.location }
         substitutions.append(contentsOf: body.substitutions)
         body = body.arguments[0]
       }
@@ -865,7 +867,8 @@ extension Subexpressions {
       }
       var body = wrapLets(current)
       if !substitutions.isEmpty {
-        let wrapper = Expression(.substitution, [body], at: location)
+        let wrapper = Expression(
+          .substitution, [body], at: substitutionLocation ?? location)
         wrapper.substitutions = substitutions
         body = wrapper
       }

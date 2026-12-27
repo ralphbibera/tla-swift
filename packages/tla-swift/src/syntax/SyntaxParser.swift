@@ -1406,6 +1406,9 @@ final class SyntaxParser {
     let result = SyntaxExpression(kind: .apply, location: getLocation(token))
     result.operatorName = token.text
     result.spelling = token.spelling
+    result.operatorRange = SyntaxSourceRange(
+      module: "", start: SyntaxPoint(line: token.line, column: token.column),
+      end: SyntaxPoint(line: token.line, column: token.endColumn))
     result.args = [left, right]
     return result
   }

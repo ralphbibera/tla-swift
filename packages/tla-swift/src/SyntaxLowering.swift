@@ -169,10 +169,15 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
       return make(.bigUnion, arguments)
     }
     let result = make(.name)
-    let operatorEnd = location.beginColumn + max(0, rawName.count - 1)
-    let operatorLocation = Location(
-      module: location.module, beginLine: location.beginLine, beginColumn: location.beginColumn,
-      endLine: location.beginLine, endColumn: operatorEnd)
+    let operatorLocation: Location
+    if let operatorRange = expression.operatorRange {
+      operatorLocation = syntaxLowerRange(operatorRange, module)
+    } else {
+      let operatorEnd = location.beginColumn + max(0, rawName.count - 1)
+      operatorLocation = Location(
+        module: location.module, beginLine: location.beginLine,
+        beginColumn: location.beginColumn, endLine: location.beginLine, endColumn: operatorEnd)
+    }
     result.parts = [NamePart(
       name: name, arguments: arguments, location: operatorLocation,
       argumentLocation: expression.argumentsRange.map { syntaxLowerRange($0, module) })]
@@ -433,8 +438,16 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
   case .label:
     let result = make(.label)
     result.text = expression.name ?? ""
-    result.parts = syntaxLowerNameParts(
-      expression.name ?? "", expression, module, [], nil)
+    let parameters: [Expression] = expression.params.enumerated().map { index, name in
+      let parameterLocation =
+        expression.paramRanges?[safe: index].map { syntaxLowerRange($0, module) } ?? location
+      let parameter = Expression(.name, at: parameterLocation)
+      parameter.parts = [NamePart(name: name, arguments: [], location: parameterLocation)]
+      return parameter
+    }
+    result.parts = [
+      NamePart(name: expression.name ?? "", arguments: parameters, location: location)
+    ]
     result.arguments = expression.body.map { [syntaxLowerExpression($0, module)] } ?? []
     return result
   case .subexpression:
