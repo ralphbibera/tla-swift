@@ -425,6 +425,10 @@ extension SwiftProofModule {
         || expressionUsesIntArithmetic(otherwise)
     case .call(_, let arguments):
       return arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .enumCaseValue(_, _, let arguments):
+      return arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .enumTag(let base), .enumPayload(let base, _, _):
+      return expressionUsesIntArithmetic(base)
     case .member(let base, _), .collectionCount(let base, _), .collectionIsEmpty(let base, _),
       .arrayHead(let base), .arrayTail(let base), .arrayLast(let base),
       .arrayDropLast(let base):
@@ -484,9 +488,15 @@ extension SwiftProofModule {
       return expressionUsesIntArithmetic(value)
         || then.contains(where: statementUsesIntArithmetic)
         || otherwise.contains(where: statementUsesIntArithmetic)
+    case .caseBranch(_, let value, let then, let otherwise, _, _):
+      return expressionUsesIntArithmetic(value)
+        || then.contains(where: statementUsesIntArithmetic)
+        || otherwise.contains(where: statementUsesIntArithmetic)
     case .guardCondition(let condition, _, _):
       return expressionUsesIntArithmetic(condition)
     case .guardOptionalBind(_, let value, _, _):
+      return expressionUsesIntArithmetic(value)
+    case .guardCase(_, let value, _, _):
       return expressionUsesIntArithmetic(value)
     case .switchStatement(let value, let cases, _, _):
       return expressionUsesIntArithmetic(value)

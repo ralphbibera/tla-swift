@@ -296,6 +296,10 @@ public enum SameCommand {
       case .call(_, let arguments):
         for argument in arguments { expression(argument.value) }
       case .member(let base, _): expression(base)
+      case .enumCaseValue(_, _, let arguments):
+        for argument in arguments { expression(argument.value) }
+      case .enumTag(let base), .enumPayload(let base, _, _):
+        expression(base)
       case .update(let base, _, let value):
         expression(base)
         expression(value)
@@ -368,6 +372,12 @@ public enum SameCommand {
           expression(value)
           statements(then)
           statements(otherwise)
+        case .caseBranch(_, let value, let then, let otherwise, _, _):
+          expression(value)
+          statements(then)
+          statements(otherwise)
+        case .guardCase(_, let value, _, _):
+          expression(value)
         case .guardCondition(let condition, _, _):
           expression(condition)
         case .guardOptionalBind(_, let value, _, _):
@@ -758,6 +768,8 @@ private struct SameValidator {
         inner.insert(name)
         try validateStatements(then, variables: inner, program: program, stack: stack)
         try validateStatements(otherwise, variables: variables, program: program, stack: stack)
+      case .caseBranch, .guardCase:
+        throw CannotTell("it doesn't model enum patterns")
       case .guardCondition(let condition, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
       case .guardOptionalBind(let name, let value, _, _):
@@ -860,6 +872,10 @@ private struct SameValidator {
       for element in elements {
         try validateExpression(element, variables: variables, program: program, stack: stack)
       }
+    case .enumCaseValue:
+      throw CannotTell("it doesn't model enum cases with associated values")
+    case .enumTag, .enumPayload:
+      throw CannotTell("it doesn't model enum payload access")
     case .record(let fields):
       for field in fields {
         try validateExpression(field.value, variables: variables, program: program, stack: stack)
@@ -1011,13 +1027,17 @@ private struct SameEvaluator {
           if case .void = result { continue }
           return result
         }
+      case .caseBranch, .guardCase:
+        throw CannotTell("it doesn't model enum patterns")
       case .switchStatement(let value, let cases, _, _):
         let subject = try evaluate(value, environment: environment, stack: stack)
         var matched = false
         for entry in cases {
           if entry.patterns.isEmpty {
             matched = true
-          } else if case .string(let name) = subject, entry.patterns.contains(name) {
+          } else if case .string(let name) = subject,
+            entry.patterns.contains(where: { $0.caseName == name && $0.bindings.isEmpty })
+          {
             matched = true
           }
           if matched {
@@ -1285,6 +1305,10 @@ private struct SameEvaluator {
       return .string(name)
     case .tuple(let elements):
       return .tuple(try elements.map { try evaluate($0, environment: environment, stack: stack) })
+    case .enumCaseValue:
+      throw CannotTell("it doesn't model enum cases with associated values")
+    case .enumTag, .enumPayload:
+      throw CannotTell("it doesn't model enum payload access")
     case .record(let fields):
       var values: [String: SameValue] = [:]
       for field in fields {

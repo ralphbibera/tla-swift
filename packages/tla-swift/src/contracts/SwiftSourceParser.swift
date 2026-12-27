@@ -41,9 +41,15 @@ struct SwiftSourceField {
   let column: Int
 }
 
+struct SwiftSourceEnumAssociatedValue: Equatable {
+  let label: String?
+  let type: SwiftSourceType
+}
+
 struct SwiftSourceEnum {
   let name: String
   let cases: [String]
+  let associated: [String: [SwiftSourceEnumAssociatedValue]]
   let isSymmetric: Bool
   let line: Int
   let column: Int
@@ -117,8 +123,13 @@ struct SwiftSourceProgram {
   let protocols: [String]
 }
 
+struct SwiftSourceCasePattern: Equatable {
+  let caseName: String
+  let bindings: [String?]
+}
+
 struct SwiftSourceSwitchCase {
-  let patterns: [String]
+  let patterns: [SwiftSourceCasePattern]
   let body: [SwiftSourceStatement]
 }
 
@@ -143,8 +154,12 @@ indirect enum SwiftSourceStatement {
   case optionalBranch(
     name: String, value: SwiftSourceExpr, then: [SwiftSourceStatement],
     otherwise: [SwiftSourceStatement], line: Int, column: Int)
+  case caseBranch(
+    pattern: SwiftSourceCasePattern, value: SwiftSourceExpr, then: [SwiftSourceStatement],
+    otherwise: [SwiftSourceStatement], line: Int, column: Int)
   case guardCondition(SwiftSourceExpr, line: Int, column: Int)
   case guardOptionalBind(name: String, value: SwiftSourceExpr, line: Int, column: Int)
+  case guardCase(pattern: SwiftSourceCasePattern, value: SwiftSourceExpr, line: Int, column: Int)
   case switchStatement(
     value: SwiftSourceExpr, cases: [SwiftSourceSwitchCase], line: Int, column: Int)
   case block([SwiftSourceStatement])
@@ -551,6 +566,7 @@ struct SwiftSourceParser {
     }
     try expectSymbol("{")
     var cases: [String] = []
+    var associated: [String: [SwiftSourceEnumAssociatedValue]] = [:]
     var seenCases = Set<String>()
     while true {
       if matchSymbol("}") { break }
@@ -564,8 +580,26 @@ struct SwiftSourceParser {
         guard seenCases.insert(caseName).inserted else {
           throw error("duplicate enum case '\(caseName)'", at: caseToken)
         }
-        if case .symbol("(") = current.kind {
-          throw error("enum cases with associated values are not supported", at: current)
+        if matchSymbol("(") {
+          var values: [SwiftSourceEnumAssociatedValue] = []
+          if !matchSymbol(")") {
+            while true {
+              var label: String?
+              if case .identifier(let name) = current.kind,
+                case .symbol(":") = peek(1).kind
+              {
+                label = name
+                advance()
+                advance()
+              }
+              let type = try parseTypeAnnotation("associated value type")
+              values.append(SwiftSourceEnumAssociatedValue(label: label, type: type))
+              if matchSymbol(",") { continue }
+              try expectSymbol(")")
+              break
+            }
+          }
+          associated[caseName] = values
         }
         if matchSymbol("=") {
           _ = try parseExpression()
@@ -576,8 +610,8 @@ struct SwiftSourceParser {
       }
     }
     return SwiftSourceEnum(
-      name: name, cases: cases, isSymmetric: isSymmetric, line: nameToken.line,
-      column: nameToken.column)
+      name: name, cases: cases, associated: associated, isSymmetric: isSymmetric,
+      line: nameToken.line, column: nameToken.column)
   }
 
   private mutating func parseClass() throws -> SwiftSourceClass {
@@ -1079,6 +1113,25 @@ struct SwiftSourceParser {
 
   private mutating func parseIf() throws -> SwiftSourceStatement {
     let keyword = advance()
+    if isKeyword("case") {
+      advance()
+      let pattern = try parseCasePattern()
+      try expectSymbol("=")
+      let value = try parseExpression()
+      let thenBlock = try parseBlock()
+      var otherwise: [SwiftSourceStatement] = []
+      if isKeyword("else") {
+        advance()
+        if isKeyword("if") {
+          otherwise = [try parseIf()]
+        } else {
+          otherwise = try parseBlock()
+        }
+      }
+      return .caseBranch(
+        pattern: pattern, value: value, then: thenBlock, otherwise: otherwise,
+        line: keyword.line, column: keyword.column)
+    }
     if isKeyword("let") {
       advance()
       let (name, _) = try expectIdentifier("optional binding name")
@@ -1119,6 +1172,18 @@ struct SwiftSourceParser {
 
   private mutating func parseGuard() throws -> SwiftSourceStatement {
     let keyword = advance()
+    if isKeyword("case") {
+      advance()
+      let pattern = try parseCasePattern()
+      try expectSymbol("=")
+      let value = try parseExpression()
+      let fallback = try parseGuardReturn()
+      guard fallback == nil else {
+        throw error("guard case cannot return a value yet", at: keyword)
+      }
+      return .guardCase(
+        pattern: pattern, value: value, line: keyword.line, column: keyword.column)
+    }
     if isKeyword("let") {
       advance()
       let (name, _) = try expectIdentifier("optional binding name")
@@ -1171,20 +1236,9 @@ struct SwiftSourceParser {
     while !matchSymbol("}") {
       if isKeyword("case") {
         advance()
-        var patterns: [String] = []
+        var patterns: [SwiftSourceCasePattern] = []
         while true {
-          var pattern: String
-          if matchSymbol(".") {
-            pattern = try expectIdentifier("enum case").0
-          } else {
-            let (first, _) = try expectIdentifier("enum case")
-            if matchSymbol(".") {
-              pattern = try expectIdentifier("enum case").0
-            } else {
-              pattern = first
-            }
-          }
-          patterns.append(pattern)
+          patterns.append(try parseCasePattern())
           if matchSymbol(",") { continue }
           try expectSymbol(":")
           break
@@ -1200,6 +1254,51 @@ struct SwiftSourceParser {
     }
     return .switchStatement(
       value: value, cases: cases, line: keyword.line, column: keyword.column)
+  }
+
+  private mutating func parseCasePattern() throws -> SwiftSourceCasePattern {
+    var outerBinding = false
+    if isKeyword("let") || isKeyword("var") {
+      outerBinding = true
+      advance()
+    }
+    let caseName: String
+    if matchSymbol(".") {
+      caseName = try expectIdentifier("enum case").0
+    } else {
+      let first = try expectIdentifier("enum case").0
+      if matchSymbol(".") {
+        caseName = try expectIdentifier("enum case").0
+      } else {
+        caseName = first
+      }
+    }
+    var bindings: [String?] = []
+    if matchSymbol("(") {
+      if !matchSymbol(")") {
+        while true {
+          var elementBinding = outerBinding
+          if isKeyword("let") || isKeyword("var") {
+            elementBinding = true
+            advance()
+          }
+          if case .identifier("_") = current.kind {
+            advance()
+            bindings.append(nil)
+          } else {
+            let (name, token) = try expectIdentifier("pattern binding")
+            guard elementBinding else {
+              throw error("associated value pattern requires let", at: token)
+            }
+            bindings.append(name)
+          }
+          if matchSymbol(",") { continue }
+          try expectSymbol(")")
+          break
+        }
+      }
+    }
+    return SwiftSourceCasePattern(caseName: caseName, bindings: bindings)
   }
 
   private mutating func parseSwitchBody() throws -> [SwiftSourceStatement] {
@@ -1403,7 +1502,12 @@ struct SwiftSourceParser {
     case .symbol("."):
       advance()
       let (caseName, _) = try expectIdentifier("enum case")
-      expression = .enumCase(nil, caseName)
+      if case .symbol("(") = current.kind {
+        let arguments = try parseCallArguments()
+        expression = .enumCaseValue(nil, caseName, arguments)
+      } else {
+        expression = .enumCase(nil, caseName)
+      }
     case .symbol("["):
       advance()
       if matchSymbol(":") {

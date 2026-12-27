@@ -89,7 +89,7 @@ Temporal functions and `@always` action properties still reject ordinary paramet
 
 ## Structs, enums, and collections are state too
 
-State variables can be structs, enums, tuples, optionals, arrays, sets, and dictionaries. This file writes a field, switches on an enum, updates an optional with `if let`, and writes a tuple element:
+State variables can be structs, enums, tuples, optionals, arrays, sets, and dictionaries. Enum cases can carry associated values, and `switch`, `if case let`, and `guard case let` bind those values. This file writes a field, switches on an enum, updates an optional with `if let`, and writes a tuple element:
 
 ```swift
 enum Mode {

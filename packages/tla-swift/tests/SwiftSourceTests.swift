@@ -1508,6 +1508,86 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("6 distinct states found"), transcript)
   }
 
+  func testAssociatedEnumSwitchAndBindings() throws {
+    let source = """
+      enum Phase {
+        case idle
+        case retrying(attempts: Int)
+        case done
+      }
+      var phase: Phase = .retrying(attempts: 1)
+      func step() {
+        switch phase {
+        case .retrying(let attempts):
+          if attempts < 3 { phase = .retrying(attempts: attempts + 1) } else { phase = .done }
+        case .idle:
+          phase = .retrying(attempts: 1)
+        case .done:
+          phase = .done
+        }
+      }
+      func ifCase() {
+        if case let .done = phase {
+          phase = .idle
+        }
+      }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "Phases")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("5 distinct states found"), transcript)
+    XCTAssertTrue(moduleText.contains("tag"), moduleText)
+    XCTAssertTrue(moduleText.contains("attempts"), moduleText)
+  }
+
+  func testAssociatedEnumBugLosesRetryCount() throws {
+    let source = """
+      enum Phase {
+        case idle
+        case retrying(attempts: Int)
+        case done
+      }
+      var phase: Phase = .retrying(attempts: 1)
+
+      func retry() {
+        guard case let .retrying(attempts) = phase else { return }
+        if attempts >= 3 { phase = .done } else { phase = .retrying(attempts: 0) }
+      }
+
+      /// @always
+      func retriesAdvance() -> Bool { return phase != .retrying(attempts: 0) }
+      """
+    let (_, status, transcript, _) = try check(source, module: "RetryBug")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant retriesAdvance is violated."), transcript)
+    XCTAssertTrue(transcript.contains("retrying"), transcript)
+  }
+
+  func testAssociatedEnumRefusals() {
+    assertError(
+      """
+      enum Phase { case retrying(attempts: Int); case done }
+      var phase: Phase = .done
+      func step() {
+        switch phase {
+        case .retrying(let first, let second):
+          phase = .done
+        case .done:
+          phase = .done
+        }
+      }
+      """,
+      line: 4, column: 3, message: "pattern for 'retrying' needs 1 binding(s), found 2")
+    assertError(
+      """
+      enum Phase { case retrying(attempts: Int); case done }
+      var phase: Phase = .done
+      func step() {
+        phase = .retrying(attempts: "bad")
+      }
+      """,
+      line: 4, column: 3, message: "associated value 1 of 'retrying' has type String, expected Int")
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

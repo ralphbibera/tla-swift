@@ -64,6 +64,9 @@ indirect enum SwiftSourceExpr: Equatable {
   case call(String, [SwiftSourceCallArgument])
   case member(SwiftSourceExpr, String)
   case enumCase(String?, String)
+  case enumCaseValue(String?, String, [SwiftSourceCallArgument])
+  case enumTag(SwiftSourceExpr)
+  case enumPayload(SwiftSourceExpr, String, String)
   case tuple([SwiftSourceExpr])
   case record([SwiftSourceRecordField])
   case nilLiteral
@@ -110,6 +113,10 @@ extension SwiftSourceExpr {
       return base.references
     case .enumCase, .nilLiteral, .modelValue:
       return []
+    case .enumCaseValue(_, _, let arguments):
+      return arguments.reduce(into: Set<String>()) { $0.formUnion($1.value.references) }
+    case .enumTag(let base), .enumPayload(let base, _, _):
+      return base.references
     case .tuple(let elements):
       return elements.reduce(into: Set<String>()) { $0.formUnion($1.references) }
     case .record(let fields):
@@ -187,6 +194,10 @@ extension SwiftSourceExpr {
       return base.contract().field(field)
     case .enumCase(_, let name):
       return ContractExpression(stringLiteral: name)
+    case .enumCaseValue:
+      preconditionFailure("Unresolved enum value")
+    case .enumTag, .enumPayload:
+      preconditionFailure("Unresolved enum payload access")
     case .tuple(let elements):
       return ContractExpression.tuple(elements.map { $0.contract() })
     case .record(let fields):

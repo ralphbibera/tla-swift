@@ -17,7 +17,7 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 | `Set<T>` | Every set of `T` values | 4 for `Set<Bool>` |
 | `[K: V]` dictionary | Every map from some of the `K` values to `V` values | 27 for `[String: Bool]` |
 | A struct | Every combination of its fields' values | The product of the fields' counts |
-| An enum | Each case | One per case |
+| An enum | Each case, with every combination of its associated values | The sum of the cases' combinations |
 
 A bound is the limit TLA-swift puts on a type that has no end, such as -3 to 3 for `Int`. The list is used where TLA-swift has to choose a value: for every action parameter, and for a state variable declared without an initial value. A state variable with an initial value is not held to the list; actions can assign it any `Int32` value.
 

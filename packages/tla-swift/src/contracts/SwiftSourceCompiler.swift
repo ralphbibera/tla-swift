@@ -846,7 +846,8 @@ public enum SwiftSourceCompiler {
         if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
           return true
         }
-      case .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
+      case .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _),
+        .caseBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
         if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
           return true
         }
@@ -887,6 +888,116 @@ public enum SwiftSourceCompiler {
     throw SwiftSourceError(
       "function '\(function.name)' must contain a single return expression",
       line: function.line, column: function.column)
+  }
+
+  private static func enumHasAssociatedValues(_ declaration: SwiftSourceEnum) -> Bool {
+    declaration.associated.values.contains { !$0.isEmpty }
+  }
+
+  private static func enumAssociatedValues(
+    _ declaration: SwiftSourceEnum, _ caseName: String
+  ) -> [SwiftSourceEnumAssociatedValue] {
+    declaration.associated[caseName] ?? []
+  }
+
+  private static func enumFieldName(
+    _ values: [SwiftSourceEnumAssociatedValue], _ index: Int
+  ) -> String {
+    values[index].label ?? "value\(index)"
+  }
+
+  private static func enumCaseLookup(
+    _ enumName: String?, _ caseName: String, in enums: [String: SwiftSourceEnum],
+    line: Int, column: Int
+  ) throws -> (SwiftSourceEnum, [SwiftSourceEnumAssociatedValue]) {
+    let declaration: SwiftSourceEnum
+    if let enumName {
+      guard let found = enums[enumName] else {
+        throw SwiftSourceError("unknown enum '\(enumName)'", line: line, column: column)
+      }
+      declaration = found
+    } else {
+      let matches = enums.values.filter { $0.cases.contains(caseName) }
+      guard matches.count == 1 else {
+        let message =
+          matches.isEmpty
+          ? "unknown enum case '\(caseName)'"
+          : "enum case '\(caseName)' is ambiguous; qualify it with its enum"
+        throw SwiftSourceError(message, line: line, column: column)
+      }
+      declaration = matches[0]
+    }
+    guard declaration.cases.contains(caseName) else {
+      throw SwiftSourceError(
+        "enum '\(declaration.name)' has no case '\(caseName)'", line: line, column: column)
+    }
+    return (declaration, enumAssociatedValues(declaration, caseName))
+  }
+
+  private static func enumValueType(
+    enumName: String?, caseName: String, arguments: [SwiftSourceCallArgument],
+    stateTypes: [String: SwiftSourceType], localTypes: [String: SwiftSourceType],
+    helpers: [String: SwiftSourceFunction], enums: [String: SwiftSourceEnum],
+    structs: [String: SwiftSourceStruct], line: Int, column: Int
+  ) throws -> SwiftSourceType {
+    let (declaration, values) = try enumCaseLookup(
+      enumName, caseName, in: enums, line: line, column: column)
+    guard arguments.count == values.count else {
+      throw SwiftSourceError(
+        "enum case '\(caseName)' takes \(values.count) associated value(s), found \(arguments.count)",
+        line: line, column: column)
+    }
+    for (index, value) in values.enumerated() {
+      let argument = arguments[index]
+      if let label = value.label {
+        guard argument.label == label else {
+          throw SwiftSourceError(
+            "argument \(index + 1) of '\(caseName)' must have label '\(label)'",
+            line: line, column: column)
+        }
+      } else if argument.label != nil {
+        throw SwiftSourceError(
+          "argument \(index + 1) of '\(caseName)' must not have a label",
+          line: line, column: column)
+      }
+      let type = try expressionType(
+        argument.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+        line: line, column: column, enums: enums, structs: structs, expected: value.type)
+      guard isAssignable(type, to: value.type) else {
+        throw SwiftSourceError(
+          "associated value \(index + 1) of '\(caseName)' has type \(type.name), expected \(value.type.name)",
+          line: line, column: column)
+      }
+    }
+    return .named(declaration.name)
+  }
+
+  private static func resolveEnumValue(
+    enumName: String?, caseName: String, arguments: [SwiftSourceCallArgument],
+    environment: inout Environment, line: Int, column: Int, depth: Int
+  ) throws -> SwiftSourceExpr {
+    let (declaration, values) = try enumCaseLookup(
+      enumName, caseName, in: environment.enums, line: line, column: column)
+    guard arguments.count == values.count else {
+      throw SwiftSourceError(
+        "enum case '\(caseName)' takes \(values.count) associated value(s), found \(arguments.count)",
+        line: line, column: column)
+    }
+    if values.isEmpty {
+      return .record([SwiftSourceRecordField(name: "tag", value: .string(caseName))])
+    }
+    var fields = [SwiftSourceRecordField(name: "tag", value: .string(caseName))]
+    for (index, value) in values.enumerated() {
+      let argument = arguments[index]
+      let resolved = try resolve(
+        argument.value, in: &environment, line: line, column: column, depth: depth,
+        expected: value.type)
+      fields.append(
+        SwiftSourceRecordField(
+          name: enumFieldName(values, index), value: resolved))
+    }
+    _ = declaration
+    return .record(fields)
   }
 
   private static func previousStateExpression(
@@ -1140,6 +1251,45 @@ public enum SwiftSourceCompiler {
     }
   }
 
+  private static func casePatternCondition(
+    _ pattern: SwiftSourceCasePattern, value: SwiftSourceExpr, enumName: String,
+    declaration: SwiftSourceEnum, line: Int, column: Int
+  ) throws -> (condition: SwiftSourceExpr, bindings: [(name: String, value: SwiftSourceExpr, type: SwiftSourceType)]) {
+    guard declaration.cases.contains(pattern.caseName) else {
+      throw SwiftSourceError(
+        "enum '\(enumName)' has no case '\(pattern.caseName)'", line: line, column: column)
+    }
+    let values = enumAssociatedValues(declaration, pattern.caseName)
+    if !enumHasAssociatedValues(declaration) {
+      guard pattern.bindings.isEmpty else {
+        throw SwiftSourceError(
+          "enum case '\(pattern.caseName)' has no associated values", line: line, column: column)
+      }
+      return (
+        .binary("==", value, .enumCase(enumName, pattern.caseName)),
+        []
+      )
+    }
+    let condition = SwiftSourceExpr.binary(
+      "==", .enumTag(value), .string(pattern.caseName))
+    if pattern.bindings.isEmpty {
+      return (condition, [])
+    }
+    guard pattern.bindings.count == values.count else {
+      throw SwiftSourceError(
+        "pattern for '\(pattern.caseName)' needs \(values.count) binding(s), found \(pattern.bindings.count)",
+        line: line, column: column)
+    }
+    var bindings: [(name: String, value: SwiftSourceExpr, type: SwiftSourceType)] = []
+    for (index, name) in pattern.bindings.enumerated() {
+      guard let name else { continue }
+      let field = enumFieldName(values, index)
+      bindings.append(
+        (name, .enumPayload(value, pattern.caseName, field), values[index].type))
+    }
+    return (condition, bindings)
+  }
+
   private static func compileStatements(
     _ statements: [SwiftSourceStatement], environment: inout Environment, allowGuards: Bool,
     guards: inout [SwiftSourceExpr], depth: Int
@@ -1186,6 +1336,43 @@ public enum SwiftSourceCompiler {
         guards.append(.binary("!=", resolvedValue, .modelValue("Null")))
         environment.locals[name] = resolvedValue
         environment.localTypes[name] = innerType
+      case .guardCase(let pattern, let value, let line, let column):
+        guard allowGuards, !sawStatement else {
+          throw SwiftSourceError(
+            "guard must appear before any other statement at the start of a function",
+            line: line, column: column)
+        }
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .named(let enumName) = valueType,
+          let declaration = environment.enums[enumName]
+        else {
+          throw SwiftSourceError(
+            "guard case requires an enum value, found \(valueType.name)", line: line,
+            column: column)
+        }
+        let (condition, bindings) = try casePatternCondition(
+          pattern, value: value, enumName: enumName, declaration: declaration, line: line,
+          column: column)
+        try requireBool(
+          condition, role: "guard condition", environment: environment, line: line,
+          column: column)
+        guards.append(try resolve(condition, in: &environment, line: line, column: column))
+        for binding in bindings {
+          guard environment.stateTypes[binding.name] == nil else {
+            throw SwiftSourceError(
+              "local '\(binding.name)' shadows a state variable", line: line, column: column)
+          }
+          guard environment.localTypes[binding.name] == nil else {
+            throw SwiftSourceError(
+              "duplicate local binding '\(binding.name)'", line: line, column: column)
+          }
+          environment.localTypes[binding.name] = binding.type
+          environment.locals[binding.name] = try resolve(
+            binding.value, in: &environment, line: line, column: column)
+        }
       case .bind(let name, let declaredType, let value, let line, let column):
         sawStatement = true
         guard environment.stateTypes[name] == nil else {
@@ -1692,6 +1879,34 @@ public enum SwiftSourceCompiler {
           environment: environment, then: thenEnvironment, otherwise: elseEnvironment,
           condition: condition)
         environment.didThrow = thenEnvironment.didThrow && elseEnvironment.didThrow
+      case .caseBranch(
+        let pattern, let value, let thenStatements, let otherwiseStatements, let line,
+        let column):
+        sawStatement = true
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column,
+          enums: environment.enums, structs: environment.structs)
+        guard case .named(let enumName) = valueType,
+          let declaration = environment.enums[enumName]
+        else {
+          throw SwiftSourceError(
+            "if case requires an enum value, found \(valueType.name)", line: line,
+            column: column)
+        }
+        let (condition, bindings) = try casePatternCondition(
+          pattern, value: value, enumName: enumName, declaration: declaration, line: line,
+          column: column)
+        let bindingStatements = bindings.map {
+          SwiftSourceStatement.bind(
+            name: $0.name, declaredType: $0.type, value: $0.value, line: line, column: column)
+        }
+        let synthetic = SwiftSourceStatement.branch(
+          condition: condition, then: bindingStatements + thenStatements,
+          otherwise: otherwiseStatements, line: line, column: column)
+        try compileStatements(
+          [synthetic], environment: &environment, allowGuards: false, guards: &guards,
+          depth: depth)
       case .switchStatement(let value, let cases, let line, let column):
         sawStatement = true
         let valueType = try expressionType(
@@ -1705,9 +1920,10 @@ public enum SwiftSourceCompiler {
             "switch requires an enum value, found \(valueType.name)", line: line, column: column)
         }
         for entry in cases {
-          for pattern in entry.patterns where !declaration.cases.contains(pattern) {
+          for pattern in entry.patterns where !declaration.cases.contains(pattern.caseName) {
             throw SwiftSourceError(
-              "enum '\(enumName)' has no case '\(pattern)'", line: line, column: column)
+              "enum '\(enumName)' has no case '\(pattern.caseName)'", line: line,
+              column: column)
           }
         }
         var nested: [SwiftSourceStatement] = []
@@ -1716,15 +1932,21 @@ public enum SwiftSourceCompiler {
             nested = entry.body
             continue
           }
-          let conditions = entry.patterns.map {
-            SwiftSourceExpr.binary("==", value, .enumCase(enumName, $0))
-          }
-          let condition = conditions.dropFirst().reduce(conditions[0]) { .binary("||", $0, $1) }
-          nested = [
-            .branch(
-              condition: condition, then: entry.body, otherwise: nested, line: line,
+          for pattern in entry.patterns.reversed() {
+            let (condition, bindings) = try casePatternCondition(
+              pattern, value: value, enumName: enumName, declaration: declaration, line: line,
               column: column)
-          ]
+            let bindingStatements = bindings.map {
+              SwiftSourceStatement.bind(
+                name: $0.name, declaredType: $0.type, value: $0.value, line: line,
+                column: column)
+            }
+            nested = [
+              .branch(
+                condition: condition, then: bindingStatements + entry.body,
+                otherwise: nested, line: line, column: column)
+            ]
+          }
         }
         try compileStatements(
           nested, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
@@ -1968,33 +2190,55 @@ public enum SwiftSourceCompiler {
       if let type = stateTypes[name] { return type }
       throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
     case .enumCase(let enumName, let name):
-      if let enumName {
-        guard let declaration = enums[enumName] else {
-          throw SwiftSourceError("unknown enum '\(enumName)'", line: line, column: column)
-        }
-        guard declaration.cases.contains(name) else {
-          throw SwiftSourceError(
-            "enum '\(enumName)' has no case '\(name)'", line: line, column: column)
-        }
-        return .named(enumName)
+      let (declaration, values) = try enumCaseLookup(
+        enumName, name, in: enums, line: line, column: column)
+      guard values.isEmpty else {
+        throw SwiftSourceError(
+          "enum case '\(name)' has associated values; construct it with arguments",
+          line: line, column: column)
       }
-      let matches = enums.values.filter { $0.cases.contains(name) }
-      guard matches.count == 1 else {
-        let message =
-          matches.isEmpty
-          ? "unknown enum case '\(name)'"
-          : "enum case '\(name)' is ambiguous; qualify it with its enum"
-        throw SwiftSourceError(message, line: line, column: column)
+      return .named(declaration.name)
+    case .enumCaseValue(let enumName, let name, let arguments):
+      return try enumValueType(
+        enumName: enumName, caseName: name, arguments: arguments, stateTypes: stateTypes,
+        localTypes: localTypes, helpers: helpers, enums: enums, structs: structs, line: line,
+        column: column)
+    case .enumTag(let base):
+      let baseType = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      guard case .named(let enumName) = baseType, enums[enumName] != nil else {
+        throw SwiftSourceError(
+          "enum tag requires an enum value, found \(baseType.name)", line: line, column: column)
       }
-      return .named(matches[0].name)
+      return .string
+    case .enumPayload(let base, let caseName, let field):
+      let baseType = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      guard case .named(let enumName) = baseType, let declaration = enums[enumName] else {
+        throw SwiftSourceError(
+          "enum payload requires an enum value, found \(baseType.name)", line: line,
+          column: column)
+      }
+      let values = enumAssociatedValues(declaration, caseName)
+      guard let index = values.indices.first(where: { enumFieldName(values, $0) == field }) else {
+        throw SwiftSourceError(
+          "enum case '\(caseName)' has no associated value '\(field)'", line: line,
+          column: column)
+      }
+      return values[index].type
     case .member(let base, let field):
-      if case .variable(let typeName) = base, enums[typeName] != nil {
-        guard let declaration = enums[typeName] else {
-          throw SwiftSourceError("unknown enum '\(typeName)'", line: line, column: column)
-        }
+      if case .variable(let typeName) = base, let declaration = enums[typeName] {
         guard declaration.cases.contains(field) else {
           throw SwiftSourceError(
             "enum '\(typeName)' has no case '\(field)'", line: line, column: column)
+        }
+        let values = enumAssociatedValues(declaration, field)
+        guard values.isEmpty else {
+          throw SwiftSourceError(
+            "enum case '\(field)' has associated values; construct it with arguments",
+            line: line, column: column)
         }
         return .named(typeName)
       }
@@ -2168,6 +2412,14 @@ public enum SwiftSourceCompiler {
           column: column)
       }
     case .methodCall(let base, let method, let arguments):
+      if case .variable(let typeName) = base, let declaration = enums[typeName],
+        declaration.cases.contains(method)
+      {
+        return try enumValueType(
+          enumName: typeName, caseName: method, arguments: arguments, stateTypes: stateTypes,
+          localTypes: localTypes, helpers: helpers, enums: enums, structs: structs, line: line,
+          column: column)
+      }
       let baseType = try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
@@ -2781,7 +3033,12 @@ public enum SwiftSourceCompiler {
       {
         return .variable(field)
       }
-      if case .variable(let typeName) = base, environment.enums[typeName] != nil {
+      if case .variable(let typeName) = base, let declaration = environment.enums[typeName],
+        declaration.cases.contains(field)
+      {
+        if enumHasAssociatedValues(declaration) {
+          return .record([SwiftSourceRecordField(name: "tag", value: .string(field))])
+        }
         return .string(field)
       }
       let baseType = try expressionType(
@@ -2804,8 +3061,23 @@ public enum SwiftSourceCompiler {
         break
       }
       return .member(resolvedBase, field)
-    case .enumCase(_, let name):
+    case .enumCase(let enumName, let name):
+      let (declaration, _) = try enumCaseLookup(
+        enumName, name, in: environment.enums, line: line, column: column)
+      if enumHasAssociatedValues(declaration) {
+        return .record([SwiftSourceRecordField(name: "tag", value: .string(name))])
+      }
       return .string(name)
+    case .enumCaseValue(let enumName, let name, let arguments):
+      return try resolveEnumValue(
+        enumName: enumName, caseName: name, arguments: arguments, environment: &environment,
+        line: line, column: column, depth: depth)
+    case .enumTag(let base):
+      return .member(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth), "tag")
+    case .enumPayload(let base, _, let field):
+      return .member(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth), field)
     case .tuple(let elements):
       return .tuple(
         try elements.map {
@@ -2879,6 +3151,13 @@ public enum SwiftSourceCompiler {
           column: column)
       }
     case .methodCall(let base, let method, let arguments):
+      if case .variable(let typeName) = base, let declaration = environment.enums[typeName],
+        declaration.cases.contains(method)
+      {
+        return try resolveEnumValue(
+          enumName: typeName, caseName: method, arguments: arguments, environment: &environment,
+          line: line, column: column, depth: depth)
+      }
       let baseType = try expressionType(
         base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
         helpers: environment.helpers, line: line, column: column,
@@ -3453,6 +3732,10 @@ public enum SwiftSourceCompiler {
         || containsHelperCall(otherwise, structs: structs)
     case .member(let base, _):
       return containsHelperCall(base, structs: structs)
+    case .enumCaseValue(_, _, let arguments):
+      return arguments.contains { containsHelperCall($0.value, structs: structs) }
+    case .enumTag(let base), .enumPayload(let base, _, _):
+      return containsHelperCall(base, structs: structs)
     case .tuple(let elements):
       return elements.contains { containsHelperCall($0, structs: structs) }
     case .record(let fields):
@@ -3948,7 +4231,22 @@ public enum SwiftSourceCompiler {
       return total
     case .named(let name):
       if let declaration = program.enums.first(where: { $0.name == name }) {
-        return declaration.cases.count
+        if !enumHasAssociatedValues(declaration) {
+          return declaration.cases.count
+        }
+        var total = 0
+        for caseName in declaration.cases {
+          let values = enumAssociatedValues(declaration, caseName)
+          var count = 1
+          for value in values {
+            guard let element = valueCount(of: value.type, in: program, rung: rung) else {
+              return nil
+            }
+            count = cappedProduct(count, element)
+          }
+          total = cappedSum(total, count)
+        }
+        return total
       }
       if let declaration = structDeclaration(named: name, in: program.structs) {
         var total = 1
@@ -4093,6 +4391,36 @@ public enum SwiftSourceCompiler {
         if declaration.isSymmetric {
           return "{\(declaration.cases.joined(separator: ", "))}"
         }
+        if enumHasAssociatedValues(declaration) {
+          var pieces: [String] = []
+          for caseName in declaration.cases {
+            let values = enumAssociatedValues(declaration, caseName)
+            let fields = (0..<values.count).map { enumFieldName(values, $0) }
+            let domains = try values.map {
+              try domain(
+                of: $0.type, in: program, line: line, column: column, avoiding: used,
+                rung: rung)
+            }
+            if values.isEmpty {
+              pieces.append("[tag |-> \"\(caseName)\"]")
+            } else if values.count == 1 {
+              let variable = freshName("associatedValue", avoiding: used)
+              pieces.append(
+                "{[tag |-> \"\(caseName)\", \(fields[0]) |-> \(variable)] : \(variable) \\in (\(domains[0]))}"
+              )
+            } else {
+              let tuple = freshName("associatedValues", avoiding: used)
+              let fieldText = fields.enumerated().map { index, field in
+                "\(field) |-> \(tuple)[\(index + 1)]"
+              }.joined(separator: ", ")
+              let product = domains.map { "(\($0))" }.joined(separator: " \\X ")
+              pieces.append(
+                "{[tag |-> \"\(caseName)\", \(fieldText)] : \(tuple) \\in \(product)}"
+              )
+            }
+          }
+          return "(" + pieces.map { "(\($0))" }.joined(separator: " \\cup ") + ")"
+        }
         let cases = declaration.cases.map { "\"\($0)\"" }
         return "{\(cases.joined(separator: ", "))}"
       }
@@ -4128,6 +4456,10 @@ extension SwiftSourceExpr {
       return condition.containsCall || then.containsCall || otherwise.containsCall
     case .call: return true
     case .member(let base, _): return base.containsCall
+    case .enumCaseValue(_, _, let arguments):
+      return arguments.contains { $0.value.containsCall }
+    case .enumTag(let base), .enumPayload(let base, _, _):
+      return base.containsCall
     case .tuple(let elements): return elements.contains(where: \.containsCall)
     case .record(let fields): return fields.contains(where: { $0.value.containsCall })
     case .update(let base, _, let value): return base.containsCall || value.containsCall
