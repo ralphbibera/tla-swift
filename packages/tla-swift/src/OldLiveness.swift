@@ -273,9 +273,14 @@ final class Liveness {
       guard expr.bounds.allSatisfy({ $0.domain.map { spec.getLevel($0, context) == .constant } == true })
       else { throw unsupported }
       var ids: [Int] = []
-      _ = try evaluator.forEachContext(expr, context, nil, nil, []) { inner in
-        ids.append(try self.compile(args[0], inner, negated))
-        return true
+      do {
+        _ = try evaluator.forEachContext(expr, context, nil, nil, []) { inner in
+          ids.append(try self.compile(args[0], inner, negated))
+          return true
+        }
+      } catch let error as EvaluationError {
+        throw ConfigError(
+          Code.liveCannotHandleFormula, expr.location.description, error.message)
       }
       return combine(expr.operation == .boundedForall, ids)
     case .weakFairness, .strongFairness:

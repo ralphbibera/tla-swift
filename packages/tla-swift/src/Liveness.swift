@@ -131,9 +131,14 @@ private func convertLive(
         throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
       }
       var operands: [LiveExpr] = []
-      _ = try spec.evaluator.forEachContext(expression, context, nil, nil, []) { inner in
-        operands.append(try convertLive(args[0], inner, spec, depth + 1))
-        return true
+      do {
+        _ = try spec.evaluator.forEachContext(expression, context, nil, nil, []) { inner in
+          operands.append(try convertLive(args[0], inner, spec, depth + 1))
+          return true
+        }
+      } catch let error as EvaluationError {
+        throw ConfigError(
+          Code.liveCannotHandleFormula, expression.location.description, error.message)
       }
       let isForall = expression.operation == .boundedForall
       if operands.isEmpty { return createLiveBoolean(isForall) }
