@@ -120,6 +120,12 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to compare STRING with the value"), output)
   }
 
+  func testEmptySetEqualityWithInfiniteSetReportsSetComparisonError() {
+    let output = check("Integers", "ASSUME {} = Int", config: "", status: 10)
+    XCTAssertTrue(output.contains("Attempted to check equality of the set {} with the value:"), output)
+    XCTAssertTrue(output.contains("Int"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
