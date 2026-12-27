@@ -809,8 +809,16 @@ final class Checker {
       }
     }
     guard !failed.isEmpty else { return nil }
-    reporter.line(
-      "[" + zip(specification.possibleChecks, counts).map { "\($0.0.name) |-> \($0.1)" }.joined(separator: ", ") + "]")
+    if counts.allSatisfy({ $0 == 0 }) {
+      reporter.line("<<>>")
+    } else {
+      let ordered = specification.possibleChecks.indices.sorted {
+        specification.isStateLevel(specification.possibleChecks[$0].1)
+          && !specification.isStateLevel(specification.possibleChecks[$1].1)
+      }
+      reporter.line(
+        "[" + ordered.map { "\(specification.possibleChecks[$0].name) |-> \(counts[$0])" }.joined(separator: ", ") + "]")
+    }
     if let (name, location) = failed.first {
       reporter.error(Code.possibleUnwitnessed, [name, location])
       recordFailure(
