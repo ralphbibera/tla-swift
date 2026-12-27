@@ -229,6 +229,70 @@ final class SwiftReferenceModelTests: XCTestCase {
     }
   }
 
+  func testStructMemberUpdatesThroughSharedClassReference() throws {
+    let source = """
+      final class Cell { var value: Int = 0 }
+      struct Box { var cell: Cell; var tag: Int }
+      var cell = Cell()
+      var box = Box(cell: cell, tag: 0)
+      func decrement() { if box.cell.value < 2 { box.cell.value += 1 } }
+      func small() -> Bool { return cell.value <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "StructPath")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("3 distinct states found"), transcript)
+  }
+
+  func testOptionalClassVariableSupportsBindingAndNil() throws {
+    let source = """
+      final class Node { var value: Int = 0; var next: Node? = nil }
+      var first = Node()
+      var maybe: Node? = first
+      func walk() {
+        if let node = maybe { if let next = node.next { maybe = next } else { maybe = nil } } else { maybe = first }
+      }
+      func within() -> Bool { return first.value <= 1 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OptionalClass")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testCanonicalRootsKeepArrayReferencesWhenOptionalIsNil() throws {
+    let source = """
+      final class Item { var value: Int = 0 }
+      var current = Item()
+      var latest: Item? = nil
+      var items = [current]
+      func add() {
+        if items.count < 2 {
+          let next = Item()
+          next.value = 1
+          latest = next
+          items.append(next)
+        }
+      }
+      func clear() { if let next = latest { if next.value < 2 { next.value += 1 } else { latest = nil } } }
+      func small() -> Bool { return items.count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "CanonicalArray")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("4 distinct states found"), transcript)
+  }
+
+  func testSelfReferentialClassStateDomainDoesNotRecurse() throws {
+    let source = """
+      final class Node { var value: Int = 0; var next: Node? = nil }
+      var first = Node()
+      var second = Node()
+      func link() { if first.next == nil { first.next = second; second.next = first } }
+      func linked() -> Bool { return first.value <= 1 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "Cycle")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module

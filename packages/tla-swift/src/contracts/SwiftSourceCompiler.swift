@@ -330,8 +330,10 @@ public enum SwiftSourceCompiler {
               line: variable.line, column: variable.column)
           }
           stateTypes[variable.name] = stateType
-          stateDomains[variable.name] = try domain(
-            of: stateType, in: program, line: variable.line, column: variable.column)
+          if referencePlan == nil {
+            stateDomains[variable.name] = try domain(
+              of: stateType, in: program, line: variable.line, column: variable.column)
+          }
           rawInitials[variable.name] = (sourceInitial, variable.line, variable.column)
           initialState[variable.name] = .variable(variable.name)
           continue
@@ -1916,14 +1918,43 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         }
+        var heapClassName: String?
+        var heapPrefix: [String] = []
+        var heapSuffix: [String] = []
         if case .named(let className) = baseType,
-          environment.referenceClasses.contains(className),
+          environment.referenceClasses.contains(className)
+        {
+          heapClassName = className
+          heapSuffix = path
+        } else {
+          var scanType = baseType
+          for (index, segment) in path.enumerated() {
+            if case .named(let typeName) = scanType,
+              environment.referenceClasses.contains(typeName)
+            {
+              heapClassName = typeName
+              heapPrefix = Array(path.prefix(index))
+              heapSuffix = Array(path.dropFirst(index))
+              break
+            }
+            if case .named(let typeName) = scanType,
+              let declaration = structDeclaration(named: typeName, in: environment.structs),
+              let field = declaration.fields.first(where: { $0.name == segment })
+            {
+              scanType = field.type
+            } else {
+              break
+            }
+          }
+        }
+        if let className = heapClassName,
           let heapName = environment.heapVariables[className],
           let heapValue = environment.state[heapName]
         {
-          let idExpression = environment.locals[base] ?? environment.state[base]!
+          var idExpression = environment.locals[base] ?? environment.state[base]!
+          for segment in heapPrefix { idExpression = .member(idExpression, segment) }
           var existing = SwiftSourceExpr.subscriptAccess(heapValue, idExpression)
-          for segment in path { existing = .member(existing, segment) }
+          for segment in heapSuffix { existing = .member(existing, segment) }
           let rhs: SwiftSourceExpr
           if operation == "=" {
             rhs = try resolve(
@@ -1933,7 +1964,7 @@ public enum SwiftSourceCompiler {
               value, in: &environment, line: line, column: column, expected: targetType)
             rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
           }
-          environment.state[heapName] = .mapUpdate(heapValue, idExpression, path, rhs)
+          environment.state[heapName] = .mapUpdate(heapValue, idExpression, heapSuffix, rhs)
         } else {
           guard stateBase else {
             throw SwiftSourceError(

@@ -261,7 +261,8 @@ enum SwiftReferenceCanonical {
         type, expression: "TlaSwiftRaw_\(name)", classes: classes, structs: structs)
       return refs == "<<>>" ? nil : refs
     }
-    let roots = rootParts.isEmpty ? "<<>>" : rootParts.joined(separator: " \\o ")
+    let roots =
+      rootParts.isEmpty ? "<<>>" : rootParts.map { "(\($0))" }.joined(separator: " \\o ")
     wrapperDefinitions.append("roots == \(roots)")
     let wrapperSignature = rawParameters.joined(separator: ", ")
     let buildCallArgs =

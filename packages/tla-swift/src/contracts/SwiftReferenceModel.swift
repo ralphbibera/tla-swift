@@ -105,6 +105,11 @@ enum SwiftReferenceModel {
     {
       return nil
     }
+    if let declared = variable.declaredType, case .optional(.named(let name)) = declared,
+      classes[name] != nil
+    {
+      return nil
+    }
     if case .call(let name, let arguments) = variable.initial, arguments.isEmpty,
       classes[name] != nil
     {
@@ -463,6 +468,11 @@ enum SwiftReferenceModel {
     while foundAlias {
       foundAlias = false
       for variable in program.variables where classOfVariable[variable.name] == nil {
+        if let declared = variable.declaredType, case .optional(.named(let name)) = declared,
+          classes[name] != nil
+        {
+          continue
+        }
         if case .variable(let other) = variable.initial, let name = classOfVariable[other] {
           classOfVariable[variable.name] = name
           foundAlias = true
@@ -567,7 +577,17 @@ enum SwiftReferenceModel {
     for variable in program.variables {
       guard let className = classOfVariable[variable.name] else {
         let initial: SwiftSourceExpr?
-        if case .variable(let other)? = variable.initial, let copied = initialExpressions[other] {
+        let isOptionalClassAlias: Bool
+        if let declared = variable.declaredType, case .optional(.named(let name)) = declared,
+          classes[name] != nil
+        {
+          isOptionalClassAlias = true
+        } else {
+          isOptionalClassAlias = false
+        }
+        if !isOptionalClassAlias, case .variable(let other)? = variable.initial,
+          let copied = initialExpressions[other]
+        {
           initial = copied
         } else {
           initial = variable.initial
