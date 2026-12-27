@@ -742,8 +742,10 @@ final class Specification {
       if level == .constant,
         let value = try? evaluator.evaluate(definition.body, nil, nil, nil, [])
       {
-        if case .bool(let isTrue) = value, isTrue { continue }
-        throw ConfigError(Code.configIdHasValue, "property", name, value.description)
+        if case .bool(let isTrue) = value {
+          if isTrue { continue }
+          throw ConfigError(Code.configIdHasValue, "property", name, value.description)
+        }
       }
       try addProperty(name, definition.body, nil)
     }
