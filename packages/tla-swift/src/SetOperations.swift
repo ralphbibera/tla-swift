@@ -14,7 +14,12 @@ final class EnumeratedSet {
 
   func normalize() throws {
     guard !isNormalized else { return }
-    elements = try Self.sort(elements)
+    do {
+      elements = try Self.sort(elements)
+    } catch var error as EvaluationError {
+      error.fromSetNormalization = true
+      throw error
+    }
     isNormalized = true
   }
 
@@ -457,7 +462,6 @@ final class InfiniteSet {
       "Attempted to compare overridden value \(Value.infinite(self).printed) with non-overridden value:\n\(try other.checkedPrinted())"
     )
     error.isOverriddenCompare = true
-    error = error.fingerprinted()
     throw error
   }
 }
@@ -1049,19 +1053,23 @@ extension Value {
       }
       var isFirst = true
       var collected: [Value] = []
-      try set.base.forEachElement { member in
-        guard member.isEnumerable else {
-          throw EvaluationError(
-            isFirst
-              ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
-              : "Attempted to enumerate the nonenumerable set:\n\(try member.checkedPrinted())\nwhen enumerating:\nUNION(\(try set.base.checkedPrinted()))"
-          )
+      do {
+        try set.base.forEachElement { member in
+          guard member.isEnumerable else {
+            throw EvaluationError(
+              isFirst
+                ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
+                : "Attempted to enumerate the nonenumerable set:\n\(try member.checkedPrinted())\nwhen enumerating:\nUNION(\(try set.base.checkedPrinted()))"
+            )
+          }
+          isFirst = false
+          return try member.forEachElement { element in
+            collected.append(element)
+            return true
+          }
         }
-        isFirst = false
-        return try member.forEachElement { element in
-          collected.append(element)
-          return true
-        }
+      } catch let error as EvaluationError where !error.isFingerprint {
+        throw error.fingerprinted()
       }
       let merged = EnumeratedSet(try EnumeratedSet.sort(collected), isNormalized: true)
       set.cache = merged
