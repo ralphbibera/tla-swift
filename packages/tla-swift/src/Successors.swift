@@ -688,7 +688,11 @@ private final class Solver {
         assigning = false
         return result
       }
-    } catch let error as EvaluationError where !error.isFingerprint && !assigning {
+    } catch let error as EvaluationError
+      where !error.isFingerprint && !assigning
+        && error.message.hasPrefix(
+          "Attempted to compute the number of elements in the overridden value")
+    {
       throw error.fingerprinted([formula.location, formula.arguments[1].location])
     }
   }
