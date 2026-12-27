@@ -94,6 +94,35 @@ final class SwiftModelFeatureTests: XCTestCase {
       transcript.contains("2 states generated, 2 distinct states found"), transcript)
   }
 
+  func testMultiFileReportsStateChangingHelperActions() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let code = try file("Store.swift", in: directory) {
+      """
+      func bump() -> Int {
+        balance = 1
+        return balance
+      }
+      """
+    }
+    let model = try file("Model.tla.swift", in: directory) {
+      """
+      var balance: Int = 0
+      func add() {
+        if balance >= 3 { return }
+        balance += 1
+      }
+      """
+    }
+    let contract = try SwiftMultiFileCompiler.compile(paths: [model.path, code.path])
+    XCTAssertTrue(
+      contract.notes.contains {
+        $0.contains("does not run `bump` from Store.swift:1 as an action")
+          && $0.contains("call it from a model action or move it to Model.tla.swift")
+      }, "\(contract.notes)")
+  }
+
   func testMultiFileErrorsNameTheFileThatContainsThem() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

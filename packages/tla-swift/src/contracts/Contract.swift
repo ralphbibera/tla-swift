@@ -675,7 +675,7 @@ public struct Contract {
   public let modelValues: [String]
   public let skippedFunctions: [ContractSkippedFunction]
   public let exportedFunctionCount: Int
-  public let notes: [String]
+  public internal(set) var notes: [String]
   public let checks: [ContractCheck]
   public let definitions: [String]
   public var checksDeadlock: Bool

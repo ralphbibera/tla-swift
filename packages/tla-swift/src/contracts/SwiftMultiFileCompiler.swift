@@ -28,6 +28,7 @@ public enum SwiftMultiFileCompiler {
     precondition(!paths.isEmpty)
     let modelPath = paths.first { $0.hasSuffix(".tla.swift") } ?? paths[0]
     var pieces: [(path: String, text: String, startLine: Int)] = []
+    var hiddenActions: [(name: String, path: String, line: Int)] = []
     var combined = ""
     var nextLine = 1
     for path in paths {
@@ -39,11 +40,20 @@ public enum SwiftMultiFileCompiler {
           path: path, line: 1, column: 1,
           message: "cannot read \(path): \(error.localizedDescription)")
       }
+      let program: SwiftSourceProgram
       do {
-        _ = try SwiftSourceParser.parse(original)
+        program = try SwiftSourceParser.parse(original)
       } catch let error as SwiftSourceError {
         throw SwiftSourceFileError(
           path: path, line: error.line, column: error.column, message: error.message)
+      }
+      if path != modelPath {
+        for function in program.functions
+        where !function.isPrivate && function.returnType != .bool
+          && SwiftSourceCompiler.containsStateMutation(function.body)
+        {
+          hiddenActions.append((function.name, path, function.line))
+        }
       }
       let text = path == modelPath ? original : hidingExports(original)
       pieces.append((path, text, nextLine))
@@ -58,8 +68,13 @@ public enum SwiftMultiFileCompiler {
     let name = moduleName ?? self.moduleName(for: paths)
     let directory = URL(fileURLWithPath: paths[0]).deletingLastPathComponent()
     do {
-      return try SwiftSourceCompiler.compile(
+      var contract = try SwiftSourceCompiler.compile(
         source: combined, moduleName: name, sourceDirectory: directory)
+      for action in hiddenActions {
+        contract.notes.append(
+          "TLA-swift does not run `\(action.name)` from \((action.path as NSString).lastPathComponent):\(action.line) as an action: only functions declared in the model file become actions; call it from a model action or move it to \((modelPath as NSString).lastPathComponent)")
+      }
+      return contract
     } catch let error as SwiftSourceError {
       let place = locate(error.line)
       throw SwiftSourceFileError(
