@@ -278,6 +278,28 @@ final class Specification {
     return false
   }
 
+  private func callsPrint(_ expression: Expression) -> Bool {
+    var visited = Set<Symbol>()
+    func visit(_ expression: Expression) -> Bool {
+      if let symbol = expression.symbol, let definition = symbol.definition {
+        if definition.module == "TLC" && (definition.name == "Print" || definition.name == "PrintT") {
+          return true
+        }
+        if !visited.contains(symbol) {
+          visited.insert(symbol)
+          if visit(definition.body) { return true }
+        }
+      }
+      if expression.arguments.contains(where: visit) { return true }
+      if expression.bounds.contains(where: { $0.domain.map(visit) ?? false }) { return true }
+      if let other = expression.other, visit(other) { return true }
+      return expression.updates.contains {
+        $0.path.contains(where: visit) || visit($0.value)
+      } || expression.substitutions.contains { visit($0.expression) }
+    }
+    return visit(expression)
+  }
+
   private func markMemoizableConstants() {
     for symbol in module.definitions where symbol.arity == 0 && symbol.replacement == nil {
       guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant,
@@ -293,7 +315,7 @@ final class Specification {
     where symbol.isMemoizableConstant && symbol.replacement == nil
       && !callsPickSuccessor(symbol.definition?.body ?? Expression(.name, at: .unknown))
     {
-      guard let definition = symbol.definition else { continue }
+      guard let definition = symbol.definition, !callsPrint(definition.body) else { continue }
       let value =
         definition.builtin != nil
         ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
@@ -1234,6 +1256,11 @@ final class Specification {
     if formula !== expression, expression.operation == .apply, formula.operation == .apply {
       try addSpecification(formula, inner, owner)
       return
+    }
+    if level == .state, formula.operation == .apply, let symbol = formula.symbol,
+      symbol.kind == .variable
+    {
+      throw ConfigError(Code.configOpIsEqual, symbol.name, symbol.location.description, "spec")
     }
     if level == .state, expression.operation == .apply {
       initial.append(Action(formula, inner, owner))

@@ -1,5 +1,19 @@
 import Foundation
 
+func isContiguousIntegerDomain(_ domain: Value) -> Bool {
+  switch domain {
+  case .interval: return true
+  case .set(let set):
+    try? set.normalize()
+    guard set.elements.count >= 2,
+      case .integer(let first) = set.elements.first,
+      case .integer(let last) = set.elements.last
+    else { return false }
+    return Int64(last) - Int64(first) + 1 == Int64(set.elements.count)
+  default: return false
+  }
+}
+
 final class TupleValue {
   let elements: [Value]
 
@@ -392,11 +406,16 @@ final class LambdaFunction {
     }
     if parameterCount == 1 {
       let domain = domains[0]
+      let domainExpression = bounds.first?.domain
       let isIntervalDomain: Bool
       if case .interval = domain {
         isIntervalDomain = true
+      } else if domainExpression?.symbol?.name == ".." {
+        isIntervalDomain = true
+      } else if domainExpression?.operation == .union {
+        isIntervalDomain = isContiguousIntegerDomain(domain)
       } else {
-        isIntervalDomain = bounds.first?.domain?.symbol?.name == ".."
+        isIntervalDomain = false
       }
       if isIntervalDomain, case .integer = argument {
       } else if isIntervalDomain {
@@ -407,16 +426,10 @@ final class LambdaFunction {
       }
       guard try contains(domain, argument) else {
         guard isStrict else { return nil }
-        let isFixed = (try? domain.isFinite()) == true
-        if isIntervalDomain || !isFixed {
-          let newline = closure.body.level >= .action ? "" : "\n"
-          if closure.body.level >= .action, let location { closure.evaluator.dropTrace(location) }
-          throw EvaluationError(
-            "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\(newline)which is not in its domain.\n"
-          )
-        }
+        let newline = closure.body.level >= .action ? "" : "\n"
+        if closure.body.level >= .action, let location { closure.evaluator.dropTrace(location) }
         throw EvaluationError(
-          "Attempted to apply function:\n\(name())\nto argument \(argument.printed), which is not in the domain of the function."
+          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\(newline)which is not in its domain.\n"
         )
       }
       if bounds[0].isTuple {

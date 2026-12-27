@@ -223,15 +223,15 @@ final class Context {
       return nil
     case .variable:
       var current = self.symbol == nil || self.symbol?.kind == .variable ? self : variableNext
-      var branchSlot: Symbol?
       while let context = current {
         if context.symbol === symbol { return context.binding }
-        if stopsAtBranch && context.symbol == nil, branchSlot == nil {
-          branchSlot = context.enabledBranch?.slot(for: symbol)
+        if stopsAtBranch && context.symbol == nil {
+          if let slot = context.enabledBranch?.slot(for: symbol) { return .symbol(slot) }
+          return nil
         }
         current = context.variableNext
       }
-      return branchSlot.map { .symbol($0) }
+      return nil
     default:
       var current: Context? = self
       while let context = current {

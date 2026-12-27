@@ -1104,7 +1104,7 @@ final class Checker {
     let value: Value
     do {
       guard let definition = try specification.traceAliasDefinition() else { return nil }
-      value = try evaluator.evaluate(definition.body, nil, state, next)
+      value = try evaluator.evaluate(definition.body, nil, state, next ?? state)
     } catch let error as ConfigError {
       return (aliasFailure(error, state), nil)
     } catch let error as EvaluationError {
@@ -1882,7 +1882,7 @@ final class Checker {
           """
         ])
     }
-    reportBehavior(to: index, then: successor)
+    reportBehavior(to: index, then: successor, replayInitialBefore: false)
     recordEvaluationFailure(error)
     if !specification.postconditions.isEmpty {
       _ = checkPostconditions()
@@ -2394,7 +2394,9 @@ final class Checker {
     return expression.other.flatMap(primedRightHandSide)
   }
 
-  private func reportBehavior(to index: Int, then successor: (State, Action)?) {
+  private func reportBehavior(
+    to index: Int, then successor: (State, Action)?, replayInitialBefore: Bool = true
+  ) {
     var path: [Int] = []
     var current: Int? = index
     while let step = current {
@@ -2406,7 +2408,7 @@ final class Checker {
     replayCoverage(steps)
     lastTrace = steps
     syncOutcome()
-    if initialCandidates <= 1 { replayInitial() }
+    if replayInitialBefore, initialCandidates <= 1 { replayInitial() }
     reporter.error(Code.behaviorUpToThisPoint)
     var previousFields: [(String, Value)]?
     var previousState: State?
@@ -2975,7 +2977,9 @@ public enum ModelChecker {
         if reporter.isToolMode { reporter.report(Code.sanyEnd) }
       }
       let lintWarnings = loader.lintWarnings.filter {
-        !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
+        $0.definitionName != config["ALIAS"]
+          && !($0.fromVariableField && !reporter.isToolMode)
+          && !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
       }
       if !lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {
