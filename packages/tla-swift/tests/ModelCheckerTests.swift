@@ -818,4 +818,26 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("Temporal property Prop was violated."), output)
   }
 
+  func testPropertySplitListsImpliedInitsActionsAndTemporals() throws {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      Spec == Init /\\ [][Next]_x
+      P == x = 0 /\\ [][Next]_x /\\ []<>(x = 1)
+      ====
+      """
+    let loader = ModuleLoader { name in
+      name == "M" ? source : StandardModules.read(name)
+    }
+    let specification = try Specification(
+      module: try loader.load("M"),
+      config: try Config.parse("SPECIFICATION Spec\nPROPERTY P"))
+    XCTAssertEqual(specification.impliedInitials.count, 1)
+    XCTAssertEqual(specification.impliedActions.count, 1)
+    XCTAssertEqual(specification.impliedTemporals.count, 1)
+  }
+
 }
