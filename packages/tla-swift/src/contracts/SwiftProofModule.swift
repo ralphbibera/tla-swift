@@ -400,6 +400,12 @@ extension SwiftProofModule {
     case .methodCall(let base, _, let arguments):
       return expressionUsesIntArithmetic(base)
         || arguments.contains { expressionUsesIntArithmetic($0.value) }
+    case .closure(_, let body):
+      return expressionUsesIntArithmetic(body)
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return expressionUsesIntArithmetic(base)
+        || (initial.map(expressionUsesIntArithmetic) ?? false)
+        || expressionUsesIntArithmetic(body)
     case .subscriptAccess(let base, let index):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(index)
     case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
