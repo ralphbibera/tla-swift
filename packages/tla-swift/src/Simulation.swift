@@ -194,6 +194,7 @@ final class Simulator {
   private let reporter: Reporter
   private var statistics: SimulationStatistics
   private var initEvaluationError = false
+  private var reportedInitProgress = false
   private var visitedStates: [State] = []
   private var live: LiveLivenessChecker? = nil
   private var actionFlowActions: [ActionFlowAction] = []
@@ -283,8 +284,9 @@ final class Simulator {
       }
     }
     let (initials, initialFailure) = findInitialStates()
-    if statistics.generatedStates > 0 || !initEvaluationError {
+    if !reportedInitProgress && (statistics.generatedStates > 0 || !initEvaluationError) {
       reporter.report(Code.computingInitProgress, .none, [String(statistics.generatedStates)])
+      reportedInitProgress = true
     }
     if let initialFailure {
       do {
@@ -575,6 +577,12 @@ final class Simulator {
       ) { state in
         if initials.count == SetBound.value { throw TooManyPossibleStatesError() }
         self.statistics.generatedStates += 1
+        CheckSession.current.generated = self.statistics.generatedStates
+        if !self.reportedInitProgress {
+          self.reporter.report(
+            Code.computingInitProgress, .none, [String(self.statistics.generatedStates)])
+          self.reportedInitProgress = true
+        }
         guard state.isComplete else {
           failure = SimulationFailure(
             code: Code.stateNotCompletelySpecifiedInitial,
@@ -896,6 +904,7 @@ final class Simulator {
               return false
             }
             self.statistics.generatedStates += 1
+            CheckSession.current.generated = self.statistics.generatedStates
             let nextTrace = nodes + [
               SimulationNode(state: state, action: action, level: currentLevel + 1)
             ]
