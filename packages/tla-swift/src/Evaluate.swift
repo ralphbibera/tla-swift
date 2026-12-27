@@ -299,8 +299,8 @@ final class Evaluator {
         return try evaluateTlcCache(expression, context, state, next, control)
       }
       if definition.module == "TLCExt" && definition.name == "PickSuccessor" {
-        if state == nil { return .bool(true) }
-        if next != nil, let argument = expression.arguments.first {
+        if state == nil || next == nil || !next!.isComplete { return .bool(true) }
+        if let argument = expression.arguments.first {
           let value = try evaluate(argument, context, state, next, control)
           guard case .bool(let condition) = value else {
             let inner = EvaluationError(
