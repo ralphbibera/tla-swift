@@ -794,6 +794,17 @@ final class Simulator {
     let exception =
       error is TooManyPossibleStatesError || runtimeException || moduleOverride
       ? "java.lang.RuntimeException" : "tlc2.tool.EvalException"
+    if runtimeException, let evaluation = error as? EvaluationError,
+      !evaluation.isFromModule
+    {
+      return """
+        TLC threw an unexpected exception.
+        This was probably caused by an error in the spec or model.
+        See the User Output or TLC Console for clues to what happened.
+        The exception was a \(exception)
+        : \(evaluation.message)
+        """
+    }
     return """
       TLC threw an unexpected exception.
       This was probably caused by an error in the spec or model.
@@ -946,7 +957,9 @@ final class Simulator {
           return .failure(
             SimulationFailure(
               code: Code.general, trace: trace, parameters: nil, showsBehavior: true, fatal: true,
-              body: unexpectedExceptionBody(error)))
+              body: unexpectedExceptionBody(
+                error, runtimeException: options.mode == "generate"),
+              skipsSummary: options.mode == "generate"))
         }
         if let failure { return .failure(failure) }
         CheckSession.current.currentAction = nil

@@ -386,9 +386,6 @@ final class Specification {
     } else {
       if let name = config["INIT"] {
         let definition = try findFormula("initial predicate", name)
-        if getLevel(definition.body, nil) == .constant {
-          throw ConfigError(Code.configIdMustNotBeConstant, "initial predicate", name)
-        }
         initial.append(Action(definition.body, nil, definition))
       }
       if let name = config["NEXT"] {
@@ -469,7 +466,20 @@ final class Specification {
       }
       postconditions.append(definition)
     }
-    if let next { actions = evaluator.splitActions(next.expression, next.context, next.definition) }
+    if let next {
+      if next.expression.operation == .numeral || next.expression.operation == .string {
+        let message = """
+          TLC threw an unexpected exception.
+          This was probably caused by an error in the spec or model.
+          See the User Output or TLC Console for clues to what happened.
+          The exception was a java.lang.RuntimeException
+          : The next state relation is not a boolean expression.
+          \(next.expression.text)
+          """
+        throw ConfigError(Code.general, message)
+      }
+      actions = evaluator.splitActions(next.expression, next.context, next.definition)
+    }
     if let name = config["SYMMETRY"] { try applySymmetry(name) }
   }
 

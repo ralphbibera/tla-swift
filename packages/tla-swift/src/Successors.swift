@@ -180,6 +180,11 @@ private final class Solver {
     _ value: Value, _ formula: Expression, _ pending: PendingFormula?
   ) throws -> Bool {
     guard case .bool(let isTrue) = value else {
+      if formula.operation == .numeral || formula.operation == .decimal {
+        let relation = mode == .initial ? "init" : "next"
+        throw EvaluationError(
+          "The \(relation) state relation is not a boolean expression.\n\(formula.text)")
+      }
       throw EvaluationError(
         Code.expectedExpressionInComputing,
         [mode.rawValue, "boolean", value.description, formula.booleanErrorMessageDescription])
@@ -229,6 +234,20 @@ private final class Solver {
       }
       return try solve(arguments[0], context, rest, conjunct: true)
     case .or, .disjunctionList:
+      if generator != nil, arguments.count > 1 {
+        let kept = generator!.kept
+        let indices = (0..<arguments.count).map { Value.integer(Int32($0)) }
+        let choice = try CheckSession.current.randomization.someRandomElement(
+          .set(EnumeratedSet(indices, isNormalized: true)))
+        let start: Int
+        if case .integer(let picked) = choice { start = Int(picked) } else { start = 0 }
+        for offset in 0..<arguments.count {
+          let argument = arguments[(start + offset) % arguments.count]
+          if try !solve(argument, context, pending, conjunct: conjunct) { return false }
+          if generator!.kept > kept { return false }
+        }
+        return true
+      }
       for argument in arguments where try !solve(argument, context, pending, conjunct: conjunct) {
         return false
       }
@@ -305,16 +324,13 @@ private final class Solver {
           "Attempted to compute ENABLED on a non-boolean expression.\n\(formula.booleanErrorMessageDescription)"
         )
       }
-      if conjunct {
-        let found = formula.text.isEmpty ? formula.booleanErrorMessageDescription : formula.text
-        evaluator.dropLastTrace(location)
-        throw EvaluationError(
-          Code.expectedExpressionInComputing,
-          [mode.rawValue, "boolean", found, formula.booleanErrorMessageDescription])
-      }
+      let relation = mode == .initial ? "init" : "next"
+      let found =
+        formula.operation == .string
+        ? formula.booleanErrorMessageDescription
+        : formula.text.isEmpty ? formula.booleanErrorMessageDescription : formula.text
       throw EvaluationError(
-        "The \(mode == .initial ? "init" : "next") state relation is not a boolean expression.\n\(formula.booleanErrorMessageDescription)"
-      )
+        "The \(relation) state relation is not a boolean expression.\n\(found)")
     default: break
     }
     if mode == .enabled {
@@ -477,22 +493,41 @@ private final class Solver {
           : "In computing \(mode.rawValue), the right side of \\IN is not enumerable.\n\(formula.location)"
       )
     }
-    if generator != nil,
-      let element = try CheckSession.current.randomization.someRandomElement(domain)
-    {
-      return try assign(element, to: variable, pending)
-    }
-    if let coverage = evaluator.coverage {
-      if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
-        coverage.charge(formula.arguments[1], set.elements.count + 1)
+    if generator != nil {
+      let kept = generator!.kept
+      let elements = try domain.enumerateNormalized()
+      guard !elements.isEmpty else { return true }
+      let chosen = try CheckSession.current.randomization.someRandomElement(domain)
+      var start = 0
+      if let chosen {
+        for (index, element) in elements.enumerated()
+        where (try? element.isEqual(to: chosen)) == true {
+          start = index
+          break
+        }
       }
-      let counted = try domain.forEachElement { element in
-        coverage.count(formula)
-        return try assign(element, to: variable, pending)
+      for offset in 0..<elements.count {
+        let element = elements[(start + offset) % elements.count]
+        if try !assign(element, to: variable, pending) { return false }
+        if generator!.kept > kept { return false }
       }
-      return counted
+      return true
     }
-    return try domain.forEachElement { try assign($0, to: variable, pending) }
+    do {
+      if let coverage = evaluator.coverage {
+        if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
+          coverage.charge(formula.arguments[1], set.elements.count + 1)
+        }
+        let counted = try domain.forEachElement { element in
+          coverage.count(formula)
+          return try assign(element, to: variable, pending)
+        }
+        return counted
+      }
+      return try domain.forEachElement { try assign($0, to: variable, pending) }
+    } catch let error as EvaluationError where !error.isFingerprint {
+      throw error.fingerprinted([formula.location, formula.arguments[1].location])
+    }
   }
 
   private func solveUnchanged(
