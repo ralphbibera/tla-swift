@@ -1034,7 +1034,7 @@ final class Checker {
       } catch let retraced as EvaluationError {
         reason = retraced.message
       } catch {}
-      reportTrace()
+      reportTrace(firstOnly: true)
       evaluator.isTracing = false
       generatedCount = 1
       level = 1
@@ -1059,13 +1059,14 @@ final class Checker {
     return Code.nestedExpression
   }
 
-  private func reportTrace(empty: Bool = false) {
+  private func reportTrace(empty: Bool = false, firstOnly: Bool = false) {
     var previous: Location?
     var lines: [String] = []
     if !empty {
       for location in evaluator.trace where location != previous {
         lines.append("\(lines.count). \(location.stackDescription)\n")
         previous = location
+        if firstOnly { break }
       }
     }
     reporter.error(
