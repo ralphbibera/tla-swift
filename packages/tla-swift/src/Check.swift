@@ -2508,30 +2508,6 @@ public enum ModelChecker {
     return 150
   }
 
-  private static func reportSimulationTraceSpec(
-    _ trace: [SimulationStep], _ specification: Specification, _ options: CheckOptions,
-    _ reporter: Reporter
-  ) {
-    guard !trace.isEmpty, let moduleName = options.traceSpecModule,
-      let directory = options.traceSpecDirectory, let path = options.traceSpecPath
-    else { return }
-    let states: [[(String, String)]] = trace.map { step in
-      formatTraceSpecState(specification.module.variables.map { ($0.name, step.state[$0] ?? .string("null")) })
-    }
-    guard
-      let text = writeTraceSpec(
-        TraceSpecInput(
-          module: moduleName, specName: specification.module.name, states: states))
-    else { return }
-    let target = URL(fileURLWithPath: path)
-    try? FileManager.default.createDirectory(
-      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-    guard (try? text.write(to: target, atomically: true, encoding: .utf8)) != nil else { return }
-    reporter.deferReport(
-      Code.teSpecGenerationComplete, .none,
-      [options.traceSpecDisplayPath ?? path])
-  }
-
   private static func runtimeInvariantDefinitions(
     _ module: Module, _ expressions: [String], _ readModule: @escaping (String) -> String?
   ) throws -> [(name: String, definition: OperatorDefinition)] {
@@ -2879,8 +2855,9 @@ public enum ModelChecker {
         }
         let result = Simulator(specification, simulation, reporter).run()
         if result.errorCode != 0 {
-          reportSimulationTraceSpec(
-            result.trace, specification, options, reporter)
+          writeTraceSpecFile(
+            states: result.trace.map(\.state), specification: specification, options: options,
+            reporter: reporter)
         }
         return ExitStatus.get(for: result.errorCode)
       }

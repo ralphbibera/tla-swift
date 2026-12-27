@@ -264,3 +264,25 @@ func writeTraceSpec(_ input: TraceSpecInput) -> String? {
   ]
   return (tla + config).joined()
 }
+
+func writeTraceSpecFile(
+  states: [State], specification: Specification, options: CheckOptions, reporter: Reporter
+) {
+  guard !states.isEmpty, let moduleName = options.traceSpecModule,
+    let directory = options.traceSpecDirectory, let path = options.traceSpecPath
+  else { return }
+  let recorded: [[(String, String)]] = states.map { state in
+    formatTraceSpecState(
+      specification.module.variables.map { ($0.name, state[$0] ?? .string("null")) })
+  }
+  guard
+    let text = writeTraceSpec(
+      TraceSpecInput(module: moduleName, specName: specification.module.name, states: recorded))
+  else { return }
+  let target = URL(fileURLWithPath: path)
+  try? FileManager.default.createDirectory(
+    at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+  guard (try? text.write(to: target, atomically: true, encoding: .utf8)) != nil else { return }
+  reporter.deferReport(
+    Code.teSpecGenerationComplete, .none, [options.traceSpecDisplayPath ?? path])
+}

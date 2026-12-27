@@ -678,6 +678,8 @@ final class DepthFirstChecker {
         reporter.report(Code.statePrint1, .state, [String(index + 1), describe(state)])
       }
     }
+    writeTraceSpecFile(
+      states: states, specification: specification, options: options, reporter: reporter)
   }
 
   // MARK: Output
