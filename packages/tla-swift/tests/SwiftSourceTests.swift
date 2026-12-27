@@ -1770,6 +1770,17 @@ final class SwiftSourceTests: XCTestCase {
       XCTAssertTrue(
         "\(error)".contains("write `/// @always` above the function"), "\(error)")
     }
+    let invariantNamed = """
+      var count: Int = 0
+      @invariant
+      func atMostThree() -> Bool { return count <= 3 }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: invariantNamed, moduleName: "InvariantAttribute")
+    ) { error in
+      XCTAssertTrue(
+        "\(error)".contains("write `/// @always` above the function"), "\(error)")
+    }
     let allowed = """
       var count: Int = 0
       @discardableResult
@@ -2265,7 +2276,8 @@ final class SwiftSourceTests: XCTestCase {
     let source = """
       var label: String = "none"
       func finish(_ s: String) { label = s }
-      @invariant func known() -> Bool { return label == "none" || label == "ok" }
+      /// @always
+      func known() -> Bool { return label == "none" || label == "ok" }
       """
     let (_, status, transcript, _) = try check(source, module: "KnownLabel")
     XCTAssertEqual(status, 12, transcript)

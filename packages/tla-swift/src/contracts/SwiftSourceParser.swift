@@ -287,7 +287,7 @@ struct SwiftSourceParser {
 
   private static let harmlessAttributes: Set<String> = [
     "discardableResult", "inlinable", "available", "escaping", "autoclosure",
-    "usableFromInline", "frozen", "inline", "invariant",
+    "usableFromInline", "frozen", "inline",
   ]
 
   private mutating func skipDeclarationPrefix() throws -> Bool {
@@ -299,6 +299,9 @@ struct SwiftSourceParser {
           throw error("unsupported attribute", at: attribute)
         }
         guard Self.harmlessAttributes.contains(name) else {
+          if name == "invariant" {
+            throw error("attribute @invariant is not supported; write `/// @always` above the function", at: attribute)
+          }
           if SwiftSourceTags.knownTags.contains(name) {
             throw error("attribute @\(name) is not supported; write `/// @\(name)` above the function", at: attribute)
           }
