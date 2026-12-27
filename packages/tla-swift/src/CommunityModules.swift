@@ -22,6 +22,9 @@ enum CommunityModules {
     case "SVG":
       SVG.attach(to: module)
       return true
+    case "Statistics":
+      ChiSquare.attach(to: module)
+      return true
     default:
       return false
     }
