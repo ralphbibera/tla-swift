@@ -770,12 +770,14 @@ extension SwiftProofModule {
     case .forLoop(_, let lower, let upper, _, let body, _, _):
       return expressionUsesIntArithmetic(lower) || expressionUsesIntArithmetic(upper)
         || body.contains(where: statementUsesIntArithmetic)
-    case .forEachLoop(_, let collection, let body, _, _):
+    case .forEachLoop(_, let collection, let body, _, _),
+      .tupleForEachLoop(_, let collection, let body, _, _):
       return expressionUsesIntArithmetic(collection)
         || body.contains(where: statementUsesIntArithmetic)
     case .forEachCollection(_, _, let body, _, _):
       return body.contains(where: statementUsesIntArithmetic)
-    case .whileLoop(let condition, let body, _, _):
+    case .whileLoop(let condition, let body, _, _),
+      .repeatWhile(let condition, let body, _, _):
       return expressionUsesIntArithmetic(condition)
         || body.contains(where: statementUsesIntArithmetic)
     case .tryCatch(let tryBody, let catchBody, _, _):

@@ -171,9 +171,10 @@ private struct SameProofEngine {
           if cases.contains(where: { hasForEach($0.body) }) { return true }
         case .block(let inner):
           if hasForEach(inner) { return true }
-        case .forLoop(_, _, _, _, let body, _, _):
+        case .forLoop(_, _, _, _, let body, _, _),
+          .tupleForEachLoop(_, _, let body, _, _):
           if hasForEach(body) { return true }
-        case .whileLoop(_, let body, _, _):
+        case .whileLoop(_, let body, _, _), .repeatWhile(_, let body, _, _):
           if hasForEach(body) { return true }
         default:
           break
@@ -676,8 +677,10 @@ private struct SameProofEngine {
         expanded.append(contentsOf: statements[(index + 1)...])
         return try execute(
           expanded, environment: environment, initialTrap: traps, program: program, stack: stack)
-      case .whileLoop:
+      case .whileLoop, .repeatWhile:
         throw SameProofRefusal("it doesn't unroll while loops")
+      case .tupleForEachLoop:
+        throw SameProofRefusal("it doesn't model tuple for-each loops")
       case .call:
         throw SameProofRefusal("it doesn't model function calls as statements in a proof yet")
       }

@@ -227,6 +227,12 @@ extension SwiftSourceExpr {
       case "*": return left * right
       case "/": return ContractExpression.swiftDivide(left, right)
       case "%": return ContractExpression.swiftRemainder(left, right)
+      case "&": return ContractExpression.bitwiseAnd(left, right)
+      case "|": return ContractExpression.bitwiseOr(left, right)
+      case "^": return ContractExpression.bitwiseXor(left, right)
+      case "~": return ContractExpression.bitwiseNot(left)
+      case "<<": return ContractExpression.bitwiseShiftLeft(left, right)
+      case ">>": return ContractExpression.bitwiseShiftRight(left, right)
       case "==": return left == right
       case "!=": return left != right
       case "<": return left < right

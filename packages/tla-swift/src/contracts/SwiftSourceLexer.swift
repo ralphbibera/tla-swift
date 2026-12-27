@@ -29,9 +29,9 @@ struct SwiftSourceToken: Equatable {
 struct SwiftSourceLexer {
   private static let multiSymbols = [
     "??", "-=", "+=", "*=", "/=", "%=", "&+", "&-", "&*", "->", "===", "!==", "==", "!=",
-    "<=", ">=", "&&", "||", "...", "..<",
+    "<=", ">=", "&&", "||", "...", "..<", "<<", ">>",
   ]
-  private static let singleSymbols = Set("{ } ( ) [ ] : , . ; = < > + - * / % ! ? & @")
+  private static let singleSymbols = Set("{ } ( ) [ ] : , . ; = < > + - * / % ! ? & @ | ^ ~")
 
   private let characters: [Character]
   private var index = 0

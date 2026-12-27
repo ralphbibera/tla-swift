@@ -737,7 +737,7 @@ final class SwiftProofModuleTests: XCTestCase {
     let module = try SwiftProofModule.module(source: source, moduleName: "count")
     XCTAssertTrue(
       module.contains(
-        "increment == count' = (IF (~(count < 10)) THEN count ELSE (count + 1))"),
+        "increment == count' = (IF ((IF (~(count < 10)) THEN 3 ELSE 0) = 0) THEN (count + 1) ELSE (IF (~(count < 10)) THEN count ELSE 0))"),
       module)
   }
 

@@ -112,7 +112,8 @@ enum SwiftControlFlow {
     case .block(let body):
       return body.contains(where: statementCanJump)
     case .forLoop(_, _, _, _, let body, _, _), .forEachLoop(_, _, let body, _, _),
-      .forEachCollection(_, _, let body, _, _), .whileLoop(_, let body, _, _):
+      .tupleForEachLoop(_, _, let body, _, _), .forEachCollection(_, _, let body, _, _),
+      .whileLoop(_, let body, _, _), .repeatWhile(_, let body, _, _):
       return body.contains(where: statementCanJump)
     case .tryCatch(let tryBody, let catchBody, _, _):
       return tryBody.contains(where: statementCanJump)
@@ -275,6 +276,17 @@ enum SwiftControlFlow {
           appendRest(rest, to: &output, context: &context, line: line, column: column)
           return output
         }
+      case .tupleForEachLoop(let names, let collection, let body, let line, let column):
+        let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
+        output.append(
+          .tupleForEachLoop(
+            names: names, collection: collection, body: loop.body, line: line,
+            column: column))
+        output.append(contentsOf: loop.after)
+        if statementCanJump(statement) {
+          appendRest(rest, to: &output, context: &context, line: line, column: column)
+          return output
+        }
       case .forEachCollection(let base, let parameters, let body, let line, let column):
         let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
         output.append(
@@ -292,6 +304,15 @@ enum SwiftControlFlow {
           .whileLoop(
             condition: condition, body: loop.body, line: line, column: column))
         output.append(contentsOf: loop.after)
+        if statementCanJump(statement) {
+          appendRest(rest, to: &output, context: &context, line: line, column: column)
+          return output
+        }
+      case .repeatWhile(let condition, let body, let line, let column):
+        output.append(
+          contentsOf: transformRepeat(
+            condition: condition, body: body, label: nil, context: &context, line: line,
+            column: column))
         if statementCanJump(statement) {
           appendRest(rest, to: &output, context: &context, line: line, column: column)
           return output
@@ -359,6 +380,43 @@ enum SwiftControlFlow {
     return (bodyTransformed, after)
   }
 
+  private static func transformRepeat(
+    condition: SwiftSourceExpr, body: [SwiftSourceStatement], label: String?,
+    context: inout Context, line: Int, column: Int
+  ) -> [SwiftSourceStatement] {
+    var target = LoopTarget(label: label, breakCode: 2, continueCode: 1)
+    if label != nil {
+      target = LoopTarget(
+        label: label, breakCode: context.nextCode, continueCode: context.nextCode + 1)
+      context.nextCode += 2
+    }
+    context.loopStack.append(target)
+    let initial = transform(body, context: &context)
+    let loopBody = transform(body, context: &context)
+    context.loopStack.removeLast()
+    var initialBody = initial
+    initialBody.append(
+      resetStatement(
+        exitVariable: context.exitVariable, when: target.continueCode, line: line, column: column))
+    var repeatedBody = loopBody
+    repeatedBody.append(
+      resetStatement(
+        exitVariable: context.exitVariable, when: target.continueCode, line: line, column: column))
+    var output: [SwiftSourceStatement] = [.block(initialBody)]
+    output.append(
+      .branch(
+        condition: .binary("==", .variable(context.exitVariable), .integer(0)),
+        then: [
+          .whileLoop(
+            condition: condition, body: repeatedBody, line: line, column: column)
+        ],
+        otherwise: [], line: line, column: column))
+    output.append(
+      resetStatement(
+        exitVariable: context.exitVariable, when: target.breakCode, line: line, column: column))
+    return output
+  }
+
   private static func transformLabeled(
     _ statement: SwiftSourceStatement, label: String, context: inout Context
   ) -> [SwiftSourceStatement] {
@@ -378,6 +436,13 @@ enum SwiftControlFlow {
           variable: variable, collection: collection, body: loop.body, line: line,
           column: column)
       ] + loop.after
+    case .tupleForEachLoop(let names, let collection, let body, let line, let column):
+      let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
+      return [
+        .tupleForEachLoop(
+          names: names, collection: collection, body: loop.body, line: line,
+          column: column)
+      ] + loop.after
     case .forEachCollection(let base, let parameters, let body, let line, let column):
       let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
       return [
@@ -391,6 +456,10 @@ enum SwiftControlFlow {
         .whileLoop(
           condition: condition, body: loop.body, line: line, column: column)
       ] + loop.after
+    case .repeatWhile(let condition, let body, let line, let column):
+      return transformRepeat(
+        condition: condition, body: body, label: label, context: &context, line: line,
+        column: column)
     default:
       return transform([statement], context: &context)
     }

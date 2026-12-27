@@ -51,6 +51,40 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       references: lhs.references.union(rhs.references))
   }
 
+  public static func bitwiseAnd(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftBitAnd(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
+  public static func bitwiseOr(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftBitOr(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
+  public static func bitwiseXor(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftBitXor(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
+  public static func bitwiseNot(_ value: Self) -> Self {
+    Self("TlaSwiftBitNot(\(value.text))", references: value.references)
+  }
+
+  public static func bitwiseShiftLeft(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftShiftLeft(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
+  public static func bitwiseShiftRight(_ lhs: Self, _ rhs: Self) -> Self {
+    Self(
+      "TlaSwiftShiftRight(\(lhs.text), \(rhs.text))",
+      references: lhs.references.union(rhs.references))
+  }
+
   public static func tuple(_ elements: [Self]) -> Self {
     let text = "<<" + elements.map(\.text).joined(separator: ", ") + ">>"
     return Self(
@@ -812,12 +846,42 @@ public struct Contract {
     var stepNames: [String: String] = [:]
     sections.append(
       """
-      TlaSwiftDiv(a, b) ==
-        IF b = 0 THEN a \\div b
-        ELSE IF ((a < 0) /= (b < 0)) /\\ ((a \\div b) * b /= a) THEN (a \\div b) + 1
-        ELSE a \\div b
+      TlaSwiftDiv(TlaSwiftArgA, TlaSwiftArgB) ==
+        IF TlaSwiftArgB = 0 THEN TlaSwiftArgA \\div TlaSwiftArgB
+        ELSE IF ((TlaSwiftArgA < 0) /= (TlaSwiftArgB < 0)) /\\ ((TlaSwiftArgA \\div TlaSwiftArgB) * TlaSwiftArgB /= TlaSwiftArgA) THEN (TlaSwiftArgA \\div TlaSwiftArgB) + 1
+        ELSE TlaSwiftArgA \\div TlaSwiftArgB
       """)
-    sections.append("TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b")
+    sections.append(
+      "TlaSwiftMod(TlaSwiftArgA, TlaSwiftArgB) == TlaSwiftArgA - TlaSwiftDiv(TlaSwiftArgA, TlaSwiftArgB) * TlaSwiftArgB")
+    sections.append(
+      """
+      RECURSIVE TlaSwiftBitAnd(_, _)
+      TlaSwiftBitAnd(TlaSwiftArgA, TlaSwiftArgB) ==
+        IF TlaSwiftArgA = 0 \\/ TlaSwiftArgB = 0 THEN 0
+        ELSE IF TlaSwiftArgA = -1 THEN TlaSwiftArgB
+        ELSE IF TlaSwiftArgB = -1 THEN TlaSwiftArgA
+        ELSE LET TlaSwiftArgQA == TlaSwiftArgA \\div 2  TlaSwiftArgRA == TlaSwiftArgA - 2 * TlaSwiftArgQA  TlaSwiftArgQB == TlaSwiftArgB \\div 2  TlaSwiftArgRB == TlaSwiftArgB - 2 * TlaSwiftArgQB
+             IN 2 * TlaSwiftBitAnd(TlaSwiftArgQA, TlaSwiftArgQB) + IF TlaSwiftArgRA = 1 /\\ TlaSwiftArgRB = 1 THEN 1 ELSE 0
+      RECURSIVE TlaSwiftBitOr(_, _)
+      TlaSwiftBitOr(TlaSwiftArgA, TlaSwiftArgB) ==
+        IF TlaSwiftArgA = -1 \\/ TlaSwiftArgB = -1 THEN -1
+        ELSE IF TlaSwiftArgA = 0 THEN TlaSwiftArgB
+        ELSE IF TlaSwiftArgB = 0 THEN TlaSwiftArgA
+        ELSE LET TlaSwiftArgQA == TlaSwiftArgA \\div 2  TlaSwiftArgRA == TlaSwiftArgA - 2 * TlaSwiftArgQA  TlaSwiftArgQB == TlaSwiftArgB \\div 2  TlaSwiftArgRB == TlaSwiftArgB - 2 * TlaSwiftArgQB
+             IN 2 * TlaSwiftBitOr(TlaSwiftArgQA, TlaSwiftArgQB) + IF TlaSwiftArgRA = 1 \\/ TlaSwiftArgRB = 1 THEN 1 ELSE 0
+      RECURSIVE TlaSwiftBitXor(_, _)
+      TlaSwiftBitXor(TlaSwiftArgA, TlaSwiftArgB) ==
+        IF TlaSwiftArgA = -1 THEN (-TlaSwiftArgB) - 1
+        ELSE IF TlaSwiftArgB = -1 THEN (-TlaSwiftArgA) - 1
+        ELSE IF TlaSwiftArgA = 0 THEN TlaSwiftArgB
+        ELSE IF TlaSwiftArgB = 0 THEN TlaSwiftArgA
+        ELSE LET TlaSwiftArgQA == TlaSwiftArgA \\div 2  TlaSwiftArgRA == TlaSwiftArgA - 2 * TlaSwiftArgQA  TlaSwiftArgQB == TlaSwiftArgB \\div 2  TlaSwiftArgRB == TlaSwiftArgB - 2 * TlaSwiftArgQB
+             IN 2 * TlaSwiftBitXor(TlaSwiftArgQA, TlaSwiftArgQB) + IF TlaSwiftArgRA /= TlaSwiftArgRB THEN 1 ELSE 0
+      TlaSwiftBitNot(TlaSwiftArgA) == (-TlaSwiftArgA) - 1
+      RECURSIVE TlaSwiftShiftLeft(_, _), TlaSwiftShiftRight(_, _)
+      TlaSwiftShiftLeft(TlaSwiftArgA, TlaSwiftArgN) == IF TlaSwiftArgN < 0 THEN TlaSwiftShiftRight(TlaSwiftArgA, -TlaSwiftArgN) ELSE TlaSwiftArgA * (2^TlaSwiftArgN)
+      TlaSwiftShiftRight(TlaSwiftArgA, TlaSwiftArgN) == IF TlaSwiftArgN < 0 THEN TlaSwiftShiftLeft(TlaSwiftArgA, -TlaSwiftArgN) ELSE TlaSwiftArgA \\div (2^TlaSwiftArgN)
+      """)
     sections.append(
       """
       _TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==

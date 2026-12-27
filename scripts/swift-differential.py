@@ -584,7 +584,8 @@ def build_program(pid, seed):
 
     elif family == 'frontier':
         frontier = r.choice(['dict_default', 'break_loop', 'continue_loop', 'while_loop',
-                             'defer_stmt', 'extension_computed', 'enumerated_loop',
+                             'repeat_while', 'labeled_loop', 'defer_stmt',
+                             'extension_computed', 'enumerated_loop',
                              'optional_chaining', 'set_iteration', 'dict_iteration',
                              'array_insert', 'first_index'])
         p.family = 'frontier'
@@ -680,6 +681,29 @@ def build_program(pid, seed):
                 'while i < n {',
                 '  i += 1',
                 '  count += i',
+                '}',
+                'if let v = maybe { count += v } else { maybe = n }',
+            ]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'repeat_while':
+            body = [
+                'if n <= 0 || count > 4 { return }',
+                'var i = 0',
+                'repeat {',
+                '  i += 1',
+                '  count += i',
+                '} while i < n',
+                'if let v = maybe { count += v } else { maybe = n }',
+            ]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'labeled_loop':
+            body = [
+                'if n <= 0 || count > 4 { return }',
+                'outer: for a in 1...2 {',
+                '  for b in 1...2 {',
+                '    if a + b > n { break outer }',
+                '    count += a',
+                '  }',
                 '}',
                 'if let v = maybe { count += v } else { maybe = n }',
             ]
@@ -847,8 +871,8 @@ def run_batch(programs, tla_bin, keep=False):
 
 
 def main():
-    total = 50
-    start = 400000
+    total = int(sys.argv[1]) if len(sys.argv) > 1 else 50
+    start = int(sys.argv[2]) if len(sys.argv) > 2 else 400000
     tla_bin = str(TLA)
     results = []
     for i in range(start, start + total, 25):

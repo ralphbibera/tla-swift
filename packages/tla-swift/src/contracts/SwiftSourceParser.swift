@@ -187,9 +187,14 @@ indirect enum SwiftSourceStatement {
   case forEachLoop(
     variable: String, collection: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int,
     column: Int)
+  case tupleForEachLoop(
+    names: [String], collection: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int,
+    column: Int)
   case forEachCollection(
     base: String, parameters: [String], body: [SwiftSourceStatement], line: Int, column: Int)
   case whileLoop(
+    condition: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int, column: Int)
+  case repeatWhile(
     condition: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int, column: Int)
   case throwStatement(SwiftSourceExpr, line: Int, column: Int)
   case tryCatch(tryBody: [SwiftSourceStatement], catchBody: [SwiftSourceStatement], line: Int, column: Int)
@@ -1515,7 +1520,17 @@ struct SwiftSourceParser {
         advance()
       }
       return .continueStatement(label: label, line: token.line, column: token.column)
-    case "repeat", "defer", "await":
+    case "repeat":
+      let token = advance()
+      let body = try parseBlock()
+      guard isKeyword("while") else {
+        throw error("repeat must be followed by while", at: current)
+      }
+      advance()
+      let condition = try parseConditionExpression()
+      return .repeatWhile(
+        condition: condition, body: body, line: token.line, column: token.column)
+    case "defer", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
       if case .symbol("[") = peek(1).kind {
@@ -1666,17 +1681,8 @@ struct SwiftSourceParser {
 
   private mutating func parseForStatement() throws -> SwiftSourceStatement {
     let keyword = advance()
-    let (variable, _) = try expectIdentifier("loop variable")
-    guard isKeyword("in") else {
-      throw error("for loop must use 'in'", at: current)
-    }
-    advance()
     let savedTrailingClosures = suppressTrailingClosures
     let savedRangeOperators = suppressRangeOperators
-    suppressTrailingClosures = true
-    suppressRangeOperators = true
-    let lower = try parseExpression()
-    suppressRangeOperators = savedRangeOperators
     func whereCondition() throws -> SwiftSourceExpr? {
       guard isKeyword("where") else { return nil }
       advance()
@@ -1695,6 +1701,37 @@ struct SwiftSourceParser {
       }
       return body
     }
+    if matchSymbol("(") {
+      var names: [String] = []
+      while true {
+        let (name, _) = try expectIdentifier("loop variable")
+        names.append(name)
+        if matchSymbol(",") { continue }
+        try expectSymbol(")")
+        break
+      }
+      guard isKeyword("in") else {
+        throw error("for loop must use 'in'", at: current)
+      }
+      advance()
+      suppressTrailingClosures = true
+      suppressRangeOperators = true
+      let collection = try parseExpression()
+      suppressRangeOperators = savedRangeOperators
+      let condition = try whereCondition()
+      return .tupleForEachLoop(
+        names: names, collection: collection, body: try loopBody(condition),
+        line: keyword.line, column: keyword.column)
+    }
+    let (variable, _) = try expectIdentifier("loop variable")
+    guard isKeyword("in") else {
+      throw error("for loop must use 'in'", at: current)
+    }
+    advance()
+    suppressTrailingClosures = true
+    suppressRangeOperators = true
+    let lower = try parseExpression()
+    suppressRangeOperators = savedRangeOperators
     if matchSymbol("...") {
       let upper = try parseExpression()
       let condition = try whereCondition()
@@ -2017,8 +2054,10 @@ struct SwiftSourceParser {
     ["&&"],
     ["===", "!==", "==", "!=", "<", "<=", ">", ">="],
     ["...", "..<"],
+    ["|", "^"],
     ["+", "-", "&+", "&-"],
-    ["*", "/", "%", "&*"],
+    ["*", "/", "%", "&*", "&"],
+    ["<<", ">>"],
   ]
 
   private mutating func parseBinary(_ level: Int) throws -> SwiftSourceExpr {
@@ -2050,6 +2089,9 @@ struct SwiftSourceParser {
     }
     if matchSymbol("!") {
       return .not(try parseUnary())
+    }
+    if matchSymbol("~") {
+      return .binary("~", try parseUnary(), .integer(0))
     }
     if matchSymbol("-") {
       let operand = try parseUnary()

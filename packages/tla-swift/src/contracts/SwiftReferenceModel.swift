@@ -450,11 +450,13 @@ enum SwiftReferenceModel {
           || containsClassConstruction(upper, classes: classes)
           || containsClassConstruction(body, classes: classes)
         { return true }
-      case .forEachLoop(_, let collection, let body, _, _):
+      case .forEachLoop(_, let collection, let body, _, _),
+        .tupleForEachLoop(_, let collection, let body, _, _):
         if containsClassConstruction(collection, classes: classes)
           || containsClassConstruction(body, classes: classes)
         { return true }
-      case .whileLoop(let condition, let body, _, _):
+      case .whileLoop(let condition, let body, _, _),
+        .repeatWhile(let condition, let body, _, _):
         if containsClassConstruction(condition, classes: classes)
           || containsClassConstruction(body, classes: classes)
         { return true }

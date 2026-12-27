@@ -67,4 +67,8 @@ enum SwiftLoopSource {
   case set(collection: SwiftSourceExpr, elementType: SwiftSourceType)
   case arrayReverse(collection: SwiftSourceExpr, elementType: SwiftSourceType)
   case arrayIndices(collection: SwiftSourceExpr)
+  case whileLoop(condition: SwiftSourceExpr)
+  case enumerated(collection: SwiftSourceExpr, elementType: SwiftSourceType)
+  case zip(collections: [SwiftSourceExpr], elementTypes: [SwiftSourceType])
+  case dictionary(collection: SwiftSourceExpr, keyType: SwiftSourceType, valueType: SwiftSourceType)
 }

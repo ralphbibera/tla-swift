@@ -1791,16 +1791,14 @@ final class SwiftSourceTests: XCTestCase {
       try SwiftSourceCompiler.compile(source: allowed, moduleName: "AllowedAttribute"))
   }
 
-  func testRefusesWhileLoopInAction() {
+  func testWhileLoopInActionIsCompiled() throws {
     let source = """
       var count: Int = 0
       func loop() { while count < 3 { count += 1 } }
       """
-    XCTAssertThrowsError(
-      try SwiftSourceCompiler.compile(source: source, moduleName: "WhileLoop")
-    ) { error in
-      XCTAssertTrue("\(error)".contains("while loops are not supported"), "\(error)")
-    }
+    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "WhileLoop")
+    let output = try contract.translate()
+    XCTAssertTrue(output.module.contains("SwiftLoop"))
   }
 
   func testSkipsFunctionsWithUnlistableParameterTypes() throws {
@@ -2743,6 +2741,94 @@ final class SwiftSourceTests: XCTestCase {
     let (_, status, transcript, _) = try check(source, module: "LabeledLoops")
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testWhileAndRepeatWhileActions() throws {
+    let whileSource = """
+      var count: Int = 0
+      func step() {
+        while count < 2 { count += 1 }
+      }
+      /// @always
+      func bounded() -> Bool { return count <= 2 }
+      """
+    let (_, whileStatus, whileTranscript, _) = try check(whileSource, module: "WhileLoop")
+    XCTAssertEqual(whileStatus, 0, whileTranscript)
+    XCTAssertTrue(whileTranscript.contains("2 distinct states found"), whileTranscript)
+
+    let repeatSource = """
+      var total: Int = 0
+      func step() {
+        if total >= 2 { return }
+        repeat { total += 1 } while total < 2
+      }
+      /// @always
+      func bounded() -> Bool { return total <= 2 }
+      """
+    let (_, repeatStatus, repeatTranscript, _) = try check(repeatSource, module: "RepeatWhile")
+    XCTAssertEqual(repeatStatus, 0, repeatTranscript)
+    XCTAssertTrue(repeatTranscript.contains("2 distinct states found"), repeatTranscript)
+  }
+
+  func testEnumeratedZipAndDictionaryLoops() throws {
+    let source = """
+      var total: Int = 0
+      func addAll() {
+        if total != 0 { return }
+        for (i, x) in [1, 1].enumerated() {
+          total += i + x
+        }
+        for (a, b) in zip([1, 2], [1, 2]) {
+          total += a + b
+        }
+        let table: [Int: Int] = [1: 1, 2: 1]
+        for (k, v) in table {
+          total += k + v
+        }
+      }
+      /// @always
+      func bounded() -> Bool { return total <= 14 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "TupleLoops")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testThrowingValueHelperInExpression() throws {
+    let source = """
+      enum Failure { case bad }
+      var x: Int = 0
+      private func parse(_ n: Int) throws -> Int {
+        if n < 0 { throw Failure.bad }
+        return n * 2
+      }
+      func step(_ n: Int) {
+        do {
+          let value = try parse(n)
+          x = value
+        } catch {
+          x = 0
+        }
+      }
+      /// @always
+      func bounded() -> Bool { return x == 0 || x == 2 || x == 4 || x == 6 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ThrowingValueHelper")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testBitwiseOperators() throws {
+    let source = """
+      var flags: Int = 0
+      func step() {
+        if flags != 0 { return }
+        flags = ((6 & 3) | (1 ^ 2)) + (~0 & -1) + (8 >> 1) + (1 << 3)
+      }
+      /// @always
+      func bounded() -> Bool { return flags == 0 || flags == 14 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "BitwiseOp")
+    XCTAssertEqual(status, 0, transcript)
   }
 
   func testValueHelperWithLoopAndEarlyReturn() throws {

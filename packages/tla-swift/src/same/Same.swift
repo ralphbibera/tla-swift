@@ -435,12 +435,14 @@ public enum SameCommand {
           expression(lower)
           expression(upper)
           statements(body)
-        case .forEachLoop(_, let collection, let body, _, _):
+        case .forEachLoop(_, let collection, let body, _, _),
+          .tupleForEachLoop(_, let collection, let body, _, _):
           expression(collection)
           statements(body)
         case .forEachCollection(_, _, let body, _, _):
           statements(body)
-        case .whileLoop(let condition, let body, _, _):
+        case .whileLoop(let condition, let body, _, _),
+          .repeatWhile(let condition, let body, _, _):
           expression(condition)
           statements(body)
         case .returnVoid, .breakStatement, .continueStatement:
@@ -845,7 +847,10 @@ private struct SameValidator {
         try validateStatements(body, variables: inner, program: program, stack: stack)
       case .forEachCollection:
         throw CannotTell("it doesn't model forEach")
-      case .whileLoop(let condition, let body, _, _):
+      case .tupleForEachLoop:
+        throw CannotTell("it doesn't model tuple forEach")
+      case .whileLoop(let condition, let body, _, _),
+        .repeatWhile(let condition, let body, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
         try validateStatements(body, variables: variables, program: program, stack: stack)
       case .returnVoid, .breakStatement, .continueStatement:
@@ -1218,6 +1223,26 @@ private struct SameEvaluator {
           if case .void = result { continue }
           return result
         }
+      case .repeatWhile(let condition, let body, _, _):
+        var iterations = 0
+        while true {
+          if iterations == 64 {
+            throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+          }
+          iterations += 1
+          let result = try execute(body, environment: &environment, stack: stack)
+          if case .void = result {
+            let test = try evaluate(condition, environment: environment, stack: stack)
+            guard case .bool(let passed) = test else {
+              throw CannotTell("it doesn't model a condition that is not a Bool")
+            }
+            if passed { continue }
+            return result
+          }
+          return result
+        }
+      case .tupleForEachLoop:
+        throw CannotTell("it doesn't model tuple forEach")
       case .call(let name, let arguments, _, _):
         guard let target = program.functions.first(where: { $0.name == name }) else {
           throw CannotTell("it doesn't model the call \(name)")

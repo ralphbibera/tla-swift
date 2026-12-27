@@ -1031,7 +1031,9 @@ public enum SwiftSourceCompiler {
             invariants[function.name] = resolved.contract()
           }
         }
-      } else if function.returnType != nil && !containsStateMutation(function.body) {
+      } else if function.returnType != nil && !containsStateMutation(function.body)
+        && !containsThrow(function.body)
+      {
         let listed = try listedCheckParameters(function, in: program, initialEnvironment: initialEnvironment)
         if let unlistable = listed.reason {
           skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
@@ -1260,6 +1262,72 @@ public enum SwiftSourceCompiler {
       )
     }
     return (parameters, rungs, nil)
+  }
+
+  private static func statementsMutateState(
+    _ statements: [SwiftSourceStatement], stateNames: Set<String>
+  ) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .assign(let name, _, _, _, _), .assignPath(let name, _, _, _, _, _),
+        .assignSubscript(let name, _, _, _, _, _), .fieldSubscriptStatement(let name, _, _, _, _, _, _),
+        .methodStatement(let name, _, _, _, _), .fieldMethodStatement(let name, _, _, _, _, _):
+        if stateNames.contains(name) { return true }
+      case .call:
+        return true
+      case .branch(_, let thenStatements, let otherwiseStatements, _, _),
+        .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _),
+        .caseBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
+        if statementsMutateState(thenStatements, stateNames: stateNames)
+          || statementsMutateState(otherwiseStatements, stateNames: stateNames)
+        { return true }
+      case .switchStatement(_, let cases, _, _):
+        if cases.contains(where: { statementsMutateState($0.body, stateNames: stateNames) }) {
+          return true
+        }
+      case .block(let body), .forLoop(_, _, _, _, let body, _, _),
+        .forEachLoop(_, _, let body, _, _), .tupleForEachLoop(_, _, let body, _, _),
+        .forEachCollection(_, _, let body, _, _), .whileLoop(_, let body, _, _),
+        .repeatWhile(_, let body, _, _):
+        if statementsMutateState(body, stateNames: stateNames) { return true }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if statementsMutateState(tryBody, stateNames: stateNames)
+          || statementsMutateState(catchBody, stateNames: stateNames)
+        { return true }
+      case .labeledStatement(_, let statement, _, _):
+        if statementsMutateState([statement], stateNames: stateNames) { return true }
+      default:
+        break
+      }
+    }
+    return false
+  }
+
+  static func containsThrow(_ statements: [SwiftSourceStatement]) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .throwStatement:
+        return true
+      case .branch(_, let thenStatements, let otherwiseStatements, _, _),
+        .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _),
+        .caseBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
+        if containsThrow(thenStatements) || containsThrow(otherwiseStatements) { return true }
+      case .switchStatement(_, let cases, _, _):
+        if cases.contains(where: { containsThrow($0.body) }) { return true }
+      case .block(let body), .forLoop(_, _, _, _, let body, _, _),
+        .forEachLoop(_, _, let body, _, _), .tupleForEachLoop(_, _, let body, _, _),
+        .forEachCollection(_, _, let body, _, _), .whileLoop(_, let body, _, _),
+        .repeatWhile(_, let body, _, _):
+        if containsThrow(body) { return true }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if containsThrow(tryBody) || containsThrow(catchBody) { return true }
+      case .labeledStatement(_, let statement, _, _):
+        if containsThrow([statement]) { return true }
+      default:
+        break
+      }
+    }
+    return false
   }
 
   static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
@@ -2037,7 +2105,8 @@ public enum SwiftSourceCompiler {
 
   private static func compileRecursiveLoop(
     body: [SwiftSourceStatement], variable: String, source: SwiftLoopSource,
-    environment: inout Environment, depth: Int, line: Int, column: Int
+    environment: inout Environment, depth: Int, line: Int, column: Int,
+    tupleBindings: [(name: String, type: SwiftSourceType)] = []
   ) throws {
     let stateNames = environment.state.keys.sorted()
     let localNames = environment.locals.keys.sorted()
@@ -2145,6 +2214,82 @@ public enum SwiftSourceCompiler {
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       bodyEnvironment.locals[variable] = .variable(indexParameter)
       bodyEnvironment.localTypes[variable] = .int
+    case .whileLoop(let condition):
+      let resolvedCondition = try resolve(
+        condition, in: &bodyEnvironment, line: line, column: column, expected: .bool)
+      initialIndex = .integer(0)
+      termination = .binary(
+        "||", .binary(">=", .variable(indexParameter), .integer(100)),
+        .binary("==", resolvedCondition, .boolean(false)))
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+    case .enumerated(let collection, let elementType):
+      let resolvedCollection = try resolve(
+        collection, in: &bodyEnvironment, line: line, column: column,
+        expected: .array(elementType))
+      initialIndex = .integer(1)
+      termination = .binary(
+        ">", .variable(indexParameter),
+        .collectionCount(resolvedCollection, .array))
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      bodyEnvironment.locals[variable] = .tuple([
+        .binary("-", .variable(indexParameter), .integer(1)),
+        .subscriptAccess(resolvedCollection, .variable(indexParameter)),
+      ])
+      bodyEnvironment.localTypes[variable] = .tuple([.int, elementType])
+    case .zip(let collections, let elementTypes):
+      var resolved: [SwiftSourceExpr] = []
+      for (collection, elementType) in zip(collections, elementTypes) {
+        resolved.append(
+          try resolve(
+            collection, in: &bodyEnvironment, line: line, column: column,
+            expected: .array(elementType)))
+      }
+      initialIndex = .integer(1)
+      var minimum = SwiftSourceExpr.collectionCount(resolved[0], .array)
+      for other in resolved.dropFirst() {
+        let count = SwiftSourceExpr.collectionCount(other, .array)
+        minimum = .choose(.binary("<=", count, minimum), count, minimum)
+      }
+      termination = .binary(">", .variable(indexParameter), minimum)
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      bodyEnvironment.locals[variable] = .tuple(
+        resolved.map { .subscriptAccess($0, .variable(indexParameter)) })
+      bodyEnvironment.localTypes[variable] = .tuple(elementTypes)
+    case .dictionary(let collection, let keyType, let valueType):
+      let resolvedCollection = try resolve(
+        collection, in: &bodyEnvironment, line: line, column: column,
+        expected: .dictionary(keyType, valueType))
+      let keys = SwiftSourceExpr.dictionaryKeys(resolvedCollection)
+      let sequence = SwiftSourceExpr.collectionClosure(
+        operation: .map, base: keys, initial: nil, kind: .set,
+        parameters: ["swiftDictKey"], body: .variable("swiftDictKey"))
+      initialIndex = .integer(1)
+      termination = .binary(
+        ">", .variable(indexParameter), .collectionCount(sequence, .array))
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      let key = SwiftSourceExpr.subscriptAccess(sequence, .variable(indexParameter))
+      bodyEnvironment.locals[variable] = .tuple([
+        key,
+        .dictionaryRead(resolvedCollection, key),
+      ])
+      bodyEnvironment.localTypes[variable] = .tuple([keyType, valueType])
+    }
+    if !tupleBindings.isEmpty {
+      guard let element = bodyEnvironment.locals[variable],
+        case .tuple(let types)? = bodyEnvironment.localTypes[variable],
+        types.count == tupleBindings.count
+      else {
+        throw SwiftSourceError(
+          "for loop tuple pattern needs \(tupleBindings.count) names", line: line,
+          column: column)
+      }
+      bodyEnvironment.locals.removeValue(forKey: variable)
+      bodyEnvironment.localTypes.removeValue(forKey: variable)
+      for (index, binding) in tupleBindings.enumerated() {
+        bodyEnvironment.locals[binding.name] = .subscriptAccess(
+          element, .integer(SwiftSourceInteger(String(index + 1))))
+        bodyEnvironment.localTypes[binding.name] = binding.type
+      }
     }
     var ignoredGuards: [SwiftSourceExpr] = []
     try compileStatements(
@@ -3532,6 +3677,11 @@ public enum SwiftSourceCompiler {
               collection: collection, elementType: elementType),
             environment: &environment, depth: depth, line: line, column: column)
         case .set(let elementType):
+          if statementsMutateState(body, stateNames: Set(environment.stateTypes.keys)) {
+            throw SwiftSourceError(
+              "set iteration order is unspecified; collect the elements into an array before changing state",
+              line: line, column: column)
+          }
           try compileRecursiveLoop(
             body: body, variable: variable, source: .set(
               collection: collection, elementType: elementType),
@@ -3541,6 +3691,88 @@ public enum SwiftSourceCompiler {
             "for-in loop requires an array or set, found \(collectionType.name)", line: line,
             column: column)
         }
+      case .tupleForEachLoop(
+        let names, let collection, let body, let line, let column):
+        sawStatement = true
+        let synthetic = "__swiftTupleElement"
+        var source: SwiftLoopSource
+        var bindings: [(name: String, type: SwiftSourceType)] = []
+        if case .methodCall(let base, "enumerated", let arguments) = collection,
+          arguments.isEmpty
+        {
+          let baseType = try expressionType(
+            base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs)
+          guard case .array(let elementType) = baseType else {
+            throw SwiftSourceError(
+              "enumerated() requires an array, found \(baseType.name)", line: line,
+              column: column)
+          }
+          guard names.count == 2 else {
+            throw SwiftSourceError(
+              "for (offset, element) needs 2 names", line: line, column: column)
+          }
+          source = .enumerated(collection: base, elementType: elementType)
+          bindings = [(names[0], .int), (names[1], elementType)]
+        } else if case .call("zip", let arguments) = collection, arguments.count >= 2 {
+          var elementTypes: [SwiftSourceType] = []
+          var collections: [SwiftSourceExpr] = []
+          for argument in arguments {
+            let argumentType = try expressionType(
+              argument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs)
+            guard case .array(let elementType) = argumentType else {
+              throw SwiftSourceError(
+                "zip requires arrays, found \(argumentType.name)", line: line, column: column)
+            }
+            elementTypes.append(elementType)
+            collections.append(argument.value)
+          }
+          guard names.count == elementTypes.count else {
+            throw SwiftSourceError(
+              "zip loop needs \(elementTypes.count) names", line: line, column: column)
+          }
+          source = .zip(collections: collections, elementTypes: elementTypes)
+          bindings = Array(zip(names, elementTypes)).map { (name: $0, type: $1) }
+        } else {
+          let collectionType = try expressionType(
+            collection, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+            helpers: environment.helpers, line: line, column: column,
+            enums: environment.enums, structs: environment.structs)
+          switch collectionType {
+          case .array(.tuple(let elementTypes)):
+            guard names.count == elementTypes.count else {
+              throw SwiftSourceError(
+                "for loop tuple pattern needs \(elementTypes.count) names", line: line,
+                column: column)
+            }
+            source = .array(
+              collection: collection, elementType: .tuple(elementTypes))
+            bindings = Array(zip(names, elementTypes)).map { (name: $0, type: $1) }
+          case .dictionary(let keyType, let valueType):
+            guard names.count == 2 else {
+              throw SwiftSourceError(
+                "for (key, value) needs 2 names", line: line, column: column)
+            }
+            if statementsMutateState(body, stateNames: Set(environment.stateTypes.keys)) {
+              throw SwiftSourceError(
+                "dictionary iteration order is not preserved; collect the entries into an array before changing state",
+                line: line, column: column)
+            }
+            source = .dictionary(
+              collection: collection, keyType: keyType, valueType: valueType)
+            bindings = [(names[0], keyType), (names[1], valueType)]
+          default:
+            throw SwiftSourceError(
+              "for loop tuple pattern requires an array of tuples, a dictionary, enumerated() or zip(), found \(collectionType.name)",
+              line: line, column: column)
+          }
+        }
+        try compileRecursiveLoop(
+          body: body, variable: synthetic, source: source, environment: &environment,
+          depth: depth, line: line, column: column, tupleBindings: bindings)
       case .forEachCollection(
         let base, let parameters, let body, let line, let column):
         sawStatement = true
@@ -3638,9 +3870,18 @@ public enum SwiftSourceCompiler {
         environment.state[target] = .collectionClosure(
           operation: .reduce, base: resolvedBase, initial: initial, kind: kind,
           parameters: [accVar, elemVar], body: update)
-      case .whileLoop(_, _, let line, let column):
-        throw SwiftSourceError(
-          "while loops are not supported in Swift actions yet", line: line, column: column)
+      case .whileLoop(let condition, let body, let line, let column):
+        sawStatement = true
+        try compileRecursiveLoop(
+          body: body, variable: "", source: .whileLoop(condition: condition),
+          environment: &environment, depth: depth, line: line, column: column)
+      case .repeatWhile(let condition, let body, let line, let column):
+        sawStatement = true
+        try compileStatements(
+          body, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
+        try compileRecursiveLoop(
+          body: body, variable: "", source: .whileLoop(condition: condition),
+          environment: &environment, depth: depth, line: line, column: column)
       case .forLoop(
         let variable, let lower, let upper, let inclusive, let body, let line, let column):
         sawStatement = true
@@ -4559,7 +4800,7 @@ public enum SwiftSourceCompiler {
         if case .array(let leftElement) = left, left == right { return .array(leftElement) }
       }
       switch operation {
-      case "+", "-", "*", "/", "%":
+      case "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>":
         guard left == .int, right == .int else {
           throw SwiftSourceError(
             "operator '\(operation)' requires Int operands, found \(left.name) and \(right.name)",
@@ -4970,6 +5211,8 @@ public enum SwiftSourceCompiler {
       name, statements: helper.body, returnType: returnType, environment: &helperEnvironment,
       depth: depth, line: helper.line, column: helper.column)
     environment.state = helperEnvironment.state
+    environment.didThrow = environment.didThrow || helperEnvironment.didThrow
+    environment.didExitTry = environment.didExitTry || helperEnvironment.didExitTry
     return result
   }
 
@@ -5469,6 +5712,8 @@ public enum SwiftSourceCompiler {
       "\(className).\(method.name)", statements: instanceBody, returnType: returnType,
       environment: &methodEnvironment, depth: depth + 1, line: line, column: column)
     environment.state = methodEnvironment.state
+    environment.didThrow = environment.didThrow || methodEnvironment.didThrow
+    environment.didExitTry = environment.didExitTry || methodEnvironment.didExitTry
     return result
   }
 
