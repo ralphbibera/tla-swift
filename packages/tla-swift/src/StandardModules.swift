@@ -720,6 +720,8 @@ enum StandardModules {
       }
       if let (index, argument) = nonFunction {
         switch argument {
+        case .set(let set):
+          try set.normalize()
         case .filtered:
           do {
             try argument.forceForFormatting()

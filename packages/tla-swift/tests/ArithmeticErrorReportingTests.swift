@@ -270,6 +270,13 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("The first argument of @@ should be a function"), output)
   }
 
+  func testCombineFunctionsNormalizesTheSetItRejects() {
+    let output = check(
+      "Integers, TLC", "ASSUME PrintT({1, \"a\"} @@ (1 :> 2)) = TRUE", config: "", status: 10)
+    XCTAssertTrue(output.contains("CombineFcn"), output)
+    XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
