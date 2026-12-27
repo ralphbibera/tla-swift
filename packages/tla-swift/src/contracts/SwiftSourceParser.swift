@@ -1251,7 +1251,7 @@ struct SwiftSourceParser {
       return try parseForStatement()
     case "while":
       let token = advance()
-      let condition = try parseExpression()
+      let condition = try parseConditionExpression()
       return .whileLoop(
         condition: condition, body: try parseBlock(), line: token.line, column: token.column)
     case "throw":
@@ -1431,13 +1431,20 @@ struct SwiftSourceParser {
       column: nameToken.column)
   }
 
+  private mutating func parseConditionExpression() throws -> SwiftSourceExpr {
+    let saved = suppressTrailingClosures
+    suppressTrailingClosures = true
+    defer { suppressTrailingClosures = saved }
+    return try parseExpression()
+  }
+
   private mutating func parseIf() throws -> SwiftSourceStatement {
     let keyword = advance()
     if isKeyword("case") {
       advance()
       let pattern = try parseCasePattern()
       try expectSymbol("=")
-      let value = try parseExpression()
+      let value = try parseConditionExpression()
       let thenBlock = try parseBlock()
       var otherwise: [SwiftSourceStatement] = []
       if isKeyword("else") {
@@ -1456,7 +1463,7 @@ struct SwiftSourceParser {
       advance()
       let (name, _) = try expectIdentifier("optional binding name")
       try expectSymbol("=")
-      let value = try parseExpression()
+      let value = try parseConditionExpression()
       let thenBlock = try parseBlock()
       var otherwise: [SwiftSourceStatement] = []
       if isKeyword("else") {
@@ -1471,7 +1478,7 @@ struct SwiftSourceParser {
         name: name, value: value, then: thenBlock, otherwise: otherwise, line: keyword.line,
         column: keyword.column)
     }
-    let condition = try parseExpression()
+    let condition = try parseConditionExpression()
     let thenBlock = try parseBlock()
     var otherwise: [SwiftSourceStatement] = []
     if isKeyword("else") {
@@ -1496,7 +1503,7 @@ struct SwiftSourceParser {
       advance()
       let pattern = try parseCasePattern()
       try expectSymbol("=")
-      let value = try parseExpression()
+      let value = try parseConditionExpression()
       let fallback = try parseGuardReturn()
       guard fallback == nil else {
         throw error("guard case cannot return a value yet", at: keyword)
@@ -1512,7 +1519,7 @@ struct SwiftSourceParser {
       try parseGuardReturn()
       return .guardOptionalBind(name: name, value: value, line: keyword.line, column: keyword.column)
     }
-    let condition = try parseExpression()
+    let condition = try parseConditionExpression()
     let fallback = try parseGuardReturn()
     if let fallback {
       return .branch(
@@ -1550,7 +1557,7 @@ struct SwiftSourceParser {
 
   private mutating func parseSwitch() throws -> SwiftSourceStatement {
     let keyword = advance()
-    let value = try parseExpression()
+    let value = try parseConditionExpression()
     try expectSymbol("{")
     var cases: [SwiftSourceSwitchCase] = []
     while !matchSymbol("}") {
@@ -2012,6 +2019,8 @@ struct SwiftSourceParser {
         let index = try parseTernary()
         try expectSymbol("]")
         expression = .subscriptAccess(expression, index)
+      } else if matchSymbol("!") {
+        continue
       } else {
         break
       }

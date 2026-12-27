@@ -101,6 +101,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case arrayContains(SwiftSourceExpr, SwiftSourceExpr)
   case setContains(SwiftSourceExpr, SwiftSourceExpr)
   case setConversion(SwiftSourceExpr, SwiftSourceCollectionKind)
+  case dictionaryValues(SwiftSourceExpr)
 }
 
 extension SwiftSourceExpr {
@@ -151,7 +152,7 @@ extension SwiftSourceExpr {
       .setRemove(let base, let value), .arrayContains(let base, let value),
       .setContains(let base, let value):
       return base.references.union(value.references)
-    case .setConversion(let base, _):
+    case .setConversion(let base, _), .dictionaryValues(let base):
       return base.references
     case .arrayUpdate(let base, let index, let value):
       return base.references.union(index.references).union(value.references)
@@ -272,6 +273,8 @@ extension SwiftSourceExpr {
       return base.contract().containsElement(value.contract())
     case .setContains(let base, let value):
       return base.contract().containsMember(value.contract())
+    case .dictionaryValues(let base):
+      return base.contract().dictionaryValues()
     }
   }
 }

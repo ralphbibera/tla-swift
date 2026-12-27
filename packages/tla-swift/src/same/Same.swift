@@ -342,7 +342,7 @@ public enum SameCommand {
         expression(base)
         expression(key)
         expression(value)
-      case .setConversion(let base, _):
+      case .setConversion(let base, _), .dictionaryValues(let base):
         expression(base)
       case .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
         break
@@ -938,7 +938,7 @@ private struct SameValidator {
       try validateExpression(value, variables: variables, program: program, stack: stack)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
-    case .setConversion(let base, _):
+    case .setConversion(let base, _), .dictionaryValues(let base):
       try validateExpression(base, variables: variables, program: program, stack: stack)
     }
   }
@@ -1541,7 +1541,7 @@ private struct SameEvaluator {
       return .dictionary(entries)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
-    case .setConversion:
+    case .setConversion, .dictionaryValues:
       throw CannotTell("it doesn't model Set conversion yet")
     }
   }

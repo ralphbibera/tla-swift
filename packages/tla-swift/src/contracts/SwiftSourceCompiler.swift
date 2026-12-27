@@ -2559,8 +2559,16 @@ public enum SwiftSourceCompiler {
       }
       throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
     case .enumCase(let enumName, let name):
+      let contextualName: String?
+      if let enumName {
+        contextualName = enumName
+      } else if case .named(let candidate) = expected, enums[candidate]?.cases.contains(name) == true {
+        contextualName = candidate
+      } else {
+        contextualName = nil
+      }
       let (declaration, values) = try enumCaseLookup(
-        enumName, name, in: enums, line: line, column: column)
+        contextualName, name, in: enums, line: line, column: column)
       guard values.isEmpty else {
         throw SwiftSourceError(
           "enum case '\(name)' has associated values; construct it with arguments",
@@ -2648,7 +2656,13 @@ public enum SwiftSourceCompiler {
             "tuple has no element '\(field)'", line: line, column: column)
         }
         return elements[index]
-      case .array, .set, .dictionary:
+      case .dictionary(let _, let valueType):
+        if field == "count" { return .int }
+        if field == "isEmpty" { return .bool }
+        if field == "values" { return .set(valueType) }
+        throw SwiftSourceError(
+          "collection has no property '\(field)'", line: line, column: column)
+      case .array, .set:
         if field == "count" { return .int }
         if field == "isEmpty" { return .bool }
         throw SwiftSourceError(
@@ -3110,7 +3124,7 @@ public enum SwiftSourceCompiler {
     case .record, .modelValue, .update, .arrayLiteral, .setLiteral, .dictionaryValueLiteral,
       .collectionCount, .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast,
       .arrayDropLast, .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains,
-      .setContains, .setConversion:
+      .setContains, .setConversion, .dictionaryValues:
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
     }
@@ -3740,13 +3754,24 @@ public enum SwiftSourceCompiler {
       case .dictionary:
         if field == "count" { return .collectionCount(resolvedBase, .dictionary) }
         if field == "isEmpty" { return .collectionIsEmpty(resolvedBase, .dictionary) }
+        if field == "values" { return .dictionaryValues(resolvedBase) }
       default:
         break
       }
       return .member(resolvedBase, field)
     case .enumCase(let enumName, let name):
+      let contextualName: String?
+      if let enumName {
+        contextualName = enumName
+      } else if case .named(let candidate) = expected,
+        environment.enums[candidate]?.cases.contains(name) == true
+      {
+        contextualName = candidate
+      } else {
+        contextualName = nil
+      }
       let (declaration, _) = try enumCaseLookup(
-        enumName, name, in: environment.enums, line: line, column: column)
+        contextualName, name, in: environment.enums, line: line, column: column)
       if enumHasAssociatedValues(declaration) {
         return .record([SwiftSourceRecordField(name: "tag", value: .string(name))])
       }
@@ -3772,6 +3797,9 @@ public enum SwiftSourceCompiler {
         line: line, column: column)
     case .collectionClosure:
       return expression
+    case .dictionaryValues(let base):
+      return .dictionaryValues(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth))
     case .record(let fields):
       return .record(
         try fields.map {
@@ -4802,7 +4830,7 @@ public enum SwiftSourceCompiler {
       .setContains(let base, let value):
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(value, structs: structs)
-    case .setConversion(let base, _):
+    case .setConversion(let base, _), .dictionaryValues(let base):
       return containsHelperCall(base, structs: structs)
     case .arrayUpdate(let base, let index, let value), .dictionaryUpdate(
       let base, let index, let value):
@@ -5654,7 +5682,7 @@ extension SwiftSourceExpr {
     case .arrayUpdate(let base, let index, let value), .dictionaryUpdate(
       let base, let index, let value):
       return base.containsCall || index.containsCall || value.containsCall
-    case .setConversion(let base, _):
+    case .setConversion(let base, _), .dictionaryValues(let base):
       return base.containsCall
     }
   }

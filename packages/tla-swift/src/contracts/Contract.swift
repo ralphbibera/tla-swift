@@ -125,6 +125,10 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("Cardinality(DOMAIN \(text))", references: references)
   }
 
+  public func dictionaryValues() -> Self {
+    Self("{\(text)[TlaSwiftValueKey] : TlaSwiftValueKey \\in DOMAIN \(text)}", references: references)
+  }
+
   public static func array(_ elements: [Self]) -> Self {
     let text = "<<" + elements.map(\.text).joined(separator: ", ") + ">>"
     return Self(

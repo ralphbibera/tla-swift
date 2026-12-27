@@ -520,7 +520,7 @@ extension SwiftProofModule {
       .setRemove(let base, let value), .arrayContains(let base, let value),
       .setContains(let base, let value):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
-    case .setConversion(let base, _):
+    case .setConversion(let base, _), .dictionaryValues(let base):
       return expressionUsesIntArithmetic(base)
     }
   }
