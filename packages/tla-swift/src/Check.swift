@@ -79,6 +79,7 @@ final class Checker {
   private var outDegrees: [Int: Int] = [:]
   private var continuedViolation: Int?
   private var possibleCounts: [Int] = []
+  private var postconditionEvaluated = false
   private var level = 1
   private var initialCount = 0
   private var stateWriter: StateWriter?
@@ -355,6 +356,10 @@ final class Checker {
         reportSummary()
         return stop.code
       }
+      if !specification.postconditions.isEmpty || !specification.missingPostconditions.isEmpty {
+        try? specification.resolvePostconditions()
+        _ = checkPostconditions()
+      }
       return stop.code
     } catch {
       return reportInitialFailure(error)
@@ -527,7 +532,55 @@ final class Checker {
     return nil
   }
 
+
+  private func stateRecordValue(_ state: State) -> Value {
+    let variables = specification.module.variables
+    return .record(
+      RecordValue(
+        names: variables.map { InternedString.get($0.name) },
+        values: variables.map { state[$0] ?? .model(ModelValue("null")) },
+        isNormalized: false))
+  }
+
+  private func counterexampleRecordValue() -> RecordValue {
+    func indexed(_ number: Int, _ state: State) -> Value {
+      .tuple(TupleValue([.integer(Int32(number)), stateRecordValue(state)]))
+    }
+    var states: [Value] = []
+    var actions: [Value] = []
+    for (offset, step) in lastTrace.enumerated() {
+      states.append(indexed(offset + 1, step.0))
+      guard let action = step.1, offset > 0 else { continue }
+      let location = action.expression.location
+      let locationRecord = RecordValue(
+        names: ["beginLine", "beginColumn", "endLine", "endColumn", "module"].map(InternedString.get),
+        values: [
+          .integer(Int32(location.beginLine)), .integer(Int32(location.beginColumn)),
+          .integer(Int32(location.endLine)), .integer(Int32(location.endColumn)),
+          .string(location.module),
+        ], isNormalized: false)
+      let name = action.definition?.name ?? action.name ?? "UnnamedAction"
+      let actionRecord = RecordValue(
+        names: ["name", "location"].map(InternedString.get),
+        values: [.string(name), .record(locationRecord)], isNormalized: false)
+      actions.append(
+        .tuple(
+          TupleValue([
+            indexed(offset, lastTrace[offset - 1].0), .record(actionRecord),
+            indexed(offset + 1, step.0),
+          ])))
+    }
+    return RecordValue(
+      names: ["action", "state"].map(InternedString.get),
+      values: [
+        .set(EnumeratedSet(actions, isNormalized: false)),
+        .set(EnumeratedSet(states, isNormalized: false)),
+      ], isNormalized: false)
+  }
+
   private func checkPostconditions() -> Int? {
+    if postconditionEvaluated { return nil }
+    postconditionEvaluated = true
     let savedLevel = evaluator.traceLevel
     let savedSessionLevel = CheckSession.current.level
     evaluator.traceLevel = 0
@@ -561,6 +614,11 @@ final class Checker {
     }
     let session = CheckSession.current
     syncSession()
+    if !lastTrace.isEmpty {
+      session.counterexampleRecord = counterexampleRecordValue()
+      session.counterexampleTraceValue = .tuple(
+        TupleValue(lastTrace.map { stateRecordValue($0.0) }))
+    }
     for condition in specification.postconditions {
       let location = condition.body.location.description
       do {
@@ -1260,6 +1318,9 @@ final class Checker {
         ])
     }
     reportBehavior(to: index, then: successor)
+    if !specification.postconditions.isEmpty {
+      _ = checkPostconditions()
+    }
     try retrace(index, fallback: error.isFromModule ? error.code : Code.general)
   }
 

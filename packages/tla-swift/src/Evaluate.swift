@@ -217,22 +217,6 @@ final class Evaluator {
     guard let symbol = expression.symbol else {
       throw EvaluationError("Attempted to evaluate an expression that cannot be evaluated.\n\(expression.location)")
     }
-    if symbol.name == "TLCGet", expression.arguments.count == 1 {
-      let argument = try evaluate(expression.arguments[0], context, state, next, control)
-      if case .string(let key) = argument, key.text == "level" {
-        let current = CheckSession.current
-        if current.isSimulation { return .integer(Int32(current.level)) }
-        return .integer(Int32(traceLevel ?? 0))
-      }
-      if case .string(let key) = argument, key.text == "config" {
-        if let simulation = CheckSession.current.simulationConfigValue { return simulation }
-        return .record(
-          RecordValue(
-            names: [InternedString.get("mode")],
-            values: [.string(InternedString.get("bfs"))],
-            isNormalized: true))
-      }
-    }
     if symbol.name == "Trace", expression.arguments.isEmpty {
       return try evaluateTrace()
     }

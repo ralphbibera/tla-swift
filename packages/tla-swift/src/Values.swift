@@ -76,6 +76,7 @@ final class CheckSession: @unchecked Sendable {
   var traceBuilds = 0
   var tlcCache: [String: Value] = [:]
   var counterexampleRecord: RecordValue?
+  var counterexampleTraceValue: Value?
   var specificationRecord: Value?
   var checkDeadlock = true
   var configMode = "bfs"

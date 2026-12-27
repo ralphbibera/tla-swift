@@ -236,7 +236,11 @@ final class DepthFirstChecker {
   }
 
   private func checkPostconditions() -> Int? {
+    _ = try? specification.resolvePostconditions()
     let session = CheckSession.current
+    let savedLevel = session.level
+    session.level = 0
+    defer { session.level = savedLevel }
     session.tlcLevel = 0
     session.tlcDistinct = Int32(statuses.count)
     session.tlcGenerated = Int32(generatedCount)

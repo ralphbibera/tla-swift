@@ -750,7 +750,7 @@ enum StandardModules {
         throw EvaluationError.module(
           Code.moduleOneArgumentError, "ToTrace", "CounterExample", arguments[0].printed)
       }
-      return .emptyTuple
+      return CheckSession.current.counterexampleTraceValue ?? .emptyTuple
     },
     "TLCGetOrDefault": value("TLCGetOrDefault", 2) { arguments in
       CheckSession.current.dynamicVersion &+= 1
