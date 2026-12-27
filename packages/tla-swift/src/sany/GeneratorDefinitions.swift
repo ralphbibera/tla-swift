@@ -76,7 +76,7 @@ private func getParams(
     cursor = paramSpan.end + 1
     let isPrefix = param.arity == 1 && isToken(file, index + 1, "_")
     let name = isPrefix
-      ? file.tokens[index].text
+      ? (file.tokens[index].spelling ?? file.tokens[index].text)
       : Operators.canonical(param.name)
     return createFormalParam(
       generation, name: name, arity: param.arity,
