@@ -299,6 +299,7 @@ func enumerateBounds(
   for bound in bounds {
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
+    if case .interval = domain { throw FastFallback() }
     lists.append(try StreamedElements.collectBounded(domain))
   }
   func visit(_ index: Int) throws -> Bool {
@@ -381,6 +382,7 @@ private final class FastChoose: FastNode {
   override func evaluate(_ frame: FastFrame) throws -> Value {
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
+    if case .interval = domain { throw FastFallback() }
     let elements = try StreamedElements.collectBounded(domain)
     guard !elements.isEmpty else { throw FastFallback() }
     for element in elements {
@@ -413,6 +415,7 @@ private final class FastFunctionConstruction: FastNode {
     guard !frame.control.contains(.keepsLazy) else { throw FastFallback() }
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
+    if case .interval = domain { throw FastFallback() }
     let elements = try StreamedElements.collect(domain)
     guard elements.count <= 2000 else { throw FastFallback() }
     var values: [Value] = []

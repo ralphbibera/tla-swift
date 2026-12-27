@@ -1270,6 +1270,7 @@ extension Value {
   }
 
   func unite(_ other: Value) throws -> Value {
+    try checkIntervals(other)
     if isReducible { return try reduceUnion(other) }
     if other.isReducible { return try other.reduceUnion(self) }
     if case .interval = other, !isInterval {
@@ -1279,6 +1280,11 @@ extension Value {
       return .union(PairSet(other, self))
     }
     return .union(PairSet(self, other))
+  }
+
+  private func checkIntervals(_ other: Value) throws {
+    if case .interval(let interval) = self { _ = try interval.size() }
+    if case .interval(let interval) = other { _ = try interval.size() }
   }
 
   private var isInterval: Bool {
@@ -1301,6 +1307,7 @@ extension Value {
   }
 
   func intersect(_ other: Value) throws -> Value {
+    try checkIntervals(other)
     if isReducible { return try reduce { try other.setOperationContains($0) } }
     if other.isReducible { return try other.reduce { try self.setOperationContains($0) } }
     if !isEnumerable, other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
@@ -1309,6 +1316,7 @@ extension Value {
   }
 
   func subtract(_ other: Value) throws -> Value {
+    try checkIntervals(other)
     if isReducible { return try reduce { try !other.setOperationContains($0) } }
     return .difference(PairSet(self, other))
   }
@@ -1328,6 +1336,9 @@ extension Value {
 
   func flatten() throws -> Value {
     guard case .set(let set) = self else { return .bigUnion(BigUnion(self)) }
+    for element in set.elements {
+      if case .interval(let interval) = element { _ = try interval.size() }
+    }
     var members: [EnumeratedSet] = []
     for case .set(let member) in set.elements { members.append(member) }
     guard members.count == set.elements.count else { return .bigUnion(BigUnion(self)) }

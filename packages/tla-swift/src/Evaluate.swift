@@ -1081,6 +1081,28 @@ final class Evaluator {
       )
     case .boundedExists, .boundedForall:
       let isExists = expression.operation == .boundedExists
+      let boundSymbols = Set(expression.bounds.flatMap { $0.symbols })
+      if !referencesAnySymbol(arguments[0], boundSymbols) {
+        var hasEmpty = false
+        for bound in expression.bounds {
+          let domain = try evaluate(bound.domain!, context, state, next, control)
+          guard domain.isEnumerable else {
+            throw EvaluationError(
+              domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
+          }
+          if case .interval(let interval) = domain {
+            _ = try interval.size()
+            if interval.low > interval.high { hasEmpty = true }
+          } else if try domain.isEmptySet() {
+            hasEmpty = true
+          }
+        }
+        if hasEmpty { return .bool(!isExists) }
+        let isTrue = try evaluateBoolean(arguments[0], context, state, next, control) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", expression.booleanErrorMessageDescription])
+        }
+        return .bool(isTrue)
+      }
       let description = expression.booleanErrorMessageDescription
       let isExhausted = try forEachContext(expression, context, state, next, control) {
         try evaluateBoolean(arguments[0], $0, state, next, control) { _ in
@@ -1349,6 +1371,14 @@ final class Evaluator {
             domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
         }
         if case .set(let set) = domain { try set.normalize() }
+        if case .interval(let interval) = domain {
+          _ = try interval.size()
+          if interval.low <= interval.high,
+            Int64(interval.high) - Int64(interval.low) + 1 > Int64(SetBound.maximum)
+          {
+            throw EvaluationError(SetBound.message)
+          }
+        }
         var elements: [Value] = []
         _ = try StreamedElements.someElement(domain, bounded: true) { element in
           guard elements.count < SetBound.maximum else {

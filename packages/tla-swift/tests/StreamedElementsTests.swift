@@ -258,3 +258,24 @@ extension StreamedElementsTests {
     XCTAssertTrue(result.output.contains("Attempted to compare boolean FALSE with non-boolean"), result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testIntersectionSizesAnIntervalOperand() {
+    let result = runSpec("ASSUME (-1 .. 2147483647) \\cap (-1 .. 0) = {}")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(
+      result.output.contains(
+        "Size of interval value exceeds the maximum representable size (32bits): -1..2147483647."),
+      result.output)
+  }
+
+  func testUniformQuantifierVisitsALargeIntervalOnce() {
+    let result = runSpec("ASSUME \\A y \\in 7 .. 2147483647 : 1 = 1")
+    XCTAssertEqual(result.code, 0, result.output)
+  }
+
+  func testDomainOfLargeIntervalFunctionDoesNotEnumerateIt() {
+    let result = runSpec("ASSUME DOMAIN [y \\in 1 .. 2147483647 |-> y] = 1 .. 2147483647")
+    XCTAssertEqual(result.code, 0, result.output)
+  }
+}
