@@ -827,7 +827,9 @@ final class Evaluator {
       }
       return try evaluate(other, context, state, next, control)
     case .product:
-      return .tupleSet(TupleSet(try arguments.indices.map(value)))
+      let set = TupleSet(try arguments.indices.map(value))
+      set.source = expression.location
+      return .tupleSet(set)
     case .conjunctionList, .disjunctionList:
       let isConjunction = expression.operation == .conjunctionList
       for index in arguments.indices {
@@ -1046,7 +1048,8 @@ final class Evaluator {
         return .bool(expression.operation == .equal ? isEqual : !isEqual)
       } catch let error as EvaluationError where !error.isFromModule {
         if error.isFingerprint {
-          throw error.fingerprinted([expression.arguments[0].location])
+          throw error.fingerprintSources.isEmpty
+            ? error.fingerprinted([expression.arguments[0].location]) : error
         }
         throw error
       }

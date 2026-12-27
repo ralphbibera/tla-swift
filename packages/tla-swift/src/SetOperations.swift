@@ -151,6 +151,7 @@ final class RecordSet {
 
 final class TupleSet {
   let sets: [Value]
+  var source: Location?
   private let cacheLock = NSLock()
   private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
@@ -867,7 +868,6 @@ extension Value {
         return try forEachFunction(set, body)
       } catch let error as EvaluationError {
         throw error.fingerprinted().prependingFingerprint(set.source)
-      }
       }
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
