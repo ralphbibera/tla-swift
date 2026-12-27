@@ -189,6 +189,7 @@ private final class LiveGraphBuilder {
   let spec: Specification
   var states: [State] = []
   var fingerprints: [UInt64] = []
+  var levels: [Int] = []
   var transitions: [[LiveStep]] = []
   var successorSet: [[Int]] = []
   var behaviors: [LiveBehavior]
@@ -208,16 +209,13 @@ private final class LiveGraphBuilder {
     }
   }
 
-  func prepare(states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) {
+  func prepare(
+    states: [State], fingerprints: [UInt64], levels: [Int], transitions: [[LiveStep]]
+  ) {
     self.states = states
     self.fingerprints = fingerprints
     self.levels = levels
     self.transitions = transitions
-    self.getGraphState = getGraphState
-    self.behaviors = try solutions.map { solution in
-      try LiveBehavior(
-        solution, writer: try createWriter?(solution.tableau != nil))
-    }
   }
 
   private func computeSuccessorSet(_ index: Int) -> [Int] {
@@ -985,29 +983,29 @@ final class LiveLivenessChecker {
 
   func beginIncremental() throws { activeBuilder = try LiveGraphBuilder(solutions: solutions, spec: spec, createWriter: createWriter, getGraphState: getGraphState) }
 
-  func addInitialState(_ index: Int, states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) throws {
+  func addInitialState(_ index: Int, states: [State], fingerprints: [UInt64], levels: [Int], transitions: [[LiveStep]]) throws {
     guard let builder = activeBuilder else { return }
-    builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+    builder.prepare(states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
     try builder.addInitialState(index)
   }
 
-  func addState(_ index: Int, states: [State], fingerprints: [UInt64], transitions: [[LiveStep]]) throws -> LiveLasso? {
+  func addState(_ index: Int, states: [State], fingerprints: [UInt64], levels: [Int], transitions: [[LiveStep]]) throws -> LiveLasso? {
     guard let builder = activeBuilder else { return nil }
-    builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+    builder.prepare(states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
     try builder.addState(index)
     return acceptedLasso(builder)
   }
 
-  func findViolation(states: [State], fingerprints: [UInt64], transitions: [[LiveStep]], initial: [Int]) throws -> LiveLasso? {
+  func findViolation(states: [State], fingerprints: [UInt64], levels: [Int], transitions: [[LiveStep]], initial: [Int]) throws -> LiveLasso? {
     let builder: LiveGraphBuilder
     if let activeBuilder {
       builder = activeBuilder
       if builder.states.count < states.count {
-        builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+        builder.prepare(states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
       }
     } else {
       builder = try LiveGraphBuilder(solutions: solutions, spec: spec, createWriter: createWriter, getGraphState: getGraphState)
-      builder.prepare(states: states, fingerprints: fingerprints, transitions: transitions)
+      builder.prepare(states: states, fingerprints: fingerprints, levels: levels, transitions: transitions)
       for index in initial { try builder.addInitialState(index) }
       for index in states.indices { try builder.addState(index) }
     }
