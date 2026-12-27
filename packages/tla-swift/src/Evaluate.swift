@@ -574,7 +574,7 @@ final class Evaluator {
       }
     }
     func visit(_ index: Int, _ context: Context?) throws -> Bool {
-      guard index < lists.count else { return try body(context) }
+      guard index >= 0 else { return try body(context) }
       let target = targets[index]
       for value in lists[index] {
         var extended = context
@@ -589,12 +589,12 @@ final class Evaluator {
         } else {
           extended = Context(target.symbols[0], .value(value), extended)
         }
-        guard try visit(index + 1, extended) else { return false }
+        guard try visit(index - 1, extended) else { return false }
       }
       return true
     }
     guard !lists.contains(where: \.isEmpty) else { return true }
-    return try visit(0, context)
+    return try visit(lists.count - 1, context)
   }
 
   private func canEagerlyConvert(_ domains: [Value]) -> Bool {

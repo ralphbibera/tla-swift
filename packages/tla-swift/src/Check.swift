@@ -1077,6 +1077,7 @@ final class Checker {
     let stackOverflow = !(error is EvaluationError)
     do { try findInitialStates(forcesChecks: true) } catch { reportTrace(empty: stackOverflow) }
     evaluator.isTracing = false
+    if stackOverflow, !entries.isEmpty { generatedCount += 1 }
     reportSummary()
     return Code.nestedExpression
   }
@@ -1377,6 +1378,23 @@ final class Checker {
     _ error: Error, index: Int, then successor: (State, Action)?
   ) throws -> Never {
     let evaluation = error as? EvaluationError
+    if let evaluation,
+      evaluation.message.hasPrefix("TLC has found a state in which the value of a variable contains")
+    {
+      let text = """
+        TLC threw an unexpected exception.
+        This was probably caused by an error in the spec or model.
+        See the User Output or TLC Console for clues to what happened.
+        The exception was a java.lang.RuntimeException
+        : \(evaluation.message)
+        """
+      reporter.error(Code.general, [text])
+      reportBehavior(to: index, then: nil)
+      reporter.error(Code.general, [text])
+      reporter.error(Code.nestedExpression, ["    The error call stack is empty.\n"])
+      generatedCount += 1
+      throw Stop(code: Code.fingerprintException)
+    }
     if let evaluation, evaluation.isFromModule {
       reporter.error(evaluation.code, evaluation.parameters ?? [])
     } else if let evaluation, evaluation.isFingerprint {
@@ -1622,10 +1640,18 @@ final class Checker {
     if let successor { steps.append((successor.0, successor.1)) }
     replayCoverage(steps)
     lastTrace = steps
+    if let initial = specification.initial.first?.expression,
+      initial.operation != .or && initial.operation != .disjunctionList
+    {
+      replayInitial()
+    }
     reporter.error(Code.behaviorUpToThisPoint)
     var previousFields: [(String, Value)]?
     var previousState: State?
     for (number, step) in steps.enumerated() {
+      if number > 0, let action = step.1 {
+        replayAction(action, from: steps[number - 1].0, to: step.0)
+      }
       let label = step.1.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let next = number + 1 < steps.count ? steps[number + 1].0 : step.0
       let savedLevel = evaluator.traceLevel
@@ -1667,8 +1693,30 @@ final class Checker {
         return
       }
     }
+    for number in steps.indices.dropFirst() {
+      if let action = steps[number].1 {
+        replayAction(action, from: steps[number - 1].0, to: steps[number].0)
+      }
+    }
+    replayInitial()
     writeTraceExports(steps)
     writeTraceBinaryOutput()
+  }
+
+  private func replayInitial() {
+    guard let initial = specification.initial.first else { return }
+    let saved = evaluator.isTracing
+    evaluator.isTracing = false
+    defer { evaluator.isTracing = saved }
+    _ = try? evaluator.forEachInitialState(
+      [initial], variableCount: specification.module.variables.count) { _ in true }
+  }
+
+  private func replayAction(_ action: Action, from previous: State, to state: State) {
+    let saved = evaluator.isTracing
+    evaluator.isTracing = false
+    defer { evaluator.isTracing = saved }
+    _ = try? evaluator.evaluate(action.expression, action.context, previous, state, [])
   }
 
   private func writeTraceExports(_ steps: [(State, Action?)]) {

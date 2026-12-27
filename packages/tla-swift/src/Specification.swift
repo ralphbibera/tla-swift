@@ -350,7 +350,7 @@ final class Specification {
         EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
         continue
       }
-      if getLevel(definition.body, nil) == .constant, !callsDynamicBuiltin(definition.body),
+      if getLevel(definition.body, nil) == .constant,
         let evaluated = try? evaluator.evaluate(definition.body, nil, nil, nil, []),
         case .bool(let isTrue) = evaluated
       {

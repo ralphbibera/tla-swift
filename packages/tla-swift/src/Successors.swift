@@ -480,9 +480,13 @@ private final class Solver {
     }
     let domain = formula.operation == .isSubset ? Value.powerset(Powerset(right)) : right
     if let existing {
-      if try domain.contains(existing) {
-        evaluator.coverage?.count(formula)
-        return try proceed(pending)
+      do {
+        if try domain.contains(existing) {
+          evaluator.coverage?.count(formula)
+          return try proceed(pending)
+        }
+      } catch let error as EvaluationError where !error.isFingerprint {
+        throw error.fingerprinted([formula.location, formula.arguments[1].location])
       }
       return true
     }
@@ -513,19 +517,28 @@ private final class Solver {
       }
       return true
     }
+    var assigning = false
     do {
       if let coverage = evaluator.coverage {
         if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
           coverage.charge(formula.arguments[1], set.elements.count + 1)
         }
         let counted = try domain.forEachElement { element in
+          assigning = true
           coverage.count(formula)
-          return try assign(element, to: variable, pending)
+          let result = try assign(element, to: variable, pending)
+          assigning = false
+          return result
         }
         return counted
       }
-      return try domain.forEachElement { try assign($0, to: variable, pending) }
-    } catch let error as EvaluationError where !error.isFingerprint {
+      return try domain.forEachElement { element in
+        assigning = true
+        let result = try assign(element, to: variable, pending)
+        assigning = false
+        return result
+      }
+    } catch let error as EvaluationError where !error.isFingerprint && !assigning {
       throw error.fingerprinted([formula.location, formula.arguments[1].location])
     }
   }
@@ -534,8 +547,11 @@ private final class Solver {
     _ expression: Expression, _ context: Context?, _ pending: PendingFormula?
   ) throws -> Bool {
     try evaluator.nest(expression.location) {
-      if let variable = evaluator.findVariable(
-        expression, context, stopsAtBranch: mode == .enabled)
+      let hasOperatorArguments =
+        expression.operation == .apply && !expression.arguments.isEmpty
+      if !hasOperatorArguments,
+        let variable = evaluator.findVariable(
+          expression, context, stopsAtBranch: mode == .enabled)
       {
         let before =
           mode == .enabled ? try evaluate(expression, context) : current?[variable]

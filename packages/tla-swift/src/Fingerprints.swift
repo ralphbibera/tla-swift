@@ -212,6 +212,11 @@ struct FP64 {
       extend(byte: 5)
       let size = try interval.size()
       extend(int: Int32(size))
+      if size > 1_000_000 {
+        extend(int: interval.low)
+        extend(int: interval.high)
+        break
+      }
       for index in 0..<size {
         extend(byte: 1)
         extend(int: interval.low + Int32(index))
