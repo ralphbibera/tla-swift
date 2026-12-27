@@ -114,7 +114,7 @@ final class CheckSession: @unchecked Sendable {
   @exclusivity(unchecked) var simulationTraceProvider: (() -> Value)?
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var traceBuilds = 0
-  let verifyFastPath = ProcessInfo.processInfo.environment["TLA_VERIFY_FAST"] == "1"
+  let verifyFastPath = ProcessInfo.processInfo.environment["TLA_VERIFY_FASTPATH"] == "1"
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var tlcCache: [String: Value] = [:]
   // A session belongs to one checker thread; workers create their own sessions.
