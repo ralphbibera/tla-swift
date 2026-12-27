@@ -159,33 +159,19 @@ def exit_code_from_prose(prose, subject=""):
     return codes
 
 
-def swift_build_dirs():
-    candidates = [ROOT / ".build" / "debug"]
+def swift_build_root():
+    root = ROOT / ".build" / "debug"
     try:
         result = subprocess.run(
             ["swift", "build", "--show-bin-path"], cwd=ROOT, capture_output=True,
             text=True, timeout=60)
         if result.returncode == 0 and result.stdout.strip():
-            candidates.insert(0, Path(result.stdout.strip().splitlines()[-1]))
+            root = Path(result.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.TimeoutExpired):
         pass
-    module_dirs = []
-    library_dirs = []
-    seen = set()
-    for candidate in candidates:
-        for directory in (candidate, candidate / "Modules", candidate / "Products"):
-            if directory in seen or not directory.is_dir():
-                continue
-            seen.add(directory)
-            if any(directory.glob("TLA.swiftmodule*")):
-                module_dirs.append(str(directory))
-            if any(directory.glob("libTLA.*")):
-                library_dirs.append(str(directory))
-    if not module_dirs:
-        module_dirs.append(str(ROOT / ".build" / "debug"))
-    if not library_dirs:
-        library_dirs.append(str(ROOT / ".build" / "debug"))
-    return module_dirs, library_dirs
+    if root.name in ("Modules", "Products"):
+        root = root.parent
+    return root
 
 
 def swift_library_flags(build):
@@ -220,11 +206,14 @@ def build_artifact_listing(build):
 
 
 def check_swift_api_example(name, body, expected, sandbox):
-    build = Path(swift_build_dirs()[0][0])
+    build = swift_build_root()
     source = sandbox / "api-example.swift"
     binary = sandbox / "api-example"
     source.write_text(body + "\n")
     include, link = swift_library_flags(build)
+    if not link:
+        listing = build_artifact_listing(build)
+        return f"{name}: API example has no TLA library or object files to link\nBuild artifacts under {build}:\n{listing}"
     compile_command = " ".join(["swiftc", *include, shlex.quote(str(source)), "-o", shlex.quote(str(binary)), *link])
     rc, out = run(compile_command, sandbox, 120)
     if rc != 0:
