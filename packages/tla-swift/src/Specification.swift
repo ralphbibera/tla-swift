@@ -611,11 +611,18 @@ final class Specification {
   }
 
   private func find(_ kind: String, _ name: String) throws -> OperatorDefinition? {
+    if name == "TRUE" { return nil }
     guard let symbol = symbols[name] else {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
     }
     if case .value(let value) = symbol.replacement {
-      if case .bool(let isTrue) = value, isTrue { return nil }
+      if case .bool(let isTrue) = value {
+        if isTrue { return nil }
+        throw ConfigError(Code.configIdHasValue, kind, name, value.description)
+      }
+      if symbol.isMemoizableConstant, let definition = symbol.definition {
+        return definition
+      }
       throw ConfigError(Code.configIdHasValue, kind, name, value.description)
     }
     guard symbol.arity == 0 else { throw ConfigError(Code.configIdRequiresNoArg, kind, name) }
@@ -636,14 +643,25 @@ final class Specification {
 
   private func applyConfig() throws {
     for name in config.names["INVARIANT"] ?? [] {
-      if let symbol = symbols[name], case .value(let value) = symbol.replacement,
-        case .bool(let isTrue) = value
-      {
-        guard isTrue else {
-          throw ConfigError(Code.configIdHasValue, "invariant", name, value.description)
+      if let symbol = symbols[name], case .value(let value) = symbol.replacement {
+        if symbol.isMemoizableConstant, let definition = symbol.definition {
+          if case .bool(let isTrue) = value {
+            guard isTrue else {
+              throw ConfigError(Code.configIdHasValue, "invariant", name, value.description)
+            }
+            EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, value.printed])
+          } else {
+            invariants.append((name, Action(definition.body, nil, definition)))
+          }
+          continue
         }
-        EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, value.printed])
-        continue
+        if case .bool(let isTrue) = value {
+          guard isTrue else {
+            throw ConfigError(Code.configIdHasValue, "invariant", name, value.description)
+          }
+          EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, value.printed])
+          continue
+        }
       }
       guard let definition = try find("invariant", name) else {
         EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
@@ -683,7 +701,13 @@ final class Specification {
         throw ConfigError(Code.configSpecifiedNotDefined, "name", name)
       }
       if case .value(let value) = symbol.replacement {
-        throw ConfigError(Code.configIdHasValue, "value", name, value.description)
+        var memoizedNonBoolean = false
+        if symbol.isMemoizableConstant, symbol.definition != nil, case .bool = value {} else {
+          memoizedNonBoolean = symbol.isMemoizableConstant && symbol.definition != nil
+        }
+        if !memoizedNonBoolean {
+          throw ConfigError(Code.configIdHasValue, "value", name, value.description)
+        }
       }
       guard symbol.arity == 0, let definition = try find("name", name) else {
         throw ConfigError(Code.configIdRequiresNoArg, name)
@@ -717,8 +741,10 @@ final class Specification {
       if level == .constant,
         let value = try? evaluator.evaluate(definition.body, nil, nil, nil, [])
       {
-        if case .bool(let isTrue) = value, isTrue { continue }
-        throw ConfigError(Code.configIdHasValue, "property", name, value.description)
+        if case .bool(let isTrue) = value {
+          if isTrue { continue }
+          throw ConfigError(Code.configIdHasValue, "property", name, value.description)
+        }
       }
       try addProperty(name, definition.body, nil)
     }
