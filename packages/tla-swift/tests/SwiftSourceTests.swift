@@ -1165,22 +1165,21 @@ final class SwiftSourceTests: XCTestCase {
 
       var account = Account()
       var alias = account
-      """,
-      line: 6, column: 5, message: "aliasing class instance 'account' is not supported yet")
 
-    assertError(
+      func spend() {
+        if alias.balance > 0 { alias.balance -= 1 }
+      }
+
+      func noOverdraft() -> Bool { return account.balance >= 0 }
       """
-      final class Account {
-        var balance: Int = 2
-      }
+    let (_, status, transcript, moduleText) = try check(passing, module: "AliasPass")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("TlaSwiftHeap_Account"), moduleText)
 
-      var account = Account()
-      var other = Account()
-      func copy() {
-        other = account
-      }
-      """,
-      line: 8, column: 3, message: "aliasing class instance 'other' is not supported yet")
+    let failing = passing.replacingOccurrences(
+      of: "return account.balance >= 0",
+      with: "return account.balance >= 2")
+    XCTAssertEqual(try check(failing, module: "AliasFail").1, 12)
   }
 
   func testThrowAfterStateChangeKeepsTheChange() throws {

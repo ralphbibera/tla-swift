@@ -870,6 +870,8 @@ private struct SameProofEngine {
       throw SameProofRefusal("it doesn't model model values")
     case .update:
       throw SameProofRefusal("it doesn't model updates")
+    case .mapUpdate, .mapAdd:
+      throw SameProofRefusal("it doesn't model updates")
     case .methodCall(let base, let name, let arguments):
       if name == "contains", arguments.count == 1,
         case .member(let dictionaryExpression, "keys") = base

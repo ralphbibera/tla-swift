@@ -512,6 +512,12 @@ extension SwiftProofModule {
       return fields.contains { expressionUsesIntArithmetic($0.value) }
     case .update(let base, _, let value):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
+    case .mapUpdate(let base, let key, _, let value):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(key)
+        || expressionUsesIntArithmetic(value)
+    case .mapAdd(let base, let key, let value):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(key)
+        || expressionUsesIntArithmetic(value)
     case .methodCall(let base, _, let arguments):
       return expressionUsesIntArithmetic(base)
         || arguments.contains { expressionUsesIntArithmetic($0.value) }

@@ -76,6 +76,8 @@ indirect enum SwiftSourceExpr: Equatable {
   case nilLiteral
   case modelValue(String)
   case update(SwiftSourceExpr, [String], SwiftSourceExpr)
+  case mapUpdate(SwiftSourceExpr, SwiftSourceExpr, [String], SwiftSourceExpr)
+  case mapAdd(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
   case methodCall(SwiftSourceExpr, String, [SwiftSourceCallArgument])
   case closure(parameters: [String], body: SwiftSourceExpr)
   case collectionClosure(
@@ -133,6 +135,10 @@ extension SwiftSourceExpr {
       return fields.reduce(into: Set<String>()) { $0.formUnion($1.value.references) }
     case .update(let base, _, let value):
       return base.references.union(value.references)
+    case .mapUpdate(let base, let key, _, let value):
+      return base.references.union(key.references).union(value.references)
+    case .mapAdd(let base, let key, let value):
+      return base.references.union(key.references).union(value.references)
     case .methodCall(let base, _, let arguments):
       return arguments.reduce(into: base.references) { $0.formUnion($1.value.references) }
     case .closure(_, let body):
@@ -223,6 +229,10 @@ extension SwiftSourceExpr {
       return ContractExpression.modelValue(name)
     case .update(let base, let path, let value):
       return base.contract().update(path: path, to: value.contract())
+    case .mapUpdate(let base, let key, let path, let value):
+      return base.contract().mapUpdate(key.contract(), path: path, to: value.contract())
+    case .mapAdd(let base, let key, let value):
+      return base.contract().mapAdd(key.contract(), value.contract())
     case .methodCall(let name, _, _):
       preconditionFailure("Unresolved method call \(name)")
     case .closure:

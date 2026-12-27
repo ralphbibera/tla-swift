@@ -106,6 +106,9 @@ public enum SwiftSourceCompiler {
     let symmetricValues: Set<String>
     let loopBuilder: SwiftLoopBuilder
     var localClosures: [String: LocalClosure] = [:]
+    var referenceClasses: Set<String> = []
+    var heapVariables: [String: String] = [:]
+    var heapGuards: [SwiftSourceExpr] = []
     var didThrow = false
     var proofLoops = false
     var didExitTry = false
@@ -154,11 +157,22 @@ public enum SwiftSourceCompiler {
         return SwiftSourceClass(
           name: declaration.name, conformances: declaration.conformances,
           fields: declaration.fields, initializers: declaration.initializers, methods: methods,
-          line: declaration.line, column: declaration.column)
+          inheritedTypes: declaration.inheritedTypes, line: declaration.line,
+          column: declaration.column)
       }
     }
     let classMap = Dictionary(
       uniqueKeysWithValues: mergedClasses.map { ($0.name, $0) })
+    for declaration in mergedClasses {
+      for inherited in declaration.inheritedTypes {
+        let inheritedName = inherited.name
+        guard protocolNames.contains(inheritedName) else {
+          throw SwiftSourceError(
+            "class inheritance from '\(inheritedName)' is not supported; remove the superclass",
+            line: declaration.line, column: declaration.column)
+        }
+      }
+    }
     var structMap = Dictionary(
       uniqueKeysWithValues: parsedProgram.structs.map { ($0.name, $0) })
     var mergedStructs = parsedProgram.structs
@@ -231,10 +245,19 @@ public enum SwiftSourceCompiler {
             line: method.line, column: method.column))
       }
     }
-    let program = SwiftSourceProgram(
+    let baseProgram = SwiftSourceProgram(
       variables: effectiveVariables, functions: effectiveFunctions,
       enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
       protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
+    let referencePlan = try SwiftReferenceModel.plan(
+      for: baseProgram, classes: classMap, structs: structMap)
+    let program = SwiftSourceProgram(
+      variables: referencePlan?.variables ?? effectiveVariables, functions: effectiveFunctions,
+      enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
+      protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
+    let referenceClasses = referencePlan?.classes ?? []
+    let heapVariables = referencePlan?.heapVariables ?? [:]
+    let stateVariableClasses = referencePlan?.stateVariableClasses ?? [:]
     let symmetricEnums = program.enums.filter(\.isSymmetric)
     let symmetricValues = Set(symmetricEnums.flatMap(\.cases))
     var classInstanceNames = Set<String>()
@@ -262,21 +285,11 @@ public enum SwiftSourceCompiler {
           "duplicate state variable '\(variable.name)'", line: variable.line,
           column: variable.column)
       }
-      if case .variable(let other) = variable.initial, classInstanceNames.contains(other) {
-        throw SwiftSourceError(
-          "aliasing class instance '\(other)' is not supported yet", line: variable.line,
-          column: variable.column)
-      }
       if var sourceInitial = variable.initial {
         if case .variable(let other) = sourceInitial {
           guard let otherType = stateTypes[other] else {
             throw SwiftSourceError(
               "unknown state variable '\(other)' in initial value", line: variable.line,
-              column: variable.column)
-          }
-          if case .named(let typeName) = otherType, classMap[typeName] != nil {
-            throw SwiftSourceError(
-              "aliasing class instance '\(other)' is not supported yet", line: variable.line,
               column: variable.column)
           }
           let stateType = variable.declaredType ?? otherType
@@ -293,7 +306,9 @@ public enum SwiftSourceCompiler {
           continue
         }
         var classInstanceType: SwiftSourceType?
-        if case .call(let callee, let arguments) = sourceInitial,
+        if stateVariableClasses[variable.name] != nil {
+          classInstanceType = stateVariableClasses[variable.name].map { .named($0) }
+        } else if case .call(let callee, let arguments) = sourceInitial,
           let declaration = classMap[callee], arguments.isEmpty
         {
           var entries: [SwiftSourceRecordField] = []
@@ -334,18 +349,25 @@ public enum SwiftSourceCompiler {
         let inferred =
           try classInstanceType
           ?? expressionType(
-            sourceInitial, stateTypes: [:], localTypes: [:], helpers: [:], line: variable.line,
+            sourceInitial,
+            stateTypes: referencePlan == nil ? [:] : stateTypes,
+            localTypes: [:], helpers: [:], line: variable.line,
             column: variable.column, enums: enumMap, structs: structMap,
             expected: variable.declaredType)
-        if let declared = variable.declaredType, !isAssignable(inferred, to: declared) {
+        if stateVariableClasses[variable.name] == nil,
+          let declared = variable.declaredType, !isAssignable(inferred, to: declared)
+        {
           throw SwiftSourceError(
             "initial value of type \(inferred.name) does not match declared type \(declared.name)",
             line: variable.line, column: variable.column)
         }
-        let stateType = variable.declaredType ?? inferred
+        let stateType = stateVariableClasses[variable.name].map { .named($0) }
+          ?? variable.declaredType ?? inferred
         stateTypes[variable.name] = stateType
-        stateDomains[variable.name] = try domain(
-          of: stateType, in: program, line: variable.line, column: variable.column)
+        if referencePlan == nil {
+          stateDomains[variable.name] = try domain(
+            of: stateType, in: program, line: variable.line, column: variable.column)
+        }
         rawInitials[variable.name] = (sourceInitial, variable.line, variable.column)
       } else {
         guard let declared = variable.declaredType else {
@@ -376,11 +398,16 @@ public enum SwiftSourceCompiler {
       mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap,
       classes: classMap, symmetricValues: symmetricValues, loopBuilder: loopBuilder)
     initialEnvironment.proofLoops = proofLoops
+    initialEnvironment.referenceClasses = referenceClasses
+    initialEnvironment.heapVariables = heapVariables
     for (name, (expression, line, column)) in rawInitials {
       var environment = initialEnvironment
       let resolved = try resolve(
         expression, in: &environment, line: line, column: column, expected: stateTypes[name])
-      initial[name] = resolved.contract()
+      let constant = referencePlan?.variableIDs.isEmpty == false
+        ? SwiftReferenceModel.replacingClassIDs(resolved, ids: referencePlan!.variableIDs)
+        : resolved
+      initial[name] = constant.contract()
     }
 
     var actions: [ContractAction] = []
@@ -844,6 +871,13 @@ public enum SwiftSourceCompiler {
     var modelValues = symmetricValues
     modelValues.insert("Null")
     let sortedModelValues = modelValues.sorted()
+    let referenceModel = referencePlan == nil ? nil : SwiftReferenceCanonical.model(
+      variableOrder: program.variables.map(\.name), variableTypes: stateTypes,
+      heapVariables: heapVariables, classes: classMap, structs: structMap)
+    if referencePlan?.needsCanonicalization == true {
+      notes.append(
+        "TLA-swift allows at most \(classInstanceLimit) instances of each class; a check that reaches the bound stops creating new ones")
+    }
     return Contract(
       name: moduleName, initial: initial, initialDomains: initialDomains, actions: actions,
       invariants: invariants, constraints: constraints, actionConstraints: actionConstraints,
@@ -853,7 +887,8 @@ public enum SwiftSourceCompiler {
       classLimitNames: classLimitNames,
       modelValues: sortedModelValues, skippedFunctions: skippedFunctions,
       exportedFunctionCount: exportedFunctions.count, notes: notes, checks: checks,
-      definitions: loopBuilder.definitions, checksDeadlock: false)
+      definitions: loopBuilder.definitions, checksDeadlock: false,
+      referenceModel: referenceModel)
   }
 
   private static func listedCheckParameters(
@@ -878,6 +913,15 @@ public enum SwiftSourceCompiler {
     var rungs: [String: Int] = [:]
     var argumentLists = 1
     for parameter in function.parameters {
+      if case .named(let className) = parameter.type,
+        initialEnvironment.referenceClasses.contains(className),
+        let heapName = initialEnvironment.heapVariables[className]
+      {
+        rungs[parameter.name] = 0
+        parameters.append(
+          ContractActionParameter(parameter.name, domain: "DOMAIN \(heapName)"))
+        continue
+      }
       do {
         _ = try domain(
           of: parameter.type, in: program, line: function.line, column: function.column)
@@ -1208,9 +1252,17 @@ public enum SwiftSourceCompiler {
           "duplicate parameter '\(parameter.name)'", line: function.line,
           column: function.column)
       }
-      let parameterDomain = try domain(
-        of: parameter.type, in: program, line: function.line, column: function.column,
-        rung: parameterRungs[parameter.name] ?? 0)
+      let parameterDomain: String
+      if case .named(let className) = parameter.type,
+        environment.referenceClasses.contains(className),
+        let heapName = environment.heapVariables[className]
+      {
+        parameterDomain = "DOMAIN \(heapName)"
+      } else {
+        parameterDomain = try domain(
+          of: parameter.type, in: program, line: function.line, column: function.column,
+          rung: parameterRungs[parameter.name] ?? 0)
+      }
       actionParameters.append(
         ContractActionParameter(parameter.name, domain: parameterDomain))
       environment.locals[parameter.name] = .variable(parameter.name)
@@ -1220,6 +1272,7 @@ public enum SwiftSourceCompiler {
     try compileStatements(
       statements, environment: &environment, allowGuards: true, guards: &guards, depth: 0)
 
+    guards.append(contentsOf: environment.heapGuards)
     let conditionExpression: SwiftSourceExpr?
     if guards.isEmpty {
       conditionExpression = nil
@@ -1342,6 +1395,9 @@ public enum SwiftSourceCompiler {
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
+    bodyEnvironment.referenceClasses = environment.referenceClasses
+    bodyEnvironment.heapVariables = environment.heapVariables
+    bodyEnvironment.heapGuards = environment.heapGuards
     bodyEnvironment.didThrow = false
     var initialEnvironment = environment
     let termination: SwiftSourceExpr
@@ -1593,6 +1649,17 @@ public enum SwiftSourceCompiler {
           throw SwiftSourceError(
             "duplicate local binding '\(name)'", line: line, column: column)
         }
+        if let className = classConstructorName(value, in: environment) {
+          if let declaredType, declaredType != .named(className) {
+            throw SwiftSourceError(
+              "local '\(name)' is declared \(declaredType.name) but assigned \(className)",
+              line: line, column: column)
+          }
+          environment.locals[name] = try allocateClassInstance(
+            className, environment: &environment, line: line, column: column)
+          environment.localTypes[name] = .named(className)
+          continue
+        }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
           helpers: environment.helpers, line: line, column: column,
@@ -1624,11 +1691,17 @@ public enum SwiftSourceCompiler {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(name)'", line: line, column: column)
         }
-        if operation == "=", case .named(let typeName) = variableType,
-          environment.classes[typeName] != nil
+        if operation == "=", let className = classConstructorName(value, in: environment),
+          case .named(let typeName) = variableType, typeName == className
         {
-          throw SwiftSourceError(
-            "aliasing class instance '\(name)' is not supported yet", line: line, column: column)
+          let instance = try allocateClassInstance(
+            className, environment: &environment, line: line, column: column)
+          if isStateVariable {
+            environment.state[name] = instance
+          } else {
+            environment.locals[name] = instance
+          }
+          continue
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
@@ -1665,11 +1738,18 @@ public enum SwiftSourceCompiler {
       case .assignPath(
         let base, let path, let operation, let value, let line, let column):
         sawStatement = true
-        guard let baseType = environment.stateTypes[base] else {
+        let stateBase = environment.stateTypes[base] != nil
+        guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
         }
-        guard environment.mutableVariables.contains(base) else {
+        let heapClassBase: String?
+        if case .named(let typeName) = baseType, environment.referenceClasses.contains(typeName) {
+          heapClassBase = typeName
+        } else {
+          heapClassBase = nil
+        }
+        if stateBase && heapClassBase == nil && !environment.mutableVariables.contains(base) {
           throw SwiftSourceError(
             "cannot assign to immutable state variable '\(base)'", line: line, column: column)
         }
@@ -1713,18 +1793,43 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         }
-        let rhs: SwiftSourceExpr
-        if operation == "=" {
-          rhs = try resolve(
-            value, in: &environment, line: line, column: column, expected: targetType)
-        } else {
-          var existing = environment.state[base]!
+        if case .named(let className) = baseType,
+          environment.referenceClasses.contains(className),
+          let heapName = environment.heapVariables[className],
+          let heapValue = environment.state[heapName]
+        {
+          let idExpression = environment.locals[base] ?? environment.state[base]!
+          var existing = SwiftSourceExpr.subscriptAccess(heapValue, idExpression)
           for segment in path { existing = .member(existing, segment) }
-          let resolvedValue = try resolve(
-            value, in: &environment, line: line, column: column, expected: targetType)
-          rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = try resolve(
+              value, in: &environment, line: line, column: column, expected: targetType)
+          } else {
+            let resolvedValue = try resolve(
+              value, in: &environment, line: line, column: column, expected: targetType)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          environment.state[heapName] = .mapUpdate(heapValue, idExpression, path, rhs)
+        } else {
+          guard stateBase else {
+            throw SwiftSourceError(
+              "assignment to member '\(path.joined(separator: "."))' requires a state variable",
+              line: line, column: column)
+          }
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = try resolve(
+              value, in: &environment, line: line, column: column, expected: targetType)
+          } else {
+            var existing = environment.state[base]!
+            for segment in path { existing = .member(existing, segment) }
+            let resolvedValue = try resolve(
+              value, in: &environment, line: line, column: column, expected: targetType)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          environment.state[base] = .update(environment.state[base]!, path, rhs)
         }
-        environment.state[base] = .update(environment.state[base]!, path, rhs)
       case .assignSubscript(
         let base, let index, let operation, let value, let line, let column):
         sawStatement = true
@@ -1825,11 +1930,19 @@ public enum SwiftSourceCompiler {
       case .methodStatement(
         let base, let method, let arguments, let line, let column):
         sawStatement = true
-        guard let baseType = environment.stateTypes[base] else {
+        guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
         }
-        guard environment.mutableVariables.contains(base) else {
+        let isHeapBase: Bool
+        if case .named(let typeName) = baseType, environment.referenceClasses.contains(typeName) {
+          isHeapBase = true
+        } else {
+          isHeapBase = false
+        }
+        if !isHeapBase && environment.stateTypes[base] != nil
+          && !environment.mutableVariables.contains(base)
+        {
           throw SwiftSourceError(
             "cannot assign to immutable state variable '\(base)'", line: line, column: column)
         }
@@ -1937,9 +2050,16 @@ public enum SwiftSourceCompiler {
               "type \(baseType.name) has no mutating method '\(method)'", line: line,
               column: column)
           }
-          try inlineClassMethod(
-            classMethod, instance: base, arguments: arguments, environment: &environment,
-            line: line, column: column)
+          if environment.referenceClasses.contains(typeName) {
+            let instanceValue = environment.locals[base] ?? environment.state[base]!
+            try inlineHeapClassMethod(
+              classMethod, className: typeName, instance: instanceValue,
+              arguments: arguments, environment: &environment, line: line, column: column)
+          } else {
+            try inlineClassMethod(
+              classMethod, instance: base, arguments: arguments, environment: &environment,
+              line: line, column: column)
+          }
         default:
           throw SwiftSourceError(
             "type \(baseType.name) has no mutating method '\(method)'", line: line,
@@ -2941,6 +3061,29 @@ public enum SwiftSourceCompiler {
         throw SwiftSourceError(
           "type \(baseType.name) has no method '\(method)'", line: line, column: column)
       }
+    case .record(let fields):
+      guard let expected, case .named(let typeName) = expected,
+        let declaration = structDeclaration(named: typeName, in: structs)
+      else {
+        throw SwiftSourceError(
+          "record literal needs an expected struct or class type", line: line, column: column)
+      }
+      for field in fields {
+        guard let declaredField = declaration.fields.first(where: { $0.name == field.name }) else {
+          throw SwiftSourceError(
+            "struct '\(typeName)' has no field '\(field.name)'", line: line, column: column)
+        }
+        let actual = try expressionType(
+          field.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+          line: line, column: column, enums: enums, structs: structs,
+          expected: declaredField.type)
+        guard isAssignable(actual, to: declaredField.type) else {
+          throw SwiftSourceError(
+            "field '\(field.name)' has type \(actual.name), expected \(declaredField.type.name)",
+            line: line, column: column)
+        }
+      }
+      return expected
     case .tuple(let elements):
       let types = try elements.map {
         try expressionType(
@@ -3005,7 +3148,7 @@ public enum SwiftSourceCompiler {
             line: line, column: column)
         }
         return .int
-      case "==", "!=":
+      case "==", "!=", "===", "!==":
         guard left == right || isAssignable(left, to: right) || isAssignable(right, to: left) else {
           throw SwiftSourceError(
             "operator '\(operation)' requires matching types, found \(left.name) and \(right.name)",
@@ -3165,7 +3308,7 @@ public enum SwiftSourceCompiler {
     case .collectionClosure:
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
-    case .record, .modelValue, .update, .arrayLiteral, .setLiteral, .dictionaryValueLiteral,
+    case .record, .modelValue, .update, .mapUpdate, .mapAdd, .arrayLiteral, .setLiteral, .dictionaryValueLiteral,
       .collectionCount, .collectionIsEmpty, .arrayAppend, .arrayHead, .arrayTail, .arrayLast,
       .arrayDropLast, .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove, .arrayContains,
       .setContains, .setConversion, .dictionaryValues, .setUnion, .setIntersection,
@@ -3277,6 +3420,8 @@ public enum SwiftSourceCompiler {
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
+    helperEnvironment.referenceClasses = environment.referenceClasses
+    helperEnvironment.heapVariables = environment.heapVariables
     if let selfValue {
       helperEnvironment.locals["self"] = selfValue.0
       helperEnvironment.localTypes["self"] = selfValue.1
@@ -3518,6 +3663,8 @@ public enum SwiftSourceCompiler {
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
+    helperEnvironment.referenceClasses = environment.referenceClasses
+    helperEnvironment.heapVariables = environment.heapVariables
     var valueIndex = 0
     for parameter in helper.parameters {
       if let closure = localClosures[parameter.name] {
@@ -3573,6 +3720,8 @@ public enum SwiftSourceCompiler {
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
+    methodEnvironment.referenceClasses = environment.referenceClasses
+    methodEnvironment.heapVariables = environment.heapVariables
     for (parameter, value) in zip(method.parameters, resolvedValues) {
       methodEnvironment.locals[parameter.name] = value
       methodEnvironment.localTypes[parameter.name] = parameter.type
@@ -3581,6 +3730,92 @@ public enum SwiftSourceCompiler {
     try compileStatements(
       replacingSelf(method.body, with: instance), environment: &methodEnvironment,
       allowGuards: false, guards: &methodGuards, depth: 1)
+    environment.state = methodEnvironment.state
+    environment.didThrow = environment.didThrow || methodEnvironment.didThrow
+  }
+
+  private static let classInstanceLimit = 3
+
+  private static func classConstructorName(
+    _ expression: SwiftSourceExpr, in environment: Environment
+  ) -> String? {
+    guard case .call(let name, let arguments) = expression, arguments.isEmpty,
+      environment.classes[name] != nil, environment.referenceClasses.contains(name)
+    else { return nil }
+    return name
+  }
+
+  private static func allocateClassInstance(
+    _ className: String, environment: inout Environment, line: Int, column: Int
+  ) throws -> SwiftSourceExpr {
+    guard let heapName = environment.heapVariables[className],
+      let heap = environment.state[heapName],
+      let declaration = environment.classes[className]
+    else {
+      throw SwiftSourceError(
+        "class '\(className)' cannot be created here", line: line, column: column)
+    }
+    let nextID = SwiftSourceExpr.binary(
+      "+", .collectionCount(heap, .dictionary), .integer(1))
+    environment.heapGuards.append(
+      .binary("<=", nextID, .integer(SwiftSourceInteger(String(classInstanceLimit)))))
+    var fields: [SwiftSourceRecordField] = []
+    for field in declaration.fields {
+      if let initial = field.initial {
+        let expected = field.declaredType
+        let value = try resolve(
+          initial, in: &environment, line: line, column: column, expected: expected)
+        fields.append(SwiftSourceRecordField(name: field.name, value: value))
+      } else if let type = field.declaredType, case .optional = type {
+        fields.append(SwiftSourceRecordField(name: field.name, value: .modelValue("Null")))
+      } else {
+        throw SwiftSourceError(
+          "class field '\(field.name)' needs an initial value", line: field.line,
+          column: field.column)
+      }
+    }
+    environment.state[heapName] = .mapAdd(heap, nextID, .record(fields))
+    return nextID
+  }
+
+  private static func inlineHeapClassMethod(
+    _ method: SwiftSourceFunction, className: String, instance: SwiftSourceExpr,
+    arguments: [SwiftSourceCallArgument], environment: inout Environment, line: Int, column: Int
+  ) throws {
+    let values = try mapArguments(method, arguments: arguments, line: line, column: column)
+    var resolvedValues: [SwiftSourceExpr] = []
+    for (parameter, value) in zip(method.parameters, values) {
+      let argumentType = try expressionType(
+        value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+        structs: environment.structs, expected: parameter.type)
+      guard isAssignable(argumentType, to: parameter.type) else {
+        throw SwiftSourceError(
+          "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
+          line: line, column: column)
+      }
+      resolvedValues.append(
+        try resolve(
+          value, in: &environment, line: line, column: column, expected: parameter.type))
+    }
+    var methodEnvironment = Environment(
+      state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
+      mutableVariables: environment.mutableVariables, helpers: environment.helpers,
+      enums: environment.enums, structs: environment.structs, classes: environment.classes,
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+    methodEnvironment.referenceClasses = environment.referenceClasses
+    methodEnvironment.heapVariables = environment.heapVariables
+    methodEnvironment.heapGuards = environment.heapGuards
+    methodEnvironment.locals["self"] = instance
+    methodEnvironment.localTypes["self"] = .named(className)
+    for (parameter, value) in zip(method.parameters, resolvedValues) {
+      methodEnvironment.locals[parameter.name] = value
+      methodEnvironment.localTypes[parameter.name] = parameter.type
+    }
+    var methodGuards: [SwiftSourceExpr] = []
+    try compileStatements(
+      method.body, environment: &methodEnvironment, allowGuards: false, guards: &methodGuards,
+      depth: 1)
     environment.state = methodEnvironment.state
     environment.didThrow = environment.didThrow || methodEnvironment.didThrow
   }
@@ -3749,8 +3984,22 @@ public enum SwiftSourceCompiler {
     case .negate(let value):
       return .negate(try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .binary(let operation, let lhs, let rhs):
+      if operation == "==" || operation == "!=", !environment.referenceClasses.isEmpty {
+        let leftType = try expressionType(
+          lhs, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs)
+        if case .named(let typeName) = leftType,
+          environment.referenceClasses.contains(typeName)
+        {
+          throw SwiftSourceError(
+            "class instances can only be compared with === or a user-defined == function",
+            line: line, column: column)
+        }
+      }
+      let resolvedOperation = operation == "===" ? "==" : operation == "!==" ? "!=" : operation
       return .binary(
-        operation, try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        resolvedOperation, try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
         try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
     case .choose(let condition, let then, let otherwise):
       return .choose(
@@ -3786,12 +4035,18 @@ public enum SwiftSourceCompiler {
         enums: environment.enums, structs: environment.structs)
       let resolvedBase = try resolve(
         base, in: &environment, line: line, column: column, depth: depth)
-      if case .named(let typeName) = baseType,
-        environment.helpers["\(typeName).\(field)"] != nil
-      {
-        return try inlineHelperValue(
-          "\(typeName).\(field)", arguments: [], environment: &environment, line: line,
-          column: column, depth: depth, selfValue: (resolvedBase, baseType))
+      if case .named(let typeName) = baseType {
+        if environment.helpers["\(typeName).\(field)"] != nil {
+          return try inlineHelperValue(
+            "\(typeName).\(field)", arguments: [], environment: &environment, line: line,
+            column: column, depth: depth, selfValue: (resolvedBase, baseType))
+        }
+        if environment.referenceClasses.contains(typeName),
+          let heapName = environment.heapVariables[typeName],
+          let heapValue = environment.state[heapName]
+        {
+          return .member(.subscriptAccess(heapValue, resolvedBase), field)
+        }
       }
       switch baseType {
       case .array:
@@ -4063,6 +4318,16 @@ public enum SwiftSourceCompiler {
     case .update(let base, let path, let value):
       return .update(
         try resolve(base, in: &environment, line: line, column: column, depth: depth), path,
+        try resolve(value, in: &environment, line: line, column: column, depth: depth))
+    case .mapUpdate(let base, let key, let path, let value):
+      return .mapUpdate(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(key, in: &environment, line: line, column: column, depth: depth), path,
+        try resolve(value, in: &environment, line: line, column: column, depth: depth))
+    case .mapAdd(let base, let key, let value):
+      return .mapAdd(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(key, in: &environment, line: line, column: column, depth: depth),
         try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .call(let name, let arguments):
       if name == "Set" || name.hasPrefix("Set<") {
@@ -4883,6 +5148,14 @@ public enum SwiftSourceCompiler {
       return fields.contains { containsHelperCall($0.value, structs: structs) }
     case .update(let base, _, let value):
       return containsHelperCall(base, structs: structs)
+        || containsHelperCall(value, structs: structs)
+    case .mapUpdate(let base, let key, _, let value):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(key, structs: structs)
+        || containsHelperCall(value, structs: structs)
+    case .mapAdd(let base, let key, let value):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(key, structs: structs)
         || containsHelperCall(value, structs: structs)
     case .call(let name, let arguments):
       if structDeclaration(named: name, in: structs) == nil { return true }
@@ -5748,6 +6021,10 @@ extension SwiftSourceExpr {
     case .tuple(let elements): return elements.contains(where: \.containsCall)
     case .record(let fields): return fields.contains(where: { $0.value.containsCall })
     case .update(let base, _, let value): return base.containsCall || value.containsCall
+    case .mapUpdate(let base, let key, _, let value):
+      return base.containsCall || key.containsCall || value.containsCall
+    case .mapAdd(let base, let key, let value):
+      return base.containsCall || key.containsCall || value.containsCall
     case .methodCall(let base, _, let arguments):
       return base.containsCall || arguments.contains { $0.value.containsCall }
     case .closure(_, let body):

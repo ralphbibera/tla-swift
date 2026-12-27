@@ -73,6 +73,7 @@ struct SwiftSourceClassField {
   let name: String
   let declaredType: SwiftSourceType?
   let initial: SwiftSourceExpr?
+  let isWeak: Bool
   let line: Int
   let column: Int
 }
@@ -90,6 +91,7 @@ struct SwiftSourceClass {
   let fields: [SwiftSourceClassField]
   let initializers: [SwiftSourceClassInitializer]
   let methods: [SwiftSourceFunction]
+  let inheritedTypes: [SwiftSourceType]
   let line: Int
   let column: Int
 }
@@ -438,13 +440,15 @@ struct SwiftSourceParser {
     var initial: SwiftSourceExpr?
     if matchSymbol("=") {
       let value = try parseExpression()
-      guard value.references.isEmpty || {
-        if case .variable = value { return true }
-        return false
-      }() else {
-        throw error(
-          "initial value of state variable '\(name)' must be a constant expression",
-          at: nameToken)
+      if !value.references.isEmpty {
+        switch value {
+        case .variable, .collectionLiteral, .dictionaryLiteral, .tuple, .record, .call:
+          break
+        default:
+          throw error(
+            "initial value of state variable '\(name)' must be a constant expression",
+            at: nameToken)
+        }
       }
       initial = value
     } else {
@@ -718,9 +722,11 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("class name")
     var conformances: [String] = []
+    var inheritedTypes: [SwiftSourceType] = []
     if matchSymbol(":") {
       while true {
         let type = try parseTypeAnnotation("superclass or conformance")
+        inheritedTypes.append(type)
         if case .named(let typeName) = type {
           conformances.append(typeName)
         }
@@ -739,9 +745,18 @@ struct SwiftSourceParser {
       if case .docComment = current.kind {
         throw error("doc comments in classes are not supported", at: current)
       }
-      if case .identifier(let modifier) = current.kind,
-        modifier == "private" || modifier == "fileprivate"
+      var isWeak = false
+      while case .identifier(let modifier) = current.kind,
+        modifier == "private" || modifier == "fileprivate" || modifier == "weak"
+          || modifier == "override" || modifier == "deinit"
       {
+        if modifier == "weak" { isWeak = true }
+        if modifier == "override" {
+          throw error("method overriding is not supported", at: current)
+        }
+        if modifier == "deinit" {
+          throw error("deinit is not supported", at: current)
+        }
         advance()
       }
       if case .identifier(let nestedKeyword) = current.kind,
@@ -816,7 +831,7 @@ struct SwiftSourceParser {
         }
         fields.append(
           SwiftSourceClassField(
-            name: fieldName, declaredType: declaredType, initial: initial,
+            name: fieldName, declaredType: declaredType, initial: initial, isWeak: isWeak,
             line: fieldToken.line, column: fieldToken.column))
       case "init":
         let token = advance()
@@ -825,6 +840,9 @@ struct SwiftSourceParser {
         initializers.append(
           SwiftSourceClassInitializer(
             parameters: parameters, body: body, line: token.line, column: token.column))
+      case "deinit":
+        let token = advance()
+        throw error("deinit is not supported", at: token)
       case "func":
         advance()
         let (methodName, methodToken) = try expectIdentifier("method name")
@@ -836,7 +854,8 @@ struct SwiftSourceParser {
     }
     return SwiftSourceClass(
       name: name, conformances: conformances, fields: fields, initializers: initializers,
-      methods: methods, line: nameToken.line, column: nameToken.column)
+      methods: methods, inheritedTypes: inheritedTypes, line: nameToken.line,
+      column: nameToken.column)
   }
 
   private mutating func parseParameterList() throws -> [SwiftSourceParameter] {
@@ -942,7 +961,7 @@ struct SwiftSourceParser {
         SwiftSourceClass(
           name: "\(prefix).\(inner.name)", conformances: inner.conformances,
           fields: inner.fields, initializers: inner.initializers, methods: inner.methods,
-          line: inner.line, column: inner.column))
+          inheritedTypes: inner.inheritedTypes, line: inner.line, column: inner.column))
     }
     qualifyNewFunctions(from: start, with: prefix)
   }
@@ -1672,7 +1691,7 @@ struct SwiftSourceParser {
     ["??"],
     ["||"],
     ["&&"],
-    ["==", "!=", "<", "<=", ">", ">="],
+    ["===", "!==", "==", "!=", "<", "<=", ">", ">="],
     ["+", "-"],
     ["*", "/", "%"],
   ]

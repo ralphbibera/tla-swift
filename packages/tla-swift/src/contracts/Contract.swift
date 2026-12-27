@@ -185,6 +185,22 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       references: references.union(value.references))
   }
 
+  public func mapUpdate(_ key: Self, path: [String], to value: Self) -> Self {
+    let target = path.map { segment in
+      if let index = Int(segment) { return "[\(index + 1)]" }
+      return ".\(segment)"
+    }.joined()
+    return Self(
+      "[\(text) EXCEPT ![\(key.text)]\(target) = \(value.text)]",
+      references: references.union(key.references).union(value.references))
+  }
+
+  public func mapAdd(_ key: Self, _ value: Self) -> Self {
+    Self(
+      "(\(text) @@ (\(key.text) :> \(value.text)))",
+      references: references.union(key.references).union(value.references))
+  }
+
   private func binary(_ op: String, _ rhs: Self) -> Self {
     Self("(\(text) \(op) \(rhs.text))", references: references.union(rhs.references))
   }
@@ -534,6 +550,17 @@ public struct ContractFairness {
   }
 }
 
+/// A generated reference-model canonicalizer that renumbers reachable instances.
+public struct ContractReferenceModel {
+  public let variables: [String]
+  public let preamble: [String]
+
+  public init(variables: [String], preamble: [String]) {
+    self.variables = variables
+    self.preamble = preamble
+  }
+}
+
 /// A finite-state model whose initial assignments declare its state variables.
 public struct Contract {
   public let name: String
@@ -558,6 +585,7 @@ public struct Contract {
   public let checks: [ContractCheck]
   public let definitions: [String]
   public var checksDeadlock: Bool
+  public let referenceModel: ContractReferenceModel?
 
   public init(
     name: String, initial: [String: ContractExpression], initialDomains: [String: String] = [:],
@@ -570,7 +598,7 @@ public struct Contract {
     configExtras: [String] = [], classLimitNames: [String] = [], modelValues: [String] = [],
     skippedFunctions: [ContractSkippedFunction] = [], exportedFunctionCount: Int = 0,
     notes: [String] = [], checks: [ContractCheck] = [], definitions: [String] = [],
-    checksDeadlock: Bool = true
+    checksDeadlock: Bool = true, referenceModel: ContractReferenceModel? = nil
   ) {
     self.name = name
     self.initial = initial
@@ -594,6 +622,7 @@ public struct Contract {
     self.checks = checks
     self.definitions = definitions
     self.checksDeadlock = checksDeadlock
+    self.referenceModel = referenceModel
   }
 
   private static let reserved: Set<String> = [
@@ -693,6 +722,9 @@ public struct Contract {
       """)
     sections.append("TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b")
     sections.append(contentsOf: definitions)
+    if let referenceModel {
+      sections.append(contentsOf: referenceModel.preamble)
+    }
     for action in actions {
       if let unknown = Set(action.updates.keys).subtracting(variables).min() {
         throw ContractError.unknownVariable(unknown)
@@ -708,11 +740,28 @@ public struct Contract {
         else { throw ContractError.duplicateName(parameter.name) }
       }
       var terms = [try render(action.condition, allowing: parameterNames)]
-      for key in variables {
-        if let value = action.updates[key] {
-          terms.append("\(key)' = \(try render(value, allowing: parameterNames))")
-        } else {
-          terms.append("UNCHANGED \(key)")
+      if let referenceModel {
+        var rawDefinitions: [String] = []
+        for key in referenceModel.variables {
+          let raw = action.updates[key] ?? ContractExpression.variable(key)
+          rawDefinitions.append(
+            "TlaSwiftRaw_\(key) == \(try render(raw, allowing: parameterNames))")
+        }
+        let arguments = referenceModel.variables.map { "TlaSwiftRaw_\($0)" }.joined(separator: ", ")
+        rawDefinitions.append(
+          "TlaSwiftCanonicalResult == TlaSwiftCanonical(\(arguments))")
+        let assignments = referenceModel.variables.map {
+          "\($0)' = TlaSwiftCanonicalResult.\($0)"
+        }.joined(separator: and)
+        terms.append(
+          "LET " + rawDefinitions.joined(separator: "\n      ") + "\n    IN " + assignments)
+      } else {
+        for key in variables {
+          if let value = action.updates[key] {
+            terms.append("\(key)' = \(try render(value, allowing: parameterNames))")
+          } else {
+            terms.append("UNCHANGED \(key)")
+          }
         }
       }
       let signature =

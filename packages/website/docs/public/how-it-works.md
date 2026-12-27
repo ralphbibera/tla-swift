@@ -66,7 +66,7 @@ The range list is used only where TLA-swift has to choose a value: action parame
 
 ## The generated module
 
-The translator has no JavaScript runtime and no heap. Every state variable is an ordinary TLA+ variable, and every Swift action becomes one TLA+ action. `increment` assigns `count + 1` directly; there is no interpreter operator to look up.
+The translator has no JavaScript runtime. Every state variable is an ordinary TLA+ variable, and every Swift action becomes one TLA+ action. `increment` assigns `count + 1` directly; there is no interpreter operator to look up. Shared class instances use a hidden heap state variable described on [Separate models](/separate-models).
 
 The module has one operator per Swift function, a generated `Init` with the initial values, and a `Next` that calls every action. For the counter the generated module contains one operator per Swift function and the shared division helpers.
 

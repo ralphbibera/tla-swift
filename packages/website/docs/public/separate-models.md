@@ -151,23 +151,123 @@ State 3: <withdraw(2) line 16, col 21 to line 16, col 123 of module ClassFail>
 account = [balance |-> -1]
 ```
 
-Aliasing two variables to one class instance is not supported yet. Each top-level class variable is modeled as its own record, so the translator refuses both forms instead of checking a copy. Save this as `Alias.swift`:
+### Shared instances
+
+When a class instance is reachable from more than one variable or field, TLA-swift stores every instance of the class in one hidden heap state variable. Each class-typed variable, property, parameter, optional and array element holds an instance id. Reading `account.balance` reads the instance record from the heap, and writing through any name updates the one shared record. `===` and `!==` compare instance ids. `==` is only allowed when the class defines its own equality function.
+
+This model copies the same account into `alias` and subtracts through the second name. The invariant catches the mistake at once:
 
 ```swift
 final class Account {
-  var balance: Int = 2
+  var balance: Int = 10
 }
 var account = Account()
 var alias = account
+
+func transfer() {
+  if account === alias && alias.balance > 0 { alias.balance -= 1 }
+}
+
+func conserved() -> Bool { return account.balance == 10 }
 ```
 
-Running `.build/debug/tla Alias.swift` gives:
+Save this as `SelfTransfer.swift` and run `.build/debug/tla SelfTransfer.swift`. It fails with exit status 12:
 
 ```text
-Error: Alias.swift:5:5: initial value of state variable 'alias' cannot alias 'account'; aliasing is not supported yet
+Error: Invariant conserved is violated.
+Error: The behavior up to this point is:
+/\ account = 1
+/\ alias = 1
+/\ TlaSwiftHeap_Account = <<[balance |-> 9]>>
 ```
 
-Assigning a class instance variable to another one, such as `other = account`, fails with `aliasing class instance 'other' is not supported yet`.
+Correcting the transfer to subtract through one name and add through the other keeps both names on the same record, so the balance returns to 10:
+
+```swift
+final class Account {
+  var balance: Int = 10
+}
+var account = Account()
+var alias = account
+
+func transfer() {
+  if account === alias {
+    account.balance -= 1
+    alias.balance += 1
+  }
+}
+
+func conserved() -> Bool { return account.balance == 10 }
+```
+
+Save this as `SelfTransferGood.swift` and run `.build/debug/tla SelfTransferGood.swift`:
+
+```text
+Model checking completed. No error has been found.
+2 states generated, 1 distinct states found, 0 states left on queue.
+```
+
+Records inside a struct are copied, but a class-valued field is still an id. Copying the struct therefore copies the reference: changing the account through either copy changes both. An array element works the same way, so `[account, account]` holds two ids for one instance.
+
+### Instances created in actions
+
+`Account()` inside an action allocates the next free instance id. After every step the translator renumbers reachable instances in traversal order from the state variables and drops instances that are no longer reachable, so unreachable temporary instances do not add states or ids. Save this as `CreateInstance.swift` and run `.build/debug/tla CreateInstance.swift`:
+
+```swift
+final class Account {
+  var balance: Int = 0
+}
+var account = Account()
+
+func replace() {
+  if account.balance == 0 {
+    let next = Account()
+    next.balance = 1
+    account = next
+  }
+}
+
+func within() -> Bool { return account.balance <= 1 }
+```
+
+```text
+Model checking completed. No error has been found.
+3 states generated, 2 distinct states found, 0 states left on queue.
+```
+
+TLA-swift allows at most 3 instances of each class in one state. Creating an instance when the bound is full is disabled; the run prints a note when a class can reach the bound. Increase the model or split the state-space rule if you need a larger bound.
+
+### Weak references
+
+A `weak` class property is cleared to `nil` when its target is no longer reachable from any strong root. Save this as `WeakRef.swift` and run `.build/debug/tla WeakRef.swift`:
+
+```swift
+final class Node {
+  var value: Int = 0
+  weak var buddy: Node? = nil
+}
+var first = Node()
+var second = Node()
+var spare = Node()
+
+func swap() {
+  if first.value == 0 {
+    first.value = 1
+    second.value = 1
+    first.buddy = second
+    second = spare
+  }
+}
+
+func cleared() -> Bool { return first.value == 0 || first.buddy == nil }
+```
+
+```text
+Model checking completed. No error has been found.
+3 states generated, 2 distinct states found, 0 states left on queue.
+```
+
+Classes used only as a single unshared instance keep the record form shown above. `deinit`, class inheritance and overrides, and closures that capture `self` are refused with their line and a reason; use explicit actions or a value struct for those patterns.
 
 ### Export a class
 

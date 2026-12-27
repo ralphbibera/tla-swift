@@ -88,6 +88,40 @@ func increment() {
 
 The guarded model passes with 4 distinct states (`0`, `1`, `2`, `3`).
 
+## Each class holds at most 3 instances
+
+A shared class instance is stored in a hidden heap. TLA-swift allows at most 3 instances of each class in one state, and stops creating new ones when the bound is full. Instances that are no longer reachable from the state variables are dropped and the remaining ids are renumbered after every step, so temporary objects do not grow the state space. A weak property is cleared to `nil` when its target is no longer reachable.
+
+Save this as `BoundNodes.swift` and run `.build/debug/tla BoundNodes.swift`. The chain reaches 3 nodes and then stops at the bound:
+
+```swift
+final class Node {
+  var value: Int = 0
+  var next: Node? = nil
+}
+var head = Node()
+var count: Int = 0
+
+func add() {
+  if count < 5 {
+    let node = Node()
+    node.next = head
+    head = node
+    count += 1
+  }
+}
+
+func small() -> Bool { return count <= 5 }
+```
+
+```text
+TLA-swift allows at most 3 instances of each class; a check that reaches the bound stops creating new ones
+Model checking completed. No error has been found.
+7 states generated, 6 distinct states found, 0 states left on queue.
+```
+
+`deinit`, class inheritance and overrides, and closures that capture `self` are refused with the file, line and reason. They are not modeled.
+
 ## Code TLA-swift doesn't call
 
 TLA-swift skips an exported action whose parameter type it cannot list and still checks the rest. Save this as `Skip.swift`:

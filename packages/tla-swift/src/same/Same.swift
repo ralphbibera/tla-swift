@@ -303,6 +303,14 @@ public enum SameCommand {
       case .update(let base, _, let value):
         expression(base)
         expression(value)
+      case .mapUpdate(let base, let key, _, let value):
+        expression(base)
+        expression(key)
+        expression(value)
+      case .mapAdd(let base, let key, let value):
+        expression(base)
+        expression(key)
+        expression(value)
       case .methodCall(let base, _, let arguments):
         expression(base)
         for argument in arguments { expression(argument.value) }
@@ -895,6 +903,14 @@ private struct SameValidator {
     case .update(let base, _, let value):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .mapUpdate(let base, let key, _, let value):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(key, variables: variables, program: program, stack: stack)
+      try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .mapAdd(let base, let key, let value):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(key, variables: variables, program: program, stack: stack)
+      try validateExpression(value, variables: variables, program: program, stack: stack)
     case .methodCall(let base, let name, let arguments):
       let supported: Set<String> = [
         "contains", "dropFirst", "dropLast", "map", "filter", "reduce", "allSatisfy",
@@ -1352,6 +1368,8 @@ private struct SameEvaluator {
       return try evaluateCollectionClosure(
         operation, base: base, initial: initial, parameters: parameters, body: body,
         environment: environment, stack: stack)
+    case .mapUpdate, .mapAdd:
+      throw CannotTell("it doesn't model indexed updates")
     case .methodCall(let base, let name, let arguments):
       let receiver = try evaluate(base, environment: environment, stack: stack)
       if case .array(let elements) = receiver {

@@ -270,7 +270,38 @@ Some parameters make TLA-swift narrow the bounds instead of skipping the functio
 - A `struct` with more than 1,000,000 values gets the numbers from -1 to 1 in its fields.
 - A function whose parameters make more than 1,000,000 argument lists is skipped, and the note says how many lists it would need.
 
-Three `[Int]` parameters make 64,000,000 argument lists. Swift has no function types, callbacks, classes or type parameters, so the narrower array and table rules from tla-ts do not arise.
+Three `[Int]` parameters make 64,000,000 argument lists. Swift has no function types, callbacks or type parameters in this subset, so the narrower array and table rules from tla-ts do not arise. Class instances use the heap ids described below.
+
+## Class instances and their bounds
+
+A class instance value is an id. A shared instance keeps one hidden heap record per class, so two names for the same instance update one record. Instances created inside an action take the next free id, up to 3 instances per class in one state; unreachable instances are dropped and reachable ids are renumbered after each step. `===` and `!==` compare those ids, and `==` is only allowed when the class defines its own equality function.
+
+Here `alias` and `counter` share one instance, and both see the same value:
+
+```swift
+final class Counter { var value: Int = 0 }
+var counter = Counter()
+var alias = counter
+var steps: Int = 0
+
+func step() {
+  if steps < 2 {
+    alias.value += 1
+    steps += 1
+  }
+}
+
+func bounded() -> Bool { return counter.value <= 2 }
+```
+
+Running `.build/debug/tla ClassBounds.swift` passes with 3 distinct states:
+
+```text
+Model checking completed. No error has been found.
+4 states generated, 3 distinct states found, 0 states left on queue.
+```
+
+A class with one never-shared instance keeps the ordinary record form, so existing record traces and state counts do not change.
 
 ## Changing the bounds
 

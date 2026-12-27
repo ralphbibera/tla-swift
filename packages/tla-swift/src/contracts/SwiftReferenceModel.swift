@@ -1,0 +1,624 @@
+import Foundation
+
+struct SwiftReferencePlan {
+  let classes: Set<String>
+  let heapVariables: [String: String]
+  let stateVariableClasses: [String: String]
+  let variableIDs: [String: Int]
+  let needsCanonicalization: Bool
+  let variables: [SwiftSourceStateVariable]
+}
+
+enum SwiftReferenceModel {
+  private static func containsClassReference(
+    _ type: SwiftSourceType, classes: [String: SwiftSourceClass],
+    structs: [String: SwiftSourceStruct], visited: Set<String> = []
+  ) -> Bool {
+    switch type {
+    case .named(let name):
+      if classes[name] != nil { return true }
+      guard !visited.contains(name), let declaration = structs[name] else { return false }
+      var seen = visited
+      seen.insert(name)
+      return declaration.fields.contains {
+        containsClassReference($0.type, classes: classes, structs: structs, visited: seen)
+      }
+    case .optional(let inner), .array(let inner), .set(let inner):
+      return containsClassReference(inner, classes: classes, structs: structs, visited: visited)
+    case .dictionary(let key, let value):
+      return containsClassReference(key, classes: classes, structs: structs, visited: visited)
+        || containsClassReference(value, classes: classes, structs: structs, visited: visited)
+    case .tuple(let elements):
+      return elements.contains {
+        containsClassReference($0, classes: classes, structs: structs, visited: visited)
+      }
+    case .labeledTuple(let fields):
+      return fields.contains {
+        containsClassReference($0.type, classes: classes, structs: structs, visited: visited)
+      }
+    case .function(let parameters, let result):
+      return parameters.contains {
+        containsClassReference($0, classes: classes, structs: structs, visited: visited)
+      } || containsClassReference(result, classes: classes, structs: structs, visited: visited)
+    case .int, .bool, .string:
+      return false
+    }
+  }
+
+  private static func collectClassReferences(
+    _ type: SwiftSourceType, classes: [String: SwiftSourceClass],
+    structs: [String: SwiftSourceStruct], into result: inout Set<String>, visited: Set<String> = []
+  ) {
+    switch type {
+    case .named(let name):
+      if classes[name] != nil {
+        result.insert(name)
+        return
+      }
+      guard !visited.contains(name), let declaration = structs[name] else { return }
+      var seen = visited
+      seen.insert(name)
+      for field in declaration.fields {
+        collectClassReferences(
+          field.type, classes: classes, structs: structs, into: &result, visited: seen)
+      }
+    case .optional(let inner), .array(let inner), .set(let inner):
+      collectClassReferences(inner, classes: classes, structs: structs, into: &result, visited: visited)
+    case .dictionary(let key, let value):
+      collectClassReferences(key, classes: classes, structs: structs, into: &result, visited: visited)
+      collectClassReferences(value, classes: classes, structs: structs, into: &result, visited: visited)
+    case .tuple(let elements):
+      for element in elements {
+        collectClassReferences(element, classes: classes, structs: structs, into: &result, visited: visited)
+      }
+    case .labeledTuple(let fields):
+      for field in fields {
+        collectClassReferences(field.type, classes: classes, structs: structs, into: &result, visited: visited)
+      }
+    case .function(let parameters, let returnType):
+      for parameter in parameters {
+        collectClassReferences(parameter, classes: classes, structs: structs, into: &result, visited: visited)
+      }
+      collectClassReferences(returnType, classes: classes, structs: structs, into: &result, visited: visited)
+    case .int, .bool, .string:
+      break
+    }
+  }
+
+  private static func isExportedClassVariable(
+    _ variable: SwiftSourceStateVariable, classes: [String: SwiftSourceClass]
+  ) -> Bool {
+    guard variable.name.hasSuffix("_this"),
+      let declared = variable.declaredType, case .named(let name) = declared,
+      classes[name] != nil, variable.name == "\(name)_this"
+    else { return false }
+    if case .record = variable.initial { return true }
+    return false
+  }
+
+  private static func directClass(
+    of variable: SwiftSourceStateVariable, classes: [String: SwiftSourceClass]
+  ) -> String? {
+    if isExportedClassVariable(variable, classes: classes) { return nil }
+    if case .call(let name, let arguments) = variable.initial, arguments.isEmpty,
+      classes[name] != nil
+    {
+      return name
+    }
+    if let declared = variable.declaredType, case .named(let name) = declared,
+      classes[name] != nil
+    {
+      return name
+    }
+    return nil
+  }
+
+  static func replacingClassIDs(
+    _ expression: SwiftSourceExpr, ids: [String: Int]
+  ) -> SwiftSourceExpr {
+    switch expression {
+    case .integer, .boolean, .string, .enumCase, .nilLiteral, .modelValue:
+      return expression
+    case .enumCaseValue(let enumName, let caseName, let arguments):
+      return .enumCaseValue(
+        enumName, caseName,
+        arguments.map {
+          SwiftSourceCallArgument(label: $0.label, value: replacingClassIDs($0.value, ids: ids))
+        })
+    case .enumTag(let base):
+      return .enumTag(replacingClassIDs(base, ids: ids))
+    case .enumPayload(let base, let enumName, let caseName):
+      return .enumPayload(replacingClassIDs(base, ids: ids), enumName, caseName)
+    case .setConversion(let base, let kind):
+      return .setConversion(replacingClassIDs(base, ids: ids), kind)
+    case .variable(let name):
+      if let id = ids[name] { return .integer(SwiftSourceInteger(String(id))) }
+      return expression
+    case .not(let value):
+      return .not(replacingClassIDs(value, ids: ids))
+    case .negate(let value):
+      return .negate(replacingClassIDs(value, ids: ids))
+    case .binary(let operation, let lhs, let rhs):
+      return .binary(
+        operation, replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
+    case .choose(let condition, let then, let otherwise):
+      return .choose(
+        replacingClassIDs(condition, ids: ids), replacingClassIDs(then, ids: ids),
+        replacingClassIDs(otherwise, ids: ids))
+    case .call(let name, let arguments):
+      return .call(
+        name,
+        arguments.map {
+          SwiftSourceCallArgument(label: $0.label, value: replacingClassIDs($0.value, ids: ids))
+        })
+    case .member(let base, let field):
+      return .member(replacingClassIDs(base, ids: ids), field)
+    case .tuple(let elements):
+      return .tuple(elements.map { replacingClassIDs($0, ids: ids) })
+    case .record(let fields):
+      return .record(
+        fields.map {
+          SwiftSourceRecordField(name: $0.name, value: replacingClassIDs($0.value, ids: ids))
+        })
+    case .update(let base, let path, let value):
+      return .update(
+        replacingClassIDs(base, ids: ids), path, replacingClassIDs(value, ids: ids))
+    case .mapUpdate(let base, let key, let path, let value):
+      return .mapUpdate(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(key, ids: ids), path,
+        replacingClassIDs(value, ids: ids))
+    case .mapAdd(let base, let key, let value):
+      return .mapAdd(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(key, ids: ids),
+        replacingClassIDs(value, ids: ids))
+    case .methodCall(let base, let method, let arguments):
+      return .methodCall(
+        replacingClassIDs(base, ids: ids), method,
+        arguments.map {
+          SwiftSourceCallArgument(label: $0.label, value: replacingClassIDs($0.value, ids: ids))
+        })
+    case .closure(let parameters, let body):
+      return .closure(parameters: parameters, body: replacingClassIDs(body, ids: ids))
+    case .collectionClosure(let operation, let base, let initial, let kind, let parameters, let body):
+      return .collectionClosure(
+        operation: operation, base: replacingClassIDs(base, ids: ids),
+        initial: initial.map { replacingClassIDs($0, ids: ids) }, kind: kind,
+        parameters: parameters, body: replacingClassIDs(body, ids: ids))
+    case .subscriptAccess(let base, let index):
+      return .subscriptAccess(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(index, ids: ids))
+    case .collectionLiteral(let elements):
+      return .collectionLiteral(elements.map { replacingClassIDs($0, ids: ids) })
+    case .dictionaryLiteral(let entries):
+      return .dictionaryLiteral(
+        entries.map {
+          SwiftSourceDictionaryEntry(
+            key: replacingClassIDs($0.key, ids: ids),
+            value: replacingClassIDs($0.value, ids: ids))
+        })
+    case .arrayLiteral(let elements):
+      return .arrayLiteral(elements.map { replacingClassIDs($0, ids: ids) })
+    case .setLiteral(let elements):
+      return .setLiteral(elements.map { replacingClassIDs($0, ids: ids) })
+    case .dictionaryValueLiteral(let entries):
+      return .dictionaryValueLiteral(
+        entries.map {
+          SwiftSourceDictionaryEntry(
+            key: replacingClassIDs($0.key, ids: ids),
+            value: replacingClassIDs($0.value, ids: ids))
+        })
+    case .collectionCount(let base, let kind):
+      return .collectionCount(replacingClassIDs(base, ids: ids), kind)
+    case .collectionIsEmpty(let base, let kind):
+      return .collectionIsEmpty(replacingClassIDs(base, ids: ids), kind)
+    case .arrayAppend(let base, let value):
+      return .arrayAppend(replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
+    case .arrayHead(let base):
+      return .arrayHead(replacingClassIDs(base, ids: ids))
+    case .arrayTail(let base):
+      return .arrayTail(replacingClassIDs(base, ids: ids))
+    case .arrayLast(let base):
+      return .arrayLast(replacingClassIDs(base, ids: ids))
+    case .arrayDropLast(let base):
+      return .arrayDropLast(replacingClassIDs(base, ids: ids))
+    case .arrayUpdate(let base, let index, let value):
+      return .arrayUpdate(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(index, ids: ids),
+        replacingClassIDs(value, ids: ids))
+    case .dictionaryUpdate(let base, let key, let value):
+      return .dictionaryUpdate(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(key, ids: ids),
+        replacingClassIDs(value, ids: ids))
+    case .setInsert(let base, let value):
+      return .setInsert(replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
+    case .setRemove(let base, let value):
+      return .setRemove(replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
+    case .arrayContains(let base, let value):
+      return .arrayContains(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
+    case .setContains(let base, let value):
+      return .setContains(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
+    }
+  }
+
+  private static func classFieldType(
+    _ field: SwiftSourceClassField, classes: [String: SwiftSourceClass],
+    structs: [String: SwiftSourceStruct]
+  ) -> SwiftSourceType? {
+    if let declared = field.declaredType { return declared }
+    guard let initial = field.initial else { return nil }
+    switch initial {
+    case .call(let name, let arguments) where arguments.isEmpty && classes[name] != nil:
+      return .named(name)
+    case .nilLiteral:
+      return nil
+    case .arrayLiteral:
+      return nil
+    default:
+      return nil
+    }
+  }
+
+  private static func containsClassConstruction(
+    _ expression: SwiftSourceExpr, classes: Set<String>
+  ) -> Bool {
+    switch expression {
+    case .call(let name, let arguments):
+      if classes.contains(name) && arguments.isEmpty { return true }
+      return arguments.contains { containsClassConstruction($0.value, classes: classes) }
+    case .not(let value), .negate(let value):
+      return containsClassConstruction(value, classes: classes)
+    case .binary(_, let lhs, let rhs):
+      return containsClassConstruction(lhs, classes: classes)
+        || containsClassConstruction(rhs, classes: classes)
+    case .choose(let condition, let then, let otherwise):
+      return containsClassConstruction(condition, classes: classes)
+        || containsClassConstruction(then, classes: classes)
+        || containsClassConstruction(otherwise, classes: classes)
+    case .member(let base, _):
+      return containsClassConstruction(base, classes: classes)
+    case .tuple(let elements), .collectionLiteral(let elements), .arrayLiteral(let elements),
+      .setLiteral(let elements):
+      return elements.contains { containsClassConstruction($0, classes: classes) }
+    case .record(let fields):
+      return fields.contains { containsClassConstruction($0.value, classes: classes) }
+    case .update(let base, _, let value), .arrayAppend(let base, let value),
+      .setInsert(let base, let value), .setRemove(let base, let value),
+      .arrayContains(let base, let value), .setContains(let base, let value):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(value, classes: classes)
+    case .mapUpdate(let base, let key, _, let value):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(key, classes: classes)
+        || containsClassConstruction(value, classes: classes)
+    case .mapAdd(let base, let key, let value):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(key, classes: classes)
+        || containsClassConstruction(value, classes: classes)
+    case .methodCall(let base, _, let arguments):
+      return containsClassConstruction(base, classes: classes)
+        || arguments.contains { containsClassConstruction($0.value, classes: classes) }
+    case .subscriptAccess(let base, let index):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(index, classes: classes)
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains {
+        containsClassConstruction($0.key, classes: classes)
+          || containsClassConstruction($0.value, classes: classes)
+      }
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return containsClassConstruction(base, classes: classes)
+        || (initial.map { containsClassConstruction($0, classes: classes) } ?? false)
+        || containsClassConstruction(body, classes: classes)
+    case .arrayUpdate(let base, let index, let value),
+      .dictionaryUpdate(let base, let index, let value):
+      return containsClassConstruction(base, classes: classes)
+        || containsClassConstruction(index, classes: classes)
+        || containsClassConstruction(value, classes: classes)
+    case .enumCaseValue(_, _, let arguments):
+      return arguments.contains { containsClassConstruction($0.value, classes: classes) }
+    case .enumTag(let base), .enumPayload(let base, _, _):
+      return containsClassConstruction(base, classes: classes)
+    case .setConversion(let base, _):
+      return containsClassConstruction(base, classes: classes)
+    case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue,
+      .closure, .collectionCount, .collectionIsEmpty, .arrayHead, .arrayTail, .arrayLast,
+      .arrayDropLast:
+      return false
+    }
+  }
+
+  private static func containsClassConstruction(
+    _ statements: [SwiftSourceStatement], classes: Set<String>
+  ) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
+        .assignPath(_, _, _, let value, _, _), .assignSubscript(_, _, _, let value, _, _):
+        if containsClassConstruction(value, classes: classes) { return true }
+      case .branch(let condition, let then, let otherwise, _, _):
+        if containsClassConstruction(condition, classes: classes)
+          || containsClassConstruction(then, classes: classes)
+          || containsClassConstruction(otherwise, classes: classes)
+        { return true }
+      case .caseBranch(_, let value, let then, let otherwise, _, _):
+        if containsClassConstruction(value, classes: classes)
+          || containsClassConstruction(then, classes: classes)
+          || containsClassConstruction(otherwise, classes: classes)
+        { return true }
+      case .optionalBranch(_, let value, let then, let otherwise, _, _):
+        if containsClassConstruction(value, classes: classes)
+          || containsClassConstruction(then, classes: classes)
+          || containsClassConstruction(otherwise, classes: classes)
+        { return true }
+      case .switchStatement(let value, let cases, _, _):
+        if containsClassConstruction(value, classes: classes)
+          || cases.contains(where: { containsClassConstruction($0.body, classes: classes) })
+        { return true }
+      case .block(let body):
+        if containsClassConstruction(body, classes: classes) { return true }
+      case .forLoop(_, let lower, let upper, _, let body, _, _):
+        if containsClassConstruction(lower, classes: classes)
+          || containsClassConstruction(upper, classes: classes)
+          || containsClassConstruction(body, classes: classes)
+        { return true }
+      case .forEachLoop(_, let collection, let body, _, _):
+        if containsClassConstruction(collection, classes: classes)
+          || containsClassConstruction(body, classes: classes)
+        { return true }
+      case .whileLoop(let condition, let body, _, _):
+        if containsClassConstruction(condition, classes: classes)
+          || containsClassConstruction(body, classes: classes)
+        { return true }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if containsClassConstruction(tryBody, classes: classes)
+          || containsClassConstruction(catchBody, classes: classes)
+        { return true }
+      case .methodStatement(_, _, let arguments, _, _),
+        .fieldMethodStatement(_, _, _, let arguments, _, _):
+        if arguments.contains(where: { containsClassConstruction($0.value, classes: classes) }) {
+          return true
+        }
+      case .call(_, let arguments, _, _):
+        if arguments.contains(where: { containsClassConstruction($0.value, classes: classes) }) {
+          return true
+        }
+      case .guardCondition(let condition, _, _),
+        .guardOptionalBind(_, let condition, _, _):
+        if containsClassConstruction(condition, classes: classes) { return true }
+      case .guardCase(_, let value, _, _):
+        if containsClassConstruction(value, classes: classes) { return true }
+      case .forEachCollection(_, _, let body, _, _):
+        if containsClassConstruction(body, classes: classes) { return true }
+      case .throwStatement(let value, _, _), .returnExpression(let value, _, _):
+        if containsClassConstruction(value, classes: classes) { return true }
+      case .returnVoid:
+        break
+      }
+    }
+    return false
+  }
+
+  static func plan(
+    for program: SwiftSourceProgram, classes: [String: SwiftSourceClass],
+    structs: [String: SwiftSourceStruct]
+  ) throws -> SwiftReferencePlan? {
+    var classOfVariable: [String: String] = [:]
+    for variable in program.variables {
+      if let name = directClass(of: variable, classes: classes) {
+        classOfVariable[variable.name] = name
+      }
+    }
+    var foundAlias = true
+    while foundAlias {
+      foundAlias = false
+      for variable in program.variables where classOfVariable[variable.name] == nil {
+        if case .variable(let other) = variable.initial, let name = classOfVariable[other] {
+          classOfVariable[variable.name] = name
+          foundAlias = true
+        }
+      }
+    }
+
+    var needsHeap = false
+    for declaration in classes.values {
+      if declaration.fields.contains(where: {
+        guard let type = classFieldType($0, classes: classes, structs: structs) else {
+          return false
+        }
+        return containsClassReference(type, classes: classes, structs: structs)
+      }) {
+        needsHeap = true
+      }
+    }
+    for variable in program.variables {
+      if isExportedClassVariable(variable, classes: classes) { continue }
+      if let declared = variable.declaredType,
+        containsClassReference(declared, classes: classes, structs: structs)
+      {
+        needsHeap = true
+      }
+      if case .variable(let other) = variable.initial, classOfVariable[other] != nil {
+        needsHeap = true
+      }
+      if let initial = variable.initial,
+        initial.references.contains(where: { classOfVariable[$0] != nil })
+      {
+        needsHeap = true
+      }
+    }
+
+    for function in program.functions {
+      if function.parameters.contains(where: {
+        containsClassReference($0.type, classes: classes, structs: structs)
+      }) || (function.returnType.map {
+        containsClassReference($0, classes: classes, structs: structs)
+      } ?? false) {
+        needsHeap = true
+      }
+    }
+    let allClassNames = Set(classes.keys)
+    if program.functions.contains(where: {
+      containsClassConstruction($0.body, classes: allClassNames)
+    }) {
+      needsHeap = true
+    }
+
+    guard needsHeap else { return nil }
+
+    var heapClasses = Set<String>()
+    for variable in program.variables {
+      if isExportedClassVariable(variable, classes: classes) { continue }
+      if let name = classOfVariable[variable.name] {
+        heapClasses.insert(name)
+      }
+      if let declared = variable.declaredType {
+        collectClassReferences(
+          declared, classes: classes, structs: structs, into: &heapClasses)
+      }
+    }
+    var changed = true
+    while changed {
+      changed = false
+      for name in Array(heapClasses) {
+        guard let declaration = classes[name] else { continue }
+        for field in declaration.fields {
+          let before = heapClasses.count
+          if let type = classFieldType(field, classes: classes, structs: structs) {
+            collectClassReferences(
+              type, classes: classes, structs: structs, into: &heapClasses)
+          }
+          if heapClasses.count != before { changed = true }
+        }
+      }
+    }
+
+    var usedNames = Set(program.variables.map(\.name))
+    usedNames.formUnion(program.functions.map(\.name))
+    var heapVariables: [String: String] = [:]
+    for name in heapClasses.sorted() {
+      var heapName = "TlaSwiftHeap_\(name)"
+      var suffix = 2
+      while usedNames.contains(heapName) {
+        heapName = "TlaSwiftHeap_\(name)_\(suffix)"
+        suffix += 1
+      }
+      usedNames.insert(heapName)
+      heapVariables[name] = heapName
+    }
+
+    var heaps: [String: [(id: Int, fields: [SwiftSourceRecordField])]] = [:]
+    var nextID: [String: Int] = [:]
+    var variableIDs: [String: Int] = [:]
+    var initialExpressions: [String: SwiftSourceExpr] = [:]
+    var transformed: [SwiftSourceStateVariable] = []
+    var stateVariableClasses: [String: String] = [:]
+
+    for variable in program.variables {
+      guard let className = classOfVariable[variable.name] else {
+        let initial: SwiftSourceExpr?
+        if case .variable(let other)? = variable.initial, let copied = initialExpressions[other] {
+          initial = copied
+        } else {
+          initial = variable.initial
+        }
+        if let initial { initialExpressions[variable.name] = initial }
+        transformed.append(
+          SwiftSourceStateVariable(
+            name: variable.name, isMutable: variable.isMutable,
+            declaredType: variable.declaredType, initial: initial, line: variable.line,
+            column: variable.column))
+        continue
+      }
+      stateVariableClasses[variable.name] = className
+      let initial: SwiftSourceExpr
+      if case .variable(let other) = variable.initial, classOfVariable[other] != nil {
+        if let id = variableIDs[other] {
+          variableIDs[variable.name] = id
+          initial = .integer(SwiftSourceInteger(String(id)))
+        } else {
+          initial = .variable(other)
+        }
+      } else if case .call(let name, let arguments) = variable.initial, arguments.isEmpty,
+        classes[name] != nil
+      {
+        guard let declaration = classes[name] else {
+          throw SwiftSourceError("unknown class '\(name)'", line: variable.line, column: variable.column)
+        }
+        var fields: [SwiftSourceRecordField] = []
+        for field in declaration.fields {
+          guard let value = field.initial else {
+            throw SwiftSourceError(
+              "class field '\(field.name)' needs an initial value", line: field.line,
+              column: field.column)
+          }
+          fields.append(SwiftSourceRecordField(name: field.name, value: value))
+        }
+        let id = (nextID[className] ?? 0) + 1
+        nextID[className] = id
+        heaps[className, default: []].append((id, fields))
+        variableIDs[variable.name] = id
+        initial = .integer(SwiftSourceInteger(String(id)))
+      } else if let declared = variable.declaredType, case .named(let name) = declared,
+        classes[name] != nil
+      {
+        var fields: [SwiftSourceRecordField] = []
+        if case .record(let entries) = variable.initial {
+          fields = entries
+        } else if let declaration = classes[name] {
+          for field in declaration.fields {
+            guard let value = field.initial else {
+              throw SwiftSourceError(
+                "class field '\(field.name)' needs an initial value", line: field.line,
+                column: field.column)
+            }
+            fields.append(SwiftSourceRecordField(name: field.name, value: value))
+          }
+        }
+        let id = (nextID[className] ?? 0) + 1
+        nextID[className] = id
+        heaps[className, default: []].append((id, fields))
+        variableIDs[variable.name] = id
+        initial = .integer(SwiftSourceInteger(String(id)))
+      } else if let value = variable.initial {
+        initial = value
+      } else {
+        throw SwiftSourceError(
+          "state variable '\(variable.name)' needs an initial class instance", line: variable.line,
+          column: variable.column)
+      }
+      initialExpressions[variable.name] = initial
+      transformed.append(
+        SwiftSourceStateVariable(
+          name: variable.name, isMutable: variable.isMutable,
+          declaredType: .named(className), initial: initial, line: variable.line,
+          column: variable.column))
+    }
+
+    for className in heapClasses.sorted() {
+      let entries = (heaps[className] ?? []).map { instance in
+        SwiftSourceDictionaryEntry(
+          key: .integer(SwiftSourceInteger(String(instance.id))),
+          value: .record(instance.fields))
+      }
+      transformed.append(
+        SwiftSourceStateVariable(
+          name: heapVariables[className]!, isMutable: true,
+          declaredType: .dictionary(.int, .named(className)),
+          initial: .dictionaryLiteral(entries), line: 1, column: 1))
+    }
+
+    let needsCanonicalization =
+      heapClasses.contains(where: { className in
+        let hasWeak = classes[className]?.fields.contains(where: \.isWeak) == true
+        return hasWeak || program.functions.contains {
+          containsClassConstruction($0.body, classes: [className])
+        }
+      })
+    return SwiftReferencePlan(
+      classes: heapClasses, heapVariables: heapVariables,
+      stateVariableClasses: stateVariableClasses, variableIDs: variableIDs,
+      needsCanonicalization: needsCanonicalization, variables: transformed)
+  }
+}

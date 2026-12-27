@@ -91,6 +91,21 @@ enum SwiftSourceCheckExpression {
       return Checked(
         value: b.value.update(path: path, to: v.value),
         guardExpression: conjoin(b.guardExpression, v.guardExpression))
+    case .mapUpdate(let base, let key, let path, let newValue):
+      let b = value(base)
+      let k = value(key)
+      let v = value(newValue)
+      let valid = k.value.isIn("DOMAIN \(b.value.text)")
+      return Checked(
+        value: b.value.mapUpdate(k.value, path: path, to: v.value),
+        guardExpression: conjoin(conjoin(b.guardExpression, k.guardExpression), conjoin(valid, v.guardExpression)))
+    case .mapAdd(let base, let key, let newValue):
+      let b = value(base)
+      let k = value(key)
+      let v = value(newValue)
+      return Checked(
+        value: b.value.mapAdd(k.value, v.value),
+        guardExpression: conjoin(conjoin(b.guardExpression, k.guardExpression), v.guardExpression))
     case .subscriptAccess(let base, let index):
       let b = value(base)
       let i = value(index)
