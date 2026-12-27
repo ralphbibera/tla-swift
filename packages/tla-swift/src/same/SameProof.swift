@@ -39,6 +39,7 @@ private struct SameProofEngine {
   let sorts: [SameSort]
   let integerType: SameIntegerType
   let inputAssumptions: SameTerm
+  let hasBoundedArrayLoop: Bool
 
   init(
     leftProgram: SwiftSourceProgram, rightProgram: SwiftSourceProgram,
@@ -97,6 +98,28 @@ private struct SameProofEngine {
     }
     self.symbols = symbols
     self.sorts = sorts
+    func hasForEach(_ statements: [SwiftSourceStatement]) -> Bool {
+      for statement in statements {
+        switch statement {
+        case .forEachLoop:
+          return true
+        case .branch(_, let then, let otherwise, _, _):
+          if hasForEach(then) || hasForEach(otherwise) { return true }
+        case .switchStatement(_, let cases, _, _):
+          if cases.contains(where: { hasForEach($0.body) }) { return true }
+        case .block(let inner):
+          if hasForEach(inner) { return true }
+        case .forLoop(_, _, _, _, let body, _, _):
+          if hasForEach(body) { return true }
+        case .whileLoop(_, let body, _, _):
+          if hasForEach(body) { return true }
+        default:
+          break
+        }
+      }
+      return false
+    }
+    self.hasBoundedArrayLoop = hasForEach(leftFunction.body) || hasForEach(rightFunction.body)
     var assumptions: [SameTerm] = []
     for (index, parameter) in leftFunction.parameters.enumerated() {
       let name = symbols[index].name
@@ -124,6 +147,9 @@ private struct SameProofEngine {
         ])
         assumptions.append(
           .raw("(forall ((i Int)) (=> \(valid.smt()) \(bounds.smt())))"))
+        if hasForEach(leftFunction.body) || hasForEach(rightFunction.body) {
+          assumptions.append(SameTerm.atMost(length, .integer("3")))
+        }
       case .named(let typeName):
         guard let declaration = leftProgram.structs.first(where: { $0.name == typeName }) else {
           continue
@@ -169,6 +195,10 @@ private struct SameProofEngine {
     let bad = SameTerm.conjunction([inputAssumptions, difference])
     switch await SameSolver.solve(bad: bad, symbols: symbols) {
     case .unsat:
+      if hasBoundedArrayLoop {
+        return .cannotTell(
+          "they do the same for every array of up to 3 elements, but it found no proof for longer ones")
+      }
       return .same
     case .sat(let model):
       var input: [SameProofValue] = []
@@ -301,8 +331,67 @@ private struct SameProofEngine {
         throw SameProofRefusal("it doesn't model try/catch in a proof yet")
       case .switchStatement:
         throw SameProofRefusal("it doesn't model switch statements in a proof yet")
-      case .forLoop:
-        throw SameProofRefusal("it doesn't model loops in a proof yet")
+      case .forLoop(
+        let variable, let lower, let upper, let inclusive, let body, let line, let column):
+        let lowerValue = try evaluate(
+          lower, environment: environment, program: program, stack: stack)
+        let upperValue = try evaluate(
+          upper, environment: environment, program: program, stack: stack)
+        guard lowerValue.sort == .int, upperValue.sort == .int,
+          case .integer(let lowerText) = lowerValue.value,
+          case .integer(let upperText) = upperValue.value,
+          let low = Int(lowerText), let high = Int(upperText),
+          lowerValue.trap == .falseTerm, upperValue.trap == .falseTerm
+        else {
+          throw SameProofRefusal(
+            "it only unrolls a for loop with constant bounds up to 64 times")
+        }
+        let end: Int
+        if inclusive {
+          end = high
+        } else {
+          if high == Int.min { end = high; } else { end = high - 1 }
+        }
+        if low <= end {
+          let (difference, overflow) = end.subtractingReportingOverflow(low)
+          if overflow || difference >= 64 {
+            throw SameProofRefusal(
+              "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+          }
+        }
+        var expanded: [SwiftSourceStatement] = []
+        if low <= end {
+          for value in low...end {
+            expanded.append(
+              .bind(
+                name: variable, declaredType: .int,
+                value: .integer(SwiftSourceInteger(String(value))), line: line, column: column))
+            expanded.append(contentsOf: body)
+          }
+        }
+        expanded.append(contentsOf: statements[(index + 1)...])
+        return try execute(
+          expanded, environment: environment, initialTrap: traps, program: program, stack: stack)
+      case .forEachLoop(let variable, let collection, let body, let line, let column):
+        var expanded: [SwiftSourceStatement] = []
+        for offset in 0..<3 {
+          let condition: SwiftSourceExpr = .binary(
+            ">", .collectionCount(collection, .array),
+            .integer(SwiftSourceInteger(String(offset))))
+          let bind = SwiftSourceStatement.bind(
+            name: variable, declaredType: nil,
+            value: .subscriptAccess(collection, .integer(SwiftSourceInteger(String(offset)))),
+            line: line, column: column)
+          expanded.append(
+            .branch(
+              condition: condition, then: [bind] + body, otherwise: [], line: line,
+              column: column))
+        }
+        expanded.append(contentsOf: statements[(index + 1)...])
+        return try execute(
+          expanded, environment: environment, initialTrap: traps, program: program, stack: stack)
+      case .whileLoop:
+        throw SameProofRefusal("it doesn't unroll while loops")
       case .call:
         throw SameProofRefusal("it doesn't model function calls as statements in a proof yet")
       }

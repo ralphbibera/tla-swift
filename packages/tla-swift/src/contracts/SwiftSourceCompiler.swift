@@ -1430,6 +1430,13 @@ public enum SwiftSourceCompiler {
         try compileStatements(
           blockStatements, environment: &environment, allowGuards: allowGuards, guards: &guards,
           depth: depth)
+      case .forEachLoop(_, _, _, let line, let column):
+        throw SwiftSourceError(
+          "for-in loops over collections are not supported in Swift actions yet", line: line,
+          column: column)
+      case .whileLoop(_, _, let line, let column):
+        throw SwiftSourceError(
+          "while loops are not supported in Swift actions yet", line: line, column: column)
       case .forLoop(
         let variable, let lower, let upper, let inclusive, let body, let line, let column):
         sawStatement = true

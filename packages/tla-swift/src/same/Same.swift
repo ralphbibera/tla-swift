@@ -367,6 +367,12 @@ public enum SameCommand {
           expression(lower)
           expression(upper)
           statements(body)
+        case .forEachLoop(_, let collection, let body, _, _):
+          expression(collection)
+          statements(body)
+        case .whileLoop(let condition, let body, _, _):
+          expression(condition)
+          statements(body)
         case .returnVoid:
           break
         case .returnExpression(let value, _, _):
@@ -565,8 +571,10 @@ public enum SameCommand {
     let evaluator = SameEvaluator(
       program: program, integerType: try signatureIntegerType(function))
     do {
+      var mutableEnvironment = environment
       return .value(
-        try evaluator.execute(function.body, environment: environment, stack: [function.name]))
+        try evaluator.execute(
+          function.body, environment: &mutableEnvironment, stack: [function.name]))
     } catch is SameTrap {
       return .trap
     }
@@ -694,8 +702,20 @@ private struct SameValidator {
         }
       case .block(let inner):
         try validateStatements(inner, variables: variables, program: program, stack: stack)
-      case .forLoop:
-        throw CannotTell("it doesn't model for loops")
+      case .forLoop(let variable, let lower, let upper, _, let body, _, _):
+        try validateExpression(lower, variables: variables, program: program, stack: stack)
+        try validateExpression(upper, variables: variables, program: program, stack: stack)
+        var inner = variables
+        inner.insert(variable)
+        try validateStatements(body, variables: inner, program: program, stack: stack)
+      case .forEachLoop(let variable, let collection, let body, _, _):
+        try validateExpression(collection, variables: variables, program: program, stack: stack)
+        var inner = variables
+        inner.insert(variable)
+        try validateStatements(body, variables: inner, program: program, stack: stack)
+      case .whileLoop(let condition, let body, _, _):
+        try validateExpression(condition, variables: variables, program: program, stack: stack)
+        try validateStatements(body, variables: variables, program: program, stack: stack)
       case .returnVoid:
         break
       case .returnExpression(let value, _, _):
@@ -816,9 +836,8 @@ private struct SameEvaluator {
   let integerType: SameIntegerType
 
   func execute(
-    _ statements: [SwiftSourceStatement], environment: [String: SameValue], stack: [String]
+    _ statements: [SwiftSourceStatement], environment: inout [String: SameValue], stack: [String]
   ) throws -> SameValue {
-    var environment = environment
     for statement in statements {
       switch statement {
       case .bind(let name, _, let value, _, _):
@@ -854,7 +873,8 @@ private struct SameEvaluator {
         guard case .bool(let branch) = test else {
           throw CannotTell("it doesn't model a condition that is not a Bool")
         }
-        let result = try execute(branch ? then : otherwise, environment: environment, stack: stack)
+        let result = try execute(
+          branch ? then : otherwise, environment: &environment, stack: stack)
         if case .void = result { continue }
         return result
       case .guardCondition(let condition, _, _):
@@ -873,19 +893,81 @@ private struct SameEvaluator {
             matched = true
           }
           if matched {
-            let result = try execute(entry.body, environment: environment, stack: stack)
+            let result = try execute(entry.body, environment: &environment, stack: stack)
             if case .void = result { break }
             return result
           }
         }
       case .block(let inner):
-        let result = try execute(inner, environment: environment, stack: stack)
+        let result = try execute(inner, environment: &environment, stack: stack)
         if case .void = result { continue }
         return result
       case .returnVoid:
         return .void
       case .returnExpression(let value, _, _):
         return try evaluate(value, environment: environment, stack: stack)
+      case .forLoop(
+        let variable, let lower, let upper, let inclusive, let body, _, _):
+        let lowerValue = try integerValue(
+          try evaluate(lower, environment: environment, stack: stack))
+        let upperValue = try integerValue(
+          try evaluate(upper, environment: environment, stack: stack))
+        let end: Int
+        if inclusive {
+          end = upperValue
+        } else {
+          if upperValue == Int.min { environment.removeValue(forKey: variable); continue }
+          end = upperValue - 1
+        }
+        if lowerValue <= end {
+          let (difference, overflow) = end.subtractingReportingOverflow(lowerValue)
+          if overflow || difference >= 64 {
+            throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+          }
+        }
+        var value = lowerValue
+        while value <= end {
+          environment[variable] = .int(.signed(Int64(value)))
+          let result = try execute(body, environment: &environment, stack: stack)
+          if case .void = result {
+            if value == end { break }
+            value += 1
+            continue
+          }
+          return result
+        }
+        environment.removeValue(forKey: variable)
+      case .forEachLoop(let variable, let collection, let body, _, _):
+        let iterable = try evaluate(collection, environment: environment, stack: stack)
+        guard case .array(let elements) = iterable else {
+          throw CannotTell("it doesn't model a loop over this value")
+        }
+        if elements.count > 64 {
+          throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+        }
+        for element in elements {
+          environment[variable] = element
+          let result = try execute(body, environment: &environment, stack: stack)
+          if case .void = result { continue }
+          return result
+        }
+        environment.removeValue(forKey: variable)
+      case .whileLoop(let condition, let body, _, _):
+        var iterations = 0
+        while true {
+          let test = try evaluate(condition, environment: environment, stack: stack)
+          guard case .bool(let passed) = test else {
+            throw CannotTell("it doesn't model a condition that is not a Bool")
+          }
+          if !passed { break }
+          if iterations == 64 {
+            throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+          }
+          iterations += 1
+          let result = try execute(body, environment: &environment, stack: stack)
+          if case .void = result { continue }
+          return result
+        }
       case .call(let name, let arguments, _, _):
         guard let target = program.functions.first(where: { $0.name == name }) else {
           throw CannotTell("it doesn't model the call \(name)")
@@ -895,9 +977,10 @@ private struct SameEvaluator {
           given[target.parameters[index].name] = try evaluate(
             argument.value, environment: environment, stack: stack)
         }
-        _ = try execute(target.body, environment: given, stack: stack + [name])
+        var callEnvironment = given
+        _ = try execute(target.body, environment: &callEnvironment, stack: stack + [name])
       case .methodStatement, .fieldMethodStatement, .optionalBranch, .guardOptionalBind,
-        .forLoop, .throwStatement, .tryCatch:
+        .throwStatement, .tryCatch:
         throw CannotTell("it doesn't model this statement")
       }
     }
@@ -931,6 +1014,24 @@ private struct SameEvaluator {
     }
     fields[first] = try replacingPath(old, path: Array(path.dropFirst()), with: replacement)
     return .record(fields)
+  }
+
+  private func integerValue(_ value: SameValue) throws -> Int {
+    guard case .int(let number) = value else {
+      throw CannotTell("it doesn't model a loop bound that is not an Int")
+    }
+    switch number {
+    case .signed(let signed):
+      guard let integer = Int(exactly: signed) else {
+        throw CannotTell("it doesn't model a loop bound outside the Int range")
+      }
+      return integer
+    case .unsigned(let unsigned):
+      guard let integer = Int(exactly: unsigned) else {
+        throw CannotTell("it doesn't model a loop bound outside the Int range")
+      }
+      return integer
+    }
   }
 
   private func arrayIndex(_ value: SameValue) throws -> Int {
@@ -1012,7 +1113,8 @@ private struct SameEvaluator {
         given[target.parameters[index].name] = try evaluate(
           argument.value, environment: environment, stack: stack)
       }
-      return try execute(target.body, environment: given, stack: stack + [name])
+      var callEnvironment = given
+      return try execute(target.body, environment: &callEnvironment, stack: stack + [name])
     case .member(let base, let name):
       if case .variable(let typeName) = base,
         let declaration = program.enums.first(where: { $0.name == typeName }),

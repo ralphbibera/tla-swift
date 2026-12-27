@@ -151,6 +151,11 @@ indirect enum SwiftSourceStatement {
   case forLoop(
     variable: String, lower: SwiftSourceExpr, upper: SwiftSourceExpr, inclusive: Bool,
     body: [SwiftSourceStatement], line: Int, column: Int)
+  case forEachLoop(
+    variable: String, collection: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int,
+    column: Int)
+  case whileLoop(
+    condition: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int, column: Int)
   case throwStatement(SwiftSourceExpr, line: Int, column: Int)
   case tryCatch(tryBody: [SwiftSourceStatement], catchBody: [SwiftSourceStatement], line: Int, column: Int)
   case returnVoid(line: Int, column: Int)
@@ -901,6 +906,11 @@ struct SwiftSourceParser {
       return try parseSwitch()
     case "for":
       return try parseForStatement()
+    case "while":
+      let token = advance()
+      let condition = try parseExpression()
+      return .whileLoop(
+        condition: condition, body: try parseBlock(), line: token.line, column: token.column)
     case "throw":
       let token = advance()
       let value = try parseExpression()
@@ -921,8 +931,7 @@ struct SwiftSourceParser {
     case "try":
       advance()
       return try parseStatement()
-    case "while", "repeat", "defer", "break", "continue",
-      "await":
+    case "repeat", "defer", "break", "continue", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
       if case .symbol("[") = peek(1).kind {
@@ -1015,19 +1024,21 @@ struct SwiftSourceParser {
     }
     advance()
     let lower = try parseExpression()
-    let inclusive: Bool
     if matchSymbol("...") {
-      inclusive = true
-    } else if matchSymbol("..<") {
-      inclusive = false
-    } else {
-      throw error("for loop must iterate a range", at: current)
+      let upper = try parseExpression()
+      return .forLoop(
+        variable: variable, lower: lower, upper: upper, inclusive: true,
+        body: try parseBlock(), line: keyword.line, column: keyword.column)
     }
-    let upper = try parseExpression()
-    let body = try parseBlock()
-    return .forLoop(
-      variable: variable, lower: lower, upper: upper, inclusive: inclusive, body: body,
-      line: keyword.line, column: keyword.column)
+    if matchSymbol("..<") {
+      let upper = try parseExpression()
+      return .forLoop(
+        variable: variable, lower: lower, upper: upper, inclusive: false,
+        body: try parseBlock(), line: keyword.line, column: keyword.column)
+    }
+    return .forEachLoop(
+      variable: variable, collection: lower, body: try parseBlock(), line: keyword.line,
+      column: keyword.column)
   }
 
   private mutating func parseLocalBinding() throws -> SwiftSourceStatement {

@@ -109,6 +109,38 @@ final class SameTests: XCTestCase {
         for i in 0..<x { total += i }
         return total
       }
+      func sumFive(x: Int) -> Int {
+        var total = 0
+        for i in 0..<5 { total += i }
+        return total + x
+      }
+      func sumFiveOther(x: Int) -> Int { return x + 10 }
+      func sumFiveWrong(x: Int) -> Int {
+        var total = 0
+        for i in 0..<4 { total += i }
+        return total + x
+      }
+      func sumArray(a: [Int]) -> Int {
+        var total = 0
+        for x in a { total += x }
+        return total
+      }
+      func sumArray2(a: [Int]) -> Int {
+        var total = 0
+        for x in a { total = total + x }
+        return total
+      }
+      func sumArrayWrong(a: [Int]) -> Int {
+        var total = 0
+        for x in a { total = total + x }
+        return total + 1
+      }
+      func whileFive(x: Int) -> Int {
+        var n = 0
+        while n < 5 { n += 1 }
+        return n + x
+      }
+      func whileFiveOther(x: Int) -> Int { return x + 5 }
       func minRemainder(x: Int) -> Int { return x % -1 }
       func minRemainderToo(x: Int) -> Int { return x % -1 }
       func zeroAtMinRemainder(x: Int) -> Int {
@@ -356,12 +388,47 @@ final class SameTests: XCTestCase {
     XCTAssertTrue(different.stdout.contains("minRemainder traps"), different.stdout)
   }
 
+
+  func testLiteralRangeLoopUnrolls() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("sumFive"), reference("sumFiveOther")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(
+      same.stdout, "same: sumFive and sumFiveOther do the same for every input\n")
+    let different = SameCommand.run(
+      arguments: [reference("sumFive"), reference("sumFiveWrong")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+  }
+
+  func testArrayLoopReportsItsBound() {
+    let same = SameCommand.run(
+      arguments: [reference("sumArray"), reference("sumArray2")])
+    XCTAssertEqual(same.status, 75)
+    XCTAssertEqual(same.stdout, "")
+    XCTAssertTrue(
+      same.stderr.contains(
+        "they do the same for every array of up to 3 elements, but it found no proof for longer ones"),
+      same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("sumArray"), reference("sumArrayWrong")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+  }
+
+  func testWhileLoopIsRefused() {
+    let output = SameCommand.run(
+      arguments: [reference("whileFive"), reference("whileFiveOther")])
+    XCTAssertEqual(output.status, 75)
+    XCTAssertEqual(output.stdout, "")
+    XCTAssertTrue(output.stderr.contains("it doesn't unroll while loops"), output.stderr)
+  }
+
   func testRefusesUnprovenLoop() {
     let output = SameCommand.run(
       arguments: [reference("sumLoop"), reference("sumLoop")])
     XCTAssertEqual(output.status, 75)
     XCTAssertEqual(output.stdout, "")
-    XCTAssertTrue(output.stderr.contains("it doesn't model for loops"), output.stderr)
+    XCTAssertTrue(output.stderr.contains("more than 64 times"), output.stderr)
   }
 
   func testRefusesUnsupportedConstructAndNamesIt() {
