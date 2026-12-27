@@ -1809,14 +1809,14 @@ final class Checker {
       reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])
     } else {
       reporter.report(Code.statePrint3, .state, [String(witness.path.count)])
-      if specification.temporals.isEmpty,
-        witness.names.contains(where: { live.hasBox($0) })
-      {
-        if let specName, let definition = specification.module.definitions.first(where: { $0.name == specName })?.definition {
+      if let specName {
+        if specification.temporals.isEmpty,
+          let definition = specification.module.definitions.first(where: { $0.name == specName })?.definition
+        {
           reporter.warn(Code.configNoFairnessButLiveProperty, [specName, definition.location.description])
-        } else if specName == nil {
-          reporter.warn(Code.configNoSpecButProperty, [])
         }
+      } else {
+        reporter.warn(Code.configNoSpecButProperty, [])
       }
     }
     if witness.path.count > 1 {
