@@ -16,6 +16,16 @@ private func collectDefinitionInstances(_ definition: SyntaxDefinition, _ names:
   }
 }
 
+
+private func innerModuleNames(_ module: SyntaxModule) -> Set<String> {
+  var names = Set<String>()
+  for inner in module.modules {
+    names.insert(inner.name)
+    names.formUnion(innerModuleNames(inner))
+  }
+  return names
+}
+
 private func collectModuleDependencies(_ module: SyntaxModule) -> [String] {
   var names = module.extends
   for instance in module.instances { names.append(instance.module) }
@@ -47,17 +57,25 @@ func parseSanySpecification(
 
   func parseSource(_ name: String, _ text: String) throws -> SanyParsedSource {
     let module = try parse(text, .sany)
+    if module.name != name {
+      throw SanyGeneratorError(
+        "File name '\(name)' does not match the name '\(module.name)' of the top level module it contains.")
+    }
     return SanyParsedSource(text: text, module: module)
   }
 
   func visit(_ name: String, _ text: String?) throws {
     if sources[name] != nil { return }
     if visiting.contains(name) { return }
-    guard let text else { return }
+    guard let text else {
+      throw SanyGeneratorError("Could not find module \(name)")
+    }
     visiting.insert(name)
     let source = try parseSource(name, text)
     sources[name] = source
-    for dependency in collectModuleDependencies(source.module) where dependency != name {
+    let internalNames = innerModuleNames(source.module)
+    for dependency in collectModuleDependencies(source.module)
+    where dependency != name && !internalNames.contains(dependency) {
       try visit(dependency, loadModule(dependency))
     }
     visiting.remove(name)

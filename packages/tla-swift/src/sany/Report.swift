@@ -19,6 +19,7 @@ func formatSanyErrors(_ messages: [SanyMessage]) -> String {
 func reportSanyMessages(_ messages: [SanyMessage], _ reporter: Reporter) -> Bool {
   guard !messages.isEmpty else { return false }
   let errors = messages.filter { !$0.isWarning }
+  guard !errors.isEmpty else { return false }
   let warnings = messages.filter { $0.isWarning }
   if !warnings.isEmpty {
     reporter.line("*** Warnings: \(warnings.count)\n")
