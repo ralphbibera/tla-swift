@@ -228,8 +228,10 @@ func parseSanySpecification(
   var path: [String] = []
   var order: [String] = []
 
-  func parseSource(_ name: String, _ text: String) throws -> SanyParsedSource {
-    let module = try parse(text, .sany)
+  func parseSource(
+    _ name: String, _ text: String, parsed: SyntaxModule? = nil
+  ) throws -> SanyParsedSource {
+    let module = try parsed ?? parse(text, .sany)
     if module.name != name {
       throw SanyGeneratorError(
         "File name '\(name)' does not match the name '\(module.name)' of the top level module it contains.")
@@ -237,7 +239,7 @@ func parseSanySpecification(
     return SanyParsedSource(text: text, module: module)
   }
 
-  func visit(_ name: String, _ text: String) throws {
+  func visit(_ name: String, _ text: String, parsed: SyntaxModule? = nil) throws {
     if let cycleStart = path.firstIndex(of: name) {
       let cycle = (Array(path[cycleStart...]) + [name])
         .map { "\($0).tla" }.joined(separator: " --> ")
@@ -249,7 +251,7 @@ func parseSanySpecification(
     visiting.insert(name)
     path.append(name)
     onParse?(name)
-    let source = try parseSource(name, text)
+    let source = try parseSource(name, text, parsed: parsed)
     sources[name] = source
     let dependencies = getModuleDependencies(source.module)
     for dependency in dependencies.extendees + dependencies.instancees {
@@ -265,8 +267,9 @@ func parseSanySpecification(
     order.append(name)
   }
 
-  let rootName = (try? parse(rootSource, .sany).name) ?? ""
-  try visit(rootName, rootSource)
+  let rootModule = try? parse(rootSource, .sany)
+  let rootName = rootModule?.name ?? ""
+  try visit(rootName, rootSource, parsed: rootModule)
   return order.compactMap { sources[$0] }
 }
 
