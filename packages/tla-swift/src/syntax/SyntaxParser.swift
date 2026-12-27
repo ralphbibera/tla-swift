@@ -331,9 +331,9 @@ private final class SyntaxParserTable: SyntaxPositionTable {
 }
 
 final class SyntaxParser {
+  let pragmas: Pragmas?
   private let source: String
   private let mode: SyntaxParseMode
-  private let pragmas: Pragmas?
   private let tokens: [SyntaxToken]
   private var cursor = 0
   private var offsideColumns: [Int] = []
@@ -357,13 +357,14 @@ final class SyntaxParser {
     self.source = source
     self.mode = mode
     self.pragmas = pragmas
-    let raw = try sourceTokens ?? tokenizeSyntax(source, isTlapm: mode == .tlapm)
-    tokens = raw.map(readAtAsIdentifier)
+    let isTlapmMode = mode == .tlapm
+    let raw = try sourceTokens ?? tokenizeSyntax(source, isTlapm: isTlapmMode)
+    tokens = isTlapmMode ? raw : raw.map(readAtAsIdentifier)
     table = SyntaxParserTable(count: tokens.count)
     for index in 0..<tokens.count {
       let token = tokens[index]
       table.lines[index] = Int32(token.line)
-      table.columns[index] = Int32(token.column)
+      table.columns[index] = Int32(mode == .tlapm && token.kind == .string ? token.endColumn : token.column)
       table.endColumns[index] = Int32(token.endColumn)
     }
     tokenRanges = [SyntaxTokenRange?](repeating: nil, count: tokens.count)
@@ -448,20 +449,45 @@ final class SyntaxParser {
   }
 
   private func createError(_ message: String, _ token: SyntaxToken? = nil,
-    _ unexpected: SyntaxToken? = nil) -> SyntaxParseError {
+    _ unexpected: SyntaxToken? = nil
+  ) -> SyntaxParseError {
     let pointToken = token ?? peekRaw()
     let isEnd = didReachTab || (pointToken.line == endToken.line
       && pointToken.column == endToken.column)
-    _ = unexpected
+    var reason = message
+    var line = pointToken.line
+    var column = pointToken.column
+    if isTlapm {
+      if let unexpected { reason = "Unexpected \(syntaxGetTlapmName(unexpected))" }
+      if let restoreToken {
+        line = restoreToken.line
+        column = restoreToken.endColumn + 1
+      } else if let unexpected {
+        let position = getPreviousEnd(SyntaxPoint(line: unexpected.line, column: unexpected.column))
+        line = position.line
+        column = position.column
+      }
+    }
     let error = SyntaxParseError(
-      "\(message) at line \(pointToken.line), column \(pointToken.column)",
-      reason: message, line: pointToken.line, column: pointToken.column, isEnd: isEnd)
+      "\(reason) at line \(line), column \(column)",
+      reason: reason, line: line, column: column, isEnd: isEnd)
     recoverableError = error
     return error
   }
 
   private func syntaxGetTlapmName(_ token: SyntaxToken) -> String {
-    token.kind == .end ? "EOF" : "\"\(token.text)\""
+    if token.kind == .end { return "EOF" }
+    if token.kind == .string { return "\"\(token.text)\"" }
+    if token.text.range(of: "^-{4,}$", options: .regularExpression) != nil { return "----" }
+    if token.text.range(of: "^={4,}$", options: .regularExpression) != nil { return "====" }
+    let spelling = token.spelling ?? token.text
+    if token.kind == .operatorToken || token.kind == .number || token.kind == .decimal
+      || token.kind == .step || token.kind == .separator || token.kind == .moduleEnd
+    {
+      return spelling
+    }
+    if token.kind == .keyword { return "keyword \(token.text)" }
+    return token.kind == .identifier ? "identifier \(token.text)" : "operator \(spelling)"
   }
 
   private func createUnexpected(_ message: String, _ token: SyntaxToken? = nil) -> SyntaxParseError {
@@ -1857,7 +1883,7 @@ final class SyntaxParser {
     let facts = isFactAhead() ? try parseSeparated(parseFact) : []
     let isDef = accept("DEF") || accept("DEFS")
     if facts.isEmpty && !isDef {
-      throw createError("Unexpected \(peek().text)")
+      throw createUnexpected("Expected a fact")
     }
     if isDef {
       let parsed = try parseDefs()

@@ -240,9 +240,7 @@ private func parseObligationSource(
   _ source: String, _ pragmas: Pragmas, _ isMain: Bool
 ) throws -> SyntaxModule {
   _ = isMain
-  let module = try parseModule(source)
-  attachObligationPragmas(module, source, pragmas)
-  return module
+  return try parse(source, .tlapm, pragmas: pragmas)
 }
 
 private func createPrinted(
