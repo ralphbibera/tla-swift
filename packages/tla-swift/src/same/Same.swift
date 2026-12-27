@@ -288,6 +288,12 @@ public enum SameCommand {
       case .methodCall(let base, _, let arguments):
         expression(base)
         for argument in arguments { expression(argument.value) }
+      case .closure(_, let body):
+        expression(body)
+      case .collectionClosure(_, let base, let initial, _, _, let body):
+        expression(base)
+        if let initial { expression(initial) }
+        expression(body)
       case .subscriptAccess(let base, let index):
         expression(base)
         expression(index)

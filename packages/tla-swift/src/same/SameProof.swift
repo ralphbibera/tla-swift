@@ -477,6 +477,10 @@ private struct SameProofEngine {
         return try arrayContains(receiver, needle)
       }
       throw SameProofRefusal("it doesn't model the method call \(name)")
+    case .closure:
+      throw SameProofRefusal("it doesn't model closures")
+    case .collectionClosure:
+      throw SameProofRefusal("it doesn't model closure methods")
     case .subscriptAccess(let base, let index):
       let receiver = try evaluate(
         base, environment: environment, program: program, stack: stack)
