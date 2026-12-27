@@ -216,3 +216,17 @@ extension StreamedElementsTests {
     }
   }
 }
+
+extension StreamedElementsTests {
+  func testIntervalIsSizedOnlyWhenItIsUsed() {
+    let result = runSpec("ASSUME ~(0..2147483647)")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Attempted to apply the operator ~ to a non-boolean"), result.output)
+  }
+
+  func testFunctionConstructorSortsKeysCollectedFromAUnion() {
+    let result = runSpec(
+      "ASSUME PrintT([b \\in ({3} \\cup {1}) |-> 1]) # 0")
+    XCTAssertTrue(result.output.contains("(1 :> 1 @@ 3 :> 1)"), result.output)
+  }
+}

@@ -317,6 +317,7 @@ enum StreamedElements {
     _ value: Value, bounded: Bool, _ visit: (Value) throws -> Bool
   ) throws -> Bool {
     if case .interval(let interval) = value {
+      _ = try interval.size()
       guard interval.low <= interval.high else { return false }
       for number in interval.low...interval.high {
         if try visit(.integer(number)) { return true }
@@ -427,6 +428,11 @@ enum StreamedElements {
         throw EvaluationError(
           "Attempted to enumerate the nonenumerable set:\nUNION(\(try union.base.checkedPrinted()))")
       }
+      if case .set(let base) = union.base {
+        try normalize(base)
+        if let first = base.elements.first { return try openOperandStream(first, isEager) }
+        return nil
+      }
       return nil
     case .powerset(let set):
       if set.cache == nil && isEager { try openCombinedStream(value) }
@@ -532,7 +538,9 @@ enum StreamedElements {
     case .set(let set):
       try normalize(set)
       return ListStream(set.elements)
-    case .interval(let interval): return IntervalStream(interval)
+    case .interval(let interval):
+      _ = try interval.size()
+      return IntervalStream(interval)
     case .filtered(let set):
       if let cache = set.cache { return ListStream(cache.elements) }
       guard set.base.isEnumerable else {
@@ -662,6 +670,7 @@ enum StreamedElements {
       }
       return false
     case .interval(let interval):
+      _ = try interval.size()
       guard interval.low <= interval.high else { return false }
       for number in interval.low...interval.high {
         if try visit(.integer(number)) { return true }

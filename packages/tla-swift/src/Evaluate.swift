@@ -824,7 +824,8 @@ final class Evaluator {
           domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
       }
       domains.append(domain)
-      if case .interval = domain {
+      if case .interval(let interval) = domain {
+        _ = try interval.size()
         elementLists.append(nil)
       } else if StreamedElements.isLazyBound(domain) {
         elementLists.append(nil)
