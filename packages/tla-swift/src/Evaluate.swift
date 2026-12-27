@@ -1084,6 +1084,7 @@ final class Evaluator {
       let boundSymbols = Set(expression.bounds.flatMap { $0.symbols })
       if !referencesAnySymbol(arguments[0], boundSymbols) {
         var hasEmpty = false
+        var hasLargeInterval = false
         for bound in expression.bounds {
           let domain = try evaluate(bound.domain!, context, state, next, control)
           guard domain.isEnumerable else {
@@ -1093,15 +1094,22 @@ final class Evaluator {
           if case .interval(let interval) = domain {
             _ = try interval.size()
             if interval.low > interval.high { hasEmpty = true }
+            if interval.low <= interval.high,
+              Int64(interval.high) - Int64(interval.low) + 1 > 64
+            {
+              hasLargeInterval = true
+            }
           } else if try domain.isEmptySet() {
             hasEmpty = true
           }
         }
-        if hasEmpty { return .bool(!isExists) }
-        let isTrue = try evaluateBoolean(arguments[0], context, state, next, control) { _ in
-          EvaluationError(Code.expectedValue, ["boolean", expression.booleanErrorMessageDescription])
+        if hasLargeInterval {
+          if hasEmpty { return .bool(!isExists) }
+          let isTrue = try evaluateBoolean(arguments[0], context, state, next, control) { _ in
+            EvaluationError(Code.expectedValue, ["boolean", expression.booleanErrorMessageDescription])
+          }
+          return .bool(isTrue)
         }
-        return .bool(isTrue)
       }
       let description = expression.booleanErrorMessageDescription
       let isExhausted = try forEachContext(expression, context, state, next, control) {

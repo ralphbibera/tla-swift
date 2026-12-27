@@ -279,3 +279,11 @@ extension StreamedElementsTests {
     XCTAssertEqual(result.code, 0, result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testUniformQuantifierChecksTupleBindersOnSmallSets() {
+    let result = runSpec("ASSUME \\A <<a, b>> \\in {1} : TRUE")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Argument mismatch in operator application"), result.output)
+  }
+}
