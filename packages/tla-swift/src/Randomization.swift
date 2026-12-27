@@ -294,25 +294,47 @@ final class Randomization: @unchecked Sendable {
   ) throws -> Value {
     let picks = try countArgument(count, "first", "RandomSubset")
     try requireFiniteEnumerable(set, "second", "RandomSubset", "a finite set")
-    guard let enumerated = try set.toEnumeratedSet() else {
-      throw EvaluationError.module(
-        Code.moduleArgumentError, "second", "RandomSubset", "a finite set", set.printed)
-    }
-    try enumerated.normalize()
-    let elements = enumerated.elements
-    let size = elements.count
+    let size = try set.cardinality64()
     guard size > 0 else { return .set(EnumeratedSet([], isNormalized: true)) }
-
-    let parameters = subsetParameters(size)
-    var index = Int64(random.nextInt(size))
-    let increment = Int64(random.nextPrime())
+    var indices: [Int64] = []
+    indices.reserveCapacity(picks)
+    if size <= Int64(Int32.max) {
+      let intSize = Int(size)
+      let parameters = subsetParameters(intSize)
+      var index = Int64(random.nextInt(intSize))
+      let increment = Int64(random.nextPrime())
+      for _ in 0..<picks {
+        repeat {
+          index = (parameters.multiplier * index + increment) % parameters.modulus
+        } while index >= size
+        indices.append(index)
+      }
+    } else {
+      let modulus = UInt64(size)
+      func mulMod(_ left: UInt64, _ right: UInt64) -> UInt64 {
+        var result: UInt64 = 0
+        var addend = left % modulus
+        var multiplier = right
+        while multiplier > 0 {
+          if multiplier & 1 == 1 {
+            result = (result + addend) % modulus
+          }
+          addend = (addend + addend) % modulus
+          multiplier >>= 1
+        }
+        return result
+      }
+      let signed = random.nextLong()
+      let offset = signed.magnitude % modulus
+      let stride = (UInt64.max - 24) % modulus
+      for position in 0..<UInt64(picks) {
+        indices.append(Int64((mulMod(stride, position) + offset) % modulus))
+      }
+    }
     var result: [Value] = []
     result.reserveCapacity(picks)
-    for _ in 0..<picks {
-      repeat {
-        index = (parameters.multiplier * index + increment) % parameters.modulus
-      } while index >= Int64(size)
-      result.append(elements[Int(index)])
+    for index in indices {
+      result.append(try set.indexedElement(at: index))
     }
     return .set(EnumeratedSet(result, isNormalized: false))
   }

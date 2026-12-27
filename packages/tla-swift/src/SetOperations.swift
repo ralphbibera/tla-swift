@@ -494,6 +494,138 @@ extension Value {
     }
   }
 
+  func cardinality64() throws -> Int64 {
+    switch self {
+    case .interval(let interval):
+      guard interval.low <= interval.high else { return 0 }
+      return Int64(interval.high) - Int64(interval.low) + 1
+    case .set(let set):
+      try set.normalize()
+      return Int64(set.elements.count)
+    case .tupleSet(let set):
+      var total: Int64 = 1
+      for base in set.sets {
+        let size = try base.cardinality64()
+        let (product, overflow) = total.multipliedReportingOverflow(by: size)
+        guard !overflow else { throw EvaluationError("Overflow when computing the number of elements in \(self)") }
+        total = product
+      }
+      return total
+    case .recordSet(let set):
+      var total: Int64 = 1
+      for base in set.values {
+        let size = try base.cardinality64()
+        let (product, overflow) = total.multipliedReportingOverflow(by: size)
+        guard !overflow else { throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(self)"]) }
+        total = product
+      }
+      return total
+    case .functionSet(let set):
+      let domainSize = try set.domain.cardinality64()
+      let rangeSize = try set.range.cardinality64()
+      var total: Int64 = 1
+      var exponent = domainSize
+      while exponent > 0 {
+        let (product, overflow) = total.multipliedReportingOverflow(by: rangeSize)
+        guard !overflow else { throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(self)"]) }
+        total = product
+        exponent -= 1
+      }
+      return total
+    default:
+      return Int64(try size())
+    }
+  }
+
+  func indexedElement(at index: Int64) throws -> Value {
+    guard index >= 0 else { throw EvaluationError("Index \(index) out of bounds") }
+    switch self {
+    case .interval(let interval):
+      let offset = Int64(interval.low) + index
+      guard offset <= Int64(interval.high) else {
+        throw EvaluationError("Index \(index) out of bounds for interval \(interval.low)..\(interval.high)")
+      }
+      return .integer(Int32(offset))
+    case .set(let set):
+      try set.normalize()
+      guard index < Int64(set.elements.count) else {
+        throw EvaluationError("Index \(index) out of bounds for length \(set.elements.count)")
+      }
+      return set.elements[Int(index)]
+    case .tupleSet(let set):
+      let sizes = try set.sets.map { try $0.cardinality64() }
+      var remaining = index
+      guard sizes.allSatisfy({ $0 > 0 }) else {
+        throw EvaluationError("Index \(index) out of bounds for length 0")
+      }
+      var values = Array(repeating: Value.emptyTuple, count: sizes.count)
+      for position in stride(from: sizes.count - 1, through: 0, by: -1) {
+        let size = sizes[position]
+        values[position] = try set.sets[position].indexedElement(at: remaining % size)
+        remaining /= size
+      }
+      guard remaining == 0 else { throw EvaluationError("Index \(index) out of bounds") }
+      return .tuple(TupleValue(values))
+    case .recordSet(let set):
+      let sizes = try set.values.map { try $0.cardinality64() }
+      var remaining = index
+      guard sizes.allSatisfy({ $0 > 0 }) else {
+        throw EvaluationError("Index \(index) out of bounds for length 0")
+      }
+      var values = Array(repeating: Value.emptyTuple, count: sizes.count)
+      for position in stride(from: sizes.count - 1, through: 0, by: -1) {
+        let size = sizes[position]
+        values[position] = try set.values[position].indexedElement(at: remaining % size)
+        remaining /= size
+      }
+      guard remaining == 0 else { throw EvaluationError("Index \(index) out of bounds") }
+      return .record(RecordValue(names: set.names, values: values, isNormalized: false))
+    case .functionSet(let set):
+      let domain: (interval: Interval?, elements: [Value])
+      if case .interval(let interval) = set.domain {
+        domain = (interval, [])
+      } else {
+        guard let elements = try set.domain.toEnumeratedSet() else {
+          throw EvaluationError("Attempted to enumerate a set of the form [D -> R], but D cannot be enumerated.")
+        }
+        try elements.normalize()
+        domain = (nil, elements.elements)
+      }
+      let domainCount = domain.interval.map { Int64($0.high) - Int64($0.low) + 1 } ?? Int64(domain.elements.count)
+      guard domainCount > 0 else {
+        guard index == 0 else { throw EvaluationError("Index \(index) out of bounds") }
+        if let interval = domain.interval {
+          return .function(FunctionValue(interval: interval, values: []))
+        }
+        return .function(FunctionValue(domain: domain.elements, values: [], isNormalized: true))
+      }
+      guard let rangeSet = try set.range.toEnumeratedSet() else {
+        throw EvaluationError("Attempted to enumerate a set of the form [D -> R], but R cannot be enumerated.")
+      }
+      try rangeSet.normalize()
+      let range = rangeSet.elements
+      guard !range.isEmpty else { throw EvaluationError("Index \(index) out of bounds") }
+      let rangeSize = Int64(range.count)
+      var remaining = index
+      var values = Array(repeating: Value.emptyTuple, count: Int(domainCount))
+      for position in stride(from: Int(domainCount) - 1, through: 0, by: -1) {
+        values[position] = range[Int(remaining % rangeSize)]
+        remaining /= rangeSize
+      }
+      guard remaining == 0 else { throw EvaluationError("Index \(index) out of bounds") }
+      if let interval = domain.interval {
+        return .function(FunctionValue(interval: interval, values: values))
+      }
+      return .function(FunctionValue(domain: domain.elements, values: values, isNormalized: true))
+    default:
+      let elements = try enumerate()
+      guard index < Int64(elements.count) else {
+        throw EvaluationError("Index \(index) out of bounds for length \(elements.count)")
+      }
+      return elements[Int(index)]
+    }
+  }
+
   func isFinite() throws -> Bool {
     func isProductFinite(_ sets: [Value]) throws -> Bool {
       var areAllFinite = true
