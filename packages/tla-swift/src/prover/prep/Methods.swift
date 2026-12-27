@@ -182,6 +182,12 @@ func parseOcamlInt(_ text: String) -> Int? {
   return isNegative ? -Int(magnitude) : Int(magnitude)
 }
 
+private func getStringArgumentLocus(_ locus: Locus?) -> Locus? {
+  guard var adjusted = locus else { return nil }
+  adjusted.startColumn = max(adjusted.startColumn, adjusted.endColumn - 1)
+  return adjusted
+}
+
 private func getRlimit(_ budget: String, _ locus: Locus?) throws -> Int {
   let body = String(budget.dropFirst())
   let count = parseOcamlFloat(body)
@@ -218,7 +224,7 @@ private func computeMethod(
       if let argument {
         switch argument.kind {
         case .string(let value):
-          limits.rlimit = try getRlimit(value, argument.location)
+          limits.rlimit = try getRlimit(value, getStringArgumentLocus(argument.location))
         case .num(let integer, let fraction):
           limits.timeout = Double("\(integer).\(fraction)")
         default:

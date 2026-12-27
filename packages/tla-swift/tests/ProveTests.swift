@@ -50,6 +50,30 @@ final class ProveTests: XCTestCase {
     XCTAssertEqual(reports[0].attempts.first?.isProved, false)
   }
 
+  func testTlapsPragmasBecomeBpragmas() throws {
+    let source = """
+      ---- MODULE Probe ----
+      EXTENDS TLAPS
+      THEOREM TRUE
+        OBVIOUS
+      ====
+      """
+    let results = getObligations(
+      [ObligationInput(file: "Probe.tla", source: source)],
+      { name in TLAPM_LIBRARY[name].map { ObligationInput(file: "\(name).tla", source: $0) } })
+    let printed = try XCTUnwrap(results.first?.obligations.first)
+    var pragmaNames: [String] = []
+    for item in printed.sequent.context {
+      if case .defn(let definition, _, _, _, _) = item.kind,
+        case .bpragma(let name, _, _) = definition.kind
+      {
+        pragmaNames.append(name)
+      }
+    }
+    XCTAssertTrue(pragmaNames.contains("SimpleArithmetic"), "\(pragmaNames)")
+    XCTAssertTrue(pragmaNames.contains("Zenon"), "\(pragmaNames)")
+  }
+
   func testUnreadableSolverAnswerEndsFailed() async throws {
     let input = try obligation(prover: "smt", timeLimitMs: 1000)
     let reports = try await proveObligations(
