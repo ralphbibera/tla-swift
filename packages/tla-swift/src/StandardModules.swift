@@ -990,9 +990,9 @@ extension Value {
       }
     case .recordSet(let set):
       for value in set.values {
-        if try value.isEmptySet() { return }
+        if value.isEnumerable, try value.isEmptySet() { return }
         try value.forceForFormatting()
-        guard value.isEnumerable else {
+        if case .infinite = value {
           throw EvaluationError(
             "Attempted to compute the number of elements in the overridden value \(value.description).")
         }
@@ -1006,9 +1006,9 @@ extension Value {
       }
     case .tupleSet(let set):
       for base in set.sets {
-        if try base.isEmptySet() { return }
+        if base.isEnumerable, try base.isEmptySet() { return }
         try base.forceForFormatting()
-        guard base.isEnumerable else {
+        if case .infinite = base {
           throw EvaluationError(
             "Attempted to compute the number of elements in the overridden value \(base.description).")
         }
