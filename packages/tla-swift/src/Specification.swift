@@ -363,7 +363,32 @@ final class Specification {
       func include(_ part: Expression, _ context: Context?) {
         level = max(level, visit(part, context, overrides: overrides))
       }
-      for argument in expression.arguments { include(argument, context) }
+      var skippedArguments = Set<Int>()
+      if let symbol = expression.symbol,
+        case .symbol(let found) = evaluator.lookup(symbol, context),
+        let definition = found.definition, definition.builtin == nil
+      {
+        func references(_ parameter: Symbol, _ expression: Expression) -> Bool {
+          if expression.symbol === parameter { return true }
+          if expression.arguments.contains(where: { references(parameter, $0) }) { return true }
+          if expression.bounds.contains(where: {
+            $0.domain.map { references(parameter, $0) } ?? false
+          }) { return true }
+          if let other = expression.other, references(parameter, other) { return true }
+          if expression.updates.contains(where: { update in
+            update.path.contains(where: { references(parameter, $0) })
+              || references(parameter, update.value)
+          }) { return true }
+          return false
+        }
+        for (index, parameter) in definition.parameters.enumerated()
+        where index < expression.arguments.count {
+          if !references(parameter, definition.body) { skippedArguments.insert(index) }
+        }
+      }
+      for (index, argument) in expression.arguments.enumerated() where !skippedArguments.contains(index) {
+        include(argument, context)
+      }
       if expression.operation == .letIn {
         for symbol in expression.definedSymbols {
           if let body = symbol.definition?.body { include(body, context) }
