@@ -1092,7 +1092,6 @@ extension Value {
   private func forEachSubset(_ set: Powerset, _ body: (Value) throws -> Bool) throws -> Bool {
     let count = try set.base.size()
     if count == 0 { return try body(.emptySet) }
-    if count >= 31 || (1 << count) > SetBound.maximum { throw EvaluationError(SetBound.message) }
     guard let base = try set.base.toEnumeratedSet() else {
       throw EvaluationError(
         "Attempted to compute the value of an expression of form\nSUBSET S, but S is a non-enumerable value:\n\(try set.base.checkedPrinted())"
@@ -1117,6 +1116,7 @@ extension Value {
   private static func checkProductBound(_ sets: [Value]) throws {
     var total = 1
     for set in sets {
+      guard set.isEnumerable else { continue }
       let size = try set.size()
       if size == 0 { return }
       if total > SetBound.maximum / size { throw EvaluationError(SetBound.message) }
