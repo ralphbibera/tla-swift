@@ -967,6 +967,26 @@ final class Evaluator {
     return expression.substitutions.contains { referencesAnySymbol($0.expression, symbols) }
   }
 
+  private func callsRuntimeModule(_ expression: Expression, _ visited: inout Set<Symbol>) -> Bool {
+    if let symbol = expression.symbol, let definition = symbol.definition {
+      if definition.module == "TLC" || definition.module == "TLCExt" { return true }
+      if !visited.contains(symbol) {
+        visited.insert(symbol)
+        if callsRuntimeModule(definition.body, &visited) { return true }
+      }
+    }
+    if expression.arguments.contains(where: { callsRuntimeModule($0, &visited) }) { return true }
+    if expression.bounds.contains(where: {
+      $0.domain.map { callsRuntimeModule($0, &visited) } ?? false
+    }) { return true }
+    if let other = expression.other, callsRuntimeModule(other, &visited) { return true }
+    if expression.updates.contains(where: {
+      $0.path.contains { callsRuntimeModule($0, &visited) }
+        || callsRuntimeModule($0.value, &visited)
+    }) { return true }
+    return expression.substitutions.contains { callsRuntimeModule($0.expression, &visited) }
+  }
+
   private func shouldAnalyzeBound(_ domain: Value) -> Bool {
     switch domain {
     case .set(let set): return set.elements.count > 64
@@ -1108,6 +1128,7 @@ final class Evaluator {
     case .boundedExists, .boundedForall:
       let isExists = expression.operation == .boundedExists
       let boundSymbols = Set(expression.bounds.flatMap { $0.symbols })
+      var runtimeVisited = Set<Symbol>()
       var evaluatedDomains: [Value] = []
       evaluatedDomains.reserveCapacity(expression.bounds.count)
       for bound in expression.bounds {
@@ -1118,7 +1139,9 @@ final class Evaluator {
         }
         evaluatedDomains.append(domain)
       }
-      if !referencesAnySymbol(arguments[0], boundSymbols) {
+      if !referencesAnySymbol(arguments[0], boundSymbols),
+        !callsRuntimeModule(arguments[0], &runtimeVisited)
+      {
         var hasEmpty = false
         var hasLargeInterval = false
         for domain in evaluatedDomains {
@@ -1251,7 +1274,9 @@ final class Evaluator {
     case .functionApply:
       let targetControl =
         arguments[0].operation == .record ? control : control.union(.keepsLazy)
-      let function = try evaluate(arguments[0], context, state, next, targetControl)
+      let function = try nest(arguments[0].location) {
+        try evaluate(arguments[0], context, state, next, targetControl)
+      }
       guard function.isFunctionLike else {
         throw EvaluationError(
           "A non-function (\(function.kindDescription)) was applied as a function.\n\(location)")
@@ -1260,10 +1285,12 @@ final class Evaluator {
         return try function.apply(try value(1), control: control)
       } catch var error as EvaluationError {
         if control.contains(.keepsLazy)
-          && error.message.contains("which is not in its domain.")
+          && error.message.contains("which is not in its domain."),
+          !error.message.contains("\nwhich is not in its domain.")
         {
+          let trimmed = error.message.trimmingCharacters(in: .newlines)
           throw EvaluationError(
-            error.message + "\n\(arguments[0].location.description)")
+            trimmed + "\n" + arguments[0].location.description)
         }
         if error.isFingerprint {
           if arguments[1].operation == .numeral
@@ -1291,7 +1318,7 @@ final class Evaluator {
       let lambda = LambdaFunction(
         bounds: expression.bounds, domains: domains,
         closure: Closure(self, arguments[0], context, state, next, control),
-        location: expression.location)
+        location: expression.operation == .recursiveFunction ? nil : expression.location)
       if expression.operation == .recursiveFunction {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)
@@ -1505,11 +1532,19 @@ final class Evaluator {
         return .bool(expression.operation == .equal ? isEqual : !isEqual)
       } catch let error as EvaluationError where !error.isFromModule {
         if error.isFingerprint {
+          var result: EvaluationError
           if error.fromSetNormalization {
-            throw error.prependingFingerprint(expression.arguments[0].location)
+            result = error.prependingFingerprint(expression.arguments[0].location)
+          } else {
+            result = error.fingerprintSources.isEmpty
+              ? error.fingerprinted([expression.arguments[0].location]) : error
           }
-          throw error.fingerprintSources.isEmpty
-            ? error.fingerprinted([expression.arguments[0].location]) : error
+          if let operand = expression.arguments.first, operand.operation == .bigUnion,
+            let base = operand.arguments.first
+          {
+            result = result.fingerprinted([base.location])
+          }
+          throw result
         }
         let leftIsTupleOrRecord: Bool = {
           if case .record = left { return true }

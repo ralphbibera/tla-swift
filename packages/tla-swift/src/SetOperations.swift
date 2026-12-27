@@ -453,9 +453,12 @@ final class InfiniteSet {
       }
     }
     if case .model = other { return 1 }
-    throw EvaluationError(
+    var error = EvaluationError(
       "Attempted to compare overridden value \(Value.infinite(self).printed) with non-overridden value:\n\(try other.checkedPrinted())"
     )
+    error.isOverriddenCompare = true
+    error = error.fingerprinted()
+    throw error
   }
 }
 
@@ -1045,7 +1048,8 @@ extension Value {
           "Attempted to enumerate the nonenumerable set:\nUNION(\(try set.base.checkedPrinted()))")
       }
       var isFirst = true
-      return try set.base.forEachElement { member in
+      var collected: [Value] = []
+      try set.base.forEachElement { member in
         guard member.isEnumerable else {
           throw EvaluationError(
             isFirst
@@ -1054,8 +1058,15 @@ extension Value {
           )
         }
         isFirst = false
-        return try member.forEachElement(body)
+        return try member.forEachElement { element in
+          collected.append(element)
+          return true
+        }
       }
+      let merged = EnumeratedSet(try EnumeratedSet.sort(collected), isNormalized: true)
+      set.cache = merged
+      for element in merged.elements where try !body(element) { return false }
+      return true
     default: return true
     }
   }

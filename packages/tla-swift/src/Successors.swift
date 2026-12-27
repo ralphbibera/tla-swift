@@ -536,6 +536,7 @@ private final class Solver {
           if let location = lambda.location { evaluator.removeTrace(location) }
           let message = error.message.replacingOccurrences(
             of: "\nwhich is not in its domain.", with: "which is not in its domain.")
+            .trimmingCharacters(in: .newlines)
           throw EvaluationError(
             message + "\n\(formula.arguments[0].location.description)")
         }

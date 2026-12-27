@@ -43,6 +43,7 @@ extension Value {
       var error = EvaluationError(
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
       error.isOverriddenCompare = true
+      error = error.fingerprinted()
       throw error
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }
@@ -264,6 +265,7 @@ extension Value {
       var error = EvaluationError(
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")
       error.isOverriddenCompare = true
+      error = error.fingerprinted()
       throw error
     case (_, .model(let model)):
       if case .lambda = self { _ = try toFunction() }

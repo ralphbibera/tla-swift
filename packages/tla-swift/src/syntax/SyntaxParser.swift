@@ -2302,8 +2302,8 @@ final class SyntaxParser {
   }
 
   private func parseNewSymbol() throws -> SyntaxNewSymbol {
-    let isNew = accept("NEW")
     let start = cursor
+    let isNew = accept("NEW")
     let location = getLocation(peek())
     let level = peek().kind == .keyword ? syntaxNewSymbolLevels[peek().text] : nil
     if !isNew && level == nil {

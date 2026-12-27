@@ -2402,6 +2402,7 @@ final class Checker {
     replayCoverage(steps)
     lastTrace = steps
     syncOutcome()
+    replayInitial()
     reporter.error(Code.behaviorUpToThisPoint)
     var previousFields: [(String, Value)]?
     var previousState: State?
@@ -2453,8 +2454,8 @@ final class Checker {
         return
       }
     }
-    if steps.last?.0.isComplete != false { replayInitial() }
-    if coverage != nil {
+    if steps.last?.0.isComplete != false {
+      replayInitial()
       for number in steps.indices.dropFirst() {
         if let action = steps[number].1 {
           replayAction(action, from: steps[number - 1].0, to: steps[number].0)

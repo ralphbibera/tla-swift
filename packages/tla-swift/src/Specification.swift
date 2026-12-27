@@ -251,10 +251,10 @@ final class Specification {
     _ expression: Expression, _ visited: inout Set<Symbol>
   ) -> Bool {
     if let symbol = expression.symbol, let definition = symbol.definition {
-      if definition.module == "TLC" || definition.module == "TLCExt" {
-        if definition.builtin != nil, definition.name != "Print", definition.name != "PrintT" {
-          return true
-        }
+      if definition.module == "TLC" || definition.module == "TLCExt",
+        definition.name != "Print", definition.name != "PrintT"
+      {
+        return true
       }
       if !visited.contains(symbol) {
         visited.insert(symbol)
@@ -332,7 +332,9 @@ final class Specification {
       if let symbol = expression.symbol, let override = overrides[symbol] {
         return override
       }
-      if let name = expression.symbol?.name, name == "TLCGet" || name == "Trace" {
+      if let name = expression.symbol?.name,
+        name == "TLCGet" || name == "TLCSet" || name == "Trace"
+      {
         return .state
       }
       switch expression.operation {
