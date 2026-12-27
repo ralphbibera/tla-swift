@@ -738,6 +738,20 @@ final class Simulator {
         }
       }
     }
+    for state in initials {
+      for value in state.values {
+        do {
+          try value?.normalizeDeeply()
+        } catch {
+          return (
+            initials,
+            SimulationFailure(
+              code: Code.general, trace: [], parameters: nil, showsBehavior: false, fatal: true,
+              body: unexpectedExceptionBody(error, runtimeException: true))
+          )
+        }
+      }
+    }
     if initials.isEmpty && !generated.isEmpty && incomplete == nil {
       return (initials, nil)
     }

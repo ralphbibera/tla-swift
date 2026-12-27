@@ -327,6 +327,7 @@ final class DepthFirstChecker {
     try evaluator.forEachInitialState(
       specification.initial, variableCount: specification.module.variables.count
     ) { state in
+      if states.count == SetBound.value { throw TooManyPossibleStatesError() }
       states.append(state)
       return true
     }
@@ -535,6 +536,15 @@ final class DepthFirstChecker {
         var isInModel = false
         do {
           isInModel = try satisfiesConstraints(successor, from: state)
+          if isInModel {
+            for (_, possible) in specification.possibleChecks {
+              if specification.isStateLevel(possible) {
+                _ = try evaluator.withOwnTrace({ try holds(possible, successor) })
+              } else {
+                _ = try evaluator.withOwnTrace({ try holds(possible, state, successor) })
+              }
+            }
+          }
         } catch {
           throw failNextState(error, depth: depth, successor: nil, stopCode: Code.general)
         }

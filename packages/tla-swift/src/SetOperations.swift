@@ -1184,19 +1184,14 @@ extension Value {
     case .functionSet(let set):
       if let cache = set.cache { return cache }
       do {
-        return EnumeratedSet(
-          try enumerate(),
-          isNormalized: set.domain.hasNormalizedParts && set.range.hasNormalizedParts)
+        return EnumeratedSet(try enumerate(), isNormalized: false)
       } catch let error as EvaluationError where error.isFingerprint {
         throw error.prependingFingerprint(set.source)
       }
     case .recordSet(let set):
-      return try set.cache
-        ?? EnumeratedSet(
-          enumerate(), isNormalized: set.values.allSatisfy { $0.hasNormalizedParts })
+      return try set.cache ?? EnumeratedSet(enumerate(), isNormalized: false)
     case .tupleSet(let set):
-      return try set.cache
-        ?? EnumeratedSet(enumerate(), isNormalized: set.sets.allSatisfy { $0.hasNormalizedParts })
+      return try set.cache ?? EnumeratedSet(enumerate(), isNormalized: false)
     case .powerset(let set):
       if let cache = set.cache { return cache }
       _ = try size()

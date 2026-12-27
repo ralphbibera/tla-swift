@@ -504,6 +504,38 @@ final class Checker {
     session.specificationRecord = { [weak self] in self?.specificationValue() ?? .emptyTuple }
     session.checkDeadlock = options.checksDeadlock
     possibleCounts = [Int](repeating: 0, count: specification.possibleChecks.count)
+    func unstartedTLCSetKey(_ expression: Expression) -> String? {
+      if expression.operation == .apply, expression.symbol?.name == "TLCSet",
+        let argument = expression.arguments.first
+      {
+        if argument.operation == .numeral { return argument.text }
+        if argument.operation == .string { return "\"\(argument.text)\"" }
+      }
+      for argument in expression.arguments {
+        if let key = unstartedTLCSetKey(argument) { return key }
+      }
+      for bound in expression.bounds {
+        if let domain = bound.domain, let key = unstartedTLCSetKey(domain) { return key }
+      }
+      if let other = expression.other, let key = unstartedTLCSetKey(other) { return key }
+      for update in expression.updates {
+        for part in update.path {
+          if let key = unstartedTLCSetKey(part) { return key }
+        }
+        if let key = unstartedTLCSetKey(update.value) { return key }
+      }
+      return nil
+    }
+    for property in specification.impliedTemporals {
+      if let key = unstartedTLCSetKey(property.action.expression) {
+        reporter.error(
+          Code.general,
+          [
+            "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a tlc2.tool.EvalException\n: TLCSet can't set \(key) before model checking starts."
+          ])
+        return 255
+      }
+    }
     for tautology in specification.impliedTemporalFairnessTautologies() {
       EvaluationError.reporter.warn(
         Code.liveFormulaAndFairnessTautology,
