@@ -352,3 +352,61 @@ final class KnownFingerprintResults {
 func getKnownResults(_ table: FingerprintTable) -> KnownFingerprintResults {
   KnownFingerprintResults(table: table)
 }
+
+func loadTlapmFingerprintTable(_ path: String) throws -> FingerprintTable {
+  guard FileManager.default.fileExists(atPath: path) else {
+    throw TlaProofError("No fingerprints file at \(path)")
+  }
+  var table: FingerprintTable = [:]
+  try tlapmReadFingerprints(&table, path, false)
+  return table
+}
+
+func saveTlapmFingerprintTable(_ table: FingerprintTable, _ path: String) throws {
+  let encoded = writeMarshaled(.integer(TLAPM_CACHE_MAGIC_NUMBER))
+    + writeMarshaled(.block(tlapmEncodeTable(table)))
+  try Data(encoded).write(to: URL(fileURLWithPath: path), options: .atomic)
+}
+
+func eraseTlapmFingerprintBackend(_ path: String, _ backend: String) throws -> Int {
+  guard let field = TLAPM_PROVERS[backend]?.field else {
+    throw TlaProofError("Unknown backend \(backend)")
+  }
+  var table = try loadTlapmFingerprintTable(path)
+  var erased = 0
+  for (fingerprint, record) in table {
+    guard field < record.count else { continue }
+    if tlapmDecodeResult(backend, tlapmField(record[field], 0)) != nil {
+      erased += 1
+    }
+    var updated = record
+    updated[field] = .integer(0)
+    table[fingerprint] = updated
+  }
+  try saveTlapmFingerprintTable(table, path)
+  return erased
+}
+
+func formatTlapmFingerprints(_ path: String) throws -> String {
+  let table = try loadTlapmFingerprintTable(path)
+  let known = getKnownResults(table)
+  var lines: [String] = []
+  for fingerprint in known.results.keys.sorted() {
+    let attempts = known.results[fingerprint] ?? [:]
+    if attempts.isEmpty {
+      lines.append("\(fingerprint):")
+      continue
+    }
+    lines.append("\(fingerprint):")
+    for prover in TLAPM_STORED_PROVERS {
+      guard let attempt = attempts[prover] else { continue }
+      let status = isProvedAttempt(attempt) ? "proved" : "failed"
+      if let reason = getFailureReason(attempt) {
+        lines.append("  \(prover): \(status) (\(reason))")
+      } else {
+        lines.append("  \(prover): \(status)")
+      }
+    }
+  }
+  return lines.joined(separator: "\n")
+}

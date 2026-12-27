@@ -76,6 +76,8 @@ func inspectObligations(
   }
   var statuses: [Int] = []
   for report in reports {
+    _ = try loadTlapmModuleFingerprints(
+      options, moduleName: report.name, total: report.summary.total)
     if options.processing { continue }
     if options.has("--summary") {
       print(

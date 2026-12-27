@@ -1,7 +1,5 @@
 import Foundation
 
-private let proofVersion = "b91fb6c"
-
 func proofError(_ text: String) {
   FileHandle.standardError.write(Data((text + "\n").utf8))
 }
@@ -63,6 +61,7 @@ struct ProofArguments {
   var processing: Bool { !has("-N") && !has("--summary") }
   func has(_ name: String) -> Bool { flags[name] != nil }
   func value(_ name: String) -> String? { flags[name]?.first }
+  func values(_ name: String) -> [String]? { flags[name] }
   var workers: Int {
     max(1, value("--threads").flatMap(parseInteger) ?? ProcessInfo.processInfo.activeProcessorCount)
   }
@@ -79,7 +78,7 @@ struct ProofArguments {
         return usageError("unknown option '\(name)'")
       }
       if name == "--version" {
-        print(proofVersion)
+        print(TLAPM_VERSION)
         return 0
       }
       if !option.supported && unsupported == nil { unsupported = name }
@@ -177,12 +176,86 @@ private func runManager(_ executable: String, args: [String], toolbox: Bool) thr
   return Int(task.terminationStatus)
 }
 
+func tlapmCacheDirectory(_ options: ProofArguments) -> String {
+  options.value("--cache-dir") ?? ProcessInfo.processInfo.environment["TLAPM_CACHE_DIR"] ?? ".tlacache"
+}
+
+func tlapmFingerprintDirectory(_ options: ProofArguments, moduleName: String) -> String {
+  let base = options.value("--fpdir") ?? tlapmCacheDirectory(options)
+  return (base as NSString).appendingPathComponent(moduleName + ".tlaps")
+}
+
+@discardableResult
+func loadTlapmModuleFingerprints(
+  _ options: ProofArguments, moduleName: String, total: Int
+) throws -> FingerprintTable {
+  let directory = tlapmFingerprintDirectory(options, moduleName: moduleName)
+  let fingerprintsPath = (directory as NSString).appendingPathComponent("fingerprints")
+  try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+  if options.has("--cleanfp") && FileManager.default.fileExists(atPath: fingerprintsPath) {
+    try FileManager.default.removeItem(atPath: fingerprintsPath)
+    print("(* fingerprints file \(proofJSONString(fingerprintsPath)) removed *)")
+  }
+  let loadedPath = options.value("--usefp") ?? fingerprintsPath
+  var table: FingerprintTable = [:]
+  if !options.has("--cleanfp") && FileManager.default.fileExists(atPath: loadedPath) && total != 0 {
+    if options.has("--nofp") {
+      print(
+        "(* will not use fingerprints (because of option `--nofp`), but will now load fingerprints from the file `\(loadedPath)`, in order to overwrite with the new fingerprints, and then save the results at the end. *)"
+      )
+    } else {
+      print("(* loading fingerprints in \(proofJSONString(loadedPath)) *)")
+    }
+    if let problem = try loadFingerprints(&table, loadedPath, options.has("--safefp")) {
+      proofError(problem)
+    }
+  }
+  return table
+}
+
+private func proofJSONString(_ text: String) -> String {
+  var result = "\""
+  for character in text {
+    switch character {
+    case "\\": result += "\\\\"
+    case "\"": result += "\\\""
+    case "\n": result += "\\n"
+    case "\r": result += "\\r"
+    case "\t": result += "\\t"
+    default: result.append(character)
+    }
+  }
+  return result + "\""
+}
+
 public func runTlapm(_ args: [String]) -> Int {
   var options = ProofArguments()
   if let status = options.parse(args) { return status }
+  if let path = options.value("--printfp") {
+    do {
+      let text = try formatTlapmFingerprints(path)
+      if !text.isEmpty { print(text) }
+      return 0
+    } catch {
+      proofError("Error: \(error)")
+      return 3
+    }
+  }
+  if let erase = options.values("--erasefp") {
+    do {
+      let erased = try eraseTlapmFingerprintBackend(erase[0], erase[1])
+      print(
+        "(* erased \(erased) fingerprint result(s) of backend \(proofJSONString(erase[1])) from \(proofJSONString(erase[0])) *)"
+      )
+      if options.files.isEmpty { return 0 }
+    } catch {
+      proofError("Error: \(error)")
+      return 3
+    }
+  }
   let environment = ProofEnvironment()
   if options.has("--config") {
-    print(environment.configuration(options, version: proofVersion))
+    print(environment.configuration(options, version: TLAPM_VERSION))
     return 0
   }
   if options.files.isEmpty {
@@ -195,7 +268,7 @@ public func runTlapm(_ args: [String]) -> Int {
     date.dateFormat = "yyyy-MM-dd HH:mm:ss"
     let command = (["tla", "tlapm"] + args).map(quoteArgument).joined(separator: " ")
     let header =
-      "\n\\* TLAPM version \(proofVersion)\n\\* launched at \(date.string(from: Date())) with command line:\n\\* \(command)\n\n"
+      "\n\\* TLAPM version \(TLAPM_VERSION)\n\\* launched at \(date.string(from: Date())) with command line:\n\\* \(command)\n\n"
     FileHandle.standardOutput.write(Data(header.utf8))
   }
   if let swiftFile = options.files.first(where: { $0.hasSuffix(".swift") }) {
