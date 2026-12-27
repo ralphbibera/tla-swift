@@ -38,7 +38,9 @@ git -C "$repo" checkout -q -b main
 git -C "$repo" config user.name "Ralph Bibera"
 git -C "$repo" config user.email "git@ralphbibera.com"
 printf 'base\n' > "$repo/file.txt"
-git -C "$repo" add file.txt
+mkdir -p "$repo/scripts"
+printf 'exit 0\n' > "$repo/scripts/regression.sh"
+git -C "$repo" add file.txt scripts/regression.sh
 git -C "$repo" commit -q -m "chore: initial"
 git -C "$repo" push -q origin main
 git -C "$remote" symbolic-ref HEAD refs/heads/main
@@ -76,8 +78,16 @@ chmod +x "$hooks/pre-push"
 git -C "$repo" config core.hooksPath "$hooks"
 : > "$calls"
 
+stub="$tmp/bin"
+mkdir -p "$stub"
+cat > "$stub/swift" <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+chmod +x "$stub/swift"
+
 run_push() {
-  (cd "$repo" && env PUSH_CALLS="$calls" PUSH_OTHER="$other" "$@" sh "$source_root/scripts/push.sh") 2>&1
+  (cd "$repo" && env PATH="$stub:$PATH" PUSH_CALLS="$calls" PUSH_OTHER="$other" "$@" sh "$source_root/scripts/push.sh") 2>&1
 }
 
 resync() {
