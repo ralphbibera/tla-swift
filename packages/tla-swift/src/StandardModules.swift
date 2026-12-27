@@ -953,10 +953,8 @@ extension Value {
         }
       }
       guard lambda.domains.allSatisfy(\.isEnumerable) else { break }
-      do {
-        let function = try lambda.convert()
-        for value in function.values { try value.forceForFormatting() }
-      } catch is EvaluationError {}
+      let function = try lambda.convert()
+      for value in function.values { try value.forceForFormatting() }
     default: break
     }
   }

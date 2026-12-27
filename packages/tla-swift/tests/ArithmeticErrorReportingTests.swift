@@ -253,6 +253,15 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to check equality of string \"a\" with non-string:"), output)
   }
 
+  func testPrintTReportsFunctionDomainEnumerationError() {
+    let output = check(
+      "Integers, TLC",
+      "ASSUME PrintT([x \\in UNION {1 .. 7, Nat \\ {}} |-> 1]) = TRUE",
+      config: "", status: 10)
+    XCTAssertTrue(output.contains("PrintT"), output)
+    XCTAssertTrue(output.contains("Attempted to enumerate S \\ T when S:"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
