@@ -1285,7 +1285,17 @@ extension Value {
   }
 
   func subtract(_ other: Value) throws -> Value {
-    if isReducible && other.isReducible { return try reduce { try !other.setOperationContains($0) } }
+    let isLazySet: Bool
+    switch other {
+    case .filtered, .union, .intersection, .difference, .bigUnion, .functionSet, .recordSet,
+      .tupleSet, .powerset, .kSubset:
+      isLazySet = true
+    default:
+      isLazySet = false
+    }
+    if isReducible && (other.isReducible || !isLazySet) {
+      return try reduce { try !other.setOperationContains($0) }
+    }
     return .difference(PairSet(self, other))
   }
 

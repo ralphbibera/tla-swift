@@ -191,16 +191,7 @@ enum StandardModules {
       },
       "..": Entry(
         name: "DotDot", result: "impl.IntervalValue", parameters: ["IntValue", "IntValue"]
-      ) {
-        let low = Int32(integer($0[0]))
-        let high = Int32(integer($0[1]))
-        if low <= high, Int64(high) - Int64(low) + 1 > Int64(Int32.max) {
-          throw EvaluationError(
-            "Size of interval value exceeds the maximum representable size (32bits): \(low)..\(high)."
-          ).bypassingOverrideWrap()
-        }
-        return .interval(Interval(low, high))
-      },
+      ) { .interval(Interval(Int32(integer($0[0])), Int32(integer($0[1])))) },
       "<": comparison("LT", "<", <),
       "\\leq": comparison("LE", "<=", <=),
       ">": comparison("GT", ">", >),
@@ -711,7 +702,7 @@ enum StandardModules {
       for (index, function) in converted.enumerated() {
         guard let function else {
           switch arguments[index] {
-          case .set, .filtered, .union, .intersection, .difference, .bigUnion:
+          case .filtered, .intersection, .difference:
             do {
               try arguments[index].forceForFormatting()
             } catch let error as EvaluationError where error.bypassesOverrideWrap {
