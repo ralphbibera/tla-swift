@@ -19,6 +19,7 @@ final class PendingFormula {
 }
 
 final class SuccessorGenerator {
+  var random: Randomization.JavaRandom?
   var kept = 0
 }
 
@@ -296,13 +297,15 @@ private final class Solver {
     case .or, .disjunctionList:
       if generator != nil, arguments.count > 1 {
         let kept = generator!.kept
-        let indices = (0..<arguments.count).map { Value.integer(Int32($0)) }
-        let choice = try CheckSession.current.randomization.someRandomElement(
-          .set(EnumeratedSet(indices, isNormalized: true)))
-        let start: Int
-        if case .integer(let picked) = choice { start = Int(picked) } else { start = 0 }
-        for offset in 0..<arguments.count {
-          let argument = arguments[(start + offset) % arguments.count]
+        let order: [Int]
+        if var random = generator!.random {
+          order = Randomization.randomChoiceOrder(arguments.count, &random)
+          generator!.random = random
+        } else {
+          order = CheckSession.current.randomization.randomChoiceOrder(arguments.count)
+        }
+        for index in order {
+          let argument = arguments[index]
           if try !solve(argument, context, pending, conjunct: conjunct) { return false }
           if generator!.kept > kept { return false }
         }
@@ -617,11 +620,8 @@ private final class Solver {
     _ expression: Expression, _ context: Context?, _ pending: PendingFormula?
   ) throws -> Bool {
     try evaluator.nest(expression.location) {
-      let hasOperatorArguments =
-        expression.operation == .apply && !expression.arguments.isEmpty
-      if !hasOperatorArguments,
-        let variable = evaluator.findVariable(
-          expression, context, stopsAtBranch: mode == .enabled)
+      if let variable = evaluator.findVariable(
+        expression, context, stopsAtBranch: mode == .enabled)
       {
         let before =
           mode == .enabled ? try evaluate(expression, context) : current?[variable]

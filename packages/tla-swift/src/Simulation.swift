@@ -271,7 +271,9 @@ final class Simulator {
         }
         let checker = try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
         live = checker
-        reporter.report(Code.liveImplied, .none, [String(checker.solutions.count)])
+        if !checker.solutions.isEmpty {
+          reporter.report(Code.liveImplied, .none, [String(checker.solutions.count)])
+        }
       } catch let error as ConfigError {
         reporter.error(error.code, error.parameters)
         return SimulationResult(errorCode: error.code, statistics: statistics, trace: [])
@@ -360,6 +362,10 @@ final class Simulator {
         lastTrace = nodes
         recordTraceLength(length)
         if let code = checkLivenessTrace(nodes), code != 0 {
+          if code == Code.general {
+            return SimulationResult(
+              errorCode: code, statistics: statistics, trace: visibleTrace(nodes))
+          }
           reportProgress()
           reportSummary()
           reportProgress()
@@ -379,7 +385,9 @@ final class Simulator {
         }
       case .failure(let failure):
         lastTrace = failure.trace
-        if options.continuesAfterViolation && !failure.fatal {
+        if live != nil, failure.code != Code.temporalPropertyViolated {
+          if simulationFailure == nil { simulationFailure = failure }
+        } else if options.continuesAfterViolation && !failure.fatal {
           continuedFailures.append(failure)
         } else {
           simulationFailure = failure
@@ -469,9 +477,21 @@ final class Simulator {
       }
       previous = index
     }
-    guard let lasso = try? live.findViolation(
-      states: states, fingerprints: fingerprints, transitions: transitions, initial: [0])
-    else { return nil }
+    let lasso: LiveLasso?
+    do {
+      lasso = try live.findViolation(
+        states: states, fingerprints: fingerprints, transitions: transitions, initial: [0])
+    } catch {
+      let evaluation = error as? EvaluationError
+      let failure = SimulationFailure(
+        code: evaluation?.code ?? Code.general,
+        trace: nodes, parameters: evaluation?.parameters, showsBehavior: true, fatal: true,
+        body: evaluation == nil ? Self.describe(error) : nil)
+      _ = printFailure(failure)
+      reportProgress(number: 1)
+      return Code.general
+    }
+    guard let lasso else { return nil }
     let sequence = lasso.prefix + lasso.cycle
     let names = (try? live.getViolatedProperties(
       states: states, path: sequence, cycleStart: lasso.prefix.count)) ?? []
@@ -494,7 +514,7 @@ final class Simulator {
     reporter.error(Code.counterExample)
     for (offset, step) in witness.path.dropLast().enumerated() {
       let action = step.action ?? (offset == 0 ? nodes.first?.action : nil)
-      let label = action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+      let label = traceLabel(action, initial: offset == 0)
       reporter.report(
         Code.statePrint2, .state,
         [String(offset + 1), label, describe(states[step.state])])
@@ -852,6 +872,7 @@ final class Simulator {
       var candidates: [(state: State, deferred: ((State) throws -> Void)?)] = []
       var chosenAction: Action?
       let generator = options.mode == "generate" ? SuccessorGenerator() : nil
+      generator?.random = random
       for _ in 0..<actions.count {
         let action = actions[actionIndex]
         var produced: [(state: State, deferred: ((State) throws -> Void)?)] = []
@@ -961,6 +982,7 @@ final class Simulator {
                 error, runtimeException: options.mode == "generate"),
               skipsSummary: options.mode == "generate"))
         }
+        if let generator, let updated = generator.random { random = updated }
         if let failure { return .failure(failure) }
         CheckSession.current.currentAction = nil
         CheckSession.current.pendingDeferred = nil
@@ -1037,6 +1059,17 @@ final class Simulator {
     return simulationFailure(error, trace: trace)
   }
 
+  private func traceLabel(_ action: Action?, initial: Bool) -> String {
+    if initial, let action {
+      let label = action.label
+      if label.hasPrefix("Action ") {
+        return "<Initial predicate \(action.expression.location.description)>"
+      }
+      return "<\(label)>"
+    }
+    return action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+  }
+
   private func printFailure(_ failure: SimulationFailure) -> [SimulationStep] {
     if let body = failure.body {
       reporter.line(reporter.wrap(failure.code, .error, body))
@@ -1055,7 +1088,7 @@ final class Simulator {
       } else {
         reporter.error(Code.behaviorUpToThisPoint)
         for (number, step) in trace.enumerated() {
-          let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
+          let label = traceLabel(step.action, initial: number == 0)
           let text: String
           if options.diffTrace, number > 0 {
             text = describeChanges(from: trace[number - 1].state, to: step.state)

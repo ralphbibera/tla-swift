@@ -43,6 +43,7 @@ public struct CheckOptions {
   public var useView = false
   public var maxSetSize: Int32?
   public var workers = 1
+  public var clock: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
 
   public init() {}
 }
@@ -87,6 +88,10 @@ final class Checker {
   private let coverage: Coverage?
   private var checkSession: CheckSession
   private var coverageNodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
+  private let startedAt: Int
+  private var nextPeriodicAt: Int
+  private var lastLivenessStates = 0
+  private var livenessRuntimeRatio = 0.0
 
   init(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter,
@@ -98,6 +103,8 @@ final class Checker {
     evaluator = specification.evaluator
     self.options = options
     self.reporter = reporter
+    startedAt = options.clock()
+    nextPeriodicAt = startedAt + 3000
     checkSession.fingerprintState = { state in
       try specification.fingerprint(of: state, polynomialIndex: options.fingerprintPolynomial)
     }
@@ -422,6 +429,7 @@ final class Checker {
             outDegrees[seen.count - seenBefore, default: 0] += 1
             throw error
           }
+          try periodicWork(live)
           if let live, live.hasSafety, specification.temporals.isEmpty, specification.constraints.isEmpty, specification.actionConstraints.isEmpty {
             var chain: [Int] = []
             var current: Int? = index
@@ -498,6 +506,56 @@ final class Checker {
     }
     writeTraceSpecOutput()
     return result
+  }
+
+
+  private func periodicWork(_ live: Liveness?) throws {
+    let now = options.clock()
+    guard now >= nextPeriodicAt else { return }
+    let branches = newLiveChecker?.solutions.count ?? live?.branches ?? 0
+    let checkedAt = now
+    let periodicStateCount = max(entries.count, 1)
+    let grown = Double(periodicStateCount - lastLivenessStates) / Double(max(lastLivenessStates, 1)) > 0.1
+    let isPeriodic = live != nil && options.lnCheck.lowercased() == "default"
+    if isPeriodic, branches > 0, livenessRuntimeRatio <= 0.2,
+      grown || specification.periodic != nil
+    {
+      if livenessRuntimeRatio != 0.2, grown, let live {
+        let code = try checkLiveness(live)
+        if code != 0 { throw Stop(code: code) }
+        lastLivenessStates = periodicStateCount
+        let after = options.clock()
+        let delta = after - checkedAt
+        let total = after - startedAt - 60000 - delta
+        let livenessRuntime = max(Double(total) * livenessRuntimeRatio, 0)
+        livenessRuntimeRatio = Double(delta) + livenessRuntime > 0
+          ? (Double(delta) + livenessRuntime) / Double(total + 60000 + delta)
+          : 0
+      } else {
+        let total = now - startedAt - 60000
+        let livenessRuntime = max(Double(total) * livenessRuntimeRatio, 0)
+        livenessRuntimeRatio = livenessRuntime / Double(total + 60000)
+      }
+    } else {
+      let total = now - startedAt - 60000
+      let livenessRuntime = max(Double(total) * livenessRuntimeRatio, 0)
+      livenessRuntimeRatio = livenessRuntime / Double(total + 60000)
+    }
+    if let periodic = specification.periodic {
+      let state = State(count: specification.module.variables.count)
+      let value = try evaluator.evaluate(periodic.body, nil, state, nil, [])
+      if case .bool(let isTrue) = value, !isTrue {
+        throw Stop(code: Code.assumptionFalse)
+      }
+    }
+    let depth = max(level, 1)
+    reporter.report(
+      Code.progressStats, .none,
+      [
+        String(depth), String(generatedCount), String(seen.count),
+        String(max(entries.count - position, 0)),
+      ])
+    nextPeriodicAt = options.clock() + 60000
   }
 
   private func checkPossible() -> Int? {
@@ -2134,6 +2192,9 @@ public enum ModelChecker {
         let parts = target.split(separator: "!", maxSplits: 1).map(String.init)
         return parts.count == 2 ? (parts[0], parts[1]) : nil
       }
+      if options.isSimulation {
+        reporter.suppressedCodes.insert(Code.featureUnsupportedLivenessSymmetry)
+      }
       let specification = try Specification(
         module: module, config: config, runtimeInvariants: runtimeInvariants,
         postconditionOperators: postconditionOperators)
@@ -2164,9 +2225,24 @@ public enum ModelChecker {
         }
       }
       if let depth = options.depthFirstDepth {
-        let branches = specification.temporals.count + specification.impliedTemporals.count
+        let temporalProperties = (specification.temporals + specification.impliedTemporals).filter {
+          let operation = $0.action.expression.operation
+          return operation != .strongFairness && operation != .weakFairness
+        }
+        let branches = temporalProperties.count
         if branches > 0 {
-          reporter.report(Code.liveImplied, .none, [String(branches)])
+          let tautology = temporalProperties.contains { property in
+            let expression = property.action.expression
+            guard expression.operation == .implies, expression.arguments.count == 2 else {
+              return false
+            }
+            let consequent = expression.arguments[1]
+            return consequent.operation == .name
+              && (consequent.text == "TRUE" || consequent.parts.first?.name == "TRUE")
+          }
+          if !tautology {
+            reporter.report(Code.liveImplied, .none, [String(branches)])
+          }
           reporter.error(
             Code.general,
             [

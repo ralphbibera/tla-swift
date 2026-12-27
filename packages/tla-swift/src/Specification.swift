@@ -19,6 +19,7 @@ final class Specification {
   private(set) var constraints: [OperatorDefinition] = []
   private(set) var actionConstraints: [OperatorDefinition] = []
   private(set) var postconditions: [OperatorDefinition] = []
+  private(set) var periodic: OperatorDefinition?
   private(set) var rlReward: OperatorDefinition?
   private(set) var symmetry: SymmetryGroup?
   private(set) var view: OperatorDefinition?
@@ -423,6 +424,7 @@ final class Specification {
     if let name = config["_PERIODIC"] {
       let symbol = try requireNamed(name, "periodic")
       if symbol.arity > 0 { throw ConfigError(Code.configIdRequiresNoArg, "periodic", name) }
+      periodic = symbol.definition
     }
     if let name = config["_RL_REWARD"] {
       let symbol = try requireNamed(name, "rlreward")

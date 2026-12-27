@@ -290,6 +290,17 @@ final class Randomization: @unchecked Sendable {
   }
 
 
+  func randomChoiceOrder(_ count: Int) -> [Int] {
+    withRandom { Self.randomChoiceOrder(count, &$0) }
+  }
+
+  static func randomChoiceOrder(_ count: Int, _ random: inout JavaRandom) -> [Int] {
+    guard count > 0 else { return [] }
+    let start = Int((random.nextDouble() * Double(count)).rounded(.down))
+    let prime = random.nextPrime()
+    return (0..<count).map { (start + $0 * prime) % count }
+  }
+
   func someRandomElement(_ set: Value) throws -> Value? {
     try withRandom { try Self.someRandomElement(set, &$0) }
   }
