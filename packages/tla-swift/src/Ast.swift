@@ -77,6 +77,8 @@ final class Expression {
   var labelParameterSymbols: [Symbol] = []
   var fast: FastCompilation = .unchecked
   var fastNext: FastNextCompilation = .unchecked
+  var cachedFieldName: InternedString?
+  var cachedFieldNames: [InternedString]?
 
   init(_ operation: Operation, _ arguments: [Expression] = [], at location: Location) {
     self.operation = operation

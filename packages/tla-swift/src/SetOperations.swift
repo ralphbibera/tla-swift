@@ -863,21 +863,33 @@ extension Value {
     case .recordSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       for (_, value) in zip(set.names, set.values) {
-        _ = try value.size()
         if try value.isEmptySet() { return true }
       }
-      return try Self.forEachCombination(try set.values.map { try $0.enumerate() }) {
-        try body(.record(RecordValue(names: set.names, values: $0, isNormalized: true)))
+      func visit(_ index: Int, _ values: [Value]) throws -> Bool {
+        guard index < set.values.count else {
+          return try body(.record(RecordValue(names: set.names, values: values, isNormalized: true)))
+        }
+        return try set.values[index].forEachElement { element in
+          var next = values
+          next.append(element)
+          return try visit(index + 1, next)
+        }
       }
+      return try visit(0, [])
     case .tupleSet(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       for base in set.sets {
-        _ = try base.size()
         if try base.isEmptySet() { return true }
       }
-      return try Self.forEachCombination(try set.sets.map { try $0.enumerate() }) {
-        try body(.tuple(TupleValue($0)))
+      func visit(_ index: Int, _ values: [Value]) throws -> Bool {
+        guard index < set.sets.count else { return try body(.tuple(TupleValue(values))) }
+        return try set.sets[index].forEachElement { element in
+          var next = values
+          next.append(element)
+          return try visit(index + 1, next)
+        }
       }
+      return try visit(0, [])
     case .powerset(let set):
       if let cache = set.cache { return try Value.set(cache).forEachElement(body) }
       return try forEachSubset(set, body)
@@ -1029,22 +1041,31 @@ extension Value {
     }
   }
 
+  private var definitelyExceedsSetBound: Bool {
+    switch self {
+    case .interval(let interval):
+      guard interval.low <= interval.high else { return false }
+      return Int64(interval.high) - Int64(interval.low) + 1 > Int64(SetBound.maximum)
+    case .set(let set): return set.elements.count > SetBound.maximum
+    case .union(let pair):
+      return pair.left.definitelyExceedsSetBound || pair.right.definitelyExceedsSetBound
+    default: return false
+    }
+  }
+
   func enumerate() throws -> [Value] {
     switch self {
     case .set(let set):
       try set.normalize()
       return set.elements
     default:
-      var elements: [Value] = []
-      try forEachElement {
-        elements.append($0)
-        return true
-      }
-      return elements
+      if definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
+      return try enumerateBounded()
     }
   }
 
   private func enumerateBounded() throws -> [Value] {
+    if definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
     var elements: [Value] = []
     try forEachElement { element in
       guard elements.count < SetBound.maximum else {
@@ -1154,13 +1175,27 @@ extension Value {
   func unite(_ other: Value) throws -> Value {
     if isReducible { return try reduceUnion(other) }
     if other.isReducible { return try other.reduceUnion(self) }
+    if case .interval = other, !isInterval {
+      if case .filtered(let filtered) = self, !filtered.base.isEnumerable {
+        return .union(PairSet(self, other))
+      }
+      return .union(PairSet(other, self))
+    }
     return .union(PairSet(self, other))
+  }
+
+  private var isInterval: Bool {
+    if case .interval = self { return true }
+    return false
   }
 
   private func reduceUnion(_ other: Value) throws -> Value {
     let elements = try writtenElements()
     if elements.isEmpty { return other }
-    guard other.isReducible else { return .union(PairSet(self, other)) }
+    guard other.isReducible else {
+      if other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
+      return .union(PairSet(self, other))
+    }
     var combined = elements
     for element in try other.enumerate() where try !contains(element) { combined.append(element) }
     return .set(EnumeratedSet(combined, isNormalized: false))
@@ -1169,6 +1204,8 @@ extension Value {
   func intersect(_ other: Value) throws -> Value {
     if isReducible { return try reduce { try other.contains($0) } }
     if other.isReducible { return try other.reduce { try self.contains($0) } }
+    if !isEnumerable, other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
+    if !other.isEnumerable, definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
     return .intersection(PairSet(self, other))
   }
 

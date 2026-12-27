@@ -108,7 +108,10 @@ extension Value {
   }
 
   private func isEqualSet(to other: Value) throws -> Bool {
-    if try isEmptySet() { return try other.isEmptySet() }
+    if try isEmptySet() {
+      guard other.isEnumerable else { throw try Value.set(try convertToCachedSet()).equalityError(other) }
+      return try other.isEmptySet()
+    }
     if other.isEnumerable, try other.isEmptySet() { return false }
     if case .interval(let left) = self, case .interval(let right) = other {
       return left.isEmpty ? right.isEmpty : left.low == right.low && left.high == right.high

@@ -317,7 +317,9 @@ extension Value {
   /// Whether TLC computes set operations on this value at once instead of lazily.
   var isReducible: Bool {
     switch self {
-    case .set, .interval: return true
+    case .set: return true
+    case .interval(let interval):
+      return ((try? interval.size()) ?? Int.max) <= SetBound.maximum
     default: return false
     }
   }

@@ -636,7 +636,7 @@ enum StandardModules {
       do {
         try arguments[0].forceForFormatting()
       } catch let error as EvaluationError {
-        throw error.fingerprinted()
+        throw EvaluationError(message: error.message, isFromModule: true)
       }
       CheckSession.current.line(arguments[0].printed)
       return .bool(true)

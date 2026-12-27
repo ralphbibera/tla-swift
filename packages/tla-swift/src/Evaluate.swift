@@ -609,9 +609,9 @@ final class Evaluator {
     _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
     _ control: Control, _ body: (Context?) throws -> Bool
   ) throws -> Bool {
-    var lists: [[Value]] = []
-    var targets: [(symbols: [Symbol], isTuple: Bool, patternLocation: Location)] = []
-    for bound in expression.bounds {
+    func visit(_ index: Int, _ context: Context?) throws -> Bool {
+      guard index >= 0 else { return try body(context) }
+      let bound = expression.bounds[index]
       let domain = try evaluate(bound.domain!, context, state, next, control)
       guard domain.isEnumerable else {
         let expression = bound.domain!
@@ -622,40 +622,56 @@ final class Evaluator {
         }
         throw EvaluationError(domain.nonEnumerableMessage(describedAt: description))
       }
-      let elements = try domain.enumerateNormalized()
       let patternLocation = bound.names.first?.location ?? .unknown
       if bound.isTuple {
-        lists.append(elements)
-        targets.append((bound.symbols, true, patternLocation))
-      } else {
-        for symbol in bound.symbols {
-          lists.append(elements)
-          targets.append(([symbol], false, patternLocation))
-        }
-      }
-    }
-    func visit(_ index: Int, _ context: Context?) throws -> Bool {
-      guard index >= 0 else { return try body(context) }
-      let target = targets[index]
-      for value in lists[index] {
-        var extended = context
-        if target.isTuple {
-          guard let tuple = try value.toTuple(), tuple.elements.count == target.symbols.count
+        return try domain.forEachElement { element in
+          guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
           else {
-            throw EvaluationError(Code.argumentMismatch, [target.patternLocation.description])
+            throw EvaluationError(Code.argumentMismatch, [patternLocation.description])
           }
-          for (symbol, element) in zip(target.symbols, tuple.elements) {
-            extended = Context(symbol, .value(element), extended)
+          var extended = context
+          for (symbol, item) in zip(bound.symbols, tuple.elements) {
+            extended = Context(symbol, .value(item), extended)
           }
-        } else {
-          extended = Context(target.symbols[0], .value(value), extended)
+          return try visit(index - 1, extended)
         }
-        guard try visit(index - 1, extended) else { return false }
       }
-      return true
+      func visitSymbol(_ position: Int, _ context: Context?) throws -> Bool {
+        guard position >= 0 else { return try visit(index - 1, context) }
+        let symbol = bound.symbols[position]
+        return try domain.forEachElement { element in
+          try visitSymbol(position - 1, Context(symbol, .value(element), context))
+        }
+      }
+      return try visitSymbol(bound.symbols.count - 1, context)
     }
-    guard !lists.contains(where: \.isEmpty) else { return true }
-    return try visit(lists.count - 1, context)
+    return try visit(expression.bounds.count - 1, context)
+  }
+
+  private func referencesAnySymbol(_ expression: Expression, _ symbols: Set<Symbol>) -> Bool {
+    if let symbol = expression.symbol, symbols.contains(symbol) { return true }
+    if expression.arguments.contains(where: { referencesAnySymbol($0, symbols) }) { return true }
+    if expression.bounds.contains(where: {
+      $0.domain.map { referencesAnySymbol($0, symbols) } ?? false
+    }) { return true }
+    if let other = expression.other, referencesAnySymbol(other, symbols) { return true }
+    if expression.updates.contains(where: {
+      $0.path.contains { referencesAnySymbol($0, symbols) } || referencesAnySymbol($0.value, symbols)
+    }) { return true }
+    return expression.substitutions.contains { referencesAnySymbol($0.expression, symbols) }
+  }
+
+  private func shouldAnalyzeBound(_ domain: Value) -> Bool {
+    switch domain {
+    case .set(let set): return set.elements.count > 64
+    case .interval(let interval):
+      guard interval.low <= interval.high else { return false }
+      return Int64(interval.high) - Int64(interval.low) + 1 > 64
+    case .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
+      .difference, .bigUnion:
+      return true
+    default: return false
+    }
   }
 
   private func canEagerlyConvert(_ domains: [Value]) -> Bool {
@@ -720,6 +736,28 @@ final class Evaluator {
           "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.\n\(location)"
         )
       }
+      let predicate = arguments[0]
+      let boundSymbols = Set(bound.symbols)
+      if shouldAnalyzeBound(domain), !referencesAnySymbol(predicate, boundSymbols) {
+        let description = expression.booleanErrorMessageDescription
+        let isSatisfied = try evaluateBoolean(predicate, context, state, next, control) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", description])
+        }
+        guard isSatisfied else {
+          throw EvaluationError(
+            "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
+          )
+        }
+        var first: Value?
+        try domain.forEachElement { element in
+          first = element
+          return false
+        }
+        if let first { return first }
+        throw EvaluationError(
+          "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
+        )
+      }
       var chosen: Value?
       try domain.forEachElement { element in
         var extended = context
@@ -752,6 +790,21 @@ final class Evaluator {
     case .boundedExists, .boundedForall:
       let isExists = expression.operation == .boundedExists
       let description = expression.booleanErrorMessageDescription
+      if expression.bounds.count == 1, !expression.bounds[0].isTuple,
+        !referencesAnySymbol(arguments[0], Set(expression.bounds[0].symbols))
+      {
+        let bound = expression.bounds[0]
+        let domain = try evaluate(bound.domain!, context, state, next, control)
+        guard domain.isEnumerable else {
+          throw EvaluationError(domain.nonEnumerableMessage(describedAt: bound.domain!.location.description))
+        }
+        let isEmpty = try domain.isEmptySet()
+        if isEmpty { return .bool(!isExists) }
+        let value = try evaluateBoolean(arguments[0], context, state, next, control) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", description])
+        }
+        return .bool(value)
+      }
       let isExhausted = try forEachContext(expression, context, state, next, control) {
         try evaluateBoolean(arguments[0], $0, state, next, control) { _ in
           EvaluationError(Code.expectedValue, ["boolean", description])
@@ -831,6 +884,26 @@ final class Evaluator {
       {
         return .function(try lambda.convert())
       }
+      if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
+        expression.bounds.count == 1, !expression.bounds[0].isTuple,
+        expression.bounds[0].symbols.count == 1, let domain = domains.first, domain.isEnumerable,
+        shouldAnalyzeBound(domain)
+      {
+        var first: Value?
+        try domain.forEachElement { element in
+          first = element
+          return false
+        }
+        if let first {
+          do {
+            _ = try lambda.apply(first, control: control)
+          } catch var error as EvaluationError {
+            error.isFingerprint = false
+            error.fingerprintSources = []
+            throw error
+          }
+        }
+      }
       return .lambda(lambda)
     case .ifThenElse:
       let isTrue = try boolean(0) {
@@ -840,17 +913,36 @@ final class Evaluator {
       }
       return try value(isTrue ? 1 : 2)
     case .record:
+      let names: [InternedString]
+      if let cached = expression.cachedFieldNames {
+        names = cached
+      } else {
+        names = expression.fields.map(InternedString.get)
+        expression.cachedFieldNames = names
+      }
       return .record(
         RecordValue(
-          names: expression.fields.map(InternedString.get), values: try arguments.indices.map(value),
-          isNormalized: false))
+          names: names, values: try arguments.indices.map(value), isNormalized: false))
     case .setOfRecords:
+      let names: [InternedString]
+      if let cached = expression.cachedFieldNames {
+        names = cached
+      } else {
+        names = expression.fields.map(InternedString.get)
+        expression.cachedFieldNames = names
+      }
       return .recordSet(
         RecordSet(
-          names: expression.fields.map(InternedString.get), values: try arguments.indices.map(value)))
+          names: names, values: try arguments.indices.map(value)))
     case .recordSelect:
       let base = try value(0)
-      let name = InternedString.get(expression.text)
+      let name: InternedString
+      if let cached = expression.cachedFieldName {
+        name = cached
+      } else {
+        name = InternedString.get(expression.text)
+        expression.cachedFieldName = name
+      }
       if case .record(let record) = base {
         guard let field = record.get(name) else {
           throw EvaluationError(
@@ -868,8 +960,37 @@ final class Evaluator {
     case .setEnumeration:
       return .set(EnumeratedSet(try arguments.indices.map(value), isNormalized: false))
     case .setMap:
+      if expression.bounds.count == 1, !expression.bounds[0].isTuple,
+        expression.bounds[0].symbols.count == 1
+      {
+        let bound = expression.bounds[0]
+        let domain = try evaluate(bound.domain!, context, state, next, control)
+        guard domain.isEnumerable else {
+          throw EvaluationError(domain.nonEnumerableMessage(describedAt: bound.domain!.location.description))
+        }
+        if shouldAnalyzeBound(domain) {
+          if try domain.size() > SetBound.maximum { throw EvaluationError(SetBound.message) }
+          if !referencesAnySymbol(arguments[0], Set(bound.symbols)) {
+            let mapped = try evaluate(arguments[0], context, state, next, control)
+            return .set(EnumeratedSet([mapped], isNormalized: false))
+          }
+        }
+        var elements: [Value] = []
+        try domain.forEachElement { element in
+          guard elements.count < SetBound.maximum else {
+            throw EvaluationError(SetBound.message)
+          }
+          let extended = Context(bound.symbols[0], .value(element), context)
+          elements.append(try evaluate(arguments[0], extended, state, next, control))
+          return true
+        }
+        return .set(EnumeratedSet(elements, isNormalized: false))
+      }
       var elements: [Value] = []
       try forEachContext(expression, context, state, next, control) {
+        guard elements.count < SetBound.maximum else {
+          throw EvaluationError(SetBound.message)
+        }
         elements.append(try evaluate(arguments[0], $0, state, next, control))
         return true
       }
@@ -1015,6 +1136,16 @@ final class Evaluator {
     let bound = expression.bounds[0]
     let predicate = expression.arguments[0]
     let domain = try evaluate(bound.domain!, context, state, next, control)
+    if domain.isEnumerable, shouldAnalyzeBound(domain),
+      !referencesAnySymbol(predicate, Set(bound.symbols))
+    {
+      let description = expression.booleanErrorMessageDescription
+      let isIncluded = try evaluateBoolean(predicate, context, state, next, control) { _ in
+        EvaluationError(Code.expectedValue, ["boolean", description])
+      }
+      if !isIncluded { return .set(EnumeratedSet([], isNormalized: false)) }
+      if try domain.size() > SetBound.maximum { throw EvaluationError(SetBound.message) }
+    }
     guard domain.isReducible else {
       return .filtered(
         FilteredSet(
@@ -1023,8 +1154,7 @@ final class Evaluator {
           expression: expression))
     }
     var elements: [Value] = []
-    let domainElements = try domain.enumerate()
-    for element in domainElements {
+    try domain.forEachElement { element in
       var extended = context
       if bound.isTuple {
         guard let tuple = try element.toTuple() else {
@@ -1032,7 +1162,7 @@ final class Evaluator {
             "Attempted to check if the value:\n\(element.printed)\nis an element of a set of \(bound.symbols.count)-tuples.\n\(expression.location)"
           )
         }
-        guard tuple.elements.count == bound.symbols.count else { continue }
+        guard tuple.elements.count == bound.symbols.count else { return true }
         for (symbol, item) in zip(bound.symbols, tuple.elements) {
           extended = Context(symbol, .value(item), extended)
         }
@@ -1050,6 +1180,7 @@ final class Evaluator {
         }
         elements.append(element)
       }
+      return true
     }
     if case .set(let set) = domain, !set.isNormalized {
       return .set(EnumeratedSet(elements, isNormalized: false))
