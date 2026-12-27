@@ -2003,10 +2003,12 @@ public enum ModelChecker {
     let status = runWithLargeStack(session: session) {
       check(name, config, options, reporter, readModule)
     }
-    let elapsed = max(1, Int(Date().timeIntervalSince(start) * 1000))
-    reporter.report(
-      Code.finished, .none,
-      [reporter.isToolMode ? "\(elapsed)ms" : Reporter.formatDuration(elapsed)])
+    if options.sourcePath != nil {
+      let elapsed = max(1, Int(Date().timeIntervalSince(start) * 1000))
+      reporter.report(
+        Code.finished, .none,
+        [reporter.isToolMode ? "\(elapsed)ms" : Reporter.formatDuration(elapsed)])
+    }
     return status
   }
 
@@ -2099,8 +2101,11 @@ public enum ModelChecker {
   ) -> Int32 {
     var options = options
     let configText = config
-    reporter.printWelcome()
-    reporter.printStartupBanner(options)
+    let reportsCommandLine = options.sourcePath != nil
+    if reportsCommandLine {
+      reporter.printWelcome()
+      reporter.printStartupBanner(options)
+    }
     do {
       var config = try Config.parse(config)
       if let checksDeadlock = config.checksDeadlock {
@@ -2141,7 +2146,7 @@ public enum ModelChecker {
       loader.onSemantic = { semanticModules.append($0) }
       let order = loaderRead(name).map { createTlcOrder(source: $0, loadModule: loaderRead) }
       order?.collectStringOrder(config: config) { _ = InternedString.get($0) }
-      if reporter.isToolMode { reporter.report(Code.sanyStart) }
+      if reportsCommandLine && reporter.isToolMode { reporter.report(Code.sanyStart) }
       let module = try loader.load(name)
       let circularPostcondition = options.postConditions.compactMap { target -> String? in
         let parts = target.split(separator: "!", maxSplits: 1).map(String.init)
@@ -2158,39 +2163,45 @@ public enum ModelChecker {
         }
         return moduleName + ".tla"
       }
-      for parsedModule in parsedModules {
-        reporter.line("Parsing file \(displayPath(parsedModule))")
+      if reportsCommandLine {
+        for parsedModule in parsedModules {
+          reporter.line("Parsing file \(displayPath(parsedModule))")
+        }
       }
       if let circular = circularPostcondition {
         let dependency = "Circular dependency among .tla files; dependency cycle is:\n\n  \(circular).tla --> \(circular).tla"
-        reporter.line("")
-        reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
-        reporter.line("")
-        reporter.line("Unknown location")
-        reporter.line("")
-        reporter.line(dependency)
-        reporter.line("*** Errors: 1")
-        reporter.line("")
-        reporter.line("Unknown location")
-        reporter.line("")
-        reporter.line(dependency)
-        reporter.line("")
-        reporter.line("")
-        reporter.report(Code.starting)
+        if reportsCommandLine {
+          reporter.line("")
+          reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
+          reporter.line("")
+          reporter.line("Unknown location")
+          reporter.line("")
+          reporter.line(dependency)
+          reporter.line("*** Errors: 1")
+          reporter.line("")
+          reporter.line("Unknown location")
+          reporter.line("")
+          reporter.line(dependency)
+          reporter.line("")
+          reporter.line("")
+          reporter.report(Code.starting)
+        }
         reporter.error(Code.parsingFailed)
         return 150
       }
-      for semanticModule in semanticModules {
-        reporter.line("Semantic processing of module \(semanticModule)")
+      if reportsCommandLine {
+        for semanticModule in semanticModules {
+          reporter.line("Semantic processing of module \(semanticModule)")
+        }
+        let unlintedModules: Set<String> = [
+          "FiniteSets", "Sequences", "Bags", "Naturals", "Integers", "Reals", "RealTime",
+          "Randomization", "TLC",
+        ]
+        for semanticModule in semanticModules where !unlintedModules.contains(semanticModule) {
+          reporter.line("Linting of module \(semanticModule)")
+        }
+        if reporter.isToolMode { reporter.report(Code.sanyEnd) }
       }
-      let unlintedModules: Set<String> = [
-        "FiniteSets", "Sequences", "Bags", "Naturals", "Integers", "Reals", "RealTime",
-        "Randomization", "TLC",
-      ]
-      for semanticModule in semanticModules where !unlintedModules.contains(semanticModule) {
-        reporter.line("Linting of module \(semanticModule)")
-      }
-      if reporter.isToolMode { reporter.report(Code.sanyEnd) }
       if !loader.lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {
           if !reporter.suppressedCodes.contains(4802) {
