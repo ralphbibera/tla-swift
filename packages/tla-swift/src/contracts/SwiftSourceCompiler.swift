@@ -115,6 +115,7 @@ public enum SwiftSourceCompiler {
     var didExitTry = false
     var catchBody: [SwiftSourceStatement]? = nil
     var closureSerial: Int = 0
+    var controlFlowExit: String? = nil
   }
 
   @_optimize(none)
@@ -1735,8 +1736,22 @@ public enum SwiftSourceCompiler {
       environment.localTypes[parameter.name] = parameter.type
     }
     var guards: [SwiftSourceExpr] = []
+    var compiledStatements = lowerActionEarlyReturns(lowerGuardReturns(statements))
+    if function.returnType == nil {
+      let reserved = Set(environment.localTypes.keys)
+        .union(environment.stateTypes.keys)
+        .union(environment.locals.keys)
+        .union(environment.state.keys)
+      let controlFlow = try SwiftControlFlow.lower(
+        statements, returnType: nil, preserveLeadingActionGuards: true,
+        reservedNames: reserved, enums: environment.enums, structs: environment.structs)
+      if let exitVariable = controlFlow.exitVariable {
+        environment.controlFlowExit = exitVariable
+      }
+      compiledStatements = controlFlow.statements
+    }
     try compileStatements(
-      lowerActionEarlyReturns(lowerGuardReturns(statements)), environment: &environment,
+      compiledStatements, environment: &environment,
       allowGuards: true, guards: &guards, depth: 0)
 
     guards.append(contentsOf: environment.heapGuards)
@@ -2030,6 +2045,7 @@ public enum SwiftSourceCompiler {
     bodyEnvironment.heapVariables = environment.heapVariables
     bodyEnvironment.heapGuards = environment.heapGuards
     bodyEnvironment.didThrow = false
+    bodyEnvironment.controlFlowExit = environment.controlFlowExit
     var initialEnvironment = environment
     let termination: SwiftSourceExpr
     let initialIndex: SwiftSourceExpr
@@ -2127,7 +2143,7 @@ public enum SwiftSourceCompiler {
       name: loopName, indexParameter: indexParameter,
       termination: termination.contract(),
       nextIndex: nextIndex.contract(),
-      carried: carried)
+      carried: carried, exitName: environment.controlFlowExit)
     environment.loopBuilder.add(definition.rendered())
     let initialArguments =
       [initialIndex.contract().tlaText]
@@ -2145,6 +2161,12 @@ public enum SwiftSourceCompiler {
       if bodyEnvironment.locals[name]! != initial {
         environment.locals[name] = .modelValue("\(call).\(name)")
       }
+    }
+    if let exitName = environment.controlFlowExit, localParameters[exitName] != nil,
+      let exitValue = environment.locals[exitName]
+    {
+      environment.locals[exitName] = .choose(
+        .binary("==", exitValue, .integer(3)), exitValue, .integer(0))
     }
   }
 
@@ -5351,8 +5373,17 @@ public enum SwiftSourceCompiler {
     }
     let qualified = qualifyingClassMembers(
       method.body, fields: classFields, methods: classMethods)
+    let replaced = replacingSelf(qualified, with: instance)
+    let reserved = Set(methodEnvironment.localTypes.keys)
+      .union(methodEnvironment.locals.keys)
+      .union(methodEnvironment.stateTypes.keys)
+    let controlFlow = try SwiftControlFlow.lower(
+      replaced, returnType: nil, preserveLeadingActionGuards: false,
+      reservedNames: reserved, enums: methodEnvironment.enums,
+      structs: methodEnvironment.structs)
+    methodEnvironment.controlFlowExit = controlFlow.exitVariable
     try compileStatements(
-      lowerEarlyReturnBlock(replacingSelf(qualified, with: instance), continuation: []),
+      controlFlow.statements,
       environment: &methodEnvironment, allowGuards: false, guards: &methodGuards, depth: 1)
     environment.state = methodEnvironment.state
     environment.locals = methodEnvironment.locals
@@ -5443,8 +5474,16 @@ public enum SwiftSourceCompiler {
       methodEnvironment.localTypes[parameter.name] = parameter.type
     }
     var methodGuards: [SwiftSourceExpr] = []
+    let reserved = Set(methodEnvironment.localTypes.keys)
+      .union(methodEnvironment.locals.keys)
+      .union(methodEnvironment.stateTypes.keys)
+    let controlFlow = try SwiftControlFlow.lower(
+      method.body, returnType: nil, preserveLeadingActionGuards: false,
+      reservedNames: reserved, enums: methodEnvironment.enums,
+      structs: methodEnvironment.structs)
+    methodEnvironment.controlFlowExit = controlFlow.exitVariable
     try compileStatements(
-      lowerEarlyReturnBlock(method.body, continuation: []), environment: &methodEnvironment,
+      controlFlow.statements, environment: &methodEnvironment,
       allowGuards: false, guards: &methodGuards, depth: 1)
     environment.state = methodEnvironment.state
     environment.didThrow = environment.didThrow || methodEnvironment.didThrow

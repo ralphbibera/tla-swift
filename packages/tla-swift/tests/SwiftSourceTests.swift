@@ -2657,6 +2657,57 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("bounded == (count <= 1)"), moduleText)
   }
 
+  func testLateGuardKeepsEarlierStateChanges() throws {
+    let source = """
+      var x: Int = 0
+      func step() {
+        x = 1
+        guard x == 2 else { return }
+        x = 3
+      }
+      /// @always
+      func bounded() -> Bool { return x <= 3 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "LateGuard")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testReturnInsideLoopStopsIteration() throws {
+    let action = """
+      var total: Int = 0
+      func step() {
+        for i in 0..<3 {
+          if total >= 2 { return }
+          total += 1
+        }
+      }
+      /// @always
+      func bounded() -> Bool { return total <= 2 }
+      """
+    let (_, actionStatus, actionTranscript, _) = try check(action, module: "LoopReturn")
+    XCTAssertEqual(actionStatus, 0, actionTranscript)
+    XCTAssertTrue(actionTranscript.contains("2 distinct states found"), actionTranscript)
+
+    let method = """
+      final class Scanner {
+        var xs: [Int] = [1, 2, 3]
+        var found: Int = 0
+        func find(_ target: Int) {
+          for i in 0..<xs.count {
+            if xs[i] == target { found = xs[i]; return }
+          }
+        }
+      }
+      let scanner = Scanner()
+      func search(_ target: Int) { scanner.find(target) }
+      /// @always
+      func bounded() -> Bool { return scanner.found >= 0 && scanner.found <= 3 }
+      """
+    let (_, methodStatus, methodTranscript, _) = try check(method, module: "MethodLoopReturn")
+    XCTAssertEqual(methodStatus, 0, methodTranscript)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

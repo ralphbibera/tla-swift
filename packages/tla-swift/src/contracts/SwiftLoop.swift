@@ -27,18 +27,30 @@ struct SwiftLoopDefinition {
   let termination: ContractExpression
   let nextIndex: ContractExpression
   let carried: [SwiftLoopCarriedVariable]
+  let exitName: String?
 
   func rendered() -> String {
     let parameters = [indexParameter] + carried.map(\.parameter)
     let holes = parameters.map { _ in "_" }.joined(separator: ", ")
     let signature = parameters.joined(separator: ", ")
     let record = "[" + carried.map { "\($0.name) |-> \($0.parameter)" }.joined(separator: ", ") + "]"
+    let exitParameter = exitName.flatMap { name in
+      carried.first(where: { $0.name == name })?.parameter
+    }
+    let terminationText = exitParameter.map {
+      "((\(termination.tlaText)) \\/ \($0) >= 2)"
+    } ?? termination.tlaText
     let nextArguments =
-      ([nextIndex.tlaText] + carried.map { $0.next.tlaText }).joined(separator: ", ")
+      ([nextIndex.tlaText] + carried.map { variable in
+        if let exitParameter, variable.parameter == exitParameter {
+          return "IF \(variable.parameter) = 1 THEN 0 ELSE \(variable.parameter)"
+        }
+        return variable.next.tlaText
+      }).joined(separator: ", ")
     return """
       RECURSIVE \(name)(\(holes))
       \(name)(\(signature)) ==
-        IF \(termination.tlaText) THEN
+        IF \(terminationText) THEN
           \(record)
         ELSE
           \(name)(\(nextArguments))
