@@ -2383,16 +2383,31 @@ public enum SwiftSourceCompiler {
     var referenced = Set<String>()
     referenced.formUnion(termination.contract().references)
     referenced.formUnion(nextIndex.contract().references)
+    let parameterNames = Array(stateParameters.values) + Array(localParameters.values)
+    func mentionParameters(in text: String, into set: inout Set<String>) {
+      for parameter in parameterNames {
+        let pattern = "\\b" + NSRegularExpression.escapedPattern(for: parameter) + "\\b"
+        if text.range(of: pattern, options: .regularExpression) != nil {
+          set.insert(parameter)
+        }
+      }
+    }
+    mentionParameters(in: termination.contract().tlaText, into: &referenced)
+    mentionParameters(in: nextIndex.contract().tlaText, into: &referenced)
     for name in stateNames {
       let initial = SwiftSourceExpr.variable(stateParameters[name]!)
       if bodyEnvironment.state[name]! != initial {
-        referenced.formUnion(bodyEnvironment.state[name]!.contract().references)
+        let expression = bodyEnvironment.state[name]!.contract()
+        referenced.formUnion(expression.references)
+        mentionParameters(in: expression.tlaText, into: &referenced)
       }
     }
     for name in localNames {
       let initial = SwiftSourceExpr.variable(localParameters[name]!)
       if bodyEnvironment.locals[name]! != initial {
-        referenced.formUnion(bodyEnvironment.locals[name]!.contract().references)
+        let expression = bodyEnvironment.locals[name]!.contract()
+        referenced.formUnion(expression.references)
+        mentionParameters(in: expression.tlaText, into: &referenced)
       }
     }
     if let exitName = environment.controlFlowExit {
@@ -2609,10 +2624,6 @@ public enum SwiftSourceCompiler {
         }
       case .bind(let name, let declaredType, let value, let line, let column):
         sawStatement = true
-        guard environment.stateTypes[name] == nil else {
-          throw SwiftSourceError(
-            "local '\(name)' shadows a state variable", line: line, column: column)
-        }
         guard environment.localTypes[name] == nil else {
           throw SwiftSourceError(
             "duplicate local binding '\(name)'", line: line, column: column)
@@ -2727,6 +2738,7 @@ public enum SwiftSourceCompiler {
         }
         var targetType = baseType
         for segment in path {
+          while case .optional(let inner) = targetType { targetType = inner }
           switch targetType {
           case .named(let typeName):
             guard let declaration = structDeclaration(named: typeName, in: environment.structs),
@@ -2764,6 +2776,59 @@ public enum SwiftSourceCompiler {
               "operator '\(operation)' requires Int operands, found \(targetType.name) and \(valueType.name)",
               line: line, column: column)
           }
+        }
+        func updatedPathExpression(
+          _ container: SwiftSourceExpr, _ type: SwiftSourceType, _ segments: [String],
+          _ value: SwiftSourceExpr
+        ) -> SwiftSourceExpr? {
+          guard let head = segments.first else { return value }
+          var fieldType = type
+          while case .optional(let inner) = fieldType { fieldType = inner }
+          guard case .named(let typeName) = fieldType,
+            let declaration = structDeclaration(named: typeName, in: environment.structs),
+            let field = declaration.fields.first(where: { $0.name == head })
+          else { return nil }
+          let rest = Array(segments.dropFirst())
+          if rest.isEmpty {
+            return .update(container, [head], value)
+          }
+          let fieldValue = SwiftSourceExpr.member(container, head)
+          let newValue: SwiftSourceExpr
+          if case .optional = field.type {
+            guard let nested = updatedPathExpression(
+              .forceUnwrap(fieldValue), field.type, rest, value)
+            else { return nil }
+            newValue = nested
+          } else {
+            guard let nested = updatedPathExpression(fieldValue, field.type, rest, value)
+            else { return nil }
+            newValue = nested
+          }
+          if case .optional = field.type {
+            return .choose(
+              .binary("!=", fieldValue, .modelValue("Null")),
+              .update(container, [head], newValue), container)
+          }
+          return .update(container, [head], newValue)
+        }
+        func readPathExpression(
+          _ container: SwiftSourceExpr, _ type: SwiftSourceType, _ segments: [String]
+        ) -> SwiftSourceExpr? {
+          var current = container
+          var currentType = type
+          for segment in segments {
+            if case .optional(let inner) = currentType {
+              current = .forceUnwrap(current)
+              currentType = inner
+            }
+            guard case .named(let typeName) = currentType,
+              let declaration = structDeclaration(named: typeName, in: environment.structs),
+              let field = declaration.fields.first(where: { $0.name == segment })
+            else { return nil }
+            current = .member(current, segment)
+            currentType = field.type
+          }
+          return current
         }
         var heapClassName: String?
         var heapPrefix: [String] = []
@@ -2854,13 +2919,13 @@ public enum SwiftSourceCompiler {
             rhs = try resolve(
               value, in: &environment, line: line, column: column, expected: targetType)
           } else {
-            var existing = environment.state[base]!
-            for segment in path { existing = .member(existing, segment) }
+            let existing = readPathExpression(environment.state[base]!, baseType, path)!
             let resolvedValue = try resolve(
               value, in: &environment, line: line, column: column, expected: targetType)
             rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
           }
-          environment.state[base] = .update(environment.state[base]!, path, rhs)
+          environment.state[base] = updatedPathExpression(
+            environment.state[base]!, baseType, path, rhs) ?? .update(environment.state[base]!, path, rhs)
           if let directObservedField { try runLegacyObserver(directObservedField.didSet) }
         } else {
           guard let localValue = environment.locals[base] else {
@@ -3352,6 +3417,23 @@ public enum SwiftSourceCompiler {
               "set has no mutating method '\(method)'", line: line, column: column)
           }
         case .named(let typeName):
+          let methodKey: String? = {
+            if environment.helpers["\(typeName).\(method)"] != nil {
+              return "\(typeName).\(method)"
+            }
+            if let (genericBase, _) = parseGenericName(typeName),
+              environment.helpers["\(genericBase).\(method)"] != nil
+            {
+              return "\(genericBase).\(method)"
+            }
+            return nil
+          }()
+          if let methodKey, let methodFunction = environment.helpers[methodKey] {
+            try inlineClassMethod(
+              methodFunction, instance: base, arguments: arguments, environment: &environment,
+              line: line, column: column)
+            break
+          }
           guard let declaration = environment.classes[typeName],
             let classMethod = declaration.methods.first(where: { $0.name == method })
           else {
@@ -3377,7 +3459,7 @@ public enum SwiftSourceCompiler {
       case .fieldMethodStatement(
         let base, let path, let method, let arguments, let line, let column):
         sawStatement = true
-        guard let baseType = environment.stateTypes[base] else {
+        guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
         }
@@ -3401,8 +3483,14 @@ public enum SwiftSourceCompiler {
           currentType = field.type
           index += 1
         }
-        guard let recordValue = environment.state[base] else {
-          throw SwiftSourceError("unknown variable '\(base)'; declare it with var or let, or fix the spelling", line: line, column: column)
+        let recordValue: SwiftSourceExpr
+        if let stateValue = environment.state[base] {
+          recordValue = stateValue
+        } else if let localValue = environment.locals[base] {
+          recordValue = localValue
+        } else {
+          throw SwiftSourceError(
+            "unknown variable '\(base)'; declare it with var or let, or fix the spelling", line: line, column: column)
         }
         let selected = path.reduce(recordValue) { value, field in
           SwiftSourceExpr.member(value, field)
@@ -3544,7 +3632,11 @@ public enum SwiftSourceCompiler {
             "type \(currentType.name) has no mutating method '\(method)'", line: line,
             column: column)
         }
-        environment.state[base] = .update(recordValue, path, updated)
+        if environment.state[base] != nil {
+          environment.state[base] = .update(recordValue, path, updated)
+        } else {
+          environment.locals[base] = .update(recordValue, path, updated)
+        }
       case .branch(
         let condition, let thenStatements, let otherwiseStatements, let line, let column):
         sawStatement = true
@@ -4210,6 +4302,11 @@ public enum SwiftSourceCompiler {
       if let helper = helpers["\(typeName).\(field)"], let returnType = helper.returnType {
         return returnType
       }
+      if let (base, _) = parseGenericName(typeName),
+        let helper = helpers["\(base).\(field)"], let returnType = helper.returnType
+      {
+        return returnType
+      }
       if let declaration = structDeclaration(named: typeName, in: structs) {
         guard let fieldDeclaration = declaration.fields.first(where: { $0.name == field })
         else {
@@ -4375,7 +4472,11 @@ public enum SwiftSourceCompiler {
       }
       let member = try memberType(
         baseType, field: field, helpers: helpers, structs: structs, line: line, column: column)
-      return isOptional ? .optional(member) : member
+      if isOptional {
+        if case .optional = member { return member }
+        return .optional(member)
+      }
+      return member
     case .collectionLiteral(let elements):
       var target = expected
       if case .optional(let inner) = target { target = inner }
@@ -5109,7 +5210,10 @@ public enum SwiftSourceCompiler {
           genericDeclaration.genericConstraints, mapping: mapping, structs: structs,
           enums: enums, line: line, column: column)
       }
-      if let declaration = structDeclaration(named: name, in: structs) {
+      if let baseDeclaration = structDeclaration(named: name, in: structs) {
+        let specialized = specializedStructDeclaration(
+          named: name, expected: expected, in: structs)
+        let declaration = specialized ?? baseDeclaration
         if declaration.isClass && arguments.isEmpty {
           return .named(name)
         }
@@ -5125,6 +5229,7 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         }
+        if specialized != nil, let expected { return expected }
         return .named(name)
       }
       guard let helper = try resolveGenericHelper(
@@ -5355,6 +5460,20 @@ public enum SwiftSourceCompiler {
     if let selfValue {
       helperEnvironment.locals["self"] = selfValue.0
       helperEnvironment.localTypes["self"] = selfValue.1
+      if case .named(let typeName) = selfValue.1 {
+        var fieldTypes: [(String, SwiftSourceType)] = []
+        if let declaration = structDeclaration(named: typeName, in: environment.structs) {
+          fieldTypes = declaration.fields.map { ($0.name, $0.type) }
+        } else if let declaration = environment.classes[typeName] {
+          fieldTypes = declaration.fields.compactMap { field in
+            field.declaredType.map { (field.name, $0) }
+          }
+        }
+        for (fieldName, fieldType) in fieldTypes where helperEnvironment.locals[fieldName] == nil {
+          helperEnvironment.locals[fieldName] = .member(selfValue.0, fieldName)
+          helperEnvironment.localTypes[fieldName] = fieldType
+        }
+      }
     }
     var valueIndex = 0
     for parameter in helper.parameters {
@@ -5443,10 +5562,6 @@ public enum SwiftSourceCompiler {
     for (index, statement) in statements.enumerated() {
       switch statement {
       case .bind(let localName, let declaredType, let value, let line, let column):
-        guard environment.stateTypes[localName] == nil else {
-          throw SwiftSourceError(
-            "local '\(localName)' shadows a state variable", line: line, column: column)
-        }
         guard environment.localTypes[localName] == nil else {
           throw SwiftSourceError(
             "duplicate local binding '\(localName)'", line: line, column: column)
@@ -5801,7 +5916,7 @@ public enum SwiftSourceCompiler {
     column: Int, depth: Int
   ) throws -> SwiftSourceExpr {
     let conformers = environment.structs.values
-      .filter { $0.conformances.contains(protocolName) && $0.isClass }
+      .filter { $0.conformances.contains(protocolName) }
       .map(\.name).sorted()
     let resolvedBase = try resolve(
       base, in: &environment, line: line, column: column, depth: depth)
@@ -5827,12 +5942,37 @@ public enum SwiftSourceCompiler {
     return result
   }
 
+  private static func specializedMethod(
+    _ method: SwiftSourceFunction, typeName: String,
+    structs: [String: SwiftSourceStruct]
+  ) -> SwiftSourceFunction {
+    guard let (base, arguments) = parseGenericName(typeName),
+      let declaration = structs[base], !declaration.genericParameters.isEmpty,
+      declaration.genericParameters.count == arguments.count
+    else { return method }
+    let mapping = Dictionary(
+      uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
+    let parameters = method.parameters.map { parameter in
+      SwiftSourceParameter(
+        label: parameter.label, name: parameter.name,
+        type: substituteType(parameter.type, mapping), defaultValue: parameter.defaultValue,
+        isInout: parameter.isInout)
+    }
+    return SwiftSourceFunction(
+      name: method.name, genericParameters: method.genericParameters,
+      genericConstraints: method.genericConstraints, parameters: parameters,
+      returnType: method.returnType.map { substituteType($0, mapping) }, body: method.body,
+      tag: method.tag, isPrivate: method.isPrivate, line: method.line, column: method.column)
+  }
+
   private static func inlineClassMethodValue(
     _ method: SwiftSourceFunction, className: String, baseType: SwiftSourceType,
     resolvedBase: SwiftSourceExpr, arguments: [SwiftSourceCallArgument],
     environment: inout Environment, line: Int, column: Int, depth: Int,
     instanceName: String? = nil
   ) throws -> SwiftSourceExpr {
+    let method = specializedMethod(
+      method, typeName: baseType.name, structs: environment.structs)
     guard let returnType = method.returnType else {
       throw SwiftSourceError(
         "method '\(method.name)' does not return a value", line: line, column: column)
@@ -5866,6 +6006,24 @@ public enum SwiftSourceCompiler {
     methodEnvironment.heapVariables = environment.heapVariables
     methodEnvironment.locals["self"] = resolvedBase
     methodEnvironment.localTypes["self"] = baseType
+    let baseName: String = {
+      if case .named(let name) = baseType, let (genericBase, _) = parseGenericName(name) {
+        return genericBase
+      }
+      if case .named(let name) = baseType { return name }
+      return className
+    }()
+    for (key, helper) in environment.helpers where key.hasPrefix("\(baseName).") {
+      let suffix = String(key.dropFirst(baseName.count + 1))
+      guard methodEnvironment.locals[suffix] == nil, helper.tag?.name == "computedProperty",
+        let helperType = helper.returnType
+      else { continue }
+      let value = try inlineHelperValue(
+        key, arguments: [], environment: &methodEnvironment, line: line, column: column,
+        depth: depth + 1, selfValue: (resolvedBase, baseType))
+      methodEnvironment.locals[suffix] = value
+      methodEnvironment.localTypes[suffix] = helperType
+    }
     for (parameter, value) in zip(method.parameters, resolvedValues) {
       methodEnvironment.locals[parameter.name] = value
       methodEnvironment.localTypes[parameter.name] = parameter.type
@@ -5891,6 +6049,13 @@ public enum SwiftSourceCompiler {
     _ method: SwiftSourceFunction, instance: String, arguments: [SwiftSourceCallArgument],
     environment: inout Environment, line: Int, column: Int
   ) throws {
+    let methodTypeName: String? = {
+      if case .named(let name)? = environment.stateTypes[instance] { return name }
+      if case .named(let name)? = environment.localTypes[instance] { return name }
+      return nil
+    }()
+    let method = specializedMethod(
+      method, typeName: methodTypeName ?? "", structs: environment.structs)
     let values = try mapArguments(method, arguments: arguments, line: line, column: column)
     var resolvedValues: [SwiftSourceExpr] = []
     for (parameter, value) in zip(method.parameters, values) {
@@ -5922,13 +6087,31 @@ public enum SwiftSourceCompiler {
       methodEnvironment.locals[parameter.name] = value
       methodEnvironment.localTypes[parameter.name] = parameter.type
     }
+    if let typeName = methodTypeName {
+      let baseName: String = {
+        if let (genericBase, _) = parseGenericName(typeName) { return genericBase }
+        return typeName
+      }()
+      for (key, helper) in environment.helpers where key.hasPrefix("\(baseName).") {
+        let suffix = String(key.dropFirst(baseName.count + 1))
+        guard methodEnvironment.locals[suffix] == nil, helper.tag?.name == "computedProperty",
+          let helperType = helper.returnType
+        else { continue }
+        let selfType: SwiftSourceType = .named(typeName)
+        let value = try inlineHelperValue(
+          key, arguments: [], environment: &methodEnvironment, line: line, column: column,
+          depth: 2, selfValue: (.variable(instance), selfType))
+        methodEnvironment.locals[suffix] = value
+        methodEnvironment.localTypes[suffix] = helperType
+      }
+    }
     var methodGuards: [SwiftSourceExpr] = []
     var classFields = Set<String>()
     var classMethods = Set<String>()
     if let baseType = environment.stateTypes[instance] ?? environment.localTypes[instance],
       case .named(let className) = baseType
     {
-      if let declaration = environment.structs[className] {
+      if let declaration = structDeclaration(named: className, in: environment.structs) {
         classFields = Set(declaration.fields.map(\.name))
       }
       classMethods = Set(environment.classes[className]?.methods.map(\.name) ?? [])
@@ -6733,9 +6916,20 @@ public enum SwiftSourceCompiler {
         return .choose(present, memberValue, .modelValue("Null"))
       }
       if case .named(let typeName) = baseType {
-        if environment.helpers["\(typeName).\(field)"] != nil {
+        let helperKey: String? = {
+          if environment.helpers["\(typeName).\(field)"] != nil {
+            return "\(typeName).\(field)"
+          }
+          if let (base, _) = parseGenericName(typeName),
+            environment.helpers["\(base).\(field)"] != nil
+          {
+            return "\(base).\(field)"
+          }
+          return nil
+        }()
+        if let helperKey {
           return try inlineHelperValue(
-            "\(typeName).\(field)", arguments: [], environment: &environment, line: line,
+            helperKey, arguments: [], environment: &environment, line: line,
             column: column, depth: depth, selfValue: (resolvedBase, baseType))
         }
         if environment.referenceClasses.contains(typeName),
@@ -7421,7 +7615,9 @@ public enum SwiftSourceCompiler {
         }
         return .record(fields)
       }
-      if let declaration = structDeclaration(named: name, in: environment.structs) {
+      if let baseDeclaration = structDeclaration(named: name, in: environment.structs) {
+        let declaration = specializedStructDeclaration(
+          named: name, expected: expected, in: environment.structs) ?? baseDeclaration
         let values = try mapStructArguments(
           declaration, arguments: arguments, line: line, column: column)
         let resolvedValues = try zip(declaration.fields, values).map { field, value in
@@ -8475,6 +8671,27 @@ public enum SwiftSourceCompiler {
     case .int, .bool, .string:
       return type
     }
+  }
+
+  private static func specializedStructDeclaration(
+    named name: String, expected: SwiftSourceType?, in structs: [String: SwiftSourceStruct]
+  ) -> SwiftSourceStruct? {
+    guard let declaration = structDeclaration(named: name, in: structs),
+      !declaration.genericParameters.isEmpty, let expected,
+      case .named(let expectedName) = expected,
+      let (base, arguments) = parseGenericName(expectedName), base == name,
+      arguments.count == declaration.genericParameters.count
+    else { return nil }
+    let mapping = Dictionary(
+      uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
+    let fields = declaration.fields.map {
+      SwiftSourceField(
+        name: $0.name, type: substituteType($0.type, mapping), line: $0.line, column: $0.column)
+    }
+    return SwiftSourceStruct(
+      name: name, genericParameters: [], genericConstraints: [:],
+      conformances: declaration.conformances, fields: fields, line: declaration.line,
+      column: declaration.column)
   }
 
   private static func structDeclaration(

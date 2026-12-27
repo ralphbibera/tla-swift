@@ -3008,6 +3008,170 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
   }
 
+  func testNestedLabelledLoopsWithEarlyReturn() throws {
+    let source = """
+      var hits: Int = 0
+      func scan(_ x: Int) {
+        hits = 0
+        outer: for i in 0..<3 {
+          for j in 0..<3 {
+            if i * j == x { hits += 10; continue outer }
+            if i + j > 3 { break outer }
+            hits += 1
+          }
+        }
+        if hits > 100 { return }
+        hits += 1
+      }
+      /// @always
+      func ok() -> Bool { return hits <= 100 && hits >= 0 && hits != 11 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "NestedLabelledEarly")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testStructMethodsComputedPropertiesAndExtensions() throws {
+    let source = """
+      struct Meter {
+        var value: Int
+        var doubled: Int { return value * 2 }
+        mutating func bump() { if value < 2 { value += 1 } }
+        func score() -> Int { return value + 1 }
+      }
+      extension Meter {
+        var tripled: Int { return value * 3 }
+        mutating func lower() { if value > 0 { value -= 1 } }
+      }
+      var meter: Meter = Meter(value: 0)
+      var total: Int = 0
+      func step() {
+        if total >= 10 { return }
+        meter.bump()
+        meter.lower()
+        total = meter.score() + meter.doubled + meter.tripled
+      }
+      /// @always
+      func ok() -> Bool { return meter.value >= 0 && meter.value <= 2 && total >= 0 && total <= 10 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ValueStructMethods")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testGenericConstructorsInferTypeArguments() throws {
+    let source = """
+      struct Box<T> { var value: T; var label: String }
+      struct Pair<A, B> { var first: A; var second: B }
+      var box: Box<Int> = Box(value: 0, label: "a")
+      var pair: Pair<Int, Int> = Pair(first: 1, second: 2)
+      var count: Int = 0
+      func step() {
+        if box.value < 3 { box.value += 1 }
+        count = box.value + pair.first
+      }
+      /// @always
+      func ok() -> Bool { return count >= 0 && count <= 5 && box.label == "a" && pair.second == 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "InferredGeneric")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testNestedOptionalChainsOutsideNilCoalescing() throws {
+    let source = """
+      struct City { var zip: Int? }
+      struct Address { var city: City? }
+      struct User { var address: Address? }
+      var user: User = User(address: nil)
+      var found: Int = 0
+      func save(_ n: Int) {
+        if n < 1 || n > 2 || found > 0 { return }
+        user.address = Address(city: City(zip: n))
+      }
+      func read() {
+        if let z = user.address?.city?.zip { found = z } else { found = 0 }
+      }
+      /// @always
+      func ok() -> Bool { return found >= 0 && found <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "NestedOptionalChain")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testIfVarCopyMutatesLocalStruct() throws {
+    let source = """
+      struct Bucket { var values: [Int] }
+      var buckets: [String: Bucket] = ["x": Bucket(values: [])]
+      var top: Int = 0
+      func push(_ n: Int) {
+        if n < 1 || n > 2 { return }
+        if var b = buckets["x"] {
+          if b.values.count < 2 {
+            b.values.append(n)
+            buckets["x"] = b
+            top = b.values.count
+          }
+        }
+      }
+      /// @always
+      func ok() -> Bool { return top >= 0 && top <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "IfVarCopy")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testForceUnwrapFieldAssignmentAndNestedSubscript() throws {
+    let source = """
+      struct Item { var count: Int }
+      struct Cart { var item: Item? }
+      struct Record { var value: Int }
+      struct Registry {
+        struct Entry { var value: Int }
+        var records: [String: Record]
+      }
+      var cart: Cart = Cart(item: Item(count: 0))
+      var registry: Registry = Registry(records: ["a": Record(value: 0)])
+      var total: Int = 0
+      func step() {
+        if total >= 4 { return }
+        if cart.item!.count < 2 { cart.item!.count += 1 }
+        if var r = registry.records["a"] {
+          if r.value < 2 {
+            r.value += 1
+            registry.records["a"] = r
+            total = r.value
+          }
+        }
+      }
+      /// @always
+      func ok() -> Bool { return total >= 0 && total <= 2 && cart.item!.count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "FieldAssignments")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testLocalSlotShadowsStateVariable() throws {
+    let source = """
+      struct Basket { var items: [Int] }
+      extension Basket {
+        var total: Int {
+          var sum = 0
+          for x in items { sum += x }
+          return sum
+        }
+      }
+      var basket: Basket = Basket(items: [])
+      var sum: Int = 0
+      func add(_ n: Int) {
+        if n < 1 || n > 1 || basket.items.count >= 2 { return }
+        basket.items.append(n)
+        sum = basket.total
+      }
+      /// @always
+      func ok() -> Bool { return sum >= 0 && sum <= 2 && basket.items.count <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "LocalShadowState")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   func testValueHelperWithLoopAndEarlyReturn() throws {
     let source = """
       final class Leaderboard {

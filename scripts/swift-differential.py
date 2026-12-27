@@ -588,9 +588,16 @@ def build_program(pid, seed):
                           'nested_while', 'never_ending_while', 'defer_stmt',
                           'extension_computed', 'enumerated_loop',
                           'optional_chaining', 'set_iteration', 'dict_iteration',
-                          'array_insert', 'first_index']
+                          'array_insert', 'first_index', 'struct_methods',
+                          'extension_computed', 'generic_inferred', 'nested_optional_chain',
+                          'optional_if_var', 'force_unwrap_field', 'field_subscript_assign',
+                          'nested_type_qualify']
         frontier_weights = [1 if name != 'never_ending_while' else 0.15
                             for name in frontier_names]
+        for new_name in ('struct_methods', 'extension_computed', 'generic_inferred',
+                         'nested_optional_chain', 'optional_if_var', 'force_unwrap_field',
+                         'field_subscript_assign', 'nested_type_qualify'):
+            frontier_weights[frontier_names.index(new_name)] = 8
         frontier = r.choices(frontier_names, weights=frontier_weights)[0]
         p.family = 'frontier'
         p.features = ['loops', 'optional if let', 'guard', frontier]
@@ -744,6 +751,122 @@ def build_program(pid, seed):
                 'count = total',
             ]
             p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'struct_methods':
+            struct = f'Meter{pid}'
+            p.extra_top = [
+                f'struct {struct} {{', '  var value: Int',
+                '  var doubled: Int { return value * 2 }',
+                '  mutating func bump() { if value < 2 { value += 1 } }',
+                '  func score() -> Int { return value + 1 }', '}',
+            ]
+            p.vars = [('meter', struct, f'{struct}(value: 0)'), ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 8 { return }',
+                'meter.bump()',
+                'count = meter.score() + meter.doubled',
+            ])]
+        elif frontier == 'extension_computed':
+            struct = f'Meter{pid}'
+            p.extra_top = [
+                f'struct {struct} {{', '  var value: Int', '}',
+                f'extension {struct} {{', '  var doubled: Int { return value * 2 }',
+                '  mutating func bump() { if value < 2 { value += 1 } }', '}',
+            ]
+            p.vars = [('meter', struct, f'{struct}(value: 0)'), ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 8 { return }',
+                'meter.bump()',
+                'count = meter.doubled',
+            ])]
+        elif frontier == 'generic_inferred':
+            box = f'Box{pid}'
+            p.extra_top = [f'struct {box}<T> {{', '  var value: T', '}']
+            p.vars = [('box', f'{box}<Int>', f'{box}(value: 0)'), ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 4 { return }',
+                'if box.value < 2 { box.value += 1 }',
+                'count = box.value',
+            ])]
+        elif frontier == 'nested_optional_chain':
+            city, address, user = f'City{pid}', f'Address{pid}', f'User{pid}'
+            p.extra_top = [
+                f'struct {city} {{', '  var zip: Int?', '}',
+                f'struct {address} {{', f'  var city: {city}?', '}',
+                f'struct {user} {{', f'  var address: {address}?', '}',
+            ]
+            p.vars = [('user', user, f'{user}(address: nil)'), ('count', 'Int', '0')]
+            p.funcs = [
+                fn('save', params=[('n', 'Int')], body=[
+                    'if n <= 0 || count > 4 { return }',
+                    f'user.address = {address}(city: {city}(zip: n))',
+                ]),
+                fn('read', params=[], body=[
+                    'if let z = user.address?.city?.zip { count = z } else { count = 0 }',
+                ]),
+            ]
+        elif frontier == 'optional_if_var':
+            bucket = f'Bucket{pid}'
+            p.extra_top = [f'struct {bucket} {{', '  var values: [Int]', '}']
+            p.vars = [('buckets', f'[String: {bucket}]', '["x": Bucket(values: [])]'),
+                      ('count', 'Int', '0')]
+            bucket = bucket.replace('X', 'X')
+            p.vars = [('buckets', '[String: Bucket]', '["x": Bucket(values: [])]'),
+                      ('count', 'Int', '0')]
+            # Use the generated type name in the state type.
+            p.vars = [('buckets', f'[String: {bucket}]', f'["x": {bucket}(values: [])]'),
+                      ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 4 { return }',
+                'if var b = buckets["x"] {',
+                '  if b.values.count < 2 {',
+                '    b.values.append(n)',
+                '    buckets["x"] = b',
+                '    count = b.values.count',
+                '  }',
+                '}',
+            ])]
+        elif frontier == 'force_unwrap_field':
+            item, cart = f'Item{pid}', f'Cart{pid}'
+            p.extra_top = [
+                f'struct {item} {{', '  var count: Int', '}',
+                f'struct {cart} {{', f'  var item: {item}?', '}',
+            ]
+            p.vars = [('cart', cart, f'{cart}(item: {item}(count: 0))'), ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 4 { return }',
+                'if cart.item!.count < 2 { cart.item!.count += 1 }',
+                'count = cart.item!.count',
+            ])]
+        elif frontier == 'field_subscript_assign':
+            record, registry = f'Record{pid}', f'Registry{pid}'
+            p.extra_top = [
+                f'struct {record} {{', '  var value: Int', '}',
+                f'struct {registry} {{', f'  var records: [String: {record}]', '}',
+            ]
+            p.vars = [('registry', registry, f'{registry}(records: ["a": {record}(value: 0)])'),
+                      ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 4 { return }',
+                'if var r = registry.records["a"] {',
+                '  if r.value < 2 {',
+                '    r.value += 1',
+                '    registry.records["a"] = r',
+                '    count = r.value',
+                '  }',
+                '}',
+            ])]
+        elif frontier == 'nested_type_qualify':
+            outer = f'Outer{pid}'
+            p.extra_top = [
+                f'struct {outer} {{', '  struct Inner { var x: Int }', '  var stats: Inner', '}',
+            ]
+            p.vars = [('outer', outer, f'{outer}(stats: {outer}.Inner(x: 0))'),
+                      ('count', 'Int', '0')]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=[
+                'if n <= 0 || count > 4 { return }',
+                'if outer.stats.x < 2 { outer.stats.x += 1 }',
+                'count = outer.stats.x',
+            ])]
         elif frontier == 'never_ending_while':
             p.vars = [('count', 'Int', '0')]
             body = [

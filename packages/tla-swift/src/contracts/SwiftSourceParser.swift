@@ -504,6 +504,14 @@ struct SwiftSourceParser {
         pendingTags.removeAll()
         let (name, methods) = try parseExtension()
         extensions[name, default: []].append(contentsOf: methods)
+        for method in methods {
+          extraFunctions.append(
+            SwiftSourceFunction(
+              name: "\(name).\(method.name)", genericParameters: method.genericParameters,
+              genericConstraints: method.genericConstraints, parameters: method.parameters,
+              returnType: method.returnType, body: method.body, tag: method.tag,
+              isPrivate: true, line: method.line, column: method.column))
+        }
       case "typealias":
         if let tag = pendingTags.first {
           throw SwiftSourceError(
@@ -888,6 +896,9 @@ struct SwiftSourceParser {
         try parseNestedType(keyword: nestedKeyword, prefix: name)
         continue
       }
+      if case .identifier("mutating") = current.kind {
+        advance()
+      }
       var isStatic = false
       if case .identifier("static") = current.kind {
         isStatic = true
@@ -896,16 +907,11 @@ struct SwiftSourceParser {
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported class member \(current.kind.description)", at: current)
       }
-      if isStatic && keyword == "func" {
+      if keyword == "func" {
         advance()
         let (methodName, methodToken) = try expectIdentifier("method name")
         let method = try parseClassMethod(name: methodName, nameToken: methodToken)
-        extraFunctions.append(
-          SwiftSourceFunction(
-            name: "\(name).\(methodName)", genericParameters: [],
-            genericConstraints: [:], parameters: method.parameters,
-            returnType: method.returnType, body: method.body, tag: nil, isPrivate: true,
-            line: methodToken.line, column: methodToken.column))
+        methods.append(method)
         continue
       }
       switch keyword {
@@ -1121,6 +1127,20 @@ struct SwiftSourceParser {
     qualifyNewFunctions(from: start, with: prefix)
   }
 
+  private mutating func parseComputedPropertyBody() throws -> [SwiftSourceStatement] {
+    let saved = index
+    do {
+      return try parseBlock()
+    } catch {
+      index = saved
+      let token = current
+      try expectSymbol("{")
+      let expression = try parseExpression()
+      try expectSymbol("}")
+      return [.returnExpression(expression, line: token.line, column: token.column)]
+    }
+  }
+
   private mutating func parseExtension() throws -> (String, [SwiftSourceFunction]) {
     advance()
     let (name, _) = try expectIdentifier("extension type")
@@ -1136,26 +1156,29 @@ struct SwiftSourceParser {
         continue
       }
       _ = try skipDeclarationPrefix()
+      if case .identifier("mutating") = current.kind {
+        advance()
+      }
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported extension member \(current.kind.description)", at: current)
       }
       if keyword == "var" || keyword == "let" {
         advance()
-        _ = try expectIdentifier("property name")
-        if matchSymbol(":") { _ = try parseTypeAnnotation("property type") }
+        let (propertyName, propertyToken) = try expectIdentifier("property name")
+        var propertyType: SwiftSourceType?
+        if matchSymbol(":") { propertyType = try parseTypeAnnotation("property type") }
         if case .symbol("{") = current.kind {
-          var depth = 0
-          repeat {
-            if matchSymbol("{") {
-              depth += 1
-            } else if matchSymbol("}") {
-              depth -= 1
-            } else if current.kind == .endOfFile {
-              break
-            } else {
-              advance()
-            }
-          } while depth > 0
+          let body = try parseComputedPropertyBody()
+          if let propertyType {
+            methods.append(
+              SwiftSourceFunction(
+                name: propertyName, genericParameters: [], genericConstraints: [:],
+                parameters: [], returnType: propertyType, body: body,
+                tag: SwiftSourceTag(
+                  name: "computedProperty", comment: "", line: propertyToken.line,
+                  column: propertyToken.column),
+                isPrivate: true, line: propertyToken.line, column: propertyToken.column))
+          }
         } else if matchSymbol("=") {
           _ = try parseExpression()
         }
@@ -1234,6 +1257,9 @@ struct SwiftSourceParser {
         try parseNestedType(keyword: nestedKeyword, prefix: name)
         continue
       }
+      if case .identifier("mutating") = current.kind {
+        advance()
+      }
       var isStatic = false
       if case .identifier("static") = current.kind {
         isStatic = true
@@ -1242,7 +1268,7 @@ struct SwiftSourceParser {
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported struct member \(current.kind.description)", at: current)
       }
-      if isStatic && keyword == "func" {
+      if keyword == "func" {
         advance()
         let (methodName, methodToken) = try expectIdentifier("method name")
         let method = try parseClassMethod(name: methodName, nameToken: methodToken)
@@ -1262,11 +1288,14 @@ struct SwiftSourceParser {
       try expectSymbol(":")
       let type = try parseTypeAnnotation("field type")
       if case .symbol("{") = current.kind {
-        let body = try parseBlock()
+        let body = try parseComputedPropertyBody()
         extraFunctions.append(
           SwiftSourceFunction(
             name: "\(name).\(fieldName)", genericParameters: [],
-            genericConstraints: [:], parameters: [], returnType: type, body: body, tag: nil,
+            genericConstraints: [:], parameters: [], returnType: type, body: body,
+            tag: SwiftSourceTag(
+              name: "computedProperty", comment: "", line: fieldToken.line,
+              column: fieldToken.column),
             isPrivate: true, line: fieldToken.line, column: fieldToken.column))
         continue
       }
@@ -1292,10 +1321,42 @@ struct SwiftSourceParser {
           name: fieldName, type: type, line: fieldToken.line, column: fieldToken.column))
       if matchSymbol(",") { continue }
     }
+    let qualifiedFields = fields.map { field in
+      SwiftSourceField(
+        name: field.name, type: qualifyNestedType(field.type, prefix: name),
+        line: field.line, column: field.column)
+    }
     return SwiftSourceStruct(
       name: name, genericParameters: genericParameters.names,
-      genericConstraints: genericConstraints, conformances: conformances, fields: fields,
-      line: nameToken.line, column: nameToken.column)
+      genericConstraints: genericConstraints, conformances: conformances,
+      fields: qualifiedFields, line: nameToken.line, column: nameToken.column)
+  }
+
+  private func qualifyNestedType(_ type: SwiftSourceType, prefix: String) -> SwiftSourceType {
+    switch type {
+    case .named(let name):
+      let candidate = "\(prefix).\(name)"
+      if nestedStructs.contains(where: { $0.name == candidate })
+        || nestedEnums.contains(where: { $0.name == candidate })
+        || nestedClasses.contains(where: { $0.name == candidate })
+      {
+        return .named(candidate)
+      }
+      return type
+    case .optional(let inner):
+      return .optional(qualifyNestedType(inner, prefix: prefix))
+    case .array(let inner):
+      return .array(qualifyNestedType(inner, prefix: prefix))
+    case .set(let inner):
+      return .set(qualifyNestedType(inner, prefix: prefix))
+    case .dictionary(let key, let value):
+      return .dictionary(
+        qualifyNestedType(key, prefix: prefix), qualifyNestedType(value, prefix: prefix))
+    case .tuple(let elements):
+      return .tuple(elements.map { qualifyNestedType($0, prefix: prefix) })
+    default:
+      return type
+    }
   }
 
   private mutating func parseFunction(
@@ -1608,12 +1669,30 @@ struct SwiftSourceParser {
         } else {
           break
         }
+        if case .symbol("!") = peek(offset).kind { offset += 1 }
+      }
+      if !path.isEmpty, case .symbol("[") = peek(offset).kind {
+        let nameToken = advance()
+        for _ in 1..<offset { advance() }
+        try expectSymbol("[")
+        let index = try parseExpression()
+        try expectSymbol("]")
+        guard case .symbol(let operation) = current.kind,
+          Self.assignmentOperators.contains(operation)
+        else {
+          throw error("expected an assignment after subscript", at: current)
+        }
+        _ = advance()
+        let value = try parseExpression()
+        return .fieldSubscriptStatement(
+          base: keyword, path: path, index: index, operator: operation, value: value,
+          line: nameToken.line, column: nameToken.column)
       }
       if case .symbol(let operation) = peek(offset).kind,
         Self.assignmentOperators.contains(operation)
       {
         let nameToken = advance()
-        for _ in 0..<(path.count * 2) { advance() }
+        for _ in 1..<offset { advance() }
         _ = advance()
         let value = try parseExpression()
         if path.isEmpty {
@@ -1813,7 +1892,7 @@ struct SwiftSourceParser {
         pattern: pattern, value: value, then: thenBlock, otherwise: otherwise,
         line: keyword.line, column: keyword.column)
     }
-    if isKeyword("let") {
+    if isKeyword("let") || isKeyword("var") {
       advance()
       let (name, _) = try expectIdentifier("optional binding name")
       try expectSymbol("=")
