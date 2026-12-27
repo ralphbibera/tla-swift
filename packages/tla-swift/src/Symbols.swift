@@ -120,6 +120,8 @@ final class OperatorDefinition {
   // Definitions are frozen once the specification is built.
   @exclusivity(unchecked) var isInstance = false
   // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var isTheorem = false
+  // Definitions are frozen once the specification is built.
   @exclusivity(unchecked) var isSelection = false
   // Definitions are frozen once the specification is built.
   @exclusivity(unchecked) var builtin: Builtin?

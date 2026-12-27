@@ -387,6 +387,7 @@ final class Resolver {
             if let name = assumption.name {
               let identifier = Identifier(name: name, location: location)
               try declareNamed(identifier, expression, location)
+              scope.symbols[name]?.definition?.isTheorem = true
               if let symbol = scope.symbols[name],
                 !module.definitions.contains(where: { $0 === symbol })
               {
@@ -410,6 +411,7 @@ final class Resolver {
               let identifier = Identifier(name: name, location: location)
               try declareNamed(identifier, expression, location)
               if let symbol = scope.symbols[name] {
+                symbol.definition?.isTheorem = true
                 if !module.theorems.contains(where: { $0.symbol === symbol }) {
                   module.theorems.append((name, symbol))
                 }
@@ -1077,6 +1079,7 @@ final class Resolver {
         location: location, module: definition.module, isLocal: isLocal)
       created.isRecursive = definition.isRecursive
       created.isInstance = definition.isInstance
+      created.isTheorem = definition.isTheorem
       if let builtin = definition.builtin {
         let count = parameters.count
         created.builtin = { try builtin(BuiltinArguments(Array($0.dropFirst(count)))) }

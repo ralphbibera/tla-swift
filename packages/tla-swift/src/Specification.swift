@@ -102,7 +102,9 @@ final class Specification {
     self.runtimeInvariants = runtimeInvariants
     self.postconditionOperators = postconditionOperators
     evaluator.module = module
-    for symbol in module.symbols { symbols[symbol.name] = symbol }
+    for symbol in module.symbols where symbol.definition?.isTheorem != true {
+      symbols[symbol.name] = symbol
+    }
     try applyConstants()
     markMemoizableConstants()
     try applyConfig()
@@ -885,20 +887,26 @@ final class Specification {
   /// Follows names and wrappers until a formula with structure of its own.
   private func unfold(
     _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?,
-    stops: (OperatorDefinition) -> Bool = { _ in false }
+    usage: String = "spec", stops: (OperatorDefinition) -> Bool = { _ in false }
   ) throws -> Unfolded {
     switch expression.operation {
-    case .label: return try unfold(expression.arguments[0], context, definition, stops: stops)
+    case .label:
+      return try unfold(
+        expression.arguments[0], context, definition, usage: usage, stops: stops)
     case .letIn:
       return try unfold(
         expression.arguments[0], evaluator.bindDefinitions(expression, context), definition,
-        stops: stops)
+        usage: usage, stops: stops)
     case .substitution:
       return try unfold(
         expression.arguments[0], evaluator.bindSubstitutions(expression, context), definition,
-        stops: stops)
+        usage: usage, stops: stops)
     case .apply:
       guard let symbol = expression.symbol else { break }
+      if let called = symbol.definition, called.isTheorem {
+        throw ConfigError(
+          Code.configOpIsEqual, symbol.name, called.location.description, usage)
+      }
       switch evaluator.lookup(symbol, context) {
       case .value(let value):
         guard case .bool(let isTrue) = value else {
@@ -907,7 +915,8 @@ final class Specification {
         guard isTrue else { throw ConfigError(Code.configSpecIsTrivial, symbol.name) }
         return .constant(true)
       case .lazy(let lazy):
-        return try unfold(lazy.expression, lazy.context, definition, stops: stops)
+        return try unfold(
+          lazy.expression, lazy.context, definition, usage: usage, stops: stops)
       case .symbol(let found):
         guard let called = found.definition, !called.isRecursive, called.builtin == nil else {
           break
@@ -931,7 +940,7 @@ final class Specification {
         }
         let extended = evaluator.bindParameters(called, expression.arguments, context)
         if stops(called) { return .formula(called.body, extended, called) }
-        return try unfold(called.body, extended, called, stops: stops)
+        return try unfold(called.body, extended, called, usage: usage, stops: stops)
       case nil: break
       }
     default: break
@@ -939,30 +948,93 @@ final class Specification {
     return .formula(expression, context, definition)
   }
 
+  private func rejectTheorems(
+    _ expression: Expression, _ context: Context?, usage: String
+  ) throws {
+    var visited: Set<ObjectIdentifier> = []
+    func visit(_ expression: Expression, _ context: Context?) throws {
+      switch expression.operation {
+      case .label:
+        return try visit(expression.arguments[0], context)
+      case .letIn:
+        return try visit(expression.arguments[0], evaluator.bindDefinitions(expression, context))
+      case .substitution:
+        return try visit(
+          expression.arguments[0], evaluator.bindSubstitutions(expression, context))
+      case .apply:
+        if let symbol = expression.symbol {
+          var foundDefinition = symbol.definition
+          if foundDefinition?.isTheorem != true,
+            case .symbol(let found) = evaluator.lookup(symbol, context)
+          {
+            foundDefinition = found.definition ?? foundDefinition
+          }
+          if let called = foundDefinition {
+            if called.isTheorem {
+              throw ConfigError(
+                Code.configOpIsEqual, symbol.name, called.location.description, usage)
+            }
+            if !called.isRecursive, !called.isInstance,
+              !visited.contains(ObjectIdentifier(called))
+            {
+              visited.insert(ObjectIdentifier(called))
+              let inner =
+                called.parameters.isEmpty || called.parameters.count != expression.arguments.count
+                ? context
+                : evaluator.bindParameters(called, expression.arguments, context)
+              try visit(called.body, inner)
+            }
+            return
+          }
+        }
+      default:
+        break
+      }
+      for argument in expression.arguments {
+        try visit(argument, context)
+      }
+    }
+    try visit(expression, context)
+  }
+
   private func addSpecification(
     _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?
   ) throws {
-    if expression.operation == .apply, expression.arguments.isEmpty,
-      let symbol = expression.symbol, symbol.replacement == nil,
-      let constant = symbol.definition, getLevel(constant.body, nil) == .constant,
-      let value = try? evaluator.evaluate(constant.body) {
-      if case .bool = value {} else {
-        throw ConfigError(Code.configOpIsEqual, symbol.name, value.description, "spec")
+    try rejectTheorems(expression, context, usage: "spec")
+    if getLevel(expression, context) == .constant,
+      let value = try? evaluator.evaluate(expression, context, nil, nil, [])
+    {
+      let name = expression.symbol?.name ?? expression.parts.last?.name ?? expression.text
+      if case .bool(let isTrue) = value {
+        if !isTrue { throw ConfigError(Code.configSpecIsTrivial, name) }
+        return
       }
+      throw ConfigError(Code.configOpIsEqual, name, value.description, "spec")
     }
     let unfolded = try unfold(expression, context, definition) {
       self.getLevel($0.body, context) == .state
     }
     guard case .formula(let formula, let inner, let owner) = unfolded else { return }
     let level = getLevel(formula, inner)
+    if level == .constant, let value = try? evaluator.evaluate(formula, inner, nil, nil, []) {
+      let name =
+        formula.symbol?.name ?? formula.parts.last?.name ?? expression.symbol?.name
+        ?? expression.parts.last?.name ?? formula.text
+      if case .bool(let isTrue) = value {
+        if !isTrue { throw ConfigError(Code.configSpecIsTrivial, name) }
+        return
+      }
+      throw ConfigError(Code.configOpIsEqual, name, value.description, "spec")
+    }
+    if formula.operation == .and || formula.operation == .conjunctionList {
+      for argument in formula.arguments { try addSpecification(argument, inner, owner) }
+      return
+    }
     if level == .state, expression.operation == .apply {
       initial.append(Action(formula, inner, owner))
       return
     }
     switch formula.operation {
-    case .and, .conjunctionList:
-      for argument in formula.arguments { try addSpecification(argument, inner, owner) }
-      return
     case .temporalExists, .temporalForall:
       throw ConfigError(Code.specificationFeaturesTemporalQuantifier)
     case .always:
@@ -1059,9 +1131,10 @@ final class Specification {
     _ name: String, _ expression: Expression, _ context: Context?,
     propertyName: String? = nil
   ) throws {
+    try rejectTheorems(expression, context, usage: "property")
     let propertyName = propertyName ?? name
     var name = name
-    let unfolded = try unfold(expression, context, nil)
+    let unfolded = try unfold(expression, context, nil, usage: "property")
     if case .formula(_, _, let owner?) = unfolded { name = owner.name }
     guard case .formula(let formula, let inner, _) = unfolded else { return }
     switch formula.operation {

@@ -1083,4 +1083,68 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("M.cfg"), output)
   }
 
+  func testRejectsTheoremAsProperty() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      THEOREM T == x \\in {0, 1}
+      P == T
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(output.contains("The operator T, which equals"), output)
+    XCTAssertTrue(output.contains("cannot be used as a property"), output)
+  }
+
+  func testRejectsTriviallyFalseSpecificationConjunct() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      F(p) == p = 0 /\\ FALSE
+      Spec == Init /\\ [][Next]_x /\\ F(x)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)
+  }
+
+  func testConfigCannotNameATheorem() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      THEOREM T == x \\in {0, 1}
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY T", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 151, output)
+    XCTAssertTrue(
+      output.contains("The property T specified in the configuration file"), output)
+    XCTAssertTrue(output.contains("is not defined in the specification."), output)
+  }
+
 }
