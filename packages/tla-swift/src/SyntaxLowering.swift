@@ -590,10 +590,39 @@ func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> Modul
       }
     case .theorem:
       if let theorem = unit.theorem {
+        proofInstances += syntaxLowerProofInstances(theorem.proof, moduleName)
+        func hasNewSymbol(_ assumeProve: SyntaxAssumeProve) -> Bool {
+          assumeProve.assumptions.contains { assumption in
+            switch assumption {
+            case .newSymbol: return true
+            case .assumeProve(let nested): return hasNewSymbol(nested)
+            case .expression: return false
+            }
+          }
+        }
+        func clauses(_ assumeProve: SyntaxAssumeProve) -> [SyntaxExpression] {
+          var result: [SyntaxExpression] = []
+          for assumption in assumeProve.assumptions {
+            switch assumption {
+            case .expression(let expression): result.append(expression)
+            case .newSymbol: break
+            case .assumeProve(let nested): result.append(contentsOf: clauses(nested))
+            }
+          }
+          result.append(assumeProve.conclusion)
+          return result
+        }
         let expression: Expression?
         switch theorem.statement {
-        case .expression(let item): expression = syntaxLowerExpression(item, moduleName)
-        case .assumeProve: expression = nil
+        case .expression(let item):
+          expression = syntaxLowerExpression(item, moduleName)
+        case .assumeProve(let assume):
+          expression = hasNewSymbol(assume)
+            ? nil
+            : Expression(
+              .conjunctionList,
+              clauses(assume).map { syntaxLowerExpression($0, moduleName) },
+              at: syntaxLowerLocation(assume.location, moduleName))
         }
         units.append(.theorem(
           name: theorem.name.map { syntaxLowerIdentifier($0, theorem.location, moduleName) },

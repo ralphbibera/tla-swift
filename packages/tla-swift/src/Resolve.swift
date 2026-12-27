@@ -56,7 +56,7 @@ final class ModuleLoader {
     let builtinLocation = Location(
       module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
     func visit(_ expression: Expression) {
-      if expression.operation == .record {
+      if expression.operation == .record || expression.operation == .setOfRecords {
         for (index, field) in expression.fields.enumerated()
         where index < expression.fieldLocations.count {
           let location: Location

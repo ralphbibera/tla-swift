@@ -108,6 +108,17 @@ final class SubexpressionResolutionTests: XCTestCase {
     XCTAssertTrue(result)
   }
 
+  func testAssumeProveTheoremClauseSelection() throws {
+    let module = try load("""
+      THEOREM T == ASSUME 1 = 1 PROVE 2 = 2
+      Test == T!1 /\\ T!2
+      """)
+    guard case .bool(let result) = try evaluate(module, "Test") else {
+      return XCTFail("Expected a boolean")
+    }
+    XCTAssertTrue(result)
+  }
+
   func testRecordSelectFieldOperand() throws {
     let module = try load("""
       Op == [a |-> 1].a
@@ -155,6 +166,16 @@ final class SubexpressionResolutionTests: XCTestCase {
     _ = try loader.load("M")
     XCTAssertEqual(loader.lintWarnings.count, 1)
     XCTAssertTrue(loader.lintWarnings[0].message.contains("named TRUE, located at In module --TLA+ BUILTINS--."))
+  }
+
+  func testRecordSetFieldNameWarning() throws {
+    let loader = ModuleLoader { name in
+      name == "M"
+        ? "---- MODULE M ----\nx == 1\nTest == [x : {2}] = {[x |-> 2]}\n===="
+        : StandardModules.read(name)
+    }
+    _ = try loader.load("M")
+    XCTAssertEqual(loader.lintWarnings.count, 2)
   }
 
 
