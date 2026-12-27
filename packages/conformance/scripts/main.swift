@@ -81,9 +81,6 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
     to: directory.appendingPathComponent(config), atomically: true, encoding: .utf8)
   let metadataDirectory = directory.appendingPathComponent(".meta")
   try FileManager.default.createDirectory(at: metadataDirectory, withIntermediateDirectories: true)
-  let process = Process()
-  process.currentDirectoryURL = directory
-  process.executableURL = options.executable
   let configArgs = replay.args.contains("-config") ? [] : ["-config", config]
   var arguments: [String] = replay.isExitOnly ? [] : ["-tool"]
   arguments += [
@@ -93,26 +90,20 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   arguments += replay.args
   arguments += configArgs
   arguments.append(file.lastPathComponent)
-  process.arguments = arguments
-  let pipe = Pipe()
-  process.standardOutput = pipe
-  try process.run()
-  let timer = ProcessTimeout(pid: process.processIdentifier)
-  let timeout = DispatchWorkItem { timer.fire() }
-  DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(options.timeout), execute: timeout)
-  defer {
-    timeout.cancel()
-    timer.finished()
+  let result = try runProcess(
+    executable: options.executable, arguments: arguments, directory: directory,
+    timeout: options.timeout)
+  if result.timedOut {
+    throw ReplayError("Checker timed out after \(options.timeout)s")
   }
-  let data = pipe.fileHandleForReading.readDataToEndOfFile()
-  process.waitUntilExit()
-  guard process.terminationReason == .exit else {
+  if let signal = result.signal {
     throw ReplayError(
-      "Checker killed by signal \(process.terminationStatus) (timeout \(options.timeout)s)")
+      "Checker killed by signal \(signal) (timeout \(options.timeout)s)")
   }
-  guard process.terminationStatus == replay.exitCode else {
-    throw ReplayError("Expected exit \(replay.exitCode), got \(process.terminationStatus)")
+  guard result.exitCode == replay.exitCode else {
+    throw ReplayError("Expected exit \(replay.exitCode), got \(result.exitCode)")
   }
+  let data = result.stdout
   if let expected = replay.transcript {
     let actual = try normalize(
       String(decoding: data, as: UTF8.self), directory: directory, model: replay.context == "model")
@@ -144,31 +135,6 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
         "File \(path) line \(index + 1)\n- \(index < left.count ? left[index] : "<end>")\n+ \(index < right.count ? right[index] : "<end>")"
       )
     }
-  }
-}
-
-final class ProcessTimeout: @unchecked Sendable {
-  private let lock = NSLock()
-  private var pid: pid_t?
-  private var isFinished = false
-
-  init(pid: pid_t) {
-    self.pid = pid
-  }
-
-  func fire() {
-    lock.lock()
-    defer { lock.unlock() }
-    if let pid, !isFinished {
-      kill(pid, SIGKILL)
-    }
-  }
-
-  func finished() {
-    lock.lock()
-    isFinished = true
-    pid = nil
-    lock.unlock()
   }
 }
 
