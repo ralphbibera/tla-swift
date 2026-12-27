@@ -862,8 +862,9 @@ public enum SwiftSourceCompiler {
         tagName == "eventually" || tagName == "alwaysEventually"
         || tagName == "eventuallyAlways" || tagName == "constraint"
         || tagName == "actionConstraint"
+      let hasValueTag = tagName.map { SwiftSourceTags.valueTags.contains($0) } ?? false
       let mutatingBool = function.returnType == .bool && containsStateMutation(function.body)
-      if (function.returnType == .bool || isPropertyTag) && !(mutatingBool && !isPropertyTag) {
+      if (function.returnType == .bool || isPropertyTag) && !(mutatingBool && !hasValueTag) {
         if containsStateMutation(function.body) {
           throw SwiftSourceError(
             "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",

@@ -2611,6 +2611,52 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
   }
 
+  func testTaggedStateChangingBoolIsNeverAnAction() {
+    let message = "function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state"
+    let tagged = [
+      "/// @always", "/// @eventually", "/// @alwaysEventually", "/// @eventuallyAlways",
+      "/// @constraint", "/// @actionConstraint", "/// @view", "/// @refines ./Abstract.tla",
+    ]
+    for tag in tagged {
+      let source = "var count: Int = 0\n\(tag)\nfunc small() -> Bool { count = 0; return true }\n"
+      assertError(source, line: 3, column: 6, message: message)
+    }
+    let leadsTo = """
+      var count: Int = 0
+      func isZero() -> Bool { return count == 0 }
+      /// @leadsTo isZero
+      func small() -> Bool { count = 0; return true }
+      """
+    assertError(leadsTo, line: 4, column: 6, message: message)
+  }
+
+  func testStateChangingBoolThroughHelperIsRejectedOnProperty() {
+    let source = """
+      var count: Int = 0
+      private func change() { count = 0 }
+      /// @always
+      func small() -> Bool { change(); return true }
+      """
+    assertError(
+      source, line: 4, column: 6,
+      message: "function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state")
+  }
+
+  func testUntaggedStateChangingBoolRemainsAnAction() throws {
+    let source = """
+      var count: Int = 0
+      func bump() -> Bool {
+        count = 1
+        return true
+      }
+      func bounded() -> Bool { return count <= 1 }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "UntaggedBoolAction")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(moduleText.contains("bump == TRUE"), moduleText)
+    XCTAssertTrue(moduleText.contains("bounded == (count <= 1)"), moduleText)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line
