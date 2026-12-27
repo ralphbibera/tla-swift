@@ -283,6 +283,10 @@ func getTlaName(_ symbol: String) -> String? {
   return decodeTlaName(symbol)
 }
 
+func isKnownTlaName(_ symbol: String) -> Bool {
+  knownTlaNames[symbol] != nil
+}
+
 private func codedTlaName(_ name: String) -> String {
   var out = CODED_PREFIX
   for unit in utf16Units(name) {

@@ -89,6 +89,17 @@ final class SmtDataTests: XCTestCase {
     XCTAssertTrue(state.isFunSet)
   }
 
+  func testUntypedSpecsWhenNotArithmetic() throws {
+    var state = makeState()
+    state.encoding.isArithmetic = false
+    let nat = try getSymbolSpec("NatSet", &state)
+    XCTAssertEqual(nat.declaration, "(declare-fun smt__TLA____NatSet () Idv)")
+    XCTAssertEqual(nat.deps, ["IntSet", "IntLit_0", "IntLteq"])
+    XCTAssertEqual(nat.axioms.map(\.key), ["NatSetDef []"])
+    let plus = try getSymbolSpec("IntPlus", &state)
+    XCTAssertEqual(plus.axioms.map(\.key), ["IntPlusTyping []", "NatPlusTyping []"])
+  }
+
   func testCompactAndExtensions() throws {
     var compact = makeState()
     compact.isCompact = true
