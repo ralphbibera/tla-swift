@@ -881,14 +881,14 @@ extension Value {
   private func expandedForPrinting() throws -> [Value]? {
     switch self {
     case .filtered, .union, .intersection, .difference, .bigUnion:
-      return try enumerate()
+      return try convertToCachedSet().elements
     case .powerset(let set):
-      if try set.base.printingCardinality() > 6 { return nil }
-      return try enumerate()
+      if try set.base.size() > 6 { return nil }
+      return try convertToCachedSet().elements
     case .kSubset(let set):
       let cardinality = try size()
       if cardinality >= 64 { return nil }
-      return cardinality == 0 ? [] : try enumerate()
+      return cardinality == 0 ? [] : try convertToCachedSet().elements
     case .functionSet(let set):
       let size: Int
       if try set.domain.isEmptySet() {
@@ -908,13 +908,13 @@ extension Value {
           }
         }
       }
-      return size <= 1999 ? try enumerate() : nil
+      return size <= 1999 ? try convertToCachedSet().elements : nil
     case .recordSet(let set):
       if try printingProductSize(set.values) > 1999 { return nil }
-      return try enumerate()
+      return try convertToCachedSet().elements
     case .tupleSet(let set):
       if try printingProductSize(set.sets) > 1999 { return nil }
-      return try enumerate()
+      return try convertToCachedSet().elements
     default:
       return nil
     }
