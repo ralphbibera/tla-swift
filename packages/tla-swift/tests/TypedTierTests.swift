@@ -62,4 +62,26 @@ final class TypedTierTests: XCTestCase {
       XCTAssertEqual(code, expected, output)
     }
   }
+
+  func testBooleanVariables() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLES flag, count
+      Init == flag = TRUE /\\ count = 0
+      Next == /\\ flag' = ~flag
+              /\\ count' = IF flag THEN count + 1 ELSE count
+      Bound == count <= 2
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 12)
+  }
 }

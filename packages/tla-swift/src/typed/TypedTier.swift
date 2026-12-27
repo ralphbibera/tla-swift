@@ -1,21 +1,8 @@
 import Foundation
 
-/// A small typed execution tier for specifications whose state variables are plain integers.
+/// A small typed execution tier for specifications whose state variables are plain scalars.
 /// Anything outside the supported fragment declines, leaving the general checker to run.
 final class TypedTier {
-  enum Value {
-    case int(Int32)
-    case bool(Bool)
-
-    func equals(_ other: Value) -> Bool {
-      switch (self, other) {
-      case (.int(let left), .int(let right)): return left == right
-      case (.bool(let left), .bool(let right)): return left == right
-      default: return false
-      }
-    }
-  }
-
   struct Unsupported: Error {}
 
   struct Summary {
@@ -25,9 +12,30 @@ final class TypedTier {
     let fingerprints: Set<UInt64>
   }
 
+  indirect enum Shape: Equatable {
+    case int
+    case bool
+
+    var words: Int { 1 }
+
+    func matches(_ other: Shape) -> Bool { self == other }
+  }
+
+  final class InferredType {
+    enum Kind {
+      case unknown
+      case int
+      case bool
+    }
+
+    var kind: Kind
+
+    init(_ kind: Kind = .unknown) { self.kind = kind }
+  }
+
   final class Node {
     enum Kind {
-      case constant(Value)
+      case constant(Int64)
       case variable(Int)
       case add(Node, Node)
       case subtract(Node, Node)
@@ -47,90 +55,86 @@ final class TypedTier {
     }
 
     let kind: Kind
+    let shape: Shape
 
-    init(_ kind: Kind) { self.kind = kind }
+    init(_ kind: Kind, _ shape: Shape) {
+      self.kind = kind
+      self.shape = shape
+    }
 
-    func evaluate(_ words: UnsafePointer<Int64>) throws -> Value {
+    func evaluate(_ state: UnsafePointer<Int64>) throws -> Int64 {
       switch kind {
       case .constant(let value): return value
-      case .variable(let index):
-        let stored = words[index]
-        guard stored >= Int64(Int32.min), stored <= Int64(Int32.max) else { throw Unsupported() }
-        return .int(Int32(stored))
+      case .variable(let offset):
+        let word = state[offset]
+        switch shape {
+        case .bool:
+          guard word == 0 || word == 1 else { throw Unsupported() }
+          return word
+        case .int:
+          guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+          return word
+        }
       case .add(let left, let right):
-        let (a, b) = (try left.integer(words), try right.integer(words))
+        let (a, b) = (try left.integer(state), try right.integer(state))
         guard let result = Int32(exactly: Int64(a) + Int64(b)) else { throw Unsupported() }
-        return .int(result)
+        return Int64(result)
       case .subtract(let left, let right):
-        let (a, b) = (try left.integer(words), try right.integer(words))
+        let (a, b) = (try left.integer(state), try right.integer(state))
         guard let result = Int32(exactly: Int64(a) - Int64(b)) else { throw Unsupported() }
-        return .int(result)
+        return Int64(result)
       case .multiply(let left, let right):
-        let (a, b) = (try left.integer(words), try right.integer(words))
+        let (a, b) = (try left.integer(state), try right.integer(state))
         guard let result = Int32(exactly: Int64(a) * Int64(b)) else { throw Unsupported() }
-        return .int(result)
+        return Int64(result)
       case .divide(let left, let right):
-        let (a, b) = (try left.integer(words), try right.integer(words))
+        let (a, b) = (try left.integer(state), try right.integer(state))
         guard b != 0 else { throw Unsupported() }
         var quotient = a / b
         if (a < 0) != (b < 0) && quotient * b != a { quotient -= 1 }
-        return .int(quotient)
+        return Int64(quotient)
       case .modulo(let left, let right):
-        let (a, b) = (try left.integer(words), try right.integer(words))
+        let (a, b) = (try left.integer(state), try right.integer(state))
         guard b > 0 else { throw Unsupported() }
         let remainder = a % b
-        return .int(remainder < 0 ? remainder + b : remainder)
+        return Int64(remainder < 0 ? remainder + b : remainder)
       case .less(let left, let right):
-        return .bool(try left.integer(words) < right.integer(words))
+        return try left.integer(state) < right.integer(state) ? 1 : 0
       case .lessEqual(let left, let right):
-        return .bool(try left.integer(words) <= right.integer(words))
+        return try left.integer(state) <= right.integer(state) ? 1 : 0
       case .greater(let left, let right):
-        return .bool(try left.integer(words) > right.integer(words))
+        return try left.integer(state) > right.integer(state) ? 1 : 0
       case .greaterEqual(let left, let right):
-        return .bool(try left.integer(words) >= right.integer(words))
+        return try left.integer(state) >= right.integer(state) ? 1 : 0
       case .equal(let left, let right):
-        return .bool(try left.evaluate(words).equals(try right.evaluate(words)))
+        return try left.evaluate(state) == right.evaluate(state) ? 1 : 0
       case .notEqual(let left, let right):
-        return .bool(try !left.evaluate(words).equals(try right.evaluate(words)))
+        return try left.evaluate(state) != right.evaluate(state) ? 1 : 0
       case .and(let left, let right):
-        guard try left.boolean(words) else { return .bool(false) }
-        return .bool(try right.boolean(words))
+        guard try left.boolean(state) else { return 0 }
+        return try right.boolean(state) ? 1 : 0
       case .or(let left, let right):
-        if try left.boolean(words) { return .bool(true) }
-        return .bool(try right.boolean(words))
+        if try left.boolean(state) { return 1 }
+        return try right.boolean(state) ? 1 : 0
       case .not(let child):
-        return .bool(try !child.boolean(words))
+        return try child.boolean(state) ? 0 : 1
       case .ifThenElse(let condition, let whenTrue, let whenFalse):
-        return try condition.boolean(words) ? whenTrue.evaluate(words) : whenFalse.evaluate(words)
+        return try condition.boolean(state) ? whenTrue.evaluate(state) : whenFalse.evaluate(state)
       }
     }
 
-    func integer(_ words: UnsafePointer<Int64>) throws -> Int32 {
-      guard case .int(let value) = try evaluate(words) else { throw Unsupported() }
-      return value
+    func integer(_ state: UnsafePointer<Int64>) throws -> Int32 {
+      guard shape == .int else { throw Unsupported() }
+      let word = try evaluate(state)
+      guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+      return Int32(word)
     }
 
-    func boolean(_ words: UnsafePointer<Int64>) throws -> Bool {
-      guard case .bool(let value) = try evaluate(words) else { throw Unsupported() }
-      return value
-    }
-
-    func referencedVariables() -> Set<Int> {
-      switch kind {
-      case .constant: return []
-      case .variable(let index): return [index]
-      case .add(let left, let right), .subtract(let left, let right),
-        .multiply(let left, let right), .divide(let left, let right),
-        .modulo(let left, let right), .less(let left, let right),
-        .lessEqual(let left, let right), .greater(let left, let right),
-        .greaterEqual(let left, let right), .equal(let left, let right),
-        .notEqual(let left, let right), .and(let left, let right), .or(let left, let right):
-        return left.referencedVariables().union(right.referencedVariables())
-      case .not(let child): return child.referencedVariables()
-      case .ifThenElse(let condition, let whenTrue, let whenFalse):
-        return condition.referencedVariables().union(whenTrue.referencedVariables())
-          .union(whenFalse.referencedVariables())
-      }
+    func boolean(_ state: UnsafePointer<Int64>) throws -> Bool {
+      guard shape == .bool else { throw Unsupported() }
+      let word = try evaluate(state)
+      guard word == 0 || word == 1 else { throw Unsupported() }
+      return word == 1
     }
   }
 
@@ -141,13 +145,26 @@ final class TypedTier {
 
   final class Compiler {
     let variables: [String: Int]
+    let variableCount: Int
+    var expressionTypes: [ObjectIdentifier: InferredType] = [:]
+    var variableTypes: [InferredType]
+    var layouts: [Shape]
+    var offsets: [Int]
     var slots = Set<Int>()
+    var initialExpressions: [(slot: Int, expression: Expression)] = []
+    var expressionBranches: [(assignments: [(slot: Int, expression: Expression)], guards: [Expression])] = []
+    var invariantExpressions: [Expression] = []
     var initializers: [(slot: Int, value: Node)] = []
     var branches: [Branch] = []
     var invariants: [Node] = []
+    var visiting: Set<ObjectIdentifier> = []
 
-    init(variables: [String: Int]) {
+    init(variables: [String: Int], variableCount: Int) {
       self.variables = variables
+      self.variableCount = variableCount
+      variableTypes = (0..<variableCount).map { _ in InferredType() }
+      layouts = [Shape](repeating: .int, count: variableCount)
+      offsets = Array(0..<variableCount)
     }
 
     func unwrap(_ expression: Expression) -> Expression {
@@ -158,84 +175,133 @@ final class TypedTier {
       return current
     }
 
-    func compile(_ expression: Expression) -> Node? {
-      let expression = unwrap(expression)
-      if expression.operation == .numeral {
-        guard let value = Int32(expression.text) else { return nil }
-        return Node(.constant(.int(value)))
+    func resolve(_ type: InferredType) throws -> Shape {
+      switch type.kind {
+      case .unknown: throw Unsupported()
+      case .int: return .int
+      case .bool: return .bool
       }
+    }
+
+    func unify(_ left: InferredType, _ right: InferredType) throws {
+      if left === right { return }
+      switch (left.kind, right.kind) {
+      case (.unknown, _): left.kind = right.kind
+      case (_, .unknown): right.kind = left.kind
+      case (.int, .int): break
+      case (.bool, .bool): break
+      default: throw Unsupported()
+      }
+    }
+
+    func shape(of expression: Expression) throws -> Shape {
+      let expression = unwrap(expression)
+      guard let type = expressionTypes[ObjectIdentifier(expression)] else {
+        throw Unsupported()
+      }
+      return try resolve(type)
+    }
+
+    func infer(_ raw: Expression, allowedVariables: Set<Int>? = nil) throws -> InferredType {
+      let expression = unwrap(raw)
+      if let existing = expressionTypes[ObjectIdentifier(expression)] {
+        return existing
+      }
+      let type: InferredType
       switch expression.operation {
+      case .numeral:
+        guard Int32(expression.text) != nil else { throw Unsupported() }
+        type = InferredType(.int)
       case .apply:
-        guard let symbol = expression.symbol, symbol.replacement == nil else { return nil }
+        guard let symbol = expression.symbol, symbol.replacement == nil else {
+          throw Unsupported()
+        }
+        if expression.arguments.isEmpty, symbol.name == "TRUE" || symbol.name == "FALSE" {
+          type = InferredType(.bool)
+          break
+        }
         if expression.arguments.isEmpty, symbol.kind == .variable, symbol.index >= 0 {
-          return Node(.variable(symbol.index))
+          if let allowedVariables, !allowedVariables.contains(symbol.index) {
+            throw Unsupported()
+          }
+          type = variableTypes[symbol.index]
+          break
         }
         if expression.arguments.isEmpty, symbol.definition == nil {
-          return nil
+          throw Unsupported()
         }
         if let definition = symbol.definition, definition.parameters.isEmpty,
           !definition.isRecursive, definition.builtin == nil, definition.module != "TLC"
         {
-          return compile(definition.body)
+          let key = ObjectIdentifier(definition)
+          if visiting.contains(key) { throw Unsupported() }
+          visiting.insert(key)
+          defer { visiting.remove(key) }
+          type = try infer(definition.body, allowedVariables: allowedVariables)
+          break
         }
-        if expression.arguments.count == 2,
-          let left = compile(expression.arguments[0]),
-          let right = compile(expression.arguments[1])
-        {
+        if expression.arguments.count == 2 {
+          let left = try infer(expression.arguments[0], allowedVariables: allowedVariables)
+          let right = try infer(expression.arguments[1], allowedVariables: allowedVariables)
           switch symbol.name {
-          case "+": return Node(.add(left, right))
-          case "-": return Node(.subtract(left, right))
-          case "*": return Node(.multiply(left, right))
-          case "\\div": return Node(.divide(left, right))
-          case "%": return Node(.modulo(left, right))
-          case "<": return Node(.less(left, right))
-          case "\\leq": return Node(.lessEqual(left, right))
-          case ">": return Node(.greater(left, right))
-          case "\\geq": return Node(.greaterEqual(left, right))
-          default: return nil
+          case "+", "-", "*", "\\div", "%":
+            let int = InferredType(.int)
+            try unify(left, int)
+            try unify(right, int)
+            type = InferredType(.int)
+          case "<", "\\leq", ">", "\\geq":
+            let int = InferredType(.int)
+            try unify(left, int)
+            try unify(right, int)
+            type = InferredType(.bool)
+          default:
+            throw Unsupported()
           }
+          break
         }
-        return nil
-      case .equal:
-        guard expression.arguments.count == 2, let left = compile(expression.arguments[0]),
-          let right = compile(expression.arguments[1])
-        else { return nil }
-        return Node(.equal(left, right))
-      case .notEqual:
-        guard expression.arguments.count == 2, let left = compile(expression.arguments[0]),
-          let right = compile(expression.arguments[1])
-        else { return nil }
-        return Node(.notEqual(left, right))
+        throw Unsupported()
+      case .equal, .notEqual:
+        guard expression.arguments.count == 2 else { throw Unsupported() }
+        let left = try infer(expression.arguments[0], allowedVariables: allowedVariables)
+        let right = try infer(expression.arguments[1], allowedVariables: allowedVariables)
+        try unify(left, right)
+        type = InferredType(.bool)
       case .not:
-        guard expression.arguments.count == 1, let child = compile(expression.arguments[0])
-        else { return nil }
-        return Node(.not(child))
+        guard expression.arguments.count == 1 else { throw Unsupported() }
+        let child = try infer(expression.arguments[0], allowedVariables: allowedVariables)
+        try unify(child, InferredType(.bool))
+        type = InferredType(.bool)
       case .ifThenElse:
-        guard expression.arguments.count == 3, let condition = compile(expression.arguments[0]),
-          let whenTrue = compile(expression.arguments[1]),
-          let whenFalse = compile(expression.arguments[2])
-        else { return nil }
-        return Node(.ifThenElse(condition, whenTrue, whenFalse))
+        guard expression.arguments.count == 3 else { throw Unsupported() }
+        let condition = try infer(expression.arguments[0], allowedVariables: allowedVariables)
+        try unify(condition, InferredType(.bool))
+        let whenTrue = try infer(expression.arguments[1], allowedVariables: allowedVariables)
+        let whenFalse = try infer(expression.arguments[2], allowedVariables: allowedVariables)
+        try unify(whenTrue, whenFalse)
+        type = whenTrue
       case .and, .conjunctionList, .or, .disjunctionList:
-        guard !expression.arguments.isEmpty else { return nil }
-        let isAnd = expression.operation == .and || expression.operation == .conjunctionList
-        var nodes: [Node] = []
+        guard !expression.arguments.isEmpty else { throw Unsupported() }
+        let boolean = InferredType(.bool)
         for argument in expression.arguments {
-          guard let compiled = compile(argument) else { return nil }
-          nodes.append(compiled)
+          try unify(try infer(argument, allowedVariables: allowedVariables), boolean)
         }
-        var result = nodes[0]
-        for node in nodes.dropFirst() {
-          result = Node(isAnd ? .and(result, node) : .or(result, node))
-        }
-        if nodes.count == 1 {
-          return Node(isAnd ? .and(result, Node(.constant(.bool(true))))
-            : .or(result, Node(.constant(.bool(false)))))
-        }
-        return result
+        type = InferredType(.bool)
       default:
-        return nil
+        throw Unsupported()
       }
+      expressionTypes[ObjectIdentifier(expression)] = type
+      return type
+    }
+
+    func flattenConjunction(_ expression: Expression, _ body: (Expression) -> Bool) -> Bool {
+      let expression = unwrap(expression)
+      if expression.operation == .and || expression.operation == .conjunctionList {
+        for argument in expression.arguments where !flattenConjunction(argument, body) {
+          return false
+        }
+        return true
+      }
+      return body(expression)
     }
 
     func primedIndex(_ expression: Expression) -> Int? {
@@ -250,59 +316,211 @@ final class TypedTier {
       return symbol.index
     }
 
-    func flattenConjunction(_ expression: Expression, _ body: (Expression) -> Bool) -> Bool {
-      let expression = unwrap(expression)
-      if expression.operation == .and || expression.operation == .conjunctionList {
-        for argument in expression.arguments where !flattenConjunction(argument, body) {
-          return false
-        }
-        return true
-      }
-      return body(expression)
-    }
-
-    func compileInitial(_ expression: Expression) -> Bool {
-      flattenConjunction(expression) { conjunct in
+    func inferInitial(_ expression: Expression) -> Bool {
+      var initialized = Set<Int>()
+      let ok = flattenConjunction(expression) { conjunct in
         let conjunct = unwrap(conjunct)
         guard conjunct.operation == .equal, conjunct.arguments.count == 2 else { return false }
         let left = unwrap(conjunct.arguments[0])
         guard left.operation == .apply, left.arguments.isEmpty, let symbol = left.symbol,
-          symbol.kind == .variable, symbol.index >= 0, !slots.contains(symbol.index),
-          let value = compile(conjunct.arguments[1]),
-          value.referencedVariables().isSubset(of: slots)
+          symbol.kind == .variable, symbol.index >= 0, !initialized.contains(symbol.index)
         else { return false }
-        initializers.append((symbol.index, value))
-        slots.insert(symbol.index)
+        guard let valueType = try? infer(conjunct.arguments[1], allowedVariables: initialized),
+          (try? unify(variableTypes[symbol.index], valueType)) != nil
+        else { return false }
+        initialExpressions.append((symbol.index, conjunct.arguments[1]))
+        initialized.insert(symbol.index)
         return true
       }
+      return ok && initialized.count == variableCount
     }
 
-    func compileAction(_ expression: Expression) -> Bool {
+    func inferAction(_ expression: Expression) -> Bool {
       let expression = unwrap(expression)
       if expression.operation == .or || expression.operation == .disjunctionList {
-        for argument in expression.arguments where !compileAction(argument) { return false }
+        for argument in expression.arguments where !inferAction(argument) { return false }
         return true
       }
-      var branch = Branch()
+      var assignments: [(slot: Int, expression: Expression)] = []
+      var guards: [Expression] = []
       let ok = flattenConjunction(expression) { conjunct in
         let conjunct = unwrap(conjunct)
         if conjunct.operation == .equal, conjunct.arguments.count == 2,
-          let slot = primedIndex(conjunct.arguments[0]),
-          let value = compile(conjunct.arguments[1])
+          let slot = primedIndex(conjunct.arguments[0])
         {
-          branch.assignments.append((slot, value))
+          guard let valueType = try? infer(conjunct.arguments[1]),
+            (try? unify(variableTypes[slot], valueType)) != nil
+          else { return false }
+          assignments.append((slot, conjunct.arguments[1]))
           return true
         }
-        guard let guardNode = compile(conjunct) else { return false }
-        branch.guards.append(guardNode)
+        guard let guardType = try? infer(conjunct),
+          (try? unify(guardType, InferredType(.bool))) != nil
+        else { return false }
+        guards.append(conjunct)
         return true
       }
-      if !ok { return false }
-      let assigned = Set(branch.assignments.map(\.slot))
-      guard assigned.count == variables.count else { return false }
-      branches.append(branch)
+      guard ok else { return false }
+      let assigned = Set(assignments.map(\.slot))
+      guard assigned.count == variableCount else { return false }
+      expressionBranches.append((assignments, guards))
       return true
     }
+
+    func compileProgram() -> Bool {
+      for index in 0..<variableCount {
+        guard let layout = try? resolve(variableTypes[index]) else { return false }
+        layouts[index] = layout
+      }
+      for (slot, expression) in initialExpressions {
+        guard let node = try? compileExpression(expression),
+          node.shape.matches(layouts[slot])
+        else { return false }
+        initializers.append((slot, node))
+        slots.insert(slot)
+      }
+      guard slots.count == variableCount else { return false }
+      for (assignments, guards) in expressionBranches {
+        var branch = Branch()
+        for guardExpression in guards {
+          guard let node = try? compileExpression(guardExpression), node.shape == .bool else {
+            return false
+          }
+          branch.guards.append(node)
+        }
+        for (slot, value) in assignments {
+          guard let node = try? compileExpression(value), node.shape.matches(layouts[slot])
+          else { return false }
+          branch.assignments.append((slot, node))
+        }
+        branches.append(branch)
+      }
+      for expression in invariantExpressions {
+        guard let node = try? compileExpression(expression), node.shape == .bool else {
+          return false
+        }
+        invariants.append(node)
+      }
+      return true
+    }
+
+    func compileExpression(_ expression: Expression) throws -> Node {
+      let expression = unwrap(expression)
+      let shape = try shape(of: expression)
+      if expression.operation == .numeral {
+        guard let value = Int32(expression.text) else { throw Unsupported() }
+        return Node(.constant(Int64(value)), .int)
+      }
+      switch expression.operation {
+      case .apply:
+        guard let symbol = expression.symbol, symbol.replacement == nil else {
+          throw Unsupported()
+        }
+        if expression.arguments.isEmpty, symbol.name == "TRUE" {
+          return Node(.constant(1), .bool)
+        }
+        if expression.arguments.isEmpty, symbol.name == "FALSE" {
+          return Node(.constant(0), .bool)
+        }
+        if expression.arguments.isEmpty, symbol.kind == .variable, symbol.index >= 0 {
+          return Node(.variable(offsets[symbol.index]), shape)
+        }
+        if let definition = symbol.definition, definition.parameters.isEmpty,
+          !definition.isRecursive, definition.builtin == nil, definition.module != "TLC"
+        {
+          let key = ObjectIdentifier(definition)
+          if visiting.contains(key) { throw Unsupported() }
+          visiting.insert(key)
+          defer { visiting.remove(key) }
+          return try compileExpression(definition.body)
+        }
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0]),
+          let right = try? compileExpression(expression.arguments[1])
+        else { throw Unsupported() }
+        switch symbol.name {
+        case "+":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.add(left, right), .int)
+        case "-":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.subtract(left, right), .int)
+        case "*":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.multiply(left, right), .int)
+        case "\\div":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.divide(left, right), .int)
+        case "%":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.modulo(left, right), .int)
+        case "<":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.less(left, right), .bool)
+        case "\\leq":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.lessEqual(left, right), .bool)
+        case ">":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.greater(left, right), .bool)
+        case "\\geq":
+          guard left.shape == .int, right.shape == .int else { throw Unsupported() }
+          return Node(.greaterEqual(left, right), .bool)
+        default:
+          throw Unsupported()
+        }
+      case .equal:
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0]),
+          let right = try? compileExpression(expression.arguments[1]),
+          left.shape.matches(right.shape)
+        else { throw Unsupported() }
+        return Node(.equal(left, right), .bool)
+      case .notEqual:
+        guard expression.arguments.count == 2,
+          let left = try? compileExpression(expression.arguments[0]),
+          let right = try? compileExpression(expression.arguments[1]),
+          left.shape.matches(right.shape)
+        else { throw Unsupported() }
+        return Node(.notEqual(left, right), .bool)
+      case .not:
+        guard expression.arguments.count == 1,
+          let child = try? compileExpression(expression.arguments[0]), child.shape == .bool
+        else { throw Unsupported() }
+        return Node(.not(child), .bool)
+      case .ifThenElse:
+        guard expression.arguments.count == 3,
+          let condition = try? compileExpression(expression.arguments[0]),
+          let whenTrue = try? compileExpression(expression.arguments[1]),
+          let whenFalse = try? compileExpression(expression.arguments[2]),
+          condition.shape == .bool, whenTrue.shape.matches(whenFalse.shape)
+        else { throw Unsupported() }
+        return Node(.ifThenElse(condition, whenTrue, whenFalse), whenTrue.shape)
+      case .and, .conjunctionList, .or, .disjunctionList:
+        guard !expression.arguments.isEmpty else { throw Unsupported() }
+        let isAnd = expression.operation == .and || expression.operation == .conjunctionList
+        var nodes: [Node] = []
+        for argument in expression.arguments {
+          guard let compiled = try? compileExpression(argument), compiled.shape == .bool else {
+            throw Unsupported()
+          }
+          nodes.append(compiled)
+        }
+        var result = nodes[0]
+        for node in nodes.dropFirst() {
+          result = Node(isAnd ? .and(result, node) : .or(result, node), .bool)
+        }
+        if nodes.count == 1 {
+          return Node(
+            isAnd ? .and(result, Node(.constant(1), .bool))
+              : .or(result, Node(.constant(0), .bool)), .bool)
+        }
+        return result
+      default:
+        throw Unsupported()
+      }
+    }
+
   }
 
   static func run(
@@ -325,21 +543,25 @@ final class TypedTier {
     guard !variables.isEmpty, variables.count <= 16 else { return nil }
     var byName: [String: Int] = [:]
     for variable in variables { byName[variable.name] = variable.index }
-    let compiler = Compiler(variables: byName)
+    let compiler = Compiler(variables: byName, variableCount: variables.count)
     guard let initial = specification.initial.first, specification.initial.count == 1,
-      initial.context == nil, compiler.compileInitial(initial.expression),
-      !specification.actions.isEmpty
+      initial.context == nil
     else { return nil }
+    guard compiler.inferInitial(initial.expression) else { return nil }
     for action in specification.actions {
-      guard action.context == nil, compiler.compileAction(action.expression) else { return nil }
+      guard action.context == nil, compiler.inferAction(action.expression) else { return nil }
     }
-    guard !compiler.branches.isEmpty else { return nil }
+    guard !compiler.expressionBranches.isEmpty else { return nil }
     for invariant in specification.invariants {
-      guard invariant.action.context == nil, let node = compiler.compile(invariant.action.expression)
+      guard invariant.action.context == nil,
+        let node = try? compiler.infer(invariant.action.expression),
+        (try? compiler.unify(node, InferredType(.bool))) != nil
       else { return nil }
-      compiler.invariants.append(node)
+      compiler.invariantExpressions.append(invariant.action.expression)
     }
-    guard compiler.slots.count == variables.count else { return nil }
+    guard compiler.compileProgram(), !compiler.branches.isEmpty,
+      compiler.slots.count == variables.count
+    else { return nil }
     let width = variables.count
 
     do {
@@ -421,10 +643,11 @@ final class TypedTier {
     var initialWords = [Int64](repeating: 0, count: width)
     try initialWords.withUnsafeMutableBufferPointer { pointer in
       for (slot, node) in compiler.initializers {
-        pointer[slot] = Int64(try node.integer(pointer.baseAddress!))
+        let word = try node.evaluate(pointer.baseAddress!)
+        pointer[compiler.offsets[slot]] = word
       }
     }
-    let initialFingerprint = try fingerprint(initialWords, specification, options)
+    let initialFingerprint = try fingerprint(initialWords, specification, options, compiler)
 
     var arena = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width) * 64)
     var capacity = 64
@@ -488,7 +711,7 @@ final class TypedTier {
           for index in 0..<width { branchAssignments[index] = nil }
           var consistent = true
           for assignment in branch.assignments {
-            let value = Int64(try assignment.value.integer(state))
+            let value = try assignment.value.evaluate(state)
             if let existing = branchAssignments[assignment.slot] {
               if existing != value {
                 consistent = false
@@ -504,7 +727,7 @@ final class TypedTier {
           state = arena.advanced(by: id * width)
           generated += 1
           produced += 1
-          let value = try fingerprint(successorWords, specification, options)
+          let value = try fingerprint(successorWords, specification, options, compiler)
           if seen[value] == nil {
             let newID = store(successorWords)
             seen[value] = newID
@@ -557,15 +780,23 @@ final class TypedTier {
   }
 
   private static func fingerprint(
-    _ words: [Int64], _ specification: Specification, _ options: CheckOptions
+    _ words: [Int64], _ specification: Specification, _ options: CheckOptions,
+    _ compiler: Compiler
   ) throws -> UInt64 {
-    var fingerprint = try FP64(polynomialIndex: options.fingerprintPolynomial)
+    var fingerprint = try TypedFingerprint(polynomialIndex: options.fingerprintPolynomial)
     fingerprint.reset()
     let variables = specification.module.variables.sorted { $0.index < $1.index }
     for variable in variables {
-      let value = words[variable.index]
-      guard value >= Int64(Int32.min), value <= Int64(Int32.max) else { throw Unsupported() }
-      fingerprint.addTypedInt(Int32(value))
+      let word = words[compiler.offsets[variable.index]]
+      switch compiler.layouts[variable.index] {
+      case .int:
+        guard word >= Int64(Int32.min), word <= Int64(Int32.max) else { throw Unsupported() }
+        fingerprint.extend(byte: 1)
+        fingerprint.extend(int: Int32(word))
+      case .bool:
+        guard word == 0 || word == 1 else { throw Unsupported() }
+        fingerprint.extendBool(word == 1)
+      }
     }
     return fingerprint.fingerprint
   }
