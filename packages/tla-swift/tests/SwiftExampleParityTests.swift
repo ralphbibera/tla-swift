@@ -38,16 +38,23 @@ final class SwiftExampleParityTests: XCTestCase {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
     let example = root.appendingPathComponent("examples/swift-source/Counter.swift")
-    var directory = Bundle.main.executableURL?.deletingLastPathComponent()
     var tla: URL?
-    while let current = directory {
-      let candidate = current.appendingPathComponent("tla")
-      if FileManager.default.isExecutableFile(atPath: candidate.path) {
-        tla = candidate
-        break
+    let starts = [
+      Bundle.main.executableURL,
+      Bundle(for: SwiftExampleParityTests.self).bundleURL,
+    ]
+    for start in starts {
+      var directory = start?.deletingLastPathComponent()
+      while let current = directory {
+        let candidate = current.appendingPathComponent("tla")
+        if FileManager.default.isExecutableFile(atPath: candidate.path) {
+          tla = candidate
+          break
+        }
+        if current.path == "/" { break }
+        directory = current.deletingLastPathComponent()
       }
-      if current.path == "/" { break }
-      directory = current.deletingLastPathComponent()
+      if tla != nil { break }
     }
     let executable = try XCTUnwrap(tla, "built tla executable not found")
     let process = Process()
