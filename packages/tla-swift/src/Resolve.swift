@@ -450,10 +450,11 @@ final class Resolver {
             }
           }
         case .theorem:
-          if let theorem = unit.theorem, case .expression(let item) = theorem.statement {
+          if let theorem = unit.theorem,
+            let expression = syntaxLowerTheoremExpression(theorem.statement, moduleName)
+          {
             let location = syntaxLowerLocation(theorem.location, moduleName)
             try checkRecursiveSection(location, "A THEOREM")
-            let expression = syntaxLowerExpression(item, moduleName)
             if theorem.name != nil {
               try withLabelScope { try resolve(expression) }
             } else {
