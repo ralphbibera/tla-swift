@@ -2591,6 +2591,26 @@ final class SwiftSourceTests: XCTestCase {
     }
   }
 
+  func testClassMethodLoopBoundsAndFieldsCompile() throws {
+    let source = """
+      final class Walker {
+        var xs: [Int] = [1, 2]
+        var total: Int = 0
+        func step() {
+          for i in 0..<xs.count {
+            if total < 2 { total += 1 }
+          }
+        }
+      }
+      let walker = Walker()
+      func run() { walker.step() }
+      /// @always
+      func bounded() -> Bool { return walker.total <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "ClassLoop")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line

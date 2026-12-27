@@ -5637,6 +5637,27 @@ public enum SwiftSourceCompiler {
         return .forEachCollection(
           base: base, parameters: parameters,
           body: qualifyingClassMembers(body, fields: fields, methods: methods), line: line, column: column)
+      case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
+        let column):
+        return .forLoop(
+          variable: variable, lower: value(lower), upper: value(upper), inclusive: inclusive,
+          body: qualifyingClassMembers(body, fields: fields, methods: methods), line: line,
+          column: column)
+      case .forEachLoop(let variable, let collection, let body, let line, let column):
+        return .forEachLoop(
+          variable: variable, collection: value(collection),
+          body: qualifyingClassMembers(body, fields: fields, methods: methods), line: line,
+          column: column)
+      case .whileLoop(let condition, let body, let line, let column):
+        return .whileLoop(
+          condition: value(condition),
+          body: qualifyingClassMembers(body, fields: fields, methods: methods), line: line,
+          column: column)
+      case .tryCatch(let tryBody, let catchBody, let line, let column):
+        return .tryCatch(
+          tryBody: qualifyingClassMembers(tryBody, fields: fields, methods: methods),
+          catchBody: qualifyingClassMembers(catchBody, fields: fields, methods: methods),
+          line: line, column: column)
       default:
         return statement
       }
@@ -5681,6 +5702,20 @@ public enum SwiftSourceCompiler {
       case .forEachCollection(let base, let parameters, let body, let line, let column):
         return .forEachCollection(
           base: base == "self" ? instance : base, parameters: parameters,
+          body: replacingSelf(body, with: instance), line: line, column: column)
+      case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
+        let column):
+        return .forLoop(
+          variable: variable, lower: replacingSelf(lower, with: instance),
+          upper: replacingSelf(upper, with: instance), inclusive: inclusive,
+          body: replacingSelf(body, with: instance), line: line, column: column)
+      case .forEachLoop(let variable, let collection, let body, let line, let column):
+        return .forEachLoop(
+          variable: variable, collection: replacingSelf(collection, with: instance),
+          body: replacingSelf(body, with: instance), line: line, column: column)
+      case .whileLoop(let condition, let body, let line, let column):
+        return .whileLoop(
+          condition: replacingSelf(condition, with: instance),
           body: replacingSelf(body, with: instance), line: line, column: column)
       case .branch(let condition, let thenStatements, let elseStatements, let line, let column):
         return .branch(

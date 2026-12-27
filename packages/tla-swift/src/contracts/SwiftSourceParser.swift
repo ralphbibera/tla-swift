@@ -1647,7 +1647,6 @@ struct SwiftSourceParser {
     suppressTrailingClosures = true
     suppressRangeOperators = true
     let lower = try parseExpression()
-    suppressTrailingClosures = savedTrailingClosures
     suppressRangeOperators = savedRangeOperators
     func whereCondition() throws -> SwiftSourceExpr? {
       guard isKeyword("where") else { return nil }
@@ -1655,6 +1654,8 @@ struct SwiftSourceParser {
       return try parseExpression()
     }
     func loopBody(_ condition: SwiftSourceExpr?) throws -> [SwiftSourceStatement] {
+      suppressTrailingClosures = savedTrailingClosures
+      suppressRangeOperators = savedRangeOperators
       let body = try parseBlock()
       if let condition {
         return [
