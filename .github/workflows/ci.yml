@@ -147,7 +147,7 @@ jobs:
   docs-check:
     name: Documentation examples
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     container:
       image: swift:6.0
     steps:
@@ -155,6 +155,13 @@ jobs:
       - name: Install Python and tools
         run: apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates git z3
       - uses: oven-sh/setup-bun@v2
+      - name: Cache .build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-swift-6.0-${{ hashFiles('Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-6.0-
       - run: swift build -j 2
       - name: Fetch tla-ts documentation
         run: |

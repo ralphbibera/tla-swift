@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +76,11 @@ def missing_lines(expected, actual):
     return missing
 
 
+RUN_TIMINGS = []
+
+
 def run(command, cwd, timeout=60):
+    started = time.monotonic()
     try:
         result = subprocess.run(command, cwd=cwd, shell=True, capture_output=True,
                                 text=True, timeout=timeout)
@@ -85,6 +90,8 @@ def run(command, cwd, timeout=60):
         if isinstance(output, bytes):
             output = output.decode(errors="replace")
         return "timeout", output
+    finally:
+        RUN_TIMINGS.append((time.monotonic() - started, command))
 
 
 def is_config_block(block):
@@ -362,6 +369,10 @@ def check_user_docs():
                         checked += 1
         finally:
             shutil.rmtree(sandbox, ignore_errors=True)
+    if RUN_TIMINGS:
+        print("check-docs: slowest examples:")
+        for elapsed, command in sorted(RUN_TIMINGS, reverse=True)[:5]:
+            print(f"  {elapsed:.1f}s {command}")
     return errors, checked, skipped
 
 
