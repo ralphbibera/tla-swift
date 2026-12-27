@@ -77,6 +77,12 @@ final class CheckSession: @unchecked Sendable {
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var namedRegisters: [String: Value] = [:]
   // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var idleRegisters: [Int32: Value]?
+  @exclusivity(unchecked) var idleNamedRegisters: [String: Value]?
+  @exclusivity(unchecked) var broadcastsRegisters = false
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationWorker: Int32 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var properties: [String: String] = [:]
   @exclusivity(unchecked) var communityModulesOverrides = true
   // A session belongs to one checker thread; workers create their own sessions.

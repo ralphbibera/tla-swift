@@ -563,7 +563,7 @@ public enum StandardModules {
         ])
         return recorded([
           ("behavior", behavior),
-          ("worker", .integer(0)),
+          ("worker", .integer(session.simulationWorker)),
           ("traces", .integer(Int32(session.simulationTraces))),
           ("actions", .record(RecordValue(names: [], values: [], isNormalized: true))),
           ("duration", .integer(Int32(max(0, Int(Date().timeIntervalSince(session.startedAt)))))),
@@ -604,13 +604,41 @@ public enum StandardModules {
       let keys = session.registers.keys.sorted()
       guard !keys.isEmpty else { return .emptyTuple }
       let domain = keys.map { Value.integer($0) }
-      let values = keys.map { registerTuple(session.registers[$0]!) }
+      let values = try keys.map { key -> Value in
+        guard let value = session.registers[key] else {
+          throw undefined(String(key))
+        }
+        let count = Int(session.configWorker)
+        guard count > 1 else { return registerTuple(value) }
+        let copies: Value
+        if let idle = session.idleRegisters {
+          guard let other = idle[key] else { throw undefined(String(key)) }
+          copies = other
+        } else {
+          copies = value
+        }
+        return .tuple(TupleValue([value] + Array(repeating: copies, count: count - 1)))
+      }
       return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
     case "all:named":
       let keys = session.namedRegisters.keys.sorted()
       guard !keys.isEmpty else { return .emptyTuple }
       let domain = keys.map { Value.string($0) }
-      let values = keys.map { registerTuple(session.namedRegisters[$0]!) }
+      let values = try keys.map { key -> Value in
+        guard let value = session.namedRegisters[key] else {
+          throw undefined(key)
+        }
+        let count = Int(session.configWorker)
+        guard count > 1 else { return registerTuple(value) }
+        let copies: Value
+        if let idle = session.idleNamedRegisters {
+          guard let other = idle[key] else { throw undefined(key) }
+          copies = other
+        } else {
+          copies = value
+        }
+        return .tuple(TupleValue([value] + Array(repeating: copies, count: count - 1)))
+      }
       return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
     case "spec":
       return session.specificationRecord?() ?? .emptyTuple
@@ -662,6 +690,7 @@ public enum StandardModules {
     if case .integer(let number) = key {
       if number >= 0 {
         session.registers[number] = value
+        if session.broadcastsRegisters { session.idleRegisters?[number] = value }
         return .bool(true)
       }
       throw EvaluationError.module(
@@ -688,6 +717,7 @@ public enum StandardModules {
     if name.hasPrefix("s:") || name.hasPrefix("-D") {
       if name.hasPrefix("s:") {
         session.namedRegisters[name] = value
+        if session.broadcastsRegisters { session.idleNamedRegisters?[name] = value }
       } else {
         session.properties[String(name.dropFirst(2))] = value.printed
       }

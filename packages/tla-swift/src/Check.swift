@@ -488,6 +488,9 @@ final class Checker {
     session.variableNames = specification.module.variables.map(\.name)
     session.registers = [:]
     session.namedRegisters = [:]
+    session.idleRegisters = nil
+    session.idleNamedRegisters = nil
+    session.broadcastsRegisters = false
     session.properties = options.systemProperties
     session.level = 0
     session.generated = 0
@@ -589,6 +592,10 @@ final class Checker {
         Code.initGenerated2, .none, [String(generatedCount), plural, String(entries.count)])
     }
     outcome.initialStates = InitialStates(generated: generatedCount, distinct: initialCount)
+    if options.workers > 1 {
+      checkSession.idleRegisters = checkSession.registers
+      checkSession.idleNamedRegisters = checkSession.namedRegisters
+    }
     var postconditionResolutionError: ConfigError?
     if liveChecker == nil {
       do {
@@ -922,8 +929,10 @@ final class Checker {
     if !specification.possibleChecks.isEmpty {
       let names = specification.possibleChecks.map { InternedString.get($0.name) }
       let values = possibleCounts.map { Value.integer(Int32($0)) }
-      checkSession.namedRegisters["s:_possible"] = .record(
+      let possible = Value.record(
         RecordValue(names: names, values: values, isNormalized: false))
+      checkSession.namedRegisters["s:_possible"] = possible
+      checkSession.idleNamedRegisters?["s:_possible"] = possible
     }
     if let missing = specification.missingPostconditions.first {
       reporter.unexpectedRuntimeError(
@@ -937,6 +946,8 @@ final class Checker {
       session.counterexampleTraceValue = .tuple(
         TupleValue(lastTrace.map { stateRecordValue($0.0) }))
     }
+    session.broadcastsRegisters = true
+    defer { session.broadcastsRegisters = false }
     for condition in specification.postconditions {
       let location =
         condition.body.operation == .numeral || condition.body.operation == .string

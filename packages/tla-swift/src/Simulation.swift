@@ -372,9 +372,35 @@ final class Simulator {
     ]
     var simulationFailure: SimulationFailure?
     var continuedFailures: [SimulationFailure] = []
+    let workerCount = max(1, Int(CheckSession.current.configWorker))
+    let initialRegisters = CheckSession.current.registers
+    let initialNamed = CheckSession.current.namedRegisters
+    var workerRegisters = Array(repeating: initialRegisters, count: workerCount)
+    var workerNamed = Array(repeating: initialNamed, count: workerCount)
+    let traceLimit: Int
+    if workerCount > 1, options.traceLimit != Int.max,
+      options.traceLimit <= Int.max / workerCount
+    {
+      traceLimit = options.traceLimit * workerCount
+    } else {
+      traceLimit = options.traceLimit
+    }
+    func selectWorker(_ index: Int) {
+      let session = CheckSession.current
+      session.simulationWorker = Int32(index)
+      session.registers = workerRegisters[index]
+      session.namedRegisters = workerNamed[index]
+      if workerCount > 1 {
+        let other = (index + 1) % workerCount
+        session.idleRegisters = workerRegisters[other]
+        session.idleNamedRegisters = workerNamed[other]
+      }
+    }
     var more = true
     while more {
       statistics.traces += 1
+      let workerIndex = workerCount > 1 ? (statistics.traces - 1) % workerCount : 0
+      selectWorker(workerIndex)
       let session = CheckSession.current
       session.simulationTraces = statistics.traces
       session.diameter = statistics.traces
@@ -382,9 +408,11 @@ final class Simulator {
       session.simulationLevelMean = Int(statistics.levelMean)
       session.simulationLevelVariance = Int(
         statistics.levelM2 / Double(max(statistics.traces, 1)))
-      switch simulateTrace(
+      let traceResult = simulateTrace(
         initials: initials, initialAction: initialAction, random: &random, maxDepth: maxDepth)
-      {
+      workerRegisters[workerIndex] = CheckSession.current.registers
+      workerNamed[workerIndex] = CheckSession.current.namedRegisters
+      switch traceResult {
       case .success(let nodes, let length):
         lastTrace = nodes
         recordTraceLength(length)
@@ -440,8 +468,9 @@ final class Simulator {
           continue
         }
       }
-      more = statistics.traces < options.traceLimit
+      more = statistics.traces < traceLimit
     }
+    if workerCount > 1 { selectWorker(0) }
     if !continuedFailures.isEmpty {
       for failure in continuedFailures {
         _ = printFailure(failure)
@@ -473,6 +502,7 @@ final class Simulator {
         errorCode: code, statistics: statistics, trace: visibleTrace(lastTrace))
     }
     setCounterexample(lastTrace)
+    if workerCount > 1 { selectWorker(0) }
     if let postcondition = checkPostconditions() {
       reportProgress()
       return SimulationResult(
