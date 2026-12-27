@@ -3,6 +3,7 @@ import Foundation
 enum SyntaxParseMode {
   case tlc
   case sany
+  case tlapm
 }
 
 final class SyntaxParseError: Error, CustomStringConvertible {
@@ -332,6 +333,7 @@ private final class SyntaxParserTable: SyntaxPositionTable {
 final class SyntaxParser {
   private let source: String
   private let mode: SyntaxParseMode
+  private let pragmas: Pragmas?
   private let tokens: [SyntaxToken]
   private var cursor = 0
   private var offsideColumns: [Int] = []
@@ -351,10 +353,11 @@ final class SyntaxParser {
   private var isKeywordModuleName = false
   private var callContexts: [(function: SyntaxSourceLocation, openParen: SyntaxSourceLocation)] = []
 
-  init(source: String, mode: SyntaxParseMode, sourceTokens: [SyntaxToken]?) throws {
+  init(source: String, mode: SyntaxParseMode, sourceTokens: [SyntaxToken]?, pragmas: Pragmas? = nil) throws {
     self.source = source
     self.mode = mode
-    let raw = try sourceTokens ?? tokenizeSyntax(source, isTlapm: false)
+    self.pragmas = pragmas
+    let raw = try sourceTokens ?? tokenizeSyntax(source, isTlapm: mode == .tlapm)
     tokens = raw.map(readAtAsIdentifier)
     table = SyntaxParserTable(count: tokens.count)
     for index in 0..<tokens.count {
@@ -1517,6 +1520,19 @@ final class SyntaxParser {
   private func parseDefinition(_ isLocal: Bool, _ start: Int? = nil) throws -> SyntaxDefOrInstance {
     let definitionStart = start ?? cursor
     let result = try parseDefinitionUnit(isLocal)
+    if isTlapm, case .definition(let definition) = result, isAt("(*{"), let pragmas {
+      let open = peek()
+      var reader = SyntaxPragmaReader(
+        tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
+      let groups = reader.parseNewMethod()
+      cursor = reader.cursor
+      if let groups {
+        if definition.kind == .function {
+          throw createError("A prover pragma requires an operator definition", open)
+        }
+        pragmas.settings[ObjectIdentifier(definition)] = groups
+      }
+    }
     switch result {
     case .definition(let definition):
       withRange(definition, definition.location, definitionStart)
@@ -2013,7 +2029,16 @@ final class SyntaxParser {
       body.statement = try parseStepStatement()
       return body
     }
-    if let method = try parseMethodStep() { return method }
+    let stepSuppression = try parseSuppression()
+    if let method = try parseMethodStep() {
+      if isTlapm, let pragmas {
+        var reader = SyntaxPragmaReader(
+          tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
+        reader.readProofMethod(method, stepSuppression)
+        cursor = reader.cursor
+      }
+      return method
+    }
     if isAt("INSTANCE") {
       let start = cursor
       let instance = try parseInstance(nil, [], false, getLocation(token))
@@ -2131,6 +2156,12 @@ final class SyntaxParser {
     let suppression = try parseSuppression()
     let keywordStart = cursor
     if let leaf = try parseLeafProof(getLocation(tokens[first])) {
+      if isTlapm, let pragmas {
+        var reader = SyntaxPragmaReader(
+          tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
+        reader.readProofMethod(leaf, suppression)
+        cursor = reader.cursor
+      }
       if leaf.kind == .obvious && cursor > keywordStart + 1 {
         leaf.keyword = getRange(keywordStart).sourceRange
       }
@@ -2292,6 +2323,17 @@ final class SyntaxParser {
     let name = try parseFactName()
     let statement: SyntaxTheoremStatement = isAssumeAt()
       ? .assumeProve(try parseAssumeProve()) : .expression(try parseExpression())
+    if isTlapm, let pragmas {
+      let owner: AnyObject
+      switch statement {
+      case .expression(let expression): owner = expression
+      case .assumeProve(let assumeProve): owner = assumeProve
+      }
+      var reader = SyntaxPragmaReader(
+        tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
+      reader.readOldMethod(owner)
+      cursor = reader.cursor
+    }
     let proof = isProofStart(peek()) ? try parseProof() : nil
     let theorem = SyntaxTheorem(
       name: name, statement: statement, proof: proof, location: getLocation(keyword))
@@ -2311,6 +2353,12 @@ final class SyntaxParser {
     let keyword = try advance()
     let name = try parseFactName()
     let expression = try parseExpression()
+    if isTlapm, let pragmas {
+      var reader = SyntaxPragmaReader(
+        tokens: tokens, cursor: cursor, file: pragmas.file, pragmas: pragmas)
+      reader.readOldMethod(expression)
+      cursor = reader.cursor
+    }
     let location = getLocation(keyword)
     location.setRange(start, cursor - 1)
     return SyntaxAssumption(
@@ -2391,7 +2439,7 @@ final class SyntaxParser {
       default:
         break
       }
-      _ = try parseSuppression()
+      let suppression = try parseSuppression()
       let token = peek()
       if token.kind == .moduleEnd {
         location.setRange(moduleStart, tokenIndex)
@@ -2429,6 +2477,13 @@ final class SyntaxParser {
           throw createUnexpected("Expected a module unit but found \(describeToken(token))")
         }
         let use = try parseUseOrHide()
+        if isTlapm, let suppression, let pragmas {
+          pragmas.suppressions[ObjectIdentifier(use)] = SourceASTToken(
+            text: suppression.text,
+            location: Locus(
+              file: pragmas.file, startLine: suppression.line, startColumn: suppression.column,
+              endLine: suppression.line, endColumn: suppression.column))
+        }
         module.uses.append(use)
         let unit = SyntaxModuleUnit(kind: .use, location: use.location)
         unit.use = use
@@ -2487,18 +2542,20 @@ final class SyntaxParser {
     }
   }
 
-  private var isTlapm: Bool { false }
+  private var isTlapm: Bool { mode == .tlapm }
 }
 
 func parse(
-  _ source: String, _ mode: SyntaxParseMode = .tlc, sourceTokens: [SyntaxToken]? = nil
+  _ source: String, _ mode: SyntaxParseMode = .tlc, sourceTokens: [SyntaxToken]? = nil,
+  pragmas: Pragmas? = nil
 ) throws -> SyntaxModule {
-  let parser = try SyntaxParser(source: source, mode: mode, sourceTokens: sourceTokens)
+  let parser = try SyntaxParser(
+    source: source, mode: mode, sourceTokens: sourceTokens, pragmas: pragmas)
   return try parser.parseModuleBodyEntry()
 }
 
-func parseModule(_ source: String) throws -> SyntaxModule {
-  try parse(source, .tlc)
+func parseModule(_ source: String, pragmas: Pragmas? = nil) throws -> SyntaxModule {
+  try parse(source, pragmas == nil ? .tlc : .tlapm, pragmas: pragmas)
 }
 
 
