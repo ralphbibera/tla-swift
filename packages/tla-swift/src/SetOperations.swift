@@ -941,6 +941,8 @@ extension Value {
         }
       }
       do {
+        // SetOfRcdsValue.elements() calls isEmpty() before building its enumerator,
+        // and Value.isEmpty() asks each field's isEmpty() before testing Enumerable.
         for (name, value) in zip(set.names, set.values) {
           if try value.isEmptySet() { return true }
           guard value.isEnumerable else {

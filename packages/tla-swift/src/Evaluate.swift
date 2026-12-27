@@ -1291,11 +1291,6 @@ final class Evaluator {
         if case .model(let model) = element, model.type != nil { return true }
         return false
       }()
-      if case .set(let set) = container, !set.isNormalized, set.elements.count > 1,
-        !isTypedModelValue
-      {
-        try? set.normalize()
-      }
       let catchesMembershipError: Bool = {
         if case .record = container { return true }
         if case .tuple = container { return true }

@@ -29,6 +29,13 @@ enum FastDiagnostics {
   }
 }
 
+private func isPlainSetOrInterval(_ value: Value) -> Bool {
+  switch value {
+  case .set, .interval: return true
+  default: return false
+  }
+}
+
 final class FastFrame {
   // A frame is used by one evaluator call chain at a time.
   @exclusivity(unchecked) var state: State?
@@ -529,7 +536,11 @@ private final class FastBinaryValue: FastNode {
       case .intersection: return try leftValue.intersect(rightValue)
       case .difference: return try leftValue.subtract(rightValue)
       case .isSubset:
-        guard leftValue.isEnumerable else { throw FastFallback() }
+        // EnumerableValue.isSubsetEq is a plain enumeration; other operand kinds
+        // take the general evaluator before the fast node evaluates them twice.
+        guard isPlainSetOrInterval(leftValue), isPlainSetOrInterval(rightValue) else {
+          throw FastFallback()
+        }
         return .bool(try leftValue.isSubset(of: rightValue))
       }
     } catch {
@@ -927,8 +938,23 @@ final class FastCompiler {
       case "\\subseteq": kind = .isSubset
       default: kind = nil
       }
-      if let kind { return FastBinaryValue(kind, left, right) }
+      if let kind {
+        if kind == .isSubset {
+          guard isPlainSetOrInterval(expression.arguments[0]),
+            isPlainSetOrInterval(expression.arguments[1])
+          else { return nil }
+        }
+        return FastBinaryValue(kind, left, right)
+      }
     }
     return nil
+  }
+
+  private func isPlainSetOrInterval(_ expression: Expression) -> Bool {
+    if expression.operation == .setEnumeration { return true }
+    guard expression.operation == .apply, expression.arguments.count == 2,
+      let name = expression.symbol?.name
+    else { return false }
+    return name == ".." || name == "interval"
   }
 }
