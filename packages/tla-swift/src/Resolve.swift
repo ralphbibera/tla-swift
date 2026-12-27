@@ -421,6 +421,12 @@ final class Resolver {
             try declare(symbol)
             if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
           }
+        case .definition:
+          if let definition = unit.definition, definition.kind == .operatorDef {
+            module.definitions += try defineSyntax(definition)
+          } else if let lowered = syntaxLowerUnit(unit, moduleName) {
+            try resolve(lowered, in: module)
+          }
         default:
           if let lowered = syntaxLowerUnit(unit, moduleName) {
             try resolve(lowered, in: module)
@@ -1017,6 +1023,108 @@ final class Resolver {
           message: "Duplicate label `\(name)'.", location: expression.location))
     } else {
       seenLabels.insert(name)
+    }
+  }
+
+  private func defineSyntax(_ syntax: SyntaxDefinition) throws -> [Symbol] {
+    let name = Operators.canonical(syntax.name)
+    let location = syntaxLowerLocation(syntax.location, moduleName)
+    let params = syntax.params.map {
+      OperatorDeclaration(
+        name: Operators.canonical($0.name), arity: $0.arity,
+        location: syntaxLowerLocation($0.location ?? syntax.location, moduleName))
+    }
+    if scope.find(name) == nil, params.contains(where: { $0.name == name }) {
+      try emit(
+        SemanticError(
+          message: "Operator \(name) already defined or declared.", location: location))
+      return []
+    }
+    if scope.find(name) == nil, Self.isBuiltin(name) {
+      if syntax.kind == .function {
+        try emit(
+          SemanticError(
+            message: "Function name `\(name)' already defined or declared.", location: location))
+      } else {
+        try emit(
+          SemanticError(
+            message: "Operator \(name) already defined or declared.", location: location))
+        try emit(
+          SemanticError(
+            message: "Symbol \(name) is a built-in operator, and cannot be redefined.",
+            location: location))
+      }
+      return []
+    }
+    if let existing = scope.find(name), let definition = existing.definition,
+      definition.isRecursive, definition.body.operation == .name
+    {
+      if recursiveLevels[ObjectIdentifier(existing)] != scopeLevel {
+        loader.addWarning(
+          SemanticWarning(
+            message:
+              "Multiple declarations or definitions for symbol \(name).  \nThis duplicates the one at \(existing.location).",
+            location: location))
+        try emit(
+          SemanticError(
+            message:
+              "Recursive operator \(name) defined at wrong LET/IN level.",
+            location: location))
+        return []
+      }
+      guard definition.parameters.count == params.count,
+        (params.last?.arity ?? 0) == 0
+      else {
+        try emit(
+          SemanticError(
+            message:
+              "Definition of \(name) has different arity than its RECURSIVE declaration.",
+            location: location))
+        recursiveSymbols.removeAll { $0 === existing }
+        return []
+      }
+      let resolved = try makeSyntaxDefinition(syntax, params: params)
+      existing.location = location
+      existing.definition = resolved
+      resolved.isRecursive = true
+      return []
+    }
+    let symbol = Symbol(name, .definition, arity: params.count, at: location)
+    symbol.definition = try makeSyntaxDefinition(syntax, params: params)
+    try declare(symbol)
+    return [symbol]
+  }
+
+  private func makeSyntaxDefinition(
+    _ syntax: SyntaxDefinition, params: [OperatorDeclaration]
+  ) throws -> OperatorDefinition {
+    try withScope {
+      let parameters = try declareParameters(params)
+      let body = syntaxLowerExpression(syntax.body, moduleName)
+      if syntax.kind == .function {
+        let function = Expression(.function, [body], at: syntaxLowerLocation(syntax.location, moduleName))
+        function.bounds = syntaxLowerBounds(syntax.bounds, moduleName)
+        let own = Symbol(
+          Operators.canonical(syntax.name), .parameter,
+          at: syntaxLowerLocation(syntax.location, moduleName))
+        scope.symbols[own.name] = own
+        try resolve(function)
+        try validateValueContexts(function)
+        if uses(own, in: body) {
+          function.operation = .recursiveFunction
+          function.symbol = own
+        }
+        return OperatorDefinition(
+          name: Operators.canonical(syntax.name), parameters: parameters, body: function,
+          location: syntaxLowerLocation(syntax.location, moduleName), module: moduleName,
+          isLocal: syntax.isLocal)
+      }
+      try resolve(body)
+      try validateValueContexts(body)
+      return OperatorDefinition(
+        name: Operators.canonical(syntax.name), parameters: parameters, body: body,
+        location: syntaxLowerLocation(syntax.location, moduleName), module: moduleName,
+        isLocal: syntax.isLocal)
     }
   }
 

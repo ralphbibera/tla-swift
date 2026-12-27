@@ -52,7 +52,7 @@ private func syntaxLowerBound(_ bound: SyntaxBound, _ module: String) -> Bound {
     domain: syntaxLowerExpression(bound.set, module))
 }
 
-private func syntaxLowerBounds(_ bounds: [SyntaxBound], _ module: String) -> [Bound] {
+func syntaxLowerBounds(_ bounds: [SyntaxBound], _ module: String) -> [Bound] {
   var result: [Bound] = []
   var indexBySet: [ObjectIdentifier: Int] = [:]
   for source in bounds {
