@@ -2857,6 +2857,10 @@ public enum ModelChecker {
         return 150
       }
       reportStartingIfNeeded()
+      for name in config.names["INVARIANT"] ?? []
+      where !module.definitions.contains(where: { $0.name == name }) {
+        throw ConfigError(Code.configSpecifiedNotDefined, "invariant", name)
+      }
       let runtimeInvariants = try runtimeInvariantDefinitions(
         module, options.runtimeInvariants, readModule)
       let postconditionOperators = options.postConditions.compactMap { target -> (String, String)? in

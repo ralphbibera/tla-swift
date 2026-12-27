@@ -1144,7 +1144,22 @@ final class Simulator {
       let chosenIndex = Int(random.nextDouble() * Double(candidates.count))
       let chosen = candidates[chosenIndex]
       if let deferred = chosen.deferred {
-        try? deferred(chosen.state)
+        do {
+          try deferred(chosen.state)
+        } catch {
+          let message = (error as? EvaluationError)?.message ?? Self.describe(error)
+          return .failure(
+            SimulationFailure(
+              code: Code.general, trace: nodes, parameters: nil, showsBehavior: true,
+              fatal: true,
+              body: """
+                TLC threw an unexpected exception.
+                This was probably caused by an error in the spec or model.
+                See the User Output or TLC Console for clues to what happened.
+                The exception was a tlc2.tool.EvalException
+                : \(message)
+                """))
+        }
       }
       currentState = chosen.state
       visitedStates.append(currentState)
