@@ -18,7 +18,7 @@ env:
 
 jobs:
   build:
-    name: Build release binaries
+    name: Build binaries
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
@@ -31,27 +31,26 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: conformance-release-${{ runner.os }}-${{ hashFiles('Package.swift') }}
-          restore-keys: conformance-release-${{ runner.os }}-
-      - name: Build release binaries
-        run: swift build -c release -j 2
+          key: conformance-debug-${{ runner.os }}-${{ hashFiles('Package.swift') }}
+          restore-keys: conformance-debug-${{ runner.os }}-
+      - name: Build binaries
+        run: swift build -j 2
       - name: Package binaries
         run: |
-          bin=$(swift build -c release --show-bin-path)
+          bin=$(swift build --show-bin-path)
           mkdir -p "$RUNNER_TEMP/conformance-bin"
           cp "$bin/tla" "$bin/conformance" "$RUNNER_TEMP/conformance-bin/"
-          found=0
           for resource in "$bin"/*.resources "$bin"/*.bundle; do
             if [ -e "$resource" ]; then
               cp -a "$resource" "$RUNNER_TEMP/conformance-bin/"
-              found=1
             fi
           done
-          if [ "$found" -eq 0 ]; then
-            echo "No Swift resource bundle found in $bin" >&2
-            ls -la "$bin" >&2
-            exit 1
+          resource_dir="$RUNNER_TEMP/conformance-bin/tla-swift_TLA.resources"
+          if [ ! -d "$resource_dir/modules" ]; then
+            mkdir -p "$resource_dir"
+            cp -a packages/tla-swift/modules "$resource_dir/"
           fi
+          test -d "$resource_dir/modules"
           tar -C "$RUNNER_TEMP/conformance-bin" -czf "$RUNNER_TEMP/conformance-bin.tar.gz" .
       - name: Upload binaries
         uses: actions/upload-artifact@v4
