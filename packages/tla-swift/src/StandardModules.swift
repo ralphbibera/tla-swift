@@ -306,8 +306,28 @@ enum StandardModules {
   ]
 
   private static let sequencesExt: [String: Entry] = [
+    "SetToSeq": value("SetToSeq", 1) { try SequencesExt.setToSeq($0[0]) },
+    "SetToSeqs": value("SetToSeqs", 1) { try SequencesExt.setToSeqs($0[0]) },
     "Contains": value("Contains", 2, result: "impl.BoolValue") {
       try SequencesExt.contains($0[0], $0[1])
+    },
+    "LongestCommonPrefix": value("LongestCommonPrefix", 1) {
+      try SequencesExt.longestCommonPrefix($0[0])
+    },
+    "FoldSeq": value("FoldSeq", 3) {
+      try SequencesExt.foldSeq($0[0], $0[1], $0[2])
+    },
+    "FoldLeft": value("FoldLeft", 3) {
+      try SequencesExt.foldLeft($0[0], $0[1], $0[2])
+    },
+    "FoldRight": value("FoldRight", 3) {
+      try SequencesExt.foldRight($0[0], $0[1], $0[2])
+    },
+    "FoldLeftDomain": value("FoldLeftDomain", 3) {
+      try SequencesExt.foldLeftDomain($0[0], $0[1], $0[2])
+    },
+    "FoldRightDomain": value("FoldRightDomain", 3) {
+      try SequencesExt.foldRightDomain($0[0], $0[1], $0[2])
     },
     "SelectInSeq": value("SelectInSeq", 2, result: "impl.IntValue") {
       try SequencesExt.selectInSeq($0[0], $0[1])

@@ -455,6 +455,96 @@ final class SequencesExtTests: XCTestCase {
       seq(int(9), int(9), int(2)))
   }
 
+  // MARK: - Set Conversions, Prefix and Folds
+
+  func testSetToSeqAndSetToSeqsMatchTLCOverrideOrder() throws {
+    assertValue(
+      try SequencesExt.setToSeq(.set(EnumeratedSet([int(3), int(1), int(2)], isNormalized: false))),
+      seq(int(1), int(2), int(3)))
+    assertValue(
+      try SequencesExt.setToSeq(.set(EnumeratedSet([], isNormalized: true))),
+      seq())
+    let sequences = try SequencesExt.setToSeqs(
+      .set(EnumeratedSet([int(1), int(2)], isNormalized: false)))
+    XCTAssertEqual(try sequences.size(), 2)
+    for expected in [seq(int(1), int(2)), seq(int(2), int(1))] {
+      XCTAssertTrue(try sequences.enumerateNormalized().contains { try $0.isEqual(to: expected) })
+    }
+    assertValue(
+      try SequencesExt.setToSeqs(.set(EnumeratedSet([], isNormalized: true))),
+      .set(EnumeratedSet([seq()], isNormalized: true)))
+    assertError(
+      try SequencesExt.setToSeqs(int(1)),
+      contains: "Applying SetToSeqs to the following value")
+  }
+
+  func testLongestCommonPrefixForSequencesAndStrings() throws {
+    assertValue(
+      try SequencesExt.longestCommonPrefix(
+        .set(EnumeratedSet([seq(int(1), int(2), int(3)), seq(int(1), int(2))], isNormalized: false))),
+      seq(int(1), int(2)))
+    assertValue(
+      try SequencesExt.longestCommonPrefix(
+        .set(EnumeratedSet([seq(), seq(int(1))], isNormalized: false))),
+      seq())
+    assertValue(
+      try SequencesExt.longestCommonPrefix(
+        .set(EnumeratedSet([str("abc"), str("abd"), str("axy")], isNormalized: false))),
+      str("a"))
+    assertValue(
+      try SequencesExt.longestCommonPrefix(
+        .set(EnumeratedSet([str("abc"), str("ab")], isNormalized: false))),
+      str("ab"))
+    assertError(
+      try SequencesExt.longestCommonPrefix(.set(EnumeratedSet([], isNormalized: true))),
+      contains: "The argument of LongestCommonPrefix should be a non-empty set")
+  }
+
+  func testFoldOperatorsApplyInSequenceOrder() throws {
+    let add = binaryOperation { [self] left, right in
+      switch (left, right) {
+      case (.integer(let a), .integer(let b)): return int(a + b)
+      default: return int(0)
+      }
+    }
+    let subtract = binaryOperation { [self] left, right in
+      switch (left, right) {
+      case (.integer(let a), .integer(let b)): return int(a - b)
+      default: return int(0)
+      }
+    }
+    let pair = binaryOperation { [self] left, right in seq(left, right) }
+    assertValue(
+      try SequencesExt.foldSeq(add, int(0), seq(int(1), int(2), int(3))), int(6))
+    assertValue(
+      try SequencesExt.foldLeft(subtract, int(10), seq(int(1), int(2), int(3))), int(4))
+    assertValue(
+      try SequencesExt.foldRight(subtract, seq(int(1), int(2), int(3)), int(10)), int(-8))
+    assertValue(
+      try SequencesExt.foldLeftDomain(add, int(0), seq(int(7), int(7), int(7))), int(6))
+    assertValue(
+      try SequencesExt.foldRightDomain(add, seq(int(7), int(7), int(7)), int(0)), int(6))
+    assertValue(
+      try SequencesExt.foldLeft(pair, seq(), seq(int(1), int(2))),
+      seq(seq(seq(), int(1)), int(2)))
+    assertValue(
+      try SequencesExt.foldRight(pair, seq(int(1), int(2)), seq()),
+      seq(int(1), seq(int(2), seq())))
+    assertValue(
+      try SequencesExt.foldLeft(add, int(5), seq()), int(5))
+    assertValue(
+      try SequencesExt.foldLeftDomain(add, int(5), seq()), int(5))
+    assertError(
+      try SequencesExt.foldSeq(add, int(0), int(1)),
+      contains: "The third argument of FoldSeq should be a function")
+    assertError(
+      try SequencesExt.foldLeft(add, int(0), int(1)),
+      contains: "The third argument of FoldLeft should be a sequence")
+    assertError(
+      try SequencesExt.foldRight(add, int(1), int(0)),
+      contains: "The second argument of FoldRight should be a sequence")
+  }
+
   // MARK: - Helpers
 
   private func int(_ value: Int32) -> Value { .integer(value) }
@@ -472,6 +562,19 @@ final class SequencesExtTests: XCTestCase {
       module: "Test",
       isLocal: true)
     definition.builtin = body
+    let closure = Closure(Evaluator(), definition.body, nil, nil, nil, [])
+    return .operation(OperatorValue(definition: definition, closure: closure))
+  }
+
+  private func binaryOperation(_ body: @escaping (Value, Value) throws -> Value) -> Value {
+    let definition = OperatorDefinition(
+      name: "BinaryTest",
+      parameters: [Symbol("x", .parameter, at: .unknown), Symbol("y", .parameter, at: .unknown)],
+      body: Expression(.name, [], at: .unknown),
+      location: .unknown,
+      module: "Test",
+      isLocal: true)
+    definition.builtin = { arguments in try body(arguments[0], arguments[1]) }
     let closure = Closure(Evaluator(), definition.body, nil, nil, nil, [])
     return .operation(OperatorValue(definition: definition, closure: closure))
   }

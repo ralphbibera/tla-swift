@@ -61,6 +61,146 @@ enum SequencesExt {
     return .bool(true)
   }
 
+  static func setToSeq(_ set: Value) throws -> Value {
+    guard set.isEnumerable else {
+      throw EvaluationError(
+        "Cannot invoke \"tlc2.value.impl.Value.normalize()\" because the return value of \"tlc2.value.impl.Value.toSetEnum()\" is null")
+    }
+    return .tuple(TupleValue(try set.enumerateNormalized()))
+  }
+
+  static func setToSeqs(_ set: Value) throws -> Value {
+    guard set.isEnumerable else {
+      throw EvaluationError.module(
+        Code.moduleApplyingToWrongValue, "SetToSeqs", "a finite set", set.printed)
+    }
+    let elements = try set.enumerateNormalized()
+    var sequences: [Value] = []
+    func extend(_ chosen: [Value], _ rest: [Value]) {
+      guard !rest.isEmpty else {
+        sequences.append(.tuple(TupleValue(chosen)))
+        return
+      }
+      for index in rest.indices {
+        var remaining = rest
+        extend(chosen + [remaining.remove(at: index)], remaining)
+      }
+    }
+    extend([], elements)
+    return .set(EnumeratedSet(sequences, isNormalized: elements.isEmpty))
+  }
+
+  static func longestCommonPrefix(_ set: Value) throws -> Value {
+    guard set.isEnumerable else {
+      throw EvaluationError.module(
+        Code.moduleOneArgumentError, "LongestCommonPrefix", "non-empty set", set.printed)
+    }
+    let elements = try set.enumerateNormalized()
+    guard let first = elements.first else {
+      throw EvaluationError.module(
+        Code.moduleOneArgumentError, "LongestCommonPrefix", "non-empty set", set.printed)
+    }
+    if case .string(let firstString) = first {
+      var prefix = Array(firstString.text.utf16)
+      for element in elements.dropFirst() {
+        guard case .string(let string) = element else {
+          throw EvaluationError.module(
+            Code.moduleOneArgumentError, "LongestCommonPrefix", "sequence", set.printed)
+        }
+        let units = Array(string.text.utf16)
+        var length = 0
+        while length < prefix.count && length < units.count && prefix[length] == units[length] {
+          length += 1
+        }
+        prefix.removeLast(prefix.count - length)
+        if prefix.isEmpty { break }
+      }
+      return .string(String(decoding: prefix, as: UTF16.self))
+    }
+    guard let firstTuple = try first.toTuple() else {
+      throw EvaluationError.module(
+        Code.moduleOneArgumentError, "LongestCommonPrefix", "sequence", set.printed)
+    }
+    var prefix = firstTuple.elements
+    for element in elements.dropFirst() {
+      guard let tuple = try element.toTuple() else {
+        throw EvaluationError.module(
+          Code.moduleOneArgumentError, "LongestCommonPrefix", "sequence", set.printed)
+      }
+      var length = 0
+      while length < prefix.count && length < tuple.elements.count {
+        guard try prefix[length].isEqual(to: tuple.elements[length]) else { break }
+        length += 1
+      }
+      prefix.removeLast(prefix.count - length)
+      if prefix.isEmpty { break }
+    }
+    return .tuple(TupleValue(prefix))
+  }
+
+  // MARK: - Folding
+
+  static func foldSeq(_ operation: Value, _ base: Value, _ sequence: Value) throws -> Value {
+    let op = try operatorArgument(operation, name: "FoldSeq", position: "first")
+    guard let function = try sequence.toFunction() else {
+      throw EvaluationError.module(
+        Code.moduleArgumentError, "third", "FoldSeq", "function", sequence.printed)
+    }
+    try function.normalize()
+    var result = base
+    for key in function.domainElements {
+      guard let value = try function.select(key) else {
+        throw EvaluationError("The value \(key) is not in the function's domain.")
+      }
+      result = try op.apply([value, result], control: [])
+    }
+    return result
+  }
+
+  static func foldLeft(_ operation: Value, _ base: Value, _ sequence: Value) throws -> Value {
+    let op = try operatorArgument(operation, name: "FoldLeft", position: "first")
+    let elements = try sequenceElements(sequence, name: "FoldLeft", position: "third")
+    var result = base
+    for element in elements {
+      result = try op.apply([result, element], control: [])
+    }
+    return result
+  }
+
+  static func foldRight(_ operation: Value, _ sequence: Value, _ base: Value) throws -> Value {
+    let op = try operatorArgument(operation, name: "FoldRight", position: "first")
+    let elements = try sequenceElements(sequence, name: "FoldRight", position: "second")
+    var result = base
+    for element in elements.reversed() {
+      result = try op.apply([element, result], control: [])
+    }
+    return result
+  }
+
+  static func foldLeftDomain(_ operation: Value, _ base: Value, _ sequence: Value) throws -> Value {
+    let op = try operatorArgument(operation, name: "FoldLeftDomain", position: "first")
+    let elements = try sequenceElements(sequence, name: "FoldLeftDomain", position: "third")
+    var result = base
+    if !elements.isEmpty {
+      for index in 1...elements.count {
+        result = try op.apply([result, .integer(Int32(index))], control: [])
+      }
+    }
+    return result
+  }
+
+  static func foldRightDomain(_ operation: Value, _ sequence: Value, _ base: Value) throws -> Value {
+    let op = try operatorArgument(operation, name: "FoldRightDomain", position: "first")
+    let elements = try sequenceElements(sequence, name: "FoldRightDomain", position: "second")
+    var result = base
+    if !elements.isEmpty {
+      for index in stride(from: elements.count, through: 1, by: -1) {
+        result = try op.apply([.integer(Int32(index)), result], control: [])
+      }
+    }
+    return result
+  }
+
   // MARK: - Subsequences
 
   static func subSeqs(_ sequence: Value) throws -> Value {
@@ -362,6 +502,15 @@ enum SequencesExt {
       }
     }
     return .tuple(TupleValue(result))
+  }
+
+  private static func operatorArgument(
+    _ value: Value, name: String, position: String
+  ) throws -> OperatorValue {
+    guard case .operation(let operation) = value else {
+      throw EvaluationError("The argument of \(name) should be an operator")
+    }
+    return operation
   }
 
   // MARK: - Helpers
