@@ -317,7 +317,7 @@ extension Value {
     switch self {
     case .set: return true
     case .interval(let interval):
-      return ((try? interval.size()) ?? Int.max) <= SetBound.maximum
+      return ((try? interval.size()) ?? Int.max) <= 1_000_000
     default: return false
     }
   }
@@ -394,6 +394,7 @@ struct EvaluationError: Error {
   static func module(_ code: Int, _ parameters: String...) -> EvaluationError {
     EvaluationError(code, parameters, isFromModule: true)
   }
+
 
   func fingerprinted(_ sources: [Location] = []) -> EvaluationError {
     var copy = self

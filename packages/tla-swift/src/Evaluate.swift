@@ -702,7 +702,9 @@ final class Evaluator {
     case .interval(let interval):
       guard interval.low <= interval.high else { return false }
       return Int64(interval.high) - Int64(interval.low) + 1 > 64
-    case .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
+    case .powerset(let set):
+      return ((try? set.base.size()) ?? Int.max) > 6
+    case .functionSet, .recordSet, .tupleSet, .filtered, .union, .intersection,
       .difference, .bigUnion:
       return (try? domain.isFinite()) == true
     default: return false

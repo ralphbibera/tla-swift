@@ -816,27 +816,46 @@ enum StandardModules {
 
 extension Value {
   func forceForFormatting() throws {
+    func formatLazySet(_ body: () throws -> Void) throws {
+      do {
+        try body()
+      } catch let error as EvaluationError where error.message.hasPrefix("Attempted to compare") {
+        throw error.bypassingOverrideWrap()
+      }
+    }
     switch self {
     case .filtered(let set):
-      try set.base.forceForFormatting()
-      try expandForFormatting()
+      try formatLazySet {
+        try set.base.forceForFormatting()
+        try expandForFormatting()
+      }
     case .union(let pair), .intersection(let pair), .difference(let pair):
-      try pair.left.forceForFormatting()
-      try pair.right.forceForFormatting()
-      try expandForFormatting()
+      try formatLazySet {
+        try pair.left.forceForFormatting()
+        try pair.right.forceForFormatting()
+        try expandForFormatting()
+      }
     case .bigUnion(let set):
-      try set.base.forceForFormatting()
-      try expandForFormatting()
+      try formatLazySet {
+        try set.base.forceForFormatting()
+        try expandForFormatting()
+      }
     case .functionSet(let set):
-      try set.domain.forceForFormatting()
-      try set.range.forceForFormatting()
-      try expandForFormatting()
+      try formatLazySet {
+        try set.domain.forceForFormatting()
+        try set.range.forceForFormatting()
+        try expandForFormatting()
+      }
     case .powerset(let set):
-      try set.base.forceForFormatting()
-      try expandForFormatting()
+      try formatLazySet {
+        try set.base.forceForFormatting()
+        try expandForFormatting()
+      }
     case .kSubset(let set):
-      try set.base.forceForFormatting()
-      try expandForFormatting()
+      try formatLazySet {
+        try set.base.forceForFormatting()
+        try expandForFormatting()
+      }
     case .recordSet(let set):
       for value in set.values { try value.forceForFormatting() }
       if let elements = try expandedForPrinting() {
@@ -882,12 +901,16 @@ extension Value {
   }
 
   private func expandForFormatting() throws {
-    if let elements = try expandedForPrinting() {
-      let set = EnumeratedSet(elements, isNormalized: false)
-      try set.normalize()
-      for element in set.elements { try element.forceForFormatting() }
-    } else {
-      try validateUnexpandedSetParts()
+    do {
+      if let elements = try expandedForPrinting() {
+        let set = EnumeratedSet(elements, isNormalized: false)
+        try set.normalize()
+        for element in set.elements { try element.forceForFormatting() }
+      } else {
+        try validateUnexpandedSetParts()
+      }
+    } catch let error as EvaluationError where error.message.hasPrefix("Attempted to compare") {
+      throw error.bypassingOverrideWrap()
     }
   }
 
