@@ -34,6 +34,8 @@ jobs:
           sh scripts/check-commits.sh "$BASE_SHA..$HEAD_SHA"
       - name: Test the hooks
         run: sh scripts/tests/hooks.sh
+      - name: Test the push helper
+        run: sh scripts/tests/push.sh
 
   linux:
     name: Linux Swift ${{ matrix.swift }}
