@@ -1013,7 +1013,7 @@ final class Checker {
         map[field.text] = item
       }
       guard case .integer(let phase)? = map["state"], phase != 0 else { continue }
-      for (field, name, defaultPrinted) in frame.locals {
+      for (field, name, defaultPrinted) in frame.locals where !name.hasPrefix("__") {
         if let value = map[field], value.printed != defaultPrinted {
           fields.append(("\(frame.displayName) (call \(frame.callNumber)).\(name)", value))
         }

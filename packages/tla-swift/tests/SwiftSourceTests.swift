@@ -3333,6 +3333,35 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(transcript.contains("Invariant Bank_nonNegative is violated."), transcript)
   }
 
+  func testAsyncAwaitInLargerExpressionEvaluatesOperandsFirst() throws {
+    let source = """
+      var n: Int = 0
+      func bump() async -> Int { n += 1; return 1 }
+      func go() async { if n < 2 { n = n + (await bump()) } }
+      /// @always
+      func ok() -> Bool { return n != 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "AwaitOrder")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant ok is violated."), transcript)
+  }
+
+  func testAsyncAwaitCoversBothAsyncLetReads() throws {
+    let source = """
+      var n: Int = 0
+      func one() async -> Int { return 1 }
+      func go() async {
+        async let a = one()
+        async let b = one()
+        n = await a + b
+      }
+      /// @always
+      func ok() -> Bool { return n == 0 || n == 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "AwaitSum")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   func testAsyncLetStartsChildAndWaitsAtScopeEnd() throws {
     let source = """
       var x: Int = 0

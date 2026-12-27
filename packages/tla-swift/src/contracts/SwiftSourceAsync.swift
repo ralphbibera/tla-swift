@@ -518,6 +518,7 @@ enum SwiftSourceAsync {
     _ program: SwiftSourceProgram, notes: inout [String], maxCalls: Int = 2,
     trace: inout SwiftAsyncTrace?
   ) throws -> SwiftSourceProgram {
+    let program = SwiftAsyncNormalize.normalize(program)
     let asyncFunctions = program.functions.filter(\.isAsync)
     guard !asyncFunctions.isEmpty else { return program }
     let asyncNames = Set(asyncFunctions.map(\.name))
@@ -1400,7 +1401,7 @@ enum SwiftSourceAsync {
         case .asyncLet(let name, let declaredType, let value, let line, let column):
           if name.isEmpty { continue }
           if let declaredType {
-            types[name] = declaredType
+            types[name] = declaredType == .named("Void") ? .int : declaredType
           } else if case .call(let callee, _) = value {
             let resolved: String
             if functionsByName[callee] != nil {
@@ -1441,7 +1442,11 @@ enum SwiftSourceAsync {
             let ownerPrefix, functionsByName[callee] == nil,
             let calleeFunction = functionsByName["\(ownerPrefix)_\(callee)"]
           {
-            types[name] = calleeFunction.returnType
+            types[name] = calleeFunction.returnType ?? .int
+          } else if case .awaitExpression(.call(let callee, _)) = value,
+            let calleeFunction = functionsByName[callee]
+          {
+            types[name] = calleeFunction.returnType ?? .int
           } else if let inferred = try infer(value, locals: types) {
             types[name] = inferred
           } else {
@@ -1645,6 +1650,12 @@ enum SwiftSourceAsync {
       if let baseType, let result = memberType(
         baseType, field: method, structMap: structMap, enumMap: enumMap)
       { return result }
+      if case .named(let className)? = baseType,
+        let declaration = program.classes.first(where: { $0.name == className }),
+        let candidate = declaration.methods.first(where: { $0.name == method })
+      {
+        return candidate.returnType
+      }
       return nil
     case .member(let base, let field):
       guard let baseType = try inferType(
@@ -1698,6 +1709,7 @@ enum SwiftSourceAsync {
     case .tuple(let elements):
       return .tuple(elements.map { defaultValue(for: $0, program: program) })
     case .named(let name):
+      if name == "Void" { return .integer(0) }
       if let declaration = program.structs.first(where: { $0.name == name }) {
         return .record(
           declaration.fields.map {
