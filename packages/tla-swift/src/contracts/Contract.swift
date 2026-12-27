@@ -638,17 +638,19 @@ public struct Contract {
       let args = action.parameters.map(\.name).joined(separator: ", ")
       return "\\E " + bounds.joined(separator: ", ") + " : \(action.name)(\(args))"
     }
-    let assignments = try variables.map { key -> String in
-      if let domain = initialDomains[key] {
-        return "\(key) \\in \(domain)"
-      }
+    let domainAssignments = try variables.compactMap { key -> String? in
+      guard let domain = initialDomains[key] else { return nil }
+      return "\(key) \\in \(domain)"
+    }
+    var assignments = domainAssignments
+    for key in variables where initialDomains[key] == nil {
       guard let value = initial[key] else {
         throw ContractError.nonconstantInitialValue(key)
       }
-      guard value.references.subtracting(modelValues).isEmpty else {
+      guard value.references.subtracting(modelValues).subtracting(variables).isEmpty else {
         throw ContractError.nonconstantInitialValue(key)
       }
-      return "\(key) = \(value.text)"
+      assignments.append("\(key) = \(value.text)")
     }
     let and = " /\\ "
     var extensions = ["Integers", "Sequences", "FiniteSets", "TLC", "SequencesExt"]

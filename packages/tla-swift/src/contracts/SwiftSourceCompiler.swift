@@ -263,12 +263,29 @@ public enum SwiftSourceCompiler {
           column: variable.column)
       }
       if var sourceInitial = variable.initial {
-        if case .variable(let other) = sourceInitial, let otherType = stateTypes[other],
-          case .named(let typeName) = otherType, classMap[typeName] != nil
-        {
-          throw SwiftSourceError(
-            "aliasing class instance '\(other)' is not supported yet", line: variable.line,
-            column: variable.column)
+        if case .variable(let other) = sourceInitial {
+          guard let otherType = stateTypes[other] else {
+            throw SwiftSourceError(
+              "unknown state variable '\(other)' in initial value", line: variable.line,
+              column: variable.column)
+          }
+          if case .named(let typeName) = otherType, classMap[typeName] != nil {
+            throw SwiftSourceError(
+              "aliasing class instance '\(other)' is not supported yet", line: variable.line,
+              column: variable.column)
+          }
+          let stateType = variable.declaredType ?? otherType
+          guard isAssignable(otherType, to: stateType) else {
+            throw SwiftSourceError(
+              "initial value of type \(otherType.name) does not match declared type \(stateType.name)",
+              line: variable.line, column: variable.column)
+          }
+          stateTypes[variable.name] = stateType
+          stateDomains[variable.name] = try domain(
+            of: stateType, in: program, line: variable.line, column: variable.column)
+          rawInitials[variable.name] = (sourceInitial, variable.line, variable.column)
+          initialState[variable.name] = .variable(variable.name)
+          continue
         }
         var classInstanceType: SwiftSourceType?
         if case .call(let callee, let arguments) = sourceInitial,
@@ -3118,31 +3135,45 @@ public enum SwiftSourceCompiler {
       helperEnvironment.localTypes[parameter.name] = parameter.type
       valueIndex += 1
     }
+    guard let result = try helperValue(
+      name: name, statements: helper.body, environment: &helperEnvironment, returnType: returnType,
+      depth: depth, line: helper.line, column: helper.column)
+    else {
+      throw SwiftSourceError(
+        "helper '\(name)' does not return a value", line: helper.line, column: helper.column)
+    }
+    environment.state = helperEnvironment.state
+    return result
+  }
+
+  private static func helperValue(
+    name: String, statements: [SwiftSourceStatement], environment: inout Environment,
+    returnType: SwiftSourceType, depth: Int, line: Int, column: Int
+  ) throws -> SwiftSourceExpr? {
     var returned: SwiftSourceExpr?
-    for statement in helper.body {
+    for statement in statements {
       switch statement {
-      case .bind(let name, let declaredType, let value, let line, let column):
-        guard helperEnvironment.stateTypes[name] == nil else {
+      case .bind(let localName, let declaredType, let value, let line, let column):
+        guard environment.stateTypes[localName] == nil else {
           throw SwiftSourceError(
-            "local '\(name)' shadows a state variable", line: line, column: column)
+            "local '\(localName)' shadows a state variable", line: line, column: column)
         }
-        guard helperEnvironment.localTypes[name] == nil else {
+        guard environment.localTypes[localName] == nil else {
           throw SwiftSourceError(
-            "duplicate local binding '\(name)'", line: line, column: column)
+            "duplicate local binding '\(localName)'", line: line, column: column)
         }
         let valueType = try expressionType(
-          value, stateTypes: helperEnvironment.stateTypes,
-          localTypes: helperEnvironment.localTypes, helpers: helperEnvironment.helpers,
-          line: line, column: column, enums: helperEnvironment.enums,
-          structs: helperEnvironment.structs, expected: declaredType)
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: declaredType)
         if let declaredType, !isAssignable(valueType, to: declaredType) {
           throw SwiftSourceError(
-            "local '\(name)' is declared \(declaredType.name) but assigned \(valueType.name)",
+            "local '\(localName)' is declared \(declaredType.name) but assigned \(valueType.name)",
             line: line, column: column)
         }
-        helperEnvironment.localTypes[name] = declaredType ?? valueType
-        helperEnvironment.locals[name] = try resolve(
-          value, in: &helperEnvironment, line: line, column: column, depth: depth + 1,
+        environment.localTypes[localName] = declaredType ?? valueType
+        environment.locals[localName] = try resolve(
+          value, in: &environment, line: line, column: column, depth: depth + 1,
           expected: declaredType ?? valueType)
       case .returnExpression(let expression, let line, let column):
         guard returned == nil else {
@@ -3150,30 +3181,102 @@ public enum SwiftSourceCompiler {
             "helper '\(name)' has more than one return", line: line, column: column)
         }
         let type = try expressionType(
-          expression, stateTypes: helperEnvironment.stateTypes,
-          localTypes: helperEnvironment.localTypes, helpers: helperEnvironment.helpers,
-          line: line, column: column, enums: helperEnvironment.enums,
-          structs: helperEnvironment.structs, expected: returnType)
+          expression, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: returnType)
         guard isAssignable(type, to: returnType) else {
           throw SwiftSourceError(
             "helper '\(name)' returns \(type.name), expected \(returnType.name)", line: line,
             column: column)
         }
         returned = try resolve(
-          expression, in: &helperEnvironment, line: line, column: column, depth: depth + 1,
+          expression, in: &environment, line: line, column: column, depth: depth + 1,
           expected: returnType)
+      case .branch(let condition, let thenBody, let otherwiseBody, let line, let column):
+        guard returned == nil else {
+          throw SwiftSourceError(
+            "helper '\(name)' has more than one return", line: line, column: column)
+        }
+        let conditionType = try expressionType(
+          condition, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: .bool)
+        guard conditionType == .bool else {
+          throw SwiftSourceError(
+            "helper condition must be Bool, found \(conditionType.name)", line: line,
+            column: column)
+        }
+        let resolvedCondition = try resolve(
+          condition, in: &environment, line: line, column: column, depth: depth + 1, expected: .bool)
+        var thenEnvironment = environment
+        var elseEnvironment = environment
+        guard let thenValue = try helperValue(
+          name: name, statements: thenBody, environment: &thenEnvironment, returnType: returnType,
+          depth: depth + 1, line: line, column: column),
+          let elseValue = try helperValue(
+            name: name, statements: otherwiseBody, environment: &elseEnvironment,
+            returnType: returnType, depth: depth + 1, line: line, column: column)
+        else {
+          throw SwiftSourceError(
+            "helper '\(name)' must return a value from both branches of an if", line: line,
+            column: column)
+        }
+        returned = .choose(resolvedCondition, thenValue, elseValue)
+      case .switchStatement(let value, let cases, let line, let column):
+        guard returned == nil else {
+          throw SwiftSourceError(
+            "helper '\(name)' has more than one return", line: line, column: column)
+        }
+        let valueType = try expressionType(
+          value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs)
+        guard case .named(let enumName) = valueType,
+          let declaration = environment.enums[enumName]
+        else {
+          throw SwiftSourceError(
+            "switch requires an enum value, found \(valueType.name)", line: line, column: column)
+        }
+        for entry in cases {
+          for pattern in entry.patterns where !declaration.cases.contains(pattern) {
+            throw SwiftSourceError(
+              "enum '\(enumName)' has no case '\(pattern)'", line: line, column: column)
+          }
+        }
+        var nested: [SwiftSourceStatement] = []
+        for entry in cases.reversed() {
+          if entry.patterns.isEmpty {
+            nested = entry.body
+            continue
+          }
+          if nested.isEmpty {
+            nested = entry.body
+            continue
+          }
+          let conditions = entry.patterns.map {
+            SwiftSourceExpr.binary("==", value, .enumCase(enumName, $0))
+          }
+          let condition = conditions.dropFirst().reduce(conditions[0]) { .binary("||", $0, $1) }
+          nested = [
+            .branch(
+              condition: condition, then: entry.body, otherwise: nested, line: line,
+              column: column)
+          ]
+        }
+        returned = try helperValue(
+          name: name, statements: nested, environment: &environment, returnType: returnType,
+          depth: depth + 1, line: line, column: column)
+      case .block(let blockStatements):
+        returned = try helperValue(
+          name: name, statements: blockStatements, environment: &environment,
+          returnType: returnType, depth: depth + 1, line: line, column: column)
       default:
         throw SwiftSourceError(
           "helper '\(name)' must consist of local let bindings and a return expression",
-          line: helper.line, column: helper.column)
+          line: line, column: column)
       }
     }
-    guard let result = returned else {
-      throw SwiftSourceError(
-        "helper '\(name)' does not return a value", line: helper.line, column: helper.column)
-    }
-    environment.state = helperEnvironment.state
-    return result
+    return returned
   }
 
   private static func inlineHelperStatement(

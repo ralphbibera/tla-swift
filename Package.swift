@@ -19,7 +19,7 @@ let package = Package(
     .executableTarget(name: "conformance", path: "packages/conformance/scripts"),
     .testTarget(
       name: "TLATests", dependencies: ["TLA"], path: "packages/tla-swift/tests",
-      swiftSettings: [.swiftLanguageMode(.v5)]),
+      exclude: ["fixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .testTarget(
       name: "ConformanceTests", dependencies: ["conformance"], path: "packages/conformance/tests")
   ]

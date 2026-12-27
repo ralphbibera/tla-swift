@@ -438,12 +438,10 @@ struct SwiftSourceParser {
     var initial: SwiftSourceExpr?
     if matchSymbol("=") {
       let value = try parseExpression()
-      guard value.references.isEmpty else {
-        if case .variable(let other) = value {
-          throw error(
-            "initial value of state variable '\(name)' cannot alias '\(other)'; aliasing is not supported yet",
-            at: nameToken)
-        }
+      guard value.references.isEmpty || {
+        if case .variable = value { return true }
+        return false
+      }() else {
         throw error(
           "initial value of state variable '\(name)' must be a constant expression",
           at: nameToken)

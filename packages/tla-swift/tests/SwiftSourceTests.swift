@@ -1114,7 +1114,7 @@ final class SwiftSourceTests: XCTestCase {
       var account = Account()
       var alias = account
       """,
-      line: 6, column: 5, message: "aliasing is not supported yet")
+      line: 6, column: 5, message: "aliasing class instance 'account' is not supported yet")
 
     assertError(
       """
