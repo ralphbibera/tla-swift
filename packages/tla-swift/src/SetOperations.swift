@@ -1295,10 +1295,10 @@ extension Value {
     if elements.isEmpty { return other }
     guard other.isReducible else {
       if case .interval = other, other.definitelyExceedsSetBound {
-        if isInterval, CheckSession.current.deferredSetBounds == 0 {
-          throw EvaluationError(SetBound.message)
+        if CheckSession.current.deferredSetBounds > 0 {
+          return .union(PairSet(other, self))
         }
-        return .union(PairSet(other, self))
+        throw EvaluationError(SetBound.message)
       }
       if other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
       return .union(PairSet(self, other))

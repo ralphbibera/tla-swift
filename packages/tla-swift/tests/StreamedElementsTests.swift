@@ -310,3 +310,11 @@ extension StreamedElementsTests {
     XCTAssertTrue(result.output.contains("FcnRcdValue"), result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testSetUnionWithALargeIntervalReportsTheSetBound() {
+    let result = runSpec("ASSUME ({1} \\cup 1 .. 2147483647) = {}")
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Attempted to construct a set with too many elements"), result.output)
+  }
+}
