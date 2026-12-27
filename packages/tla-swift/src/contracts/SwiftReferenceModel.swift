@@ -138,6 +138,14 @@ enum SwiftReferenceModel {
       return .setConversion(replacingClassIDs(base, ids: ids), kind)
     case .dictionaryValues(let base):
       return .dictionaryValues(replacingClassIDs(base, ids: ids))
+    case .setUnion(let lhs, let rhs):
+      return .setUnion(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
+    case .setIntersection(let lhs, let rhs):
+      return .setIntersection(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
+    case .setSubtracting(let lhs, let rhs):
+      return .setSubtracting(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
+    case .setSubset(let lhs, let rhs):
+      return .setSubset(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
     case .variable(let name):
       if let id = ids[name] { return .integer(SwiftSourceInteger(String(id))) }
       return expression
@@ -276,7 +284,9 @@ enum SwiftReferenceModel {
       return arguments.contains { containsClassConstruction($0.value, classes: classes) }
     case .not(let value), .negate(let value), .dictionaryValues(let value):
       return containsClassConstruction(value, classes: classes)
-    case .binary(_, let lhs, let rhs):
+    case .binary(_, let lhs, let rhs),
+      .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
       return containsClassConstruction(lhs, classes: classes)
         || containsClassConstruction(rhs, classes: classes)
     case .choose(let condition, let then, let otherwise):
