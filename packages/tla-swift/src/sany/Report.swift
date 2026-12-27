@@ -16,7 +16,9 @@ func formatSanyErrors(_ messages: [SanyMessage]) -> String {
 }
 
 @discardableResult
-func reportSanyMessages(_ messages: [SanyMessage], _ reporter: Reporter) -> Bool {
+func reportSanyMessages(
+  _ messages: [SanyMessage], _ reporter: Reporter, errorBlockRepeats: Int = 1
+) -> Bool {
   guard !messages.isEmpty else { return false }
   let errors = messages.filter { !$0.isWarning }
   let warnings = messages.filter { $0.isWarning }
@@ -27,9 +29,11 @@ func reportSanyMessages(_ messages: [SanyMessage], _ reporter: Reporter) -> Bool
     }
   }
   if !errors.isEmpty {
-    reporter.line("Semantic errors:\n\n*** Errors: \(errors.count)\n")
-    for error in errors {
-      reporter.line("\(formatSanyMessage(error))\n\n")
+    for _ in 0..<max(1, errorBlockRepeats) {
+      reporter.line("Semantic errors:\n\n*** Errors: \(errors.count)\n")
+      for error in errors {
+        reporter.line("\(formatSanyMessage(error))\n\n")
+      }
     }
     reporter.error(Code.parsingFailed)
     return true

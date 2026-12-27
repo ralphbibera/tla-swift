@@ -237,13 +237,17 @@ func parseSanySpecification(
 
   func visit(_ name: String, _ text: String) throws {
     if sources[name] != nil { return }
-    if visiting.contains(name) { return }
+    if visiting.contains(name) {
+      throw SanyGeneratorError("Cycle in module dependencies involving \(name)")
+    }
     visiting.insert(name)
     let source = try parseSource(name, text)
     sources[name] = source
     let dependencies = getModuleDependencies(source.module)
-    for dependency in dependencies.extendees + dependencies.instancees
-    where dependency.name != name {
+    for dependency in dependencies.extendees + dependencies.instancees {
+      if visiting.contains(dependency.name) {
+        throw SanyGeneratorError("Cycle in module dependencies involving \(dependency.name)")
+      }
       if sources[dependency.name] != nil { continue }
       guard let dependencyText = loadModule(dependency.name) else {
         throw SanyFatalError(

@@ -2383,7 +2383,23 @@ public enum ModelChecker {
             sanyWarningKeys.insert(
               warningKey(formatSanyLocation(warning.location), warning.text))
           }
-          if reportSanyMessages(generated.messages, reporter) { return 150 }
+          var repeatsImportedModuleErrors = !generated.messages.isEmpty
+          for message in generated.messages where !message.isWarning {
+            let module: String?
+            switch message.location {
+            case .location(let location): module = location.file
+            case .module(let name): module = name
+            case .unknown: module = nil
+            }
+            if module == nil || module == name || module == "" || module == "--TLA+ BUILTINS--"
+              || message.text.lowercased().contains("conflict")
+            {
+              repeatsImportedModuleErrors = false
+            }
+          }
+          let reported = reportSanyMessages(
+            generated.messages, reporter, errorBlockRepeats: repeatsImportedModuleErrors ? 2 : 1)
+          if reported { return 150 }
         } catch let error as SanyFatalError {
           reporter.line("Fatal errors while parsing TLA+ spec in file \(name)")
           if let location = error.location { reporter.line(location) }
