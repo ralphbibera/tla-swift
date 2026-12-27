@@ -92,6 +92,7 @@ final class Checker {
   @exclusivity(unchecked) private var generatedCount = 0
   private var outDegrees: [Int: Int] = [:]
   private var continuedViolation: Int?
+  private var pendingDeadlock = false
   private var possibleCounts: [Int] = []
   private var postconditionEvaluated = false
   // Only the single checker thread owning this instance touches the field.
@@ -622,7 +623,8 @@ final class Checker {
               }
               let witness = TemporalWitness(names: names, path: path, loop: lasso.prefix.count)
               reportTemporalWitness(witness, safetyLike: true)
-              throw Stop(code: Code.invariantViolatedBehavior)
+              throw Stop(
+                code: pendingDeadlock ? Code.deadlockReached : Code.invariantViolatedBehavior)
             }
           }
           syncSession()
@@ -640,6 +642,7 @@ final class Checker {
     } catch {
       result = reportLiveError(error)
     }
+    if result == 0 && pendingDeadlock { result = Code.deadlockReached }
     if result == 0, liveChecker != nil {
       do {
         try specification.resolvePostconditions()
@@ -1372,7 +1375,17 @@ final class Checker {
       } catch let retraced as EvaluationError {
         reason = retraced.message
       } catch {}
-      reportTrace(firstOnly: true)
+      if specification.view == nil {
+        reportTrace(firstOnly: true)
+      } else {
+        var previous: Location?
+        var lines: [String] = []
+        for location in specification.initial.map(\.expression.location) where location != previous {
+          lines.append("\(lines.count). \(location.stackDescription)\n")
+          previous = location
+        }
+        reporter.error(Code.nestedExpression, [lines.joined() + "\n"])
+      }
       evaluator.isTracing = false
       generatedCount = 1
       level = 1
@@ -1480,7 +1493,8 @@ final class Checker {
     if !hasSuccessor && options.checksDeadlock {
       reporter.error(Code.deadlockReached)
       reportBehavior(to: index, then: nil)
-      throw Stop(code: Code.deadlockReached)
+      if liveChecker == nil { throw Stop(code: Code.deadlockReached) }
+      pendingDeadlock = true
     }
   }
 
@@ -1826,7 +1840,6 @@ final class Checker {
       locations.append(location)
       previous = location
     }
-    if locations.count > 1 { locations.removeFirst() }
     var lines: [String] = []
     for location in locations {
       lines.append("\(lines.count). \(location.stackDescription)")

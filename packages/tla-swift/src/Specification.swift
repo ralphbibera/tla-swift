@@ -308,19 +308,22 @@ final class Specification {
   }
 
   /// The level once substitutions and overrides are followed.
-  func getLevel(_ expression: Expression, _ context: Context?) -> Level {
+  func getLevel(
+    _ expression: Expression, _ context: Context?,
+    treatingConstantOperatorsAsConstant: Bool = false
+  ) -> Level {
     var visited: Set<Symbol> = []
     var contextualLevels: [ObjectIdentifier: [ObjectIdentifier: Level]] = [:]
     func visit(
       _ expression: Expression, _ context: Context?, overrides: [Symbol: Level]
     ) -> Level {
       let expressionId = ObjectIdentifier(expression)
-      if overrides.isEmpty, let context {
+      if !treatingConstantOperatorsAsConstant, overrides.isEmpty, let context {
         if let cached = contextualLevels[expressionId]?[ObjectIdentifier(context)] {
           return cached
         }
       }
-      if context == nil && overrides.isEmpty,
+      if !treatingConstantOperatorsAsConstant, context == nil, overrides.isEmpty,
         let cached = expressionLevels[expressionId]
       {
         return cached
@@ -370,7 +373,9 @@ final class Specification {
         for key in update.path { include(key, context) }
         include(update.value, context)
       }
-      if let symbol = expression.symbol {
+      if let symbol = expression.symbol,
+        !(treatingConstantOperatorsAsConstant && symbol.kind == .constant)
+      {
         switch evaluator.lookup(symbol, context) {
         case .lazy(let lazy): include(lazy.expression, lazy.context)
         case .symbol(let found):
@@ -390,10 +395,12 @@ final class Specification {
         case nil: if symbol.kind == .variable { level = max(level, .state) }
         }
       }
-      if overrides.isEmpty, let context {
-        contextualLevels[expressionId, default: [:]][ObjectIdentifier(context)] = level
-      } else if context == nil && overrides.isEmpty {
-        expressionLevels[expressionId] = level
+      if !treatingConstantOperatorsAsConstant {
+        if overrides.isEmpty, let context {
+          contextualLevels[expressionId, default: [:]][ObjectIdentifier(context)] = level
+        } else if context == nil && overrides.isEmpty {
+          expressionLevels[expressionId] = level
+        }
       }
       return level
     }
@@ -401,7 +408,9 @@ final class Specification {
       _ symbol: Symbol, _ definition: OperatorDefinition,
       visit: (Expression, Context?, [Symbol: Level]) -> Level
     ) -> Level {
-      if let cached = definitionLevels[symbol] { return cached }
+      if !treatingConstantOperatorsAsConstant, let cached = definitionLevels[symbol] {
+        return cached
+      }
       var overrides: [Symbol: Level] = [:]
       for parameter in definition.parameters { overrides[parameter] = .constant }
       func compute() -> Level {
@@ -588,14 +597,8 @@ final class Specification {
       throw ConfigError(Code.configSpecifiedNotDefined, kind, name)
     }
     if case .value(let value) = symbol.replacement {
-      guard case .bool(let isTrue) = value else {
-        if let definition = symbol.definition { return definition }
-        throw ConfigError(Code.configIdHasValue, kind, name, value.description)
-      }
-      guard isTrue else {
-        throw ConfigError(Code.configIdHasValue, kind, name, value.description)
-      }
-      return nil
+      if case .bool(let isTrue) = value, isTrue { return nil }
+      throw ConfigError(Code.configIdHasValue, kind, name, value.description)
     }
     guard symbol.arity == 0 else { throw ConfigError(Code.configIdRequiresNoArg, kind, name) }
     if case .symbol(let target) = symbol.replacement { return target.definition }
@@ -638,7 +641,9 @@ final class Specification {
         }
         throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
       }
-      guard getLevel(definition.body, nil) <= .state else {
+      guard
+        getLevel(definition.body, nil, treatingConstantOperatorsAsConstant: true) <= .state
+      else {
         let note = hasLevelParameters(definition.body, nil)
           ? "\nNote that a bug can cause TLC to incorrectly report this error.\nIf you believe your TLA+ or PlusCal specification to be correct,\nplease check if this bug described in LevelNode.java starting at line 590ff affects you."
           : ""
@@ -656,7 +661,10 @@ final class Specification {
       guard let symbol = symbols[name] else {
         throw ConfigError(Code.configSpecifiedNotDefined, "name", name)
       }
-      if case .value(let value) = symbol.replacement, case .bool = value {
+      if symbol.kind == .variable {
+        throw ConfigError(Code.configSpecifiedNotDefined, "name", name)
+      }
+      if case .value(let value) = symbol.replacement {
         throw ConfigError(Code.configIdHasValue, "value", name, value.description)
       }
       guard symbol.arity == 0, let definition = try find("name", name) else {
@@ -684,8 +692,15 @@ final class Specification {
         throw ConfigError(Code.configIdRequiresNoArg, name)
       }
       guard let definition = try find("property", name) else { continue }
-      if getLevel(definition.body, nil) == .state {
+      let level = getLevel(definition.body, nil)
+      if level == .state {
         EvaluationError.reporter.warn(Code.liveFormulaStateLevel, [name])
+      }
+      if level == .constant,
+        let value = try? evaluator.evaluate(definition.body, nil, nil, nil, [])
+      {
+        if case .bool(let isTrue) = value, isTrue { continue }
+        throw ConfigError(Code.configIdHasValue, "property", name, value.description)
       }
       try addProperty(name, definition.body, nil)
     }
@@ -1009,7 +1024,7 @@ final class Specification {
       switch evaluator.lookup(symbol, context) {
       case .value(let value):
         guard case .bool(let isTrue) = value else {
-          throw ConfigError(Code.configOpIsEqual, symbol.name, value.description, "spec")
+          throw ConfigError(Code.configOpIsEqual, symbol.name, value.description, usage)
         }
         guard isTrue else { throw ConfigError(Code.configSpecIsTrivial, symbol.name) }
         return .constant(true)
@@ -1017,6 +1032,13 @@ final class Specification {
         return try unfold(
           lazy.expression, lazy.context, definition, usage: usage, stops: stops)
       case .symbol(let found):
+        if usage == "property", symbol.kind == .constant, symbol.replacement == nil,
+          found.definition?.builtin == nil, found.definition != nil,
+          !BUILTIN_OPERATORS.contains(where: { $0.name == found.name }),
+          getLevel(expression, context) == .temporal
+        {
+          break
+        }
         guard let called = found.definition, !called.isRecursive, called.builtin == nil else {
           break
         }
@@ -1100,7 +1122,9 @@ final class Specification {
     _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?
   ) throws {
     try rejectTheorems(expression, context, usage: "spec")
-    if getLevel(expression, context) == .constant,
+    let isReference =
+      expression.arguments.isEmpty && (expression.operation == .apply || expression.operation == .name)
+    if isReference, getLevel(expression, context) == .constant,
       let value = try? evaluator.evaluate(expression, context, nil, nil, [])
     {
       let name = expression.symbol?.name ?? expression.parts.last?.name ?? expression.text
@@ -1115,7 +1139,9 @@ final class Specification {
     }
     guard case .formula(let formula, let inner, let owner) = unfolded else { return }
     let level = getLevel(formula, inner)
-    if level == .constant, let value = try? evaluator.evaluate(formula, inner, nil, nil, []) {
+    if formula.arguments.isEmpty, formula.operation == .apply || formula.operation == .name,
+      level == .constant, let value = try? evaluator.evaluate(formula, inner, nil, nil, [])
+    {
       let name =
         formula.symbol?.name ?? formula.parts.last?.name ?? expression.symbol?.name
         ?? expression.parts.last?.name ?? formula.text
@@ -1196,6 +1222,9 @@ final class Specification {
       if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
         formula !== expression
       {
+        if expression.operation == .apply, getLevel(expression, context) == .constant {
+          return true
+        }
         return collect(formula, inner)
       }
       return true
@@ -1278,9 +1307,26 @@ final class Specification {
     } else {
       fromInstance = false
     }
+    let isSubstitutedConstant =
+      expression.operation == .apply && expression.symbol?.kind == .constant
+      && expression.symbol?.replacement == nil
+    let isReplacedConstant =
+      expression.operation == .apply && expression.symbol?.kind == .constant
+      && expression.symbol?.replacement != nil
+    if isSubstitutedConstant, let symbol = expression.symbol { name = symbol.name }
+    if isReplacedConstant, let symbol = expression.symbol { name = symbol.name }
     let unfolded = try unfold(expression, context, nil, usage: "property")
-    if case .formula(_, _, let owner?) = unfolded { name = owner.name }
+    if !isSubstitutedConstant, !isReplacedConstant,
+      case .formula(_, _, let owner?) = unfolded
+    {
+      name = owner.name
+    }
     guard case .formula(let formula, let inner, _) = unfolded else { return }
+    if expression.operation == .letIn, getLevel(formula, inner) == .action,
+      let body = expression.arguments.first
+    {
+      name = body.symbol?.name ?? body.parts.first?.name ?? body.location.description
+    }
     switch formula.operation {
     case .and, .conjunctionList:
       for argument in formula.arguments {
@@ -1315,8 +1361,8 @@ final class Specification {
       } else if getLevel(body, inner) <= .state, !callsPickSuccessor(body),
         !usesParameterApplication(body, inner)
       {
-        if body.operation == .apply, body.arguments.isEmpty, let symbol = body.symbol {
-          name = symbol.name
+        if body.arguments.isEmpty, body.operation == .apply || body.operation == .name {
+          name = body.symbol?.name ?? body.parts.first?.name ?? body.text
         }
         invariants.append((name, Action(body, inner, nil)))
       } else {

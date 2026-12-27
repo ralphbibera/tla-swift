@@ -15,9 +15,11 @@ struct LiveTemporalProperty {
 private func liveConstantBool(
   _ expression: Expression, _ context: Context?, _ spec: Specification
 ) throws -> Bool {
-  try spec.evaluator.evaluateBoolean(expression, context, nil, nil) { _ in
-    EvaluationError(Code.liveStatePredicateNonBool, [])
+  let value = try spec.evaluator.evaluate(expression, context, nil, nil)
+  guard case .bool(let isTrue) = value else {
+    throw EvaluationError(Code.expectedValue, ["boolean", value.description])
   }
+  return isTrue
 }
 
 func callsPickSuccessor(_ expression: Expression) -> Bool {
@@ -76,10 +78,11 @@ private func liveAtom(
   _ expression: Expression, _ context: Context?, _ spec: Specification, _ level: Level
 ) throws -> LiveExpr {
   if level == .constant {
-    let value = try spec.evaluator.evaluateBoolean(expression, context, nil, nil) { _ in
-      EvaluationError(Code.expectedValue, ["boolean", expression.location.description])
+    let value = try spec.evaluator.evaluate(expression, context, nil, nil)
+    guard case .bool(let isTrue) = value else {
+      throw EvaluationError(Code.expectedValue, ["boolean", value.description])
     }
-    return createLiveBoolean(value)
+    return createLiveBoolean(isTrue)
   }
   if level <= .state {
     return LiveExpr(.state(expression, context))
@@ -92,6 +95,21 @@ private func liveAtom(
   return LiveExpr(.action(expression, nil, nil, context, nil))
 }
 
+
+private func containsParameterLocation(_ expression: Expression, _ location: String) -> Bool {
+  if expression.symbol?.kind == .parameter, expression.location.description == location {
+    return true
+  }
+  if expression.arguments.contains(where: { containsParameterLocation($0, location) }) {
+    return true
+  }
+  for bound in expression.bounds {
+    if let domain = bound.domain, containsParameterLocation(domain, location) { return true }
+  }
+  if let other = expression.other, containsParameterLocation(other, location) { return true }
+  return false
+}
+
 private func convertLive(
   _ expression: Expression, _ context: Context?, _ spec: Specification, _ depth: Int,
   _ levels: LiveLevelCache
@@ -102,6 +120,9 @@ private func convertLive(
   }
   let level = levels.getLevel(expression, context)
   let args = expression.arguments
+  if level == .temporal, let symbol = expression.symbol, symbol.kind == .parameter {
+    throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
+  }
 
   if expression.operation == .apply, let symbol = expression.symbol,
     symbol.kind != .parameter, symbol.kind == .definition,
@@ -120,14 +141,31 @@ private func convertLive(
       case .lazy(let lazy) where symbol.kind == .definition:
         return try convertLive(lazy.expression, lazy.context, spec, depth + 1, levels)
       case .symbol(let found):
+        if symbol.kind == .constant, symbol.replacement == nil,
+          found.definition?.builtin == nil, found.definition != nil,
+          !BUILTIN_OPERATORS.contains(where: { $0.name == found.name })
+        {
+          throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
+        }
         guard let def = found.definition, def.builtin == nil else {
           return try liveAtom(expression, context, spec, level)
         }
         if def.isRecursive && def.body.operation != .ifThenElse {
           return try liveAtom(expression, context, spec, level)
         }
-        return try convertLive(
-          def.body, spec.evaluator.bindParameters(def, args, context), spec, depth + 1, levels)
+        do {
+          return try convertLive(
+            def.body, spec.evaluator.bindParameters(def, args, context), spec, depth + 1,
+            levels)
+        } catch let error as ConfigError where error.code == Code.liveCannotHandleFormula {
+          if def.isRecursive {
+            throw error
+          }
+          if let location = error.parameters.first, containsParameterLocation(def.body, location) {
+            throw error
+          }
+          throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
+        }
       default:
         return try liveAtom(expression, context, spec, level)
       }
@@ -174,13 +212,7 @@ private func convertLive(
         createLivePair(0, guardExpr, yes),
         createLivePair(0, createLiveNot(guardExpr), no))
     case .boundedForall, .boundedExists:
-      guard args.count == 1,
-        expression.bounds.allSatisfy({
-          $0.domain.map { levels.getLevel($0, context) == .constant } == true
-        })
-      else {
-        throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
-      }
+      let isForall = expression.operation == .boundedForall
       var operands: [LiveExpr] = []
       do {
         _ = try spec.evaluator.forEachContext(expression, context, nil, nil, []) { inner in
@@ -188,16 +220,18 @@ private func convertLive(
           return true
         }
       } catch let error as EvaluationError {
-        throw ConfigError(
-          Code.liveCannotHandleFormula, expression.location.description, error.message)
+        if isForall {
+          throw ConfigError(
+            Code.liveCannotHandleFormula, expression.location.description, error.message)
+        }
+        throw ConfigError(Code.liveCannotHandleFormula, expression.location.description)
       }
-      let isForall = expression.operation == .boundedForall
       if operands.isEmpty { return createLiveBoolean(isForall) }
       return createLiveJunction(isForall ? 0 : 1, operands)
     case .weakFairness, .strongFairness:
       let subscriptExpr = args[0]
       let actionBody = args[1]
-      let taken = Expression(.angleAction, [actionBody, subscriptExpr], at: expression.location)
+      let taken = Expression(.angleAction, [actionBody, subscriptExpr], at: actionBody.location)
       let enabled = LiveExpr(.enabled(taken, context))
       let disabled = createLiveNot(enabled)
       let takenAtom = LiveExpr(.action(actionBody, subscriptExpr, nil, context, enabled))
