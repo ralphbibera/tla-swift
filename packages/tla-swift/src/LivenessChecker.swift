@@ -42,19 +42,52 @@ private func liveIsCycleConstrained(_ solution: LiveSolution) -> Bool {
     || solution.models.contains { !liveIsEmptyModel($0) }
 }
 
+extension State: Hashable {
+  public static func == (lhs: State, rhs: State) -> Bool { lhs === rhs }
+  public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
 private final class LiveEvaluationCache {
   private struct StatePredicateKey: Hashable {
-    let state: ObjectIdentifier
-    let expression: ObjectIdentifier
+    let state: State
+    let expression: LiveExpr
+
+    static func == (lhs: StatePredicateKey, rhs: StatePredicateKey) -> Bool {
+      lhs.state === rhs.state && lhs.expression === rhs.expression
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(ObjectIdentifier(state))
+      hasher.combine(ObjectIdentifier(expression))
+    }
   }
   private struct ActionPredicateKey: Hashable {
-    let from: ObjectIdentifier
-    let to: ObjectIdentifier
-    let expression: ObjectIdentifier
+    let from: State
+    let to: State
+    let expression: LiveExpr
+
+    static func == (lhs: ActionPredicateKey, rhs: ActionPredicateKey) -> Bool {
+      lhs.from === rhs.from && lhs.to === rhs.to && lhs.expression === rhs.expression
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(ObjectIdentifier(from))
+      hasher.combine(ObjectIdentifier(to))
+      hasher.combine(ObjectIdentifier(expression))
+    }
   }
   private struct ActionPairKey: Hashable {
-    let from: ObjectIdentifier
-    let to: ObjectIdentifier
+    let from: State
+    let to: State
+
+    static func == (lhs: ActionPairKey, rhs: ActionPairKey) -> Bool {
+      lhs.from === rhs.from && lhs.to === rhs.to
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(ObjectIdentifier(from))
+      hasher.combine(ObjectIdentifier(to))
+    }
   }
   private var actionKeyIds: [String: Int] = [:]
   private var actionResults: [ActionPairKey: [Int8]] = [:]
@@ -66,8 +99,7 @@ private final class LiveEvaluationCache {
     _ predicate: LiveExpr, _ state: State,
     _ evaluate: () throws -> Bool
   ) throws -> Bool {
-    let key = StatePredicateKey(
-      state: ObjectIdentifier(state), expression: ObjectIdentifier(predicate))
+    let key = StatePredicateKey(state: state, expression: predicate)
     if let cached = statePredicateCache[key] { return cached }
     let value = try evaluate()
     statePredicateCache[key] = value
@@ -78,9 +110,7 @@ private final class LiveEvaluationCache {
     _ predicate: LiveExpr, _ state: State, _ next: State,
     _ evaluate: () throws -> Bool
   ) throws -> Bool {
-    let key = ActionPredicateKey(
-      from: ObjectIdentifier(state), to: ObjectIdentifier(next),
-      expression: ObjectIdentifier(predicate))
+    let key = ActionPredicateKey(from: state, to: next, expression: predicate)
     if let cached = actionPredicateCache[key] { return cached }
     let value = try evaluate()
     actionPredicateCache[key] = value
@@ -98,7 +128,7 @@ private final class LiveEvaluationCache {
   func actionResult(
     _ id: Int, _ state: State, _ next: State, _ evaluate: () throws -> Bool
   ) throws -> Bool {
-    let pair = ActionPairKey(from: ObjectIdentifier(state), to: ObjectIdentifier(next))
+    let pair = ActionPairKey(from: state, to: next)
     let value: Bool
     if let cached = actionResults[pair]?[id], cached >= 0 {
       value = cached == 1
@@ -134,7 +164,7 @@ private final class LiveBehavior {
   var scannedState = liveNoNode
   var lastScanned = liveNoNode
   var scannedNodes: [Int] = []
-  private var stateResultsCache: [ObjectIdentifier: Set<Int>] = [:]
+  private var stateResultsCache: [State: Set<Int>] = [:]
 
   init(_ solution: LiveSolution, writer: LivenessWriter?, cache: LiveEvaluationCache) {
     self.solution = solution
@@ -222,13 +252,12 @@ private final class LiveBehavior {
   func cachedStateResults(
     _ state: State, _ spec: Specification
   ) throws -> Set<Int> {
-    let stateKey = ObjectIdentifier(state)
-    if let cached = stateResultsCache[stateKey] { return cached }
+    if let cached = stateResultsCache[state] { return cached }
     var result: Set<Int> = []
     for (index, check) in solution.stateChecks.enumerated() {
       if try evaluateStatePredicate(check, state, spec) { result.insert(index) }
     }
-    stateResultsCache[stateKey] = result
+    stateResultsCache[state] = result
     return result
   }
 

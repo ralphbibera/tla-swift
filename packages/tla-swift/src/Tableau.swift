@@ -90,12 +90,12 @@ private func containsLiveAction(_ expression: LiveExpr) -> Bool {
 }
 
 final class LiveTermKeys {
-  private var keys: [ObjectIdentifier: String] = [:]
+  private var keys: [ObjectIdentifier: (expression: LiveExpr, value: String)] = [:]
   private var atomCount = 0
 
   func key(_ expression: LiveExpr) -> String {
     let id = ObjectIdentifier(expression)
-    if let cached = keys[id] { return cached }
+    if let cached = keys[id] { return cached.value }
     let value: String
     switch expression.kind {
     case .boolean(let b): value = String(b)
@@ -109,7 +109,7 @@ final class LiveTermKeys {
     case .eventually(let body): value = "Eventually(\(key(body)))"
     case .next(let body): value = "Next(\(key(body)))"
     }
-    keys[id] = value
+    keys[id] = (expression, value)
     return value
   }
 }

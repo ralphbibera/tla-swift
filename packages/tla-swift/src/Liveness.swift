@@ -40,8 +40,17 @@ func callsPickSuccessor(_ expression: Expression) -> Bool {
 
 private final class LiveLevelCache {
   private struct Key: Hashable {
-    let expression: ObjectIdentifier
-    let context: ObjectIdentifier?
+    let expression: Expression
+    let context: Context?
+
+    static func == (lhs: Key, rhs: Key) -> Bool {
+      lhs.expression === rhs.expression && lhs.context === rhs.context
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(ObjectIdentifier(expression))
+      hasher.combine(context.map { ObjectIdentifier($0) })
+    }
   }
   private let spec: Specification
   private var values: [Key: Level] = [:]
@@ -49,9 +58,7 @@ private final class LiveLevelCache {
   init(_ spec: Specification) { self.spec = spec }
 
   func getLevel(_ expression: Expression, _ context: Context?) -> Level {
-    let key = Key(
-      expression: ObjectIdentifier(expression),
-      context: context.map { ObjectIdentifier($0) })
+    let key = Key(expression: expression, context: context)
     if let existing = values[key] { return existing }
     let value = spec.getLevel(expression, context)
     values[key] = value
@@ -288,17 +295,26 @@ func liveHoldsAction(
 
 final class LiveLassoCache {
   private struct Key: Hashable {
-    let expression: ObjectIdentifier
+    let expression: LiveExpr
     let position: Int
+
+    static func == (lhs: Key, rhs: Key) -> Bool {
+      lhs.expression === rhs.expression && lhs.position == rhs.position
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(ObjectIdentifier(expression))
+      hasher.combine(position)
+    }
   }
   private var values: [Key: Bool] = [:]
 
   func value(_ expression: LiveExpr, _ position: Int) -> Bool? {
-    values[Key(expression: ObjectIdentifier(expression), position: position)]
+    values[Key(expression: expression, position: position)]
   }
 
   func store(_ expression: LiveExpr, _ position: Int, _ value: Bool) {
-    values[Key(expression: ObjectIdentifier(expression), position: position)] = value
+    values[Key(expression: expression, position: position)] = value
   }
 }
 
