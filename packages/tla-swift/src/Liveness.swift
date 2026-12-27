@@ -20,6 +20,24 @@ private func liveConstantBool(
   }
 }
 
+func callsPickSuccessor(_ expression: Expression) -> Bool {
+  var visited = Set<Symbol>()
+  func visit(_ expression: Expression) -> Bool {
+    if expression.operation == .apply, expression.symbol?.name == "PickSuccessor" {
+      return true
+    }
+    if let symbol = expression.symbol, let definition = symbol.definition,
+      visited.insert(symbol).inserted
+    {
+      if visit(definition.body) { return true }
+    }
+    if expression.arguments.contains(where: visit) { return true }
+    if expression.bounds.contains(where: { $0.domain.map(visit) ?? false }) { return true }
+    return expression.other.map(visit) ?? false
+  }
+  return visit(expression)
+}
+
 func toLiveExpression(
   _ expression: Expression, _ context: Context?, _ spec: Specification
 ) throws -> LiveExpr {
@@ -50,6 +68,9 @@ private func convertLive(
   _ expression: Expression, _ context: Context?, _ spec: Specification, _ depth: Int
 ) throws -> LiveExpr {
   guard depth < 100 else { throw EvaluationError("Maximum liveness expansion depth exceeded") }
+  if callsPickSuccessor(expression) {
+    throw ConfigError(Code.liveWrongFormulaFormat)
+  }
   let level = spec.getLevel(expression, context)
   let args = expression.arguments
 

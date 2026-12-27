@@ -830,7 +830,7 @@ final class Specification {
       let body = formula.arguments[0]
       if body.operation == .squareAction {
         impliedActions.append((name, Action(body, inner, nil)))
-      } else if getLevel(body, inner) <= .state {
+      } else if getLevel(body, inner) <= .state, !callsPickSuccessor(body) {
         if body.operation == .apply, body.arguments.isEmpty, let symbol = body.symbol {
           name = symbol.name
         }

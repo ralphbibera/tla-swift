@@ -205,6 +205,9 @@ final class Liveness {
     let evaluator = spec.evaluator
     let args = expr.arguments
     let unsupported = ConfigError(Code.liveCannotHandleFormula, expr.location.description)
+    if callsPickSuccessor(expr) {
+      throw ConfigError(Code.liveWrongFormulaFormat)
+    }
     guard depth < 96 else { throw unsupported }
     depth += 1
     defer { depth -= 1 }
