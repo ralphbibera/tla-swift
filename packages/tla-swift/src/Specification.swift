@@ -88,7 +88,7 @@ final class Specification {
   var aliasName: String? { config["ALIAS"] }
   var hasPostconditions: Bool { !postconditionOperators.isEmpty }
   var supportsTypedSearch: Bool {
-    let allowed: Set<String> = ["INIT", "NEXT", "INVARIANT"]
+    let allowed: Set<String> = ["INIT", "NEXT", "INVARIANT", "SPECIFICATION"]
     return Set(config.names.keys).isSubset(of: allowed)
   }
 
