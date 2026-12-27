@@ -368,7 +368,9 @@ struct SwiftSourceParser {
       }
       let isPrivate = skipDeclarationPrefix()
       guard case .identifier(let keyword) = current.kind else {
-        throw error("unsupported top-level construct \(current.kind.description)", at: current)
+        throw error(
+          "unsupported top-level construct \(current.kind.description); only declarations such as var, func, enum, struct, and class are supported at file scope",
+          at: current)
       }
       switch keyword {
       case "var", "let":
@@ -388,12 +390,17 @@ struct SwiftSourceParser {
             column: variable.column)
         }
         variables.append(variable)
+        if case .symbol("{") = current.kind {
+          throw error(
+            "computed properties are not supported; define a function that returns the value",
+            at: current)
+        }
       case "func":
         let tag = try consumePendingTags()
         let function = try parseFunction(tag: tag, isPrivate: isPrivate)
         guard functionNames.insert(function.name).inserted else {
           throw SwiftSourceError(
-            "duplicate function '\(function.name)'", line: function.line,
+            "duplicate function '\(function.name)'; rename or remove one definition", line: function.line,
             column: function.column)
         }
         functions.append(function)
@@ -475,7 +482,14 @@ struct SwiftSourceParser {
         try expectSymbol("=")
         typeAliases[name] = try parseTypeAnnotation("typealias type")
       default:
-        throw error("unsupported top-level declaration '\(keyword)'", at: current)
+        if ["if", "for", "while", "switch", "return", "guard", "do", "repeat"].contains(keyword) {
+          throw error(
+            "top-level statements are not supported; put this code inside an action function",
+            at: current)
+        }
+        throw error(
+          "unsupported top-level declaration '\(keyword)'; only var, let, func, enum, struct, class, protocol, extension, and typealias are supported",
+          at: current)
       }
     }
 
@@ -503,7 +517,7 @@ struct SwiftSourceParser {
       let value = try parseExpression()
       if !value.references.isEmpty {
         switch value {
-        case .variable, .collectionLiteral, .dictionaryLiteral, .tuple, .record, .call:
+        case .variable, .collectionLiteral, .dictionaryLiteral, .tuple, .record, .call, .member:
           break
         default:
           throw error(
@@ -737,7 +751,12 @@ struct SwiftSourceParser {
       if matchSymbol("}") { break }
       if matchSymbol(";") { continue }
       guard isKeyword("case") else {
-        throw error("expected 'case' in enum", at: current)
+        if isKeyword("func") || isKeyword("var") || isKeyword("let") || isKeyword("init") {
+          throw error(
+            "methods and properties in enums are not supported; use a helper function outside the enum",
+            at: current)
+        }
+        throw error("expected 'case' in enum; list the enum cases first", at: current)
       }
       advance()
       while true {
@@ -952,6 +971,11 @@ struct SwiftSourceParser {
           isInout = true
         }
         let type = try parseTypeAnnotation("parameter type")
+        if case .symbol("...") = current.kind {
+          throw error(
+            "variadic parameters are not supported; pass an array parameter instead",
+            at: current)
+        }
         var defaultValue: SwiftSourceExpr?
         if matchSymbol("=") {
           defaultValue = try parseExpression()
@@ -1214,6 +1238,11 @@ struct SwiftSourceParser {
     tag: SwiftSourceTag?, isPrivate: Bool
   ) throws -> SwiftSourceFunction {
     advance()
+    if case .symbol(let operation) = current.kind {
+      throw error(
+        "operator declarations are not supported; define a named function instead",
+        at: current)
+    }
     let (name, nameToken) = try expectIdentifier("function name")
     let genericParameters = try parseGenericParameterNames()
     var genericConstraints = genericParameters.constraints
@@ -1242,6 +1271,11 @@ struct SwiftSourceParser {
           isInout = true
         }
         let type = try parseTypeAnnotation("parameter type")
+        if case .symbol("...") = current.kind {
+          throw error(
+            "variadic parameters are not supported; pass an array parameter instead",
+            at: current)
+        }
         var defaultValue: SwiftSourceExpr?
         if matchSymbol("=") {
           defaultValue = try parseExpression()
@@ -1254,6 +1288,11 @@ struct SwiftSourceParser {
         try expectSymbol(")")
         break
       }
+    }
+    if isKeyword("async") {
+      throw error(
+        "async functions are not supported; remove async and await from this function",
+        at: current)
     }
     if isKeyword("throws") { advance() }
     var returnType: SwiftSourceType?
@@ -1377,6 +1416,11 @@ struct SwiftSourceParser {
         tryBody: tryBody, catchBody: catchBody, line: token.line, column: token.column)
     case "try":
       advance()
+      if matchSymbol("!") { return try parseStatement() }
+      if matchSymbol("?") {
+        throw error(
+          "try? is not supported; handle the error with do/catch instead", at: current)
+      }
       return try parseStatement()
     case "repeat", "defer", "break", "continue", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
@@ -1782,6 +1826,11 @@ struct SwiftSourceParser {
     if matchSymbol(".") {
       caseName = try expectIdentifier("enum case").0
     } else {
+      guard case .identifier = current.kind else {
+        throw error(
+          "switch over non-enum values is not supported; use if/else comparisons",
+          at: current)
+      }
       let first = try expectIdentifier("enum case").0
       if matchSymbol(".") {
         caseName = try expectIdentifier("enum case").0
@@ -1848,7 +1897,15 @@ struct SwiftSourceParser {
 
   private mutating func parseTernary() throws -> SwiftSourceExpr {
     let condition = try parseBinary(0)
+    let question = current
     if matchSymbol("?") {
+      if case .symbol(".") = current.kind, current.line == question.line,
+        current.column == question.column + 1
+      {
+        throw error(
+          "optional chaining is not supported; check for nil before reading the member",
+          at: current)
+      }
       let thenExpression = try parseTernary()
       try expectSymbol(":")
       let elseExpression = try parseTernary()
@@ -1885,6 +1942,11 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseUnary() throws -> SwiftSourceExpr {
+    if isKeyword("await") {
+      throw error(
+        "await expressions are not supported; call a synchronous function instead",
+        at: current)
+    }
     if isKeyword("try") {
       advance()
       return try parseUnary()
@@ -1969,6 +2031,13 @@ struct SwiftSourceParser {
       advance()
     }
     let body = try parseExpression()
+    if case .symbol(let operation) = current.kind,
+      Self.assignmentOperators.contains(operation)
+    {
+      throw error(
+        "closures cannot assign values; move the assignment into an action function",
+        at: current)
+    }
     try expectSymbol("}")
     return .closure(parameters: parameters, body: body)
   }

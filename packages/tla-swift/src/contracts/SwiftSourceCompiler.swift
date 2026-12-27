@@ -309,8 +309,11 @@ public enum SwiftSourceCompiler {
     for variable in program.variables {
       guard variableNames.insert(variable.name).inserted else {
         throw SwiftSourceError(
-          "duplicate state variable '\(variable.name)'", line: variable.line,
-          column: variable.column)
+          "duplicate state variable '\(variable.name)'; rename or remove one declaration",
+          line: variable.line, column: variable.column)
+      }
+      if let declared = variable.declaredType {
+        try validateType(declared, in: program, line: variable.line, column: variable.column)
       }
       if var sourceInitial = variable.initial {
         if case .variable(let other) = sourceInitial {
@@ -416,7 +419,8 @@ public enum SwiftSourceCompiler {
     for function in program.functions {
       if helpers[function.name] != nil {
         throw SwiftSourceError(
-          "duplicate function '\(function.name)'", line: function.line, column: function.column)
+          "duplicate function '\(function.name)'; rename or remove one definition", line: function.line,
+          column: function.column)
       }
       helpers[function.name] = function
     }
@@ -1109,7 +1113,7 @@ public enum SwiftSourceCompiler {
       return expression
     }
     throw SwiftSourceError(
-      "function '\(function.name)' must contain a single return expression",
+      "function '\(function.name)' must contain a single return expression; add the missing return or remove extra statements",
       line: function.line, column: function.column)
   }
 
@@ -2330,7 +2334,7 @@ public enum SwiftSourceCompiler {
             column: column)
         }
         guard let recordValue = environment.state[base] else {
-          throw SwiftSourceError("unknown variable '\(base)'", line: line, column: column)
+          throw SwiftSourceError("unknown variable '\(base)'; declare it with var or let, or fix the spelling", line: line, column: column)
         }
         let selected = path.reduce(recordValue) { value, field in
           SwiftSourceExpr.member(value, field)
@@ -2656,7 +2660,7 @@ public enum SwiftSourceCompiler {
           baseType = type
           resolvedBase = value
         } else {
-          throw SwiftSourceError("unknown variable '\(base)'", line: line, column: column)
+          throw SwiftSourceError("unknown variable '\(base)'; declare it with var or let, or fix the spelling", line: line, column: column)
         }
         let kind: SwiftSourceCollectionKind
         let elementType: SwiftSourceType
@@ -2922,7 +2926,7 @@ public enum SwiftSourceCompiler {
       {
         return .function(helper.parameters.map(\.type), returnType)
       }
-      throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
+      throw SwiftSourceError("unknown variable '\(name)'; declare it with var or let, or fix the spelling", line: line, column: column)
     case .enumCase(let enumName, let name):
       let contextualName: String?
       if let enumName {
@@ -2980,7 +2984,8 @@ public enum SwiftSourceCompiler {
       if case .variable(let typeName) = base, let declaration = enums[typeName] {
         guard declaration.cases.contains(field) else {
           throw SwiftSourceError(
-            "enum '\(typeName)' has no case '\(field)'", line: line, column: column)
+            "enum '\(typeName)' has no case '\(field)'; add that case or use one of: \(declaration.cases.joined(separator: ", "))",
+            line: line, column: column)
         }
         let values = enumAssociatedValues(declaration, field)
         guard values.isEmpty else {
@@ -3681,7 +3686,7 @@ public enum SwiftSourceCompiler {
         name, arguments: arguments, stateTypes: stateTypes, localTypes: localTypes,
         helpers: helpers, enums: enums, structs: structs, line: line, column: column)
       else {
-        throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
+        throw SwiftSourceError("unknown function '\(name)'; define it or fix the spelling", line: line, column: column)
       }
       guard let returnType = helper.returnType else {
         throw SwiftSourceError(
@@ -3858,7 +3863,7 @@ public enum SwiftSourceCompiler {
       localTypes: environment.localTypes, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, line: line, column: column)
     else {
-      throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
+      throw SwiftSourceError("unknown function '\(name)'; define it or fix the spelling", line: line, column: column)
     }
     guard let returnType = helper.returnType else {
       throw SwiftSourceError(
@@ -4071,7 +4076,7 @@ public enum SwiftSourceCompiler {
       localTypes: environment.localTypes, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, line: line, column: column)
     else {
-      throw SwiftSourceError("unknown function '\(name)'", line: line, column: column)
+      throw SwiftSourceError("unknown function '\(name)'; define it or fix the spelling", line: line, column: column)
     }
     let values = try mapArguments(helper, arguments: arguments, line: line, column: column)
     var resolvedValues: [SwiftSourceExpr] = []
@@ -4790,7 +4795,7 @@ public enum SwiftSourceCompiler {
     case .variable(let name):
       if let value = environment.locals[name] { return value }
       if let value = environment.state[name] { return value }
-      throw SwiftSourceError("unknown variable '\(name)'", line: line, column: column)
+      throw SwiftSourceError("unknown variable '\(name)'; declare it with var or let, or fix the spelling", line: line, column: column)
     case .not(let value):
       return .not(try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .negate(let value):
@@ -6169,7 +6174,7 @@ public enum SwiftSourceCompiler {
     case .dictionaryKeys(let base), .dictionaryValues(let base):
       return containsHelperCall(base, structs: structs)
     case .call(let name, let arguments):
-      if structDeclaration(named: name, in: structs) == nil { return true }
+      if name != "Set", structDeclaration(named: name, in: structs) == nil { return true }
       return arguments.contains { containsHelperCall($0.value, structs: structs) }
     case .methodCall(let base, _, let arguments):
       return containsHelperCall(base, structs: structs)
@@ -7101,6 +7106,47 @@ public enum SwiftSourceCompiler {
       return false
     }
     return program.functions.contains(where: { statements($0.body) })
+  }
+
+  private static func validateType(
+    _ type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int
+  ) throws {
+    switch type {
+    case .int, .bool, .string:
+      return
+    case .named(let name):
+      let base = name.split(separator: "<", maxSplits: 1).first.map(String.init) ?? name
+      if program.enums.contains(where: { $0.name == base })
+        || program.structs.contains(where: { $0.name == base })
+        || program.classes.contains(where: { $0.name == base })
+        || program.protocols.contains(base)
+        || name.hasPrefix("any ")
+        || name.contains("<")
+      {
+        return
+      }
+      throw SwiftSourceError(
+        "unsupported type '\(name)'; declare it as an enum or struct before using it",
+        line: line, column: column)
+    case .optional(let inner), .array(let inner), .set(let inner):
+      try validateType(inner, in: program, line: line, column: column)
+    case .dictionary(let key, let value):
+      try validateType(key, in: program, line: line, column: column)
+      try validateType(value, in: program, line: line, column: column)
+    case .tuple(let elements):
+      for element in elements {
+        try validateType(element, in: program, line: line, column: column)
+      }
+    case .labeledTuple(let fields):
+      for field in fields {
+        try validateType(field.type, in: program, line: line, column: column)
+      }
+    case .function(let parameters, let result):
+      for parameter in parameters {
+        try validateType(parameter, in: program, line: line, column: column)
+      }
+      try validateType(result, in: program, line: line, column: column)
+    }
   }
 
   private static func domain(

@@ -2145,6 +2145,36 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
   }
 
+  func testUnsupportedSwiftConstructsExplainTheReplacement() {
+    assertError(
+      "var x: Int = 0\nfunc step() async { x = 1 }\n",
+      line: 2, column: 13, message: "async functions are not supported")
+    assertError(
+      "var x: Int = 0\nfunc step() { let f = { x = 1 }; f() }\n",
+      line: 2, column: 27, message: "closures cannot assign values")
+    assertError(
+      "struct S { var a: Int }\nvar s: S? = S(a: 1)\nvar x: Int = 0\nfunc step() { x = s?.a ?? 0 }\n",
+      line: 4, column: 21, message: "optional chaining is not supported")
+    assertError(
+      "func +(a: Int, b: Int) -> Int { return a + b }\n",
+      line: 1, column: 6, message: "operator declarations are not supported")
+    assertError(
+      "func sum(_ xs: Int...) -> Int { return 1 }\nvar x: Int = 0\n",
+      line: 1, column: 19, message: "variadic parameters are not supported")
+    assertError(
+      "var x: Int = 0\nfunc step() { switch x { case 1: x = 2 default: x = 0 } }\n",
+      line: 2, column: 31, message: "switch over non-enum values is not supported")
+    assertError(
+      "enum E { case a; func f() -> Int { return 1 } }\n",
+      line: 1, column: 18, message: "methods and properties in enums are not supported")
+    assertError(
+      "var x: Int = 0\nvar y: Int { return x + 1 }\n",
+      line: 2, column: 12, message: "computed properties are not supported")
+    assertError(
+      "var x: Widget = 0\n",
+      line: 1, column: 5, message: "unsupported type 'Widget'")
+  }
+
   private func assertError(
     _ source: String, line: Int, column: Int, message: String,
     file: StaticString = #filePath, testLine: UInt = #line
