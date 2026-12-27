@@ -86,6 +86,7 @@ public enum SwiftSourceCompiler {
     let structs: [String: SwiftSourceStruct]
     let classes: [String: SwiftSourceClass]
     let symmetricValues: Set<String>
+    let loopBuilder: SwiftLoopBuilder
     var didThrow = false
   }
 
@@ -296,10 +297,11 @@ public enum SwiftSourceCompiler {
       }
       helpers[function.name] = function
     }
+    let loopBuilder = SwiftLoopBuilder()
     let initialEnvironment = Environment(
       state: initialState, locals: [:], localTypes: [:], stateTypes: stateTypes,
       mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap,
-      classes: classMap, symmetricValues: symmetricValues)
+      classes: classMap, symmetricValues: symmetricValues, loopBuilder: loopBuilder)
     for (name, (expression, line, column)) in rawInitials {
       var environment = initialEnvironment
       let resolved = try resolve(
@@ -775,7 +777,7 @@ public enum SwiftSourceCompiler {
       classLimitNames: classLimitNames,
       modelValues: sortedModelValues, skippedFunctions: skippedFunctions,
       exportedFunctionCount: exportedFunctions.count, notes: notes, checks: checks,
-      checksDeadlock: false)
+      definitions: loopBuilder.definitions, checksDeadlock: false)
   }
 
   private static func listedCheckParameters(
@@ -993,6 +995,111 @@ public enum SwiftSourceCompiler {
 
     return ContractAction(
       function.name, parameters: actionParameters, when: condition, updates: updates)
+  }
+
+  private static func compileRecursiveLoop(
+    body: [SwiftSourceStatement], variable: String, source: SwiftLoopSource,
+    environment: inout Environment, depth: Int, line: Int, column: Int
+  ) throws {
+    let stateNames = environment.state.keys.sorted()
+    let localNames = environment.locals.keys.sorted()
+    let indexParameter = "swiftLoopIndex"
+    let stateParameters = Dictionary(
+      uniqueKeysWithValues: stateNames.map { ($0, "swiftLoopState_\($0)") })
+    let localParameters = Dictionary(
+      uniqueKeysWithValues: localNames.map { ($0, "swiftLoopLocal_\($0)") })
+    var bodyEnvironment = Environment(
+      state: Dictionary(
+        uniqueKeysWithValues: stateNames.map {
+          ($0, SwiftSourceExpr.variable(stateParameters[$0]!))
+        }),
+      locals: Dictionary(
+        uniqueKeysWithValues: localNames.map {
+          ($0, SwiftSourceExpr.variable(localParameters[$0]!))
+        }),
+      localTypes: environment.localTypes, stateTypes: environment.stateTypes,
+      mutableVariables: environment.mutableVariables, helpers: environment.helpers,
+      enums: environment.enums, structs: environment.structs, classes: environment.classes,
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
+    bodyEnvironment.didThrow = false
+    let termination: SwiftSourceExpr
+    let initialIndex: SwiftSourceExpr
+    let loopVariableType: SwiftSourceType
+    switch source {
+    case .range(let lower, let upper, let inclusive):
+      let resolvedLower = try resolve(
+        lower, in: &bodyEnvironment, line: line, column: column, expected: .int)
+      let resolvedUpper = try resolve(
+        upper, in: &bodyEnvironment, line: line, column: column, expected: .int)
+      initialIndex = resolvedLower
+      termination = .binary(
+        inclusive ? ">" : ">=", .variable(indexParameter), resolvedUpper)
+      loopVariableType = .int
+      bodyEnvironment.locals[variable] = .variable(indexParameter)
+      bodyEnvironment.localTypes[variable] = .int
+    case .array(let collection, let elementType):
+      let resolvedCollection = try resolve(
+        collection, in: &bodyEnvironment, line: line, column: column,
+        expected: .array(elementType))
+      initialIndex = .integer(1)
+      termination = .binary(
+        ">", .variable(indexParameter),
+        .collectionCount(resolvedCollection, .array))
+      loopVariableType = elementType
+      bodyEnvironment.locals[variable] = .subscriptAccess(
+        resolvedCollection, .variable(indexParameter))
+      bodyEnvironment.localTypes[variable] = elementType
+    }
+    _ = loopVariableType
+    var ignoredGuards: [SwiftSourceExpr] = []
+    try compileStatements(
+      body, environment: &bodyEnvironment, allowGuards: false, guards: &ignoredGuards,
+      depth: depth + 1)
+    if bodyEnvironment.didThrow {
+      throw SwiftSourceError(
+        "throw inside a loop is not supported yet", line: line, column: column)
+    }
+    var carried: [SwiftLoopCarriedVariable] = []
+    for name in stateNames {
+      let parameter = stateParameters[name]!
+      let finalValue = bodyEnvironment.state[name]!
+      carried.append(
+        SwiftLoopCarriedVariable(
+          name: name, parameter: parameter, next: finalValue.contract()))
+    }
+    for name in localNames {
+      let parameter = localParameters[name]!
+      let finalValue = bodyEnvironment.locals[name]!
+      carried.append(
+        SwiftLoopCarriedVariable(
+          name: name, parameter: parameter, next: finalValue.contract()))
+    }
+    if carried.isEmpty { return }
+    let loopName = environment.loopBuilder.freshName()
+    let definition = SwiftLoopDefinition(
+      name: loopName, indexParameter: indexParameter,
+      termination: termination.contract(),
+      nextIndex: SwiftSourceExpr.binary(
+        "+", .variable(indexParameter), .integer(1)).contract(),
+      carried: carried)
+    environment.loopBuilder.add(definition.rendered())
+    let initialArguments =
+      [initialIndex.contract().tlaText]
+      + stateNames.map { environment.state[$0]!.contract().tlaText }
+      + localNames.map { environment.locals[$0]!.contract().tlaText }
+    let call = "\(loopName)(\(initialArguments.joined(separator: ", ")))"
+    for name in stateNames {
+      let initial = SwiftSourceExpr.variable(stateParameters[name]!)
+      if bodyEnvironment.state[name]! != initial {
+        environment.state[name] = .modelValue("\(call).\(name)")
+      }
+    }
+    for name in localNames {
+      let initial = SwiftSourceExpr.variable(localParameters[name]!)
+      if bodyEnvironment.locals[name]! != initial {
+        environment.locals[name] = .modelValue("\(call).\(name)")
+      }
+    }
   }
 
   private static func compileStatements(
@@ -1587,10 +1694,29 @@ public enum SwiftSourceCompiler {
         try compileStatements(
           blockStatements, environment: &environment, allowGuards: allowGuards, guards: &guards,
           depth: depth)
-      case .forEachLoop(_, _, _, let line, let column):
-        throw SwiftSourceError(
-          "for-in loops over collections are not supported in Swift actions yet", line: line,
-          column: column)
+      case .forEachLoop(let variable, let collection, let body, let line, let column):
+        sawStatement = true
+        guard environment.stateTypes[variable] == nil else {
+          throw SwiftSourceError(
+            "loop variable '\(variable)' shadows a state variable", line: line, column: column)
+        }
+        guard environment.localTypes[variable] == nil else {
+          throw SwiftSourceError(
+            "duplicate local binding '\(variable)'", line: line, column: column)
+        }
+        let collectionType = try expressionType(
+          collection, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs)
+        guard case .array(let elementType) = collectionType else {
+          throw SwiftSourceError(
+            "for-in loop requires an array, found \(collectionType.name)", line: line,
+            column: column)
+        }
+        try compileRecursiveLoop(
+          body: body, variable: variable, source: .array(
+            collection: collection, elementType: elementType),
+          environment: &environment, depth: depth, line: line, column: column)
       case .whileLoop(_, _, let line, let column):
         throw SwiftSourceError(
           "while loops are not supported in Swift actions yet", line: line, column: column)
@@ -1605,19 +1731,38 @@ public enum SwiftSourceCompiler {
           throw SwiftSourceError(
             "duplicate local binding '\(variable)'", line: line, column: column)
         }
-        let lowerValue = try constantInt(lower, line: line, column: column)
-        let upperValue = try constantInt(upper, line: line, column: column)
-        let end = inclusive ? upperValue : upperValue - 1
-        if lowerValue <= end {
-          for value in lowerValue...end {
-            environment.locals[variable] = .integer(SwiftSourceInteger(String(value)))
-            environment.localTypes[variable] = .int
-            try compileStatements(
-              body, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
+        if let lowerValue = try? constantInt(lower, line: line, column: column),
+          let upperValue = try? constantInt(upper, line: line, column: column)
+        {
+          let end = inclusive ? upperValue : upperValue - 1
+          if lowerValue <= end {
+            for value in lowerValue...end {
+              environment.locals[variable] = .integer(SwiftSourceInteger(String(value)))
+              environment.localTypes[variable] = .int
+              try compileStatements(
+                body, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
+            }
           }
+          environment.locals.removeValue(forKey: variable)
+          environment.localTypes.removeValue(forKey: variable)
+          continue
         }
-        environment.locals.removeValue(forKey: variable)
-        environment.localTypes.removeValue(forKey: variable)
+        let lowerType = try expressionType(
+          lower, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: .int)
+        let upperType = try expressionType(
+          upper, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: .int)
+        guard lowerType == .int, upperType == .int else {
+          throw SwiftSourceError(
+            "for loop bounds must be Int", line: line, column: column)
+        }
+        try compileRecursiveLoop(
+          body: body, variable: variable,
+          source: .range(lower: lower, upper: upper, inclusive: inclusive),
+          environment: &environment, depth: depth, line: line, column: column)
       case .throwStatement(_, _, _):
         environment.didThrow = true
         return
@@ -2242,7 +2387,7 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
     for (parameter, value) in zip(helper.parameters, resolvedValues) {
       helperEnvironment.locals[parameter.name] = value
       helperEnvironment.localTypes[parameter.name] = parameter.type
@@ -2341,7 +2486,7 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
     for (parameter, value) in zip(helper.parameters, resolvedValues) {
       helperEnvironment.locals[parameter.name] = value
       helperEnvironment.localTypes[parameter.name] = parameter.type
@@ -2378,7 +2523,7 @@ public enum SwiftSourceCompiler {
       state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
       mutableVariables: environment.mutableVariables, helpers: environment.helpers,
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues)
+      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
     for (parameter, value) in zip(method.parameters, resolvedValues) {
       methodEnvironment.locals[parameter.name] = value
       methodEnvironment.localTypes[parameter.name] = parameter.type

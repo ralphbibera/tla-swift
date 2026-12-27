@@ -32,7 +32,7 @@ The file has two state variables, one action and one invariant. The sections bel
 
 A state is one assignment of values to every state variable. Each top-level `var` or `let` is a state variable. Here a state is one pair of balances, such as `alice = 2, bob = 0`.
 
-Only a top-level `var` or `let` is state. A `let` or `var` inside a function is a local variable; mutable locals and `for` loops over constant ranges are unrolled when compiled.
+Only a top-level `var` or `let` is state. A `let` or `var` inside a function is a local variable; mutable locals are supported; `for` loops with constant bounds are unrolled, while runtime ranges and `for x in array` loops compile to a recursive operator that keeps the step atomic.
 
 A `var` or `let` with a value starts at that value. The model above has one initial state.
 
@@ -134,7 +134,7 @@ The run starts from every `maybe` value, including `Null`, and finishes with `12
 
 ## Local variables and bounded loops
 
-Locals are not state. A `var` local can be reassigned, and a `for` loop whose bounds are constant is unrolled into one step per iteration:
+Locals are not state. A `var` local can be reassigned. A `for` loop whose bounds are constant is unrolled into one step per iteration; loops over runtime ranges and arrays use a recursive operator that returns the updated locals and assigns state once at the end of the action:
 
 ```swift
 var count: Int = 0

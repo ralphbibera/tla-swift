@@ -380,18 +380,14 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let module = try SwiftProofModule.module(source: source, moduleName: "counter")
     XCTAssertTrue(module.contains("sum == count' = (((0 + 0) + 1) + 2)"), module)
-    let bad = """
+    let runtime = """
       var count: Int = 0
 
-      func bad() {
-        for i in 0...count { count = 1 }
+      func sum(limit: Int) {
+        for i in 0...limit { count = i }
       }
       """
-    XCTAssertThrowsError(try SwiftProofModule.module(source: bad, moduleName: "bad")) { error in
-      XCTAssertTrue(
-        (error as? SwiftSourceError)?.message.contains(
-          "for loop bounds must be constant integer expressions") == true,
-        String(describing: error))
-    }
+    let runtimeModule = try SwiftProofModule.module(source: runtime, moduleName: "runtime")
+    XCTAssertTrue(runtimeModule.contains("SwiftLoop1"), runtimeModule)
   }
 }

@@ -443,6 +443,7 @@ public struct Contract {
   public let exportedFunctionCount: Int
   public let notes: [String]
   public let checks: [ContractCheck]
+  public let definitions: [String]
   public var checksDeadlock: Bool
 
   public init(
@@ -455,7 +456,8 @@ public struct Contract {
     refinements: [ContractRefinement] = [], externalModules: [String: String] = [:],
     configExtras: [String] = [], classLimitNames: [String] = [], modelValues: [String] = [],
     skippedFunctions: [ContractSkippedFunction] = [], exportedFunctionCount: Int = 0,
-    notes: [String] = [], checks: [ContractCheck] = [], checksDeadlock: Bool = true
+    notes: [String] = [], checks: [ContractCheck] = [], definitions: [String] = [],
+    checksDeadlock: Bool = true
   ) {
     self.name = name
     self.initial = initial
@@ -477,6 +479,7 @@ public struct Contract {
     self.exportedFunctionCount = exportedFunctionCount
     self.notes = notes
     self.checks = checks
+    self.definitions = definitions
     self.checksDeadlock = checksDeadlock
   }
 
@@ -574,6 +577,7 @@ public struct Contract {
         ELSE a \\div b
       """)
     sections.append("TlaSwiftMod(a, b) == a - TlaSwiftDiv(a, b) * b")
+    sections.append(contentsOf: definitions)
     for action in actions {
       if let unknown = Set(action.updates.keys).subtracting(variables).min() {
         throw ContractError.unknownVariable(unknown)

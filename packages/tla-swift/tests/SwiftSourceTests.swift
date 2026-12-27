@@ -1271,9 +1271,46 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(moduleText.contains("(((0 + 0) + 1) + 2)"), moduleText)
 
-    assertError(
-      "var count: Int = 0\nfunc bad() {\n  for i in 0...count { count = 1 }\n}\n",
-      line: 3, column: 3, message: "for loop bounds must be constant integer expressions")
+    let runtime = """
+      var count: Int = 0
+      func sum(limit: Int) {
+        var total = 0
+        for i in 0...limit { total += i }
+        count = total
+      }
+      """
+    let (_, runtimeStatus, runtimeTranscript, runtimeModule) = try check(
+      runtime, module: "RuntimeForLoops")
+    XCTAssertEqual(runtimeStatus, 0, runtimeTranscript)
+    XCTAssertTrue(runtimeModule.contains("RECURSIVE SwiftLoop1"), runtimeModule)
+
+    let arrayLoop = """
+      var items: [Int] = [1, 2, 3]
+      var total: Int = 0
+      func sumItems() {
+        var result = 0
+        for item in items { result += item }
+        total = result
+      }
+      """
+    let (_, arrayStatus, arrayTranscript, arrayModule) = try check(
+      arrayLoop, module: "ArrayLoop")
+    XCTAssertEqual(arrayStatus, 0, arrayTranscript)
+    XCTAssertTrue(arrayModule.contains("RECURSIVE SwiftLoop1"), arrayModule)
+    XCTAssertTrue(arrayModule.contains("Len(swiftLoopState_items)"), arrayModule)
+  }
+
+
+  func testRefusesWhileLoopInAction() {
+    let source = """
+      var count: Int = 0
+      func loop() { while count < 3 { count += 1 } }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: source, moduleName: "WhileLoop")
+    ) { error in
+      XCTAssertTrue("\(error)".contains("while loops are not supported"), "\(error)")
+    }
   }
 
   func testSkipsFunctionsWithUnlistableParameterTypes() throws {
