@@ -3238,9 +3238,10 @@ public enum SwiftSourceCompiler {
             "switch requires an enum value, found \(valueType.name)", line: line, column: column)
         }
         for entry in cases {
-          for pattern in entry.patterns where !declaration.cases.contains(pattern) {
+          for pattern in entry.patterns where !declaration.cases.contains(pattern.caseName) {
             throw SwiftSourceError(
-              "enum '\(enumName)' has no case '\(pattern)'", line: line, column: column)
+              "enum '\(enumName)' has no case '\(pattern.caseName)'", line: line,
+              column: column)
           }
         }
         var nested: [SwiftSourceStatement] = []
@@ -3254,9 +3255,11 @@ public enum SwiftSourceCompiler {
             continue
           }
           let conditions = entry.patterns.map {
-            SwiftSourceExpr.binary("==", value, .enumCase(enumName, $0))
+            SwiftSourceExpr.binary("==", value, .enumCase(enumName, $0.caseName))
           }
-          let condition = conditions.dropFirst().reduce(conditions[0]) { .binary("||", $0, $1) }
+          let condition = conditions.dropFirst().reduce(conditions[0]) {
+            SwiftSourceExpr.binary("||", $0, $1)
+          }
           nested = [
             .branch(
               condition: condition, then: entry.body, otherwise: nested, line: line,
