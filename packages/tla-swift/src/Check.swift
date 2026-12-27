@@ -2419,6 +2419,8 @@ public enum ModelChecker {
         sources[module] = text
         return text
       }
+      let bundledRead: (String) -> String? =
+        options.sourcePath == nil ? { StandardModules.read($0) } : { _ in nil }
       let rootSource = loadSource(name)
       if let source = rootSource, let parseError = getSanyParseError(source) {
         return reportSanyParseError(parseError, name, reporter)
@@ -2430,7 +2432,7 @@ public enum ModelChecker {
       if let source = rootSource {
         do {
           let parsed = try parseSanySpecification(source, loadModule: { module in
-            loadSource(module) ?? getSanyStandardModuleText(module)
+            loadSource(module) ?? getSanyStandardModuleText(module) ?? bundledRead(module)
               ?? Parser.extractModule(source: source, name: module)
           })
           let generated = generateSanySpecification(parsed)
@@ -2468,7 +2470,7 @@ public enum ModelChecker {
         }
       }
       let loaderRead: (String) -> String? = { module in
-        loadSource(module) ?? getSanyStandardModuleText(module)
+        loadSource(module) ?? getSanyStandardModuleText(module) ?? bundledRead(module)
           ?? rootSource.flatMap { Parser.extractModule(source: $0, name: module) }
       }
       let diagnostics = Diagnostics()
@@ -2684,7 +2686,8 @@ public enum ModelChecker {
       let makeWorkerSpecification: () throws -> Specification = {
         let diagnostics = Diagnostics()
         let loader = ModuleLoader(
-          readModule: { readModule($0) ?? getSanyStandardModuleText($0) }, diagnostics: diagnostics)
+          readModule: { readModule($0) ?? getSanyStandardModuleText($0) ?? bundledRead($0) },
+          diagnostics: diagnostics)
         let workerModule = try loader.load(name)
         let workerConfig = try Config.parse(configText)
         return try Specification(module: workerModule, config: workerConfig)
