@@ -1,9 +1,11 @@
 import Foundation
 
-enum SameSort: Equatable {
+indirect enum SameSort: Equatable {
   case bool
   case int
   case string
+  case array(SameSort)
+  case record
 }
 
 struct SameIntegerType: Equatable, Hashable {

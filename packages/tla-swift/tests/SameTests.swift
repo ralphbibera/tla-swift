@@ -43,6 +43,78 @@ final class SameTests: XCTestCase {
       func divideByZeroToo(x: Int) -> Int { return x / 0 }
       func boolParameter(x: Bool) -> Bool { return x }
       func boolNotNot(x: Bool) -> Bool { return !(!x) }
+      func mutableAddOne(x: Int) -> Int { var y = x; y = y + 1; return y }
+      func mutableAddOneExceptMax(x: Int) -> Int {
+        var y = x
+        if y == 9223372036854775807 { return 0 }
+        y = y + 1
+        return y
+      }
+      func plainAddOne(x: Int) -> Int { return x + 1 }
+      func guardNonnegative(x: Int) -> Int {
+        guard x >= 0 else { return 0 }
+        return x
+      }
+      func ternaryNonnegative(x: Int) -> Int { return x >= 0 ? x : 0 }
+      func guardMin(x: Int) -> Int {
+        guard x == -9223372036854775808 else { return x }
+        return 0
+      }
+      func guardIdentity(x: Int) -> Int { return x }
+      func helperDouble(x: Int) -> Int { return x * 2 }
+      func callerPlusOne(x: Int) -> Int { return helperDouble(x) + 1 }
+      func inlinePlusOne(x: Int) -> Int { return x + x + 1 }
+      func helperFour(x: Int) -> Int { return x == 4 ? 1 : 0 }
+      func callerFour(x: Int) -> Int { return helperFour(x) }
+      func inlineFourDifferent(x: Int) -> Int { return x == 4 ? 2 : 0 }
+      enum Color { case red, green, blue }
+      func codeSwitch(c: Color) -> Int {
+        switch c {
+        case .red: return 1
+        case .green: return 2
+        default: return 3
+        }
+      }
+      func codeIf(c: Color) -> Int {
+        if c == .red { return 1 }
+        if c == .green { return 2 }
+        return 3
+      }
+      func codeBlueFour(c: Color) -> Int {
+        switch c {
+        case .red: return 1
+        case .green: return 2
+        default: return 4
+        }
+      }
+      struct Flag { let on: Bool; let off: Bool }
+      func flagAnd(f: Flag) -> Bool { return f.on && !f.off }
+      func flagDeMorgan(f: Flag) -> Bool { return !(f.off || !f.on) }
+      func flagOr(f: Flag) -> Bool { return f.on || f.off }
+      func flagOrExceptBoth(f: Flag) -> Bool {
+        if f.on && f.off { return false }
+        return f.on || f.off
+      }
+      struct Point { let x: Int; let y: Int }
+      func pointX(p: Point) -> Int { return p.x }
+      func pointXPlusZero(p: Point) -> Int { return p.x + 0 }
+      func headOrZero(a: [Int]) -> Int { return a.isEmpty ? 0 : a[0] }
+      func headOrZeroCount(a: [Int]) -> Int { return a.count == 0 ? 0 : a[0] }
+      func headOrLastAtFour(a: [Int]) -> Int {
+        if a.count == 4 { return a[3] }
+        return a.isEmpty ? 0 : a[0]
+      }
+      func sumLoop(x: Int) -> Int {
+        var total = 0
+        for i in 0..<x { total += i }
+        return total
+      }
+      func minRemainder(x: Int) -> Int { return x % -1 }
+      func minRemainderToo(x: Int) -> Int { return x % -1 }
+      func zeroAtMinRemainder(x: Int) -> Int {
+        if x == -9223372036854775808 { return 0 }
+        return x % -1
+      }
       """
     try source.write(toFile: sourcePath, atomically: true, encoding: .utf8)
   }
@@ -182,6 +254,114 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(output.status, 75)
     XCTAssertEqual(output.stdout, "")
     XCTAssertTrue(output.stderr.contains("no difference was found for String"), output.stderr)
+  }
+
+
+  func testMutableLocalAssignment() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("mutableAddOne"), reference("plainAddOne")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(
+      same.stdout, "same: mutableAddOne and plainAddOne do the same for every input\n")
+
+    let different = SameCommand.run(
+      arguments: [reference("mutableAddOne"), reference("mutableAddOneExceptMax")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (9223372036854775807)"), different.stdout)
+  }
+
+  func testGuardWithReturnValue() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("guardNonnegative"), reference("ternaryNonnegative")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(
+      same.stdout, "same: guardNonnegative and ternaryNonnegative do the same for every input\n")
+
+    let different = SameCommand.run(
+      arguments: [reference("guardMin"), reference("guardIdentity")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (-9223372036854775808)"), different.stdout)
+  }
+
+  func testHelperCallsAreInlined() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("callerPlusOne"), reference("inlinePlusOne")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(
+      same.stdout, "same: callerPlusOne and inlinePlusOne do the same for every input\n")
+
+    let different = SameCommand.run(
+      arguments: [reference("callerFour"), reference("inlineFourDifferent")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (4)"), different.stdout)
+  }
+
+  func testEnumSwitch() {
+    let same = SameCommand.run(
+      arguments: [reference("codeSwitch"), reference("codeIf")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(same.stdout, "same: codeSwitch and codeIf do the same for every input\n")
+
+    let different = SameCommand.run(
+      arguments: [reference("codeSwitch"), reference("codeBlueFour")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (\"blue\")"), different.stdout)
+  }
+
+  func testStructFields() throws {
+    let same = SameCommand.run(
+      arguments: [reference("flagAnd"), reference("flagDeMorgan")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(
+      same.stdout, "same: flagAnd and flagDeMorgan do the same for every input\n")
+
+    let different = SameCommand.run(
+      arguments: [reference("flagOr"), reference("flagOrExceptBoth")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("off: true, on: true"), different.stdout)
+
+    try requireZ3()
+    let intFields = SameCommand.run(
+      arguments: [reference("pointX"), reference("pointXPlusZero")])
+    XCTAssertEqual(intFields.status, 0, intFields.stderr)
+  }
+
+  func testArrays() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("headOrZero"), reference("headOrZeroCount")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    XCTAssertEqual(
+      same.stdout, "same: headOrZero and headOrZeroCount do the same for every input\n")
+
+    let different = SameCommand.run(
+      arguments: [reference("headOrZero"), reference("headOrLastAtFour")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (["), different.stdout)
+  }
+
+
+  func testSignedMinDivideAndRemainderTraps() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("minRemainder"), reference("minRemainderToo")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("minRemainder"), reference("zeroAtMinRemainder")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (-9223372036854775808)"), different.stdout)
+    XCTAssertTrue(different.stdout.contains("minRemainder traps"), different.stdout)
+  }
+
+  func testRefusesUnprovenLoop() {
+    let output = SameCommand.run(
+      arguments: [reference("sumLoop"), reference("sumLoop")])
+    XCTAssertEqual(output.status, 75)
+    XCTAssertEqual(output.stdout, "")
+    XCTAssertTrue(output.stderr.contains("it doesn't model for loops"), output.stderr)
   }
 
   func testRefusesUnsupportedConstructAndNamesIt() {

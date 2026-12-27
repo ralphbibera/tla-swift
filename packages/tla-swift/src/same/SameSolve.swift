@@ -35,6 +35,13 @@ struct SameSolver {
       case .int: script.append("(declare-const \(symbol.name) Int)")
       case .bool: script.append("(declare-const \(symbol.name) Bool)")
       case .string: return .unavailable("it doesn't model String values in a proof yet")
+      case .array(.int), .array(.bool):
+        script.append("(declare-const \(symbol.name) (Array Int Int))")
+        script.append("(assert (>= (select \(symbol.name) (- 1)) 0))")
+      case .array:
+        return .unavailable("it doesn't model arrays of these values in a proof yet")
+      case .record:
+        script.append("(declare-const \(symbol.name) (Array Int Int))")
       }
     }
     for symbol in symbols where symbol.sort == .int {

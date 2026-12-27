@@ -18,7 +18,7 @@ The command takes one input file. A Swift source file is translated to a TLA+ mo
 tla same <file>:<function> <file>:<function>
 ```
 
-`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (currently from an exhaustive `Bool` domain or an SMT solver for integer and Bool expressions with `if` and local `let`). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. Every integer literal in the functions and one below and above it are also tried. Overflow is a trap, so two functions are the same only if they trap on the same inputs.
+`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (from a complete domain such as `Bool`, enums, or finite structs, or from an SMT solver for integer, Bool, array, and struct expressions with `if`, `guard`, `switch`, local `let`, mutable locals, and helper calls). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. Every integer literal in the functions and one below and above it are also tried. Overflow and division traps are compared, so two functions are the same only if they trap on the same inputs. Loops are refused unless they can be proved.
 
 Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a refusal (`cannot tell`), and 255 for a malformed reference or a missing function.
 

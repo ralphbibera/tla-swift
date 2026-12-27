@@ -983,11 +983,17 @@ struct SwiftSourceParser {
       return .guardOptionalBind(name: name, value: value, line: keyword.line, column: keyword.column)
     }
     let condition = try parseExpression()
-    try parseGuardReturn()
+    let fallback = try parseGuardReturn()
+    if let fallback {
+      return .branch(
+        condition: .not(condition),
+        then: [.returnExpression(fallback, line: keyword.line, column: keyword.column)],
+        otherwise: [], line: keyword.line, column: keyword.column)
+    }
     return .guardCondition(condition, line: keyword.line, column: keyword.column)
   }
 
-  private mutating func parseGuardReturn() throws {
+  private mutating func parseGuardReturn() throws -> SwiftSourceExpr? {
     guard isKeyword("else") else {
       throw error("guard must be followed by else", at: current)
     }
@@ -997,8 +1003,19 @@ struct SwiftSourceParser {
       throw error("guard body must contain only 'return'", at: current)
     }
     advance()
+    if case .symbol("}") = current.kind {
+      try expectSymbol("}")
+      return nil
+    }
+    if case .symbol(";") = current.kind {
+      advance()
+      try expectSymbol("}")
+      return nil
+    }
+    let value = try parseExpression()
     _ = matchSymbol(";")
     try expectSymbol("}")
+    return value
   }
 
   private mutating func parseSwitch() throws -> SwiftSourceStatement {

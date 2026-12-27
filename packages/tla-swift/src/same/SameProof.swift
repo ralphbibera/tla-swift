@@ -20,6 +20,14 @@ private struct SameSymbolicValue {
   let sort: SameSort
   let value: SameTerm
   let trap: SameTerm
+  let recordType: String?
+
+  init(sort: SameSort, value: SameTerm, trap: SameTerm, recordType: String? = nil) {
+    self.sort = sort
+    self.value = value
+    self.trap = trap
+    self.recordType = recordType
+  }
 }
 
 private struct SameProofEngine {
@@ -30,6 +38,7 @@ private struct SameProofEngine {
   let symbols: [SameSymbol]
   let sorts: [SameSort]
   let integerType: SameIntegerType
+  let inputAssumptions: SameTerm
 
   init(
     leftProgram: SwiftSourceProgram, rightProgram: SwiftSourceProgram,
@@ -62,6 +71,18 @@ private struct SameProofEngine {
         symbolIntegerType = integerType
       case .bool:
         sort = .bool
+      case .array(let element):
+        if let kind = sameIntegerType(for: element) {
+          sort = .array(.int)
+          symbolIntegerType = kind
+        } else if case .bool = element {
+          sort = .array(.bool)
+        } else {
+          throw SameProofRefusal(
+            "it doesn't model arrays of \(element.name) inputs in a proof yet")
+        }
+      case .named(let name) where leftProgram.structs.contains(where: { $0.name == name }):
+        sort = .record
       default:
         if let kind = sameIntegerType(for: parameter.type) {
           sort = .int
@@ -76,6 +97,59 @@ private struct SameProofEngine {
     }
     self.symbols = symbols
     self.sorts = sorts
+    var assumptions: [SameTerm] = []
+    for (index, parameter) in leftFunction.parameters.enumerated() {
+      let name = symbols[index].name
+      switch parameter.type {
+      case .array(let element):
+        let length = SameTerm.raw("(select \(name) (- 1))")
+        let item = SameTerm.raw("(select \(name) i)")
+        let bounds: SameTerm
+        if case .bool = element {
+          bounds = SameTerm.disjunction([
+            SameTerm.equality(item, .integer("0")),
+            SameTerm.equality(item, .integer("1")),
+          ])
+        } else if let kind = sameIntegerType(for: element) {
+          bounds = SameTerm.conjunction([
+            SameTerm.atMost(.integer(kind.minimumText), item),
+            SameTerm.atMost(item, .integer(kind.maximumText)),
+          ])
+        } else {
+          bounds = .trueTerm
+        }
+        let valid = SameTerm.conjunction([
+          SameTerm.atMost(.integer("0"), .raw("i")),
+          SameTerm.less(.raw("i"), length),
+        ])
+        assumptions.append(
+          .raw("(forall ((i Int)) (=> \(valid.smt()) \(bounds.smt())))"))
+      case .named(let typeName):
+        guard let declaration = leftProgram.structs.first(where: { $0.name == typeName }) else {
+          continue
+        }
+        for (fieldIndex, field) in declaration.fields.enumerated() {
+          let selected = SameTerm.raw(
+            "(select \(name) \(SameTerm.integer(String(fieldIndex)).smt()))")
+          if case .bool = field.type {
+            assumptions.append(
+              SameTerm.disjunction([
+                SameTerm.equality(selected, .integer("0")),
+                SameTerm.equality(selected, .integer("1")),
+              ]))
+          } else if let kind = sameIntegerType(for: field.type) {
+            assumptions.append(
+              SameTerm.conjunction([
+                SameTerm.atMost(.integer(kind.minimumText), selected),
+                SameTerm.atMost(selected, .integer(kind.maximumText)),
+              ]))
+          }
+        }
+      default:
+        break
+      }
+    }
+    self.inputAssumptions = SameTerm.conjunction(assumptions)
   }
 
   func compare() async throws -> SameProofResult {
@@ -84,7 +158,7 @@ private struct SameProofEngine {
     guard left.sort == right.sort else {
       throw SameProofRefusal("they return different types")
     }
-    let bad = SameTerm.disjunction([
+    let difference = SameTerm.disjunction([
       SameTerm.negation(SameTerm.equality(left.trap, right.trap)),
       SameTerm.conjunction([
         SameTerm.negation(left.trap),
@@ -92,6 +166,7 @@ private struct SameProofEngine {
         SameTerm.negation(SameTerm.equality(left.value, right.value)),
       ]),
     ])
+    let bad = SameTerm.conjunction([inputAssumptions, difference])
     switch await SameSolver.solve(bad: bad, symbols: symbols) {
     case .unsat:
       return .same
@@ -132,8 +207,15 @@ private struct SameProofEngine {
     var environment: [String: SameSymbolicValue] = [:]
     for (index, parameter) in function.parameters.enumerated() {
       let sort = sorts[index]
+      var recordType: String?
+      if case .named(let name) = parameter.type,
+        leftProgram.structs.contains(where: { $0.name == name })
+      {
+        recordType = name
+      }
       environment[parameter.name] = SameSymbolicValue(
-        sort: sort, value: .symbol(symbols[index].name, sort), trap: .falseTerm)
+        sort: sort, value: .symbol(symbols[index].name, sort), trap: .falseTerm,
+        recordType: recordType)
     }
     return try execute(
       function.body, environment: environment, initialTrap: .falseTerm,
@@ -162,6 +244,16 @@ private struct SameProofEngine {
       case .bind(let name, _, let expression, _, _):
         let value = try evaluate(
           expression, environment: environment, program: program, stack: stack)
+        environment[name] = value
+        traps = SameTerm.disjunction([traps, value.trap])
+        index += 1
+      case .assign(let name, let operation, let expression, _, _):
+        let assigned: SwiftSourceExpr =
+          operation == "="
+          ? expression
+          : .binary(String(operation.dropLast()), .variable(name), expression)
+        let value = try evaluate(
+          assigned, environment: environment, program: program, stack: stack)
         environment[name] = value
         traps = SameTerm.disjunction([traps, value.trap])
         index += 1
@@ -199,8 +291,8 @@ private struct SameProofEngine {
         throw SameProofRefusal("it doesn't model guard statements in a proof yet")
       case .optionalBranch:
         throw SameProofRefusal("it doesn't model optional binding in a proof yet")
-      case .assign, .assignPath, .assignSubscript:
-        throw SameProofRefusal("it doesn't model mutation in a proof yet")
+      case .assignPath, .assignSubscript:
+        throw SameProofRefusal("it doesn't model path mutation in a proof yet")
       case .methodStatement, .fieldMethodStatement:
         throw SameProofRefusal("it doesn't model method calls in a proof yet")
       case .throwStatement:
@@ -272,6 +364,29 @@ private struct SameProofEngine {
         condition, thenExpression, elseExpression, environment: environment,
         program: program, stack: stack)
     case .call(let name, let arguments):
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        var storage = arrayEmpty()
+        var trap = SameTerm.falseTerm
+        var values: [String: SameSymbolicValue] = [:]
+        for (index, argument) in arguments.enumerated() {
+          guard index < declaration.fields.count else {
+            throw SameProofRefusal("it doesn't model the call \(name) with too many arguments")
+          }
+          let fieldName = argument.label ?? declaration.fields[index].name
+          let value = try evaluate(
+            argument.value, environment: environment, program: program, stack: stack)
+          trap = SameTerm.disjunction([trap, value.trap])
+          values[fieldName] = value
+        }
+        for (index, field) in declaration.fields.enumerated() {
+          let value = values[field.name]
+            ?? SameSymbolicValue(sort: .int, value: .integer("0"), trap: .falseTerm)
+          storage = arrayStore(
+            storage, at: .integer(String(index)), value: arrayStoredValue(value))
+        }
+        return SameSymbolicValue(
+          sort: .record, value: storage, trap: trap, recordType: name)
+      }
       guard let target = program.functions.first(where: { $0.name == name }) else {
         throw SameProofRefusal("it doesn't model the call \(name)")
       }
@@ -297,10 +412,52 @@ private struct SameProofEngine {
         target.body, environment: calledEnvironment, initialTrap: argumentTrap,
         program: program, stack: stack + [name])
       return result
-    case .member(_, let name):
+    case .member(let base, let name):
+      if case .variable(let typeName) = base,
+        let declaration = program.enums.first(where: { $0.name == typeName }),
+        declaration.cases.contains(name)
+      {
+        throw SameProofRefusal("it doesn't model enum values in a proof yet")
+      }
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      if receiver.sort == .record {
+        guard let typeName = receiver.recordType,
+          let declaration = program.structs.first(where: { $0.name == typeName }),
+          let index = declaration.fields.firstIndex(where: { $0.name == name })
+        else {
+          throw SameProofRefusal("it doesn't model the member access \(name)")
+        }
+        let field = declaration.fields[index]
+        let selected = SameTerm.raw(
+          "(select \(receiver.value.smt()) \(SameTerm.integer(String(index)).smt()))")
+        if case .bool = field.type {
+          return SameSymbolicValue(
+            sort: .bool,
+            value: SameTerm.equality(selected, .integer("1")),
+            trap: receiver.trap)
+        }
+        if sameIntegerType(for: field.type) != nil {
+          return SameSymbolicValue(sort: .int, value: selected, trap: receiver.trap)
+        }
+        throw SameProofRefusal("it doesn't model the field \(name) in a proof yet")
+      }
+      if case .array(let elementSort) = receiver.sort {
+        if name == "count" {
+          return SameSymbolicValue(
+            sort: .int, value: arrayLength(receiver.value), trap: receiver.trap)
+        }
+        if name == "isEmpty" {
+          return SameSymbolicValue(
+            sort: .bool,
+            value: SameTerm.equality(arrayLength(receiver.value), .integer("0")),
+            trap: receiver.trap)
+        }
+        throw SameProofRefusal("it doesn't model the member access \(name)")
+      }
       throw SameProofRefusal("it doesn't model the member access \(name)")
     case .enumCase:
-      throw SameProofRefusal("it doesn't model enum cases")
+      throw SameProofRefusal("it doesn't model enum values in a proof yet")
     case .tuple:
       throw SameProofRefusal("it doesn't model tuples")
     case .record:
@@ -311,21 +468,70 @@ private struct SameProofEngine {
       throw SameProofRefusal("it doesn't model model values")
     case .update:
       throw SameProofRefusal("it doesn't model updates")
-    case .methodCall(_, let name, _):
+    case .methodCall(let base, let name, let arguments):
+      if name == "contains", arguments.count == 1 {
+        let receiver = try evaluate(
+          base, environment: environment, program: program, stack: stack)
+        let needle = try evaluate(
+          arguments[0].value, environment: environment, program: program, stack: stack)
+        return try arrayContains(receiver, needle)
+      }
       throw SameProofRefusal("it doesn't model the method call \(name)")
-    case .subscriptAccess:
-      throw SameProofRefusal("it doesn't model subscript access")
-    case .collectionLiteral, .dictionaryLiteral, .arrayLiteral, .setLiteral,
-      .dictionaryValueLiteral:
+    case .subscriptAccess(let base, let index):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let position = try evaluate(
+        index, environment: environment, program: program, stack: stack)
+      return try arraySubscript(receiver, position)
+    case .collectionLiteral(let elements), .arrayLiteral(let elements):
+      return try arrayLiteral(
+        elements, environment: environment, program: program, stack: stack)
+    case .dictionaryLiteral:
+      throw SameProofRefusal("it doesn't model dictionary literals")
+    case .setLiteral, .dictionaryValueLiteral:
       throw SameProofRefusal("it doesn't model collection literals")
-    case .collectionCount, .collectionIsEmpty:
-      throw SameProofRefusal("it doesn't model collection properties")
-    case .arrayAppend, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast:
-      throw SameProofRefusal("it doesn't model array methods")
-    case .arrayUpdate, .dictionaryUpdate, .setInsert, .setRemove:
+    case .collectionCount(let base, _):
+      return try arrayLengthValue(
+        base, environment: environment, program: program, stack: stack, isEmpty: false)
+    case .collectionIsEmpty(let base, _):
+      return try arrayLengthValue(
+        base, environment: environment, program: program, stack: stack, isEmpty: true)
+    case .arrayAppend(let base, let value):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let appended = try evaluate(
+        value, environment: environment, program: program, stack: stack)
+      return try arrayAppend(receiver, appended)
+    case .arrayHead(let base):
+      return try arraySubscript(
+        try evaluate(base, environment: environment, program: program, stack: stack),
+        SameSymbolicValue(sort: .int, value: .integer("0"), trap: .falseTerm))
+    case .arrayLast(let base):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let lastIndex = SameSymbolicValue(
+        sort: .int,
+        value: SameTerm.difference(arrayLength(receiver.value), .integer("1")),
+        trap: receiver.trap)
+      return try arraySubscript(receiver, lastIndex)
+    case .arrayTail, .arrayDropLast:
+      throw SameProofRefusal("it doesn't model this array method in a proof yet")
+    case .arrayUpdate(let base, let index, let value):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let position = try evaluate(
+        index, environment: environment, program: program, stack: stack)
+      let updated = try evaluate(
+        value, environment: environment, program: program, stack: stack)
+      return try arrayUpdate(receiver, position, updated)
+    case .arrayContains(let base, let value):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let needle = try evaluate(
+        value, environment: environment, program: program, stack: stack)
+      return try arrayContains(receiver, needle)
+    case .dictionaryUpdate, .setInsert, .setRemove, .setContains:
       throw SameProofRefusal("it doesn't model collection mutation")
-    case .arrayContains, .setContains:
-      throw SameProofRefusal("it doesn't model collection membership")
     }
   }
 
@@ -446,6 +652,160 @@ private struct SameProofEngine {
       return SameSymbolicValue(sort: .int, value: value, trap: trap)
     }
     throw SameProofRefusal("it doesn't model the operator \(operation) in a proof yet")
+  }
+
+  private func arrayLength(_ array: SameTerm) -> SameTerm {
+    .raw("(select \(array.smt()) (- 1))")
+  }
+
+  private func arrayEmpty() -> SameTerm {
+    .raw("(as const (Array Int Int)) 0")
+  }
+
+  private func arrayStore(
+    _ array: SameTerm, at index: SameTerm, value: SameTerm
+  ) -> SameTerm {
+    .raw("(store \(array.smt()) \(index.smt()) \(value.smt()))")
+  }
+
+  private func arrayStoredValue(_ value: SameSymbolicValue) -> SameTerm {
+    if value.sort == .bool {
+      return SameTerm.ite(value.value, .integer("1"), .integer("0"))
+    }
+    return value.value
+  }
+
+  private func arrayReadValue(_ term: SameTerm, sort: SameSort) -> SameTerm {
+    if sort == .bool {
+      return SameTerm.equality(term, .integer("1"))
+    }
+    return term
+  }
+
+  private func arrayLiteral(
+    _ elements: [SwiftSourceExpr], environment: [String: SameSymbolicValue],
+    program: SwiftSourceProgram, stack: [String]
+  ) throws -> SameSymbolicValue {
+    var result = arrayEmpty()
+    var elementSort: SameSort = .int
+    var trap = SameTerm.falseTerm
+    for (index, expression) in elements.enumerated() {
+      let value = try evaluate(
+        expression, environment: environment, program: program, stack: stack)
+      guard value.sort == .int || value.sort == .bool else {
+        throw SameProofRefusal("it doesn't model an array with non-scalar elements in a proof yet")
+      }
+      if index == 0 { elementSort = value.sort }
+      guard value.sort == elementSort else {
+        throw SameProofRefusal("it doesn't model arrays with different element types")
+      }
+      trap = SameTerm.disjunction([trap, value.trap])
+      result = arrayStore(
+        result, at: .integer(String(index)), value: arrayStoredValue(value))
+    }
+    result = arrayStore(
+      result, at: .integer("-1"), value: .integer(String(elements.count)))
+    return SameSymbolicValue(sort: .array(elementSort), value: result, trap: trap)
+  }
+
+  private func arrayLengthValue(
+    _ base: SwiftSourceExpr, environment: [String: SameSymbolicValue],
+    program: SwiftSourceProgram, stack: [String], isEmpty: Bool
+  ) throws -> SameSymbolicValue {
+    let receiver = try evaluate(
+      base, environment: environment, program: program, stack: stack)
+    guard case .array = receiver.sort else {
+      throw SameProofRefusal("it doesn't model this collection property in a proof yet")
+    }
+    let length = arrayLength(receiver.value)
+    if isEmpty {
+      return SameSymbolicValue(
+        sort: .bool,
+        value: SameTerm.equality(length, .integer("0")),
+        trap: receiver.trap)
+    }
+    return SameSymbolicValue(sort: .int, value: length, trap: receiver.trap)
+  }
+
+  private func arraySubscript(
+    _ receiver: SameSymbolicValue, _ position: SameSymbolicValue
+  ) throws -> SameSymbolicValue {
+    guard case .array(let elementSort) = receiver.sort, position.sort == .int else {
+      throw SameProofRefusal("it doesn't model subscript access on these types")
+    }
+    let length = arrayLength(receiver.value)
+    let trap = SameTerm.disjunction([
+      receiver.trap,
+      position.trap,
+      SameTerm.less(position.value, .integer("0")),
+      SameTerm.atMost(length, position.value),
+    ])
+    let selected = SameTerm.raw("(select \(receiver.value.smt()) \(position.value.smt()))")
+    return SameSymbolicValue(
+      sort: elementSort,
+      value: arrayReadValue(selected, sort: elementSort),
+      trap: trap)
+  }
+
+  private func arrayAppend(
+    _ receiver: SameSymbolicValue, _ appended: SameSymbolicValue
+  ) throws -> SameSymbolicValue {
+    guard case .array(let elementSort) = receiver.sort, appended.sort == elementSort else {
+      throw SameProofRefusal("it doesn't model appending these values in a proof yet")
+    }
+    let length = arrayLength(receiver.value)
+    let next = arrayStore(
+      receiver.value, at: length, value: arrayStoredValue(appended))
+    let result = arrayStore(
+      next, at: .integer("-1"), value: SameTerm.sum(length, .integer("1")))
+    return SameSymbolicValue(
+      sort: receiver.sort,
+      value: result,
+      trap: SameTerm.disjunction([receiver.trap, appended.trap]))
+  }
+
+  private func arrayUpdate(
+    _ receiver: SameSymbolicValue, _ position: SameSymbolicValue,
+    _ value: SameSymbolicValue
+  ) throws -> SameSymbolicValue {
+    guard case .array(let elementSort) = receiver.sort,
+      position.sort == .int, value.sort == elementSort
+    else {
+      throw SameProofRefusal("it doesn't model updating these values in a proof yet")
+    }
+    let length = arrayLength(receiver.value)
+    let trap = SameTerm.disjunction([
+      receiver.trap,
+      position.trap,
+      value.trap,
+      SameTerm.less(position.value, .integer("0")),
+      SameTerm.atMost(length, position.value),
+    ])
+    let updated = arrayStore(
+      receiver.value, at: position.value, value: arrayStoredValue(value))
+    return SameSymbolicValue(sort: receiver.sort, value: updated, trap: trap)
+  }
+
+  private func arrayContains(
+    _ receiver: SameSymbolicValue, _ needle: SameSymbolicValue
+  ) throws -> SameSymbolicValue {
+    guard case .array(let elementSort) = receiver.sort, needle.sort == elementSort else {
+      throw SameProofRefusal("it doesn't model membership on these types in a proof yet")
+    }
+    let length = arrayLength(receiver.value)
+    let index = SameTerm.raw("i")
+    let selected = SameTerm.raw("(select \(receiver.value.smt()) \(index.smt()))")
+    let equality = SameTerm.equality(selected, arrayStoredValue(needle))
+    let condition = SameTerm.conjunction([
+      SameTerm.atMost(.integer("0"), index),
+      SameTerm.less(index, length),
+      equality,
+    ])
+    let body = "(exists ((i Int)) \(condition.smt()))"
+    return SameSymbolicValue(
+      sort: .bool,
+      value: .raw(body),
+      trap: SameTerm.disjunction([receiver.trap, needle.trap]))
   }
 }
 
