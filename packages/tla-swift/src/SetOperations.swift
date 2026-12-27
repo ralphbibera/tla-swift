@@ -1141,11 +1141,25 @@ extension Value {
       try set.normalize()
       return set.elements
     default:
+      if definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
       return try enumerateBounded()
     }
   }
 
+  private var definitelyExceedsSetBound: Bool {
+    switch self {
+    case .interval(let interval):
+      guard interval.low <= interval.high else { return false }
+      return Int64(interval.high) - Int64(interval.low) + 1 > Int64(SetBound.maximum)
+    case .set(let set): return set.elements.count > SetBound.maximum
+    case .union(let pair):
+      return pair.left.definitelyExceedsSetBound || pair.right.definitelyExceedsSetBound
+    default: return false
+    }
+  }
+
   private func enumerateBounded() throws -> [Value] {
+    if definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
     var elements: [Value] = []
     try forEachElement { element in
       guard elements.count < SetBound.maximum else {
@@ -1276,6 +1290,7 @@ extension Value {
     let elements = try writtenElements()
     if elements.isEmpty { return other }
     guard other.isReducible else {
+      if other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
       return .union(PairSet(self, other))
     }
     var combined = elements
@@ -1288,6 +1303,8 @@ extension Value {
   func intersect(_ other: Value) throws -> Value {
     if isReducible { return try reduce { try other.setOperationContains($0) } }
     if other.isReducible { return try other.reduce { try self.setOperationContains($0) } }
+    if !isEnumerable, other.definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
+    if !other.isEnumerable, definitelyExceedsSetBound { throw EvaluationError(SetBound.message) }
     return .intersection(PairSet(self, other))
   }
 

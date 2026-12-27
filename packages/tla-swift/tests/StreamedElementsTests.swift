@@ -206,3 +206,13 @@ extension StreamedElementsTests {
     XCTAssertEqual(result.code, 0, result.output)
   }
 }
+
+extension StreamedElementsTests {
+  func testFunctionSetWithEmptyDomainYieldsOneFunction() throws {
+    try withSession {
+      let value = Value.functionSet(
+        FunctionSet(domain: .emptySet, range: set([.integer(0), .integer(1)])))
+      XCTAssertEqual(try StreamedElements.collect(value).map(\.description), ["<<>>"])
+    }
+  }
+}

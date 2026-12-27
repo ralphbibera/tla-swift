@@ -218,7 +218,7 @@ private final class ProductStream: ElementStream {
     self.kind = kind
     self.parts = parts
     current = first
-    isDone = parts.isEmpty
+    isDone = false
   }
 
   func construct(_ elements: [Value]) -> Value {
@@ -266,7 +266,7 @@ private final class ProductStream: ElementStream {
 
   func reset() throws {
     guard !parts.isEmpty else {
-      isDone = true
+      isDone = false
       return
     }
     isDone = false
