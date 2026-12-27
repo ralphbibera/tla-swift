@@ -678,6 +678,131 @@ fi
 git -C "$repo" config --unset tla.requiredEmail
 resync
 
+resync
+base_saved=$(git -C "$repo" rev-parse HEAD)
+stage_content "packages/tla-swift/tests/PatchTests.swift" 'import XCTest\nfinal class PatchTests: XCTestCase {}\n'
+try_commit_file "feat(swift): add a patch test file" >/dev/null
+patch_commit=$(git -C "$repo" rev-parse HEAD)
+patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
+mkdir -p "$repo/.build/push-checked"
+printf '%s\n' "$base_saved" > "$repo/.build/push-checked/patch_${patch_id}"
+git -C "$repo" reset -q --hard "$base_saved"
+stage_content "unrelated.swift" 'func unrelated() -> Int { return 3 }\n'
+stage_content "packages/tla-swift/tests/UnrelatedTests.swift" 'import XCTest\nfinal class UnrelatedTests: XCTestCase {}\n'
+try_commit_file "feat(swift): add unrelated tests" >/dev/null
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  not_ok "sets up the rebased patch test" "status=$rc output=$out"
+fi
+git -C "$repo" cherry-pick "$patch_commit" >/dev/null 2>&1 || not_ok "cherry-picks the tested patch"
+new_base=$(git -C "$repo" rev-parse HEAD~1)
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "short run" &&
+  grep -qF "swift build --build-tests" "$log" &&
+  grep -qF "swift test --skip-build --filter" "$log" &&
+  grep -qF "PatchTests" "$log" && grep -qF "UnrelatedTests" "$log"; then
+  ok "takes the short path for the same patch rebased over an unrelated commit"
+else
+  not_ok "takes the short path for the same patch rebased over an unrelated commit" "status=$rc output=$out log=$(cat "$log")"
+fi
+if [ "$(cat "$repo/.build/push-checked/patch_${patch_id}")" = "$new_base" ]; then
+  ok "updates the recorded base after a short pass"
+else
+  not_ok "updates the recorded base after a short pass" "expected $new_base"
+fi
+resync
+
+stage_content "packages/tla-swift/tests/PatchTests.swift" 'import XCTest\nfinal class PatchTests: XCTestCase { var value = 2 }\n'
+try_commit_file "feat(swift): change the patch test file" >/dev/null
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "full run" &&
+  grep -qxF "swift test --skip-build" "$log"; then
+  ok "takes the full path for a changed patch"
+else
+  not_ok "takes the full path for a changed patch" "status=$rc output=$out log=$(cat "$log")"
+fi
+resync
+
+base_saved=$(git -C "$repo" rev-parse HEAD)
+stage_content "buildfix.swift" 'func buildfix() -> Int { return 4 }\n'
+try_commit_file "feat(swift): add a build fix patch" >/dev/null
+patch_commit=$(git -C "$repo" rev-parse HEAD)
+patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
+printf '%s\n' "$base_saved" > "$repo/.build/push-checked/patch_${patch_id}"
+git -C "$repo" reset -q --hard "$base_saved"
+stage_content "unrelated2.swift" 'func unrelated2() -> Int { return 5 }\n'
+try_commit_file "feat(swift): add a second unrelated change" >/dev/null
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  not_ok "sets up the broken build short path test" "status=$rc output=$out"
+fi
+git -C "$repo" cherry-pick "$patch_commit" >/dev/null 2>&1 || not_ok "cherry-picks the broken build patch"
+: > "$log"
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="build" STUB_FAIL_TEST="" git -C "$repo" push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift build --build-tests failed"; then
+  ok "blocks a broken build on the short path"
+else
+  not_ok "blocks a broken build on the short path" "status=$rc output=$out"
+fi
+if [ "$(cat "$repo/.build/push-checked/patch_${patch_id}")" = "$base_saved" ]; then
+  ok "keeps the recorded base after a failed short run"
+else
+  not_ok "keeps the recorded base after a failed short run" "expected $base_saved"
+fi
+resync
+
+base_saved=$(git -C "$repo" rev-parse HEAD)
+stage_content "failingpatch.swift" 'func failingpatch() -> Int { return 6 }\n'
+stage_content "packages/tla-swift/tests/ShortFailTests.swift" 'import XCTest\nfinal class ShortFailTests: XCTestCase {}\n'
+try_commit_file "feat(swift): add a failing short test patch" >/dev/null
+patch_commit=$(git -C "$repo" rev-parse HEAD)
+patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
+printf '%s\n' "$base_saved" > "$repo/.build/push-checked/patch_${patch_id}"
+git -C "$repo" reset -q --hard "$base_saved"
+stage_content "unrelated3.swift" 'func unrelated3() -> Int { return 7 }\n'
+try_commit_file "feat(swift): add a third unrelated change" >/dev/null
+out=$(push_stub "" "" origin HEAD:main)
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  not_ok "sets up the failing short test" "status=$rc output=$out"
+fi
+git -C "$repo" cherry-pick "$patch_commit" >/dev/null 2>&1 || not_ok "cherry-picks the failing test patch"
+: > "$log"
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="test" STUB_FAIL_TEST="ShortFailTests.testBroken" git -C "$repo" push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "swift test --skip-build failed"; then
+  ok "blocks a failing changed test on the short path"
+else
+  not_ok "blocks a failing changed test on the short path" "status=$rc output=$out"
+fi
+if [ "$(cat "$repo/.build/push-checked/patch_${patch_id}")" = "$base_saved" ]; then
+  ok "keeps the recorded base after a failing short test"
+else
+  not_ok "keeps the recorded base after a failing short test" "expected $base_saved"
+fi
+resync
+
+base_saved=$(git -C "$repo" rev-parse HEAD)
+stage_content "failedfull.swift" 'func failedfull() -> Int { return 8 }\n'
+try_commit_file "feat(swift): add a failed full run patch" >/dev/null
+patch_commit=$(git -C "$repo" rev-parse HEAD)
+patch_id=$(git -C "$repo" diff "$base_saved" "$patch_commit" | git -C "$repo" patch-id --stable | awk '{print $1; exit}')
+rm -f "$repo/.build/push-checked/patch_${patch_id}"
+: > "$log"
+out=$(PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="build" STUB_FAIL_TEST="" git -C "$repo" push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && [ ! -f "$repo/.build/push-checked/patch_${patch_id}" ]; then
+  ok "leaves no patch record after a failed full run"
+else
+  not_ok "leaves no patch record after a failed full run" "status=$rc output=$out"
+fi
+resync
+
 printf '%d passed, %d failed\n' "$passed" "$failed"
 if [ "$failed" -ne 0 ]; then
   exit 1

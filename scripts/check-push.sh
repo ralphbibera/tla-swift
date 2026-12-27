@@ -20,6 +20,7 @@ status=0
 need_swift=0
 need_website=0
 base_sha=
+main_sha=
 main_tree=
 required=$(git config --get tla.requiredEmail 2>/dev/null || true)
 
@@ -46,6 +47,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   fi
   if [ "$remote_ref" = refs/heads/main ]; then
     base_sha=$remote_sha
+    main_sha=$local_sha
     main_tree=$(git rev-parse "${local_sha}^{tree}")
   fi
   if [ "$remote_sha" != "$zero" ]; then
@@ -180,10 +182,60 @@ if [ -n "$main_tree" ]; then
 fi
 cache_eligible=1
 
+patch_id=
+recorded_base=
+short_run=0
+changed_tests="$tmp_dir/changed_tests"
+: > "$changed_tests"
+if [ "$status" -eq 0 ] && [ "$need_swift" = 1 ] && [ "$skip_build" = 0 ] &&
+  [ -n "$base_sha" ] && [ "$base_sha" != "$zero" ]
+then
+  patch_id=$(git diff "$base_sha" "$main_sha" | git patch-id --stable | awk '{print $1; exit}')
+  if [ -n "$patch_id" ] && [ -f "$cache_dir/patch_${patch_id}" ]; then
+    recorded_base=$(head -n 1 "$cache_dir/patch_${patch_id}")
+    if [ -n "$recorded_base" ] &&
+      git merge-base --is-ancestor "$recorded_base" "$base_sha" 2>/dev/null
+    then
+      short_run=1
+    fi
+  fi
+fi
+
+if [ "$short_run" = 1 ]; then
+  {
+    git diff --name-only "$base_sha" "$main_sha" --
+    git diff --name-only "$recorded_base" "$base_sha" --
+  } | awk '
+    /^packages\/tla-swift\/tests\/.*\.swift$/ {
+      name = $0
+      sub(/.*\//, "", name)
+      sub(/\.swift$/, "", name)
+      if (!(name in seen)) { seen[name] = 1; print name }
+    }
+  ' | sort -u > "$changed_tests"
+fi
+
 if [ "$status" -eq 0 ] && [ "$need_swift" = 1 ] && [ "$skip_build" = 0 ]; then
+  if [ "$short_run" = 1 ]; then
+    if [ -s "$changed_tests" ]; then
+      test_filter=$(paste -s -d '|' "$changed_tests")
+      echo "push check: short run against recorded base $(printf '%s' "$recorded_base" | cut -c1-7): swift build --build-tests and swift test --filter $test_filter"
+    else
+      echo "push check: short run against recorded base $(printf '%s' "$recorded_base" | cut -c1-7): swift build --build-tests only"
+    fi
+  else
+    echo "push check: full run: swift build --build-tests and all tests"
+  fi
   if ! swift build --build-tests; then
     echo "push check: swift build --build-tests failed" >&2
     status=1
+  elif [ "$short_run" = 1 ]; then
+    if [ -s "$changed_tests" ]; then
+      if ! swift test --skip-build --filter "$test_filter"; then
+        echo "push check: swift test --skip-build failed" >&2
+        status=1
+      fi
+    fi
   else
     test_log="$tmp_dir/tests.log"
     if swift test --skip-build > "$test_log" 2>&1; then
@@ -210,12 +262,19 @@ if [ "$status" -eq 0 ] && [ "$need_website" = 1 ] && [ "$skip_build" = 0 ]; then
   fi
 fi
 
-if [ "$status" -eq 0 ] && [ "$skip_build" = 0 ] && [ -n "$checked_file" ] &&
-  [ "$cache_eligible" = 1 ]
-then
-  mkdir -p "$cache_dir" &&
-    : > "$checked_file" ||
-    echo "push check: could not record the checked tree" >&2
+if [ "$status" -eq 0 ] && [ "$skip_build" = 0 ] && [ "$cache_eligible" = 1 ]; then
+  if [ -n "$checked_file" ]; then
+    mkdir -p "$cache_dir" &&
+      : > "$checked_file" ||
+      echo "push check: could not record the checked tree" >&2
+  fi
+  if [ "$need_swift" = 1 ] && [ -n "$patch_id" ] && [ -n "$base_sha" ] &&
+    [ "$base_sha" != "$zero" ]
+  then
+    mkdir -p "$cache_dir" &&
+      printf '%s\n' "$base_sha" > "$cache_dir/patch_${patch_id}" ||
+      echo "push check: could not record the checked patch" >&2
+  fi
 fi
 
 elapsed=$(( $(date +%s) - start ))
