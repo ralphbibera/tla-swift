@@ -1,12 +1,12 @@
 # Proving TLA+
 
-Run `tla tlapm Module.tla` to check the proofs in a TLA+ module with an installed TLAPS. TLA-swift does not translate Swift files into proofs. This page installs TLAPS, proves one example, and lists the limits.
+Run `tla tlapm Module.tla` to check the proofs in a TLA+ module with an installed TLAPS, or `tla tlapm File.swift` to prove the invariants of a Swift file. This page installs TLAPS, proves one example, and lists the limits.
 
 ## What a proof check does
 
 A model check visits the states of one finite model. A proof covers every value of the constants and every state. `tla tlapm` is a front end to the `tlapm` proof manager from the TLA+ Proof System (TLAPS). It parses its options, finds the `tlapm` on your `PATH`, and hands the module to it. The provers run as child processes; no stage starts a JVM.
 
-`tla tlapm` does not encode obligations or choose provers itself. TLAPS's `tlapm` splits the proof into obligations, runs the backends and keeps the results in `.tlacache`.
+With TLAPS installed, `tla tlapm` passes the module to TLAPS's `tlapm`, which splits the proof into obligations, runs the backends and keeps the results in `.tlacache`. Without TLAPS, the in-process prover splits the obligations and runs the backends it finds on the `PATH`.
 
 ## Install the provers
 
@@ -126,15 +126,94 @@ The exit code is 3. The failed obligation is step `<1>2` on line 18. From `count
 
 ## Prove a Swift file
 
-The tlapm subcommand does not support Swift source files. It passes its file argument to `tlapm`; a `.swift` file is not translated and tlapm reports it as not found:
+`tla tlapm` also takes a `.swift` file. Save this as `deposit.swift`:
 
-```text
-File "<unknown>":
-Error: File "Deposit.swift" not found
- tlapm ending abnormally with Failure("Module.Parser.parse_file")
+```swift
+var balance = 0
+
+func deposit(amount: Int) {
+  if amount <= 0 { return }
+  balance += amount
+}
+
+func isSolvent() -> Bool { return balance >= 0 }
 ```
 
-There is no Swift proof translator, no proof-by-induction for a Swift contract, and no `prove` function in the `TLA` library. Proof checking in this tree is only a front end for TLA+ modules.
+`tla check deposit.swift` cannot finish, because `balance` has no upper limit. A proof doesn't visit the states one by one, so it can:
+
+```shell
+tla tlapm deposit.swift
+```
+
+```text
+(* created new ".tlacache/deposit.tlaps/deposit.thy" *)
+(* fingerprints written in ".tlacache/deposit.tlaps/fingerprints" *)
+Note: the proof treats Int as an unbounded integer, so it does not prove that no Int operation in this file overflows.
+File "./deposit.tla", line 1, character 1 to line 37, character 4:
+[INFO]: All 16 obligations proved.
+```
+
+The exit code is 0. You don't write the proof. TLA-swift translates the file to a TLA+ module and adds a proof by induction. The proof shows that every invariant holds at the start, and that every exported action keeps it true. `deposit.tla` is the name of that module. The run keeps it in a temporary folder and does not save it in your project.
+
+The `Note:` line appears when the file adds, subtracts or multiplies `Int`. The proof covers an unbounded `Int`, while Swift stops the program on overflow, so the invariants hold in every state the real program reaches, but the proof does not show that no overflow happens.
+
+### When the proof fails
+
+Delete the `if amount <= 0 { return }` line and save the file as `broken.swift`. The run exits with 3 and prints the obligation it couldn't prove:
+
+```text
+File "./broken.tla", line 29, characters 5-6:
+[ERROR]: Could not prove or check:
+           ASSUME NEW VARIABLE balance,
+                  vars == <<balance>>,
+                  TypeOK == balance \in Int,
+                  withdraw(amount) ==
+                    ~amount =< 0 /\ balance' = balance - amount,
+                  isSolvent == balance >= 0,
+                  Inv == /\ TypeOK
+                         /\ isSolvent,
+                  Inv ,
+                  [Next]_(vars) ,
+                  NEW CONSTANT amount \in Int,
+                  <2>1
+           PROVE  Inv'
+File "./broken.tla", line 1, character 1 to line 37, character 4:
+[ERROR]: 1/16 obligations failed.
+```
+
+`PROVE  Inv'` asks for the invariants after a step. `withdraw(amount)` subtracts any positive integer, so `balance` can go below zero.
+
+A failed proof doesn't give you a trace. Run `tla check broken.swift` to look for one.
+
+An invariant can also be true and still fail to prove. The proof starts from every state where the invariants hold, including states your code never reaches. This file fails for that reason:
+
+```swift
+var x = 0
+var y = 0
+
+func step() {
+  x += 1
+  y += x
+}
+
+func isPositive() -> Bool { return y >= 0 }
+```
+
+`isPositive` allows a state where `x` is -5, and a step from there can take `y` below zero. Export the fact that rules those states out, and the file proves:
+
+```swift
+func isStarted() -> Bool { return x >= 0 }
+```
+
+### What the proof covers
+
+- An exported function that returns a boolean, takes no parameters and changes no state is an invariant. A file without one proves only that each variable keeps its type.
+- The file needs state. Without any, the run stops with `tla-swift finds no state to prove: declare the state with a top-level var`.
+- State variables of `Int`, `Bool`, `String`, an enum, a struct, a tuple, an array, a set or a dictionary get their TLA+ domain: `Int`, `BOOLEAN`, `STRING`, the set of enum cases, a record of field domains, a Cartesian product, `Seq`, `SUBSET`, and a function type.
+- An optional state variable is refused: Swift's `nil` has no TLA+ value the proof can use.
+- A `for` loop with literal integer bounds is unrolled. A loop whose bounds change with the state is refused, as is a function that throws.
+- `number`/`Int` means the unbounded integers. The proof doesn't cover fractions. Swift stops the program on overflow, so the proof does not show that the program itself never traps; it only proves the invariants hold for every integer value.
+- The proof uses the exported functions as actions and invariants; a Boolean function tagged as a temporal property is not proved by `tla tlapm` yet and stops the run.
 
 ## Obligation statuses
 
