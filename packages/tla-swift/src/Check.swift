@@ -1473,12 +1473,11 @@ final class Checker {
       reportSummary()
       return Code.nestedExpression
     }
-    if let evaluation = error as? EvaluationError, evaluation.isFingerprint {
-      if let state = failedInitialState, !evaluation.isFromModule {
+    if let evaluation = error as? EvaluationError, evaluation.isFingerprint,
+      !evaluation.isFromModule
+    {
+      if let state = failedInitialState {
         reporter.error(Code.initialState, [Self.describe(evaluation), describe(state)])
-      } else if evaluation.isFromModule {
-        reporter.error(Code.general)
-        reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
       } else {
         reporter.error(Code.general, [Self.describe(evaluation)])
       }
@@ -1534,7 +1533,8 @@ final class Checker {
         reason = retraced.message
       } catch {}
       if specification.view == nil {
-        reportTrace(firstOnly: true)
+        reportFingerprintTrace(
+          reason, sources: (underlying as? EvaluationError)?.fingerprintSources ?? [])
       } else {
         var previous: Location?
         var lines: [String] = []
@@ -1975,15 +1975,13 @@ final class Checker {
   private func reportFingerprintTrace(_ reason: String, sources: [Location] = []) {
     var previous: Location?
     var lines: [String] = []
-    var locations = evaluator.reportedTrace
-    locations.append(contentsOf: sources)
-    for location in locations where location != previous {
-      lines.append("\(lines.count). \(location.stackDescription)\n")
+    for location in sources where location != previous {
+      lines.append("\(lines.count)) \(location.description)\n")
       previous = location
     }
     reporter.error(
       Code.fingerprintException,
-      [lines.isEmpty ? "    The error call stack is empty.\n" : lines.joined() + "\n", reason])
+      [lines.isEmpty ? "    The error call stack is empty.\n" : lines.reversed().joined(), reason])
   }
 
   /// Expands a state again to report the expressions around its error.

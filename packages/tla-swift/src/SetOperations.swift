@@ -198,6 +198,7 @@ final class TupleSet {
 
 final class Powerset {
   let base: Value
+  var source: Location?
   private let cacheLock = NSLock()
   // Guarded by cacheLock above and confined to one checker thread.
   @exclusivity(unchecked) private var storedCache: EnumeratedSet?
@@ -521,11 +522,17 @@ extension Value {
       }
       return total
     case .powerset(let set):
-      let size = try set.base.size()
-      guard size < 31 else {
-        throw EvaluationError(Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrintedSymbolically())"])
+      do {
+        let size = try set.base.size()
+        guard size < 31 else {
+          throw EvaluationError(
+            Code.moduleOverflow, ["the number of elements in:\n\(try checkedPrintedSymbolically())"]
+          ).fingerprinted(set.source.map { [$0] } ?? [])
+        }
+        return 1 << size
+      } catch let error as EvaluationError {
+        throw error.prependingFingerprint(set.source)
       }
-      return 1 << size
     case .kSubset(let set): return try set.cardinality()
     case .filtered, .union, .intersection, .difference, .bigUnion:
       let set = try convertToCachedSet()
