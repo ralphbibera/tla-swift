@@ -100,19 +100,19 @@ func formatSummary(_ result: ModuleObligations) -> String {
 
 private func schedule(
   _ modules: [String: Mule], _ dependencies: [String: [String]]
-) -> [Mule] {
+) throws -> [Mule] {
   var seen: Set<String> = []
   var order: [Mule] = []
-  func visit(_ name: String) {
+  func visit(_ name: String) throws {
     if seen.contains(name) { return }
     seen.insert(name)
     guard let module = modules[name] else {
-      fatalError("Module \"\(name)\" not found")
+      throw TlaProofError("Module \"\(name)\" not found")
     }
-    for item in dependencies[name] ?? [] { visit(item) }
+    for item in dependencies[name] ?? [] { try visit(item) }
     order.append(module)
   }
-  for name in modules.keys.sorted(by: compareNames) { visit(name) }
+  for name in modules.keys.sorted(by: compareNames) { try visit(name) }
   return order
 }
 
@@ -130,17 +130,39 @@ private final class LoadState {
 
   func loadMule(
     _ input: ObligationInput, _ isMain: Bool, _ errorPrefix: String
-  ) -> Mule {
+  ) throws -> Mule {
     let source = input.source.replacingOccurrences(of: "\r\n?", with: "\n", options: .regularExpression)
     guard moduleHeader.firstMatch(in: source, range: NSRange(location: 0, length: source.utf16.count)) != nil else {
-      fatalError("No tokens in file")
+      throw TlaProofError("No tokens in file")
     }
     let pragmas = createPragmas(input.file)
     let module: SyntaxModule
     do {
       module = try parseObligationSource(source, pragmas, isMain)
+    } catch let failure as SyntaxParseError {
+      let proofStop = failure.proofStop
+      let locus = Locus(
+        file: input.file, startLine: failure.line, startColumn: failure.column,
+        endLine: proofStop?.line ?? failure.line,
+        endColumn: proofStop?.column ?? failure.column + 1)
+      if let proofPrinted = failure.proofPrinted {
+        onWarning(getErrorNote(locus, proofPrinted))
+        onWarning(getErrorSetting(locus, failure.reason))
+        throw TlaProofError(failure.reason, exception: failure.proofException)
+      }
+      let message = "\(getLocusText(locus))\n\(failure.reason)"
+      onWarning(ObligationWarning(text: message, channel: .stderr, locus: nil))
+      onWarning(ObligationWarning(text: message + "\n", channel: .toolboxOnly, locus: nil))
+      onWarning(getErrorSetting(locus, failure.reason + "\n"))
+      let parseMessage = "Could not parse \(jsonString(input.file)) successfully."
+      onWarning(
+        ObligationWarning(text: "\(errorPrefix)Error: \(parseMessage)", channel: .stderr, locus: nil))
+      throw TlaProofError(parseMessage, failure: "Module.Parser.parse_file")
     } catch {
-      fatalError("Could not parse \(jsonString(input.file)) successfully.")
+      let parseMessage = "Could not parse \(jsonString(input.file)) successfully."
+      onWarning(
+        ObligationWarning(text: "\(errorPrefix)Error: \(parseMessage)", channel: .stderr, locus: nil))
+      throw TlaProofError(parseMessage, failure: "Module.Parser.parse_file")
     }
     let mule = createModuleConverter(pragmas, source, counter, isMain)(module)
     let fileName = URL(fileURLWithPath: input.file).lastPathComponent
@@ -155,7 +177,7 @@ private final class LoadState {
     return copy
   }
 
-  func loadModuleDependencies(_ loadModule: (String) -> ObligationInput?) {
+  func loadModuleDependencies(_ loadModule: (String) -> ObligationInput?) throws {
     var queue = modules.values.sorted { compareNames($0.name, $1.name) }
     var requested: [String: Locus?] = [:]
     var requestedOrder: [String] = []
@@ -180,7 +202,7 @@ private final class LoadState {
           }
           continue
         }
-        let loaded = loadMule(input, false, getAtPrefix(result.locations[name] ?? nil))
+        let loaded = try loadMule(input, false, getAtPrefix(result.locations[name] ?? nil))
         modules[name] = loaded
         queue.append(loaded)
       }
@@ -190,7 +212,7 @@ private final class LoadState {
       warnError(onWarning, requested[name] ?? nil, "Unknown module \(jsonString(name))")
     }
     if let first = missing.first {
-      fatalError("Unknown module \(jsonString(first))")
+      throw TlaProofError("Unknown module \(jsonString(first))", failure: "Module.Parser.load_module")
     }
     _ = requestedOrder
   }
@@ -358,13 +380,13 @@ private func useModules<Result>(
   let state = LoadState(STANDARD_MODULES, onWarning)
   for main in mains {
     state.inputFiles.insert(main.file)
-    var module = state.loadMule(main, true, "File \"<unknown>\":\n")
+    var module = try state.loadMule(main, true, "File \"<unknown>\":\n")
     module.isImportant = true
     state.modules[module.name] = module
   }
-  state.loadModuleDependencies(loadModule)
+  try state.loadModuleDependencies(loadModule)
   let pipeline = state.buildPipeline(options)
-  let order = schedule(state.modules, state.dependencies).map { module in
+  let order = try schedule(state.modules, state.dependencies).map { module in
     if module.isStandard == true { return module }
     return flatten(state.modules, module, [])
   }
