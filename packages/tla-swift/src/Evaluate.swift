@@ -611,9 +611,11 @@ final class Evaluator {
         _ = try evaluate(source, context, state, next, control)
         return try evaluate(source, context, state, next, control)
       }
-      let key = expression.location.description + "\u{1F}" + closure.printed
+      let closureFingerprint = try FP64.valueFingerprint(closure)
+      let key = expression.location.description + "\u{1F}" + String(closureFingerprint)
       if let cached = session.tlcCache[key] { return cached }
       let value = try evaluate(source, context, state, next, control)
+      _ = try FP64.valueFingerprint(value)
       session.tlcCache[key] = value
       return value
     } catch let error as EvaluationError where error.code != Code.moduleValueJavaMethodOverride {
