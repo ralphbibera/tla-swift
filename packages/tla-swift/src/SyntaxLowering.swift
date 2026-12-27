@@ -1,6 +1,6 @@
 import Foundation
 
-private func syntaxLowerLocation(_ location: SyntaxSourceLocation, _ module: String) -> Location {
+func syntaxLowerLocation(_ location: SyntaxSourceLocation, _ module: String) -> Location {
   if let range = location.range {
     return Location(
       module: range.module, beginLine: range.start.line, beginColumn: range.start.column,
@@ -11,7 +11,7 @@ private func syntaxLowerLocation(_ location: SyntaxSourceLocation, _ module: Str
     endLine: location.line, endColumn: location.column)
 }
 
-private func syntaxLowerRange(_ range: SyntaxSourceRange, _ module: String) -> Location {
+func syntaxLowerRange(_ range: SyntaxSourceRange, _ module: String) -> Location {
   Location(
     module: range.module.isEmpty ? module : range.module, beginLine: range.start.line,
     beginColumn: range.start.column, endLine: range.end.line, endColumn: range.end.column)
@@ -548,17 +548,19 @@ func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> Modul
   var proofInstances: [InstanceSyntax] = []
   for unit in syntax.units {
     switch unit.kind {
+func syntaxLowerUnit(_ unit: SyntaxModuleUnit, _ moduleName: String) -> Unit? {
+  switch unit.kind {
     case .constants:
-      units.append(.constants(unit.declarations.map { syntaxLowerDeclaration($0, moduleName) }))
+      return .constants(unit.declarations.map { syntaxLowerDeclaration($0, moduleName) })
     case .variables:
-      units.append(.variables(unit.declarations.map {
+      return .variables(unit.declarations.map {
         syntaxLowerIdentifier($0.name, $0.location, moduleName)
-      }))
+      })
     case .recursive:
-      units.append(.recursive(unit.declarations.map { syntaxLowerDeclaration($0, moduleName) }))
+      return .recursive(unit.declarations.map { syntaxLowerDeclaration($0, moduleName) })
     case .definition:
       if let definition = unit.definition, let lowered = syntaxLowerDefinitionUnit(definition, moduleName) {
-        units.append(.definition(lowered))
+        return .definition(lowered)
       }
     case .instance:
       if let instance = unit.instance {
@@ -574,19 +576,19 @@ func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> Modul
             body: .instance(syntaxLowerInstance(instance, moduleName)),
             isLocal: instance.isLocal,
             location: syntaxLowerLocation(instance.location, moduleName))
-          units.append(.definition(definition))
+          return .definition(definition)
         } else {
-          units.append(.instance(
-            syntaxLowerInstance(instance, moduleName), isLocal: instance.isLocal))
+          return .instance(
+            syntaxLowerInstance(instance, moduleName), isLocal: instance.isLocal)
         }
       }
     case .assumption:
       if let assumption = unit.assumption {
-        units.append(.assumption(
+        return .assumption(
           name: assumption.name.map {
             syntaxLowerIdentifier($0, assumption.location, moduleName)
           }, syntaxLowerExpression(assumption.expression, moduleName), isAxiom: assumption.isAxiom,
-          syntaxLowerLocation(assumption.location, moduleName)))
+          syntaxLowerLocation(assumption.location, moduleName))
       }
     case .theorem:
       if let theorem = unit.theorem {
@@ -596,18 +598,26 @@ func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> Modul
         case .expression(let item): expression = syntaxLowerExpression(item, moduleName)
         case .assumeProve: expression = nil
         }
-        units.append(.theorem(
+        return .theorem(
           name: theorem.name.map { syntaxLowerIdentifier($0, theorem.location, moduleName) },
-          expression, syntaxLowerLocation(theorem.location, moduleName)))
+          expression, syntaxLowerLocation(theorem.location, moduleName))
       }
     case .use:
-      break
+      return nil
     case .module:
       if let nested = unit.module {
         let lowered = syntaxLowerModule(nested, moduleName)
-        units.append(.module(lowered))
+        return .module(lowered)
       }
-    }
+  }
+  return nil
+}
+
+func syntaxLowerModule(_ syntax: SyntaxModule, _ module: String? = nil) -> ModuleSyntax {
+  let moduleName = module ?? syntax.name
+  var units: [Unit] = []
+  for unit in syntax.units {
+    if let lowered = syntaxLowerUnit(unit, moduleName) { units.append(lowered) }
   }
   let name = Identifier(
     name: syntax.name, location: syntaxLowerLocation(syntax.location, moduleName))

@@ -36,7 +36,7 @@ final class ModuleLoader {
   private var modules: [String: Module] = [:]
   private var loading: Set<String> = []
   private var loadingOrder: [String] = []
-  private var additionalModules: [String: ModuleSyntax] = [:]
+  private var additionalModules: [String: SyntaxModule] = [:]
   private(set) var warnings: [SemanticWarning] = []
   private(set) var lintWarnings: [SemanticWarning] = []
   var onSource: ((String, String) -> Void)?
@@ -172,12 +172,12 @@ final class ModuleLoader {
     try checkExtends(source: source, moduleName: name)
     onSource?(name, source)
     onParse?(name)
-    let syntax: ModuleSyntax
+    let syntax: SyntaxModule
     do {
-      let parsed = try parseModules(source).map { syntaxLowerModule($0, name) }
-      for extra in parsed.dropFirst() where extra.name.name != name {
-        if additionalModules[extra.name.name] == nil {
-          additionalModules[extra.name.name] = extra
+      let parsed = try parseModules(source)
+      for extra in parsed.dropFirst() where extra.name != name {
+        if additionalModules[extra.name] == nil {
+          additionalModules[extra.name] = extra
         }
       }
       guard let first = parsed.first else {
@@ -190,11 +190,11 @@ final class ModuleLoader {
       }
       throw SyntaxError(message: error.message, line: error.line, column: error.column)
     }
-    guard syntax.name.name == name else {
+    guard syntax.name == name else {
       throw SanyFatalError(
         location: "Unknown location",
         message:
-          "File name '\(name)' does not match the name '\(syntax.name.name)' of the top level module it contains."
+          "File name '\(name)' does not match the name '\(syntax.name)' of the top level module it contains."
       )
     }
     let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
@@ -351,6 +351,110 @@ final class Resolver {
     for (index, variable) in module.variables.enumerated() { variable.index = index }
     return module
   }
+  func resolve(_ syntax: SyntaxModule) throws -> Module {
+    let module = Module(name: syntax.name)
+    moduleName = module.name
+    let extends: [Identifier] = syntax.extends.enumerated().map { index, extendee in
+      let location =
+        index < syntax.extendsRanges.count
+        ? syntaxLowerRange(syntax.extendsRanges[index], moduleName)
+        : syntaxLowerLocation(syntax.location, moduleName)
+      return Identifier(name: extendee, location: location)
+    }
+    for name in extends {
+      let extended =
+        try scope.findModule(name.name)
+        ?? loader.load(name.name, at: name.location, importedIn: moduleName)
+      if scope.findModule(name.name) == nil { dependencies[extended.name] = extended }
+      module.extended.formUnion(extended.extended.union([extended.name]))
+      module.instanceLimits.merge(extended.instanceLimits, uniquingKeysWith: min)
+      module.hasNonconstantTheorem = module.hasNonconstantTheorem || extended.hasNonconstantTheorem
+      for symbol in extended.symbols where symbol.definition?.isLocal != true {
+        if let existing = scope.find(symbol.name) {
+          if existing === symbol { continue }
+          if symbolClass(existing) != symbolClass(symbol) {
+            throw SemanticError(
+              message:
+                "The \(symbolClassName(symbol)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
+              location: symbol.location)
+          }
+          loader.addWarning(
+            SemanticWarning(
+              message:
+                "Warning: the \(symbolClassName(existing)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
+              location: symbol.location))
+          continue
+        }
+        scope.symbols[symbol.name] = symbol
+        switch symbol.kind {
+        case .constant: module.constants.append(symbol)
+        case .variable: module.variables.append(symbol)
+        default: module.definitions.append(symbol)
+        }
+      }
+      for (nestedName, nested) in extended.nestedModules {
+        if let existing = scope.modules[nestedName] {
+          if existing === nested { continue }
+        } else if scope.findModule(nestedName) !== nested {
+          scope.modules[nestedName] = nested
+          module.nestedModules[nestedName] = nested
+        }
+      }
+      module.assumptions += extended.assumptions
+      module.theorems += extended.theorems
+    }
+    for unit in syntax.units {
+      try attempt {
+        switch unit.kind {
+        case .constants:
+          for declaration in unit.declarations {
+            let location = syntaxLowerLocation(declaration.location, moduleName)
+            let symbol = Symbol(
+              declaration.name, .constant, arity: declaration.arity, at: location)
+            try declare(symbol)
+            if scope.symbols[symbol.name] === symbol { module.constants.append(symbol) }
+          }
+        case .variables:
+          for declaration in unit.declarations {
+            let location = syntaxLowerLocation(declaration.location, moduleName)
+            let symbol = Symbol(declaration.name, .variable, at: location)
+            try declare(symbol)
+            if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
+          }
+        default:
+          if let lowered = syntaxLowerUnit(unit, moduleName) {
+            try resolve(lowered, in: module)
+          }
+        }
+      }
+    }
+    module.dependencies = dependencies
+    if diagnostics?.hasErrors != true {
+      let levels = LevelChecker()
+      try attempt { try levels.check(module.definitions) }
+      for (expression, location, assumption) in statements {
+        try attempt {
+          try levels.check(expression, at: location, assumption: assumption)
+          if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+        }
+      }
+      for (source, substitutions, location) in instances {
+        try attempt {
+          let limits = try levels.check(source, substitutions: substitutions, at: location)
+          module.instanceLimits.merge(limits, uniquingKeysWith: min)
+        }
+      }
+    }
+    for symbol in recursiveSymbols where symbol.definition?.body.operation == .name {
+      try emit(
+        SemanticError(
+          message: "Symbol \(symbol.name) declared in RECURSIVE statement but not defined.",
+          location: symbol.location))
+    }
+    for (index, variable) in module.variables.enumerated() { variable.index = index }
+    return module
+  }
+
 
   private func symbolClass(_ symbol: Symbol) -> Int {
     switch symbol.kind {
