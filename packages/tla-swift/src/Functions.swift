@@ -435,12 +435,12 @@ final class LambdaFunction {
         throw EvaluationError("The domains of formal parameters must be enumerable.")
       }
       if parameterCount == 1 {
-        let arguments = try domains[0].enumerateNormalized()
+        let arguments = try StreamedElements.collect(domains[0])
         result = FunctionValue(
           domain: arguments, values: try arguments.map { try evaluateBase($0) },
           isNormalized: true)
       } else {
-        let lists = try parameterDomains.map { try $0.enumerateNormalized() }
+        let lists = try parameterDomains.map { try StreamedElements.collect($0) }
         var arguments: [Value] = []
         try Value.forEachCombination(Array(lists.reversed())) {
           arguments.append(.tuple(TupleValue(Array($0.reversed()))))

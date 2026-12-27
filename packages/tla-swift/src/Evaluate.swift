@@ -827,51 +827,88 @@ final class Evaluator {
       if case .interval = domain {
         elementLists.append(nil)
       } else {
-        elementLists.append(try domain.enumerateNormalized())
+        elementLists.append(try StreamedElements.collectBounded(domain))
       }
+    }
+    func bind(_ bound: Bound, _ element: Value, _ context: Context?, _ patternLocation: String)
+      throws -> Context?
+    {
+      if bound.isTuple {
+        guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count else {
+          throw EvaluationError(Code.argumentMismatch, [patternLocation])
+        }
+        var extended = context
+        for (symbol, item) in zip(bound.symbols, tuple.elements) {
+          extended = Context(symbol, .value(item), extended)
+        }
+        return extended
+      }
+      if bound.symbols.count == 1 {
+        return Context(bound.symbols[0], .value(element), context)
+      }
+      return context
     }
     func visit(_ index: Int, _ context: Context?) throws -> Bool {
       guard index >= 0 else { return try body(context) }
       let bound = expression.bounds[index]
       let domain = domains[index]
-      let patternLocation = bound.names.first?.location ?? .unknown
-      let elements: [Value]?
-      if let list = elementLists[index] {
-        elements = list
-      } else if case .interval(let interval) = domain, !interval.isEmpty {
-        elements = try domain.enumerateNormalized()
-      } else {
-        elements = []
-      }
-      let list = elements ?? []
-      if bound.isTuple {
-        for element in list {
-          guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
-          else {
-            throw EvaluationError(Code.argumentMismatch, [patternLocation.description])
+      let patternLocation = bound.names.first?.location.description ?? Location.unknown.description
+      func visitElements(_ elements: [Value]) throws -> Bool {
+        if bound.isTuple {
+          for element in elements {
+            let extended = try bind(bound, element, context, patternLocation)
+            if try !visit(index - 1, extended) { return false }
           }
-          var extended = context
-          for (symbol, item) in zip(bound.symbols, tuple.elements) {
-            extended = Context(symbol, .value(item), extended)
-          }
-          if try visit(index - 1, extended) { continue }
-          return false
+          return true
         }
-        return true
-      }
-      func visitSymbol(_ position: Int, _ context: Context?) throws -> Bool {
-        guard position >= 0 else { return try visit(index - 1, context) }
-        let symbol = bound.symbols[position]
-        for element in list {
-          if try !visitSymbol(position - 1, Context(symbol, .value(element), context)) {
-            return false
+        func visitSymbol(_ position: Int, _ context: Context?) throws -> Bool {
+          guard position >= 0 else { return try visit(index - 1, context) }
+          let symbol = bound.symbols[position]
+          for element in elements {
+            if try !visitSymbol(position - 1, Context(symbol, .value(element), context)) {
+              return false
+            }
           }
+          return true
         }
-        return true
+        return try visitSymbol(bound.symbols.count - 1, context)
       }
-      return try visitSymbol(bound.symbols.count - 1, context)
+      if let list = elementLists[index] { return try visitElements(list) }
+      if case .interval(let interval) = domain {
+        guard interval.low <= interval.high else { return true }
+        let numbers = interval.low...interval.high
+        if bound.isTuple {
+          for number in numbers {
+            let extended = try bind(bound, .integer(number), context, patternLocation)
+            if try !visit(index - 1, extended) { return false }
+          }
+          return true
+        }
+        func visitSymbol(_ position: Int, _ context: Context?) throws -> Bool {
+          guard position >= 0 else { return try visit(index - 1, context) }
+          let symbol = bound.symbols[position]
+          for number in numbers {
+            if try !visitSymbol(position - 1, Context(symbol, .value(.integer(number)), context)) {
+              return false
+            }
+          }
+          return true
+        }
+        return try visitSymbol(bound.symbols.count - 1, context)
+      }
+      return true
     }
     return try visit(expression.bounds.count - 1, context)
+  }
+
+  private func holdsLazySet(_ value: Value) -> Bool {
+    switch value {
+    case .functionSet, .recordSet, .tupleSet, .powerset, .kSubset, .union, .intersection,
+      .difference, .bigUnion:
+      return true
+    default:
+      return false
+    }
   }
 
   private func referencesAnySymbol(_ expression: Expression, _ symbols: Set<Symbol>) -> Bool {
@@ -981,36 +1018,18 @@ final class Evaluator {
       }
       let predicate = arguments[0]
       let boundSymbols = Set(bound.symbols)
-      if shouldAnalyzeBound(domain), !referencesAnySymbol(predicate, boundSymbols) {
-        let description = expression.booleanErrorMessageDescription
-        let isSatisfied = try evaluateBoolean(predicate, context, state, next, control) { _ in
-          EvaluationError(Code.expectedValue, ["boolean", description])
-        }
-        guard isSatisfied else {
-          throw EvaluationError(
-            "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
-          )
-        }
-        var first: Value?
-        try domain.forEachElement { element in
-          first = element
-          return false
-        }
-        if let first { return first }
-        throw EvaluationError(
-          "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
-        )
-      }
-      var chosen: Value?
       do {
-        try domain.normalizeDeeply()
+        if case .interval = domain {} else {
+          try domain.normalizeDeeply()
+        }
       } catch let error as EvaluationError {
         if !error.message.hasPrefix("Attempted to enumerate") {
           throw error.fingerprinted([location, bound.domain!.location])
         }
         throw error
       }
-      try domain.forEachElement { element in
+      var chosen: Value?
+      func choose(_ element: Value) throws -> Bool {
         var extended = context
         if bound.isTuple {
           guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
@@ -1026,13 +1045,30 @@ final class Evaluator {
           extended = Context(bound.symbols[0], .value(element), extended)
         }
         let description = expression.booleanErrorMessageDescription
-        if try evaluateBoolean(arguments[0], extended, state, next, control, or: { _ in
+        if try evaluateBoolean(predicate, extended, state, next, control, or: { _ in
           EvaluationError(Code.expectedValue, ["boolean", description])
         }) {
           chosen = element
-          return false
+          return true
         }
-        return true
+        return false
+      }
+      if shouldAnalyzeBound(domain), !referencesAnySymbol(predicate, boundSymbols) {
+        let description = expression.booleanErrorMessageDescription
+        let isSatisfied = try evaluateBoolean(predicate, context, state, next, control) { _ in
+          EvaluationError(Code.expectedValue, ["boolean", description])
+        }
+        guard isSatisfied else {
+          throw EvaluationError(
+            "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n\(location)"
+          )
+        }
+        _ = try StreamedElements.someElement(domain, bounded: true) { element in
+          chosen = element
+          return true
+        }
+      } else {
+        _ = try StreamedElements.someElement(domain, bounded: true, choose)
       }
       if let chosen { return chosen }
       throw EvaluationError(
@@ -1294,8 +1330,18 @@ final class Evaluator {
       }
       return try Value.function(function).apply(.string(name), control: control)
     case .setEnumeration:
-      let set = EnumeratedSet(try arguments.indices.map(value), isNormalized: false)
+      let elements = try arguments.indices.map(value)
+      let set = EnumeratedSet(elements, isNormalized: false)
       set.source = expression.location
+      if !elements.contains(where: holdsLazySet) {
+        do {
+          _ = try EnumeratedSet.sort(elements)
+        } catch let error as EvaluationError {
+          var wrapped = error.fingerprinted().prependingFingerprint(expression.location)
+          wrapped.fromSetNormalization = true
+          throw wrapped
+        }
+      }
       return .set(set)
     case .setMap:
       if expression.bounds.count == 1, !expression.bounds[0].isTuple,
@@ -1307,24 +1353,15 @@ final class Evaluator {
           throw EvaluationError(
             domain.nonEnumerableMessage(describedAt: describeNode(bound.domain!)))
         }
-        if let size = try? domain.size(), size > SetBound.maximum {
-          throw EvaluationError(SetBound.message)
-        }
         if case .set(let set) = domain { try set.normalize() }
-        if shouldAnalyzeBound(domain) {
-          if !referencesAnySymbol(arguments[0], Set(bound.symbols)) {
-            let mapped = try evaluate(arguments[0], context, state, next, control)
-            return .set(EnumeratedSet([mapped], isNormalized: false))
-          }
-        }
         var elements: [Value] = []
-        try domain.forEachElement { element in
+        _ = try StreamedElements.someElement(domain, bounded: true) { element in
           guard elements.count < SetBound.maximum else {
             throw EvaluationError(SetBound.message)
           }
           let extended = Context(bound.symbols[0], .value(element), context)
           elements.append(try evaluate(arguments[0], extended, state, next, control))
-          return true
+          return false
         }
         return .set(EnumeratedSet(elements, isNormalized: false))
       }

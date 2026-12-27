@@ -287,7 +287,7 @@ private indirect enum OpenedStream {
 }
 
 enum StreamedElements {
-  fileprivate static func isElement(_ element: Value, in other: Value) throws -> Bool {
+  static func isElement(_ element: Value, in other: Value) throws -> Bool {
     if case .set(let set) = other { return try set.containsByComparison(element) }
     return try other.contains(element)
   }
@@ -304,6 +304,23 @@ enum StreamedElements {
       return false
     }
     return elements
+  }
+
+  static func someElement(
+    _ value: Value, bounded: Bool, _ visit: (Value) throws -> Bool
+  ) throws -> Bool {
+    if case .interval(let interval) = value {
+      guard interval.low <= interval.high else { return false }
+      for number in interval.low...interval.high {
+        if try visit(.integer(number)) { return true }
+      }
+      return false
+    }
+    let elements = bounded ? try collectBounded(value) : try collect(value)
+    for element in elements {
+      if try visit(element) { return true }
+    }
+    return false
   }
 
   static func collectBounded(_ value: Value) throws -> [Value] {

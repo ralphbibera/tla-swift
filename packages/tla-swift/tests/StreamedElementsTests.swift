@@ -159,3 +159,36 @@ extension StreamedElementsTests {
     }
   }
 }
+
+extension StreamedElementsTests {
+  private func runSpec(_ body: String, maxSetSize: Int? = nil) -> (code: Int32, output: String) {
+    var output = ""
+    let source = """
+      ---- MODULE StreamingSetTest ----
+      EXTENDS Integers, Naturals, Sequences, FiniteSets, TLC
+      VARIABLE x
+      Init == x = 0
+      Next == UNCHANGED x
+      \(body)
+      ====
+      """
+    var options = CheckOptions()
+    if let maxSetSize { options.maxSetSize = Int32(maxSetSize) }
+    let result = ModelChecker.run(
+      module: "StreamingSetTest", config: "INIT Init\nNEXT Next", options: options,
+      reporter: Reporter { output += $0 }
+    ) { $0 == "StreamingSetTest" ? source : nil }
+    return (result, output)
+  }
+
+  func testFunctionConstructionStreamsItsProductDomainPastTheBound() {
+    let result = runSpec("ASSUME [f \\in [1..2 -> 1..4] |-> 1] = [f \\in [1..2 -> 1..4] |-> 1]", maxSetSize: 10)
+    XCTAssertEqual(result.code, 0, result.output)
+  }
+
+  func testSubsetEqOpensTheUnionSubsetBase() {
+    let result = runSpec("ASSUME ((1..2) \\cup SUBSET (0..2147483647)) \\subseteq {}", maxSetSize: 10)
+    XCTAssertNotEqual(result.code, 0, result.output)
+    XCTAssertTrue(result.output.contains("Size of interval value exceeds the maximum representable size"), result.output)
+  }
+}

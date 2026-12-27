@@ -299,7 +299,7 @@ func enumerateBounds(
   for bound in bounds {
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
-    lists.append(try domain.enumerateNormalized())
+    lists.append(try StreamedElements.collectBounded(domain))
   }
   func visit(_ index: Int) throws -> Bool {
     guard index < bounds.count else { return try body() }
@@ -381,7 +381,7 @@ private final class FastChoose: FastNode {
   override func evaluate(_ frame: FastFrame) throws -> Value {
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
-    let elements = try domain.enumerateNormalized()
+    let elements = try StreamedElements.collectBounded(domain)
     guard !elements.isEmpty else { throw FastFallback() }
     for element in elements {
       if bound.isTuple {
@@ -413,7 +413,7 @@ private final class FastFunctionConstruction: FastNode {
     guard !frame.control.contains(.keepsLazy) else { throw FastFallback() }
     let domain = try bound.domain.evaluate(frame)
     guard domain.isEnumerable else { throw FastFallback() }
-    let elements = try domain.enumerateNormalized()
+    let elements = try StreamedElements.collect(domain)
     guard elements.count <= 2000 else { throw FastFallback() }
     var values: [Value] = []
     values.reserveCapacity(elements.count)
@@ -513,7 +513,19 @@ private final class FastSetEnum: FastNode {
     var evaluated: [Value] = []
     evaluated.reserveCapacity(elements.count)
     for element in elements { evaluated.append(try element.evaluate(frame)) }
-    return .set(EnumeratedSet(evaluated, isNormalized: false))
+    let set = EnumeratedSet(evaluated, isNormalized: false)
+    if !evaluated.contains(where: { value in
+      switch value {
+      case .functionSet, .recordSet, .tupleSet, .powerset, .kSubset, .union, .intersection,
+        .difference, .bigUnion:
+        return true
+      default:
+        return false
+      }
+    }) {
+      do { _ = try EnumeratedSet.sort(evaluated) } catch { throw FastFallback() }
+    }
+    return .set(set)
   }
 }
 
