@@ -2500,6 +2500,9 @@ final class TypedTier {
   static func run(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter
   ) -> Int? {
+    let environment = ProcessInfo.processInfo.environment
+    if environment["TLA_DISABLE_TYPED"] == "1" { return nil }
+    let diagnostics = environment["TLA_TYPED_DIAGNOSTICS"] == "1"
     guard options.workers == 1, !options.isSimulation,
       options.depthFirstDepth == nil,
       options.loadTracePath == nil, options.loadTraceFormat == nil,
@@ -2618,9 +2621,15 @@ final class TypedTier {
           outcome.depth = generalSummary.depth
           outcome.status = .success
         }
+        if diagnostics {
+          FileHandle.standardError.write(Data("TLA_TYPED_ACCEPTED\n".utf8))
+        }
         return code
       }
       let (code, _) = try search(specification, options, reporter, compiler)
+      if diagnostics {
+        FileHandle.standardError.write(Data("TLA_TYPED_ACCEPTED\n".utf8))
+      }
       return code
     } catch {
       return nil
