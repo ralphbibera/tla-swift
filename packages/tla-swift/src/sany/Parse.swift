@@ -68,3 +68,58 @@ func parseSanySpecification(
   try visit(rootName, rootSource)
   return order.compactMap { sources[$0] }
 }
+
+private func addLetInstances(
+  _ expression: SyntaxExpression, _ importer: String,
+  _ names: inout [(name: String, importer: String)]
+) {
+  if expression.kind == .letIn {
+    for instance in expression.instances ?? [] { names.append((instance.module, importer)) }
+    for definition in expression.definitions {
+      addDefinitionInstances(definition, importer, &names)
+    }
+  }
+  for child in getChildren(expression) { addLetInstances(child, importer, &names) }
+}
+
+private func addDefinitionInstances(
+  _ definition: SyntaxDefinition, _ importer: String,
+  _ names: inout [(name: String, importer: String)]
+) {
+  for expression in getDefinitionExpressions(definition) {
+    addLetInstances(expression, importer, &names)
+  }
+}
+
+func collectSanyModuleDependencies(
+  _ module: SyntaxModule
+) -> [(name: String, importer: String)] {
+  var names: [(name: String, importer: String)] = []
+  let importer = module.name
+  for name in module.extends { names.append((name, importer)) }
+  for instance in module.instances { names.append((instance.module, importer)) }
+  for definition in module.definitions {
+    addDefinitionInstances(definition, importer, &names)
+  }
+  for unit in module.units {
+    if let definition = unit.definition {
+      addDefinitionInstances(definition, importer, &names)
+    }
+    if let instance = unit.instance { names.append((instance.module, importer)) }
+    if let assumption = unit.assumption {
+      addLetInstances(assumption.expression, importer, &names)
+    }
+  }
+  for inner in module.modules {
+    names.append(contentsOf: collectSanyModuleDependencies(inner))
+  }
+  return names
+}
+
+func collectSanyModuleNames(_ module: SyntaxModule) -> [String] {
+  var names = [module.name]
+  for inner in module.modules {
+    names.append(contentsOf: collectSanyModuleNames(inner))
+  }
+  return names
+}

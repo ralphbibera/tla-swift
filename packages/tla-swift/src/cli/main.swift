@@ -910,6 +910,15 @@ private func runTranslate(_ arguments: [String]) -> Int32 {
 
 private func run() -> Int32 {
   let arguments = Array(CommandLine.arguments.dropFirst())
+  if let output = XmlExportCommand.launch(arguments: arguments) {
+    if !output.stdout.isEmpty {
+      FileHandle.standardOutput.write(Data(output.stdout.utf8))
+    }
+    if !output.stderr.isEmpty {
+      FileHandle.standardError.write(Data(output.stderr.utf8))
+    }
+    return output.status
+  }
   if arguments.first == "tlapm" {
     return Int32(runTlapm(Array(arguments.dropFirst())))
   }
