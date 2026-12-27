@@ -749,7 +749,7 @@ func prove(_ options: ProveOptions) async throws -> ProveResult {
     defaultMethods = try backends.map(getBackendMethod)
   }
   var loadedModules: [String: String] = [:]
-  let results = getObligations(
+  let results = try getObligations(
     [ObligationInput(file: "\(getModuleName(source)).tla", source: source)],
     { moduleName in
       let provided = options.loadModule?(moduleName)

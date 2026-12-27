@@ -11,7 +11,7 @@ final class ProveTests: XCTestCase {
         OBVIOUS
       ====
       """
-    let results = getObligations(
+    let results = try getObligations(
       [ObligationInput(file: "Probe.tla", source: source)],
       { name in TLAPM_LIBRARY[name].map { ObligationInput(file: "\(name).tla", source: $0) } })
     let printed = try XCTUnwrap(results.first?.obligations.first)
@@ -58,7 +58,7 @@ final class ProveTests: XCTestCase {
         OBVIOUS
       ====
       """
-    let results = getObligations(
+    let results = try getObligations(
       [ObligationInput(file: "Probe.tla", source: source)],
       { name in TLAPM_LIBRARY[name].map { ObligationInput(file: "\(name).tla", source: $0) } })
     let printed = try XCTUnwrap(results.first?.obligations.first)
