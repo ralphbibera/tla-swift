@@ -1347,10 +1347,7 @@ final class Evaluator {
       let savedLevel = session.level
       session.level = savedLevel + 1
       defer { session.level = savedLevel }
-      let primedState =
-        control.contains(.enabled) && state != nil && next != nil
-        ? next!.overlay(on: state!) : next
-      return try evaluate(arguments[0], context, primedState, nil, control.priming)
+      return try evaluate(arguments[0], context, next, nil, control.priming)
     case .unchanged: return .bool(try isUnchanged(0))
     case .squareAction, .angleAction:
       let isSquare = expression.operation == .squareAction

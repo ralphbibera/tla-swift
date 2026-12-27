@@ -243,10 +243,8 @@ private final class Solver {
     case .unchanged: return try solveUnchanged(pending.expression, pending.context, pending.rest)
     case .changed:
       let before = try evaluator.evaluate(pending.expression, pending.context, current, nil, control)
-      let afterState =
-        mode == .enabled && current != nil ? solution.overlay(on: current!) : solution
       let after = try evaluator.evaluate(
-        pending.expression, pending.context, afterState, nil, control.priming)
+        pending.expression, pending.context, solution, nil, control.priming)
       return try before.isEqual(to: after) ? true : proceed(pending.rest)
     }
   }
