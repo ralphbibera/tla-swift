@@ -58,7 +58,9 @@ final class ModuleLoader {
     func visit(_ expression: Expression) {
       if expression.operation == .record || expression.operation == .setOfRecords {
         for (index, field) in expression.fields.enumerated()
-        where index < expression.fieldLocations.count {
+        where index < expression.fieldLocations.count
+          && expression.fieldLocations[index].module == module.name
+        {
           let location: Location
           if let symbol = symbols.first(where: { $0.name == field }) {
             location = symbol.location

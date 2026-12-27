@@ -634,7 +634,9 @@ final class Specification {
           """
         throw ConfigError(Code.general, message)
       }
-      actions = evaluator.splitActions(next.expression, next.context, next.definition)
+      actions = evaluator.splitActions(
+        next.expression, next.context, next.definition, next.parameters, next.name,
+        next.labelLocation)
     }
     if let name = config["SYMMETRY"] { try applySymmetry(name) }
   }
