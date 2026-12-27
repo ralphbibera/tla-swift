@@ -3,9 +3,10 @@ import Foundation
 /// The operators that TLC computes in Java instead of from their TLA+ definitions.
 enum StandardModules {
   static func readResource(_ name: String) -> String? {
-    guard let url = Bundle.module.url(forResource: name, withExtension: "tla", subdirectory: "modules")
-    else { return nil }
-    return try? String(contentsOf: url, encoding: .utf8)
+    if let source = EmbeddedModules.sources[name] { return source }
+    let local = URL(fileURLWithPath: CommandLine.arguments.first ?? "")
+      .deletingLastPathComponent().appendingPathComponent("modules/\(name).tla")
+    return try? String(contentsOf: local, encoding: .utf8)
   }
 
   static func read(_ name: String) -> String? {
