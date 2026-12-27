@@ -363,4 +363,35 @@ final class SwiftProofModuleTests: XCTestCase {
           == true, String(describing: error))
     }
   }
+
+  func testLiteralForLoopIsUnrolled() throws {
+    let source = """
+      var count: Int = 0
+
+      func sum() {
+        var total = 0
+        for i in 0...2 {
+          total += i
+        }
+        count = total
+      }
+
+      func isSix() -> Bool { return count == 6 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "counter")
+    XCTAssertTrue(module.contains("sum == count' = (((0 + 0) + 1) + 2)"), module)
+    let bad = """
+      var count: Int = 0
+
+      func bad() {
+        for i in 0...count { count = 1 }
+      }
+      """
+    XCTAssertThrowsError(try SwiftProofModule.module(source: bad, moduleName: "bad")) { error in
+      XCTAssertTrue(
+        (error as? SwiftSourceError)?.message.contains(
+          "for loop bounds must be constant integer expressions") == true,
+        String(describing: error))
+    }
+  }
 }
