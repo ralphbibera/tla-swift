@@ -23,6 +23,9 @@ enum SwiftControlFlow {
         rest.removeFirst()
       }
     }
+    if returnType != nil, isSimpleReturn(statements) {
+      return Result(statements: statements, exitVariable: nil, valueVariable: nil)
+    }
     guard containsJump(rest, preserveLeadingActionGuards: preserveLeadingActionGuards)
     else { return Result(statements: statements, exitVariable: nil, valueVariable: nil) }
     let exitVariable = freshName("swiftControlExit", reserved: reservedNames)
@@ -48,6 +51,16 @@ enum SwiftControlFlow {
   private struct Context {
     let exitVariable: String
     let valueVariable: String?
+  }
+
+  private static func isSimpleReturn(_ statements: [SwiftSourceStatement]) -> Bool {
+    guard let last = statements.last,
+      case .returnExpression = last
+    else { return false }
+    for statement in statements.dropLast() {
+      guard case .bind = statement else { return false }
+    }
+    return true
   }
 
   private static func isGuard(_ statement: SwiftSourceStatement) -> Bool {

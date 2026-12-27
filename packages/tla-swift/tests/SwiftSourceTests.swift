@@ -2551,7 +2551,7 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
   }
 
-  func testInvariantLocalBindingsAndLoopRefusal() throws {
+  func testInvariantLocalBindingsAndLoop() throws {
     let source = """
       struct Slice { var start: Int; var end: Int }
       final class Pager {
@@ -2574,7 +2574,8 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
 
     let looped = """
-      var xs: [Int] = [1, 2]
+      var xs: [Int] = [1, 1]
+      func reset() { xs = [1, 1] }
       /// @always
       func unique() -> Bool {
         var seen: Set<Int> = []
@@ -2582,13 +2583,9 @@ final class SwiftSourceTests: XCTestCase {
         return true
       }
       """
-    XCTAssertThrowsError(
-      try SwiftSourceCompiler.compile(source: looped, moduleName: "LoopedInvariant")
-    ) { error in
-      XCTAssertTrue(
-        (error as? SwiftSourceError)?.message.contains("single return expression") == true,
-        "\(error)")
-    }
+    let (_, loopStatus, loopTranscript, _) = try check(looped, module: "LoopedInvariant")
+    XCTAssertEqual(loopStatus, 12, loopTranscript)
+    XCTAssertTrue(loopTranscript.contains("Invariant unique is violated"), loopTranscript)
   }
 
   func testClassMethodLoopBoundsAndFieldsCompile() throws {
@@ -2706,6 +2703,59 @@ final class SwiftSourceTests: XCTestCase {
       """
     let (_, methodStatus, methodTranscript, _) = try check(method, module: "MethodLoopReturn")
     XCTAssertEqual(methodStatus, 0, methodTranscript)
+  }
+
+  func testValueHelperWithLoopAndEarlyReturn() throws {
+    let source = """
+      final class Leaderboard {
+        var scores: [Int] = []
+        var top: Int = 0
+        func record(_ score: Int) {
+          guard score >= 1 && score <= 2 && scores.count < 3 else { return }
+          scores.append(score)
+          top = best()
+        }
+        func best() -> Int {
+          var bestValue = 0
+          for value in scores {
+            if value > bestValue { bestValue = value }
+          }
+          return bestValue
+        }
+      }
+      let board = Leaderboard()
+      func addScore(_ score: Int) { board.record(score) }
+      /// @always
+      func bounded() -> Bool { return board.top <= 2 && board.scores.count <= 3 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "HelperLoop")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testInvariantLoopAndLocalSet() throws {
+    let passing = """
+      var xs: [Int] = []
+      func add(_ x: Int) {
+        if x >= 1 && x <= 2 && !xs.contains(x) && xs.count < 3 { xs.append(x) }
+      }
+      /// @always
+      func unique() -> Bool {
+        var seen: Set<Int> = []
+        for x in xs {
+          if seen.contains(x) { return false }
+          seen.insert(x)
+        }
+        return true
+      }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "InvariantLoop")
+    XCTAssertEqual(status, 0, transcript)
+
+    let failing = passing.replacingOccurrences(
+      of: "!xs.contains(x) && ", with: "")
+    let (_, failStatus, failTranscript, _) = try check(failing, module: "InvariantLoopFail")
+    XCTAssertEqual(failStatus, 12, failTranscript)
+    XCTAssertTrue(failTranscript.contains("Invariant unique is violated."), failTranscript)
   }
 
   private func assertError(

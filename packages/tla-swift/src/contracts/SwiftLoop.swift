@@ -43,7 +43,8 @@ struct SwiftLoopDefinition {
     let nextArguments =
       ([nextIndex.tlaText] + carried.map { variable in
         if let exitParameter, variable.parameter == exitParameter {
-          return "IF \(variable.parameter) = 1 THEN 0 ELSE \(variable.parameter)"
+          let next = variable.next.tlaText
+          return "IF (\(next)) = 1 THEN 0 ELSE (\(next))"
         }
         return variable.next.tlaText
       }).joined(separator: ", ")

@@ -902,11 +902,10 @@ public enum SwiftSourceCompiler {
               parameters: listed.parameters))
           continue
         }
-        let expression: SwiftSourceExpr
-        let resolved: SwiftSourceExpr
+        var resolvedValue: SwiftSourceExpr?
         if usesPreviousState {
-          expression = try singleReturnExpression(function)
-          resolved = try previousStateExpression(
+          let expression = try singleReturnExpression(function)
+          resolvedValue = try previousStateExpression(
             function, states: stateTypes, initialEnvironment: initialEnvironment, program: program)
         } else {
           var propertyEnvironment = initialEnvironment
@@ -914,27 +913,46 @@ public enum SwiftSourceCompiler {
             propertyEnvironment.locals[parameter.name] = .variable(parameter.name)
             propertyEnvironment.localTypes[parameter.name] = parameter.type
           }
-          if function.parameters.isEmpty {
-            expression = try predicateExpression(function, stateTypes: stateTypes, enums: enumMap)
-          } else {
-            expression = try singleReturnExpression(function)
+          var expression: SwiftSourceExpr?
+          do {
+            if function.parameters.isEmpty {
+              expression = try predicateExpression(
+                function, stateTypes: stateTypes, enums: enumMap)
+            } else {
+              expression = try singleReturnExpression(function)
+            }
+          } catch let error as SwiftSourceError
+            where error.message.contains("single return expression")
+          {
+            guard function.parameters.isEmpty, tagName != "actionConstraint" else { throw error }
+            resolvedValue = try compileValueBody(
+              function.name, statements: function.body, returnType: .bool,
+              environment: &propertyEnvironment, depth: 0, line: function.line,
+              column: function.column)
           }
-          let type = try expressionType(
-            expression, stateTypes: stateTypes, localTypes: propertyEnvironment.localTypes,
-            helpers: helpers, line: function.line, column: function.column, enums: enumMap,
-            structs: structMap)
-          guard type == .bool else {
-            let role = isPropertyTag ? "property" : "invariant"
-            throw SwiftSourceError(
-              "\(role) '\(function.name)' must return Bool, found \(type.name)",
-              line: function.line, column: function.column)
+          if let expression {
+            let type = try expressionType(
+              expression, stateTypes: stateTypes, localTypes: propertyEnvironment.localTypes,
+              helpers: helpers, line: function.line, column: function.column, enums: enumMap,
+              structs: structMap)
+            guard type == .bool else {
+              let role = isPropertyTag ? "property" : "invariant"
+              throw SwiftSourceError(
+                "\(role) '\(function.name)' must return Bool, found \(type.name)",
+                line: function.line, column: function.column)
+            }
+            var environment = propertyEnvironment
+            if tagName == "actionConstraint" {
+              environment = primedEnvironment(propertyEnvironment)
+            }
+            resolvedValue = try resolve(
+              expression, in: &environment, line: function.line, column: function.column)
           }
-          var environment = propertyEnvironment
-          if tagName == "actionConstraint" {
-            environment = primedEnvironment(propertyEnvironment)
-          }
-          resolved = try resolve(
-            expression, in: &environment, line: function.line, column: function.column)
+        }
+        guard let resolved = resolvedValue else {
+          throw SwiftSourceError(
+            "function '\(function.name)' must return Bool", line: function.line,
+            column: function.column)
         }
         let propertyDomains = try function.parameters.map {
           try domain(
@@ -2869,6 +2887,17 @@ public enum SwiftSourceCompiler {
           return try resolve(
             argument, in: &environment, line: line, column: column, expected: expected)
         }
+        let baseIsState = environment.stateTypes[base] != nil
+        func currentBase() -> SwiftSourceExpr {
+          baseIsState ? environment.state[base]! : environment.locals[base]!
+        }
+        func storeBase(_ value: SwiftSourceExpr) {
+          if baseIsState {
+            environment.state[base] = value
+          } else {
+            environment.locals[base] = value
+          }
+        }
         switch baseType {
         case .array(let elementType):
           switch method {
@@ -2887,10 +2916,10 @@ public enum SwiftSourceCompiler {
               let resolved = try resolve(
                 arguments[0].value, in: &environment, line: line, column: column,
                 expected: .array(elementType))
-              environment.state[base] = .arrayConcat(environment.state[base]!, resolved)
+              storeBase(.arrayConcat(currentBase(), resolved))
             } else {
               let argument = try singleArgument(expected: elementType)
-              environment.state[base] = .arrayAppend(environment.state[base]!, argument)
+              storeBase(.arrayAppend(currentBase(), argument))
             }
           case "remove", "removeAt":
             guard arguments.count == 1,
@@ -2910,8 +2939,7 @@ public enum SwiftSourceCompiler {
             }
             let resolvedIndex = try resolve(
               indexArgument.value, in: &environment, line: line, column: column, expected: .int)
-            environment.state[base] = .arrayRemoveAt(
-              environment.state[base]!, resolvedIndex)
+            storeBase(.arrayRemoveAt(currentBase(), resolvedIndex))
           case "swapAt":
             guard arguments.count == 2 else {
               throw SwiftSourceError(
@@ -2932,20 +2960,20 @@ public enum SwiftSourceCompiler {
                 try resolve(
                   argument.value, in: &environment, line: line, column: column, expected: .int))
             }
-            let old = environment.state[base]!
+            let old = currentBase()
             let first = SwiftSourceExpr.subscriptAccess(
               old, .binary("+", indices[0], .integer(1)))
             let second = SwiftSourceExpr.subscriptAccess(
               old, .binary("+", indices[1], .integer(1)))
             let updated = SwiftSourceExpr.arrayUpdate(
               old, indices[0], second)
-            environment.state[base] = .arrayUpdate(updated, indices[1], first)
+            storeBase(.arrayUpdate(updated, indices[1], first))
           case "popLast":
             guard arguments.isEmpty else {
               throw SwiftSourceError(
                 "method 'popLast' takes no arguments", line: line, column: column)
             }
-            environment.state[base] = .arrayDropLast(environment.state[base]!)
+            storeBase(.arrayDropLast(currentBase()))
           case "insert":
             guard arguments.count == 2,
               let atArgument = arguments.first(where: { $0.label == "at" }),
@@ -2980,23 +3008,22 @@ public enum SwiftSourceCompiler {
               expected: elementType)
             let resolvedIndex = try resolve(
               atArgument.value, in: &environment, line: line, column: column, expected: .int)
-            environment.state[base] = .arrayInsertAt(
-              environment.state[base]!, resolvedIndex, resolvedValue)
+            storeBase(.arrayInsertAt(currentBase(), resolvedIndex, resolvedValue))
           case "removeFirst":
             guard arguments.isEmpty else {
               throw SwiftSourceError(
                 "method '\(method)' takes no arguments", line: line, column: column)
             }
-            environment.state[base] = .arrayTail(environment.state[base]!)
+            storeBase(.arrayTail(currentBase()))
           case "removeLast":
             guard arguments.isEmpty else {
               throw SwiftSourceError(
                 "method '\(method)' takes no arguments", line: line, column: column)
             }
-            environment.state[base] = .arrayDropLast(environment.state[base]!)
+            storeBase(.arrayDropLast(currentBase()))
           case "removeAll":
             if arguments.isEmpty {
-              environment.state[base] = .arrayLiteral([])
+              storeBase(.arrayLiteral([]))
               break
             }
             guard arguments.count == 1,
@@ -3010,8 +3037,8 @@ public enum SwiftSourceCompiler {
             let filtered = SwiftSourceExpr.methodCall(
               .variable(base), "filter",
               [SwiftSourceCallArgument(label: nil, value: predicate)])
-            environment.state[base] = try resolve(
-              filtered, in: &environment, line: line, column: column)
+            storeBase(
+              try resolve(filtered, in: &environment, line: line, column: column))
           default:
             throw SwiftSourceError(
               "array has no mutating method '\(method)'", line: line, column: column)
@@ -3020,10 +3047,10 @@ public enum SwiftSourceCompiler {
           switch method {
           case "insert":
             let argument = try singleArgument(expected: elementType)
-            environment.state[base] = .setInsert(environment.state[base]!, argument)
+            storeBase(.setInsert(currentBase(), argument))
           case "remove":
             let argument = try singleArgument(expected: elementType)
-            environment.state[base] = .setRemove(environment.state[base]!, argument)
+            storeBase(.setRemove(currentBase(), argument))
           default:
             throw SwiftSourceError(
               "set has no mutating method '\(method)'", line: line, column: column)
@@ -4849,14 +4876,48 @@ public enum SwiftSourceCompiler {
       helperEnvironment.localTypes[parameter.name] = parameter.type
       valueIndex += 1
     }
-    guard let result = try helperValue(
-      name: name, statements: helper.body, environment: &helperEnvironment, returnType: returnType,
+    let result = try compileValueBody(
+      name, statements: helper.body, returnType: returnType, environment: &helperEnvironment,
       depth: depth, line: helper.line, column: helper.column)
-    else {
-      throw SwiftSourceError(
-        "helper '\(name)' does not return a value", line: helper.line, column: helper.column)
-    }
     environment.state = helperEnvironment.state
+    return result
+  }
+
+  private static func compileValueBody(
+    _ name: String, statements: [SwiftSourceStatement], returnType: SwiftSourceType,
+    environment: inout Environment, depth: Int, line: Int, column: Int
+  ) throws -> SwiftSourceExpr {
+    let reserved = Set(environment.localTypes.keys)
+      .union(environment.locals.keys)
+      .union(environment.stateTypes.keys)
+      .union(environment.state.keys)
+    let controlFlow = try SwiftControlFlow.lower(
+      statements, returnType: returnType, preserveLeadingActionGuards: false,
+      reservedNames: reserved, enums: environment.enums, structs: environment.structs)
+    guard let valueVariable = controlFlow.valueVariable,
+      let exitVariable = controlFlow.exitVariable
+    else {
+      guard
+        let result = try helperValue(
+          name: name, statements: statements, environment: &environment, returnType: returnType,
+          depth: depth, line: line, column: column)
+      else {
+        throw SwiftSourceError(
+          "helper '\(name)' does not return a value", line: line, column: column)
+      }
+      return result
+    }
+    let savedExit = environment.controlFlowExit
+    environment.controlFlowExit = exitVariable
+    var ignoredGuards: [SwiftSourceExpr] = []
+    try compileStatements(
+      controlFlow.statements, environment: &environment, allowGuards: false,
+      guards: &ignoredGuards, depth: depth + 1)
+    environment.controlFlowExit = savedExit
+    guard let result = environment.locals[valueVariable] else {
+      throw SwiftSourceError(
+        "helper '\(name)' does not return a value", line: line, column: column)
+    }
     return result
   }
 
@@ -5314,15 +5375,9 @@ public enum SwiftSourceCompiler {
     let qualified = qualifyingClassMembers(
       method.body, fields: classFields, methods: classMethods)
     let instanceBody = instanceName.map { replacingSelf(qualified, with: $0) } ?? qualified
-    var methodGuards: [SwiftSourceExpr] = []
-    guard let result = try helperValue(
-      name: "\(className).\(method.name)", statements: instanceBody,
-      environment: &methodEnvironment, returnType: returnType, depth: depth + 1, line: line,
-      column: column)
-    else {
-      throw SwiftSourceError(
-        "method '\(method.name)' does not return a value", line: line, column: column)
-    }
+    let result = try compileValueBody(
+      "\(className).\(method.name)", statements: instanceBody, returnType: returnType,
+      environment: &methodEnvironment, depth: depth + 1, line: line, column: column)
     environment.state = methodEnvironment.state
     return result
   }
