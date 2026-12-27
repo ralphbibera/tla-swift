@@ -25,7 +25,7 @@ enum SwiftSourceTags {
   static let valueTags: Set<String> = Set(
     temporalTags.keys
   ).union(predicateTags.keys).union([
-    "always", "leadsTo", "view", "refines",
+    "always", "leadsTo", "view", "refines", "ensures", "requires",
   ])
 
   static let removedTags: [String: String] = [
@@ -41,7 +41,7 @@ enum SwiftSourceTags {
 
   static let knownTags: Set<String> = valueTags.union(["fair", "strongFair", "symmetric"])
 
-  static let argumentTags: Set<String> = ["leadsTo", "refines"]
+  static let argumentTags: Set<String> = ["leadsTo", "refines", "ensures", "requires"]
 
   static func isOneTypoApart(_ name: String, _ other: String) -> Bool {
     let first = Array(name)

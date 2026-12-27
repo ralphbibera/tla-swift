@@ -612,6 +612,21 @@ enum SwiftSourceAsync {
       guard let index = machineIndex[function.name] else { continue }
       let safeName = sanitize(function.name)
       var frameVariables: [String] = []
+      let classLocalNames = Set(
+        functionLocalTypes.filter { _, type in
+          if case .named(let name) = type {
+            return program.classes.contains(where: { $0.name == name })
+          }
+          return false
+        }.keys)
+      func frameFieldType(_ type: SwiftSourceType) -> SwiftSourceType {
+        if case .named(let name) = type,
+          program.classes.contains(where: { $0.name == name })
+        {
+          return .optional(.named(name))
+        }
+        return type
+      }
       for slot in 0..<maxCalls {
         let frameTypeName = "AsyncFrame_\(safeName)_\(slot)"
         let frameVarName = "asyncFrame_\(safeName)_\(slot)"
@@ -627,7 +642,8 @@ enum SwiftSourceAsync {
             name: "threw", value: defaultValue(for: .bool, program: program)),
           SwiftSourceRecordField(
             name: "ret",
-            value: defaultValue(for: function.returnType ?? .int, program: program)),
+            value: defaultValue(
+              for: frameFieldType(function.returnType ?? .int), program: program)),
         ]
         var structFields: [SwiftSourceField] = [
           SwiftSourceField(
@@ -644,17 +660,18 @@ enum SwiftSourceAsync {
             name: "threw", type: .bool, line: function.line, column: function.column,
             initial: nil),
           SwiftSourceField(
-            name: "ret", type: function.returnType ?? .int, line: function.line,
+            name: "ret", type: frameFieldType(function.returnType ?? .int), line: function.line,
             column: function.column, initial: nil),
         ]
         for (name, type) in functionLocalTypes.sorted(by: { $0.key < $1.key }) {
           let fieldName = "v_\(name)"
+          let storedType = frameFieldType(type)
           fields.append(
             SwiftSourceRecordField(
-              name: fieldName, value: defaultValue(for: type, program: program)))
+              name: fieldName, value: defaultValue(for: storedType, program: program)))
           structFields.append(
             SwiftSourceField(
-              name: fieldName, type: type, line: function.line, column: function.column,
+              name: fieldName, type: storedType, line: function.line, column: function.column,
               initial: nil))
         }
         generatedStructs.append(
@@ -686,6 +703,7 @@ enum SwiftSourceAsync {
         let frame = frameVariables[slot]
         let parentToken = index * maxCalls + slot + 1
         var actionGuards: [SwiftSourceExpr] = []
+        var clearedFrameName: String? = nil
         func drainUnawaitedLets() -> (
           guards: [SwiftSourceExpr], statements: [SwiftSourceStatement]
         ) {
@@ -713,7 +731,7 @@ enum SwiftSourceAsync {
           seen.insert(blockIndex)
           let block = builder.blocks[blockIndex]
           var statements = rewriteStatements(
-            block.statements, locals: localNames, frameVar: frame)
+            block.statements, locals: localNames, frameVar: frame, classLocals: classLocalNames)
           switch block.terminator {
           case .unreachable:
             return statements
@@ -723,7 +741,7 @@ enum SwiftSourceAsync {
           case .branch(let condition, let thenTarget, let elseTarget):
             statements.append(
               .branch(
-                condition: rewriteExpression(condition, locals: localNames, frameVar: frame),
+                condition: rewriteExpression(condition, locals: localNames, frameVar: frame, classLocals: classLocalNames),
                 then: try emitPath(thenTarget, seen),
                 otherwise: try emitPath(elseTarget, seen),
                 line: function.line, column: function.column))
@@ -740,7 +758,7 @@ enum SwiftSourceAsync {
               statements.append(
                 assignField(
                   frame, "ret",
-                  rewriteExpression(value, locals: localNames, frameVar: frame), function))
+                  rewriteExpression(value, locals: localNames, frameVar: frame, classLocals: classLocalNames), function))
             }
             let drain = drainUnawaitedLets()
             actionGuards.append(contentsOf: drain.guards)
@@ -763,7 +781,11 @@ enum SwiftSourceAsync {
             }
             let safeCallee = sanitize(call.callee)
             let calleeFrame = "asyncFrame_\(safeCallee)_\(letSlot)"
-            actionGuards.append(.binary("==", field(calleeFrame, "state"), .integer(0)))
+            if clearedFrameName == calleeFrame {
+              clearedFrameName = nil
+            } else {
+              actionGuards.append(.binary("==", field(calleeFrame, "state"), .integer(0)))
+            }
             statements.append(assignField(calleeFrame, "state", .integer(1), function))
             statements.append(assignField(calleeFrame, "pc", asyncInt(calleeEntry), function))
             statements.append(assignField(calleeFrame, "parent", asyncInt(parentToken), function))
@@ -774,7 +796,7 @@ enum SwiftSourceAsync {
                 statements.append(
                   assignField(
                     calleeFrame, "v_\(parameter.name)",
-                    rewriteExpression(argument.value, locals: localNames, frameVar: frame),
+                    rewriteExpression(argument.value, locals: localNames, frameVar: frame, classLocals: classLocalNames),
                     function))
               }
             }
@@ -788,7 +810,11 @@ enum SwiftSourceAsync {
             }
             let safeCallee = sanitize(call.callee)
             let calleeFrame = "asyncFrame_\(safeCallee)_\(taskSlot)"
-            actionGuards.append(.binary("==", field(calleeFrame, "state"), .integer(0)))
+            if clearedFrameName == calleeFrame {
+              clearedFrameName = nil
+            } else {
+              actionGuards.append(.binary("==", field(calleeFrame, "state"), .integer(0)))
+            }
             statements.append(assignField(calleeFrame, "state", .integer(1), function))
             statements.append(assignField(calleeFrame, "pc", asyncInt(calleeEntry), function))
             statements.append(assignField(calleeFrame, "parent", .integer(0), function))
@@ -799,7 +825,7 @@ enum SwiftSourceAsync {
                 statements.append(
                   assignField(
                     calleeFrame, "v_\(parameter.name)",
-                    rewriteExpression(argument.value, locals: localNames, frameVar: frame),
+                    rewriteExpression(argument.value, locals: localNames, frameVar: frame, classLocals: classLocalNames),
                     function))
               }
             }
@@ -818,8 +844,12 @@ enum SwiftSourceAsync {
             let calleeSlot = slot
             let safeCallee = sanitize(call.callee)
             let calleeFrame = "asyncFrame_\(safeCallee)_\(calleeSlot)"
-            actionGuards.append(
-              .binary("==", field(calleeFrame, "state"), .integer(0)))
+            if clearedFrameName == calleeFrame {
+              clearedFrameName = nil
+            } else {
+              actionGuards.append(
+                .binary("==", field(calleeFrame, "state"), .integer(0)))
+            }
             statements.append(assignField(calleeFrame, "state", .integer(1), function))
             statements.append(
               assignField(calleeFrame, "pc", asyncInt(calleeEntry), function))
@@ -832,7 +862,7 @@ enum SwiftSourceAsync {
                 statements.append(
                   assignField(
                     calleeFrame, "v_\(parameter.name)",
-                    rewriteExpression(argument.value, locals: localNames, frameVar: frame),
+                    rewriteExpression(argument.value, locals: localNames, frameVar: frame, classLocals: classLocalNames),
                     function))
               }
             }
@@ -892,7 +922,9 @@ enum SwiftSourceAsync {
           }
           resumeBody.append(assignField(calleeFrame, "state", .integer(0), function))
           resumeBody.append(assignField(calleeFrame, "parent", .integer(0), function))
+          clearedFrameName = calleeFrame
           resumeBody.append(contentsOf: try emitPath(nextBlock, []))
+          clearedFrameName = nil
           var thrownBody: [SwiftSourceStatement] = [
             assignField(calleeFrame, "state", .integer(0), function),
             assignField(calleeFrame, "parent", .integer(0), function),
@@ -931,7 +963,9 @@ enum SwiftSourceAsync {
           }
           waitBody.append(assignField(calleeFrame, "state", .integer(0), function))
           waitBody.append(assignField(calleeFrame, "parent", .integer(0), function))
+          clearedFrameName = calleeFrame
           waitBody.append(contentsOf: try emitPath(nextBlock, []))
+          clearedFrameName = nil
           let guards: [SwiftSourceExpr] = [
             .binary("==", field(calleeFrame, "state"), .integer(2))
           ] + actionGuards
@@ -1001,85 +1035,87 @@ enum SwiftSourceAsync {
   }
 
   private static func rewriteExpression(
-    _ expression: SwiftSourceExpr, locals: Set<String>, frameVar: String
+    _ expression: SwiftSourceExpr, locals: Set<String>, frameVar: String,
+    classLocals: Set<String> = []
   ) -> SwiftSourceExpr {
     switch expression {
     case .variable(let name):
       if locals.contains(name) {
-        return .member(.variable(frameVar), "v_\(name)")
+        let field = SwiftSourceExpr.member(.variable(frameVar), "v_\(name)")
+        return classLocals.contains(name) ? .forceUnwrap(field) : field
       }
       return expression
     case .integer, .boolean, .string, .enumCase, .nilLiteral, .modelValue:
       return expression
     case .awaitExpression(let value):
-      return rewriteExpression(value, locals: locals, frameVar: frameVar)
+      return rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals)
     case .not(let value):
-      return .not(rewriteExpression(value, locals: locals, frameVar: frameVar))
+      return .not(rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .negate(let value):
-      return .negate(rewriteExpression(value, locals: locals, frameVar: frameVar))
+      return .negate(rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .binary(let operation, let lhs, let rhs):
       return .binary(
-        operation, rewriteExpression(lhs, locals: locals, frameVar: frameVar),
-        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+        operation, rewriteExpression(lhs, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .choose(let condition, let then, let otherwise):
       return .choose(
-        rewriteExpression(condition, locals: locals, frameVar: frameVar),
-        rewriteExpression(then, locals: locals, frameVar: frameVar),
-        rewriteExpression(otherwise, locals: locals, frameVar: frameVar))
+        rewriteExpression(condition, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(then, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(otherwise, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .call(let name, let arguments):
       return .call(
         name,
         arguments.map {
           SwiftSourceCallArgument(
             label: $0.label,
-            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         })
     case .member(let base, let field):
       return .member(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), field)
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), field)
     case .enumCaseValue(let enumName, let caseName, let arguments):
       return .enumCaseValue(
         enumName, caseName,
         arguments.map {
           SwiftSourceCallArgument(
             label: $0.label,
-            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         })
     case .enumTag(let base):
-      return .enumTag(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .enumTag(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .enumPayload(let base, let caseName, let field):
       return .enumPayload(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), caseName, field)
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), caseName, field)
     case .tuple(let elements):
-      return .tuple(elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+      return .tuple(elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar, classLocals: classLocals) })
     case .record(let fields):
       return .record(
         fields.map {
           SwiftSourceRecordField(
             name: $0.name,
-            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         })
     case .update(let base, let path, let value):
       return .update(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), path,
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), path,
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .mapUpdate(let base, let key, let path, let value):
       return .mapUpdate(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(key, locals: locals, frameVar: frameVar), path,
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(key, locals: locals, frameVar: frameVar, classLocals: classLocals), path,
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .mapAdd(let base, let key, let value):
       return .mapAdd(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(key, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(key, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .methodCall(let base, let method, let arguments):
       return .methodCall(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), method,
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), method,
         arguments.map {
           SwiftSourceCallArgument(
             label: $0.label,
-            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         })
     case .closure(let parameters, let body):
       return .closure(
@@ -1090,166 +1126,167 @@ enum SwiftSourceAsync {
       let body):
       return .collectionClosure(
         operation: operation,
-        base: rewriteExpression(base, locals: locals, frameVar: frameVar),
-        initial: initial.map { rewriteExpression($0, locals: locals, frameVar: frameVar) },
+        base: rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        initial: initial.map { rewriteExpression($0, locals: locals, frameVar: frameVar, classLocals: classLocals) },
         kind: kind, parameters: parameters,
         body: rewriteExpression(
           body, locals: locals.subtracting(parameters), frameVar: frameVar))
     case .subscriptAccess(let base, let index):
       return .subscriptAccess(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(index, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(index, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .dictionaryRead(let base, let key):
       return .dictionaryRead(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(key, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(key, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .forceUnwrap(let value):
-      return .forceUnwrap(rewriteExpression(value, locals: locals, frameVar: frameVar))
+      return .forceUnwrap(rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .collectionLiteral(let elements):
       return .collectionLiteral(
-        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar, classLocals: classLocals) })
     case .dictionaryLiteral(let entries):
       return .dictionaryLiteral(
         entries.map {
           SwiftSourceDictionaryEntry(
-            key: rewriteExpression($0.key, locals: locals, frameVar: frameVar),
-            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            key: rewriteExpression($0.key, locals: locals, frameVar: frameVar, classLocals: classLocals),
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         })
     case .arrayLiteral(let elements):
       return .arrayLiteral(
-        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar, classLocals: classLocals) })
     case .setLiteral(let elements):
       return .setLiteral(
-        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar, classLocals: classLocals) })
     case .dictionaryValueLiteral(let entries):
       return .dictionaryValueLiteral(
         entries.map {
           SwiftSourceDictionaryEntry(
-            key: rewriteExpression($0.key, locals: locals, frameVar: frameVar),
-            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            key: rewriteExpression($0.key, locals: locals, frameVar: frameVar, classLocals: classLocals),
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         })
     case .collectionCount(let base, let kind):
       return .collectionCount(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), kind)
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), kind)
     case .collectionIsEmpty(let base, let kind):
       return .collectionIsEmpty(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), kind)
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), kind)
     case .arrayAppend(let base, let value):
       return .arrayAppend(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayConcat(let base, let value):
       return .arrayConcat(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayInsertAt(let base, let index, let value):
       return .arrayInsertAt(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(index, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(index, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayRemoveAt(let base, let index):
       return .arrayRemoveAt(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(index, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(index, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayHead(let base):
-      return .arrayHead(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .arrayHead(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayTail(let base):
-      return .arrayTail(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .arrayTail(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayLast(let base):
-      return .arrayLast(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .arrayLast(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayDropLast(let base):
-      return .arrayDropLast(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .arrayDropLast(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayUpdate(let base, let index, let value):
       return .arrayUpdate(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(index, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(index, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .dictionaryUpdate(let base, let key, let value):
       return .dictionaryUpdate(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(key, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(key, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .dictionaryKeys(let base):
-      return .dictionaryKeys(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .dictionaryKeys(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .dictionaryValues(let base):
-      return .dictionaryValues(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .dictionaryValues(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setInsert(let base, let value):
       return .setInsert(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setRemove(let base, let value):
       return .setRemove(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arrayContains(let base, let value):
       return .arrayContains(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setContains(let base, let value):
       return .setContains(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setConversion(let base, let kind):
       return .setConversion(
-        rewriteExpression(base, locals: locals, frameVar: frameVar), kind)
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals), kind)
     case .stringLength(let base):
-      return .stringLength(rewriteExpression(base, locals: locals, frameVar: frameVar))
+      return .stringLength(rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .stringHasPrefix(let base, let value):
       return .stringHasPrefix(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .stringHasSuffix(let base, let value):
       return .stringHasSuffix(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .stringConcat(let base, let value):
       return .stringConcat(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(value, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setUnion(let lhs, let rhs):
       return .setUnion(
-        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
-        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setIntersection(let lhs, let rhs):
       return .setIntersection(
-        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
-        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setSubtracting(let lhs, let rhs):
       return .setSubtracting(
-        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
-        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .setSubset(let lhs, let rhs):
       return .setSubset(
-        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
-        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arraySlice(let base, let lower, let upper, let inclusive):
       return .arraySlice(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(lower, locals: locals, frameVar: frameVar),
-        rewriteExpression(upper, locals: locals, frameVar: frameVar), inclusive)
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(lower, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(upper, locals: locals, frameVar: frameVar, classLocals: classLocals), inclusive)
     case .arrayPrefix(let base, let length):
       return .arrayPrefix(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(length, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .arraySuffix(let base, let length):
       return .arraySuffix(
-        rewriteExpression(base, locals: locals, frameVar: frameVar),
-        rewriteExpression(length, locals: locals, frameVar: frameVar))
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
     }
   }
 
   private static func rewriteStatements(
-    _ statements: [SwiftSourceStatement], locals: Set<String>, frameVar: String
+    _ statements: [SwiftSourceStatement], locals: Set<String>, frameVar: String,
+    classLocals: Set<String> = []
   ) -> [SwiftSourceStatement] {
     statements.map { statement in
       switch statement {
       case .bind(let name, _, let value, let line, let column):
         return .assignPath(
           base: frameVar, path: ["v_\(name)"], operator: "=",
-          value: rewriteExpression(value, locals: locals, frameVar: frameVar), line: line,
+          value: rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals), line: line,
           column: column)
       case .assign(let name, let operation, let value, let line, let column):
-        let rewritten = rewriteExpression(value, locals: locals, frameVar: frameVar)
+        let rewritten = rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals)
         if locals.contains(name) {
           return .assignPath(
             base: frameVar, path: ["v_\(name)"], operator: operation, value: rewritten,
@@ -1258,7 +1295,7 @@ enum SwiftSourceAsync {
         return .assign(
           name: name, operator: operation, value: rewritten, line: line, column: column)
       case .assignPath(let base, let path, let operation, let value, let line, let column):
-        let rewritten = rewriteExpression(value, locals: locals, frameVar: frameVar)
+        let rewritten = rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals)
         if locals.contains(base) {
           return .assignPath(
             base: frameVar, path: ["v_\(base)"] + path, operator: operation, value: rewritten,
@@ -1270,7 +1307,7 @@ enum SwiftSourceAsync {
       case .methodStatement(let base, let method, let arguments, let line, let column):
         let args = arguments.map {
           SwiftSourceCallArgument(
-            label: $0.label, value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            label: $0.label, value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         }
         if locals.contains(base) {
           return .fieldMethodStatement(
@@ -1283,7 +1320,7 @@ enum SwiftSourceAsync {
         let column):
         let args = arguments.map {
           SwiftSourceCallArgument(
-            label: $0.label, value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+            label: $0.label, value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
         }
         if locals.contains(base) {
           return .fieldMethodStatement(
@@ -1298,22 +1335,22 @@ enum SwiftSourceAsync {
           arguments.map {
             SwiftSourceCallArgument(
               label: $0.label,
-              value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+              value: rewriteExpression($0.value, locals: locals, frameVar: frameVar, classLocals: classLocals))
           }, line: line, column: column)
       case .assignSubscript(let base, let index, let operation, let value, let line, let column):
         return .assignSubscript(
           base: base,
-          index: rewriteExpression(index, locals: locals, frameVar: frameVar),
+          index: rewriteExpression(index, locals: locals, frameVar: frameVar, classLocals: classLocals),
           operator: operation,
-          value: rewriteExpression(value, locals: locals, frameVar: frameVar), line: line,
+          value: rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals), line: line,
           column: column)
       case .fieldSubscriptStatement(let base, let path, let index, let operation, let value,
         let line, let column):
         return .fieldSubscriptStatement(
           base: base, path: path,
-          index: rewriteExpression(index, locals: locals, frameVar: frameVar),
+          index: rewriteExpression(index, locals: locals, frameVar: frameVar, classLocals: classLocals),
           operator: operation,
-          value: rewriteExpression(value, locals: locals, frameVar: frameVar), line: line,
+          value: rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals), line: line,
           column: column)
       default:
         return statement

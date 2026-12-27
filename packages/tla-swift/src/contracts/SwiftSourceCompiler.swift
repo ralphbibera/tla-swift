@@ -2853,6 +2853,25 @@ public enum SwiftSourceCompiler {
           }
           return current
         }
+        if operation == "=", case .optional(.named(let className)) = targetType,
+          let constructorClass = classConstructorName(value, in: environment),
+          constructorClass == className
+        {
+          let instance = try allocateClassInstance(
+            className, environment: &environment, line: line, column: column)
+          if stateBase, let updated = updatedPathExpression(
+            environment.state[base]!, baseType, path, instance)
+          {
+            environment.state[base] = updated
+            continue
+          }
+          if !stateBase, let updated = updatedPathExpression(
+            environment.locals[base]!, baseType, path, instance)
+          {
+            environment.locals[base] = updated
+            continue
+          }
+        }
         var heapClassName: String?
         var heapPrefix: [String] = []
         var heapSuffix: [String] = []
@@ -2864,6 +2883,7 @@ public enum SwiftSourceCompiler {
         } else {
           var scanType = baseType
           for (index, segment) in path.enumerated() {
+            while case .optional(let inner) = scanType { scanType = inner }
             if case .named(let typeName) = scanType,
               environment.referenceClasses.contains(typeName)
             {

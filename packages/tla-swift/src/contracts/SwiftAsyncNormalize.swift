@@ -7,10 +7,25 @@ enum SwiftAsyncNormalize {
     var functions: [SwiftSourceFunction] = []
     var needsYield = false
     var needsSleep = false
+    var needsContract = false
     for function in program.functions {
       if function.isAsync {
-        let rewriter = Rewriter(program: program)
-        let body = rewriter.normalizeStatements(function.body)
+        let rewriter = Rewriter(program: program, function: function)
+        var body = rewriter.normalizeStatements(function.body)
+        if let requires = rewriter.requiresExpression {
+          body = [
+            .branch(
+              condition: requires, then: body,
+              otherwise: [
+                .assign(
+                  name: "TlaSwiftAsyncContractFailed", operator: "=", value: .boolean(true),
+                  line: function.line, column: function.column)
+              ], line: function.line, column: function.column)
+          ]
+        }
+        if rewriter.ensuresExpression != nil || rewriter.requiresExpression != nil {
+          needsContract = true
+        }
         needsYield = needsYield || rewriter.usedYield
         needsSleep = needsSleep || rewriter.usedSleep
         functions.append(
@@ -44,8 +59,22 @@ enum SwiftAsyncNormalize {
           body: [.returnExpression(.integer(0), line: 1, column: 1)], tag: nil,
           isPrivate: true, line: 1, column: 1, isAsync: true))
     }
+    var variables = program.variables
+    if needsContract {
+      variables.append(
+        SwiftSourceStateVariable(
+          name: "TlaSwiftAsyncContractFailed", isMutable: true, declaredType: .bool,
+          initial: .boolean(false), line: 1, column: 1))
+      functions.append(
+        SwiftSourceFunction(
+          name: "TlaSwiftAsyncContract", genericParameters: [], genericConstraints: [:],
+          parameters: [], returnType: .bool,
+          body: [.returnExpression(.not(.variable("TlaSwiftAsyncContractFailed")), line: 1, column: 1)],
+          tag: SwiftSourceTag(name: "always", comment: "", line: 1, column: 1), isPrivate: false,
+          line: 1, column: 1))
+    }
     return SwiftSourceProgram(
-      variables: program.variables, functions: functions, enums: program.enums,
+      variables: variables, functions: functions, enums: program.enums,
       structs: program.structs, classes: program.classes, protocols: program.protocols,
       extensions: program.extensions)
   }
@@ -60,8 +89,69 @@ private final class Rewriter {
   var awaitedLets = Set<String>()
   var ownerPrefix: String? = nil
 
-  init(program: SwiftSourceProgram) {
+  var ensuresExpression: SwiftSourceExpr?
+  var requiresExpression: SwiftSourceExpr?
+
+  init(program: SwiftSourceProgram, function: SwiftSourceFunction) {
     self.program = program
+    guard let tag = function.tag, tag.name == "ensures" || tag.name == "requires" else {
+      return
+    }
+    let check = Self.contractExpression(tag.comment, function: function)
+    if tag.name == "ensures" {
+      ensuresExpression = check
+    } else {
+      requiresExpression = check
+    }
+  }
+
+  private static func contractExpression(
+    _ text: String, function: SwiftSourceFunction
+  ) -> SwiftSourceExpr? {
+    let resultType = function.returnType?.name ?? "Int"
+    var parameters = ["_ result: \(resultType)"]
+    for parameter in function.parameters {
+      parameters.append("_ \(parameter.name): \(parameter.type.name)")
+    }
+    let source = "func __check(\(parameters.joined(separator: ", "))) -> Bool { return \(text) }\n"
+    guard let program = try? SwiftSourceParser.parse(source),
+      let check = program.functions.first(where: { $0.name == "__check" }),
+      check.body.count == 1,
+      case .returnExpression(let expression, _, _) = check.body[0]
+    else { return nil }
+    return expression
+  }
+
+  private func replaceResult(_ expression: SwiftSourceExpr, with name: String) -> SwiftSourceExpr {
+    switch expression {
+    case .variable("result"):
+      return .variable(name)
+    case .not(let v):
+      return .not(replaceResult(v, with: name))
+    case .negate(let v):
+      return .negate(replaceResult(v, with: name))
+    case .binary(let op, let lhs, let rhs):
+      return .binary(
+        op, replaceResult(lhs, with: name), replaceResult(rhs, with: name))
+    case .call(let callee, let args):
+      return .call(
+        callee,
+        args.map {
+          SwiftSourceCallArgument(
+            label: $0.label, value: replaceResult($0.value, with: name))
+        })
+    case .methodCall(let base, let method, let args):
+      return .methodCall(
+        replaceResult(base, with: name), method,
+        args.map {
+          SwiftSourceCallArgument(
+            label: $0.label, value: replaceResult($0.value, with: name))
+        })
+    case .member(let base, let field):
+      return .member(replaceResult(base, with: name), field)
+    default:
+      return expression
+    }
   }
 
   func temp() -> String {
@@ -466,6 +556,22 @@ private final class Rewriter {
     case .returnExpression(let value, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(value, line: line, column: column, prefix: &prefix)
+      if let ensures = ensuresExpression {
+        let result = temp()
+        prefix.append(
+          .bind(
+            name: result, declaredType: nil, value: simple, line: line, column: column))
+        let condition = replaceResult(ensures, with: result)
+        prefix.append(
+          .branch(
+            condition: condition, then: [],
+            otherwise: [
+              .assign(
+                name: "TlaSwiftAsyncContractFailed", operator: "=", value: .boolean(true),
+                line: line, column: column)
+            ], line: line, column: column))
+        return prefix + [.returnExpression(.variable(result), line: line, column: column)]
+      }
       return prefix + [.returnExpression(simple, line: line, column: column)]
     case .throwStatement(let value, let line, let column):
       var prefix: [SwiftSourceStatement] = []

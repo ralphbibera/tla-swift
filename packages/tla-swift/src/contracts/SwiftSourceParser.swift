@@ -1548,7 +1548,7 @@ struct SwiftSourceParser {
           "@\(tag.name) applies only to an action function", line: tag.line, column: tag.column)
       }
       return tag
-    case "view", "refines":
+    case "view", "refines", "ensures", "requires":
       return tag
     default:
       if tag.name == "symmetric" {
