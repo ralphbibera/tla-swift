@@ -28,7 +28,7 @@ struct SwiftSourceToken: Equatable {
 
 struct SwiftSourceLexer {
   private static let multiSymbols = [
-    "-=", "+=", "*=", "/=", "%=", "->", "==", "!=", "<=", ">=", "&&", "||", "...", "..<",
+    "??", "-=", "+=", "*=", "/=", "%=", "->", "==", "!=", "<=", ">=", "&&", "||", "...", "..<",
   ]
   private static let singleSymbols = Set("{ } ( ) [ ] : , . ; = < > + - * / % ! ?")
 

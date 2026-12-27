@@ -29,13 +29,21 @@ private indirect enum SameValue: Equatable {
   case string(String)
   case array([SameValue])
   case record([String: SameValue])
+  case tuple([SameValue])
+  case dictionary([String: SameValue])
+  case none
   case void
 }
 
 private struct SameTrap: Error {}
 
+private struct SameThrown: Error {
+  let value: SameValue
+}
+
 private enum SameOutcome: Equatable {
   case value(SameValue)
+  case throwValue(SameValue)
   case trap
 }
 
@@ -46,6 +54,9 @@ private indirect enum SameFunctionKind: Equatable {
   case enumType(String, [String])
   case array(SameFunctionKind)
   case record([String: SameFunctionKind])
+  case optional(SameFunctionKind)
+  case tuple([SameFunctionKind])
+  case dictionary(SameFunctionKind, SameFunctionKind)
 }
 
 private enum SameResult {
@@ -112,6 +123,7 @@ public enum SameCommand {
   private static func describe(_ outcome: SameOutcome) -> String {
     switch outcome {
     case .value(let value): return "returns \(format(value))"
+    case .throwValue(let value): return "throws \(format(value))"
     case .trap: return "traps"
     }
   }
@@ -229,6 +241,8 @@ public enum SameCommand {
           switch value {
           case .int(let number): return .int(number)
           case .bool(let flag): return .bool(flag)
+          case .string(let text): return .string(text)
+          case .none: return .none
           }
         }
         let leftOutcome = try evaluateFunction(
@@ -404,6 +418,10 @@ public enum SameCommand {
     switch type {
     case .bool: return true
     case .int, .string: return false
+    case .optional(let inner):
+      return isCompleteType(inner, program: program)
+    case .tuple(let elements):
+      return elements.allSatisfy { isCompleteType($0, program: program) }
     case .named(let name):
       if program.enums.contains(where: { $0.name == name }) { return true }
       if let declaration = program.structs.first(where: { $0.name == name }) {
@@ -425,6 +443,16 @@ public enum SameCommand {
     case .array(let element):
       return .array(
         try parameterKind(element, program: program, role: "an array element"))
+    case .optional(let inner):
+      return .optional(
+        try parameterKind(inner, program: program, role: "an optional value"))
+    case .tuple(let elements):
+      return .tuple(
+        try elements.map { try parameterKind($0, program: program, role: "a tuple element") })
+    case .dictionary(let key, let value):
+      return .dictionary(
+        try parameterKind(key, program: program, role: "a dictionary key"),
+        try parameterKind(value, program: program, role: "a dictionary value"))
     case .named(let name):
       if let integerType = sameIntegerType(for: type) { return .int(integerType) }
       if let declaration = program.enums.first(where: { $0.name == name }) {
@@ -451,7 +479,11 @@ public enum SameCommand {
     func collect(_ type: SwiftSourceType) {
       if let integerType = sameIntegerType(for: type) { types.insert(integerType) }
       switch type {
-      case .array(let element): collect(element)
+      case .array(let element), .optional(let element): collect(element)
+      case .tuple(let elements): for element in elements { collect(element) }
+      case .dictionary(let key, let value):
+        collect(key)
+        collect(value)
       default: break
       }
     }
@@ -558,6 +590,28 @@ public enum SameCommand {
         }
       }
       return records.map { .record($0) }
+    case .optional(let inner):
+      var values: [SameValue] = [.none]
+      values.append(contentsOf: domainValues(for: inner, integerLiterals: integerLiterals))
+      return values
+    case .tuple(let elements):
+      var tuples: [[SameValue]] = [[]]
+      for element in elements {
+        let values = domainValues(for: element, integerLiterals: integerLiterals)
+        tuples = tuples.flatMap { prefix in values.map { prefix + [$0] } }
+      }
+      return tuples.map { .tuple($0) }
+    case .dictionary(let keyKind, let valueKind):
+      let keys = domainValues(for: keyKind, integerLiterals: integerLiterals)
+      let values = domainValues(for: valueKind, integerLiterals: integerLiterals)
+      var samples: [[String: SameValue]] = [[:]]
+      if let firstKey = keys.first, let firstValue = values.first {
+        samples.append([format(firstKey): firstValue])
+      }
+      if keys.count >= 2, values.count >= 2 {
+        samples.append([format(keys[0]): values[0], format(keys[1]): values[1]])
+      }
+      return samples.map { .dictionary($0) }
     }
   }
 
@@ -575,6 +629,8 @@ public enum SameCommand {
       return .value(
         try evaluator.execute(
           function.body, environment: &mutableEnvironment, stack: [function.name]))
+    } catch let thrown as SameThrown {
+      return .throwValue(thrown.value)
     } catch is SameTrap {
       return .trap
     }
@@ -589,6 +645,12 @@ public enum SameCommand {
     case .record(let fields):
       return "(" + fields.keys.sorted().map { "\($0): \(format(fields[$0]!))" }.joined(
         separator: ", ") + ")"
+    case .tuple(let elements):
+      return "(" + elements.map(format).joined(separator: ", ") + ")"
+    case .dictionary(let entries):
+      return "[" + entries.keys.sorted().map { "\($0): \(format(entries[$0]!))" }.joined(
+        separator: ", ") + "]"
+    case .none: return "nil"
     case .void: return "undefined"
     }
   }
@@ -681,20 +743,26 @@ private struct SameValidator {
         throw CannotTell("it doesn't model the method call \(method)")
       case .fieldMethodStatement:
         throw CannotTell("it doesn't model a method call on a field")
-      case .throwStatement:
-        throw CannotTell("it doesn't model a throw")
-      case .tryCatch:
-        throw CannotTell("it doesn't model try/catch")
+      case .throwStatement(let value, _, _):
+        try validateExpression(value, variables: variables, program: program, stack: stack)
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        try validateStatements(tryBody, variables: variables, program: program, stack: stack)
+        try validateStatements(catchBody, variables: variables, program: program, stack: stack)
       case .branch(let condition, let then, let otherwise, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
         try validateStatements(then, variables: variables, program: program, stack: stack)
         try validateStatements(otherwise, variables: variables, program: program, stack: stack)
-      case .optionalBranch:
-        throw CannotTell("it doesn't model optional binding")
+      case .optionalBranch(let name, let value, let then, let otherwise, _, _):
+        try validateExpression(value, variables: variables, program: program, stack: stack)
+        var inner = variables
+        inner.insert(name)
+        try validateStatements(then, variables: inner, program: program, stack: stack)
+        try validateStatements(otherwise, variables: variables, program: program, stack: stack)
       case .guardCondition(let condition, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
-      case .guardOptionalBind:
-        throw CannotTell("it doesn't model optional binding")
+      case .guardOptionalBind(let name, let value, _, _):
+        try validateExpression(value, variables: variables, program: program, stack: stack)
+        variables.insert(name)
       case .switchStatement(let value, let cases, _, _):
         try validateExpression(value, variables: variables, program: program, stack: stack)
         for entry in cases {
@@ -733,8 +801,20 @@ private struct SameValidator {
     stack: [String]
   ) throws {
     switch expression {
-    case .integer, .boolean, .string:
+    case .integer, .boolean, .string, .nilLiteral:
       return
+    case .closure(let parameters, let body):
+      var inner = variables
+      inner.formUnion(parameters)
+      try validateExpression(body, variables: inner, program: program, stack: stack)
+    case .collectionClosure(_, let base, let initial, _, let parameters, let body):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      if let initial {
+        try validateExpression(initial, variables: variables, program: program, stack: stack)
+      }
+      var inner = variables
+      inner.formUnion(parameters)
+      try validateExpression(body, variables: inner, program: program, stack: stack)
     case .variable(let name):
       guard variables.contains(name) else {
         throw CannotTell("it doesn't model the variable \(name), which is not a parameter or local")
@@ -776,21 +856,25 @@ private struct SameValidator {
       try validateExpression(base, variables: variables, program: program, stack: stack)
     case .enumCase:
       return
-    case .tuple:
-      throw CannotTell("it doesn't model tuples")
+    case .tuple(let elements):
+      for element in elements {
+        try validateExpression(element, variables: variables, program: program, stack: stack)
+      }
     case .record(let fields):
       for field in fields {
         try validateExpression(field.value, variables: variables, program: program, stack: stack)
       }
-    case .nilLiteral:
-      throw CannotTell("it doesn't model nil")
     case .modelValue:
       throw CannotTell("it doesn't model model values")
     case .update(let base, _, let value):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(value, variables: variables, program: program, stack: stack)
     case .methodCall(let base, let name, let arguments):
-      if name == "contains" || name == "dropFirst" || name == "dropLast" {
+      let supported: Set<String> = [
+        "contains", "dropFirst", "dropLast", "map", "filter", "reduce", "allSatisfy",
+        "updateValue", "keys", "values",
+      ]
+      if supported.contains(name) {
         try validateExpression(base, variables: variables, program: program, stack: stack)
         for argument in arguments {
           try validateExpression(argument.value, variables: variables, program: program, stack: stack)
@@ -799,9 +883,9 @@ private struct SameValidator {
       }
       throw CannotTell("it doesn't model the method call \(name)")
     case .closure:
-      throw CannotTell("it doesn't model closures")
+      return
     case .collectionClosure:
-      throw CannotTell("it doesn't model closure methods")
+      return
     case .subscriptAccess(let base, let index):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
@@ -809,12 +893,13 @@ private struct SameValidator {
       for element in elements {
         try validateExpression(element, variables: variables, program: program, stack: stack)
       }
-    case .dictionaryLiteral:
-      throw CannotTell("it doesn't model dictionary literals")
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      for entry in entries {
+        try validateExpression(entry.key, variables: variables, program: program, stack: stack)
+        try validateExpression(entry.value, variables: variables, program: program, stack: stack)
+      }
     case .setLiteral:
       throw CannotTell("it doesn't model set literals")
-    case .dictionaryValueLiteral:
-      throw CannotTell("it doesn't model dictionary literals")
     case .collectionCount(let base, _), .collectionIsEmpty(let base, _),
       .arrayHead(let base), .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base):
       try validateExpression(base, variables: variables, program: program, stack: stack)
@@ -825,7 +910,11 @@ private struct SameValidator {
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
       try validateExpression(value, variables: variables, program: program, stack: stack)
-    case .dictionaryUpdate, .setInsert, .setRemove, .setContains:
+    case .dictionaryUpdate(let base, let key, let value):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(key, variables: variables, program: program, stack: stack)
+      try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
     }
   }
@@ -860,14 +949,23 @@ private struct SameEvaluator {
         guard let oldBase = environment[base] else {
           throw CannotTell("it doesn't model assigning to the variable \(base)")
         }
-        let position = try arrayIndex(
-          try evaluate(index, environment: environment, stack: stack))
         let new = try evaluate(value, environment: environment, stack: stack)
-        guard case .array(var elements) = oldBase, elements.indices.contains(position) else {
-          throw SameTrap()
+        switch oldBase {
+        case .array(var elements):
+          let position = try arrayIndex(
+            try evaluate(index, environment: environment, stack: stack))
+          guard elements.indices.contains(position) else { throw SameTrap() }
+          elements[position] = try assign(operation, old: elements[position], new: new)
+          environment[base] = .array(elements)
+        case .dictionary(var entries):
+          let key = try dictionaryKey(
+            try evaluate(index, environment: environment, stack: stack))
+          let old = entries[key] ?? .none
+          entries[key] = try assign(operation, old: old, new: new)
+          environment[base] = .dictionary(entries)
+        default:
+          throw CannotTell("it doesn't model subscript assignment on this value")
         }
-        elements[position] = try assign(operation, old: elements[position], new: new)
-        environment[base] = .array(elements)
       case .branch(let condition, let then, let otherwise, _, _):
         let test = try evaluate(condition, environment: environment, stack: stack)
         guard case .bool(let branch) = test else {
@@ -883,6 +981,36 @@ private struct SameEvaluator {
           throw CannotTell("it doesn't model a condition that is not a Bool")
         }
         if !passed { return .void }
+      case .guardOptionalBind(let name, let value, _, _):
+        let bound = try evaluate(value, environment: environment, stack: stack)
+        guard case .none = bound else {
+          environment[name] = bound
+          continue
+        }
+        return .void
+      case .optionalBranch(let name, let value, let then, let otherwise, _, _):
+        let bound = try evaluate(value, environment: environment, stack: stack)
+        if case .none = bound {
+          let result = try execute(otherwise, environment: &environment, stack: stack)
+          if case .void = result { continue }
+          return result
+        }
+        environment[name] = bound
+        let result = try execute(then, environment: &environment, stack: stack)
+        if case .void = result { continue }
+        return result
+      case .throwStatement(let value, _, _):
+        throw SameThrown(value: try evaluate(value, environment: environment, stack: stack))
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        do {
+          let result = try execute(tryBody, environment: &environment, stack: stack)
+          if case .void = result { continue }
+          return result
+        } catch is SameThrown {
+          let result = try execute(catchBody, environment: &environment, stack: stack)
+          if case .void = result { continue }
+          return result
+        }
       case .switchStatement(let value, let cases, _, _):
         let subject = try evaluate(value, environment: environment, stack: stack)
         var matched = false
@@ -979,8 +1107,7 @@ private struct SameEvaluator {
         }
         var callEnvironment = given
         _ = try execute(target.body, environment: &callEnvironment, stack: stack + [name])
-      case .methodStatement, .fieldMethodStatement, .optionalBranch, .guardOptionalBind,
-        .throwStatement, .tryCatch:
+      case .methodStatement, .fieldMethodStatement:
         throw CannotTell("it doesn't model this statement")
       }
     }
@@ -990,6 +1117,11 @@ private struct SameEvaluator {
   private func assign(_ operation: String, old: SameValue, new: SameValue) throws -> SameValue {
     if operation == "=" { return new }
     let symbol = String(operation.dropLast())
+    if symbol == "+" {
+      if case .string(let left) = old, case .string(let right) = new {
+        return .string(left + right)
+      }
+    }
     if let result = try arithmetic(symbol, old, new) { return result }
     throw CannotTell("it doesn't model the assignment \(operation) on these types")
   }
@@ -1133,13 +1265,26 @@ private struct SameEvaluator {
         if name == "count" { return .int(.signed(Int64(elements.count))) }
         if name == "isEmpty" { return .bool(elements.isEmpty) }
         throw CannotTell("it doesn't model the member access \(name)")
+      case .dictionary(let entries):
+        if name == "count" { return .int(.signed(Int64(entries.count))) }
+        if name == "isEmpty" { return .bool(entries.isEmpty) }
+        if name == "keys" {
+          return .array(entries.keys.sorted().map { decodeDictionaryKey($0) })
+        }
+        if name == "values" {
+          return .array(entries.keys.sorted().compactMap { entries[$0] })
+        }
+        throw CannotTell("it doesn't model the member access \(name)")
+      case .tuple(let elements):
+        if let index = Int(name), elements.indices.contains(index) { return elements[index] }
+        throw CannotTell("it doesn't model the member access \(name)")
       default:
         throw CannotTell("it doesn't model the member access \(name)")
       }
     case .enumCase(_, let name):
       return .string(name)
-    case .tuple:
-      throw CannotTell("it doesn't model tuples")
+    case .tuple(let elements):
+      return .tuple(try elements.map { try evaluate($0, environment: environment, stack: stack) })
     case .record(let fields):
       var values: [String: SameValue] = [:]
       for field in fields {
@@ -1147,13 +1292,26 @@ private struct SameEvaluator {
       }
       return .record(values)
     case .nilLiteral:
-      throw CannotTell("it doesn't model nil")
+      return .none
     case .modelValue:
       throw CannotTell("it doesn't model model values")
     case .update(let base, let path, let value):
       let old = try evaluate(base, environment: environment, stack: stack)
       let updated = try evaluate(value, environment: environment, stack: stack)
+      if case .tuple(let elements) = old, path.count == 1, let index = Int(path[0]),
+        elements.indices.contains(index)
+      {
+        var changed = elements
+        changed[index] = updated
+        return .tuple(changed)
+      }
       return try replacingPath(old, path: path, with: updated)
+    case .closure:
+      throw CannotTell("it doesn't model using a closure as a value")
+    case .collectionClosure(let operation, let base, let initial, _, let parameters, let body):
+      return try evaluateCollectionClosure(
+        operation, base: base, initial: initial, parameters: parameters, body: body,
+        environment: environment, stack: stack)
     case .methodCall(let base, let name, let arguments):
       let receiver = try evaluate(base, environment: environment, stack: stack)
       if case .array(let elements) = receiver {
@@ -1161,9 +1319,72 @@ private struct SameEvaluator {
           guard arguments.count == 1 else {
             throw CannotTell("it doesn't model the method call contains")
           }
+          if case .closure = arguments[0].value {
+            var found = false
+            for element in elements {
+              guard case .bool(let result) = try evaluateClosure(
+                arguments[0].value, arguments: [element], environment: environment,
+                stack: stack)
+              else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+              if result { found = true; break }
+            }
+            return .bool(found)
+          }
           let needle = try evaluate(
             arguments[0].value, environment: environment, stack: stack)
           return .bool(elements.contains(needle))
+        }
+        if name == "allSatisfy" {
+          guard arguments.count == 1 else {
+            throw CannotTell("it doesn't model the method call allSatisfy")
+          }
+          for element in elements {
+            guard case .bool(let passed) = try evaluateClosure(
+              arguments[0].value, arguments: [element], environment: environment,
+              stack: stack)
+            else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+            if !passed { return .bool(false) }
+          }
+          return .bool(true)
+        }
+        if name == "map" {
+          guard arguments.count == 1 else {
+            throw CannotTell("it doesn't model the method call map")
+          }
+          var mapped: [SameValue] = []
+          for element in elements {
+            mapped.append(
+              try evaluateClosure(
+                arguments[0].value, arguments: [element], environment: environment,
+                stack: stack))
+          }
+          return .array(mapped)
+        }
+        if name == "filter" {
+          guard arguments.count == 1 else {
+            throw CannotTell("it doesn't model the method call filter")
+          }
+          var kept: [SameValue] = []
+          for element in elements {
+            guard case .bool(let keep) = try evaluateClosure(
+              arguments[0].value, arguments: [element], environment: environment,
+              stack: stack)
+            else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+            if keep { kept.append(element) }
+          }
+          return .array(kept)
+        }
+        if name == "reduce" {
+          guard arguments.count == 2 else {
+            throw CannotTell("it doesn't model the method call reduce")
+          }
+          var total = try evaluate(arguments[0].value, environment: environment, stack: stack)
+          for element in elements {
+            total = try evaluateClosure(
+              arguments[1].value, arguments: [total, element], environment: environment,
+              stack: stack)
+          }
+          return total
         }
         if name == "dropFirst" {
           return .array(Array(elements.dropFirst()))
@@ -1172,32 +1393,75 @@ private struct SameEvaluator {
           return .array(Array(elements.dropLast()))
         }
       }
+      if case .string(let text) = receiver {
+        if name == "hasPrefix", arguments.count == 1,
+          case .string(let prefix) = try evaluate(
+            arguments[0].value, environment: environment, stack: stack)
+        {
+          return .bool(text.hasPrefix(prefix))
+        }
+        if name == "hasSuffix", arguments.count == 1,
+          case .string(let suffix) = try evaluate(
+            arguments[0].value, environment: environment, stack: stack)
+        {
+          return .bool(text.hasSuffix(suffix))
+        }
+      }
+      if case .dictionary(var entries) = receiver {
+        if name == "updateValue", arguments.count == 2 {
+          let newValue = try evaluate(
+            arguments[0].value, environment: environment, stack: stack)
+          let key = try dictionaryKey(
+            try evaluate(arguments[1].value, environment: environment, stack: stack))
+          let old = entries[key] ?? .none
+          entries[key] = newValue
+          return old
+        }
+        if name == "keys" {
+          return .array(entries.keys.sorted().map { decodeDictionaryKey($0) })
+        }
+        if name == "values" {
+          return .array(entries.keys.sorted().compactMap { entries[$0] })
+        }
+      }
       throw CannotTell("it doesn't model the method call \(name)")
-    case .closure:
-      throw CannotTell("it doesn't model closures")
-    case .collectionClosure:
-      throw CannotTell("it doesn't model closure methods")
     case .subscriptAccess(let base, let index):
       let receiver = try evaluate(base, environment: environment, stack: stack)
-      let position = try arrayIndex(try evaluate(index, environment: environment, stack: stack))
+      let evaluatedIndex = try evaluate(index, environment: environment, stack: stack)
+      if case .dictionary(let entries) = receiver {
+        return entries[try dictionaryKey(evaluatedIndex)] ?? .none
+      }
+      let position = try arrayIndex(evaluatedIndex)
       guard case .array(let elements) = receiver, elements.indices.contains(position) else {
         throw SameTrap()
       }
       return elements[position]
     case .collectionLiteral(let elements), .arrayLiteral(let elements):
       return .array(try elements.map { try evaluate($0, environment: environment, stack: stack) })
-    case .dictionaryLiteral, .setLiteral, .dictionaryValueLiteral:
-      throw CannotTell("it doesn't model collection literals")
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      var values: [String: SameValue] = [:]
+      for entry in entries {
+        let key = try dictionaryKey(
+          try evaluate(entry.key, environment: environment, stack: stack))
+        values[key] = try evaluate(entry.value, environment: environment, stack: stack)
+      }
+      return .dictionary(values)
+    case .setLiteral:
+      throw CannotTell("it doesn't model set literals")
     case .collectionCount(let base, _):
-      guard case .array(let elements) = try evaluate(
-        base, environment: environment, stack: stack)
-      else { throw CannotTell("it doesn't model this collection property") }
-      return .int(.signed(Int64(elements.count)))
+      let value = try evaluate(base, environment: environment, stack: stack)
+      switch value {
+      case .array(let elements): return .int(.signed(Int64(elements.count)))
+      case .dictionary(let entries): return .int(.signed(Int64(entries.count)))
+      default: throw CannotTell("it doesn't model this collection property")
+      }
     case .collectionIsEmpty(let base, _):
-      guard case .array(let elements) = try evaluate(
-        base, environment: environment, stack: stack)
-      else { throw CannotTell("it doesn't model this collection property") }
-      return .bool(elements.isEmpty)
+      let value = try evaluate(base, environment: environment, stack: stack)
+      switch value {
+      case .array(let elements): return .bool(elements.isEmpty)
+      case .dictionary(let entries): return .bool(entries.isEmpty)
+      default: throw CannotTell("it doesn't model this collection property")
+      }
     case .arrayAppend(let base, let value):
       guard case .array(let elements) = try evaluate(
         base, environment: environment, stack: stack)
@@ -1234,8 +1498,122 @@ private struct SameEvaluator {
         base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model membership on this value") }
       return .bool(elements.contains(try evaluate(value, environment: environment, stack: stack)))
-    case .dictionaryUpdate, .setInsert, .setRemove, .setContains:
+    case .dictionaryUpdate(let base, let key, let value):
+      guard case .dictionary(var entries) = try evaluate(
+        base, environment: environment, stack: stack)
+      else { throw CannotTell("it doesn't model updating this value") }
+      entries[try dictionaryKey(try evaluate(key, environment: environment, stack: stack))] =
+        try evaluate(value, environment: environment, stack: stack)
+      return .dictionary(entries)
+    case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
+    }
+  }
+
+  private func evaluateClosure(
+    _ expression: SwiftSourceExpr, arguments: [SameValue], environment: [String: SameValue],
+    stack: [String]
+  ) throws -> SameValue {
+    guard case .closure(let parameters, let body) = expression else {
+      throw CannotTell("it doesn't model this closure form")
+    }
+    guard parameters.count == arguments.count else {
+      throw CannotTell("it doesn't model a closure with this number of parameters")
+    }
+    var inner = environment
+    for (index, parameter) in parameters.enumerated() { inner[parameter] = arguments[index] }
+    return try evaluate(body, environment: inner, stack: stack)
+  }
+
+  private func evaluateCollectionClosure(
+    _ operation: SwiftSourceClosureOperation, base: SwiftSourceExpr,
+    initial: SwiftSourceExpr?, parameters: [String], body: SwiftSourceExpr,
+    environment: [String: SameValue], stack: [String]
+  ) throws -> SameValue {
+    let receiver = try evaluate(base, environment: environment, stack: stack)
+    guard case .array(let elements) = receiver else {
+      throw CannotTell("it doesn't model this closure operation on this value")
+    }
+    switch operation {
+    case .map:
+      var mapped: [SameValue] = []
+      for element in elements {
+        mapped.append(
+          try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack))
+      }
+      return .array(mapped)
+    case .filter:
+      var kept: [SameValue] = []
+      for element in elements {
+        guard case .bool(let keep) = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [element],
+          environment: environment, stack: stack)
+        else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+        if keep { kept.append(element) }
+      }
+      return .array(kept)
+    case .contains:
+      for element in elements {
+        guard case .bool(let found) = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [element],
+          environment: environment, stack: stack)
+        else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+        if found { return .bool(true) }
+      }
+      return .bool(false)
+    case .allSatisfy:
+      for element in elements {
+        guard case .bool(let passed) = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [element],
+          environment: environment, stack: stack)
+        else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+        if !passed { return .bool(false) }
+      }
+      return .bool(true)
+    case .reduce:
+      var total = try initial.map { try evaluate($0, environment: environment, stack: stack) }
+        ?? .int(.signed(0))
+      for element in elements {
+        total = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [total, element],
+          environment: environment, stack: stack)
+      }
+      return total
+    case .first:
+      for element in elements {
+        guard case .bool(let found) = try evaluateClosure(
+          .closure(parameters: parameters, body: body), arguments: [element],
+          environment: environment, stack: stack)
+        else { throw CannotTell("it doesn't model a closure that is not a predicate") }
+        if found { return element }
+      }
+      return .none
+    case .sorted:
+      throw CannotTell("it doesn't model sorted closures")
+    }
+  }
+
+  private func decodeDictionaryKey(_ text: String) -> SameValue {
+    if text.hasPrefix("\"") && text.hasSuffix("\"") && text.count >= 2 {
+      return .string(String(text.dropFirst().dropLast()))
+    }
+    if text == "true" { return .bool(true) }
+    if text == "false" { return .bool(false) }
+    if text == "nil" { return .none }
+    if let number = Int64(text) { return .int(.signed(number)) }
+    if let number = UInt64(text) { return .int(.unsigned(number)) }
+    return .string(text)
+  }
+
+  private func dictionaryKey(_ value: SameValue) throws -> String {
+    switch value {
+    case .int(let number): return number.description
+    case .bool(let flag): return flag ? "true" : "false"
+    case .string(let text): return "\"\(text)\""
+    case .none: return "nil"
+    default: throw CannotTell("it doesn't model this dictionary key")
     }
   }
 
@@ -1243,6 +1621,13 @@ private struct SameEvaluator {
     _ operation: String, _ lhs: SwiftSourceExpr, _ rhs: SwiftSourceExpr,
     environment: [String: SameValue], stack: [String]
   ) throws -> SameValue {
+    if operation == "??" {
+      let left = try evaluate(lhs, environment: environment, stack: stack)
+      if case .none = left {
+        return try evaluate(rhs, environment: environment, stack: stack)
+      }
+      return left
+    }
     if operation == "&&" || operation == "||" {
       let evaluated = try evaluate(lhs, environment: environment, stack: stack)
       guard case .bool(let left) = evaluated else {
@@ -1259,11 +1644,24 @@ private struct SameEvaluator {
     let left = try evaluate(lhs, environment: environment, stack: stack)
     let right = try evaluate(rhs, environment: environment, stack: stack)
     if operation == "==" || operation == "!=" {
+      if case .none = left {
+        let isEqual: Bool
+        if case .none = right { isEqual = true } else { isEqual = false }
+        return .bool(operation == "==" ? isEqual : !isEqual)
+      }
+      if case .none = right {
+        return .bool(operation == "==" ? false : true)
+      }
       guard sameComparableKind(left, right) else {
         throw CannotTell("it doesn't model comparing different types")
       }
       let isEqual = left == right
       return .bool(operation == "==" ? isEqual : !isEqual)
+    }
+    if operation == "+" {
+      if case .string(let leftText) = left, case .string(let rightText) = right {
+        return .string(leftText + rightText)
+      }
     }
     if let result = try arithmetic(operation, left, right) { return result }
     if let result = try comparison(operation, left, right) { return result }
@@ -1352,7 +1750,8 @@ private struct SameEvaluator {
   private func sameComparableKind(_ left: SameValue, _ right: SameValue) -> Bool {
     switch (left, right) {
     case (.int, .int), (.bool, .bool), (.string, .string), (.void, .void),
-      (.array, .array), (.record, .record): return true
+      (.array, .array), (.record, .record), (.tuple, .tuple), (.dictionary, .dictionary),
+      (.none, .none): return true
     default: return false
     }
   }

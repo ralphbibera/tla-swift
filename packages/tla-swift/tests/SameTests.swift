@@ -147,6 +147,62 @@ final class SameTests: XCTestCase {
         if x == -9223372036854775808 { return 0 }
         return x % -1
       }
+      func optUnwrap(x: Int?) -> Int { if let value = x { return value }; return 0 }
+      func optUnwrapOther(x: Int?) -> Int { return x ?? 0 }
+      func optUnwrapWrong(x: Int?) -> Int { return x ?? 1 }
+      func optCompareNil(x: Int?) -> Bool { return x == nil }
+      func optCompareNilOther(x: Int?) -> Bool { return x == nil }
+      func optCompareNilWrong(x: Int?) -> Bool { return x != nil }
+      func stringSame(x: String) -> Bool { return x == "a" }
+      func stringSameOther(x: String) -> Bool { return "a" == x }
+      func stringSameWrong(x: String) -> Bool { return x == "b" }
+      func concatSame(x: String) -> String { return x + "b" + "c" }
+      func concatSameOther(x: String) -> String { return x + "bc" }
+      func concatWrong(x: String) -> String { return x + "bd" }
+      func dictLookup(d: [String: Int], k: String) -> Int { return d[k] ?? 0 }
+      func dictLookupOther(d: [String: Int], k: String) -> Int {
+        if let value = d[k] { return value }
+        return 0
+      }
+      func dictLookupWrong(d: [String: Int], k: String) -> Int { return d[k] ?? 1 }
+      func dictSet(d: [String: Int], k: String, v: Int) -> Int {
+        var copy = d
+        copy[k] = v
+        return copy[k] ?? 0
+      }
+      func dictSetOther(d: [String: Int], k: String, v: Int) -> Int { return v }
+      func dictKeys(d: [String: Int], k: String) -> Bool { return d.keys.contains(k) }
+      func dictKeysOther(d: [String: Int], k: String) -> Bool { return d[k] != nil }
+      func dictKeysWrong(d: [String: Int], k: String) -> Bool { return d[k] == nil }
+      func tupleFirst(t: (Int, Bool)) -> Int { return t.0 }
+      func tupleFirstOther(t: (Int, Bool)) -> Int { return t.0 + 0 }
+      func tupleFirstWrong(t: (Int, Bool)) -> Int { return t.0 + 1 }
+      func throwNeg(x: Int) throws -> Int {
+        if x < 0 { throw "negative" }
+        return x
+      }
+      func throwNegSame(x: Int) throws -> Int {
+        if x < 0 { throw "negative" }
+        return x
+      }
+      func throwNegOther(x: Int) throws -> Int {
+        if x < 0 { throw "bad" }
+        return x
+      }
+      func mapSame(a: [Int]) -> [Int] { return a.map { x in x + 1 } }
+      func mapSame2(a: [Int]) -> [Int] { return a.map { y in y + 1 } }
+      func mapWrong(a: [Int]) -> [Int] { return a.map { z in z + 2 } }
+      func filterLiteral() -> [Int] { return [1, 2, 3].filter { x in x > 1 } }
+      func filterLiteral2() -> [Int] { return [1, 2, 3].filter { y in 1 < y } }
+      func filterLiteralWrong() -> [Int] { return [1, 2, 3].filter { z in z >= 1 } }
+      func reduceLiteral() -> Int { return [1, 2, 3].reduce(0) { s, x in s + x } }
+      func reduceLiteral2() -> Int { return 6 }
+      func reduceLiteralWrong() -> Int { return 5 }
+      func anySame(a: [Int]) -> Bool { return a.contains { x in x > 0 } }
+      func anyOther(a: [Int]) -> Bool { return a.contains(where: { x in x > 0 }) }
+      func allSame(a: [Int]) -> Bool { return a.allSatisfy { x in x >= 0 } }
+      func allOther(a: [Int]) -> Bool { return !a.contains { x in x < 0 } }
+      func allWrong(a: [Int]) -> Bool { return !a.contains { x in x <= 0 } }
       """
     try source.write(toFile: sourcePath, atomically: true, encoding: .utf8)
   }
@@ -280,12 +336,12 @@ final class SameTests: XCTestCase {
       "same: divideByZero and divideByZeroToo do the same for every input\n")
   }
 
-  func testRefusesStringEqualityWithoutAProof() {
+  func testProvesStringEquality() {
     let output = SameCommand.run(
       arguments: [reference("textIsA"), reference("textIsAlsoA")])
-    XCTAssertEqual(output.status, 75)
-    XCTAssertEqual(output.stdout, "")
-    XCTAssertTrue(output.stderr.contains("no difference was found for String"), output.stderr)
+    XCTAssertEqual(output.status, 0, output.stderr)
+    XCTAssertEqual(
+      output.stdout, "same: textIsA and textIsAlsoA do the same for every input\n")
   }
 
 
@@ -429,6 +485,111 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(output.status, 75)
     XCTAssertEqual(output.stdout, "")
     XCTAssertTrue(output.stderr.contains("more than 64 times"), output.stderr)
+  }
+
+
+  func testOptionals() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("optUnwrap"), reference("optUnwrapOther")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("optUnwrap"), reference("optUnwrapWrong")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("differ for (nil)"), different.stdout)
+    let nilSame = SameCommand.run(
+      arguments: [reference("optCompareNil"), reference("optCompareNilOther")])
+    XCTAssertEqual(nilSame.status, 0, nilSame.stderr)
+    let nilDifferent = SameCommand.run(
+      arguments: [reference("optCompareNil"), reference("optCompareNilWrong")])
+    XCTAssertEqual(nilDifferent.status, 12, nilDifferent.stderr)
+  }
+
+  func testStrings() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("stringSame"), reference("stringSameOther")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("stringSame"), reference("stringSameWrong")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    let concat = SameCommand.run(
+      arguments: [reference("concatSame"), reference("concatSameOther")])
+    XCTAssertEqual(concat.status, 0, concat.stderr)
+    let concatDifferent = SameCommand.run(
+      arguments: [reference("concatSame"), reference("concatWrong")])
+    XCTAssertEqual(concatDifferent.status, 12, concatDifferent.stderr)
+  }
+
+  func testDictionaries() throws {
+    try requireZ3()
+    let lookup = SameCommand.run(
+      arguments: [reference("dictLookup"), reference("dictLookupOther")])
+    XCTAssertEqual(lookup.status, 0, lookup.stderr)
+    let lookupDifferent = SameCommand.run(
+      arguments: [reference("dictLookup"), reference("dictLookupWrong")])
+    XCTAssertEqual(lookupDifferent.status, 12, lookupDifferent.stderr)
+    let set = SameCommand.run(
+      arguments: [reference("dictSet"), reference("dictSetOther")])
+    XCTAssertEqual(set.status, 0, set.stderr)
+    let keys = SameCommand.run(
+      arguments: [reference("dictKeys"), reference("dictKeysOther")])
+    XCTAssertEqual(keys.status, 0, keys.stderr)
+    let keysDifferent = SameCommand.run(
+      arguments: [reference("dictKeys"), reference("dictKeysWrong")])
+    XCTAssertEqual(keysDifferent.status, 12, keysDifferent.stderr)
+  }
+
+  func testTuples() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("tupleFirst"), reference("tupleFirstOther")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("tupleFirst"), reference("tupleFirstWrong")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+  }
+
+  func testThrownOutcomes() throws {
+    try requireZ3()
+    let same = SameCommand.run(
+      arguments: [reference("throwNeg"), reference("throwNegSame")])
+    XCTAssertEqual(same.status, 0, same.stderr)
+    let different = SameCommand.run(
+      arguments: [reference("throwNeg"), reference("throwNegOther")])
+    XCTAssertEqual(different.status, 12, different.stderr)
+    XCTAssertTrue(different.stdout.contains("throws \"negative\""), different.stdout)
+  }
+
+  func testCollectionClosures() throws {
+    try requireZ3()
+    let map = SameCommand.run(
+      arguments: [reference("mapSame"), reference("mapSame2")])
+    XCTAssertEqual(map.status, 0, map.stderr)
+    let mapDifferent = SameCommand.run(
+      arguments: [reference("mapSame"), reference("mapWrong")])
+    XCTAssertEqual(mapDifferent.status, 12, mapDifferent.stderr)
+    let filter = SameCommand.run(
+      arguments: [reference("filterLiteral"), reference("filterLiteral2")])
+    XCTAssertEqual(filter.status, 0, filter.stderr)
+    let filterDifferent = SameCommand.run(
+      arguments: [reference("filterLiteral"), reference("filterLiteralWrong")])
+    XCTAssertEqual(filterDifferent.status, 12, filterDifferent.stderr)
+    let reduce = SameCommand.run(
+      arguments: [reference("reduceLiteral"), reference("reduceLiteral2")])
+    XCTAssertEqual(reduce.status, 0, reduce.stderr)
+    let reduceDifferent = SameCommand.run(
+      arguments: [reference("reduceLiteral"), reference("reduceLiteralWrong")])
+    XCTAssertEqual(reduceDifferent.status, 12, reduceDifferent.stderr)
+    let any = SameCommand.run(
+      arguments: [reference("anySame"), reference("anyOther")])
+    XCTAssertEqual(any.status, 0, any.stderr)
+    let all = SameCommand.run(
+      arguments: [reference("allSame"), reference("allOther")])
+    XCTAssertEqual(all.status, 0, all.stderr)
+    let allDifferent = SameCommand.run(
+      arguments: [reference("allSame"), reference("allWrong")])
+    XCTAssertEqual(allDifferent.status, 12, allDifferent.stderr)
   }
 
   func testRefusesUnsupportedConstructAndNamesIt() {

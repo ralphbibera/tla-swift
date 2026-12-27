@@ -3,6 +3,7 @@ import Foundation
 enum SameModelValue: Equatable {
   case int(SameIntegerValue)
   case bool(Bool)
+  case string(String)
 }
 
 enum SameSolveResult {
@@ -34,7 +35,7 @@ struct SameSolver {
       switch symbol.sort {
       case .int: script.append("(declare-const \(symbol.name) Int)")
       case .bool: script.append("(declare-const \(symbol.name) Bool)")
-      case .string: return .unavailable("it doesn't model String values in a proof yet")
+      case .string: script.append("(declare-const \(symbol.name) String)")
       case .array(.int), .array(.bool):
         script.append("(declare-const \(symbol.name) (Array Int Int))")
         script.append("(assert (>= (select \(symbol.name) (- 1)) 0))")
@@ -42,6 +43,23 @@ struct SameSolver {
         return .unavailable("it doesn't model arrays of these values in a proof yet")
       case .record:
         script.append("(declare-const \(symbol.name) (Array Int Int))")
+      case .tuple:
+        script.append("(declare-const \(symbol.name) (Array Int Int))")
+      case .optional(.int), .optional(.bool):
+        script.append("(declare-const \(symbol.name) Int)")
+      case .optional:
+        return .unavailable("it doesn't model optionals of these values in a proof yet")
+      case .dictionary(let keySort, let valueSort):
+        guard valueSort == .int || valueSort == .bool else {
+          return .unavailable("it doesn't model dictionaries with these values in a proof yet")
+        }
+        if keySort == .string {
+          script.append("(declare-const \(symbol.name) (Array String Int))")
+        } else if keySort == .int || keySort == .bool {
+          script.append("(declare-const \(symbol.name) (Array Int Int))")
+        } else {
+          return .unavailable("it doesn't model dictionaries with these keys in a proof yet")
+        }
       }
     }
     for symbol in symbols where symbol.sort == .int {
@@ -83,7 +101,7 @@ struct SameSolver {
   private static func parseValues(
     _ output: String, symbols: [SameSymbol]
   ) -> [String: SameModelValue] {
-    let pattern = #"\(([A-Za-z_][A-Za-z0-9_]*)\s+(\(-\s*\d+\)|-?\d+|true|false)\)"#
+    let pattern = #"\(([A-Za-z_][A-Za-z0-9_]*)\s+(\(-\s*\d+\)|-?\d+|true|false|"(?:[^"]|"")*")\)"#
     guard let expression = try? NSRegularExpression(pattern: pattern) else { return [:] }
     let range = NSRange(output.startIndex..., in: output)
     var result: [String: SameModelValue] = [:]
@@ -101,6 +119,10 @@ struct SameSolver {
         result[name] = .bool(true)
       } else if value == "false" {
         result[name] = .bool(false)
+      } else if value.hasPrefix("\"") && value.hasSuffix("\"") {
+        let text = String(value.dropFirst().dropLast()).replacingOccurrences(
+          of: "\"\"", with: "\"")
+        result[name] = .string(text)
       } else if let number = Int64(value) {
         result[name] = .int(.signed(number))
       } else if let number = UInt64(value) {

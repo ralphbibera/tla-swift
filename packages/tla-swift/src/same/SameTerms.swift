@@ -6,6 +6,9 @@ indirect enum SameSort: Equatable {
   case string
   case array(SameSort)
   case record
+  case optional(SameSort)
+  case tuple([SameSort])
+  case dictionary(SameSort, SameSort)
 }
 
 struct SameIntegerType: Equatable, Hashable {
@@ -172,6 +175,7 @@ func sameIntegerType(for type: SwiftSourceType) -> SameIntegerType? {
 
 indirect enum SameTerm: Equatable {
   case boolean(Bool)
+  case string(String)
   case integer(String)
   case symbol(String, SameSort)
   case not(SameTerm)
@@ -265,9 +269,49 @@ indirect enum SameTerm: Equatable {
     }
   }
 
+  func substituting(_ name: String, with replacement: SameTerm) -> SameTerm {
+    switch self {
+    case .boolean, .string, .integer, .raw:
+      return self
+    case .symbol(let symbol, _):
+      return symbol == name ? replacement : self
+    case .not(let inner):
+      return .not(inner.substituting(name, with: replacement))
+    case .and(let terms):
+      return .and(terms.map { $0.substituting(name, with: replacement) })
+    case .or(let terms):
+      return .or(terms.map { $0.substituting(name, with: replacement) })
+    case .equal(let left, let right):
+      return .equal(
+        left.substituting(name, with: replacement), right.substituting(name, with: replacement))
+    case .less(let left, let right):
+      return .less(
+        left.substituting(name, with: replacement), right.substituting(name, with: replacement))
+    case .atMost(let left, let right):
+      return .atMost(
+        left.substituting(name, with: replacement), right.substituting(name, with: replacement))
+    case .add(let left, let right):
+      return .add(
+        left.substituting(name, with: replacement), right.substituting(name, with: replacement))
+    case .subtract(let left, let right):
+      return .subtract(
+        left.substituting(name, with: replacement), right.substituting(name, with: replacement))
+    case .multiply(let left, let right):
+      return .multiply(
+        left.substituting(name, with: replacement), right.substituting(name, with: replacement))
+    case .choose(let condition, let whenTrue, let whenFalse):
+      return .choose(
+        condition.substituting(name, with: replacement),
+        whenTrue.substituting(name, with: replacement),
+        whenFalse.substituting(name, with: replacement))
+    }
+  }
+
   func smt() -> String {
     switch self {
     case .boolean(let value): return value ? "true" : "false"
+    case .string(let value):
+      return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     case .integer(let value):
       return value.hasPrefix("-") ? "(- \(value.dropFirst()))" : value
     case .symbol(let name, _): return name

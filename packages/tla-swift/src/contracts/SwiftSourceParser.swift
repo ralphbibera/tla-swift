@@ -1224,6 +1224,7 @@ struct SwiftSourceParser {
   }
 
   private static let binaryLevels: [[String]] = [
+    ["??"],
     ["||"],
     ["&&"],
     ["==", "!=", "<", "<=", ">", ">="],

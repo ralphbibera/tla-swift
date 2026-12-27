@@ -3,6 +3,8 @@ import Foundation
 enum SameProofValue: Equatable {
   case int(SameIntegerValue)
   case bool(Bool)
+  case string(String)
+  case none
 }
 
 enum SameProofResult {
@@ -21,12 +23,22 @@ private struct SameSymbolicValue {
   let value: SameTerm
   let trap: SameTerm
   let recordType: String?
+  let throwCondition: SameTerm
+  let throwValue: SameTerm?
+  let throwSort: SameSort?
 
-  init(sort: SameSort, value: SameTerm, trap: SameTerm, recordType: String? = nil) {
+  init(
+    sort: SameSort, value: SameTerm, trap: SameTerm, recordType: String? = nil,
+    throwCondition: SameTerm = .falseTerm, throwValue: SameTerm? = nil,
+    throwSort: SameSort? = nil
+  ) {
     self.sort = sort
     self.value = value
     self.trap = trap
     self.recordType = recordType
+    self.throwCondition = throwCondition
+    self.throwValue = throwValue
+    self.throwSort = throwSort
   }
 }
 
@@ -72,6 +84,52 @@ private struct SameProofEngine {
         symbolIntegerType = integerType
       case .bool:
         sort = .bool
+      case .string:
+        sort = .string
+      case .optional(let inner):
+        if case .bool = inner {
+          sort = .optional(.bool)
+        } else if let kind = sameIntegerType(for: inner) {
+          sort = .optional(.int)
+          symbolIntegerType = kind
+        } else {
+          throw SameProofRefusal(
+            "it doesn't model \(inner.name)? inputs in a proof yet")
+        }
+      case .tuple(let elements):
+        var elementSorts: [SameSort] = []
+        for element in elements {
+          if case .bool = element {
+            elementSorts.append(.bool)
+          } else if let kind = sameIntegerType(for: element) {
+            elementSorts.append(.int)
+            if symbolIntegerType == nil { symbolIntegerType = kind }
+          } else {
+            throw SameProofRefusal("it doesn't model this tuple in a proof yet")
+          }
+        }
+        sort = .tuple(elementSorts)
+      case .dictionary(let keyType, let valueType):
+        let keySort: SameSort
+        if case .bool = keyType {
+          keySort = .bool
+        } else if case .string = keyType {
+          keySort = .string
+        } else if sameIntegerType(for: keyType) != nil {
+          keySort = .int
+        } else {
+          throw SameProofRefusal("it doesn't model dictionaries with these keys in a proof yet")
+        }
+        let valueSort: SameSort
+        if case .bool = valueType {
+          valueSort = .bool
+        } else if sameIntegerType(for: valueType) != nil {
+          valueSort = .int
+          if symbolIntegerType == nil { symbolIntegerType = sameIntegerType(for: valueType) }
+        } else {
+          throw SameProofRefusal("it doesn't model dictionaries with these values in a proof yet")
+        }
+        sort = .dictionary(keySort, valueSort)
       case .array(let element):
         if let kind = sameIntegerType(for: element) {
           sort = .array(.int)
@@ -124,6 +182,95 @@ private struct SameProofEngine {
     for (index, parameter) in leftFunction.parameters.enumerated() {
       let name = symbols[index].name
       switch parameter.type {
+      case .optional(let inner):
+        let value = SameTerm.symbol(name, .int)
+        if case .bool = inner {
+          assumptions.append(
+            SameTerm.disjunction([
+              SameTerm.equality(value, .integer("2")),
+              SameTerm.equality(value, .integer("0")),
+              SameTerm.equality(value, .integer("1")),
+            ]))
+        } else if let kind = sameIntegerType(for: inner) {
+          let sentinel: SameTerm =
+            !integerType.isSigned
+            ? .integer("-1")
+            : .integer(String((UInt64(integerType.maximumText) ?? 0) + 1))
+          assumptions.append(
+            SameTerm.disjunction([
+              SameTerm.equality(value, sentinel),
+              SameTerm.conjunction([
+                SameTerm.atMost(.integer(kind.minimumText), value),
+                SameTerm.atMost(value, .integer(kind.maximumText)),
+              ]),
+            ]))
+        }
+      case .tuple(let elements):
+        for (offset, element) in elements.enumerated() {
+          let selected = SameTerm.raw(
+            "(select \(name) \(SameTerm.integer(String(offset)).smt()))")
+          if case .bool = element {
+            assumptions.append(
+              SameTerm.disjunction([
+                SameTerm.equality(selected, .integer("0")),
+                SameTerm.equality(selected, .integer("1")),
+              ]))
+          } else if let kind = sameIntegerType(for: element) {
+            assumptions.append(
+              SameTerm.conjunction([
+                SameTerm.atMost(.integer(kind.minimumText), selected),
+                SameTerm.atMost(selected, .integer(kind.maximumText)),
+              ]))
+          }
+        }
+      case .dictionary(let keyType, let valueType):
+        let keySort: SameSort
+        if case .bool = keyType {
+          keySort = .bool
+        } else if case .string = keyType {
+          keySort = .string
+        } else {
+          keySort = .int
+        }
+        let valueSort: SameSort
+        if case .bool = valueType {
+          valueSort = .bool
+        } else {
+          valueSort = .int
+        }
+        let dictionary = SameTerm.symbol(name, .dictionary(keySort, valueSort))
+        let keyName = keySort == .string ? "k String" : "k Int"
+        let keyVariable: SameTerm = .raw("k")
+        let selected = SameTerm.raw("(select \(dictionary.smt()) \(keyVariable.smt()))")
+        let sentinel: SameTerm
+        if valueSort == .bool {
+          sentinel = .integer("2")
+        } else {
+          sentinel =
+            !integerType.isSigned
+            ? .integer("-1")
+            : .integer(String((UInt64(integerType.maximumText) ?? 0) + 1))
+        }
+        let isValid: SameTerm
+        if valueSort == .bool {
+          isValid = SameTerm.disjunction([
+            SameTerm.equality(selected, sentinel),
+            SameTerm.equality(selected, .integer("0")),
+            SameTerm.equality(selected, .integer("1")),
+          ])
+        } else if let kind = sameIntegerType(for: valueType) {
+          isValid = SameTerm.disjunction([
+            SameTerm.equality(selected, sentinel),
+            SameTerm.conjunction([
+              SameTerm.atMost(.integer(kind.minimumText), selected),
+              SameTerm.atMost(selected, .integer(kind.maximumText)),
+            ]),
+          ])
+        } else {
+          isValid = .trueTerm
+        }
+        assumptions.append(
+          .raw("(forall ((\(keyName))) \(isValid.smt()))"))
       case .array(let element):
         let length = SameTerm.raw("(select \(name) (- 1))")
         let item = SameTerm.raw("(select \(name) i)")
@@ -184,11 +331,28 @@ private struct SameProofEngine {
     guard left.sort == right.sort else {
       throw SameProofRefusal("they return different types")
     }
+    let bothAlive = SameTerm.conjunction([
+      SameTerm.negation(left.trap),
+      SameTerm.negation(right.trap),
+    ])
+    let leftThrows = left.throwCondition
+    let rightThrows = right.throwCondition
+    let leftThrown = left.throwValue ?? .falseTerm
+    let rightThrown = right.throwValue ?? .falseTerm
     let difference = SameTerm.disjunction([
       SameTerm.negation(SameTerm.equality(left.trap, right.trap)),
       SameTerm.conjunction([
-        SameTerm.negation(left.trap),
-        SameTerm.negation(right.trap),
+        bothAlive,
+        SameTerm.negation(SameTerm.equality(leftThrows, rightThrows)),
+      ]),
+      SameTerm.conjunction([
+        bothAlive, leftThrows, rightThrows,
+        SameTerm.negation(SameTerm.equality(leftThrown, rightThrown)),
+      ]),
+      SameTerm.conjunction([
+        bothAlive,
+        SameTerm.negation(leftThrows),
+        SameTerm.negation(rightThrows),
         SameTerm.negation(SameTerm.equality(left.value, right.value)),
       ]),
     ])
@@ -219,6 +383,31 @@ private struct SameProofEngine {
             input.append(.int(value))
           }
         case (.bool, .bool(let value)): input.append(.bool(value))
+        case (.string, .string(let value)): input.append(.string(value))
+        case (.optional(let inner), .int(let value)):
+          if inner == .bool {
+            switch value.description {
+            case "2": input.append(.none)
+            case "0": input.append(.bool(false))
+            case "1": input.append(.bool(true))
+            default:
+              return .cannotTell("the solver returned an invalid optional input")
+            }
+          } else if inner == .int {
+            let sentinel: String
+            if !integerType.isSigned {
+              sentinel = "-1"
+            } else {
+              sentinel = String((UInt64(integerType.maximumText) ?? 0) + 1)
+            }
+            if value.description == sentinel {
+              input.append(.none)
+            } else {
+              input.append(.int(value))
+            }
+          } else {
+            return .cannotTell("the solver returned an invalid optional input")
+          }
         default:
           return .cannotTell("the solver found a difference but returned an invalid input")
         }
@@ -301,13 +490,41 @@ private struct SameProofEngine {
         let elseValue = try execute(
           elseStatements + rest, environment: environment, initialTrap: pathTrap,
           program: program, stack: stack)
-        guard thenValue.sort == elseValue.sort else {
+        let mergedSort: SameSort
+        if thenValue.sort == elseValue.sort {
+          mergedSort = thenValue.sort
+        } else if thenValue.throwCondition == .trueTerm {
+          mergedSort = elseValue.sort
+        } else if elseValue.throwCondition == .trueTerm {
+          mergedSort = thenValue.sort
+        } else {
           throw SameProofRefusal("it doesn't model branches that return different types")
         }
+        let thenNormal = thenValue.sort == mergedSort ? thenValue.value : elseValue.value
+        let elseNormal = elseValue.sort == mergedSort ? elseValue.value : thenValue.value
+        let throwValue: SameTerm?
+        if let lt = thenValue.throwValue, let rt = elseValue.throwValue {
+          if thenValue.throwSort == elseValue.throwSort {
+            throwValue = SameTerm.ite(test.value, lt, rt)
+          } else if thenValue.throwCondition == .trueTerm {
+            throwValue = rt
+          } else if elseValue.throwCondition == .trueTerm {
+            throwValue = lt
+          } else {
+            throwValue = nil
+          }
+        } else {
+          throwValue = thenValue.throwValue ?? elseValue.throwValue
+        }
+        let throwSort = thenValue.throwSort ?? elseValue.throwSort
         return SameSymbolicValue(
-          sort: thenValue.sort,
-          value: SameTerm.ite(test.value, thenValue.value, elseValue.value),
-          trap: SameTerm.ite(test.value, thenValue.trap, elseValue.trap))
+          sort: mergedSort,
+          value: SameTerm.ite(test.value, thenNormal, elseNormal),
+          trap: SameTerm.ite(test.value, thenValue.trap, elseValue.trap),
+          throwCondition: SameTerm.ite(
+            test.value, thenValue.throwCondition, elseValue.throwCondition),
+          throwValue: throwValue,
+          throwSort: throwSort)
       case .returnExpression(let expression, _, _):
         let value = try evaluate(
           expression, environment: environment, program: program, stack: stack)
@@ -319,14 +536,69 @@ private struct SameProofEngine {
         throw SameProofRefusal("it doesn't model nested blocks in a proof yet")
       case .guardCondition, .guardOptionalBind:
         throw SameProofRefusal("it doesn't model guard statements in a proof yet")
-      case .optionalBranch:
-        throw SameProofRefusal("it doesn't model optional binding in a proof yet")
-      case .assignPath, .assignSubscript:
+      case .optionalBranch(
+        let name, let valueExpression, let thenStatements, let elseStatements, _, _):
+        let value = try evaluate(
+          valueExpression, environment: environment, program: program, stack: stack)
+        guard case .optional(let inner) = value.sort else {
+          throw SameProofRefusal("it doesn't model optional binding on a non-optional value")
+        }
+        let missing = SameTerm.equality(value.value, optionalSentinel(for: inner))
+        let condition = SameTerm.negation(missing)
+        let pathTrap = SameTerm.disjunction([traps, value.trap])
+        let rest = Array(statements[(index + 1)...])
+        var thenEnvironment = environment
+        thenEnvironment[name] = SameSymbolicValue(
+          sort: inner, value: decodeOptional(value.value, inner: inner), trap: .falseTerm)
+        let thenValue = try execute(
+          thenStatements + rest, environment: thenEnvironment, initialTrap: pathTrap,
+          program: program, stack: stack)
+        let elseValue = try execute(
+          elseStatements + rest, environment: environment, initialTrap: pathTrap,
+          program: program, stack: stack)
+        guard thenValue.sort == elseValue.sort else {
+          throw SameProofRefusal("it doesn't model optional branches that return different types")
+        }
+        return SameSymbolicValue(
+          sort: thenValue.sort,
+          value: SameTerm.ite(condition, thenValue.value, elseValue.value),
+          trap: SameTerm.ite(condition, thenValue.trap, elseValue.trap))
+      case .assignPath:
         throw SameProofRefusal("it doesn't model path mutation in a proof yet")
+      case .assignSubscript(
+        let base, let subscriptIndex, let operation, let value, _, _):
+        guard operation == "=", let oldBase = environment[base] else {
+          throw SameProofRefusal("it doesn't model this subscript assignment in a proof yet")
+        }
+        let key = try evaluate(
+          subscriptIndex, environment: environment, program: program, stack: stack)
+        let newValue = try evaluate(
+          value, environment: environment, program: program, stack: stack)
+        if case .dictionary(let keySort, let valueSort) = oldBase.sort {
+          guard key.sort == keySort, newValue.sort == valueSort,
+            valueSort == .int || valueSort == .bool
+          else {
+            throw SameProofRefusal("it doesn't model this dictionary update in a proof yet")
+          }
+          let updated = SameTerm.raw(
+            "(store \(oldBase.value.smt()) \(arrayStoredValue(key).smt()) \(arrayStoredValue(newValue).smt()))")
+          environment[base] = SameSymbolicValue(
+            sort: oldBase.sort, value: updated,
+            trap: SameTerm.disjunction([oldBase.trap, key.trap, newValue.trap]))
+          traps = SameTerm.disjunction([traps, oldBase.trap, key.trap, newValue.trap])
+          index += 1
+          continue
+        }
+        throw SameProofRefusal("it doesn't model this subscript assignment in a proof yet")
       case .methodStatement, .fieldMethodStatement:
         throw SameProofRefusal("it doesn't model method calls in a proof yet")
-      case .throwStatement:
-        throw SameProofRefusal("it doesn't model a throw in a proof yet")
+      case .throwStatement(let expression, _, _):
+        let thrown = try evaluate(
+          expression, environment: environment, program: program, stack: stack)
+        return SameSymbolicValue(
+          sort: thrown.sort, value: thrown.value,
+          trap: SameTerm.disjunction([traps, thrown.trap]),
+          throwCondition: .trueTerm, throwValue: thrown.value, throwSort: thrown.sort)
       case .tryCatch:
         throw SameProofRefusal("it doesn't model try/catch in a proof yet")
       case .switchStatement:
@@ -413,8 +685,8 @@ private struct SameProofEngine {
         sort: .int, value: .integer(parsed.description), trap: .falseTerm)
     case .boolean(let value):
       return SameSymbolicValue(sort: .bool, value: .boolean(value), trap: .falseTerm)
-    case .string:
-      throw SameProofRefusal("it doesn't model String values in a proof yet")
+    case .string(let value):
+      return SameSymbolicValue(sort: .string, value: .string(value), trap: .falseTerm)
     case .variable(let name):
       guard let value = environment[name] else {
         throw SameProofRefusal("it doesn't model the variable \(name)")
@@ -531,6 +803,18 @@ private struct SameProofEngine {
         }
         throw SameProofRefusal("it doesn't model the field \(name) in a proof yet")
       }
+      if case .tuple(let elementSorts) = receiver.sort {
+        guard let index = Int(name), elementSorts.indices.contains(index) else {
+          throw SameProofRefusal("it doesn't model the member access \(name)")
+        }
+        let selected = SameTerm.raw(
+          "(select \(receiver.value.smt()) \(SameTerm.integer(String(index)).smt()))")
+        let elementSort = elementSorts[index]
+        return SameSymbolicValue(
+          sort: elementSort,
+          value: arrayReadValue(selected, sort: elementSort),
+          trap: receiver.trap)
+      }
       if case .array(let elementSort) = receiver.sort {
         if name == "count" {
           return SameSymbolicValue(
@@ -547,23 +831,80 @@ private struct SameProofEngine {
       throw SameProofRefusal("it doesn't model the member access \(name)")
     case .enumCase:
       throw SameProofRefusal("it doesn't model enum values in a proof yet")
-    case .tuple:
-      throw SameProofRefusal("it doesn't model tuples")
+    case .tuple(let elements):
+      guard !elements.isEmpty else {
+        throw SameProofRefusal("it doesn't model an empty tuple in a proof yet")
+      }
+      var storage = arrayEmpty()
+      var sorts: [SameSort] = []
+      var trap = SameTerm.falseTerm
+      for (offset, expression) in elements.enumerated() {
+        let value = try evaluate(
+          expression, environment: environment, program: program, stack: stack)
+        guard value.sort == .int || value.sort == .bool else {
+          throw SameProofRefusal("it doesn't model a tuple with non-scalar elements in a proof yet")
+        }
+        sorts.append(value.sort)
+        trap = SameTerm.disjunction([trap, value.trap])
+        storage = arrayStore(
+          storage, at: .integer(String(offset)), value: arrayStoredValue(value))
+      }
+      return SameSymbolicValue(sort: .tuple(sorts), value: storage, trap: trap)
     case .record:
       throw SameProofRefusal("it doesn't model record literals")
     case .nilLiteral:
-      throw SameProofRefusal("it doesn't model nil")
+      return SameSymbolicValue(
+        sort: .optional(.int), value: optionalSentinel(for: .int), trap: .falseTerm)
     case .modelValue:
       throw SameProofRefusal("it doesn't model model values")
     case .update:
       throw SameProofRefusal("it doesn't model updates")
     case .methodCall(let base, let name, let arguments):
+      if name == "contains", arguments.count == 1,
+        case .member(let dictionaryExpression, "keys") = base
+      {
+        let dictionary = try evaluate(
+          dictionaryExpression, environment: environment, program: program, stack: stack)
+        let key = try evaluate(
+          arguments[0].value, environment: environment, program: program, stack: stack)
+        if case .dictionary(let keySort, let valueSort) = dictionary.sort {
+          guard key.sort == keySort else {
+            throw SameProofRefusal("it doesn't model this dictionary key type in a proof yet")
+          }
+          let selected = SameTerm.raw(
+            "(select \(dictionary.value.smt()) \(arrayStoredValue(key).smt()))")
+          let sentinel = dictionarySentinel(for: valueSort)
+          return SameSymbolicValue(
+            sort: .bool,
+            value: SameTerm.negation(SameTerm.equality(selected, sentinel)),
+            trap: SameTerm.disjunction([dictionary.trap, key.trap]))
+        }
+      }
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
       if name == "contains", arguments.count == 1 {
-        let receiver = try evaluate(
-          base, environment: environment, program: program, stack: stack)
+        if case .closure(let parameters, let body) = arguments[0].value {
+          return try arrayClosurePredicate(
+            receiver, parameters: parameters, body: body, quantifier: "exists",
+            environment: environment, program: program, stack: stack)
+        }
         let needle = try evaluate(
           arguments[0].value, environment: environment, program: program, stack: stack)
         return try arrayContains(receiver, needle)
+      }
+      if name == "map", arguments.count == 1,
+        case .closure(let parameters, let body) = arguments[0].value
+      {
+        return try arrayClosureMap(
+          receiver, parameters: parameters, body: body, environment: environment,
+          program: program, stack: stack)
+      }
+      if name == "allSatisfy", arguments.count == 1,
+        case .closure(let parameters, let body) = arguments[0].value
+      {
+        return try arrayClosurePredicate(
+          receiver, parameters: parameters, body: body, quantifier: "forall",
+          environment: environment, program: program, stack: stack)
       }
       throw SameProofRefusal("it doesn't model the method call \(name)")
     case .closure:
@@ -575,13 +916,26 @@ private struct SameProofEngine {
         base, environment: environment, program: program, stack: stack)
       let position = try evaluate(
         index, environment: environment, program: program, stack: stack)
+      if case .dictionary(let keySort, let valueSort) = receiver.sort {
+        guard position.sort == keySort else {
+          throw SameProofRefusal("it doesn't model a dictionary lookup with this key type")
+        }
+        let key = arrayStoredValue(position)
+        let selected = SameTerm.raw(
+          "(select \(receiver.value.smt()) \(key.smt()))")
+        return SameSymbolicValue(
+          sort: .optional(valueSort),
+          value: selected,
+          trap: SameTerm.disjunction([receiver.trap, position.trap]))
+      }
       return try arraySubscript(receiver, position)
     case .collectionLiteral(let elements), .arrayLiteral(let elements):
       return try arrayLiteral(
         elements, environment: environment, program: program, stack: stack)
-    case .dictionaryLiteral:
-      throw SameProofRefusal("it doesn't model dictionary literals")
-    case .setLiteral, .dictionaryValueLiteral:
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return try dictionaryLiteral(
+        entries, environment: environment, program: program, stack: stack)
+    case .setLiteral:
       throw SameProofRefusal("it doesn't model collection literals")
     case .collectionCount(let base, _):
       return try arrayLengthValue(
@@ -623,9 +977,158 @@ private struct SameProofEngine {
       let needle = try evaluate(
         value, environment: environment, program: program, stack: stack)
       return try arrayContains(receiver, needle)
-    case .dictionaryUpdate, .setInsert, .setRemove, .setContains:
+    case .dictionaryUpdate(let base, let key, let value):
+      let receiver = try evaluate(
+        base, environment: environment, program: program, stack: stack)
+      let keyValue = try evaluate(
+        key, environment: environment, program: program, stack: stack)
+      let newValue = try evaluate(
+        value, environment: environment, program: program, stack: stack)
+      guard case .dictionary(let keySort, let valueSort) = receiver.sort,
+        keyValue.sort == keySort, newValue.sort == valueSort,
+        valueSort == .int || valueSort == .bool
+      else {
+        throw SameProofRefusal("it doesn't model this dictionary update")
+      }
+      let updated = SameTerm.raw(
+        "(store \(receiver.value.smt()) \(arrayStoredValue(keyValue).smt()) \(arrayStoredValue(newValue).smt()))")
+      return SameSymbolicValue(
+        sort: receiver.sort,
+        value: updated,
+        trap: SameTerm.disjunction([receiver.trap, keyValue.trap, newValue.trap]))
+    case .setInsert, .setRemove, .setContains:
       throw SameProofRefusal("it doesn't model collection mutation")
     }
+  }
+
+  private func closureElement(
+    _ receiver: SameSymbolicValue, parameters: [String], body: SwiftSourceExpr,
+    environment: [String: SameSymbolicValue], program: SwiftSourceProgram, stack: [String]
+  ) throws -> (name: String, result: SameSymbolicValue) {
+    guard case .array(.int) = receiver.sort else {
+      throw SameProofRefusal("it doesn't model this closure over these array elements in a proof yet")
+    }
+    guard parameters.count == 1 else {
+      throw SameProofRefusal("it doesn't model this closure arity in a proof yet")
+    }
+    let name = "e" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    var inner = environment
+    inner[parameters[0]] = SameSymbolicValue(
+      sort: .int, value: .symbol(name, .int), trap: .falseTerm)
+    let result = try evaluate(body, environment: inner, program: program, stack: stack)
+    return (name, result)
+  }
+
+  private func arrayClosureMap(
+    _ receiver: SameSymbolicValue, parameters: [String], body: SwiftSourceExpr,
+    environment: [String: SameSymbolicValue], program: SwiftSourceProgram, stack: [String]
+  ) throws -> SameSymbolicValue {
+    let (name, result) = try closureElement(
+      receiver, parameters: parameters, body: body, environment: environment, program: program,
+      stack: stack)
+    guard result.sort == .int else {
+      throw SameProofRefusal("it doesn't model a map closure with this result in a proof yet")
+    }
+    let length = arrayLength(receiver.value)
+    let index = SameTerm.raw("i")
+    let selected = SameTerm.raw("(select \(receiver.value.smt()) i)")
+    let valid = SameTerm.conjunction([
+      SameTerm.atMost(.integer("0"), index),
+      SameTerm.less(index, length),
+    ])
+    let mapped = result.value.substituting(name, with: selected)
+    let mappedTrap = result.trap.substituting(name, with: selected)
+    let body = SameTerm.ite(valid, mapped, .integer("0"))
+    let array = SameTerm.raw(
+      "(store (lambda ((i Int)) \(body.smt())) (- 1) \(length.smt()))")
+    let elementTrap = SameTerm.raw(
+      "(exists ((i Int)) (and \(valid.smt()) \(mappedTrap.smt())))")
+    return SameSymbolicValue(
+      sort: receiver.sort,
+      value: array,
+      trap: SameTerm.disjunction([receiver.trap, elementTrap]))
+  }
+
+  private func arrayClosurePredicate(
+    _ receiver: SameSymbolicValue, parameters: [String], body: SwiftSourceExpr,
+    quantifier: String, environment: [String: SameSymbolicValue], program: SwiftSourceProgram,
+    stack: [String]
+  ) throws -> SameSymbolicValue {
+    let (name, result) = try closureElement(
+      receiver, parameters: parameters, body: body, environment: environment, program: program,
+      stack: stack)
+    guard result.sort == .bool else {
+      throw SameProofRefusal("it doesn't model a predicate closure in a proof yet")
+    }
+    let length = arrayLength(receiver.value)
+    let index = SameTerm.raw("i")
+    let selected = SameTerm.raw("(select \(receiver.value.smt()) i)")
+    let valid = SameTerm.conjunction([
+      SameTerm.atMost(.integer("0"), index),
+      SameTerm.less(index, length),
+    ])
+    let predicate = result.value.substituting(name, with: selected)
+    let predicateTrap = result.trap.substituting(name, with: selected)
+    let bodyTerm: SameTerm
+    if quantifier == "exists" {
+      let subject = SameTerm.conjunction([valid, predicate])
+      bodyTerm = .raw("(exists ((i Int)) \(subject.smt()))")
+    } else {
+      let implication = SameTerm.disjunction([SameTerm.negation(valid), predicate])
+      bodyTerm = .raw("(forall ((i Int)) \(implication.smt()))")
+    }
+    let elementTrap = SameTerm.raw(
+      "(exists ((i Int)) (and \(valid.smt()) \(predicateTrap.smt())))")
+    return SameSymbolicValue(
+      sort: .bool,
+      value: bodyTerm,
+      trap: SameTerm.disjunction([receiver.trap, elementTrap]))
+  }
+
+  private func dictionarySentinel(for valueSort: SameSort) -> SameTerm {
+    if valueSort == .bool { return .integer("2") }
+    if !integerType.isSigned { return .integer("-1") }
+    return .integer(String((UInt64(integerType.maximumText) ?? 0) + 1))
+  }
+
+  private func dictionaryLiteral(
+    _ entries: [SwiftSourceDictionaryEntry], environment: [String: SameSymbolicValue],
+    program: SwiftSourceProgram, stack: [String]
+  ) throws -> SameSymbolicValue {
+    var evaluated: [(SameSymbolicValue, SameSymbolicValue)] = []
+    var trap = SameTerm.falseTerm
+    for entry in entries {
+      let key = try evaluate(
+        entry.key, environment: environment, program: program, stack: stack)
+      let value = try evaluate(
+        entry.value, environment: environment, program: program, stack: stack)
+      trap = SameTerm.disjunction([trap, key.trap, value.trap])
+      evaluated.append((key, value))
+    }
+    var keySort: SameSort = .int
+    var valueSort: SameSort = .int
+    if let first = evaluated.first {
+      guard first.0.sort == .int || first.0.sort == .bool || first.0.sort == .string else {
+        throw SameProofRefusal("it doesn't model dictionaries with these keys in a proof yet")
+      }
+      guard first.1.sort == .int || first.1.sort == .bool else {
+        throw SameProofRefusal("it doesn't model dictionaries with these values in a proof yet")
+      }
+      keySort = first.0.sort
+      valueSort = first.1.sort
+    }
+    let keyType = keySort == .string ? "String" : "Int"
+    var dictionary = SameTerm.raw(
+      "(as const (Array \(keyType) Int)) \(dictionarySentinel(for: valueSort).smt())")
+    for (key, value) in evaluated {
+      guard key.sort == keySort, value.sort == valueSort else {
+        throw SameProofRefusal("it doesn't model a dictionary with mixed types")
+      }
+      dictionary = SameTerm.raw(
+        "(store \(dictionary.smt()) \(arrayStoredValue(key).smt()) \(arrayStoredValue(value).smt()))")
+    }
+    return SameSymbolicValue(
+      sort: .dictionary(keySort, valueSort), value: dictionary, trap: trap)
   }
 
   private func evaluateChoose(
@@ -658,6 +1161,33 @@ private struct SameProofEngine {
     _ operation: String, _ lhs: SwiftSourceExpr, _ rhs: SwiftSourceExpr,
     environment: [String: SameSymbolicValue], program: SwiftSourceProgram, stack: [String]
   ) throws -> SameSymbolicValue {
+    if operation == "??" {
+      let left = try evaluate(lhs, environment: environment, program: program, stack: stack)
+      let right = try evaluate(rhs, environment: environment, program: program, stack: stack)
+      guard case .optional(let inner) = left.sort, right.sort == inner else {
+        throw SameProofRefusal("it doesn't model nil coalescing on these types")
+      }
+      let missing = SameTerm.equality(left.value, optionalSentinel(for: inner))
+      return SameSymbolicValue(
+        sort: inner,
+        value: SameTerm.ite(missing, right.value, decodeOptional(left.value, inner: inner)),
+        trap: SameTerm.disjunction([left.trap, right.trap]))
+    }
+    if operation == "==" || operation == "!=" {
+      if isNilLiteral(lhs) || isNilLiteral(rhs) {
+        let otherExpression = isNilLiteral(lhs) ? rhs : lhs
+        let other = try evaluate(
+          otherExpression, environment: environment, program: program, stack: stack)
+        guard case .optional(let inner) = other.sort else {
+          throw SameProofRefusal("it doesn't model comparing nil with a value that is not optional")
+        }
+        let isNil = SameTerm.equality(other.value, optionalSentinel(for: inner))
+        return SameSymbolicValue(
+          sort: .bool,
+          value: operation == "==" ? isNil : SameTerm.negation(isNil),
+          trap: other.trap)
+      }
+    }
     if operation == "&&" || operation == "||" {
       let left = try evaluate(lhs, environment: environment, program: program, stack: stack)
       guard left.sort == .bool else {
@@ -704,6 +1234,12 @@ private struct SameProofEngine {
       return SameSymbolicValue(
         sort: .bool, value: comparison, trap: SameTerm.disjunction([left.trap, right.trap]))
     }
+    if operation == "+" && left.sort == .string && right.sort == .string {
+      return SameSymbolicValue(
+        sort: .string,
+        value: .raw("(str.++ \(left.value.smt()) \(right.value.smt()))"),
+        trap: SameTerm.disjunction([left.trap, right.trap]))
+    }
     if operation == "+" || operation == "-" || operation == "*" {
       guard left.sort == .int, right.sort == .int else {
         throw SameProofRefusal("it doesn't model arithmetic on values that are not Ints")
@@ -745,6 +1281,35 @@ private struct SameProofEngine {
       return SameSymbolicValue(sort: .int, value: value, trap: trap)
     }
     throw SameProofRefusal("it doesn't model the operator \(operation) in a proof yet")
+  }
+
+  private func optionalSentinel(for sort: SameSort) -> SameTerm {
+    switch sort {
+    case .bool: return .integer("2")
+    case .int:
+      if !integerType.isSigned { return .integer("-1") }
+      let maximum = integerType.maximumText
+      let next = (UInt64(maximum) ?? 0) + 1
+      return .integer(String(next))
+    default: return .integer("0")
+    }
+  }
+
+  private func encodeOptional(_ value: SameSymbolicValue) -> SameTerm {
+    if value.sort == .bool {
+      return SameTerm.ite(value.value, .integer("1"), .integer("0"))
+    }
+    return value.value
+  }
+
+  private func decodeOptional(_ term: SameTerm, inner: SameSort) -> SameTerm {
+    if inner == .bool { return SameTerm.equality(term, .integer("1")) }
+    return term
+  }
+
+  private func isNilLiteral(_ expression: SwiftSourceExpr) -> Bool {
+    if case .nilLiteral = expression { return true }
+    return false
   }
 
   private func arrayLength(_ array: SameTerm) -> SameTerm {
