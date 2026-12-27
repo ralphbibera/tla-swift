@@ -347,15 +347,9 @@ enum Bags {
       throw EvaluationError.module(
         Code.moduleApplyingToWrongValue, "BagToSet", finiteFunction, value.printed)
     }
-    let elements: [Value]
-    if case .set(let set) = value {
-      elements = set.elements
-    } else {
-      elements = try value.enumerate()
-    }
-    let function = FunctionValue(
-      domain: elements, values: elements.map { _ in .integer(1) }, isNormalized: false)
-    try function.normalize()
-    return .function(function)
+    let elements = try value.enumerateNormalized()
+    return .function(
+      FunctionValue(
+        domain: elements, values: elements.map { _ in .integer(1) }, isNormalized: true))
   }
 }
