@@ -149,7 +149,7 @@ tla tlapm deposit.swift
 (* created new ".tlacache/deposit.tlaps/deposit.thy" *)
 (* fingerprints written in ".tlacache/deposit.tlaps/fingerprints" *)
 Note: the proof treats Int as an unbounded integer, so it does not prove that no Int operation in this file overflows.
-File "./deposit.tla", line 1, character 1 to line 37, character 4:
+File "/path/to/deposit.tla", line 1, character 1 to line 37, character 4:
 [INFO]: All 16 obligations proved.
 ```
 
@@ -162,26 +162,28 @@ The `Note:` line appears when the file adds, subtracts or multiplies `Int`. The 
 Delete the `if amount <= 0 { return }` line and save the file as `broken.swift`. The run exits with 3 and prints the obligation it couldn't prove:
 
 ```text
-File "./broken.tla", line 29, characters 5-6:
+Zenon error: exhausted search space without finding a proof
+(* created new ".tlacache/broken.tlaps/broken.thy" *)
+(* fingerprints written in ".tlacache/broken.tlaps/fingerprints" *)
+File "/path/to/broken.tla", line 29, characters 5-6:
 [ERROR]: Could not prove or check:
            ASSUME NEW VARIABLE balance,
                   vars == <<balance>>,
                   TypeOK == balance \in Int,
-                  withdraw(amount) ==
-                    ~amount =< 0 /\ balance' = balance - amount,
+                  deposit(amount) == balance' = balance + amount,
                   isSolvent == balance >= 0,
                   Inv == /\ TypeOK
                          /\ isSolvent,
                   Inv ,
-                  [Next]_(vars) ,
+                  [Next]_vars ,
                   NEW CONSTANT amount \in Int,
                   <2>1
            PROVE  Inv'
-File "./broken.tla", line 1, character 1 to line 37, character 4:
+File "/path/to/broken.tla", line 1, character 1 to line 37, character 4:
 [ERROR]: 1/16 obligations failed.
 ```
 
-`PROVE  Inv'` asks for the invariants after a step. `withdraw(amount)` subtracts any positive integer, so `balance` can go below zero.
+`PROVE  Inv'` asks for the invariants after a step. `deposit(amount)` adds any integer, so `balance` can go below zero.
 
 A failed proof doesn't give you a trace. Run `tla check broken.swift` to look for one.
 
@@ -209,9 +211,9 @@ func isStarted() -> Bool { return x >= 0 }
 
 - An exported function that returns a boolean, takes no parameters and changes no state is an invariant. A file without one proves only that each variable keeps its type.
 - The file needs state. Without any, the run stops with `tla-swift finds no state to prove: declare the state with a top-level var`.
-- State variables of `Int`, `Bool`, `String`, an enum, a struct, a tuple, an array, a set or a dictionary get their TLA+ domain: `Int`, `BOOLEAN`, `STRING`, the set of enum cases, a record of field domains, a Cartesian product, `Seq`, `SUBSET`, and a function type.
+- State variables of `Int`, `Bool`, `String`, an enum, a struct, a tuple, an array, a set or a dictionary get their TLA+ domain: `Int`, `BOOLEAN`, `STRING`, the set of enum cases, a record of field domains, a Cartesian product, `Seq`, `SUBSET`, and a partial function type for a dictionary.
 - An optional state variable gets its inner domain plus `Null`, a nil value the module defines.
-- A `for` loop with literal integer bounds is unrolled. A loop whose bounds change with the state is refused, as is a function that throws.
+- A `for` loop with literal integer bounds is unrolled. A `for ... in` loop over an array is summarized when it counts the items or sets a boolean true when any item matches (or false when all match); other array loops are refused with the loop's line, as are loops whose bounds change with the state and functions that throw.
 - `number`/`Int` means the unbounded integers. The proof doesn't cover fractions. Swift stops the program on overflow, so the proof does not show that the program itself never traps; it only proves the invariants hold for every integer value.
 - The proof uses the exported functions as actions and invariants; a Boolean function tagged as a temporal property is not proved by `tla tlapm` yet and stops the run.
 
