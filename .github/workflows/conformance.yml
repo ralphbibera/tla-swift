@@ -2,7 +2,7 @@ name: Conformance
 
 on:
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -178,12 +178,14 @@ jobs:
     needs: [build, replay]
     if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 180
     permissions:
       contents: read
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Download shard results
         if: needs.build.result == 'success'
         uses: actions/download-artifact@v4
@@ -213,21 +215,58 @@ jobs:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.previous_commit }}
         run: |
           set +e
+          commits_file="$RUNNER_TEMP/commits.txt"
+          if [ -n "$PREVIOUS_COMMIT" ]; then
+            git log --reverse --format='- %h %s' "$PREVIOUS_COMMIT..HEAD" > "$commits_file" || true
+          fi
           python3 .github/scripts/summarize_conformance.py \
             --logs "$RUNNER_TEMP/results" \
             --expected-shards 16 \
             --commit "$GITHUB_SHA" \
             --previous-failures "$RUNNER_TEMP/previous/failures.tsv" \
             --previous-commit "$PREVIOUS_COMMIT" \
+            --commits-file "$commits_file" \
             --out-failures "$RUNNER_TEMP/failures.tsv" \
-            --out-summary "$GITHUB_STEP_SUMMARY"
-          echo "code=$?" >> "$GITHUB_OUTPUT"
+            --out-lost-files "$RUNNER_TEMP/lost-files.txt" \
+            --out-summary "$RUNNER_TEMP/summary.md"
+          code=$?
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Attribute lost files to commits
+        if: steps.previous.outputs.previous_commit != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.previous_commit }}
+        run: |
+          if [ -s "$RUNNER_TEMP/lost-files.txt" ]; then
+            python3 packages/conformance/scripts/find_lost_commits.py \
+              --repo "$GITHUB_REPOSITORY" \
+              --good "$PREVIOUS_COMMIT" \
+              --bad "$GITHUB_SHA" \
+              --files-file "$RUNNER_TEMP/lost-files.txt" \
+              --out "$RUNNER_TEMP/lost-commits.md"
+            cat "$RUNNER_TEMP/lost-commits.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload failure list
         if: always() && needs.build.result == 'success' && needs.replay.result == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: conformance-failures
           path: ${{ runner.temp }}/failures.tsv
+      - name: Upload summary
+        if: always() && needs.build.result == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-summary
+          path: ${{ runner.temp }}/summary.md
+          if-no-files-found: ignore
+      - name: Upload lost commits
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lost-commits
+          path: ${{ runner.temp }}/lost-commits.md
+          if-no-files-found: ignore
       - name: Fail on lost cases or incomplete shards
         if: always()
         run: |

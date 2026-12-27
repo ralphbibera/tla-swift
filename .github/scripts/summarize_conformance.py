@@ -88,6 +88,15 @@ def parse_log(path):
     return records, complete
 
 
+def path_from_case(case):
+    value = case
+    if value.startswith("tlc/"):
+        value = value[len("tlc/") :]
+    if " [" in value and value.endswith("]"):
+        value = value.rsplit(" [", 1)[0]
+    return value
+
+
 def parse_previous_failures(path):
     failures = set()
     if not path.is_file():
@@ -110,7 +119,9 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--previous-failures", type=pathlib.Path)
     parser.add_argument("--previous-commit", default="")
+    parser.add_argument("--commits-file", type=pathlib.Path)
     parser.add_argument("--out-failures", required=True, type=pathlib.Path)
+    parser.add_argument("--out-lost-files", type=pathlib.Path)
     parser.add_argument("--out-summary", required=True, type=pathlib.Path)
     args = parser.parse_args()
 
@@ -172,6 +183,12 @@ def main():
     previous = parse_previous_failures(args.previous_failures) if args.previous_failures else set()
     current_failures = {record["case"] for record in failures}
     lost = sorted(current_failures - previous) if args.previous_commit else []
+    if args.out_lost_files:
+        args.out_lost_files.parent.mkdir(parents=True, exist_ok=True)
+        lost_paths = sorted({path_from_case(case) for case in lost})
+        args.out_lost_files.write_text(
+            "".join(f"{path}\n" for path in lost_paths), encoding="utf-8"
+        )
 
     lines = [
         "# Conformance replay",
@@ -216,6 +233,15 @@ def main():
                 lines.append(f"- ... and {len(lost) - 200} more in the failure artifact")
         else:
             lines.append("No lost cases.")
+        if args.commits_file and args.commits_file.is_file():
+            commits = [
+                line for line in args.commits_file.read_text(encoding="utf-8").splitlines() if line
+            ]
+            if commits:
+                lines.append("")
+                lines.append("Commits between the two runs:")
+                lines.append("")
+                lines.extend(commits)
     else:
         lines.append("## Baseline")
         lines.append("")

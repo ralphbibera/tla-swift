@@ -1,0 +1,52 @@
+name: Conformance bisect
+
+on:
+  workflow_dispatch:
+    inputs:
+      good:
+        description: Commit where the files pass
+        required: true
+        type: string
+      bad:
+        description: Commit where the files fail
+        required: true
+        type: string
+      files:
+        description: Newline-separated fixture paths relative to tlc
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  find:
+    name: Find first failing commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Bisect lost files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOOD: ${{ inputs.good }}
+          BAD: ${{ inputs.bad }}
+          FILES: ${{ inputs.files }}
+        run: |
+          python3 packages/conformance/scripts/find_lost_commits.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --good "$GOOD" \
+            --bad "$BAD" \
+            --files "$FILES" \
+            --out "$RUNNER_TEMP/lost-commits.md"
+          cat "$RUNNER_TEMP/lost-commits.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lost-commits
+          path: ${{ runner.temp }}/lost-commits.md
+          if-no-files-found: ignore
