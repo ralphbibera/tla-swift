@@ -299,6 +299,9 @@ struct SwiftSourceParser {
           throw error("unsupported attribute", at: attribute)
         }
         guard Self.harmlessAttributes.contains(name) else {
+          if SwiftSourceTags.knownTags.contains(name) {
+            throw error("attribute @\(name) is not supported; write `/// @\(name)` above the function", at: attribute)
+          }
           throw error("attribute @\(name) is not supported", at: attribute)
         }
         advance()

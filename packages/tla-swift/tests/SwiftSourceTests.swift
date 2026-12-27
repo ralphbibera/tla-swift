@@ -1759,6 +1759,17 @@ final class SwiftSourceTests: XCTestCase {
       XCTAssertTrue("\(error)".contains("attribute @MainActor is not supported"), "\(error)")
       XCTAssertTrue("\(error)".hasPrefix("2:2:"), "\(error)")
     }
+    let tagNamed = """
+      var count: Int = 0
+      @always
+      func atMostThree() -> Bool { return count <= 3 }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: tagNamed, moduleName: "TagAttribute")
+    ) { error in
+      XCTAssertTrue(
+        "\(error)".contains("write `/// @always` above the function"), "\(error)")
+    }
     let allowed = """
       var count: Int = 0
       @discardableResult
