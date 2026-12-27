@@ -2561,9 +2561,6 @@ public enum ModelChecker {
       let bundledRead: (String) -> String? =
         options.sourcePath == nil ? { StandardModules.read($0) } : { _ in nil }
       let rootSource = loadSource(name)
-      if let source = rootSource, let parseError = getSanyParseError(source) {
-        return reportSanyParseError(parseError, name, reporter)
-      }
       var sanyWarningKeys: Set<String> = []
       func warningKey(_ location: String, _ message: String) -> String {
         "\(location)\n\(message.trimmingCharacters(in: .whitespacesAndNewlines))"
