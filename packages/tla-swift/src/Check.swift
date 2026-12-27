@@ -1147,7 +1147,7 @@ final class Checker {
         do {
           try self.check(state, action, from: index, current)
         } catch let failure as FingerprintFailure {
-          if !isRepeat { self.generatedCount -= 1 }
+          if !isRepeat, self.specification.view == nil { self.generatedCount -= 1 }
           throw failure
         }
         return true
@@ -1395,6 +1395,22 @@ final class Checker {
       reporter.error(Code.general, [Self.describe(error)])
     }
     reportBehavior(to: index, then: nil)
+    if specification.view != nil, let evaluation {
+      reporter.error(
+        Code.general,
+        [
+          """
+          TLC threw an unexpected exception.
+          This was probably caused by an error in the spec or model.
+          See the User Output or TLC Console for clues to what happened.
+          The exception was a tlc2.tool.EvalException
+          :
+          """
+        ])
+      reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
+      reporter.error(Code.nestedExpression, ["    The error call stack is empty.\n"])
+      throw Stop(code: Code.general)
+    }
     evaluator.isTracing = true
     var reason = Self.describe(error)
     do {
