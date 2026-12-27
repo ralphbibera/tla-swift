@@ -222,13 +222,19 @@ final class FastProgram {
   }
 }
 
-enum FastCompiler {
+final class FastCompiler {
+  private var budget = 256
+  private var active: Set<ObjectIdentifier> = []
+
   static func compile(_ expression: Expression) -> FastProgram? {
-    guard let node = compileNode(expression) else { return nil }
+    let compiler = FastCompiler()
+    guard let node = compiler.compileNode(expression) else { return nil }
     return FastProgram(node)
   }
 
-  private static func compileNode(_ expression: Expression) -> FastNode? {
+  private func compileNode(_ expression: Expression) -> FastNode? {
+    budget -= 1
+    guard budget >= 0 else { return nil }
     if let value = expression.value { return FastValue(value) }
     switch expression.operation {
     case .label:
@@ -239,14 +245,7 @@ enum FastCompiler {
     case .string:
       return FastValue(.string(expression.text))
     case .apply:
-      guard let symbol = expression.symbol, symbol.replacement == nil else { return nil }
-      if let definition = symbol.definition, definition.builtin != nil {
-        return compileBuiltin(expression, symbol, definition)
-      }
-      guard symbol.kind == .variable, symbol.arity == 0, symbol.index >= 0,
-        symbol.definition == nil
-      else { return nil }
-      return FastVariable(symbol.index)
+      return compileApply(expression)
     case .equal, .notEqual:
       guard expression.arguments.count == 2,
         let left = compileNode(expression.arguments[0]),
@@ -286,7 +285,30 @@ enum FastCompiler {
     }
   }
 
-  private static func compileBuiltin(
+  private func compileApply(_ expression: Expression) -> FastNode? {
+    guard let symbol = expression.symbol, symbol.replacement == nil else { return nil }
+    if let definition = symbol.definition, definition.builtin != nil {
+      return compileBuiltin(expression, symbol, definition)
+    }
+    if let definition = symbol.definition {
+      guard symbol.kind == .definition, symbol.arity == 0, !definition.isRecursive,
+        definition.parameters.isEmpty, definition.builtin == nil,
+        symbol.name != "Trace", symbol.name != "AssertError", symbol.name != "TLCCache",
+        symbol.name != "TLCEvalDefinition", symbol.name != "TLCDefer",
+        symbol.name != "TLCEval", symbol.name != "TLCGet", symbol.name != "TLCSet",
+        definition.module != "TLCExt", definition.module != "TLC"
+      else { return nil }
+      let key = ObjectIdentifier(definition)
+      guard !active.contains(key) else { return nil }
+      active.insert(key)
+      defer { active.remove(key) }
+      return compileNode(definition.body)
+    }
+    guard symbol.kind == .variable, symbol.arity == 0, symbol.index >= 0 else { return nil }
+    return FastVariable(symbol.index)
+  }
+
+  private func compileBuiltin(
     _ expression: Expression, _ symbol: Symbol, _ definition: OperatorDefinition
   ) -> FastNode? {
     guard definition.parameters.count == 2, expression.arguments.count == 2,
