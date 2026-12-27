@@ -298,8 +298,17 @@ final class Evaluator {
       if definition.module == "TLCExt" && definition.name == "TLCCache" {
         return try evaluateTlcCache(expression, context, state, next, control)
       }
-      if definition.module == "TLCExt" && definition.name == "PickSuccessor", state == nil {
-        return .bool(true)
+      if definition.module == "TLCExt" && definition.name == "PickSuccessor" {
+        if state == nil { return .bool(true) }
+        if next != nil, let argument = expression.arguments.first {
+          let value = try evaluate(argument, context, state, next, control)
+          guard case .bool(let condition) = value else {
+            let inner = EvaluationError(
+              "In evaluating TLCExt!PickSuccessor, a non-boolean expression (\(value.kindDescription)) was used as the condition of an IF.\n\(argument.location.description)")
+            throw overriddenError("public static synchronized tlc2.value.impl.Value tlc2.module.TLCExt.pickSuccessor(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)", inner)
+          }
+          if condition { return .bool(true) }
+        }
       }
       if definition.module == "TLCExt" && definition.name == "TLCEvalDefinition" {
         return try evaluateTlcDefinition(expression, context, state, next, control)
