@@ -124,9 +124,6 @@ final class CheckSession: @unchecked Sendable {
 
   func randomElement(_ set: Value) throws -> Value {
     dynamicVersion &+= 1
-    if reseedRandomByState, let state = evalState, let fingerprintState {
-      return try randomization.randomElement(set, state: state, fingerprint: fingerprintState)
-    }
     return try randomization.randomElement(set)
   }
 
