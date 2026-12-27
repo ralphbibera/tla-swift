@@ -26,8 +26,13 @@ struct Fields {
 
   func scalar(_ key: String) throws -> String {
     let value = values[key] ?? ""
-    if value.hasPrefix("|\n") { return String(value.dropFirst(2)) + "\n" }
-    if value.hasPrefix("|-\n") { return String(value.dropFirst(3)) }
+    if let newline = value.firstIndex(of: "\n"), value.hasPrefix("|") {
+      let header = value[value.index(after: value.startIndex)..<newline]
+      if header.allSatisfy({ $0.isNumber || $0 == "+" || $0 == "-" }) {
+        let body = String(value[value.index(after: newline)...])
+        return body + (header.contains("-") ? "" : "\n")
+      }
+    }
     return try decode(value)
   }
 
