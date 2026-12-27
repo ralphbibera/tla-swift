@@ -795,3 +795,7 @@ temporal/property_shape/action_level_angle.tla
 temporal/refinement/abstract_action_in_outer_box.tla
 temporal/spec_shape/action_conjunct.tla
 temporal/symmetry_view/attribution_under_symmetry.tla
+syntax/proofs/false_named_theorem_as_value.tla
+syntax/proofs/named_theorem_is_operator.tla
+syntax/subexpressions/assumption_operand.tla
+syntax/subexpressions/theorem_operand.tla

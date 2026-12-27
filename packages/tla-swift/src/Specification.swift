@@ -1060,6 +1060,9 @@ final class Specification {
       case .substitution:
         return try visit(
           expression.arguments[0], evaluator.bindSubstitutions(expression, context))
+      case .and, .conjunctionList:
+        for argument in expression.arguments { try visit(argument, context) }
+        return
       case .apply:
         if let symbol = expression.symbol {
           var foundDefinition = symbol.definition
@@ -1087,10 +1090,7 @@ final class Specification {
           }
         }
       default:
-        break
-      }
-      for argument in expression.arguments {
-        try visit(argument, context)
+        return
       }
     }
     try visit(expression, context)

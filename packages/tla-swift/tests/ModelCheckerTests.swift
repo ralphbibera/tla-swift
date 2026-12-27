@@ -1603,6 +1603,26 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("Multiple declarations or definitions for symbol J."), output)
   }
 
+  func testTheoremInsidePropertyBodyIsAccepted() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      THEOREM T == TRUE
+      Init == x = 0
+      Next == x' = x
+      Prop == [](x = x /\\ ~(~T))
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY Prop", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 0, output)
+  }
+
   func testOperatorArgumentConjunctIsTriviallyFalse() {
     let source = """
       ---- MODULE M ----
