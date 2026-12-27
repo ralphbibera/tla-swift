@@ -143,6 +143,25 @@ enum Binding {
   case symbol(Symbol)
 }
 
+final class EnabledBranch {
+  let base: Int
+  private var symbols: [Symbol: Symbol] = [:]
+  private var count = 0
+
+  init(base: Int) { self.base = base }
+  var enabledCount: Int { count }
+
+  func reserve(_ symbol: Symbol) {
+    guard symbols[symbol] == nil else { return }
+    let fresh = Symbol("\(symbol.name)@ENABLED", .variable, at: symbol.location)
+    fresh.index = base + count
+    symbols[symbol] = fresh
+    count += 1
+  }
+
+  func slot(for symbol: Symbol) -> Symbol? { symbols[symbol] }
+}
+
 final class Context {
   /// Nil marks where `ENABLED` starts, beyond which primed variables ignore substitutions.
   let symbol: Symbol?
@@ -150,6 +169,7 @@ final class Context {
   let next: Context?
   private let definitionNext: Context?
   private let variableNext: Context?
+  private let enabledBranch: EnabledBranch?
 
   init(_ symbol: Symbol, _ binding: Binding, _ next: Context?) {
     self.symbol = symbol
@@ -157,14 +177,16 @@ final class Context {
     self.next = next
     definitionNext = next?.definitionStart
     variableNext = next?.variableStart
+    enabledBranch = nil
   }
 
-  private init(branch next: Context?) {
+  private init(branch next: Context?, enabled: EnabledBranch) {
     symbol = nil
     binding = nil
     self.next = next
     definitionNext = next?.definitionStart
     variableNext = next?.variableStart
+    enabledBranch = enabled
   }
 
   private var definitionStart: Context? {
@@ -175,7 +197,17 @@ final class Context {
     symbol == nil || symbol?.kind == .variable ? self : variableNext
   }
 
-  static func branch(_ context: Context?) -> Context { Context(branch: context) }
+  static func branch(_ context: Context?, base: Int = 0) -> Context {
+    let enabled = EnabledBranch(base: base)
+    var current = context
+    while let context = current {
+      if let symbol = context.symbol, symbol.kind == .variable { enabled.reserve(symbol) }
+      current = context.next
+    }
+    return Context(branch: context, enabled: enabled)
+  }
+
+  var enabledCount: Int { enabledBranch?.enabledCount ?? 0 }
 
   func lookup(_ symbol: Symbol, stopsAtBranch: Bool = false) -> Binding? {
     switch symbol.kind {
@@ -191,7 +223,10 @@ final class Context {
       var current = self.symbol == nil || self.symbol?.kind == .variable ? self : variableNext
       while let context = current {
         if context.symbol === symbol { return context.binding }
-        if stopsAtBranch && context.symbol == nil { return nil }
+        if stopsAtBranch && context.symbol == nil {
+          if let slot = context.enabledBranch?.slot(for: symbol) { return .symbol(slot) }
+          return nil
+        }
         current = context.variableNext
       }
       return nil
@@ -199,7 +234,10 @@ final class Context {
       var current: Context? = self
       while let context = current {
         if context.symbol === symbol { return context.binding }
-        if stopsAtBranch && context.symbol == nil { return nil }
+        if stopsAtBranch && context.symbol == nil {
+          if let slot = context.enabledBranch?.slot(for: symbol) { return .symbol(slot) }
+          return nil
+        }
         current = context.next
       }
       return nil
@@ -279,6 +317,10 @@ final class State {
   var isComplete: Bool { !values.contains { $0 == nil } }
 
   func copy() -> State { State(values: values) }
+
+  func extended(by count: Int) -> State {
+    State(values: values + Array(repeating: nil, count: count))
+  }
 
   func overlay(on base: State) -> State {
     var merged = base.values

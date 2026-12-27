@@ -59,8 +59,10 @@ final class Evaluator {
     return symbol.kind == .definition ? .symbol(symbol) : nil
   }
 
-  private func lookup(_ symbol: Symbol, _ context: Context?, _ state: State?) -> Binding? {
-    if let found = lookup(symbol, context) { return found }
+  private func lookup(
+    _ symbol: Symbol, _ context: Context?, _ state: State?, stopsAtBranch: Bool = false
+  ) -> Binding? {
+    if let found = lookup(symbol, context, stopsAtBranch: stopsAtBranch) { return found }
     return symbol.kind == .variable ? state?[symbol].map { .value($0) } : nil
   }
 
@@ -173,6 +175,7 @@ final class Evaluator {
       case .lazy(let lazy):
         return findVariable(lazy.expression, lazy.context, stopsAtBranch: stopsAtBranch)
       case .symbol(let found):
+        if found.kind == .variable { return found }
         guard let definition = found.definition, !definition.isRecursive else { return nil }
         return findVariable(
           definition.body, bindParameters(definition, expression.arguments, context),
@@ -206,6 +209,7 @@ final class Evaluator {
       case .lazy(let lazy):
         return findPrimedVariable(lazy.expression, lazy.context, stopsAtBranch: stopsAtBranch)
       case .symbol(let found):
+        if found.kind == .variable { return found }
         guard let definition = found.definition, !definition.isRecursive else { return nil }
         return findPrimedVariable(definition.body, context, stopsAtBranch: stopsAtBranch)
       default: return nil
@@ -358,7 +362,8 @@ final class Evaluator {
       let pending = CheckSession.current.traceView?.pending
       return try evaluateTrace(includePending: pending == nil || state === pending)
     }
-    switch lookup(symbol, context, state) {
+    let stopsAtBranch = control.contains(.enabled) && control.contains(.primed)
+    switch lookup(symbol, context, state, stopsAtBranch: stopsAtBranch) {
     case .value(let value):
       guard case .operation(let operation) = value else { return value }
       return try operation.apply(
@@ -366,7 +371,10 @@ final class Evaluator {
     case .lazy(let lazy):
       return try lazy.evaluate(self, state, next, control)
     case .symbol(let found):
-      guard let definition = found.definition else { break }
+      guard let definition = found.definition else {
+        if found.kind == .variable, let value = state?[found] { return value }
+        break
+      }
       if definition.module == "TLCExt" && definition.name == "AssertError" {
         return try evaluateAssertError(expression, context, state, next, control)
       }
@@ -1211,7 +1219,7 @@ final class Evaluator {
       }
       return try function.getDomain()
     case .enabled:
-      return .bool(try isEnabled(arguments[0], Context.branch(context), state))
+      return .bool(try isEnabled(arguments[0], context, state))
     case .equal, .notEqual:
       let left = try value(0)
       let right = try value(1)

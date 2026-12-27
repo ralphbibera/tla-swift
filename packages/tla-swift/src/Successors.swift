@@ -27,9 +27,11 @@ extension Evaluator {
   func isEnabled(
     _ action: Expression, _ context: Context?, _ state: State?, pending: PendingFormula? = nil
   ) throws -> Bool {
-    let count = state?.values.count ?? 0
+    let base = state?.values.count ?? 0
+    let branch = Context.branch(context, base: base)
+    let count = base + branch.enabledCount
     return try !Solver(self, .enabled, state, State(count: count)) { _ in false }
-      .solve(action, context, pending)
+      .solve(action, branch, pending)
   }
 
   func forEachInitialState(
@@ -685,21 +687,6 @@ private final class Solver {
           }
         default: break
         }
-      }
-      if mode == .enabled {
-        var variables: [Symbol] = []
-        evaluator.collectVariables(expression, context, into: &variables)
-        var assigned: [Symbol] = []
-        for variable in variables where solution[variable] == nil {
-          if let value = current?[variable] {
-            solution.assign(value, to: variable)
-            assigned.append(variable)
-          }
-        }
-        defer {
-          for variable in assigned { solution.assign(nil, to: variable) }
-        }
-        return try proceed(pending)
       }
       let before = try evaluator.evaluate(expression, context, current, nil, control)
       let after = try evaluator.evaluate(expression, context, solution, nil, control.priming)
