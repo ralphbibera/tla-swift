@@ -31,8 +31,6 @@ final class Evaluator {
 
   /// The expressions around the first error, from the outermost, while tracing.
   // An evaluator is confined to one thread; fast path and general path never run concurrently.
-  // An evaluator is confined to one thread; fast path and general path never run concurrently.
-  // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private(set) var trace: [Location] = []
   @exclusivity(unchecked) private var isTraceFrozen = false
   @exclusivity(unchecked) private var ignoredTrace: [Location] = []
@@ -262,7 +260,6 @@ final class Evaluator {
   }
 
   // An evaluator is confined to one thread; fast path and general path never run concurrently.
-  // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private let fastFrame = FastFrame()
   @exclusivity(unchecked) private var isVerifyingFastPath = false
 
@@ -278,7 +275,8 @@ final class Evaluator {
         return program
       }
       expression.fast = .unsupported
-      FastDiagnostics.record("eval-no-program \(expression.operation) at \(expression.location)")
+      FastDiagnostics.record(
+        "eval-compile \(expression.operation) at \(expression.location)")
       return nil
     }
   }

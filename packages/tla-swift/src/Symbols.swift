@@ -12,14 +12,20 @@ final class Symbol: Hashable {
   let name: String
   let kind: Kind
   let arity: Int
-  var location: Location
-  var definition: OperatorDefinition?
-  var instanceSource: Symbol?
-  var isTheoremOrAssumption = false
+  // Symbols are resolved before evaluation starts.
+  @exclusivity(unchecked) var location: Location
+  // Symbols are resolved before evaluation starts.
+  @exclusivity(unchecked) var definition: OperatorDefinition?
+  // Symbols are resolved before evaluation starts.
+  @exclusivity(unchecked) var instanceSource: Symbol?
+  // Symbols are resolved before evaluation starts.
+  @exclusivity(unchecked) var isTheoremOrAssumption = false
   /// The position of a variable in a state.
-  var index = -1
+  // Symbols are resolved before evaluation starts.
+  @exclusivity(unchecked) var index = -1
   /// What the config file or a built-in module puts in place of this symbol.
-  var replacement: Binding?
+  // Symbols are resolved before evaluation starts.
+  @exclusivity(unchecked) var replacement: Binding?
 
   static let exceptBase = Symbol("@", .parameter, at: .unknown)
 
@@ -103,12 +109,18 @@ final class OperatorDefinition {
   let location: Location
   let module: String
   let isLocal: Bool
-  var body: Expression
-  var isRecursive = false
-  var isFunctionDefinition = false
-  var isInstance = false
-  var isSelection = false
-  var builtin: Builtin?
+  // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var body: Expression
+  // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var isRecursive = false
+  // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var isFunctionDefinition = false
+  // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var isInstance = false
+  // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var isSelection = false
+  // Definitions are frozen once the specification is built.
+  @exclusivity(unchecked) var builtin: Builtin?
 
   init(
     name: String, parameters: [Symbol], body: Expression, location: Location, module: String,

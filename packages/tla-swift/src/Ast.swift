@@ -23,8 +23,10 @@ enum Operation {
 final class Bound {
   let names: [Identifier]
   let isTuple: Bool
-  var domain: Expression?
-  var symbols: [Symbol] = []
+  // Bound domains and symbols are fixed after resolution.
+  @exclusivity(unchecked) var domain: Expression?
+  // Bound domains and symbols are fixed after resolution.
+  @exclusivity(unchecked) var symbols: [Symbol] = []
 
   init(names: [Identifier], isTuple: Bool, domain: Expression?) {
     self.names = names
@@ -53,32 +55,57 @@ struct ExceptUpdate {
 }
 
 final class Expression {
-  var operation: Operation
-  var arguments: [Expression]
-  var location: Location
-  var argumentLocation: Location?
-  var symbol: Symbol?
-  var text = ""
-  var parts: [NamePart] = []
-  var bounds: [Bound] = []
-  var fields: [String] = []
-  var fieldLocations: [Location] = []
-  var fieldValues: [Value] = []
-  var updates: [ExceptUpdate] = []
-  var caseLocations: [Location] = []
-  var other: Expression?
-  var units: [Unit] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var operation: Operation
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var arguments: [Expression]
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var location: Location
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var argumentLocation: Location?
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var symbol: Symbol?
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var text = ""
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var parts: [NamePart] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var bounds: [Bound] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var fields: [String] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var fieldLocations: [Location] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var fieldValues: [Value] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var updates: [ExceptUpdate] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var caseLocations: [Location] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var other: Expression?
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var units: [Unit] = []
   /// The operators a LET defines, in order.
-  var definedSymbols: [Symbol] = []
-  var substitutions: [(symbol: Symbol, expression: Expression)] = []
-  var value: Value?
-  var level = Level.constant
-  var isSelectedSubexpression = false
-  var labelParameterSymbols: [Symbol] = []
-  var fast: FastCompilation = .unchecked
-  var fastNext: FastNextCompilation = .unchecked
-  var cachedFieldName: InternedString?
-  var cachedFieldNames: [InternedString]?
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var definedSymbols: [Symbol] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var substitutions: [(symbol: Symbol, expression: Expression)] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var value: Value?
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var level = Level.constant
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var isSelectedSubexpression = false
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var labelParameterSymbols: [Symbol] = []
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var fast: FastCompilation = .unchecked
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var fastNext: FastNextCompilation = .unchecked
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var cachedFieldName: InternedString?
+  // Expressions are frozen once resolution finishes.
+  @exclusivity(unchecked) var cachedFieldNames: [InternedString]?
 
   init(_ operation: Operation, _ arguments: [Expression] = [], at location: Location) {
     self.operation = operation

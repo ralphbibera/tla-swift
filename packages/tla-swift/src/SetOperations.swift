@@ -2,10 +2,10 @@ import Foundation
 
 final class EnumeratedSet {
   // Mutated only while normalizing, before this set is shared.
-  // Mutated only while normalizing, before this set is shared.
   @exclusivity(unchecked) private(set) var elements: [Value]
   @exclusivity(unchecked) private(set) var isNormalized: Bool
-  var source: Location?
+  // Set values are confined to one checker thread.
+  @exclusivity(unchecked) var source: Location?
 
   init(_ elements: [Value], isNormalized: Bool) {
     self.elements = elements
@@ -121,7 +121,8 @@ final class FunctionSet {
   let range: Value
   var source: Location?
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()
@@ -146,7 +147,8 @@ final class RecordSet {
   let values: [Value]
   var source: Location?
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()
@@ -171,7 +173,8 @@ final class TupleSet {
   let sets: [Value]
   var source: Location?
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()
@@ -191,7 +194,8 @@ final class TupleSet {
 final class Powerset {
   let base: Value
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()
@@ -295,7 +299,8 @@ final class FilteredSet {
   let closure: Closure
   let expression: Expression?
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()
@@ -346,7 +351,8 @@ final class PairSet {
   let right: Value
   var source: Location?
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()
@@ -369,7 +375,8 @@ final class PairSet {
 final class BigUnion {
   let base: Value
   private let cacheLock = NSLock()
-  private var storedCache: EnumeratedSet?
+  // Guarded by cacheLock above and confined to one checker thread.
+  @exclusivity(unchecked) private var storedCache: EnumeratedSet?
   var cache: EnumeratedSet? {
     get {
       cacheLock.lock()

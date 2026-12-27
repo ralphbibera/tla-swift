@@ -31,9 +31,6 @@ enum FastDiagnostics {
 
 final class FastFrame {
   // A frame is used by one evaluator call chain at a time.
-  // A frame is used by one evaluator call chain at a time.
-  // A frame is used by one evaluator call chain at a time.
-  // A frame is used by one evaluator call chain at a time.
   @exclusivity(unchecked) var state: State?
   @exclusivity(unchecked) var next: State?
   @exclusivity(unchecked) var control: Control = []
@@ -531,7 +528,9 @@ private final class FastBinaryValue: FastNode {
       case .union: return try leftValue.unite(rightValue)
       case .intersection: return try leftValue.intersect(rightValue)
       case .difference: return try leftValue.subtract(rightValue)
-      case .isSubset: return .bool(try leftValue.isSubset(of: rightValue))
+      case .isSubset:
+        guard leftValue.isEnumerable else { throw FastFallback() }
+        return .bool(try leftValue.isSubset(of: rightValue))
       }
     } catch {
       throw FastFallback()
@@ -627,14 +626,10 @@ final class FastCompiler {
   private var active: Set<ObjectIdentifier> = []
   private var parameterSlots: [ObjectIdentifier: Int] = [:]
   private var slotCount = 0
-  private(set) var failure: String?
 
   static func compile(_ expression: Expression) -> FastProgram? {
     let compiler = FastCompiler()
-    guard let node = compiler.compileNode(expression) else {
-      FastDiagnostics.record("eval-compile \(compiler.failure ?? "unknown")")
-      return nil
-    }
+    guard let node = compiler.compileNode(expression) else { return nil }
     return FastProgram(node, slotCount: compiler.slotCount)
   }
 
@@ -657,12 +652,6 @@ final class FastCompiler {
   }
 
   func compileNode(_ expression: Expression) -> FastNode? {
-    if let node = compileNodeImpl(expression) { return node }
-    if failure == nil { failure = "\(expression.operation) at \(expression.location)" }
-    return nil
-  }
-
-  private func compileNodeImpl(_ expression: Expression) -> FastNode? {
     budget -= 1
     guard budget >= 0 else { return nil }
     if let value = expression.value { return FastValue(value) }

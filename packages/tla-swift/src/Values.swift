@@ -44,57 +44,101 @@ final class CheckSession: @unchecked Sendable {
   @TaskLocal static var current = CheckSession(reporter: Reporter { _ in })
   let reporter: Reporter
   let randomization: Randomization
-  var stats = TLCStats()
-  var evalState: State?
-  var fingerprintState: ((State) throws -> UInt64)?
-  var reseedRandomByState = true
-  var defaultSeedWasChosen = false
-  var isStopped = false
-  var tlcLevel: Int32 = 0
-  var tlcDistinct: Int32 = 0
-  var tlcGenerated: Int32 = 0
-  var tlcQueue: Int32 = 0
-  var tlcDiameter: Int32 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var stats = TLCStats()
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var evalState: State?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var fingerprintState: ((State) throws -> UInt64)?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var reseedRandomByState = true
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var defaultSeedWasChosen = false
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var isStopped = false
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var tlcLevel: Int32 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var tlcDistinct: Int32 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var tlcGenerated: Int32 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var tlcQueue: Int32 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var tlcDiameter: Int32 = 0
   fileprivate let lock = NSLock()
   let strings: StringTable
   fileprivate var modelValues: [ModelValue] = []
   private var modelValueNames: Set<String> = []
-  var variableNames: [String] = []
-  var registers: [Int32: Value] = [:]
-  var namedRegisters: [String: Value] = [:]
-  var properties: [String: String] = [:]
-  var level = 0
-  var generated = 0
-  var distinct = 0
-  var queue = 0
-  var diameter = 0
-  var initial = 0
-  var startedAt = Date()
-  var shouldStop = false
-  var checkerStarted = false
-  var traceView: TraceView?
-  var simulationTraceProvider: (() -> Value)?
-  var traceBuilds = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var variableNames: [String] = []
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var registers: [Int32: Value] = [:]
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var namedRegisters: [String: Value] = [:]
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var properties: [String: String] = [:]
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var level = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var generated = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var distinct = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var queue = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var diameter = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var initial = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var startedAt = Date()
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var shouldStop = false
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var checkerStarted = false
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var traceView: TraceView?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationTraceProvider: (() -> Value)?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var traceBuilds = 0
   let verifyFastPath = ProcessInfo.processInfo.environment["TLA_VERIFY_FAST"] == "1"
-  var tlcCache: [String: Value] = [:]
-  var counterexampleRecord: RecordValue?
-  var counterexampleTraceValue: Value?
-  var specificationRecord: (() -> Value)?
-  var checkDeadlock = true
-  var configMode = "bfs"
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var tlcCache: [String: Value] = [:]
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var counterexampleRecord: RecordValue?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var counterexampleTraceValue: Value?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var specificationRecord: (() -> Value)?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var checkDeadlock = true
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var configMode = "bfs"
   let seed: Int64
-  var dynamicVersion: UInt64 = 0
-  var currentAction: Action?
-  var pendingDeferred: ((State) throws -> Void)?
-  var isSimulation = false
-  var simulationConfigValue: Value?
-  var simulationTraces = 0
-  var simulationBehaviorActions: [(String, Int)] = []
-  var simulationLevelMean = 0
-  var simulationLevelVariance = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var dynamicVersion: UInt64 = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var currentAction: Action?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var pendingDeferred: ((State) throws -> Void)?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var isSimulation = false
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationConfigValue: Value?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationTraces = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationBehaviorActions: [(String, Int)] = []
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationLevelMean = 0
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var simulationLevelVariance = 0
 
-  var expandValues = true
-  var userFile: String?
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var expandValues = true
+  // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var userFile: String?
 
   init(
     reporter: Reporter, seed: Int64 = 0, expandValues: Bool = true,

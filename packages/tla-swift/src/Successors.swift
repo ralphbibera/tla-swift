@@ -56,7 +56,8 @@ extension Evaluator {
         return program
       }
       expression.fastNext = .unsupported
-      FastDiagnostics.record("next-no-program \(expression.operation) at \(expression.location)")
+      FastDiagnostics.record(
+        "next-compile \(expression.operation) at \(expression.location)")
       return nil
     }
   }

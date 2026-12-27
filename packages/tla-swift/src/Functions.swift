@@ -8,8 +8,6 @@ final class TupleValue {
 
 final class RecordValue {
   // Mutated only while normalizing, before this value is shared.
-  // Mutated only while normalizing, before this value is shared.
-  // Mutated only while normalizing, before this value is shared.
   @exclusivity(unchecked) private(set) var names: [InternedString]
   @exclusivity(unchecked) private(set) var values: [Value]
   @exclusivity(unchecked) private(set) var isNormalized: Bool
@@ -37,11 +35,11 @@ final class FunctionValue {
   /// The domain when it is an interval, in which case `domain` is empty.
   let interval: Interval?
   // Mutated only while normalizing, before this value is shared.
-  // Mutated only while normalizing, before this value is shared.
-  // Mutated only while normalizing, before this value is shared.
   @exclusivity(unchecked) private(set) var domain: [Value]
-  private(set) var values: [Value]
-  private(set) var isNormalized: Bool
+  // Mutated only while normalizing, before this value is shared.
+  @exclusivity(unchecked) private(set) var values: [Value]
+  // Mutated only while normalizing, before this value is shared.
+  @exclusivity(unchecked) private(set) var isNormalized: Bool
 
   init(interval: Interval, values: [Value]) {
     self.interval = interval
@@ -133,7 +131,8 @@ final class LambdaFunction {
   let domains: [Value]
   let closure: Closure
   let location: Location?
-  private(set) var updates: [Update] = []
+  // Lambda updates are confined to one checker thread.
+  @exclusivity(unchecked) private(set) var updates: [Update] = []
   // Mutated only while normalizing, before this value is shared.
   private(set) var isRecursive = false
   @exclusivity(unchecked) private var storedConverted: FunctionValue?
