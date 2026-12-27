@@ -12,7 +12,11 @@ let package = Package(
     .target(
       name: "TLA", path: "packages/tla-swift",
       exclude: ["src/cli", "tests", "modules"], sources: ["src"],
-      swiftSettings: [.swiftLanguageMode(.v5)]),
+      swiftSettings: [
+        .swiftLanguageMode(.v5),
+        .unsafeFlags(
+          ["-no-whole-module-optimization"], .when(configuration: .release)),
+      ]),
     .executableTarget(
       name: "tla", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
       swiftSettings: [.swiftLanguageMode(.v5)]),

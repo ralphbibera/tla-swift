@@ -44,8 +44,10 @@ Or install it yourself. You need a Swift 6 toolchain:
 ```shell
 git clone https://github.com/ralphbibera/tla-swift
 cd tla-swift
-swift build -j 2
+swift build -c release -j 4
 ```
+
+Use `.build/release/tla` for the release binary, or `swift build -j 2` for the faster-building debug binary at `.build/debug/tla`.
 
 You can also add the `TLA` library to a Swift package:
 

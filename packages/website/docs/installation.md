@@ -9,8 +9,10 @@ You need a Swift 6 toolchain. Clone the repository and build:
 ```shell
 git clone https://github.com/ralphbibera/tla-swift
 cd tla-swift
-swift build -j 2
+swift build -c release -j 4
 ```
+
+The release target builds without whole-module optimization, so a machine with 4 GB of memory can build it. Use `.build/release/tla`; for a faster debug build use `swift build -j 2` and `.build/debug/tla`.
 
 The command checks Swift files and TLA+ specs:
 
