@@ -1188,6 +1188,11 @@ final class Resolver {
       try emit(SemanticError(message: message, location: expression.location))
       return
     }
+    if expression.operation == .apply, let definition = expression.symbol?.definition,
+      definition.isRecursive, definition.body.operation == .name
+    {
+      return
+    }
     let parameters = expression.operation == .apply
       ? (expression.symbol?.definition?.parameters ?? []) : []
     for (index, argument) in expression.arguments.enumerated() {
@@ -1439,28 +1444,6 @@ final class Resolver {
     case .except: return try resolveExcept(expression)
     case .functionApply:
       for argument in expression.arguments { try resolve(argument) }
-      if let function = expression.arguments.first,
-        function.parts.allSatisfy({ $0.arguments.isEmpty }), let symbol = function.symbol,
-        let definition = symbol.definition,
-        definition.body.operation == .function || definition.body.operation == .recursiveFunction
-      {
-        let expected = definition.body.bounds.reduce(0) {
-          $0 + ($1.isTuple ? 1 : $1.symbols.count)
-        }
-        let supplied: Int
-        if expression.arguments.count > 1 {
-          let argument = expression.arguments[1]
-          supplied = argument.operation == .tuple ? argument.arguments.count : 1
-        } else {
-          supplied = 0
-        }
-        if expected != supplied {
-          throw SemanticError(
-            message:
-              "Function '\(symbol.name)' is defined with \(expected) parameters, but is applied to \(supplied) arguments.",
-            location: expression.location)
-        }
-      }
       return
     default: break
     }

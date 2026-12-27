@@ -235,7 +235,7 @@ final class LambdaFunction {
       guard try contains(domains[0], argument) else {
         guard isStrict else { return nil }
         throw EvaluationError(
-          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain."
+          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
         )
       }
       if bounds[0].isTuple {
@@ -337,7 +337,8 @@ final class LambdaFunction {
   var lambdaDescription: String {
     let parameters = zip(bounds, domains).map { bound, domain in
       let names = bound.symbols.map(\.name).joined(separator: ", ")
-      return (bound.isTuple ? "<<\(names)>>" : names) + " \\in \(domain)"
+      let name = bound.isTuple ? "<<\(names)>>" : (bound.symbols.first?.name ?? names)
+      return name + " \\in \(domain)"
     }
     let body: String
     switch closure.body.operation {
@@ -484,6 +485,11 @@ extension Value {
         throw EvaluationError("A non-function (\(kindDescription)) was applied as a function.")
       }
       guard let value = try function.select(argument) else {
+        if function.interval != nil {
+          throw EvaluationError(
+            "In applying the function\n\(printed),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
+          )
+        }
         throw EvaluationError(
           "Attempted to apply function:\n\(printed)\nto argument \(argument.printed), which is not in the domain of the function."
         )

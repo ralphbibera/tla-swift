@@ -912,8 +912,7 @@ final class Evaluator {
       }
       return result
     case .functionApply:
-      let function = try evaluate(
-        arguments[0], context, state, next, control.union(.keepsLazy))
+      let function = try evaluate(arguments[0], context, state, next, control)
       guard function.isFunctionLike else {
         throw EvaluationError(
           "A non-function (\(function.kindDescription)) was applied as a function.\n\(location)")
@@ -949,9 +948,7 @@ final class Evaluator {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)
       }
-      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
-        canEagerlyConvert(domains)
-      {
+      if domains.allSatisfy(\.isReducible), canEagerlyConvert(domains) {
         return .function(try lambda.convert())
       }
       return .lambda(lambda)
@@ -1094,7 +1091,12 @@ final class Evaluator {
         let isEqual = try left.isEqual(to: right)
         return .bool(expression.operation == .equal ? isEqual : !isEqual)
       } catch let error as EvaluationError where !error.isFromModule {
-        throw error.fingerprinted([expression.arguments[0].location])
+        switch left {
+        case .record, .tuple, .set:
+          throw error.fingerprinted([expression.arguments[0].location])
+        default:
+          throw error
+        }
       }
     case .and:
       guard try boolean(0, operand("P /\\ Q", "P")) else { return .bool(false) }
