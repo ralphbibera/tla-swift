@@ -83,6 +83,24 @@ State 3: <withdraw(2) line 15, col 21 to line 15, col 123 of module ClassFail>
 account = [balance |-> -1]
 ```
 
+Aliasing two variables to one class instance is not supported yet. Each top-level class variable is modeled as its own record, so the translator refuses both forms instead of checking a copy. Save this as `Alias.swift`:
+
+```swift
+final class Account {
+  var balance: Int = 2
+}
+var account = Account()
+var alias = account
+```
+
+Running `.build/debug/tla Alias.swift` gives:
+
+```text
+Error: Alias.swift:5:5: initial value of state variable 'alias' cannot alias 'account'; aliasing is not supported yet
+```
+
+Assigning a class instance variable to another one, such as `other = account`, fails with `aliasing class instance 'other' is not supported yet`.
+
 ### Export a class
 
 A top-level `final class` that no top-level variable instantiates is exported: TLA-swift creates one instance state variable named `Class_this` (TLA+ identifiers cannot contain the `$` in tla-ts's `Class$this`). Its `Void` methods become actions named `Class_method`, and its `Bool` methods with no parameters become invariants. Save this as `ExportClass.swift`:

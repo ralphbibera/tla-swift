@@ -164,6 +164,18 @@ public enum SwiftSourceCompiler {
       enums: parsedProgram.enums, structs: mergedStructs, classes: parsedProgram.classes)
     let symmetricEnums = program.enums.filter(\.isSymmetric)
     let symmetricValues = Set(symmetricEnums.flatMap(\.cases))
+    var classInstanceNames = Set<String>()
+    for variable in program.variables {
+      if case .call(let callee, let arguments) = variable.initial, arguments.isEmpty,
+        classMap[callee] != nil
+      {
+        classInstanceNames.insert(variable.name)
+      } else if let declared = variable.declaredType, case .named(let typeName) = declared,
+        classMap[typeName] != nil
+      {
+        classInstanceNames.insert(variable.name)
+      }
+    }
     var stateTypes: [String: SwiftSourceType] = [:]
     var stateDomains: [String: String] = [:]
     var initial: [String: ContractExpression] = [:]
@@ -177,7 +189,19 @@ public enum SwiftSourceCompiler {
           "duplicate state variable '\(variable.name)'", line: variable.line,
           column: variable.column)
       }
+      if case .variable(let other) = variable.initial, classInstanceNames.contains(other) {
+        throw SwiftSourceError(
+          "aliasing class instance '\(other)' is not supported yet", line: variable.line,
+          column: variable.column)
+      }
       if var sourceInitial = variable.initial {
+        if case .variable(let other) = sourceInitial, let otherType = stateTypes[other],
+          case .named(let typeName) = otherType, classMap[typeName] != nil
+        {
+          throw SwiftSourceError(
+            "aliasing class instance '\(other)' is not supported yet", line: variable.line,
+            column: variable.column)
+        }
         var classInstanceType: SwiftSourceType?
         if case .call(let callee, let arguments) = sourceInitial,
           let declaration = classMap[callee], arguments.isEmpty
@@ -861,6 +885,12 @@ public enum SwiftSourceCompiler {
         } else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(name)'", line: line, column: column)
+        }
+        if operation == "=", case .named(let typeName) = variableType,
+          environment.classes[typeName] != nil
+        {
+          throw SwiftSourceError(
+            "aliasing class instance '\(name)' is not supported yet", line: line, column: column)
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,

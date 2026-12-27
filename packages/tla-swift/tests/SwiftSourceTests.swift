@@ -634,6 +634,33 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "ExportedClassFails").1, 12)
   }
 
+  func testAliasingClassInstanceIsRefused() throws {
+    assertError(
+      """
+      final class Account {
+        var balance: Int = 2
+      }
+
+      var account = Account()
+      var alias = account
+      """,
+      line: 6, column: 5, message: "aliasing is not supported yet")
+
+    assertError(
+      """
+      final class Account {
+        var balance: Int = 2
+      }
+
+      var account = Account()
+      var other = Account()
+      func copy() {
+        other = account
+      }
+      """,
+      line: 8, column: 3, message: "aliasing class instance 'other' is not supported yet")
+  }
+
   func testThrowAfterStateChangeKeepsTheChange() throws {
     let failing = """
       var balance: Int = 2
