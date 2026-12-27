@@ -316,6 +316,12 @@ enum SwiftReferenceModel {
     }
   }
 
+  static func constructsClass(
+    _ className: String, in statements: [SwiftSourceStatement]
+  ) -> Bool {
+    containsClassConstruction(statements, classes: [className])
+  }
+
   private static func containsClassConstruction(
     _ expression: SwiftSourceExpr, classes: Set<String>
   ) -> Bool {
@@ -540,13 +546,18 @@ enum SwiftReferenceModel {
         needsHeap = true
       }
     }
-    let allClassNames = Set(classes.keys)
+    var stateClassNames = Set(classOfVariable.values)
+    for variable in program.variables {
+      if let declared = variable.declaredType {
+        collectClassReferences(
+          declared, classes: classes, structs: structs, into: &stateClassNames)
+      }
+    }
     if program.functions.contains(where: {
-      containsClassConstruction($0.body, classes: allClassNames)
+      containsClassConstruction($0.body, classes: stateClassNames)
     }) {
       needsHeap = true
     }
-
     guard needsHeap else { return nil }
 
     var heapClasses = Set<String>()

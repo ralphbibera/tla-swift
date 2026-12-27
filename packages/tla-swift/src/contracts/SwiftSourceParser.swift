@@ -1383,8 +1383,12 @@ struct SwiftSourceParser {
   private mutating func parseBlock() throws -> [SwiftSourceStatement] {
     try expectSymbol("{")
     var statements: [SwiftSourceStatement] = []
+    var deferred: [[SwiftSourceStatement]] = []
     while true {
-      if matchSymbol("}") { return statements }
+      if matchSymbol("}") {
+        for block in deferred.reversed() { statements.append(contentsOf: block) }
+        return statements
+      }
       if current.kind == .endOfFile {
         throw error("unterminated function body", at: current)
       }
@@ -1393,6 +1397,11 @@ struct SwiftSourceParser {
         continue
       }
       if matchSymbol(";") { continue }
+      if isKeyword("defer") {
+        advance()
+        deferred.append(try parseBlock())
+        continue
+      }
       statements.append(try parseStatement())
     }
   }
@@ -2312,10 +2321,26 @@ struct SwiftSourceParser {
         } else {
           expression = .member(expression, field)
         }
+      } else if case .symbol("?") = current.kind,
+        case .symbol(".") = peek(1).kind, peek(1).line == current.line,
+        peek(1).column == current.column + 1
+      {
+        advance()
+        continue
       } else if matchSymbol("[") {
         let index = try parseTernary()
-        try expectSymbol("]")
-        expression = .subscriptAccess(expression, index)
+        if matchSymbol(",") {
+          if isKeyword("default") { advance() }
+          try expectSymbol(":")
+          let fallback = try parseTernary()
+          try expectSymbol("]")
+          let lookup = SwiftSourceExpr.subscriptAccess(expression, index)
+          expression = .choose(
+            .binary("!=", lookup, .nilLiteral), lookup, fallback)
+        } else {
+          try expectSymbol("]")
+          expression = .subscriptAccess(expression, index)
+        }
       } else if matchSymbol("!") {
         expression = .forceUnwrap(expression)
       } else {

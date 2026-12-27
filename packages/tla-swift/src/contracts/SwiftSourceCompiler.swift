@@ -363,6 +363,12 @@ public enum SwiftSourceCompiler {
     effectiveVariables.insert(contentsOf: staticVariables, at: 0)
     var exportedClassNames: [String] = []
     var classLimitNames: [String] = []
+    let locallyConstructedClasses = Set(
+      classMap.keys.filter { name in
+        parsedProgram.functions.contains {
+          SwiftReferenceModel.constructsClass(name, in: $0.body)
+        }
+      })
     var instantiatedClasses = Set(
       effectiveVariables.compactMap { variable -> String? in
         if case .call(let callee, let arguments) = variable.initial, arguments.isEmpty,
@@ -371,7 +377,7 @@ public enum SwiftSourceCompiler {
           return callee
         }
         return nil
-      })
+      }).union(locallyConstructedClasses)
     var addedSuperclasses = true
     while addedSuperclasses {
       addedSuperclasses = false
@@ -593,6 +599,12 @@ public enum SwiftSourceCompiler {
           column: function.column)
       }
       helpers[function.name] = function
+    }
+    for declaration in mergedClasses {
+      for method in declaration.methods {
+        let key = "\(declaration.name).\(method.name)"
+        if helpers[key] == nil { helpers[key] = method }
+      }
     }
     let loopBuilder = SwiftLoopBuilder()
     var initialEnvironment = Environment(
@@ -2381,12 +2393,7 @@ public enum SwiftSourceCompiler {
           }
           environment.state[heapName] = .mapUpdate(heapValue, idExpression, heapSuffix, rhs)
           if let observedField { try runObserver(observedField.didSet) }
-        } else {
-          guard stateBase else {
-            throw SwiftSourceError(
-              "assignment to member '\(path.joined(separator: "."))' requires a state variable",
-              line: line, column: column)
-          }
+        } else if stateBase {
           func runLegacyObserver(_ statements: [SwiftSourceStatement]) throws {
             guard !statements.isEmpty else { return }
             var observed: [SwiftSourceExpr] = []
@@ -2411,6 +2418,23 @@ public enum SwiftSourceCompiler {
           }
           environment.state[base] = .update(environment.state[base]!, path, rhs)
           if let directObservedField { try runLegacyObserver(directObservedField.didSet) }
+        } else {
+          guard let localValue = environment.locals[base] else {
+            throw SwiftSourceError(
+              "assignment to undeclared state variable '\(base)'", line: line, column: column)
+          }
+          let rhs: SwiftSourceExpr
+          if operation == "=" {
+            rhs = try resolve(
+              value, in: &environment, line: line, column: column, expected: targetType)
+          } else {
+            var existing = localValue
+            for segment in path { existing = .member(existing, segment) }
+            let resolvedValue = try resolve(
+              value, in: &environment, line: line, column: column, expected: targetType)
+            rhs = .binary(String(operation.dropLast()), existing, resolvedValue)
+          }
+          environment.locals[base] = .update(localValue, path, rhs)
         }
       case .assignSubscript(
         let base, let index, let operation, let value, let line, let column):
@@ -3379,6 +3403,67 @@ public enum SwiftSourceCompiler {
   }
 
   @_optimize(none)
+  private static func memberType(
+    _ baseType: SwiftSourceType, field: String, helpers: [String: SwiftSourceFunction],
+    structs: [String: SwiftSourceStruct], line: Int, column: Int
+  ) throws -> SwiftSourceType {
+    if case .labeledTuple(let fields) = baseType {
+      guard let fieldType = fields.first(where: { $0.name == field })?.type else {
+        throw SwiftSourceError(
+          "previous state has no field '\(field)'", line: line, column: column)
+      }
+      return fieldType
+    }
+    switch baseType {
+    case .named(let typeName):
+      if let helper = helpers["\(typeName).\(field)"], let returnType = helper.returnType {
+        return returnType
+      }
+      if let declaration = structDeclaration(named: typeName, in: structs) {
+        guard let fieldDeclaration = declaration.fields.first(where: { $0.name == field })
+        else {
+          throw SwiftSourceError(
+            "struct '\(typeName)' has no field '\(field)'", line: line, column: column)
+        }
+        return fieldDeclaration.type
+      }
+      throw SwiftSourceError(
+        "type '\(typeName)' has no field '\(field)'", line: line, column: column)
+    case .tuple(let elements):
+      guard let index = Int(field), elements.indices.contains(index) else {
+        throw SwiftSourceError(
+          "tuple has no element '\(field)'", line: line, column: column)
+      }
+      return elements[index]
+    case .dictionary(let keyType, let valueType):
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      if field == "keys" { return .set(keyType) }
+      if field == "values" { return .set(valueType) }
+      throw SwiftSourceError(
+        "dictionary has no property '\(field)'", line: line, column: column)
+    case .array(let elementType):
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      if field == "first" || field == "last" { return .optional(elementType) }
+      throw SwiftSourceError(
+        "array has no property '\(field)'", line: line, column: column)
+    case .set:
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      throw SwiftSourceError(
+        "set has no property '\(field)'", line: line, column: column)
+    case .string:
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      throw SwiftSourceError(
+        "String has no property '\(field)'", line: line, column: column)
+    default:
+      throw SwiftSourceError(
+        "member '\(field)' is not supported on \(baseType.name)", line: line, column: column)
+    }
+  }
+
   private static func expressionType(
     _ expression: SwiftSourceExpr, stateTypes: [String: SwiftSourceType],
     localTypes: [String: SwiftSourceType], helpers: [String: SwiftSourceFunction], line: Int,
@@ -3479,64 +3564,18 @@ public enum SwiftSourceCompiler {
         }
         return .named(typeName)
       }
-      let baseType = try expressionType(
+      let rawBaseType = try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
-      if case .labeledTuple(let fields) = baseType {
-        guard let fieldType = fields.first(where: { $0.name == field })?.type else {
-          throw SwiftSourceError(
-            "previous state has no field '\(field)'", line: line, column: column)
-        }
-        return fieldType
+      var baseType = rawBaseType
+      var isOptional = false
+      if case .optional(let inner) = rawBaseType {
+        baseType = inner
+        isOptional = true
       }
-      switch baseType {
-      case .named(let typeName):
-        if let helper = helpers["\(typeName).\(field)"], let returnType = helper.returnType {
-          return returnType
-        }
-        if let declaration = structDeclaration(named: typeName, in: structs) {
-          guard let fieldDeclaration = declaration.fields.first(where: { $0.name == field })
-          else {
-            throw SwiftSourceError(
-              "struct '\(typeName)' has no field '\(field)'", line: line, column: column)
-          }
-          return fieldDeclaration.type
-        }
-        throw SwiftSourceError(
-          "type '\(typeName)' has no field '\(field)'", line: line, column: column)
-      case .tuple(let elements):
-        guard let index = Int(field), elements.indices.contains(index) else {
-          throw SwiftSourceError(
-            "tuple has no element '\(field)'", line: line, column: column)
-        }
-        return elements[index]
-      case .dictionary(let keyType, let valueType):
-        if field == "count" { return .int }
-        if field == "isEmpty" { return .bool }
-        if field == "keys" { return .set(keyType) }
-        if field == "values" { return .set(valueType) }
-        throw SwiftSourceError(
-          "dictionary has no property '\(field)'", line: line, column: column)
-      case .array(let elementType):
-        if field == "count" { return .int }
-        if field == "isEmpty" { return .bool }
-        if field == "first" || field == "last" { return .optional(elementType) }
-        throw SwiftSourceError(
-          "array has no property '\(field)'", line: line, column: column)
-      case .set:
-        if field == "count" { return .int }
-        if field == "isEmpty" { return .bool }
-        throw SwiftSourceError(
-          "set has no property '\(field)'", line: line, column: column)
-      case .string:
-        if field == "count" { return .int }
-        if field == "isEmpty" { return .bool }
-        throw SwiftSourceError(
-          "String has no property '\(field)'", line: line, column: column)
-      default:
-        throw SwiftSourceError(
-          "member '\(field)' is not supported on \(baseType.name)", line: line, column: column)
-      }
+      let member = try memberType(
+        baseType, field: field, helpers: helpers, structs: structs, line: line, column: column)
+      return isOptional ? .optional(member) : member
     case .collectionLiteral(let elements):
       var target = expected
       if case .optional(let inner) = target { target = inner }
@@ -3729,6 +3768,13 @@ public enum SwiftSourceCompiler {
       let baseType = try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
+      if let helperName = classMethodHelperName(
+        for: baseType, method: method, structs: structs, helpers: helpers)
+      {
+        return try expressionType(
+          .call(helperName, arguments), stateTypes: stateTypes, localTypes: localTypes,
+          helpers: helpers, line: line, column: column, enums: enums, structs: structs)
+      }
       if let closure = closureArgument(arguments, helpers: helpers, localTypes: localTypes) {
         if case .variable(let name) = closure,
           case .function(let parameterTypes, let resultType) = localTypes[name]
@@ -3989,6 +4035,25 @@ public enum SwiftSourceCompiler {
       }
       return .int
     case .binary(let operation, let lhs, let rhs):
+      if operation == "??" {
+        let left = try expressionType(
+          lhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        guard case .optional(let inner) = left else {
+          throw SwiftSourceError(
+            "operator '??' requires an optional left operand, found \(left.name)", line: line,
+            column: column)
+        }
+        let right = try expressionType(
+          rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs, expected: inner)
+        guard isAssignable(right, to: inner) else {
+          throw SwiftSourceError(
+            "operator '??' right operand has type \(right.name), expected \(inner.name)",
+            line: line, column: column)
+        }
+        return inner
+      }
       if operation == "==" || operation == "!=" {
         if case .subscriptAccess(let base, let key) = lhs, case .nilLiteral = rhs {
           let baseType = try expressionType(
@@ -4804,6 +4869,121 @@ public enum SwiftSourceCompiler {
     return false
   }
 
+  private static func classMethodHelperName(
+    for baseType: SwiftSourceType, method: String, structs: [String: SwiftSourceStruct],
+    helpers: [String: SwiftSourceFunction]
+  ) -> String? {
+    if let protocolName = existentialProtocolName(baseType) {
+      return protocolMethodHelperName(
+        protocolName: protocolName, method: method, structs: structs, helpers: helpers)
+    }
+    if case .named(let typeName) = baseType, helpers["\(typeName).\(method)"] != nil {
+      return "\(typeName).\(method)"
+    }
+    return nil
+  }
+
+  private static func protocolMethodHelperName(
+    protocolName: String, method: String, structs: [String: SwiftSourceStruct],
+    helpers: [String: SwiftSourceFunction]
+  ) -> String? {
+    for declaration in structs.values.sorted(by: { $0.name < $1.name })
+    where declaration.conformances.contains(protocolName) {
+      let key = "\(declaration.name).\(method)"
+      if helpers[key] != nil { return key }
+    }
+    return nil
+  }
+
+  private static func resolveProtocolMethodCall(
+    protocolName: String, method: String, base: SwiftSourceExpr, baseType: SwiftSourceType,
+    arguments: [SwiftSourceCallArgument], environment: inout Environment, line: Int,
+    column: Int, depth: Int
+  ) throws -> SwiftSourceExpr {
+    let conformers = environment.structs.values
+      .filter { $0.conformances.contains(protocolName) && $0.isClass }
+      .map(\.name).sorted()
+    let resolvedBase = try resolve(
+      base, in: &environment, line: line, column: column, depth: depth)
+    var branches: [(String, SwiftSourceExpr)] = []
+    for conformer in conformers {
+      guard let methodFunction = environment.helpers["\(conformer).\(method)"] else { continue }
+      let value = try inlineClassMethodValue(
+        methodFunction, className: conformer, baseType: .named(conformer),
+        resolvedBase: resolvedBase, arguments: arguments, environment: &environment, line: line,
+        column: column, depth: depth)
+      branches.append((conformer, value))
+    }
+    guard let first = branches.first else {
+      throw SwiftSourceError(
+        "no conforming class implements method '\(method)'", line: line, column: column)
+    }
+    guard let last = branches.last else { return first.1 }
+    var result = last.1
+    for branch in branches.dropLast().reversed() {
+      result = .choose(
+        .binary("==", .member(resolvedBase, "tag"), .string(branch.0)), branch.1, result)
+    }
+    return result
+  }
+
+  private static func inlineClassMethodValue(
+    _ method: SwiftSourceFunction, className: String, baseType: SwiftSourceType,
+    resolvedBase: SwiftSourceExpr, arguments: [SwiftSourceCallArgument],
+    environment: inout Environment, line: Int, column: Int, depth: Int
+  ) throws -> SwiftSourceExpr {
+    guard let returnType = method.returnType else {
+      throw SwiftSourceError(
+        "method '\(method.name)' does not return a value", line: line, column: column)
+    }
+    let values = try mapArguments(method, arguments: arguments, line: line, column: column)
+    var resolvedValues: [SwiftSourceExpr] = []
+    for (parameter, value) in zip(method.parameters, values) {
+      let argumentType = try expressionType(
+        value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+        structs: environment.structs, expected: parameter.type)
+      guard isAssignable(argumentType, to: parameter.type) else {
+        throw SwiftSourceError(
+          "argument for '\(parameter.name)' has type \(argumentType.name), expected \(parameter.type.name)",
+          line: line, column: column)
+      }
+      resolvedValues.append(
+        try resolve(
+          value, in: &environment, line: line, column: column, expected: parameter.type))
+    }
+    var methodEnvironment = Environment(
+      state: environment.state, locals: environment.locals, localTypes: environment.localTypes,
+      stateTypes: environment.stateTypes, mutableVariables: environment.mutableVariables,
+      helpers: environment.helpers, enums: environment.enums, structs: environment.structs,
+      classes: environment.classes, symmetricValues: environment.symmetricValues,
+      loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops,
+      catchBody: environment.catchBody)
+    methodEnvironment.referenceClasses = environment.referenceClasses
+    methodEnvironment.heapVariables = environment.heapVariables
+    methodEnvironment.locals["self"] = resolvedBase
+    methodEnvironment.localTypes["self"] = baseType
+    for (parameter, value) in zip(method.parameters, resolvedValues) {
+      methodEnvironment.locals[parameter.name] = value
+      methodEnvironment.localTypes[parameter.name] = parameter.type
+    }
+    var classFields = Set<String>()
+    if let declaration = environment.structs[className] {
+      classFields = Set(declaration.fields.map(\.name))
+    }
+    let qualified = qualifyingClassMembers(method.body, fields: classFields)
+    var methodGuards: [SwiftSourceExpr] = []
+    guard let result = try helperValue(
+      name: "\(className).\(method.name)", statements: qualified,
+      environment: &methodEnvironment, returnType: returnType, depth: depth + 1, line: line,
+      column: column)
+    else {
+      throw SwiftSourceError(
+        "method '\(method.name)' does not return a value", line: line, column: column)
+    }
+    return result
+  }
+
   private static func inlineClassMethod(
     _ method: SwiftSourceFunction, instance: String, arguments: [SwiftSourceCallArgument],
     environment: inout Environment, line: Int, column: Int
@@ -4825,11 +5005,12 @@ public enum SwiftSourceCompiler {
           value, in: &environment, line: line, column: column, expected: parameter.type))
     }
     var methodEnvironment = Environment(
-      state: environment.state, locals: [:], localTypes: [:], stateTypes: environment.stateTypes,
-      mutableVariables: environment.mutableVariables, helpers: environment.helpers,
-      enums: environment.enums, structs: environment.structs, classes: environment.classes,
-      symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
-      proofLoops: environment.proofLoops, catchBody: environment.catchBody)
+      state: environment.state, locals: environment.locals, localTypes: environment.localTypes,
+      stateTypes: environment.stateTypes, mutableVariables: environment.mutableVariables,
+      helpers: environment.helpers, enums: environment.enums, structs: environment.structs,
+      classes: environment.classes, symmetricValues: environment.symmetricValues,
+      loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops,
+      catchBody: environment.catchBody)
     methodEnvironment.referenceClasses = environment.referenceClasses
     methodEnvironment.heapVariables = environment.heapVariables
     for (parameter, value) in zip(method.parameters, resolvedValues) {
@@ -4838,7 +5019,7 @@ public enum SwiftSourceCompiler {
     }
     var methodGuards: [SwiftSourceExpr] = []
     var classFields = Set<String>()
-    if let baseType = environment.stateTypes[instance],
+    if let baseType = environment.stateTypes[instance] ?? environment.localTypes[instance],
       case .named(let className) = baseType,
       let declaration = environment.structs[className]
     {
@@ -4849,6 +5030,8 @@ public enum SwiftSourceCompiler {
       replacingSelf(qualified, with: instance), environment: &methodEnvironment,
       allowGuards: false, guards: &methodGuards, depth: 1)
     environment.state = methodEnvironment.state
+    environment.locals = methodEnvironment.locals
+    environment.localTypes = methodEnvironment.localTypes
     environment.didThrow = environment.didThrow || methodEnvironment.didThrow
   }
 
@@ -5404,6 +5587,13 @@ public enum SwiftSourceCompiler {
             line: line, column: column)
         }
       }
+      if operation == "??" {
+        let left = try resolve(
+          lhs, in: &environment, line: line, column: column, depth: depth)
+        let right = try resolve(
+          rhs, in: &environment, line: line, column: column, depth: depth)
+        return .choose(.binary("==", left, .modelValue("Null")), right, left)
+      }
       let resolvedOperation = operation == "===" ? "==" : operation == "!==" ? "!=" : operation
       if operation == "==" || operation == "!=" {
         if case .nilLiteral = rhs, case .subscriptAccess(let base, let key) = lhs {
@@ -5488,6 +5678,39 @@ public enum SwiftSourceCompiler {
         enums: environment.enums, structs: environment.structs)
       let resolvedBase = try resolve(
         base, in: &environment, line: line, column: column, depth: depth)
+      if case .optional(let innerType) = baseType {
+        let present = SwiftSourceExpr.binary("!=", resolvedBase, .modelValue("Null"))
+        let memberValue: SwiftSourceExpr
+        switch innerType {
+        case .named(let typeName):
+          if environment.referenceClasses.contains(typeName),
+            let heapName = environment.heapVariables[typeName],
+            let heapValue = environment.state[heapName]
+          {
+            memberValue = .member(.subscriptAccess(heapValue, resolvedBase), field)
+          } else {
+            memberValue = .member(resolvedBase, field)
+          }
+        case .array:
+          if field == "count" { memberValue = .collectionCount(resolvedBase, .array) }
+          else if field == "isEmpty" { memberValue = .collectionIsEmpty(resolvedBase, .array) }
+          else { memberValue = .member(resolvedBase, field) }
+        case .dictionary:
+          if field == "count" { memberValue = .collectionCount(resolvedBase, .dictionary) }
+          else if field == "isEmpty" { memberValue = .collectionIsEmpty(resolvedBase, .dictionary) }
+          else if field == "keys" { memberValue = .dictionaryKeys(resolvedBase) }
+          else if field == "values" { memberValue = .dictionaryValues(resolvedBase) }
+          else { memberValue = .member(resolvedBase, field) }
+        case .string:
+          if field == "count" { memberValue = .stringLength(resolvedBase) }
+          else if field == "isEmpty" {
+            memberValue = .binary("==", .stringLength(resolvedBase), .integer(0))
+          } else { memberValue = .member(resolvedBase, field) }
+        default:
+          memberValue = .member(resolvedBase, field)
+        }
+        return .choose(present, memberValue, .modelValue("Null"))
+      }
       if case .named(let typeName) = baseType {
         if environment.helpers["\(typeName).\(field)"] != nil {
           return try inlineHelperValue(
@@ -5749,6 +5972,22 @@ public enum SwiftSourceCompiler {
         base, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
         helpers: environment.helpers, line: line, column: column,
         enums: environment.enums, structs: environment.structs)
+      if let protocolName = existentialProtocolName(baseType) {
+        return try resolveProtocolMethodCall(
+          protocolName: protocolName, method: method, base: base, baseType: baseType,
+          arguments: arguments, environment: &environment, line: line, column: column,
+          depth: depth)
+      }
+      if case .named(let typeName) = baseType,
+        let methodFunction = environment.helpers["\(typeName).\(method)"]
+      {
+        let resolvedBase = try resolve(
+          base, in: &environment, line: line, column: column, depth: depth)
+        return try inlineClassMethodValue(
+          methodFunction, className: typeName, baseType: baseType, resolvedBase: resolvedBase,
+          arguments: arguments, environment: &environment, line: line, column: column,
+          depth: depth)
+      }
       if let closure = closureArgument(
         arguments, helpers: environment.helpers, localTypes: environment.localTypes)
       {

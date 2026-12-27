@@ -315,7 +315,7 @@ These are the common Swift standard library members TLA-swift models. A refused 
 | `Dictionary` | subscript reads and writes, `dict[key, default: value]`, `keys`, `values`, `count`, `isEmpty`, `contains(where:)`, `allSatisfy`, `map`, `filter`, `reduce` | `updateValue(_:forKey:)`, `removeValue(forKey:)`, `mapValues`, `for (key, value) in dict` |
 | `String` | `count`, `isEmpty`, `hasPrefix`, `hasSuffix`, `+`, `==`, `!=` | string interpolation, indexing, slicing, case conversion |
 | `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `&+`, `&-`, `&*` (modeled as ordinary integer arithmetic) | `quotientAndRemainder`, `clamped(to:)` |
-| `Optional` | `??`, `nil` comparisons, `if let`, `guard let` | `map`, `flatMap` |
+| `Optional` | `?.` member reads, `??`, `nil` comparisons, `if let`, `guard let` | `map`, `flatMap` |
 | `Enum` | explicit pattern matching and `switch` | raw-value ordering, `CaseIterable.allCases` |
 
 ## Changing the bounds

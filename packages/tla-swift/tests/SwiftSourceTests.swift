@@ -2097,6 +2097,83 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(moduleText.contains("limiter_acquire =="), moduleText)
   }
 
+  func testDictionaryDefaultSubscriptReads() throws {
+    let source = """
+      var counts: [String: Int] = ["a": 2]
+      var value: Int = 0
+      func step() {
+        if value < 2 {
+          value = counts["a", default: 0] + counts["b", default: 3]
+        }
+      }
+      func bounded() -> Bool { return value <= 5 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "DictionaryDefaultRead")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testOptionalChainingReadsMember() throws {
+    let source = """
+      struct Box { var value: Int }
+      var box: Box? = Box(value: 2)
+      var result: Int = 0
+      func step() { if result == 0 { result = box?.value ?? 0 } }
+      func clear() {
+        if result == 2 {
+          box = nil
+          result = box?.value ?? 1
+        }
+      }
+      func bounded() -> Bool { return result >= 0 && result <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OptionalChaining")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("3 distinct states found"), transcript)
+  }
+
+  func testDeferStatementRunsAtBlockExit() throws {
+    let source = """
+      var value: Int = 0
+      func step() {
+        if value < 2 {
+          defer { value += 1 }
+        }
+      }
+      func bounded() -> Bool { return value <= 2 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "DeferStatement")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("3 distinct states found"), transcript)
+  }
+
+  func testLocalClassProtocolAndValueMethods() throws {
+    let source = """
+      protocol CounterLike {
+        func bump()
+        func label() -> String
+      }
+      final class Counter: CounterLike {
+        var score: Int = 0
+        func bump() { if self.score < 1 { self.score += 1 } }
+        func label() -> String { return "counter" }
+      }
+      var count: Int = 0
+      var label: String = ""
+      private func name(_ item: any CounterLike) -> String { return item.label() }
+      func step() {
+        let c = Counter()
+        c.bump()
+        label = name(c)
+        count = c.score
+      }
+      func bounded() -> Bool { return count <= 1 && (label == "" || label == "counter") }
+      """
+    let (_, status, transcript, _) = try check(source, module: "LocalClassProtocol")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
   func testGuardReturnValueInHelper() throws {
     let source = """
       var x: Int = 0
@@ -2217,9 +2294,6 @@ final class SwiftSourceTests: XCTestCase {
     assertError(
       "var x: Int = 0\nfunc step() { let f = { x = 1 }; f() }\n",
       line: 2, column: 27, message: "closures cannot assign values")
-    assertError(
-      "struct S { var a: Int }\nvar s: S? = S(a: 1)\nvar x: Int = 0\nfunc step() { x = s?.a ?? 0 }\n",
-      line: 4, column: 21, message: "optional chaining is not supported")
     assertError(
       "func +(a: Int, b: Int) -> Int { return a + b }\n",
       line: 1, column: 6, message: "operator declarations are not supported")
