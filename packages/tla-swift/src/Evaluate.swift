@@ -973,7 +973,9 @@ final class Evaluator {
       if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
         canEagerlyConvert(domains)
       {
-        return .function(try lambda.convertFingerprinted())
+        do {
+          return .function(try lambda.convertFingerprinted())
+        } catch is EvaluationError {}
       }
       if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
         domains.allSatisfy(\.isReducible), expression.bounds.count == 1,
