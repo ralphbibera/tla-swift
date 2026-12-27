@@ -418,24 +418,25 @@ final class SyntaxParser {
     return range
   }
 
-  private func getTokenLocation(_ location: SyntaxSourceLocation) -> SyntaxTokenLocation {
+  private func getTokenLocation(_ location: SyntaxSourceLocation) throws -> SyntaxTokenLocation {
     guard let tokenLocation = location as? SyntaxTokenLocation else {
-      preconditionFailure("The parser gives a range only to a location that it made")
+      throw createError("The parser gives a range only to a location that it made")
     }
     return tokenLocation
   }
 
   @discardableResult
   private func withRange<T>(_ node: T, _ location: SyntaxSourceLocation, _ startIndex: Int,
-    _ endIndex: Int? = nil) -> T {
-    getTokenLocation(location).setRange(startIndex, endIndex ?? cursor - 1)
+    _ endIndex: Int? = nil
+  ) throws -> T {
+    try getTokenLocation(location).setRange(startIndex, endIndex ?? cursor - 1)
     return node
   }
 
-  private func ensureExpressionRange(_ expression: SyntaxExpression, _ start: Int)
+  private func ensureExpressionRange(_ expression: SyntaxExpression, _ start: Int) throws
     -> SyntaxExpression
   {
-    getTokenLocation(expression.location).range != nil ? expression
+    try getTokenLocation(expression.location).range != nil ? expression
       : withRange(expression, expression.location, start)
   }
 
@@ -757,7 +758,7 @@ final class SyntaxParser {
       _ = try advance()
       let constant = SyntaxExpression(kind: .identifier, location: getLocation(token))
       constant.name = token.text
-      return (withRange(constant, constant.location, start), [])
+      return (try withRange(constant, constant.location, start), [])
     }
     let isTlapmAtom =
       isTlapm && (token.kind == .number || token.kind == .string || isAt("@"))
@@ -807,7 +808,7 @@ final class SyntaxParser {
     if isAt("<<") || isAt("(") || isAt("{") || isAt("[") || isTlapmAtom {
       let start = cursor
       let primarySubscript = try parsePrimary()
-      return (ensureExpressionRange(primarySubscript, start), [])
+      return (try ensureExpressionRange(primarySubscript, start), [])
     }
     throw createUnexpected("Expected a subscript but found \(describeToken(token))")
   }
@@ -857,7 +858,7 @@ final class SyntaxParser {
         let reference = SyntaxExpression(kind: .operatorReference, location: location)
         reference.operatorName = token.text
         reference.spelling = token.spelling
-        return withRange(reference, location, cursor - 1)
+        return try withRange(reference, location, cursor - 1)
       }
       let argument = SyntaxExpression(kind: .identifier, location: location)
       argument.name = getArgumentName(0)
@@ -865,7 +866,7 @@ final class SyntaxParser {
       lambda.params = [argument.name!]
       lambda.operatorName = token.text
       lambda.body = syntaxGetOperatorApplication(token.text, argument, location)
-      return withRange(lambda, lambda.location, cursor - 1)
+      return try withRange(lambda, lambda.location, cursor - 1)
     }
     if isAt("LAMBDA") {
       let start = cursor
@@ -877,7 +878,7 @@ final class SyntaxParser {
       lambda.params = params.0
       lambda.paramRanges = params.1
       lambda.body = body
-      return withRange(lambda, lambda.location, start)
+      return try withRange(lambda, lambda.location, start)
     }
     return try parseExpression()
   }
@@ -1055,12 +1056,12 @@ final class SyntaxParser {
   private func parseSetMembershipExpression() throws -> SyntaxExpression {
     let start = cursor
     let element = try parsePrefix()
-    let locatedElement = ensureExpressionRange(element, start)
+    let locatedElement = try ensureExpressionRange(element, start)
     let location = getLocation(try advance())
     let apply = SyntaxExpression(kind: .apply, location: location)
     apply.operatorName = "\\in"
     apply.args = [locatedElement, try commit { try self.parseExpression() }]
-    return withRange(apply, location, start)
+    return try withRange(apply, location, start)
   }
 
   private func parseBrace(_ start: SyntaxToken) throws -> SyntaxExpression {
@@ -1543,7 +1544,7 @@ final class SyntaxParser {
 
   private func parseSanyExpression(_ minimumPrecedence: Int) throws -> SyntaxExpression {
     let start = cursor
-    var left = ensureExpressionRange(try parsePrefix(), start)
+    var left = try ensureExpressionRange(try parsePrefix(), start)
     var previous: SyntaxInfixOperator? = nil
     while true {
       let token = peek()
@@ -1552,7 +1553,7 @@ final class SyntaxParser {
         _ = try advance()
         lastOperator = syntaxPostfixPrecedence
         let postfix = getPostfixApplication(token, left)
-        left = withRange(postfix, postfix.location, start)
+        left = try withRange(postfix, postfix.location, start)
         continue
       }
       if token.text == "[" {
@@ -1562,7 +1563,7 @@ final class SyntaxParser {
         let application = SyntaxExpression(kind: .functionApplication, location: location)
         application.function = left
         application.args = args
-        left = withRange(application, application.location, start)
+        left = try withRange(application, application.location, start)
         continue
       }
       if token.text == "." && isFieldName(peek(1)) {
@@ -1573,7 +1574,7 @@ final class SyntaxParser {
         let access = SyntaxExpression(kind: .fieldAccess, location: location)
         access.record = left
         access.field = field
-        left = withRange(access, access.location, start)
+        left = try withRange(access, access.location, start)
         continue
       }
       guard let infix = syntaxInfixOperators[token.text], infix.low >= minimumPrecedence else {
@@ -1597,7 +1598,7 @@ final class SyntaxParser {
       precedingOperator = SyntaxPrecedence(low: infix.low, high: infix.high)
       let right = try parseExpression(infix.high + 1)
       let application = getInfixApplication(token, left, right, isChained, cursor - 1)
-      left = withRange(application, application.location, start)
+      left = try withRange(application, application.location, start)
       previous = infix
     }
     return left
@@ -1660,7 +1661,7 @@ final class SyntaxParser {
         let end = self.cursor - 1
         try self.expect(")")
         let applied = self.getPostfixApplication(token, operand)
-        return self.withRange(applied, applied.location, start, end)
+        return try self.withRange(applied, applied.location, start, end)
       }
     }
   }
@@ -1699,7 +1700,7 @@ final class SyntaxParser {
           expression.operatorName = token.text
           expression.args = [left, right]
         }
-        return self.withRange(expression, expression.location, start, end)
+        return try self.withRange(expression, expression.location, start, end)
       }
     }
   }
@@ -1716,15 +1717,19 @@ final class SyntaxParser {
 
   private func applyTlapmOperator(
     _ op: SyntaxTlapmOperator, _ operands: [SyntaxExpression], _ end: Int
-  ) -> SyntaxExpression {
+  ) throws -> SyntaxExpression {
     let first = operands[0]
     let last = operands[operands.count - 1]
     let start = min(
-      op.start, (getTokenLocation(first.location).range != nil ? getTokenLocation(first.location).startTokenIndex : op.start))
+      op.start,
+      (try getTokenLocation(first.location).range != nil
+        ? getTokenLocation(first.location).startTokenIndex : op.start))
     let endIndex = max(
-      op.end, (getTokenLocation(last.location).range != nil ? getTokenLocation(last.location).endTokenIndex : op.end))
+      op.end,
+      (try getTokenLocation(last.location).range != nil
+        ? getTokenLocation(last.location).endTokenIndex : op.end))
     let result = op.apply(operands, end)
-    return withRange(result, result.location, start, endIndex)
+    return try withRange(result, result.location, start, endIndex)
   }
 
   private func reduceTlapmItems(_ stack: inout [SyntaxTlapmItem]) throws {
@@ -1745,11 +1750,15 @@ final class SyntaxParser {
     let first = operands[0]
     let last = operands[operands.count - 1]
     let start = min(
-      op.start, (getTokenLocation(first.location).range != nil ? getTokenLocation(first.location).startTokenIndex : op.start))
+      op.start,
+      (try getTokenLocation(first.location).range != nil
+        ? getTokenLocation(first.location).startTokenIndex : op.start))
     let end = max(
-      op.end, (getTokenLocation(last.location).range != nil ? getTokenLocation(last.location).endTokenIndex : op.end))
+      op.end,
+      (try getTokenLocation(last.location).range != nil
+        ? getTokenLocation(last.location).endTokenIndex : op.end))
     let result = op.apply(operands, end)
-    stack.append(.expression(withRange(result, result.location, start, end)))
+    stack.append(.expression(try withRange(result, result.location, start, end)))
   }
 
   private func getPreviousTlapmOperator(_ stack: [SyntaxTlapmItem]) -> SyntaxTlapmOperator? {
@@ -1823,7 +1832,7 @@ final class SyntaxParser {
     }
     if syntaxIsBullet(token) {
       if let junction = try attempt({ try self.parseJunctionList() }) {
-        return .expression(ensureExpressionRange(junction, start))
+        return .expression(try ensureExpressionRange(junction, start))
       }
     }
     if let infix {
@@ -1848,7 +1857,7 @@ final class SyntaxParser {
     let isTransparent = token.kind == .operatorToken && syntaxOpeningBrackets.contains(token.text)
     let atom = isTransparent ? try attempt({ try self.parsePrimary() }) : try commit { try self.parsePrimary() }
     guard let atom else { return nil }
-    return .expression(ensureExpressionRange(atom, start))
+    return .expression(try ensureExpressionRange(atom, start))
   }
 
   private func parseTlapmExpression() throws -> SyntaxExpression {
@@ -1892,7 +1901,7 @@ final class SyntaxParser {
           }
           if op.fixity == .postfix, let operand = self.isTlapmOperandItem(stack.last) {
             stack.removeLast()
-            let applied = self.applyTlapmOperator(op, [operand], 0)
+            let applied = try self.applyTlapmOperator(op, [operand], 0)
             stack.append(.expression(applied))
             continue
           }
@@ -1938,10 +1947,10 @@ final class SyntaxParser {
     }
     switch result {
     case .definition(let definition):
-      withRange(definition, definition.location, definitionStart)
+      try withRange(definition, definition.location, definitionStart)
       return .definition(definition)
     case .instance(let instance):
-      withRange(instance, instance.location, definitionStart)
+      try withRange(instance, instance.location, definitionStart)
       return .instance(instance)
     }
   }
@@ -2190,7 +2199,7 @@ final class SyntaxParser {
       let result = SyntaxExpression(kind: .operatorReference, location: getLocation(token))
       result.operatorName = token.text
       result.spelling = token.spelling
-      return .expression(withRange(result, result.location, start))
+      return .expression(try withRange(result, result.location, start))
     }
     if !accept("MODULE") { return .expression(try parseExpression()) }
     let location = getLocation(token)
@@ -2215,11 +2224,11 @@ final class SyntaxParser {
     if parts.count == 1 && token.kind == .operatorToken {
       let result = SyntaxExpression(kind: .operatorReference, location: location)
       result.operatorName = token.text
-      return .expression(withRange(result, location, start))
+      return .expression(try withRange(result, location, start))
     }
     let result = SyntaxExpression(kind: .identifier, location: location)
     result.name = parts.joined(separator: "!")
-    return .expression(withRange(result, location, start))
+    return .expression(try withRange(result, location, start))
   }
 
   private func parseDefs() throws -> ([SyntaxFact], [Int: [SyntaxDefEntryError]]?) {
@@ -2282,7 +2291,7 @@ final class SyntaxParser {
       kind: keyword.text == "USE" ? .use : .hide, isOnly: isOnly, facts: parsed.0,
       defs: parsed.1, keyword: keywordRange, location: getLocation(keyword))
     use.defErrors = parsed.2
-    return withRange(use, use.location, start)
+    return try withRange(use, use.location, start)
   }
 
   private func parseNewSymbol() throws -> SyntaxNewSymbol {
@@ -2301,7 +2310,7 @@ final class SyntaxParser {
       let symbol = SyntaxNewSymbol(
         name: named.name, arity: 0, level: .variable, set: nil, nameRange: named.range.sourceRange,
         location: location)
-      return withRange(symbol, location, start)
+      return try withRange(symbol, location, start)
     }
     let declaration = try parseDeclaration()
     let isBounded = (level ?? .constant) == .constant && isAt("\\in")
@@ -2313,7 +2322,7 @@ final class SyntaxParser {
       name: declaration.name, arity: declaration.arity, level: level ?? .constant,
       set: isBounded ? try parseExpression() : nil,
       nameRange: declaration.location.range, location: location)
-    return withRange(symbol, location, start)
+    return try withRange(symbol, location, start)
   }
 
   private func parseHypothesis() throws -> SyntaxAssumeProveItem {
@@ -2324,7 +2333,7 @@ final class SyntaxParser {
       _ = try advance()
       let assumption = try parseAssumeProve()
       let labelLocation = getLocation(name)
-      _ = withRange(labelLocation, labelLocation, start)
+      _ = try withRange(labelLocation, labelLocation, start)
       assumption.label = SyntaxAssumeProveLabel(name: name.text, location: labelLocation)
       return .assumeProve(assumption)
     }
@@ -2349,7 +2358,7 @@ final class SyntaxParser {
     let result = SyntaxAssumeProve(
       isBoxed: isBoxed ? true : nil, isProveBoxed: isProveBoxed ? true : nil,
       assumptions: assumptions, conclusion: conclusion, location: location)
-    return withRange(result, location, start)
+    return try withRange(result, location, start)
   }
 
   private func isNameListAhead(_ terminator: String) -> Bool {
@@ -2455,7 +2464,7 @@ final class SyntaxParser {
     if !isTlapm && isAt("INSTANCE") {
       let start = cursor
       let instance = try parseInstance(nil, [], false, getLocation(token))
-      withRange(instance, instance.location, start)
+      try withRange(instance, instance.location, start)
       let body = SyntaxStepBody(kind: .instance)
       body.instance = instance
       return body
@@ -2503,7 +2512,7 @@ final class SyntaxParser {
     let result = SyntaxProofStep(
       name: step.0, token: step.1, body: body, head: head, statement: statement, proof: proof,
       location: step.2)
-    return withRange(result, step.2, start)
+    return try withRange(result, step.2, start)
   }
 
   private func parseLeafProof(_ location: SyntaxSourceLocation) throws -> SyntaxProof? {
@@ -2548,7 +2557,7 @@ final class SyntaxParser {
     proofLevels.append(-1)
     let proof = try parseProofBody()
     proofLevels.removeLast()
-    return withRange(proof, proof.location, start)
+    return try withRange(proof, proof.location, start)
   }
 
   private func parseTlapmProof() throws -> SyntaxProof? {
@@ -2620,7 +2629,7 @@ final class SyntaxParser {
           leaf.keyword = getRange(keywordStart).sourceRange
         }
       }
-      let proof = withRange(leaf, leaf.location, first)
+      let proof = try withRange(leaf, leaf.location, first)
       return .leaf(proof: proof, span: syntaxGetSpan(proof.keyword!), first: first, end: cursor - 1)
     }
     let token = peek()
@@ -2803,7 +2812,7 @@ final class SyntaxParser {
       isTlapm ? try parseTlapmProof() : isProofStart(peek()) ? try parseProof() : nil
     let theorem = SyntaxTheorem(
       name: name, statement: statement, proof: proof, location: getLocation(keyword))
-    withRange(theorem, theorem.location, start)
+    try withRange(theorem, theorem.location, start)
     module.theorems.append(theorem)
     module.units.append(SyntaxModuleUnit(kind: .theorem, location: theorem.location))
     module.units[module.units.count - 1].theorem = theorem
@@ -2888,14 +2897,14 @@ final class SyntaxParser {
         continue
       case "INSTANCE":
         let instance = try parseInstance(nil, [], false, getLocation(first))
-        withRange(instance, instance.location, tokenIndex)
+        try withRange(instance, instance.location, tokenIndex)
         addDefinitionUnit(module, .instance(instance))
         continue
       case "LOCAL":
         _ = try advance()
         if isAt("INSTANCE") {
           let instance = try parseInstance(nil, [], true, getLocation(first))
-          withRange(instance, instance.location, tokenIndex)
+          try withRange(instance, instance.location, tokenIndex)
           addDefinitionUnit(module, .instance(instance))
         } else {
           let unit = try parseDefinition(true, tokenIndex)
