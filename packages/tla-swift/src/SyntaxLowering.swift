@@ -173,7 +173,7 @@ func syntaxLowerExpression(_ expression: SyntaxExpression, _ module: String) -> 
     if let operatorRange = expression.operatorRange {
       operatorLocation = syntaxLowerRange(operatorRange, module)
     } else {
-      let operatorEnd = location.beginColumn + max(0, rawName.count - 1)
+      let operatorEnd = location.beginColumn + max(0, (expression.spelling ?? rawName).count - 1)
       operatorLocation = Location(
         module: location.module, beginLine: location.beginLine,
         beginColumn: location.beginColumn, endLine: location.beginLine, endColumn: operatorEnd)
