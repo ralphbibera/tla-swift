@@ -186,12 +186,29 @@ final class Evaluator {
     }
   }
 
-  func evaluate(
-    _ expression: Expression, _ context: Context? = nil, _ state: State? = nil,
-    _ next: State? = nil, _ control: Control = []
+  private let fastFrame = FastFrame()
+  private var isVerifyingFastPath = false
+
+  private func fastProgram(for expression: Expression) -> FastProgram? {
+    switch expression.fast {
+    case .program(let program):
+      return program
+    case .unsupported:
+      return nil
+    case .unchecked:
+      if let program = FastCompiler.compile(expression) {
+        expression.fast = .program(program)
+        return program
+      }
+      expression.fast = .unsupported
+      return nil
+    }
+  }
+
+  private func evaluateGeneral(
+    _ expression: Expression, _ context: Context?, _ state: State?, _ next: State?,
+    _ control: Control
   ) throws -> Value {
-    if let coverage { coverage.count(expression) }
-    if let value = expression.value { return value }
     let session = CheckSession.current
     let previousState = session.evalState
     session.evalState = state
@@ -199,6 +216,46 @@ final class Evaluator {
     return try nest(expression.location) {
       try evaluateNode(expression, context, state, next, control)
     }
+  }
+
+  func evaluate(
+    _ expression: Expression, _ context: Context? = nil, _ state: State? = nil,
+    _ next: State? = nil, _ control: Control = []
+  ) throws -> Value {
+    if let coverage { coverage.count(expression) }
+    if let value = expression.value { return value }
+    if context == nil, coverage == nil, !isTracing, !isVerifyingFastPath,
+      let program = fastProgram(for: expression)
+    {
+      if CheckSession.current.verifyFastPath {
+        isVerifyingFastPath = true
+        let expected: Value
+        do {
+          expected = try evaluateGeneral(expression, context, state, next, control)
+        } catch {
+          isVerifyingFastPath = false
+          throw error
+        }
+        isVerifyingFastPath = false
+        fastFrame.state = state
+        fastFrame.next = next
+        fastFrame.control = control
+        if let actual = try? program.evaluate(fastFrame) {
+          guard actual.printed == expected.printed,
+            actual.kindDescription == expected.kindDescription
+          else {
+            fatalError(
+              "Fast path differs at \(expression.location): fast \(actual.printed) vs general \(expected.printed)")
+          }
+        }
+        return expected
+      }
+      fastFrame.state = state
+      fastFrame.next = next
+      fastFrame.control = control
+      if let value = try? program.evaluate(fastFrame) { return value }
+    }
+    return try evaluateGeneral(expression, context, state, next, control)
   }
 
   func evaluateBoolean(

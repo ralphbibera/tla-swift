@@ -75,6 +75,7 @@ final class Expression {
   var level = Level.constant
   var isSelectedSubexpression = false
   var labelParameterSymbols: [Symbol] = []
+  var fast: FastCompilation = .unchecked
 
   init(_ operation: Operation, _ arguments: [Expression] = [], at location: Location) {
     self.operation = operation

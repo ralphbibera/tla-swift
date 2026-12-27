@@ -74,6 +74,7 @@ final class CheckSession: @unchecked Sendable {
   var checkerStarted = false
   var traceView: TraceView?
   var traceBuilds = 0
+  let verifyFastPath = ProcessInfo.processInfo.environment["TLA_VERIFY_FAST"] == "1"
   var tlcCache: [String: Value] = [:]
   var counterexampleRecord: RecordValue?
   var counterexampleTraceValue: Value?
