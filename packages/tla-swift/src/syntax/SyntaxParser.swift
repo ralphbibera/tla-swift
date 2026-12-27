@@ -386,7 +386,9 @@ final class SyntaxParser {
     self.mode = mode
     self.pragmas = pragmas
     let isTlapmMode = mode == .tlapm
-    let raw = try sourceTokens ?? tokenizeSyntax(source, isTlapm: isTlapmMode)
+    let raw = try PhaseTiming.measure("syntax.tokens") {
+      try sourceTokens ?? tokenizeSyntax(source, isTlapm: isTlapmMode)
+    }
     tokens = isTlapmMode ? raw : raw.map(readAtAsIdentifier)
     table = SyntaxParserTable(count: tokens.count)
     for index in 0..<tokens.count {
@@ -3029,9 +3031,11 @@ func parse(
   _ source: String, _ mode: SyntaxParseMode = .tlc, sourceTokens: [SyntaxToken]? = nil,
   pragmas: Pragmas? = nil
 ) throws -> SyntaxModule {
-  let parser = try SyntaxParser(
-    source: source, mode: mode, sourceTokens: sourceTokens, pragmas: pragmas)
-  return try parser.parseModuleBodyEntry()
+  try PhaseTiming.measure("syntax.tree") {
+    let parser = try SyntaxParser(
+      source: source, mode: mode, sourceTokens: sourceTokens, pragmas: pragmas)
+    return try parser.parseModuleBodyEntry()
+  }
 }
 
 func parseModule(_ source: String, pragmas: Pragmas? = nil) throws -> SyntaxModule {
@@ -3040,6 +3044,8 @@ func parseModule(_ source: String, pragmas: Pragmas? = nil) throws -> SyntaxModu
 
 
 func parseModules(_ source: String) throws -> [SyntaxModule] {
-  let parser = try SyntaxParser(source: source, mode: .tlc, sourceTokens: nil)
-  return try parser.parseAllTopLevelModulesEntry()
+  try PhaseTiming.measure("syntax.tree") {
+    let parser = try SyntaxParser(source: source, mode: .tlc, sourceTokens: nil)
+    return try parser.parseAllTopLevelModulesEntry()
+  }
 }

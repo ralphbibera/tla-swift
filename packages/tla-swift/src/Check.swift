@@ -2877,11 +2877,15 @@ public enum ModelChecker {
       }
       if let source = rootSource {
         do {
-          let parsed = try parseSanySpecification(source, loadModule: { module in
-            loadSource(module) ?? getSanyStandardModuleText(module) ?? bundledRead(module)
-              ?? Parser.extractModule(source: source, name: module)
-          })
-          let generated = generateSanySpecification(parsed)
+          let parsed = try PhaseTiming.measure("sany.parse") {
+            try parseSanySpecification(source, loadModule: { module in
+              loadSource(module) ?? getSanyStandardModuleText(module) ?? bundledRead(module)
+                ?? Parser.extractModule(source: source, name: module)
+            })
+          }
+          let generated = PhaseTiming.measure("sany.generate") {
+            generateSanySpecification(parsed)
+          }
           for warning in generated.messages where warning.isWarning {
             sanyWarningKeys.insert(
               warningKey(formatSanyLocation(warning.location), warning.text))
@@ -2931,7 +2935,7 @@ public enum ModelChecker {
       let order = loaderRead(name).map { createTlcOrder(source: $0, loadModule: loaderRead) }
       order?.collectStringOrder(config: config) { _ = InternedString.get($0) }
       if reportsCommandLine && reporter.isToolMode { reporter.report(Code.sanyStart) }
-      let module = try loader.load(name)
+      let module = try PhaseTiming.measure("loader.total") { try loader.load(name) }
       let circularPostcondition = options.postConditions.compactMap { target -> String? in
         let parts = target.split(separator: "!", maxSplits: 1).map(String.init)
         return parts.count == 2 ? parts[0] : nil
@@ -3074,9 +3078,11 @@ public enum ModelChecker {
       if options.isSimulation {
         reporter.suppressedCodes.insert(Code.featureUnsupportedLivenessSymmetry)
       }
-      let specification = try Specification(
-        module: module, config: config, runtimeInvariants: runtimeInvariants,
-        postconditionOperators: postconditionOperators)
+      let specification = try PhaseTiming.measure("specification.init") {
+        try Specification(
+          module: module, config: config, runtimeInvariants: runtimeInvariants,
+          postconditionOperators: postconditionOperators)
+      }
       specification.tlcOrder = order
       if !options.isSimulation {
         var typedOutput = ""
@@ -3185,9 +3191,11 @@ public enum ModelChecker {
         return ExitStatus.get(for: code)
       }
       return ExitStatus.get(
-        for: Checker(
-          specification, options, reporter, specName: config["SPECIFICATION"]
-        ).run())
+        for: try PhaseTiming.measure("search.run") {
+          try Checker(
+            specification, options, reporter, specName: config["SPECIFICATION"]
+          ).run()
+        })
     } catch let error as RuntimeInvariantError {
       reporter.runtimeInvariantParseFailure(error.detail)
       return 150

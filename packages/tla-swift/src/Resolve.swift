@@ -172,7 +172,7 @@ final class ModuleLoader {
     onParse?(name)
     let syntax: SyntaxModule
     do {
-      let parsed = try parseModules(source)
+      let parsed = try PhaseTiming.measure("loader.parse") { try parseModules(source) }
       for extra in parsed.dropFirst() where extra.name != name {
         if additionalModules[extra.name] == nil {
           additionalModules[extra.name] = extra
@@ -200,9 +200,11 @@ final class ModuleLoader {
           "File name '\(name)' does not match the name '\(syntax.name)' of the top level module it contains."
       )
     }
-    let module = try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
+    let module = try PhaseTiming.measure("loader.resolve") {
+      try Resolver(loader: self, outer: nil, diagnostics: diagnostics).resolve(syntax)
+    }
     StandardModules.addBuiltins(to: module)
-    lintRecordFields(module)
+    PhaseTiming.measure("loader.lint") { lintRecordFields(module) }
     modules[name] = module
     onSemantic?(name)
     return module
@@ -455,18 +457,20 @@ final class Resolver {
     }
     module.dependencies = dependencies
     if diagnostics?.hasErrors != true {
-      let levels = LevelChecker()
-      try attempt { try levels.check(module.definitions) }
-      for (expression, location, assumption) in statements {
-        try attempt {
-          try levels.check(expression, at: location, assumption: assumption)
-          if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+      try PhaseTiming.measure("resolve.levels") {
+        let levels = LevelChecker()
+        try attempt { try levels.check(module.definitions) }
+        for (expression, location, assumption) in statements {
+          try attempt {
+            try levels.check(expression, at: location, assumption: assumption)
+            if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
+          }
         }
-      }
-      for (source, substitutions, location) in instances {
-        try attempt {
-          let limits = try levels.check(source, substitutions: substitutions, at: location)
-          module.instanceLimits.merge(limits, uniquingKeysWith: min)
+        for (source, substitutions, location) in instances {
+          try attempt {
+            let limits = try levels.check(source, substitutions: substitutions, at: location)
+            module.instanceLimits.merge(limits, uniquingKeysWith: min)
+          }
         }
       }
     }
