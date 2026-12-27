@@ -193,6 +193,7 @@ indirect enum SwiftSourceStatement {
 
 struct SwiftSourceParser {
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
+  private var suppressTrailingClosures = false
   private static let keywords: Set<String> = [
     "if", "else", "guard", "let", "var", "func", "return", "for", "while", "repeat",
     "switch", "case", "default", "do", "catch", "defer", "break", "continue", "throw",
@@ -1375,7 +1376,10 @@ struct SwiftSourceParser {
       throw error("for loop must use 'in'", at: current)
     }
     advance()
+    let savedTrailingClosures = suppressTrailingClosures
+    suppressTrailingClosures = true
     let lower = try parseExpression()
+    suppressTrailingClosures = savedTrailingClosures
     func whereCondition() throws -> SwiftSourceExpr? {
       guard isKeyword("where") else { return nil }
       advance()
@@ -1866,7 +1870,7 @@ struct SwiftSourceParser {
         }
         if case .symbol("(") = current.kind {
           var arguments = try parseCallArguments()
-          if case .symbol("{") = current.kind {
+          if !suppressTrailingClosures, case .symbol("{") = current.kind {
             let closure = try parseClosure()
             arguments.append(SwiftSourceCallArgument(label: nil, value: closure))
           }
@@ -1972,7 +1976,8 @@ struct SwiftSourceParser {
           {
             expression = .call("\(typeName).\(field)", arguments)
           } else {
-            if (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
+            if !suppressTrailingClosures,
+              (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
               case .symbol("{") = current.kind
             {
               let closure = try parseClosure()
@@ -1986,13 +1991,16 @@ struct SwiftSourceParser {
           "map", "filter", "reduce", "contains", "allSatisfy", "first", "sorted",
           "firstIndex", "count", "min", "max",
         ]
-        if closureMethods.contains(field), case .symbol("{") = current.kind {
+        if !suppressTrailingClosures, closureMethods.contains(field),
+          case .symbol("{") = current.kind
+        {
           let closure = try parseClosure()
           expression = .methodCall(
             expression, field, [SwiftSourceCallArgument(label: nil, value: closure)])
         } else if case .symbol("(") = current.kind {
           var arguments = try parseCallArguments()
-          if (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
+          if !suppressTrailingClosures,
+            (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
             case .symbol("{") = current.kind
           {
             let closure = try parseClosure()
