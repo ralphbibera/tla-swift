@@ -6,8 +6,6 @@ struct SemanticError: Error {
 struct SemanticWarning: Error {
   let message: String
   let location: Location
-  var definitionName: String? = nil
-  var fromVariableField = false
 }
 
 final class Module {
@@ -54,8 +52,7 @@ final class ModuleLoader {
   func register(_ module: Module) { modules[module.name] = module }
 
   private func lintRecordFields(_ module: Module) {
-    let symbols = module.constants + module.variables + module.definitions
-    var ownerName: String? = nil
+    let symbols = module.constants + module.definitions
     let builtinLocation = Location(
       module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
     func visit(_ expression: Expression) {
@@ -65,10 +62,8 @@ final class ModuleLoader {
           && expression.fieldLocations[index].module == module.name
         {
           let location: Location
-          var fromVariable = false
           if let symbol = symbols.first(where: { $0.name == field }) {
             location = symbol.location
-            fromVariable = symbol.kind == .variable
           } else if Resolver.constants[field] != nil || Operation.builtins[field] != nil {
             location = builtinLocation
           } else {
@@ -82,9 +77,7 @@ final class ModuleLoader {
             Therefore, DOMAIN [\(field) |-> ...] = {"\(field)"} holds true.
             """
           lintWarnings.append(
-            SemanticWarning(
-              message: text, location: expression.fieldLocations[index],
-              definitionName: ownerName, fromVariableField: fromVariable))
+            SemanticWarning(message: text, location: expression.fieldLocations[index]))
         }
       }
       for argument in expression.arguments { visit(argument) }
@@ -107,9 +100,7 @@ final class ModuleLoader {
     }
     for symbol in module.definitions {
       if let definition = symbol.definition, definition.module == module.name {
-        ownerName = symbol.name
         visit(definition.body)
-        ownerName = nil
       }
     }
     for (_, expression, _) in module.assumptions { visit(expression) }

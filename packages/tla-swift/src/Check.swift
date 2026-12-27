@@ -2977,9 +2977,7 @@ public enum ModelChecker {
         if reporter.isToolMode { reporter.report(Code.sanyEnd) }
       }
       let lintWarnings = loader.lintWarnings.filter {
-        $0.definitionName != config["ALIAS"]
-          && !($0.fromVariableField && !reporter.isToolMode)
-          && !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
+        !sanyWarningKeys.contains(warningKey($0.location.description, $0.message))
       }
       if !lintWarnings.isEmpty {
         if reporter.errorCodes.contains(4802) {
