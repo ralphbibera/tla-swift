@@ -51,6 +51,8 @@ final class CheckSession: @unchecked Sendable {
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var fingerprintState: ((State) throws -> UInt64)?
   // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var isSeenState: ((State) -> Bool)?
+  // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var reseedRandomByState = true
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var defaultSeedWasChosen = false

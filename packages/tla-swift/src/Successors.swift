@@ -476,6 +476,13 @@ private final class Solver {
     if let symbol = formula.symbol {
       switch evaluator.lookup(symbol, context) {
       case .symbol(let found):
+        if let definition = found.definition,
+          definition.module == "TLCExt" && definition.name == "PickSuccessor"
+        {
+          let value = try evaluate(formula, context)
+          adjustConditionCount(formula, value)
+          return try check(value, formula, pending)
+        }
         if let definition = found.definition, definition.builtin == nil {
           if definition.parameters.isEmpty, definition.body.level == .constant {
             let value = try evaluate(formula, context)

@@ -428,6 +428,7 @@ final class Evaluator {
       }
       if definition.module == "TLCExt" && definition.name == "PickSuccessor" {
         if state == nil || next == nil || !next!.isComplete { return .bool(true) }
+        if CheckSession.current.isSeenState?(next!) == true { return .bool(true) }
         if let argument = expression.arguments.first {
           let value = try evaluate(argument, context, state, next, control)
           guard case .bool(let condition) = value else {
@@ -436,6 +437,24 @@ final class Evaluator {
             throw overriddenError("public static synchronized tlc2.value.impl.Value tlc2.module.TLCExt.pickSuccessor(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)", inner)
           }
           if condition { return .bool(true) }
+        }
+        let session = CheckSession.current
+        let action = session.currentAction
+        let actionName = action?.name ?? action?.definition?.name ?? "UnnamedAction"
+        let location = action?.expression.location.description ?? "unknown location"
+        let prompt =
+          "Extend behavior of length \(session.level) with a \"\(actionName)\" step [<Action \(location)>]? (Yes/no/explored/states/diff):"
+        while true {
+          session.reporter.report(Code.moduleOverrideStdout, .none, [prompt])
+          guard let answer = readLine() else {
+            throw EvaluationError(
+              Code.general,
+              ["PickSuccessor reached the end of standard input without an answer whether to extend the behavior."],
+              isFromModule: false, isCodedEvaluator: true)
+          }
+          let trimmed = answer.trimmingCharacters(in: .whitespaces)
+          if trimmed.isEmpty || trimmed.lowercased().hasPrefix("y") { return .bool(true) }
+          if trimmed.lowercased().hasPrefix("n") { return .bool(false) }
         }
       }
       if definition.module == "TLCExt" && definition.name == "TLCEvalDefinition" {

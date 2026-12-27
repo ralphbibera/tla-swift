@@ -279,26 +279,22 @@ final class Specification {
   }
 
   private func markMemoizableConstants() {
-    var forcedNames = Set(config.names.values.joined())
-    for override in config.overrides {
-      forcedNames.insert(override.name)
-      forcedNames.insert(override.target)
-    }
     for symbol in module.definitions where symbol.arity == 0 && symbol.replacement == nil {
       guard let definition = symbol.definition, getLevel(definition.body, nil) == .constant,
-        !usesCheckerRuntime(definition.body), !callsDynamicBuiltin(definition.body)
+        !usesCheckerRuntime(definition.body), !callsDynamicBuiltin(definition.body),
+        !callsPickSuccessor(definition.body)
       else { continue }
       symbol.isMemoizableConstant = true
     }
     for symbol in module.definitions
     where symbol.isMemoizableConstant && symbol.replacement == nil
-      && forcedNames.contains(symbol.name)
+      && !callsPickSuccessor(symbol.definition?.body ?? Expression(.name, at: .unknown))
     {
       guard let definition = symbol.definition else { continue }
       let value =
         definition.builtin != nil
         ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
-      guard let value, case .bool = value else { continue }
+      guard let value else { continue }
       do {
         try value.normalizeDeeply()
       } catch {
@@ -1132,50 +1128,49 @@ final class Specification {
   private func rejectTheorems(
     _ expression: Expression, _ context: Context?, usage: String
   ) throws {
-    var visited: Set<ObjectIdentifier> = []
-    func visit(_ expression: Expression, _ context: Context?) throws {
-      switch expression.operation {
+    var current = expression
+    var inner = context
+    while true {
+      switch current.operation {
       case .label:
-        return try visit(expression.arguments[0], context)
+        current = current.arguments[0]
       case .letIn:
-        return try visit(expression.arguments[0], evaluator.bindDefinitions(expression, context))
+        inner = evaluator.bindDefinitions(current, inner)
+        current = current.arguments[0]
       case .substitution:
-        return try visit(
-          expression.arguments[0], evaluator.bindSubstitutions(expression, context))
+        inner = evaluator.bindSubstitutions(current, inner)
+        current = current.arguments[0]
       case .and, .conjunctionList:
-        for argument in expression.arguments { try visit(argument, context) }
+        for argument in current.arguments {
+          try rejectTheorems(argument, context, usage: usage)
+        }
         return
       case .apply:
-        if let symbol = expression.symbol {
-          var foundDefinition = symbol.definition
-          if foundDefinition?.isTheorem != true,
-            case .symbol(let found) = evaluator.lookup(symbol, context)
-          {
-            foundDefinition = found.definition ?? foundDefinition
+        guard let symbol = current.symbol else { return }
+        if let called = symbol.definition, called.isTheorem {
+          throw ConfigError(Code.configOpIsEqual, symbol.name, called.location.description, usage)
+        }
+        switch evaluator.lookup(symbol, inner) {
+        case .lazy(let lazy):
+          current = lazy.expression
+          inner = lazy.context
+        case .symbol(let found):
+          guard let called = found.definition else { return }
+          if called.isTheorem {
+            throw ConfigError(
+              Code.configOpIsEqual, symbol.name, called.location.description, usage)
           }
-          if let called = foundDefinition {
-            if called.isTheorem {
-              throw ConfigError(
-                Code.configOpIsEqual, symbol.name, called.location.description, usage)
-            }
-            if !called.isRecursive, !called.isInstance,
-              !visited.contains(ObjectIdentifier(called))
-            {
-              visited.insert(ObjectIdentifier(called))
-              let inner =
-                called.parameters.isEmpty || called.parameters.count != expression.arguments.count
-                ? context
-                : evaluator.bindParameters(called, expression.arguments, context)
-              try visit(called.body, inner)
-            }
-            return
-          }
+          guard !called.isRecursive, !called.isInstance, called.builtin == nil,
+            current.arguments.isEmpty
+          else { return }
+          current = called.body
+        default:
+          return
         }
       default:
         return
       }
     }
-    try visit(expression, context)
   }
 
   private func addSpecification(

@@ -745,6 +745,7 @@ extension Value {
       if case .boundedSequences = set.kind { return true }
       return false
     case .lambda(let lambda):
+      if (try? lambda.domain.isFinite()) == true { return true }
       if lambda.domains.allSatisfy(\.isEnumerable) {
         _ = try lambda.convert()
         return true

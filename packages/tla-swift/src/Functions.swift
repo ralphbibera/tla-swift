@@ -139,6 +139,12 @@ final class FunctionValue {
     let rawEntries = entries
     var isSorted = true
     entries.sort { left, right in
+      let leftIsModel = if case .model = left.key { true } else { false }
+      let rightIsModel = if case .model = right.key { true } else { false }
+      if leftIsModel != rightIsModel {
+        isSorted = false
+        return left.order < right.order
+      }
       if let comparison = try? left.key.compare(right.key) {
         return comparison == 0 ? left.order < right.order : comparison < 0
       }
@@ -361,6 +367,18 @@ final class LambdaFunction {
     }
     func contains(_ domain: Value, _ element: Value) throws -> Bool {
       guard case .set(let set) = domain else { return try domain.contains(element) }
+      if set.elements.count >= 32 {
+        try set.normalize()
+        var low = 0
+        var high = set.elements.count
+        while low < high {
+          let middle = low + (high - low) / 2
+          let order = try set.elements[middle].compare(element)
+          if order == 0 { return true }
+          if order < 0 { low = middle + 1 } else { high = middle }
+        }
+        return false
+      }
       for candidate in set.elements where try candidate.isEqual(to: element) { return true }
       return false
     }
@@ -373,12 +391,32 @@ final class LambdaFunction {
       }
     }
     if parameterCount == 1 {
-      guard try contains(domains[0], argument) else {
+      let domain = domains[0]
+      let isIntervalDomain: Bool
+      if case .interval = domain {
+        isIntervalDomain = true
+      } else {
+        isIntervalDomain = bounds.first?.domain?.symbol?.name == ".."
+      }
+      if isIntervalDomain, case .integer = argument {
+      } else if isIntervalDomain {
         guard isStrict else { return nil }
-        let newline = closure.body.level >= .action ? "" : "\n"
-        if closure.body.level >= .action, let location { closure.evaluator.dropTrace(location) }
         throw EvaluationError(
-          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\(newline)which is not in its domain.\n"
+          "Attempted to apply function with integer domain to the non-integer argument \(argument.printed)"
+        )
+      }
+      guard try contains(domain, argument) else {
+        guard isStrict else { return nil }
+        let isFixed = (try? domain.isFinite()) == true
+        if isIntervalDomain || !isFixed {
+          let newline = closure.body.level >= .action ? "" : "\n"
+          if closure.body.level >= .action, let location { closure.evaluator.dropTrace(location) }
+          throw EvaluationError(
+            "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\(newline)which is not in its domain.\n"
+          )
+        }
+        throw EvaluationError(
+          "Attempted to apply function:\n\(name())\nto argument \(argument.printed), which is not in the domain of the function."
         )
       }
       if bounds[0].isTuple {
@@ -391,8 +429,17 @@ final class LambdaFunction {
     guard let tuple = try argument.toTuple() else {
       throw mismatch("argument list", argument)
     }
+    let isLazyDomain = domains.contains { (try? $0.isFinite()) != true }
+    func missingDomain() -> EvaluationError {
+      if isLazyDomain {
+        return mismatch("argument list", argument)
+      }
+      return EvaluationError(
+        "Attempted to apply function:\n\(name())\nto argument \(argument.printed), which is not in the domain of the function."
+      )
+    }
     guard tuple.elements.count >= parameterCount else {
-      throw mismatch("argument list", argument)
+      throw missingDomain()
     }
     var position = 0
     for (bound, domain) in zip(bounds, domains) {
@@ -418,7 +465,8 @@ final class LambdaFunction {
       }
     }
     if tuple.elements.count != parameterCount {
-      throw mismatch("argument list", argument)
+      guard isStrict else { return nil }
+      throw missingDomain()
     }
     return context
   }

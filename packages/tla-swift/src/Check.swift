@@ -462,6 +462,12 @@ final class Checker {
       try self.specification.fingerprint(
         of: state, polynomialIndex: self.options.fingerprintPolynomial)
     }
+    checkSession.isSeenState = { state in
+      guard let fingerprint = try? self.specification.fingerprint(
+        of: state, polynomialIndex: self.options.fingerprintPolynomial)
+      else { return false }
+      return self.seen[fingerprint] != nil
+    }
     if let path = options.dumpPath {
       var dump = StateDump(path: path)
       dump.dot = options.dumpIsDot
@@ -1656,6 +1662,9 @@ final class Checker {
         }
       }
       guard model else { return false }
+      let previousAction = checkSession.currentAction
+      checkSession.currentAction = action
+      defer { checkSession.currentAction = previousAction }
       for definition in specification.actionConstraints {
         if let coverage, let node = coverageNode(.constraint, definition.body) {
           coverage.tree.add(secondary: 1, to: node)
@@ -1854,7 +1863,7 @@ final class Checker {
       recordFailure(Code.systemStackOverflow, Self.describe(error))
       throw Stop(code: Code.systemStackOverflow)
     }
-    if error.isFromModule {
+    if error.isFromModule || error.isCodedEvaluator {
       reporter.error(error.code, error.parameters ?? [])
     } else {
       reporter.error(
