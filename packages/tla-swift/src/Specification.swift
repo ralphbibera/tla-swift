@@ -1246,11 +1246,6 @@ final class Specification {
         found.insert(variable)
         return true
       }
-      if expression.operation == .apply, expression.arguments.isEmpty,
-        getLevel(expression, context) == .constant
-      {
-        return true
-      }
       if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
         formula !== expression
       {
