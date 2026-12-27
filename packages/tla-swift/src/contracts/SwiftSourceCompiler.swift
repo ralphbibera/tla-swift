@@ -1647,6 +1647,15 @@ public enum SwiftSourceCompiler {
       function.name, parameters: actionParameters, when: condition, updates: updates)
   }
 
+  private enum ProofLoopMutation {
+    case add(String)
+    case assign(String, String?)
+    case setInsert(String, String?)
+    case setRemove(String, String?)
+    case append(String)
+    case boolSet(Bool, String?)
+  }
+
   private static func compileProofLoop(
     variable: String, collection: SwiftSourceExpr, body: [SwiftSourceStatement],
     environment: inout Environment, line: Int, column: Int
@@ -1663,62 +1672,217 @@ public enum SwiftSourceCompiler {
     var probe = environment
     let resolvedCollection = try resolve(
       collection, in: &probe, line: line, column: column, expected: .array(elementType))
+    let collectionText = resolvedCollection.contract().tlaText
+    let domainText =
+      "{ (\(collectionText))[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (\(collectionText)) }"
+    let sizeText = "Len(\(collectionText))"
+    let elementForIndex = "(\(collectionText))[swiftLoopIndex]"
+    func sequenceText(_ valueText: String) -> String {
+      if valueText == "swiftLoopElement" { return "(\(collectionText))" }
+      let mapped = valueText.replacingOccurrences(
+        of: "swiftLoopElement", with: elementForIndex)
+      return "[swiftLoopIndex \\in 1..\(sizeText) |-> \(mapped)]"
+    }
+    try compileProofLoopSummary(
+      variable: variable, elementType: elementType, domainText: domainText,
+      sizeText: sizeText, sequenceText: sequenceText, body: body, environment: &environment,
+      line: line, column: column)
+  }
+
+  private static func compileProofRangeLoop(
+    variable: String, lower: SwiftSourceExpr, upper: SwiftSourceExpr, inclusive: Bool,
+    body: [SwiftSourceStatement], environment: inout Environment, line: Int, column: Int
+  ) throws {
+    var probe = environment
+    let resolvedLower = try resolve(
+      lower, in: &probe, line: line, column: column, expected: .int)
+    let resolvedUpper = try resolve(
+      upper, in: &probe, line: line, column: column, expected: .int)
+    let lowerText = resolvedLower.contract().tlaText
+    let upperText = resolvedUpper.contract().tlaText
+    let domainText: String
+    let sizeText: String
+    if inclusive {
+      domainText = "(\(lowerText))..(\(upperText))"
+      sizeText = "(IF (\(upperText)) >= (\(lowerText)) THEN ((\(upperText)) - (\(lowerText))) + 1 ELSE 0)"
+    } else {
+      domainText = "(\(lowerText))..((\(upperText)) - 1)"
+      sizeText = "(IF (\(upperText)) > (\(lowerText)) THEN (\(upperText)) - (\(lowerText)) ELSE 0)"
+    }
+    let elementForIndex = "(\(lowerText)) + (swiftLoopIndex - 1)"
+    func sequenceText(_ valueText: String) -> String {
+      let mapped = valueText.replacingOccurrences(
+        of: "swiftLoopElement", with: elementForIndex)
+      return "[swiftLoopIndex \\in 1..\(sizeText) |-> \(mapped)]"
+    }
+    try compileProofLoopSummary(
+      variable: variable, elementType: .int, domainText: domainText, sizeText: sizeText,
+      sequenceText: sequenceText, body: body, environment: &environment, line: line,
+      column: column)
+  }
+
+  private static func compileProofLoopSummary(
+    variable: String, elementType: SwiftSourceType, domainText: String, sizeText: String,
+    sequenceText: @escaping (String) -> String, body: [SwiftSourceStatement],
+    environment: inout Environment, line: Int, column: Int
+  ) throws {
     func refuse(_ reason: String) -> SwiftSourceError {
       SwiftSourceError(
         "tla-swift can't prove this loop: \(reason)", line: line, column: column)
     }
-    guard body.count == 1 else {
-      throw refuse("write a loop with one clear effect, or use literal integer bounds")
+    var probe = environment
+    probe.locals[variable] = .variable("swiftLoopElement")
+    probe.localTypes[variable] = elementType
+    func resolveText(
+      _ expression: SwiftSourceExpr, expected: SwiftSourceType? = nil
+    ) throws -> String {
+      var local = probe
+      let resolved = try resolve(
+        expression, in: &local, line: line, column: column, expected: expected)
+      return resolved.contract().tlaText
     }
-    switch body[0] {
-    case .assign(let name, let operation, let value, _, _):
-      guard let old = environment.state[name], let targetType = environment.stateTypes[name]
-      else {
-        throw refuse("the loop must change a state variable")
+    func combine(_ first: String?, _ second: String) -> String {
+      guard let first else { return second }
+      return "(\(first)) /\\ (\(second))"
+    }
+    var effects: [String: [ProofLoopMutation]] = [:]
+    func record(_ name: String, _ mutation: ProofLoopMutation) {
+      effects[name, default: []].append(mutation)
+    }
+    func mentionsElement(_ text: String) -> Bool {
+      text.contains("swiftLoopElement")
+    }
+    func walk(_ statements: [SwiftSourceStatement], condition: String?) throws {
+      for statement in statements {
+        switch statement {
+        case .assign(let name, let operation, let value, _, _):
+          guard let targetType = environment.stateTypes[name] else {
+            throw refuse("the loop must change a state variable")
+          }
+          let valueText = try resolveText(value, expected: targetType)
+          switch operation {
+          case "+=":
+            guard targetType == .int else {
+              throw refuse("only an Int state variable can be added to in a summarized loop")
+            }
+            guard condition == nil else {
+              throw refuse(
+                "it can't count or add on only some iterations over a collection of unknown size; use a literal range")
+            }
+            guard !mentionsElement(valueText) else {
+              throw refuse(
+                "it can't add a value that changes with each element to \(name); TLAPS has no sum over a collection, so use a literal range")
+            }
+            record(name, .add(valueText))
+          case "-=":
+            guard targetType == .int else {
+              throw refuse("only an Int state variable can be subtracted from in a summarized loop")
+            }
+            guard condition == nil else {
+              throw refuse(
+                "it can't count or subtract on only some iterations over a collection of unknown size; use a literal range")
+            }
+            guard !mentionsElement(valueText) else {
+              throw refuse(
+                "it can't subtract a value that changes with each element from \(name); TLAPS has no sum over a collection, so use a literal range")
+            }
+            record(name, .add("-(\(valueText))"))
+          case "=":
+            if mentionsElement(valueText) {
+              throw refuse(
+                "it assigns \(name) a value that changes from one iteration to the next; the last assignment wins, so use a literal range")
+            }
+            if targetType == .bool, valueText == "TRUE" || valueText == "FALSE" {
+              record(name, .boolSet(valueText == "TRUE", condition))
+            } else {
+              record(name, .assign(valueText, condition))
+            }
+          default:
+            throw refuse("it only summarizes =, += and -= assignments in a loop")
+          }
+        case .methodStatement(let base, let method, let arguments, _, _):
+          guard environment.stateTypes[base] != nil else {
+            throw refuse("the loop must change a state variable")
+          }
+          guard arguments.count == 1 else {
+            throw refuse("it only summarizes insert, remove and append calls with one argument")
+          }
+          let valueText = try resolveText(arguments[0].value)
+          switch method {
+          case "insert":
+            record(base, .setInsert(valueText, condition))
+          case "remove":
+            record(base, .setRemove(valueText, condition))
+          case "append":
+            guard condition == nil else {
+              throw refuse(
+                "it can't push on only some iterations over a collection of unknown size; push on every iteration, or use a literal range")
+            }
+            record(base, .append(valueText))
+          default:
+            throw refuse("it only summarizes insert, remove and append calls in a loop")
+          }
+        case .branch(let branchCondition, let then, let otherwise, _, _):
+          let conditionText = try resolveText(branchCondition, expected: .bool)
+          try walk(then, condition: combine(condition, conditionText))
+          if !otherwise.isEmpty {
+            try walk(otherwise, condition: combine(condition, "~(\(conditionText))"))
+          }
+        case .block(let inner):
+          try walk(inner, condition: condition)
+        default:
+          throw refuse("write a loop with assignments or insert, remove and append calls")
+        }
       }
-      let isCount: Bool
-      if operation == "+=", targetType == .int, (try? constantInt(value, line: line, column: column)) == 1 {
-        isCount = true
-      } else if operation == "=", targetType == .int,
-        case .binary("+", let left, let right) = value,
-        case .variable(let leftName) = left, leftName == name,
-        case .integer(let rightValue) = right, rightValue.int64Value == 1
-      {
-        isCount = true
-      } else {
-        isCount = false
+    }
+
+    try walk(body, condition: nil)
+    guard !effects.isEmpty else { return }
+
+    func setImage(_ valueText: String, _ condition: String?) -> String {
+      if let condition {
+        let filtered = "{ swiftLoopElement \\in \(domainText) : \(condition) }"
+        if valueText == "swiftLoopElement" { return filtered }
+        return "{ \(valueText) : swiftLoopElement \\in \(filtered) }"
       }
-      guard isCount else {
-        throw refuse("only a count of one per element has a summary yet")
+      if valueText == "swiftLoopElement" { return domainText }
+      return "{ \(valueText) : swiftLoopElement \\in \(domainText) }"
+    }
+
+    for name in effects.keys.sorted() {
+      guard let targetType = environment.stateTypes[name] else { continue }
+      var value = environment.state[name]!
+      for effect in effects[name]! {
+        let oldText = value.contract().tlaText
+        let replacement: String
+        switch effect {
+        case .add(let amount):
+          let scale = amount == "1" ? sizeText : "(\(amount)) * (\(sizeText))"
+          replacement = "(\(oldText) + \(scale))"
+        case .assign(let assigned, let condition):
+          let when = condition ?? "\(domainText) /= {}"
+          replacement = "(IF \(when) THEN \(assigned) ELSE \(oldText))"
+        case .setInsert(let image, let condition):
+          let elements = setImage(image, condition)
+          replacement = "(\(oldText) \\cup \(elements))"
+        case .setRemove(let image, let condition):
+          let elements = setImage(image, condition)
+          replacement = "(\(oldText) \\ \(elements))"
+        case .append(let appended):
+          replacement = "(\(oldText) \\o \(sequenceText(appended)))"
+        case .boolSet(let flag, let condition):
+          let test = condition ?? "TRUE"
+          if flag {
+            replacement =
+              "((\(oldText)) \\/ (\\E swiftLoopElement \\in \(domainText) : \(test)))"
+          } else {
+            replacement =
+              "((\(oldText)) /\\ (\\A swiftLoopElement \\in \(domainText) : ~(\(test))))"
+          }
+        }
+        value = .modelValue(replacement)
       }
-      environment.state[name] = .binary(
-        "+", old, .collectionCount(resolvedCollection, .array))
-    case .branch(let condition, let then, let otherwise, _, _):
-      guard otherwise.isEmpty, then.count == 1,
-        case .assign(let name, "=", let assigned, _, _) = then[0],
-        environment.stateTypes[name] == .bool, let old = environment.state[name],
-        case .boolean(let flag) = assigned
-      else {
-        throw refuse("a conditional loop body must assign true or false to a Bool state variable")
-      }
-      probe.locals[variable] = .variable("swiftLoopElement")
-      probe.localTypes[variable] = elementType
-      let resolvedCondition = try resolve(
-        condition, in: &probe, line: line, column: column, expected: .bool)
-      let conditionText = resolvedCondition.contract().tlaText
-      let collectionText = resolvedCollection.contract().tlaText
-      let elements =
-        "{ (\(collectionText))[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (\(collectionText)) }"
-      let oldText = old.contract().tlaText
-      if flag {
-        environment.state[name] = .modelValue(
-          "((\(oldText)) \\/ (\\E swiftLoopElement \\in \(elements) : \(conditionText)))")
-      } else {
-        environment.state[name] = .modelValue(
-          "((\(oldText)) /\\ (\\A swiftLoopElement \\in \(elements) : ~(\(conditionText))))")
-      }
-    default:
-      throw refuse("write a count, contains or allSatisfy loop, or use literal integer bounds")
+      environment.state[name] = value
     }
   }
 
@@ -3101,9 +3265,10 @@ public enum SwiftSourceCompiler {
             "for loop bounds must be Int", line: line, column: column)
         }
         if environment.proofLoops {
-          throw SwiftSourceError(
-            "tla-swift can't prove this for loop: its bounds are not literal integers", line: line,
-            column: column)
+          try compileProofRangeLoop(
+            variable: variable, lower: lower, upper: upper, inclusive: inclusive, body: body,
+            environment: &environment, line: line, column: column)
+          continue
         }
         try compileRecursiveLoop(
           body: body, variable: variable,

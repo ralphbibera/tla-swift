@@ -21,13 +21,6 @@ public enum SwiftProofModule {
   /// Writes the proof module for Swift source text.
   public static func module(source: String, moduleName: String) throws -> String {
     let program = try SwiftSourceParser.parse(source)
-    for function in program.functions {
-      if let position = firstThrow(function.body) {
-        throw SwiftSourceError(
-          "tla-swift can't prove a function that throws: return early to leave the state as it is, or make the condition an invariant",
-          line: position.line, column: position.column)
-      }
-    }
     guard !program.variables.isEmpty else {
       throw SwiftSourceError(
         "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
@@ -193,7 +186,7 @@ public enum SwiftProofModule {
     case .labeledTuple(let fields):
       for field in fields { collectOptionalDomains(field.type, in: program, into: &domains) }
     case .named(let name):
-      if let declaration = program.structs.first(where: { $0.name == name }) {
+      if let declaration = genericStructDeclaration(named: name, in: program.structs) {
         for field in declaration.fields {
           collectOptionalDomains(field.type, in: program, into: &domains)
         }
@@ -227,7 +220,7 @@ public enum SwiftProofModule {
     case .labeledTuple(let fields):
       for field in fields { collectBaseDomains(field.type, in: program, into: &domains) }
     case .named(let name):
-      if let declaration = program.structs.first(where: { $0.name == name }) {
+      if let declaration = genericStructDeclaration(named: name, in: program.structs) {
         for field in declaration.fields { collectBaseDomains(field.type, in: program, into: &domains) }
       } else if let declaration = program.classes.first(where: { $0.name == name }) {
         for field in declaration.fields {
@@ -241,6 +234,118 @@ public enum SwiftProofModule {
       if let domain = domain(of: type, in: program) { domains.insert(domain) }
     default:
       if let domain = domain(of: type, in: program) { domains.insert(domain) }
+    }
+  }
+
+  private static func genericStructDeclaration(
+    named name: String, in structs: [SwiftSourceStruct]
+  ) -> SwiftSourceStruct? {
+    if let declaration = structs.first(where: { $0.name == name }) { return declaration }
+    guard let (base, arguments) = parseGenericName(name),
+      let declaration = structs.first(where: { $0.name == base }),
+      declaration.genericParameters.count == arguments.count
+    else { return nil }
+    let mapping = Dictionary(uniqueKeysWithValues: zip(declaration.genericParameters, arguments))
+    let fields = declaration.fields.map {
+      SwiftSourceField(
+        name: $0.name, type: substituteGenericType($0.type, mapping), line: $0.line,
+        column: $0.column)
+    }
+    return SwiftSourceStruct(
+      name: name, genericParameters: [], genericConstraints: [:],
+      conformances: declaration.conformances, fields: fields, line: declaration.line,
+      column: declaration.column)
+  }
+
+  private static func parseGenericName(_ name: String) -> (String, [SwiftSourceType])? {
+    guard let start = name.firstIndex(of: "<"), name.hasSuffix(">") else { return nil }
+    let base = String(name[..<start])
+    let inner = String(name[name.index(after: start)..<name.index(before: name.endIndex)])
+    var parts: [String] = []
+    var current = ""
+    var depth = 0
+    for character in inner {
+      if character == "<" || character == "[" || character == "(" { depth += 1 }
+      if character == ">" || character == "]" || character == ")" { depth -= 1 }
+      if character == "," && depth == 0 {
+        parts.append(current)
+        current = ""
+      } else {
+        current.append(character)
+      }
+    }
+    parts.append(current)
+    let nonEmpty = parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    guard !nonEmpty.isEmpty else { return nil }
+    return (base, nonEmpty.map(parseGenericTypeText))
+  }
+
+  private static func parseGenericTypeText(_ text: String) -> SwiftSourceType {
+    let value = text.trimmingCharacters(in: .whitespaces)
+    if value.hasSuffix("?") {
+      return .optional(parseGenericTypeText(String(value.dropLast())))
+    }
+    if value.hasPrefix("[") && value.hasSuffix("]") {
+      let inner = String(value.dropFirst().dropLast())
+      var depth = 0
+      for (index, character) in inner.enumerated() {
+        if character == "<" || character == "[" || character == "(" { depth += 1 }
+        if character == ">" || character == "]" || character == ")" { depth -= 1 }
+        if character == ":" && depth == 0 {
+          let split = inner.index(inner.startIndex, offsetBy: index)
+          let key = String(inner[..<split])
+          let rest = inner[inner.index(after: split)...]
+          return .dictionary(parseGenericTypeText(key), parseGenericTypeText(String(rest)))
+        }
+      }
+      return .array(parseGenericTypeText(inner))
+    }
+    if let (base, arguments) = parseGenericName(value) {
+      switch base {
+      case "Set": if arguments.count == 1 { return .set(arguments[0]) }
+      case "Optional": if arguments.count == 1 { return .optional(arguments[0]) }
+      case "Array": if arguments.count == 1 { return .array(arguments[0]) }
+      case "Dictionary": if arguments.count == 2 { return .dictionary(arguments[0], arguments[1]) }
+      default: return .named(value)
+      }
+    }
+    switch value {
+    case "Int": return .int
+    case "Bool": return .bool
+    case "String": return .string
+    default: return .named(value)
+    }
+  }
+
+  private static func substituteGenericType(
+    _ type: SwiftSourceType, _ mapping: [String: SwiftSourceType]
+  ) -> SwiftSourceType {
+    switch type {
+    case .named(let name):
+      if let replacement = mapping[name] { return replacement }
+      if let (base, arguments) = parseGenericName(name) {
+        let encoded = "\(base)<\(arguments.map { substituteGenericType($0, mapping).name }.joined(separator: ","))>"
+        return .named(encoded)
+      }
+      return type
+    case .optional(let inner): return .optional(substituteGenericType(inner, mapping))
+    case .array(let inner): return .array(substituteGenericType(inner, mapping))
+    case .set(let inner): return .set(substituteGenericType(inner, mapping))
+    case .dictionary(let key, let value):
+      return .dictionary(substituteGenericType(key, mapping), substituteGenericType(value, mapping))
+    case .tuple(let elements):
+      return .tuple(elements.map { substituteGenericType($0, mapping) })
+    case .labeledTuple(let fields):
+      return .labeledTuple(
+        fields.map {
+          SwiftSourceTupleField(name: $0.name, type: substituteGenericType($0.type, mapping))
+        })
+    case .function(let parameters, let result):
+      return .function(
+        parameters.map { substituteGenericType($0, mapping) },
+        substituteGenericType(result, mapping))
+    case .int, .bool, .string:
+      return type
     }
   }
 
@@ -278,7 +383,7 @@ public enum SwiftProofModule {
         }
         return "{\(declaration.cases.map { "\"\($0)\"" }.joined(separator: ", "))}"
       }
-      if let declaration = program.structs.first(where: { $0.name == name }) {
+      if let declaration = genericStructDeclaration(named: name, in: program.structs) {
         var fields: [String] = []
         for field in declaration.fields {
           guard let fieldDomain = domain(of: field.type, in: program) else { return nil }
@@ -681,30 +786,5 @@ extension SwiftProofModule {
     }
   }
 
-  private static func firstThrow(
-    _ statements: [SwiftSourceStatement]
-  ) -> (line: Int, column: Int)? {
-    for statement in statements {
-      switch statement {
-      case .throwStatement(_, let line, let column):
-        return (line, column)
-      case .branch(_, let then, let otherwise, _, _),
-        .optionalBranch(_, _, let then, let otherwise, _, _):
-        if let found = firstThrow(then) ?? firstThrow(otherwise) { return found }
-      case .switchStatement(_, let cases, _, _):
-        for entry in cases {
-          if let found = firstThrow(entry.body) { return found }
-        }
-      case .block(let body):
-        if let found = firstThrow(body) { return found }
-      case .forLoop(_, _, _, _, let body, _, _):
-        if let found = firstThrow(body) { return found }
-      case .tryCatch(let tryBody, let catchBody, _, _):
-        if let found = firstThrow(tryBody) ?? firstThrow(catchBody) { return found }
-      default:
-        continue
-      }
-    }
-    return nil
-  }
+
 }

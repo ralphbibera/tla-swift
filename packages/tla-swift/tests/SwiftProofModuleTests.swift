@@ -448,23 +448,20 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("THEOREM Spec => []atMostThree BY Invariance, PTL DEF Inv"), module)
   }
 
-  func testThrowIsRefused() throws {
+  func testThrowPreservesState() throws {
     let source = """
-      var balance: Int = 0
+      var count: Int = 0
 
-      func withdraw(amount: Int) throws {
-        if amount <= 0 { throw Failure() }
-        balance -= amount
+      func step() throws {
+        count = 1
+        throw Failure()
       }
 
-      func isSolvent() -> Bool { return balance >= 0 }
+      func atMostOne() -> Bool { return count <= 1 }
       """
-    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "bank")) { error in
-      XCTAssertTrue(
-        (error as? SwiftSourceError)?.message.contains(
-          "tla-swift can't prove a function that throws: return early to leave the state as it is, or make the condition an invariant")
-          == true, String(describing: error))
-    }
+    let module = try SwiftProofModule.module(source: source, moduleName: "count")
+    XCTAssertTrue(module.contains("step == count' = 1"), module)
+    XCTAssertTrue(module.contains("Init == count = 0"), module)
   }
 
   func testLiteralForLoopIsUnrolled() throws {
@@ -494,7 +491,7 @@ final class SwiftProofModuleTests: XCTestCase {
       error in
       XCTAssertTrue(
         (error as? SwiftSourceError)?.message.contains(
-          "tla-swift can't prove this for loop: its bounds are not literal integers") == true,
+          "it assigns count a value that changes from one iteration to the next") == true,
         String(describing: error))
     }
   }
@@ -688,7 +685,7 @@ final class SwiftProofModuleTests: XCTestCase {
     }
   }
 
-  func testGenericStateTypeIsRefusedWithLocation() throws {
+  func testGenericStateTypeIsSupported() throws {
     let source = """
       struct Box<T> {
         var value: T
@@ -702,16 +699,10 @@ final class SwiftProofModuleTests: XCTestCase {
 
       func atMostTwo() -> Bool { return box.value <= 2 }
       """
-    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "box")) {
-      error in
-      guard let sourceError = error as? SwiftSourceError else {
-        return XCTFail("expected SwiftSourceError, got \(error)")
-      }
-      XCTAssertTrue(
-        sourceError.message.contains("tla-swift can't prove a state variable of type Box<Int> yet"),
-        sourceError.message)
-      XCTAssertEqual(sourceError.line, 5)
-    }
+    let module = try SwiftProofModule.module(source: source, moduleName: "box")
+    XCTAssertTrue(module.contains("TypeOK == box \\in [value: Int]"), module)
+    XCTAssertTrue(module.contains("Init == box = [value |-> 1]"), module)
+    XCTAssertTrue(module.contains("increment == box' = (IF (box.value < 2) THEN"), module)
   }
 
   func testEarlyReturnHelperIsSupported() throws {
@@ -798,6 +789,76 @@ final class SwiftProofModuleTests: XCTestCase {
       allModule.contains(
         "check == ok' = ((TRUE) /\\ (\\A swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : ~((swiftLoopElement < 0)))) /\\ UNCHANGED items"),
       allModule)
+  }
+
+  func testForInLoopMultipleEffectsAndRuntimeRange() throws {
+    let source = """
+      var total = 0
+      var tags: Set<Int> = []
+      var out: [Int] = []
+      var items: [Int] = []
+
+      func add(_ item: Int) { items.append(item) }
+
+      func tally() {
+        total = 0
+        for item in items {
+          total += 2
+          if item > 0 {
+            tags.insert(item)
+          }
+          out.append(item)
+        }
+      }
+
+      func isNonNegative() -> Bool { return total >= 0 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "tally")
+    XCTAssertTrue(
+      module.contains("total' = (0 + (2) * (Len(items)))"), module)
+    XCTAssertTrue(
+      module.contains("tags' = (tags \\cup { swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : (swiftLoopElement > 0) })"),
+      module)
+    XCTAssertTrue(module.contains("out' = (out \\o (items))"), module)
+
+    let range = """
+      var total = 0
+      var out: [Int] = []
+
+      func fill(_ limit: Int) {
+        total = 0
+        for i in 0..<limit {
+          total += 1
+          out.append(i)
+        }
+      }
+
+      func isNonNegative() -> Bool { return total >= 0 }
+      """
+    let rangeModule = try SwiftProofModule.module(source: range, moduleName: "fill")
+    XCTAssertTrue(rangeModule.contains("(IF (limit) > (0) THEN (limit) - (0) ELSE 0)"), rangeModule)
+    XCTAssertTrue(
+      rangeModule.contains("[swiftLoopIndex \\in 1..(IF (limit) > (0) THEN (limit) - (0) ELSE 0) |-> (0) + (swiftLoopIndex - 1)]"),
+      rangeModule)
+  }
+
+  func testForInLoopSetRemoveSummary() throws {
+    let source = """
+      var tags: Set<Int> = []
+      var items: [Int] = []
+
+      func removeAll() {
+        for item in items {
+          tags.remove(item)
+        }
+      }
+
+      func isNonNegative() -> Bool { return tags.count >= 0 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "remove")
+    XCTAssertTrue(
+      module.contains("tags' = (tags \\ { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) })"),
+      module)
   }
 
   func testUnsupportedForInLoopIsRefused() throws {
