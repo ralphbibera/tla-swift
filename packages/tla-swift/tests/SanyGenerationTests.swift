@@ -136,6 +136,27 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertTrue(warnings.isEmpty, formatSanyErrors(specification.messages))
   }
 
+  func testAssumeProveLabelsStayInProofStepScope() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM bar == ASSUME NEW v, lv :: v = v PROVE TRUE
+      <1>1. bar!lv
+      <1>2. ASSUME NEW z, lz :: z = 1 PROVE TRUE
+        <2>1. ASSUME NEW w PROVE <1>2!lz
+        <2> QED
+      <1>3. SUFFICES ASSUME NEW q, lq :: q = q PROVE TRUE
+        OBVIOUS
+      <1>4. <1>3!lq
+        OBVIOUS
+      <1> QED
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    let errors = specification.messages.filter { !$0.isWarning }
+    XCTAssertTrue(errors.isEmpty, formatSanyErrors(specification.messages))
+  }
+
   func testProofStepReferenceReportsHaveStepError() throws {
     let source = """
       ---- MODULE M ----

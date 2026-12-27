@@ -519,12 +519,10 @@ private func generateProof(
       switch statement {
       case .assumeProve(let assume):
         previousRight = nil
-        if step.name != nil { pushLabelScope(generation) }
         let node = withContext(generation, assumeContext) {
           generateAssumeProve(generation, assume, depth: 1, goal: step.name == nil ? nil : isSuffices)
         }
         node.isSuffices = isSuffices
-        if step.name != nil { _ = popLabels(generation) }
         stepBody = .assumeProve(node)
       case .expression(let expression):
         if isSuffices {

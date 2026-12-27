@@ -968,14 +968,13 @@ func generateLabel(
     return createNullLabel(generation)
   }
   let scopeIndex = generation.labelScopes.count - 1
-  if generation.assumeProveState.isDeclared.count > 2 {
-    let end = min(generation.assumeProveState.depth + 1, generation.assumeProveState.isDeclared.count - 1)
-    if end >= 2 && generation.assumeProveState.isDeclared[2...end].contains(true) {
-      generation.addError(
-        messageLocation(location),
-        "Label not allowed within scope of declaration in nested ASSUME/PROVE.")
-      return createNullLabel(generation)
-    }
+  let declaredEnd = min(
+    generation.assumeProveState.depth + 1, generation.assumeProveState.isDeclared.count)
+  if declaredEnd > 2 && generation.assumeProveState.isDeclared[2..<declaredEnd].contains(true) {
+    generation.addError(
+      messageLocation(location),
+      "Label not allowed within scope of declaration in nested ASSUME/PROVE.")
+    return createNullLabel(generation)
   }
   if !generation.exceptStack.isEmpty && !generation.exceptSpecStack.isEmpty {
     generation.addError(
