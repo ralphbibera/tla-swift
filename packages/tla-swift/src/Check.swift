@@ -1169,7 +1169,10 @@ final class Checker {
             reporter.error(Code.initialState, ["", describe(state)])
             reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
             level = 1
-            throw Stop(code: evaluation.code)
+            let exitCode =
+              evaluation.code == Code.configUndefinedOrNoOperator ? evaluation.code : 255
+            if exitCode == 255 { reportSummary() }
+            throw Stop(code: exitCode)
           }
         }
         try stateWriter?.writeInitialState(graphState(state, fingerprint: fingerprint, level: 1))
