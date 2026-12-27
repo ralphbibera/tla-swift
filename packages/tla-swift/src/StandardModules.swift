@@ -522,7 +522,7 @@ enum StandardModules {
       let name = String(key.dropFirst(2))
       return .string(session.properties[name] ?? key)
     }
-    if !session.checkerStarted,
+    if session.isEvaluatingConfig,
       ["diameter", "generated", "distinct", "queue", "stats", "config"].contains(key)
     {
       throw undefined(key)

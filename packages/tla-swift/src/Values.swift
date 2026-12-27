@@ -97,6 +97,8 @@ final class CheckSession: @unchecked Sendable {
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var checkerStarted = false
   // A session belongs to one checker thread; workers create their own sessions.
+  @exclusivity(unchecked) var isEvaluatingConfig = false
+  // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var traceView: TraceView?
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var simulationTraceProvider: (() -> Value)?

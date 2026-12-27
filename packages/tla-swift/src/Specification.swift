@@ -229,6 +229,8 @@ final class Specification {
         definition.builtin == nil, definition.parameters.isEmpty
       else { continue }
       do {
+        CheckSession.current.isEvaluatingConfig = true
+        defer { CheckSession.current.isEvaluatingConfig = false }
         constant.replacement = .value(try evaluator.evaluate(definition.body))
       } catch {
         let detail = (error as? EvaluationError).map { " - specifically: " + $0.message } ?? ""
