@@ -143,3 +143,22 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends python3
       - run: swift build -j 2
       - run: python3 scripts/swift-differential.py
+
+  docs-check:
+    name: Documentation examples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    container:
+      image: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python and tools
+        run: apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates git
+      - uses: oven-sh/setup-bun@v2
+      - run: swift build -j 2
+      - name: Fetch tla-ts documentation
+        run: |
+          git init --quiet "$RUNNER_TEMP/tla-ts"
+          git -C "$RUNNER_TEMP/tla-ts" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
+          git -C "$RUNNER_TEMP/tla-ts" checkout --quiet FETCH_HEAD
+      - run: TLA_TS_DIR="$RUNNER_TEMP/tla-ts" sh scripts/check-docs.sh
