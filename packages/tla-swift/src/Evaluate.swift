@@ -1136,12 +1136,20 @@ final class Evaluator {
         let isEqual = try left.isEqual(to: right)
         return .bool(expression.operation == .equal ? isEqual : !isEqual)
       } catch let error as EvaluationError where !error.isFromModule {
-        switch left {
-        case .record, .tuple, .set:
-          throw error.fingerprinted([expression.arguments[0].location])
-        default:
-          throw error
+        if error.isFingerprint {
+          if error.fromSetNormalization {
+            throw error.prependingFingerprint(expression.arguments[0].location)
+          }
+          throw error.fingerprintSources.isEmpty
+            ? error.fingerprinted([expression.arguments[0].location]) : error
         }
+        if !error.isOverriddenCompare,
+          error.message.hasPrefix("Attempted to compare")
+            || error.message.hasPrefix("Attempted to check equality")
+        {
+          throw error.fingerprinted([expression.arguments[0].location])
+        }
+        throw error
       }
     case .and:
       guard try boolean(0, operand("P /\\ Q", "P")) else { return .bool(false) }
@@ -1185,7 +1193,13 @@ final class Evaluator {
       }
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
-      } catch let error as EvaluationError where !error.isFromModule || container.isEnumerable {
+      } catch let error as EvaluationError where container.isEnumerable {
+        if case .filtered = container { throw error }
+        if case .interval = container { throw error }
+        if case .set = container, error.message.hasPrefix("Attempted to compare") { throw error }
+        if error.message.hasPrefix("Cannot decide if element:") {
+          throw error.fingerprinted()
+        }
         let operand = expression.arguments[1]
         var sources = [operand.location]
         if [.union, .intersection, .difference].contains(operand.operation),
