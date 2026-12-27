@@ -447,7 +447,7 @@ final class Checker {
           }
         }
       } else {
-        while position < entries.count {
+        while position < entries.count && !CheckSession.current.shouldStop {
           let index = position
           position += 1
           level = max(level, entries[index].level)
