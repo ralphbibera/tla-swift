@@ -638,11 +638,11 @@ final class Checker {
       isAbortedForSequential = true
       return 0
     } catch let stop as Stop {
-      result = stop.code
+      result = pendingDeadlock ? Code.deadlockReached : stop.code
     } catch {
       result = reportLiveError(error)
     }
-    if result == 0 && pendingDeadlock { result = Code.deadlockReached }
+    if pendingDeadlock { result = Code.deadlockReached }
     if result == 0, liveChecker != nil {
       do {
         try specification.resolvePostconditions()
@@ -1949,10 +1949,33 @@ final class Checker {
     return result
   }
 
+  private func isEventualProperty(_ property: LiveTemporalProperty) -> Bool {
+    func containsEventually(_ expression: Expression, _ context: Context?, _ depth: Int) -> Bool {
+      switch expression.operation {
+      case .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness:
+        return true
+      case .apply:
+        if depth < 32, let symbol = expression.symbol, symbol.kind != .parameter,
+          case .symbol(let found) = specification.evaluator.lookup(symbol, context),
+          let definition = found.definition, definition.builtin == nil, !definition.isRecursive
+        {
+          let bound = specification.evaluator.bindParameters(
+            definition, expression.arguments, context)
+          if containsEventually(definition.body, bound, depth + 1) { return true }
+        }
+      default:
+        break
+      }
+      return expression.arguments.contains { containsEventually($0, context, depth + 1) }
+    }
+    return containsEventually(property.expression, property.context, 0)
+  }
+
   private func checkLiveness() throws -> Int {
     guard let liveChecker else { return 0 }
+    if pendingDeadlock, liveChecker.properties.allSatisfy(isEventualProperty) { return 0 }
     let branches = liveChecker.branches
-    let safetyLike = false
+    let safetyLike = pendingDeadlock
     let prefix = branches > 1 ? "\(branches) branches of " : ""
     let start = Date()
     if !safetyLike {

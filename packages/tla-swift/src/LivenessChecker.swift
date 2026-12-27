@@ -497,6 +497,56 @@ private final class LiveGraphBuilder {
     self.transitions = transitions
   }
 
+  private func successorSetFromState(
+    _ state: State, sourceIndex index: Int
+  ) throws -> [LiveSuccessor] {
+    var raw: [LiveSuccessor] = []
+    for action in spec.actions {
+      try spec.evaluator.forEachSuccessor(of: state, action) { next in
+        var targetIndex = index
+        for (candidateIndex, candidate) in self.states.enumerated() {
+          if try liveSameState(candidate, next) {
+            targetIndex = candidateIndex
+            break
+          }
+        }
+        if targetIndex == index, let view = self.spec.view {
+          let targetView = try self.spec.evaluator.evaluate(view.body, nil, next, nil, [])
+          for (candidateIndex, candidate) in self.states.enumerated() {
+            let candidateView = try self.spec.evaluator.evaluate(
+              view.body, nil, candidate, nil, [])
+            if try targetView.isEqual(to: candidateView) {
+              targetIndex = candidateIndex
+              break
+            }
+          }
+        }
+        var duplicate = false
+        for item in raw where item.index == targetIndex {
+          if try liveSameState(item.state, next) {
+            duplicate = true
+            break
+          }
+        }
+        if !duplicate {
+          raw.append(LiveSuccessor(index: targetIndex, state: next))
+        }
+        return true
+      }
+    }
+    var hasSelf = false
+    for item in raw where item.index == index {
+      if try liveSameState(item.state, state) {
+        hasSelf = true
+        break
+      }
+    }
+    if !hasSelf {
+      raw.append(LiveSuccessor(index: index, state: state))
+    }
+    return try LiveGraphBuilder.hashOrderedSuccessors(raw, fingerprints)
+  }
+
   private func computeSuccessorSet(_ index: Int) throws -> [LiveSuccessor] {
     var raw: [LiveSuccessor] = []
     if index < transitions.count {
@@ -650,7 +700,10 @@ private final class LiveGraphBuilder {
       }
       if frame.phase == 1 {
         if frame.successor == nil {
-          let successors = successorSet[frame.sourceIndex]
+          let successors =
+            try liveSameState(frame.state, states[frame.sourceIndex])
+            ? successorSet[frame.sourceIndex]
+            : try successorSetFromState(frame.state, sourceIndex: frame.sourceIndex)
           if frame.index >= successors.count {
             frame.phase = 2
             continue
