@@ -147,10 +147,10 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 account = [balance |-> 2]
 
-State 2: <withdraw(1) line 37, col 21 to line 37, col 123 of module ClassFail>
+State 2: <withdraw(1) line 65, col 21 to line 65, col 123 of module ClassFail>
 account = [balance |-> 1]
 
-State 3: <withdraw(2) line 37, col 21 to line 37, col 123 of module ClassFail>
+State 3: <withdraw(2) line 65, col 21 to line 65, col 123 of module ClassFail>
 account = [balance |-> -1]
 ```
 
@@ -183,7 +183,7 @@ State 1: <Initial predicate>
 /\ account.balance = 10
 /\ alias === account
 
-State 2: <transfer line 69, col 13 to line 73, col 163 of module SelfTransfer>
+State 2: <transfer line 97, col 13 to line 101, col 163 of module SelfTransfer>
 /\ account.balance = 9
 /\ alias === account
 
@@ -343,7 +343,7 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 History_this = [entries |-> <<>>, index |-> 0]
 
-State 2: <History_undo line 41, col 17 to line 41, col 150 of module ExportClassFail>
+State 2: <History_undo line 69, col 17 to line 69, col 150 of module ExportClassFail>
 History_this = [entries |-> <<>>, index |-> -1]
 ```
 
@@ -412,19 +412,19 @@ State 1: <Initial predicate>
 /\ saved = 0
 /\ isDirty = FALSE
 
-State 2: <beginSave line 39, col 14 to line 39, col 112 of module save>
+State 2: <beginSave line 67, col 14 to line 67, col 112 of module save>
 /\ pending = 0
 /\ draft = 0
 /\ saved = 0
 /\ isDirty = FALSE
 
-State 3: <edit line 37, col 9 to line 37, col 105 of module save>
+State 3: <edit line 65, col 9 to line 65, col 105 of module save>
 /\ pending = 0
 /\ draft = 1
 /\ saved = 0
 /\ isDirty = TRUE
 
-State 4: <finishSave line 41, col 15 to line 41, col 111 of module save>
+State 4: <finishSave line 69, col 15 to line 69, col 111 of module save>
 /\ pending = -1
 /\ draft = 1
 /\ saved = 0

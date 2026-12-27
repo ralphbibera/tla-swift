@@ -54,27 +54,27 @@ State 1: <Initial predicate>
 /\ reserved = 0
 /\ stock = 2
 
-State 2: <reserve line 37, col 12 to line 37, col 77 of module Oversell>
+State 2: <reserve line 65, col 12 to line 65, col 77 of module Oversell>
 /\ reserved = 1
 /\ stock = 2
 
-State 3: <reserve line 37, col 12 to line 37, col 77 of module Oversell>
+State 3: <reserve line 65, col 12 to line 65, col 77 of module Oversell>
 /\ reserved = 2
 /\ stock = 2
 
-State 4: <reserve line 37, col 12 to line 37, col 77 of module Oversell>
+State 4: <reserve line 65, col 12 to line 65, col 77 of module Oversell>
 /\ reserved = 3
 /\ stock = 2
 
-State 5: <ship line 39, col 9 to line 39, col 79 of module Oversell>
+State 5: <ship line 67, col 9 to line 67, col 79 of module Oversell>
 /\ reserved = 2
 /\ stock = 1
 
-State 6: <ship line 39, col 9 to line 39, col 79 of module Oversell>
+State 6: <ship line 67, col 9 to line 67, col 79 of module Oversell>
 /\ reserved = 1
 /\ stock = 0
 
-State 7: <ship line 39, col 9 to line 39, col 79 of module Oversell>
+State 7: <ship line 67, col 9 to line 67, col 79 of module Oversell>
 /\ reserved = 0
 /\ stock = -1
 

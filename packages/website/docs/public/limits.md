@@ -232,7 +232,7 @@ State 1: <Initial predicate>
 /\ alice = 2
 /\ bob = 2
 
-State 2: <transfer line 37, col 13 to line 37, col 67 of module bank2>
+State 2: <transfer line 65, col 13 to line 65, col 67 of module bank2>
 /\ alice = 1
 /\ bob = 2
 
