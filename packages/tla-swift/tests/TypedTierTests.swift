@@ -150,4 +150,28 @@ final class TypedTierTests: XCTestCase {
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(code, 12)
   }
+
+  func testFunctionVariables() {
+    setenv("TLA_VERIFY_FAST", "1", 1)
+    defer { unsetenv("TLA_VERIFY_FAST") }
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLES r, f
+      Init == /\\ r = [a |-> 0]
+              /\\ f = [i \\in 0..2 |-> 0]
+      Next == /\\ r' = [r EXCEPT !.a = r.a + 1]
+              /\\ f' = [f EXCEPT ![1] = (f[1] + 1) % 2]
+      Bound == /\\ r.a <= 1
+               /\\ f[1] <= 1
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(code, 12)
+  }
 }
