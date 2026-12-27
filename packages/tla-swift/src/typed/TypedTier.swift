@@ -2538,11 +2538,19 @@ final class TypedTier {
     for variable in variables { byName[variable.name] = variable.index }
     let compiler = Compiler(
       variables: byName, variableCount: variables.count, evaluator: specification.evaluator)
-    guard let initial = specification.initial.first, specification.initial.count == 1
+    let initialActions = specification.initial
+    guard !initialActions.isEmpty, initialActions.allSatisfy({ $0.context == nil })
     else { return nil }
+    let initialExpression: Expression
+    if initialActions.count == 1 {
+      initialExpression = initialActions[0].expression
+    } else {
+      initialExpression = Expression(
+        .and, initialActions.map(\.expression), at: initialActions[0].expression.location)
+    }
     compiler.collectAtoms(specification)
     guard (try? compiler.atoms.finalize()) != nil else { return nil }
-    guard compiler.inferInitial(initial.expression) else { return nil }
+    guard compiler.inferInitial(initialExpression) else { return nil }
     guard let nextAction = specification.next ?? (specification.actions.count == 1 ? specification.actions.first : nil)
     else { return nil }
     guard compiler.inferAction(nextAction.expression) else { return nil }
