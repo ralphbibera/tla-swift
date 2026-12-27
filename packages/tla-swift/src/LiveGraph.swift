@@ -1736,7 +1736,8 @@ private func liveFindLassoInModel(
       let start = Int(edgeStarts[member])
       let end = start + Int(edgeCounts[member])
       for edge in start..<end {
-        if roots[Int(targets[edge])] != Int32(root)
+        let target = Int(targets[edge])
+        if target < 0 || target >= roots.count || roots[target] != Int32(root)
           || !liveHasActions(edgeActions, edge * words, allowed)
         {
           continue
