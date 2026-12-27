@@ -86,6 +86,39 @@ final class APITests: XCTestCase {
     XCTAssertEqual(TLA.formatValue(result.violation!.trace[0].state["count"]!), "0")
   }
 
+  func testProgressAndErrorTypes() throws {
+    let spec = try TLA.compile(
+      source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
+    let lock = NSLock()
+    var sawViolation = false
+    var options = CheckOptions()
+    options.onProgress = { progress in
+      if progress.kind == .violation, progress.violation?.name == "Small" {
+        lock.lock()
+        sawViolation = true
+        lock.unlock()
+      }
+    }
+    _ = TLA.check(spec, options: options)
+    XCTAssertTrue(sawViolation)
+
+    XCTAssertThrowsError(
+      try TLA.compile(source: "---- MODULE Bad ----\nInit ==\n====\n", fileName: "Bad.tla")
+    ) { error in
+      XCTAssertTrue(error is TlaSyntaxError)
+    }
+    XCTAssertThrowsError(
+      try TLA.compile(source: counterSource, fileName: "CounterApi.tla", config: "INIT")
+    ) { error in
+      XCTAssertTrue(error is TlaConfigError)
+    }
+    XCTAssertThrowsError(
+      try TLA.compile(source: "let x = 1", fileName: "counter.ts")
+    ) { error in
+      XCTAssertTrue(error is TlaUnsupportedError)
+    }
+  }
+
   func testEightChecksRunConcurrently() throws {
     let spec = try TLA.compile(
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)

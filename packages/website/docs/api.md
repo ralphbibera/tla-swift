@@ -1,8 +1,8 @@
 # API reference
 
-The `TLA` library exposes `SwiftSourceCompiler`, `Contract`, `ModelChecker`, `Reporter`, `CheckOptions` and `runTlapm`. This page shows each entry point with a program you can run.
+The `TLA` library exports six functions: `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`. This page lists their options and result types, with a runnable program for each.
 
-## A script that compiles and checks
+## A program that compiles and checks
 
 Add the package to a project as [Installation](/installation) shows, and make this an executable target that imports `TLA`:
 
@@ -11,110 +11,118 @@ import Foundation
 import TLA
 
 let source = """
-var count: Int = 0
-
-func increment() {
-  count += 1
-}
-
-func small() -> Bool { return count < 3 }
-"""
-
-let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Counter")
-let output = try contract.translate()
-print(contract.name)
-print(contract.invariants.keys.sorted())
-print(output.config)
-var lines: [String] = []
-let status = try contract.check(reporter: Reporter { lines.append($0) })
-print("status \(status)")
-for line in lines where line.hasPrefix("Error: Invariant") { print(line) }
-```
-
-The program prints:
-
-```text
-Counter
-["small"]
-INIT Init
-NEXT Next
-INVARIANT small
-CHECK_DEADLOCK FALSE
-
-status 12
-Error: Invariant small is violated.
-```
-
-`status` is the TLC exit code: 12 means an invariant was violated.
-
-## `SwiftSourceCompiler`
-
-`SwiftSourceCompiler.compile(source:moduleName:)` compiles Swift source text and returns a `Contract`. `compile(file:)` reads a `.swift` file and takes the module name from its file name. Both throw `SwiftSourceError` for source the translator rejects.
-
-`SwiftSourceCompiler.translate(source:moduleName:)` and `translate(file:)` compile and translate in one call, returning the generated module and configuration as `(module: String, config: String)`.
-
-The module name must be supplied for source text. The Swift file is translated in one pass; there is no separate load step for imported files.
-
-## `Contract`
-
-`Contract.translate()` returns `(module: String, config: String)` without writing files. `Contract.check(reporter:options:)` checks the generated model in memory and returns the TLC exit code.
-
-| `Contract` field | Description |
-| --- | --- |
-| `name` | The TLA+ module name |
-| `initial`, `initialDomains` | The initial assignments and typed initial domains |
-| `actions` | The action definitions, with their guards and updates |
-| `invariants` | The invariants, including generated ones |
-| `constraints`, `actionConstraints` | The state and action constraints |
-| `properties` | Temporal properties |
-| `fairness` | Weak and strong fairness entries |
-| `view`, `symmetricSets`, `refinements` | The configuration extras for `VIEW`, `SYMMETRY` and refinements |
-| `externalModules` | Source of extra modules the generated module needs |
-| `skippedFunctions`, `exportedFunctionCount` | Functions the translator did not translate, and how many it saw |
-| `checksDeadlock` | Whether the generated configuration checks deadlocks |
-
-You can construct a `Contract` directly with its public initializer and the `ContractExpression`, `ContractAction` and related types, then call `translate()` or `check`.
-
-## `check`
-
-`Contract.check(reporter:options:)` returns an `Int32` exit code. For a TLA+ module held as text, call `ModelChecker.run`:
-
-```swift
-import Foundation
-import TLA
-
-let module = """
----- MODULE Lamp ----
-VARIABLE lamp
-Init == lamp = "off"
-Next ==
-  \\/ lamp = "off" /\\ lamp' = "on"
-  \\/ lamp = "on" /\\ lamp' = "off"
+---- MODULE Counter ----
+EXTENDS Naturals
+VARIABLE count
+Init == count = 0
+Next == count' = count + 1
+Small == count < 3
 ====
 """
 
 let config = """
 INIT Init
 NEXT Next
+INVARIANT Small
+CHECK_DEADLOCK FALSE
 """
 
-var output = ""
-let status = ModelChecker.run(
-  module: "Lamp", config: config, options: CheckOptions(),
-  reporter: Reporter { output += $0 }
-) { name in name == "Lamp" ? module : nil }
-print(status)
-print(output.components(separatedBy: "\n").first { $0.hasPrefix("Model checking") } ?? "")
+let spec = try TLA.compile(source: source, fileName: "Counter.tla", config: config)
+let result = TLA.check(spec)
+
+print(result.status.rawValue)
+print(result.violation?.name ?? "")
+for step in result.violation?.trace ?? [] {
+  print(step.action ?? "nil", step.state["count"].map(TLA.formatValue) ?? "")
+}
+print(result.generatedStates, result.distinctStates, result.depth)
+```
+
+The program prints:
+
+```text
+invariant-violation
+Small
+nil 0
+Next 1
+Next 2
+Next 3
+4 4 4
+```
+
+The first step of a trace is the initial state, so its `action` is `nil`.
+
+The same module as `Counter.tla` and configuration as `Counter.cfg` make the `tla` command print TLC's own output:
+
+```tla
+---- MODULE Counter ----
+EXTENDS Naturals
+VARIABLE count
+Init == count = 0
+Next == count' = count + 1
+Small == count < 3
+====
+```
+
+`Counter.cfg`:
+
+```properties
+INIT Init
+NEXT Next
+INVARIANT Small
+CHECK_DEADLOCK FALSE
+```
+
+```shell
+.build/debug/tla Counter.tla
 ```
 
 ```text
-0
-Model checking completed. No error has been found.
+Starting... (2026-12-27 02:37:02)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-27 02:37:02.
+Error: Invariant Small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <Next line 5, col 9 to line 5, col 26 of module Counter>
+count = 1
+
+State 3: <Next line 5, col 9 to line 5, col 26 of module Counter>
+count = 2
+
+State 4: <Next line 5, col 9 to line 5, col 26 of module Counter>
+count = 3
+
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
 ```
 
-`readModule` returns the source of any module the check asks for; return `nil` for a module that is not loaded. The built-in modules are available as usual.
+## `compile`
 
-| `CheckOptions` field | Description |
+`TLA.compile(source:fileName:config:)` compiles a TLA+ module and its configuration, or a `.swift` file, and returns a `CompiledSpec`. Pass the result to `check` or `prove`.
+
+| Parameter | Description |
+| --- | --- |
+| `source` | The text of the TLA+ module or Swift file |
+| `fileName` | The path of the file. A `.swift` suffix compiles it as Swift; any other suffix is TLA+ |
+| `config` | The TLC configuration for a TLA+ module or an override for a Swift file |
+
+`compile` throws `TlaSyntaxError` for a malformed module, `TlaConfigError` for a malformed configuration, and `TlaUnsupportedError` for a TypeScript or JavaScript file. It does not throw for semantic errors the checker finds later.
+
+| `CompiledSpec` field | Description |
+| --- | --- |
+| `name` | The name of the TLA+ module |
+| `source` | The TLA+ module |
+| `config` | The TLC configuration |
+| `fileName` | The path the source was compiled from |
+
+## `check`
+
+`TLA.check(_:options:)` model checks a `CompiledSpec` and returns a `CheckResult`. Each call runs in its own `CheckSession`, so independent checks can run at the same time in one process.
+
+| Option | Description |
 | --- | --- |
 | `checksDeadlock` | Whether a state with no outgoing action is a failure. Defaults to `true` |
 | `continuesAfterViolation` | TLC's `-continue`: keep checking after a violation |
@@ -122,25 +130,109 @@ Model checking completed. No error has been found.
 | `depthFirstDepth` | TLC's `-dfid`: check depth first to this depth |
 | `fingerprintPolynomial` | TLC's `-fp`: polynomial index for fingerprints |
 | `coverage` | TLC's `-coverage`, in minutes |
+| `lnCheck` | TLC's `-lncheck`: liveness check mode |
 | `isSimulation`, `simulationDepth`, `simulationTraceCount` | Simulation mode settings |
 | `dumpPath`, `dumpIsDot` | TLC's `-dump` settings |
 | `diffTrace` | Print only changed variables in traces |
-| `lnCheck` | TLC's `-lncheck`: liveness check mode |
+| `onPrint` | Receives each line the check prints. Defaults to not printing |
+| `onProgress` | Receives a `CheckProgress` event as the check runs |
 
-`Reporter` receives each output line through its closure. `isToolMode`, `showsWarnings`, `suppressedCodes` and `errorCodes` control its formatting.
+`CheckOptions` has more fields for TLC's other options. Each one carries a one-line comment in `Check.swift`.
+
+| `CheckResult` field | Description |
+| --- | --- |
+| `status` | A `CheckStatus`, listed below |
+| `violation` | The `Violation`, or `nil` |
+| `failure` | An `EvaluationFailure` when evaluating the spec failed during the search, or `nil` |
+| `generatedStates` | The number of states generated |
+| `distinctStates` | The number of distinct states found |
+| `queuedStates` | The number of states left on the queue |
+| `depth` | The depth of the search |
+| `initialStates` | The number of initial states computed, when the check computed them |
+| `coverage` | The `CoverageReport` when `coverage` was requested, or `nil` |
+
+`CheckStatus` is one of these strings:
+
+- `success`
+- `assumption-violation`
+- `invariant-violation`
+- `property-violation`
+- `liveness-violation`
+- `postcondition-violation`
+- `periodic-violation`
+- `deadlock`
+- `error`
+
+A `Violation` has a `name`, a `trace` and a `loopStart`. Each `TraceStep` of the trace has these fields:
+
+| `TraceStep` field | Description |
+| --- | --- |
+| `action` | The name of the action that took the step, or `nil` for the initial state |
+| `label` | TLC's name, parameters and location for the action |
+| `location` | Where the action was written |
+| `state` | The value of each variable after the step |
+
+A state value is a `TlaValue`; `TLA.formatValue(_:)` turns it into TLA+ text.
 
 ## `prove`
 
-The library has no Swift `prove` function and no per-obligation result type. `runTlapm(_:)` is the public entry point used by `tla tlapm`; it takes the command-line arguments as `[String]` and returns the exit code after running the installed TLAPS `tlapm`. It does not take a `Contract` or a Swift file.
+`TLA.prove` checks the proofs of a TLA+ module and returns a `ProveResult`. It runs the provers installed on your machine, and [Proving TLA+ and TypeScript](/docs/proving) shows how to install them.
+
+```swift
+let result = try TLA.prove(spec)
+print(result.missingProofCount, result.omittedProofCount)
+for obligation in result.obligations {
+  print(obligation.status.rawValue, obligation.text)
+}
+```
+
+| Option | Description |
+| --- | --- |
+| `workers` | How many provers run at once. Defaults to the number of cores |
+| `backends` | The provers for a step that names none, or `"tlapm"` to run an installed tlapm. Defaults to SMT, Zenon, then Isabelle |
+| `cache` | The directory that keeps results for the next run. Defaults to `.tla-proofs` |
+| `onObligation` | Receives each obligation as soon as it is decided |
+
+A `ProveResult` has three fields: `obligations`, `missingProofCount` and `omittedProofCount`. Each obligation has an `id`, a `location`, a `text` and a `status`.
+
+| `status` | Extra field |
+| --- | --- |
+| `proved` | `prover`, the backend that proved it |
+| `trivial` | None |
+| `failed` | `reason` |
+| `unsupported` | `reason` |
+
+[Proving TLA+ and TypeScript](/docs/proving) shows each status on a real module.
 
 ## `parseModule` and `parseConfig`
 
-There is no public `parseModule` or `parseConfig`. `ModelChecker.run` takes the TLA+ module source through its `readModule` closure and the configuration text directly. Configuration values are edited as text before a check; `Contract` exposes the configuration it generates through `translate().config`.
+`TLA.parseModule(source)` parses a TLA+ module and returns a `TlaModule`. `TLA.parseConfig(source)` parses a TLC configuration and returns a `TlaConfig`.
+
+```swift
+let module = try TLA.parseModule(source)
+print(module.name)
+let config = try TLA.parseConfig(config)
+print(config.invariants)
+```
+
+```text
+Counter
+["Small"]
+```
+
+`TlaConfig` holds the configuration as data. Its fields include `initial`, `next`, `specification`, `view`, `invariants`, `properties`, `constraints`, `actionConstraints`, `constants` and `checksDeadlock`. You can change them before building a configuration text:
+
+```swift
+var config = try TLA.parseConfig(configSource)
+config.invariants.append("TypeOK")
+```
 
 ## `formatValue`
 
-There is no public value-formatting function. Trace states and expression values are printed as TLA+ text by the checker through the `Reporter`.
+`TLA.formatValue(value)` prints a `TlaValue` from a trace as TLA+ text. The program at the top of this page prints each `count` with it.
 
 ## Errors
 
-`SwiftSourceCompiler.compile` and `translate` throw `SwiftSourceError`; `Contract.translate()` throws `ContractError`. A failing check returns a nonzero exit status from `Contract.check` or `ModelChecker.run` and reports its message through the `Reporter`. [Errors](/errors) lists the messages and exit codes.
+The functions throw the classes `TlaError`, `TlaSyntaxError`, `TlaConfigError`, `TlaEvaluationError` and `TlaUnsupportedError`. Each has a `message` and an optional source location. `check` throws when the module or configuration is invalid. When evaluation fails during the search, it returns a result with the status `error` and an `EvaluationFailure`.
+
+The lower-level `SwiftSourceCompiler`, `Contract`, `ModelChecker`, `Reporter` and `CheckOptions` entry points remain available for programs that need TLC's printed output or direct control of a translation.
