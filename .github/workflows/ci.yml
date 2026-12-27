@@ -109,3 +109,16 @@ jobs:
           git -C "$fixtures" checkout --quiet FETCH_HEAD
           echo "FIXTURES=$fixtures/packages/conformance/test/tlapm" >> "$GITHUB_ENV"
       - run: .build/debug/conformance --timeout 20 "$FIXTURES"
+
+  swift-differential:
+    name: Swift differential smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python
+        run: apt-get update && apt-get install -y --no-install-recommends python3
+      - run: swift build -j 2
+      - run: python3 scripts/swift-differential.py
