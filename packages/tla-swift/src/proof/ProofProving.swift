@@ -117,7 +117,9 @@ private func printAttempt(
     if let shipped {
       body = shipped
     } else {
-      body = (try? formatNormalized(obligation, attempt, printing)) ?? obligation.text
+      var temporalPrinting = printing
+      temporalPrinting.isTemporal = method.prover == "ls4"
+      body = (try? formatNormalized(obligation, attempt, temporalPrinting)) ?? obligation.text
     }
     let prefix = isReused ? "" : (note ?? "\n")
     fields.append("obl:\(prefix)\(body)")
