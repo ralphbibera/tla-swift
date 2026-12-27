@@ -118,6 +118,7 @@ public enum SwiftSourceCompiler {
     var controlFlowExit: String? = nil
     var sourceName: String = ""
     var loopChecks: [SwiftSourceExpr] = []
+    var loopDepth: Int = 0
   }
 
   @_optimize(none)
@@ -2192,6 +2193,7 @@ public enum SwiftSourceCompiler {
     bodyEnvironment.heapVariables = environment.heapVariables
     bodyEnvironment.heapGuards = environment.heapGuards
     bodyEnvironment.didThrow = false
+    bodyEnvironment.loopDepth = environment.loopDepth + 1
     bodyEnvironment.controlFlowExit = environment.controlFlowExit
     var initialEnvironment = environment
     let termination: SwiftSourceExpr
@@ -4049,6 +4051,19 @@ public enum SwiftSourceCompiler {
           depth: depth + 1)
         tryEnvironment.catchBody = outerCatch
         tryEnvironment.didExitTry = false
+        if environment.loopDepth == 0, let exitName = environment.controlFlowExit,
+          let exitValue = tryEnvironment.locals[exitName] {
+          let reset = SwiftSourceStatement.assign(
+            name: exitName, operator: "=",
+            value: .integer(SwiftSourceInteger("0")), line: 0, column: 0)
+          let catchBranch = SwiftSourceStatement.branch(
+            condition: .binary("==", exitValue, .integer(SwiftSourceInteger("4"))),
+            then: catchBody + [reset], otherwise: [], line: 0, column: 0)
+          var catchGuards: [SwiftSourceExpr] = []
+          try compileStatements(
+            [catchBranch], environment: &tryEnvironment, allowGuards: false,
+            guards: &catchGuards, depth: depth + 1)
+        }
         environment.state = tryEnvironment.state
         environment.locals = tryEnvironment.locals
         environment.localTypes = tryEnvironment.localTypes
@@ -4209,6 +4224,31 @@ public enum SwiftSourceCompiler {
           "cannot infer the type of nil; declare an optional type", line: line, column: column)
       }
       return expected
+    case .choose(let condition, let then, let otherwise):
+      let _ = try expressionType(
+        condition, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+        line: line, column: column, enums: enums, structs: structs, expected: .bool)
+      let thenType = try expressionType(
+        then, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+        line: line, column: column, enums: enums, structs: structs)
+      let otherwiseType = try expressionType(
+        otherwise, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+        line: line, column: column, enums: enums, structs: structs)
+      guard thenType == otherwiseType else {
+        throw SwiftSourceError(
+          "conditional expression has mismatched types \(thenType.name) and \(otherwiseType.name)",
+          line: line, column: column)
+      }
+      return thenType
+    case .modelValue(let name):
+      if let dot = name.lastIndex(of: ".") {
+        let field = String(name[name.index(after: dot)...])
+        if field == "swiftControlExit" { return .int }
+        if let type = localTypes[field] { return type }
+        if let type = stateTypes[field] { return type }
+      }
+      throw SwiftSourceError(
+        "this expression is only generated internally", line: line, column: column)
     case .variable(let name):
       if let type = localTypes[name] { return type }
       if let type = stateTypes[name] { return type }

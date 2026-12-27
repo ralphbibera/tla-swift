@@ -1266,6 +1266,79 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(try check(failing, module: "AliasFail").1, 12)
   }
 
+  func testThrowInsideLoopStopsTheLoop() throws {
+    let passing = """
+      var n: Int = 0
+
+      func step() {
+        if n > 0 { return }
+        var i = 0
+        while i < 2 {
+          i += 1
+          if i == 2 { throw Error.stop }
+          n += 1
+        }
+      }
+
+      /// @always
+      func ok() -> Bool { return n <= 1 }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "LoopThrow")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testThrowInsideLoopIsCaughtAfterTheLoop() throws {
+    let passing = """
+      var n: Int = 0
+      var c: Int = 0
+
+      func step() {
+        if n > 0 { return }
+        var i = 0
+        do {
+          while i < 3 {
+            i += 1
+            if i == 2 { throw Error.stop }
+            n += 1
+          }
+        } catch {
+          c += 1
+        }
+      }
+
+      /// @always
+      func ok() -> Bool { return (n == 0 && c == 0) || (n == 1 && c == 1) }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "LoopCatch")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
+  func testThrowInsideLoopIsCaughtInTheSameIteration() throws {
+    let passing = """
+      var n: Int = 0
+      var c: Int = 0
+
+      func step() {
+        if n > 0 { return }
+        var i = 0
+        while i < 2 {
+          i += 1
+          do {
+            if i == 2 { throw Error.stop }
+            n += 1
+          } catch {
+            c += 1
+          }
+        }
+      }
+
+      /// @always
+      func ok() -> Bool { return (n == 0 && c == 0) || (n == 1 && c == 1) }
+      """
+    let (_, status, transcript, _) = try check(passing, module: "LoopCatchInner")
+    XCTAssertEqual(status, 0, transcript)
+  }
+
   func testThrowAfterStateChangeKeepsTheChange() throws {
     let failing = """
       var balance: Int = 2

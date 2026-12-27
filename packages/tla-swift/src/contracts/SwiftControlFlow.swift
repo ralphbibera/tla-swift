@@ -59,6 +59,7 @@ enum SwiftControlFlow {
     let valueVariable: String?
     var loopStack: [LoopTarget] = []
     var switchLoopDepths: [Int] = []
+    var tryDepth: Int = 0
     var nextCode: Int = 4
   }
 
@@ -99,7 +100,7 @@ enum SwiftControlFlow {
   private static func statementCanJump(_ statement: SwiftSourceStatement) -> Bool {
     switch statement {
     case .returnExpression, .returnVoid, .guardCondition, .guardOptionalBind, .guardCase,
-      .breakStatement, .continueStatement:
+      .breakStatement, .continueStatement, .throwStatement:
       return true
     case .labeledStatement(_, let statement, _, _):
       return statementCanJump(statement)
@@ -164,6 +165,15 @@ enum SwiftControlFlow {
             name: context.exitVariable, operator: "=", value: .integer(SwiftSourceInteger(String(code))), line: line,
             column: column))
         return output
+      case .throwStatement(_, let line, let column):
+        if !context.loopStack.isEmpty && context.tryDepth == 0 {
+          output.append(
+            .assign(
+              name: context.exitVariable, operator: "=", value: .integer(SwiftSourceInteger("4")), line: line,
+              column: column))
+          return output
+        }
+        output.append(statement)
       case .labeledStatement(let label, let inner, let line, let column):
         let transformed = transformLabeled(inner, label: label, context: &context)
         output.append(contentsOf: transformed)
@@ -318,7 +328,13 @@ enum SwiftControlFlow {
           return output
         }
       case .tryCatch(let tryBody, let catchBody, let line, let column):
+        if !context.loopStack.isEmpty {
+          context.tryDepth += 1
+        }
         let tryTransformed = transform(tryBody, context: &context)
+        if !context.loopStack.isEmpty {
+          context.tryDepth -= 1
+        }
         let catchTransformed = transform(catchBody, context: &context)
         output.append(
           .tryCatch(
