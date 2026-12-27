@@ -1234,7 +1234,7 @@ final class Specification {
     func collect(_ expression: Expression, _ context: Context?) -> Bool {
       switch expression.operation {
       case .numeral, .decimal, .string:
-        return true
+        return false
       case .tuple:
         return expression.arguments.allSatisfy { collect($0, context) }
       case .label:
@@ -1246,12 +1246,10 @@ final class Specification {
         found.insert(variable)
         return true
       }
-      if expression.operation == .apply, let symbol = expression.symbol,
-        symbol.kind == .constant, expression.arguments.isEmpty,
-        case .symbol(let foundSym) = evaluator.lookup(symbol, context),
-        let definition = foundSym.definition
+      if expression.operation == .apply, expression.arguments.isEmpty,
+        getLevel(expression, context) == .constant
       {
-        return collect(definition.body, context)
+        return true
       }
       if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
         formula !== expression

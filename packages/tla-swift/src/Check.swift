@@ -2095,6 +2095,10 @@ final class Checker {
     guard sequence.count > 1 else { return result }
     for offset in 1..<sequence.count {
       let target = sequence[offset]
+      if sequence[offset - 1] == target {
+        result.append(result[offset - 1])
+        continue
+      }
       let targetFingerprint = entries[target].fingerprint
       var found: State?
       for action in specification.actions {
@@ -2109,7 +2113,8 @@ final class Checker {
         }
         if found != nil { break }
       }
-      result.append(found ?? entries[target].state)
+      guard let found else { throw EvaluationError(Code.failedToRecoverNext) }
+      result.append(found)
     }
     return result
   }
