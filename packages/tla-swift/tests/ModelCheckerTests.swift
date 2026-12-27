@@ -32,6 +32,9 @@ final class ModelCheckerTests: XCTestCase {
         of: #"\(?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)?"#, with: "(time)",
         options: .regularExpression
       ).replacingOccurrences(
+        of: #"in \d+ms at"#, with: "in (time) at",
+        options: .regularExpression
+      ).replacingOccurrences(
         of: #"__DebuggerExpr__\d+"#, with: "__DebuggerExpr__(time)",
         options: .regularExpression)
     }
