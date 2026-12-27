@@ -271,7 +271,9 @@ final class Simulator {
         let temporals = specification.temporals.map {
           LiveTemporalProperty(name: $0.name, expression: $0.action.expression, context: $0.action.context)
         }
-        let checker = try LiveLivenessChecker(properties: properties, temporals: temporals, spec: specification)
+        let checker = try LiveLivenessChecker(
+          properties: properties, temporals: temporals, spec: specification,
+          allowsEmptySolutions: true)
         live = checker
         if !checker.solutions.isEmpty {
           reporter.report(Code.liveImplied, .none, [String(checker.solutions.count)])
@@ -1026,6 +1028,13 @@ final class Simulator {
                 code: error.code, trace: trace, parameters: nil, showsBehavior: true, fatal: true,
                 body: reporter.format(error.code, error.parameters ?? [])))
           }
+          if let error = error as? EvaluationError, error.code != Code.general {
+            return .failure(
+              SimulationFailure(
+                code: error.code, trace: trace, parameters: error.parameters,
+                showsBehavior: true, fatal: true,
+                skipsSummary: options.mode == "generate"))
+          }
           return .failure(
             SimulationFailure(
               code: Code.general, trace: trace, parameters: nil, showsBehavior: true, fatal: true,
@@ -1309,7 +1318,7 @@ final class Simulator {
     let verb = missing.count > 1 ? "s are" : " is"
     var parameters = [verb, missing.joined(separator: ", ")]
     if specification.actions.count > 1 {
-      parameters.insert(action.definition?.name ?? "Action", at: 0)
+      parameters.insert(action.name ?? action.definition?.name ?? "Action", at: 0)
     }
     return parameters
   }

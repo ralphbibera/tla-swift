@@ -1946,7 +1946,7 @@ final class Checker {
     let verb = missing.count > 1 ? "s are" : " is"
     var parameters = [verb, missing.joined(separator: ", ")]
     if specification.actions.count > 1 {
-      parameters.insert(action.definition?.name ?? "Action", at: 0)
+      parameters.insert(action.name ?? action.definition?.name ?? "Action", at: 0)
     }
     reporter.error(Code.stateNotCompletelySpecifiedNext, parameters)
   }
@@ -2002,11 +2002,6 @@ final class Checker {
     replayCoverage(steps)
     lastTrace = steps
     syncOutcome()
-    if index != 0, let initial = specification.initial.first?.expression,
-      initial.operation != .or && initial.operation != .disjunctionList
-    {
-      replayInitial()
-    }
     reporter.error(Code.behaviorUpToThisPoint)
     var previousFields: [(String, Value)]?
     var previousState: State?
@@ -2055,7 +2050,7 @@ final class Checker {
         return
       }
     }
-    replayInitial()
+    if steps.last?.0.isComplete != false { replayInitial() }
     if coverage != nil {
       for number in steps.indices.dropFirst() {
         if let action = steps[number].1 {

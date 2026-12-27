@@ -296,7 +296,7 @@ private final class LiveBehavior {
   }
 
   func isWritten(_ node: Int) -> Bool {
-    edgeStarts[node] != liveUnwritten
+    node >= 0 && node < edgeStarts.count && edgeStarts[node] != liveUnwritten
   }
 
   func isWrittenIfRecorded(_ node: Int) -> Bool {
@@ -1102,7 +1102,8 @@ final class LiveLivenessChecker {
   init(
     properties: [LiveTemporalProperty], temporals: [LiveTemporalProperty], spec: Specification,
     createWriter: ((Bool) throws -> LivenessWriter)? = nil,
-    getGraphState: ((State, Int, UInt64) -> GraphState)? = nil
+    getGraphState: ((State, Int, UInt64) -> GraphState)? = nil,
+    allowsEmptySolutions: Bool = false
   ) throws {
     self.spec = spec
     self.properties = properties
@@ -1110,7 +1111,9 @@ final class LiveLivenessChecker {
     self.getGraphState = getGraphState
     let formula = try liveFormula(properties: properties, temporals: temporals, spec: spec)
     self.solutions = try getLiveSolutions(formula)
-    if self.solutions.isEmpty { throw ConfigError(Code.liveFormulaTautology) }
+    if self.solutions.isEmpty && !allowsEmptySolutions {
+      throw ConfigError(Code.liveFormulaTautology)
+    }
   }
 
   private func acceptedLasso(_ builder: LiveGraphBuilder) -> LiveLasso? {

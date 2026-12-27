@@ -565,7 +565,7 @@ enum StandardModules {
         ("mode", .string(session.configMode)),
         ("deadlock", .bool(session.checkDeadlock)),
         ("worker", .integer(1)),
-        ("seed", .string("4")),
+        ("seed", .string(String(session.seed))),
         ("fingerprint", .string("-7992595565342442794")),
         ("install", .string("<install>")),
       ])

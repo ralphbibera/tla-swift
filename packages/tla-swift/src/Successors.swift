@@ -724,8 +724,10 @@ extension Evaluator {
       return splitActions(
         formula.arguments[0], context, definition, parameters, name, labelLocation)
     case .or, .disjunctionList:
-      return formula.arguments.flatMap {
-        splitActions($0, context, definition, parameters, name, labelLocation)
+      return formula.arguments.flatMap { branch in
+        let branchName = name ?? branch.symbol?.name ?? branch.parts.first?.name
+        return splitActions(
+          branch, context, definition, parameters, branchName, labelLocation)
       }
     case .boundedExists:
       var actions: [Action] = []

@@ -918,11 +918,21 @@ final class Specification {
   }
 
   private func warnAboutSubscript(_ expression: Expression, _ context: Context?) {
+    func hasLiteral(_ expression: Expression) -> Bool {
+      switch expression.operation {
+      case .numeral, .decimal, .string: return true
+      default: return expression.arguments.contains(where: hasLiteral)
+      }
+    }
     switch expression.operation {
     case .numeral, .decimal, .string:
       EvaluationError.reporter.warn(Code.couldNotDetermineSubscript)
       return
-    default: break
+    default:
+      if hasLiteral(expression) {
+        EvaluationError.reporter.warn(Code.couldNotDetermineSubscript)
+        return
+      }
     }
     var found: Set<Symbol> = []
     func collect(_ expression: Expression, _ context: Context?) {
