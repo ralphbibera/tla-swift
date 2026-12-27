@@ -69,8 +69,7 @@ func generateSanySpecification(
   var builtinsByName: [String: OpDefNode] = [:]
   for builtin in builtins { builtinsByName[builtin.name] = builtin }
   var externalModules: [String: ModuleNode] = [:]
-  var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
-  var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
+  let scopes = GenerationScopes()
   var currentNullApplicationId = 0
 
   func generateModule(
@@ -91,10 +90,9 @@ func generateSanySpecification(
     generation.file = file
     generation.contexts = contexts
     generation.externalModules = externalModules
+    generation.scopes = scopes
     generation.recursion = initialRecursion
       ?? Recursion(sectionCount: 0, unresolvedCount: [0], unresolvedSum: 0)
-    generation.assumeProveScopes = assumeProveScopes
-    generation.labelGoals = labelGoals
     generation.generateLet = { expression in generateLet(generation, expression) }
     generation.selectorToNode = createSelectorResolver(SelectorGenerator(
       version: options.version,
@@ -137,13 +135,13 @@ func generateSanySpecification(
         return createNullNode(generation)
       },
       isOutOfLabelScope: { label in
-        guard let goal = generation.labelGoals[ObjectIdentifier(label)] else { return false }
+        guard let goal = generation.scopes.labelGoals[ObjectIdentifier(label)] else { return false }
         return goal.clause < goal.scope.isDeclaredBefore.count
           && goal.scope.isDeclaredBefore[goal.clause]
           && goal.scope.isSuffices == goal.scope.isInProof
       },
       isOutOfClauseScope: { assumeProve, position in
-        guard let scope = generation.assumeProveScopes[ObjectIdentifier(assumeProve)] else {
+        guard let scope = generation.scopes.assumeProveScopes[ObjectIdentifier(assumeProve)] else {
           return false
         }
         return position - 1 < scope.isDeclaredBefore.count
@@ -219,6 +217,7 @@ func generateSanySpecification(
         checkRecursiveSection(generation, unit.use!.location, "A USE or HIDE")
         currentModule.topLevel.append(.useOrHide(generateUseOrHide(generation, unit.use!)))
       case .module:
+        checkRecursiveSection(generation, unit.module!.location, "A MODULE ")
         let inner = generateModule(
           unit.module!, file, currentModule,
           contexts + [SanyContext()], recursion: generation.recursion)

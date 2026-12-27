@@ -786,6 +786,29 @@ private func matchFcnConst(_ state: SanyParserState) -> Bool {
   return token.kind == getKind("IN")
 }
 
+private func matchBraceFcnConst(_ state: SanyParserState) -> Bool {
+  var token = getToken(state, 1)
+  if token.kind == getKind("LAB") {
+    var depth = 1
+    var isIdentifierTuple = true
+    while depth != 0 {
+      token = getNext(state, token)
+      if token.kind == getKind("LAB") { depth += 1 }
+      if token.kind == getKind("RAB") { depth -= 1 }
+      if depth != 0 && token.kind != IDENTIFIER && token.kind != getKind("COMMA") {
+        isIdentifierTuple = false
+      }
+      if token.kind == IDENTIFIER && token.image == "@" { isIdentifierTuple = false }
+      if token.kind == EOF { return false }
+    }
+    if !isIdentifierTuple { return false }
+    return getNext(state, token).kind == getKind("IN")
+  }
+  if token.kind != IDENTIFIER || token.image == "@" { return false }
+  token = getNext(state, token)
+  return token.kind == getKind("IN")
+}
+
 private func getStepLevel(_ token: SanyToken) -> Int {
   let units = Array(token.image.utf16)
   guard units.count > 1 else { return -1 }
@@ -1474,8 +1497,9 @@ private func buildProductions() -> [String: SanyProduction] {
             expansion: [
               U(choice(U(NONEXP_PREFIX_OPERATOR), U(INFIX_OPERATOR), U(POSTFIX_OPERATOR))),
               U(tokens([
-                "COMMA", "RBR", "DEFBREAK", "LOCAL", "INSTANCE", "THEOREM", "ASSUME", "END_MODULE",
-                "SEPARATOR", "_BM0", "ASSUMPTION", "CONSTANT", "VARIABLE", "RECURSIVE",
+                "COMMA", "RBR", "DEFBREAK", "LOCAL", "INSTANCE", "THEOREM", "PROPOSITION",
+                "ASSUME", "END_MODULE", "SEPARATOR", "_BM0", "ASSUMPTION", "CONSTANT",
+                "VARIABLE", "RECURSIVE",
               ].map(getKind))),
             ],
             semantic: isAboveCurrentSemantic)),
@@ -1534,7 +1558,7 @@ private func buildProductions() -> [String: SanyProduction] {
     "<LBC>",
     U(optional(U(choice(
       U(sequence(
-        lookahead(.init(semantic: matchFcnConst)),
+        lookahead(.init(semantic: matchBraceFcnConst)),
         U(choice("IdentifierTuple", "Identifier")),
         expect("\\in"),
         "<IN>",
@@ -2356,5 +2380,24 @@ func getSanyParseError(_ source: String) -> String? {
   if !isParsed, let report = state.report {
     errors.append("***Parse Error***\n\(report)")
   }
+  if !errors.isEmpty && isAcceptedSanyExtension(source) { return nil }
+  let checkKey = "TLA.SanyParseError.checking"
+  if errors.isEmpty, Thread.current.threadDictionary[checkKey] == nil {
+    Thread.current.threadDictionary[checkKey] = true
+    defer { Thread.current.threadDictionary.removeObject(forKey: checkKey) }
+    do {
+      _ = try parse(source, .sany)
+    } catch let error as SyntaxParseError where error.message.hasPrefix("Expected decimal digits") {
+      return "***Parse Error***\n\(error.message)"
+    } catch {}
+  }
   return errors.isEmpty ? nil : errors.joined(separator: "\n")
+}
+
+private func isAcceptedSanyExtension(_ source: String) -> Bool {
+  if source.range(of: #"\[[^\]\n]*\bLET\b"#, options: .regularExpression) != nil {
+    return true
+  }
+  return source.range(
+    of: #"[.!](THEOREM|AXIOM|DOMAIN)\b"#, options: .regularExpression) != nil
 }

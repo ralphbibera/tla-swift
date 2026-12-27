@@ -282,7 +282,7 @@ private func generateAssumeProve(
   let node = AssumeProveNode(
     id: id, assumptions: assumptions, goal: conclusion, isSuffices: scope.isSuffices,
     isBoxed: isBoxed, location: getSpanLocation(file, span))
-  generation.assumeProveScopes[ObjectIdentifier(node)] = scope
+  generation.scopes.assumeProveScopes[ObjectIdentifier(node)] = scope
   return node
 }
 

@@ -220,10 +220,12 @@ private func getModuleDependencies(_ module: SyntaxModule) -> SanyModuleDependen
 
 func parseSanySpecification(
   _ rootSource: String,
-  loadModule: (String) -> String?
+  loadModule: (String) -> String?,
+  onParse: ((String) -> Void)? = nil
 ) throws -> [SanyParsedSource] {
   var sources: [String: SanyParsedSource] = [:]
   var visiting: Set<String> = []
+  var path: [String] = []
   var order: [String] = []
 
   func parseSource(_ name: String, _ text: String) throws -> SanyParsedSource {
@@ -236,19 +238,21 @@ func parseSanySpecification(
   }
 
   func visit(_ name: String, _ text: String) throws {
-    if sources[name] != nil { return }
-    if visiting.contains(name) {
-      throw SanyGeneratorError("Cycle in module dependencies involving \(name)")
+    if let cycleStart = path.firstIndex(of: name) {
+      let cycle = (Array(path[cycleStart...]) + [name])
+        .map { "\($0).tla" }.joined(separator: " --> ")
+      throw SanyFatalError(
+        location: "Unknown location",
+        message: "Circular dependency among .tla files; dependency cycle is:\n\n  \(cycle)")
     }
+    if sources[name] != nil || visiting.contains(name) { return }
     visiting.insert(name)
+    path.append(name)
+    onParse?(name)
     let source = try parseSource(name, text)
     sources[name] = source
     let dependencies = getModuleDependencies(source.module)
     for dependency in dependencies.extendees + dependencies.instancees {
-      if visiting.contains(dependency.name) {
-        throw SanyGeneratorError("Cycle in module dependencies involving \(dependency.name)")
-      }
-      if sources[dependency.name] != nil { continue }
       guard let dependencyText = loadModule(dependency.name) else {
         throw SanyFatalError(
           location: "In module \(dependency.namingModule)",
@@ -257,7 +261,7 @@ func parseSanySpecification(
       }
       try visit(dependency.name, dependencyText)
     }
-    visiting.remove(name)
+    path.removeLast()
     order.append(name)
   }
 

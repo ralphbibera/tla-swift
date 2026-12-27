@@ -1,10 +1,17 @@
 import Foundation
 
-struct AssumeProveScope {
+final class AssumeProveScope {
   var isDeclaredBefore: [Bool]
   var hasGoal: Bool
   var isSuffices: Bool
   var isInProof: Bool
+
+  init(isDeclaredBefore: [Bool], hasGoal: Bool, isSuffices: Bool, isInProof: Bool) {
+    self.isDeclaredBefore = isDeclaredBefore
+    self.hasGoal = hasGoal
+    self.isSuffices = isSuffices
+    self.isInProof = isInProof
+  }
 }
 
 struct AssumeProveState {
@@ -19,6 +26,11 @@ struct LabelGoal {
   var clause: Int
 }
 
+final class GenerationScopes {
+  var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
+  var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
+}
+
 struct OpApplBinding {
   var unbounded: [FormalParamNode]? = nil
   var bounded: [[FormalParamNode]]? = nil
@@ -31,10 +43,16 @@ struct LabelScope {
   var params: [[FormalParamNode]] = []
 }
 
-struct Recursion {
-  var sectionCount: Int = 0
-  var unresolvedCount: [Int] = []
-  var unresolvedSum: Int = 0
+final class Recursion {
+  var sectionCount: Int
+  var unresolvedCount: [Int]
+  var unresolvedSum: Int
+
+  init(sectionCount: Int = 0, unresolvedCount: [Int] = [], unresolvedSum: Int = 0) {
+    self.sectionCount = sectionCount
+    self.unresolvedCount = unresolvedCount
+    self.unresolvedSum = unresolvedSum
+  }
 }
 
 final class ModuleGeneration {
@@ -55,8 +73,7 @@ final class ModuleGeneration {
   var exceptSpecStack: [OpApplNode] = []
   var labelScopes: [LabelScope] = []
   var assumeProveState = AssumeProveState()
-  var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
-  var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
+  var scopes = GenerationScopes()
   var recursiveDeclarations: [OpDefNode] = []
   var selectorToNode: (([SelectorItem], Int, Bool, Bool, SanyLocation) -> SemanticNode)? = nil
   var generateLet: ((SyntaxExpression) -> LetInNode)? = nil
@@ -189,7 +206,7 @@ func popLabels(_ generation: ModuleGeneration) -> [String: LabelNode] {
 
 func endProof(_ generation: ModuleGeneration, statement: LevelNode) {
   guard case .assumeProve(let node) = statement else { return }
-  generation.assumeProveScopes[ObjectIdentifier(node)]?.isInProof = false
+  generation.scopes.assumeProveScopes[ObjectIdentifier(node)]?.isInProof = false
 }
 
 func locationFromSyntax(_ location: SyntaxSourceLocation) -> SanyLocation {

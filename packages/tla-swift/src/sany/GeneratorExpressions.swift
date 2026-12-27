@@ -1019,7 +1019,7 @@ func generateLabel(
     generation.labelScopes[scopeIndex].labels[label.name] = label
   }
   if let goal = generation.assumeProveState.goal {
-    generation.labelGoals[ObjectIdentifier(label)] = LabelGoal(
+    generation.scopes.labelGoals[ObjectIdentifier(label)] = LabelGoal(
       scope: goal, clause: generation.assumeProveState.goalClause)
   }
   return label

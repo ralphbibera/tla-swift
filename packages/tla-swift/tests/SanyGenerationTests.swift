@@ -379,4 +379,97 @@ final class SanyGenerationTests: XCTestCase {
     XCTAssertEqual(first.name, "x")
     XCTAssertTrue(messages.items.contains { $0.text.contains("Multiply-defined symbol 'x'") })
   }
+
+  func testAssumptionLabelScopeAcrossStatements() throws {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T == ASSUME NEW x, a :: ASSUME x = 1 PROVE TRUE PROVE TRUE
+      THEOREM U == TRUE
+      PROOF BY T!a
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text.contains("Accessing subexpression labeled `a'")
+          && $0.text.contains("from outside that declaration's scope")
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testInstanceTheoremClauseSelectorScope() throws {
+    let modules = [
+      "Inner": """
+        ---- MODULE Inner ----
+        THEOREM T == ASSUME NEW y, y = 1 PROVE lab:: y = y
+        ====
+        """,
+      "M": """
+        ---- MODULE M ----
+        I == INSTANCE Inner
+        U == I!T!2
+        V == I!T!lab
+        ====
+        """,
+    ]
+    let parsed = try parseSanySpecification(modules["M"]!) { modules[$0] }
+    let specification = generateSanySpecification(parsed)
+    let texts = specification.messages.map(\.text)
+    XCTAssertTrue(
+      texts.contains {
+        $0 == "Accessing ASSUME/PROVE clause within the scope of a declaration\n from outside that declaration's scope."
+      }, formatSanyErrors(specification.messages))
+    XCTAssertTrue(
+      texts.contains {
+        $0.contains("Accessing subexpression labeled `lab'")
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testRecursiveSectionsStaySeparateAcrossNestedModules() throws {
+    let source = """
+      ---- MODULE M ----
+      ---- MODULE Inner ----
+      VARIABLE w
+      RECURSIVE S(_)
+      S(p) == IF p THEN []w ELSE S(p)
+      ====
+      RECURSIVE R(_)
+      R(p) == IF p THEN 1 ELSE R(p)
+      ASSUME R(TRUE)
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+  }
+
+  func testRecursiveSectionRejectsNestedModule() throws {
+    let source = """
+      ---- MODULE M ----
+      RECURSIVE F(_)
+      ---- MODULE Inner ----
+      CONSTANT c
+      ====
+      ====
+      """
+    let parsed = try parseSanySpecification(source) { _ in nil }
+    let specification = generateSanySpecification(parsed)
+    XCTAssertTrue(
+      specification.messages.contains {
+        $0.text == "A MODULE  may not appear within a recursive definition section."
+      }, formatSanyErrors(specification.messages))
+  }
+
+  func testDependencyCycleReportsModulePath() {
+    let modules = [
+      "M": "---- MODULE M ----\nEXTENDS N\n====\n",
+      "N": "---- MODULE N ----\nEXTENDS M\n====\n",
+    ]
+    XCTAssertThrowsError(try parseSanySpecification(modules["M"]!) { modules[$0] }) { error in
+      XCTAssertTrue(error is SanyFatalError)
+      XCTAssertTrue(
+        "\(error)".contains("Circular dependency among .tla files; dependency cycle is:"))
+      XCTAssertTrue("\(error)".contains("M.tla --> N.tla --> M.tla"))
+    }
+  }
 }
