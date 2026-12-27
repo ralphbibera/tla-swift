@@ -1269,3 +1269,13 @@ func obligationFail(_ message: String = "Oops, this seems to be a bug in TLAPM."
   FileHandle.standardError.write(Data((message + "\n").utf8))
   exit(3)
 }
+
+func obligationBugFail(_ exception: String) -> Never {
+  let failure = "Failure(\(jsonString(exception)))"
+  toolboxMessage([
+    "type:error", "url:http://tla.msr-inria.inria.fr/bugs",
+    "msg:Oops, this seems to be a bug in TLAPM.\nPlease give feedback to developers.\n\n\n \(failure)\n",
+  ])
+  proofError(" tlapm ending abnormally with \(failure)")
+  exit(3)
+}

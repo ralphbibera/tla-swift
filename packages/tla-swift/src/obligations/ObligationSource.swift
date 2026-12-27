@@ -129,7 +129,7 @@ private struct SourceConverter {
   func convertBounds(_ bounds: [SyntaxBound], _ isExcept: Bool) -> [ObligationBound] {
     bounds.enumerated().map { index, bound in
       if bound.pattern.kind == .tuple {
-        obligationFail("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
+        obligationBugFail("use instead the class `E_visit.iter_concrete`")
       }
       let range = bound.pattern.ranges?.first
       return ObligationBound(
@@ -158,14 +158,14 @@ private struct SourceConverter {
 
   func convertStepBounds(_ names: [String], _ bounds: [SyntaxBound]) -> [ObligationBound] {
     if hasTuple(bounds) {
-      obligationFail("Unexpected tuple declaration: use instead the class `P_visit.map_concrete`")
+      obligationBugFail("use instead the class `P_visit.map_concrete`")
     }
     return names.count > 0 ? getUnbounded(names) : convertBounds(bounds, false)
   }
 
   func expandTuples(_ expanded: Expr, _ location: Locus) -> Expr {
     if !isExpandingTuples {
-      obligationFail("Unexpected tuple declaration: use instead the class`E_visit.iter_concrete`")
+      obligationBugFail("use instead the class `E_visit.iter_concrete`")
     }
     expanded.location = location
     return expanded

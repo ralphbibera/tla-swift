@@ -244,6 +244,12 @@ private let syntaxTlapmAtomStarts: Set<String> = [
   "LAMBDA", "WF_", "SF_",
 ]
 
+private let syntaxTlapmPunctuation: Set<String> = [
+  ",", ".", "_", "(", ")", "[", "]", "{", "}", "<<", ">>", "]_", ">>_", "==", "!", "@", ":",
+  "::", ";", "->", "<-", "|->", "\\A", "\\AA", "\\E", "\\EE", "\\forall", "\\exists",
+  "WF_", "SF_", "(*{", "}*)",
+]
+
 private func syntaxIsChainExpression(_ expression: SyntaxExpression) -> Bool {
   expression.kind == .product
     || ((expression.kind == .and || expression.kind == .or) && expression.isBulleted != true)
@@ -503,12 +509,14 @@ final class SyntaxParser {
     if token.text.range(of: "^-{4,}$", options: .regularExpression) != nil { return "----" }
     if token.text.range(of: "^={4,}$", options: .regularExpression) != nil { return "====" }
     let spelling = token.spelling ?? token.text
-    if token.kind == .operatorToken || token.kind == .number || token.kind == .decimal
-      || token.kind == .step || token.kind == .separator || token.kind == .moduleEnd
+    if syntaxTlapmPunctuation.contains(token.text) || token.kind == .number
+      || token.kind == .decimal || token.kind == .step
     {
       return spelling
     }
-    if token.kind == .keyword { return "keyword \(token.text)" }
+    if token.kind == .keyword && syntaxPrefixPrecedence[token.text] == nil {
+      return "keyword \(token.text)"
+    }
     return token.kind == .identifier ? "identifier \(token.text)" : "operator \(spelling)"
   }
 
@@ -543,8 +551,12 @@ final class SyntaxParser {
 
   private func isFieldName(_ token: SyntaxToken) -> Bool {
     if token.kind == .identifier { return true }
-    if token.kind != .keyword { return token.kind == .operatorToken && token.text == "_" }
-    return true
+    if token.kind != .keyword {
+      return !isTlapm && token.kind == .operatorToken && token.text == "_"
+    }
+    return !isTlapm
+      || (!syntaxTlapmPunctuation.contains(token.text)
+        && syntaxPrefixPrecedence[token.text] == nil)
   }
 
   private func isAt(_ text: String, _ offset: Int = 0) -> Bool {
@@ -649,6 +661,25 @@ final class SyntaxParser {
     return items
   }
 
+  private func parseTlapmList<T>(_ first: T, _ parseItem: () throws -> T, _ separator: String = ",")
+    throws -> [T]
+  {
+    var items = [first]
+    if !isAt(separator) { return items }
+    func parseNext() throws -> T {
+      _ = try advance()
+      return try parseItem()
+    }
+    try withRestorePoint {
+      while true {
+        guard let item = try attempt(parseNext) else { break }
+        items.append(item)
+        if !isAt(separator) { break }
+      }
+    }
+    return items
+  }
+
   private func isIdentifier(_ token: SyntaxToken) -> Bool { token.kind == .identifier }
 
   private func isBindable(_ token: SyntaxToken) -> Bool {
@@ -721,6 +752,15 @@ final class SyntaxParser {
 
   private func parseSubscript(_ isFairness: Bool) throws -> (SyntaxExpression, [SyntaxExpression]) {
     let token = peek()
+    if isTlapm && token.kind == .identifier && syntaxBuiltinConstants.contains(token.text) {
+      let start = cursor
+      _ = try advance()
+      let constant = SyntaxExpression(kind: .identifier, location: getLocation(token))
+      constant.name = token.text
+      return (withRange(constant, constant.location, start), [])
+    }
+    let isTlapmAtom =
+      isTlapm && (token.kind == .number || token.kind == .string || isAt("@"))
     if token.kind == .identifier {
       let start = cursor
       var names: [String] = []
@@ -732,13 +772,13 @@ final class SyntaxParser {
         names.append(try expectExpressionIdentifier())
         return isApplicable && isAt("(") ? try parseArguments() : []
       }
-      var elementArgs = [try parseElement(true)]
+      var elementArgs = [try parseElement(!isTlapm)]
       while isAt("!") && peek(1).kind == .identifier {
         _ = try advance()
         elementArgs.append(try parseElement(true))
       }
       let lastArgs = elementArgs.last ?? []
-      let isHooked = isFairness && !lastArgs.isEmpty && isAt("(")
+      let isHooked = isFairness && !isTlapm && !lastArgs.isEmpty && isAt("(")
       let appliedArgs = isHooked ? elementArgs : Array(elementArgs.dropLast()) + [[]]
       let argumentCounts = appliedArgs.map(\.count)
       let location = getLocation(token)
@@ -764,7 +804,7 @@ final class SyntaxParser {
       }
       return (sub, isHooked ? [] : lastArgs)
     }
-    if isAt("<<") || isAt("(") || isAt("{") || isAt("[") {
+    if isAt("<<") || isAt("(") || isAt("{") || isAt("[") || isTlapmAtom {
       let start = cursor
       let primarySubscript = try parsePrimary()
       return (ensureExpressionRange(primarySubscript, start), [])
@@ -901,13 +941,14 @@ final class SyntaxParser {
     let field = peek()
     let isName = isFieldName(field)
     let isRecord = isName && isAt("|->", 1)
-    if isRecord || (field.kind == .identifier && isAt(":", 1)) {
+    if isRecord || ((isTlapm ? isName : field.kind == .identifier) && isAt(":", 1)) {
       let first = cursor
       let fields = try parseSeparated {
         let fieldStart = self.cursor
         let token = self.peek()
         let fieldLocation = self.getLocation(token)
-        let isIdentifierRequired = fieldStart != first || token.kind == .identifier
+        let isIdentifierRequired = isTlapm
+          ? !self.isFieldName(token) : fieldStart != first || token.kind == .identifier
         let name = isIdentifierRequired ? try self.expectIdentifier() : try self.advance().text
         self.openModules[self.openModules.count - 1].recordFields.append(name)
         try self.expect(isRecord ? "|->" : ":")
@@ -920,15 +961,19 @@ final class SyntaxParser {
       expression.fields = fields
       return expression
     }
-    if isFunctionConstructorAhead() {
+    if isTlapm ? isBoundAhead() : isFunctionConstructorAhead() {
+      let checkpoint = cursor
       let bounds = try parseBounds()
-      try expect("|->")
-      let body = try commit { try self.parseExpression() }
-      try expect("]")
-      let expression = SyntaxExpression(kind: .functionConstruction, location: location)
-      expression.bounds = bounds
-      expression.body = body
-      return expression
+      if !isTlapm || isAt("|->") {
+        try expect("|->")
+        let body = try commit { try self.parseExpression() }
+        try expect("]")
+        let expression = SyntaxExpression(kind: .functionConstruction, location: location)
+        expression.bounds = bounds
+        expression.body = body
+        return expression
+      }
+      cursor = checkpoint
     }
     let expression = try parseExpression()
     if accept("->") {
@@ -1354,13 +1399,16 @@ final class SyntaxParser {
       var recursive: [SyntaxDeclaration] = []
       recursiveScopes.append(Set())
       repeat {
+        if isTlapm && isAt("RECURSIVE") {
+          throw createUnexpected("Unexpected keyword RECURSIVE")
+        }
         if accept("RECURSIVE") {
           let declarations = try declareRecursive()
           recursive.append(contentsOf: declarations)
           openModules[openModules.count - 1].hasRecursiveLet = true
           continue
         }
-        let unit = try parseDefinition(accept("LOCAL"))
+        let unit = try parseDefinition(!isTlapm && accept("LOCAL"))
         switch unit {
         case .instance(let instance): instances.append(instance)
         case .definition(let definition): definitions.append(definition)
@@ -2205,10 +2253,16 @@ final class SyntaxParser {
     return (defs, defErrors.isEmpty ? nil : defErrors)
   }
 
+  private func parseTlapmFacts() throws -> [SyntaxFact] {
+    guard let first = try attempt({ try self.parseExpression() }) else { return [] }
+    return try parseTlapmList(first, { try self.parseExpression() }).map { .expression($0) }
+  }
+
   private func parseFacts() throws -> ([SyntaxFact], [SyntaxFact], [Int: [SyntaxDefEntryError]]?) {
-    let facts = isFactAhead() ? try parseSeparated(parseFact) : []
+    let facts = isTlapm ? try parseTlapmFacts()
+      : isFactAhead() ? try parseSeparated(parseFact) : []
     let isDef = accept("DEF") || accept("DEFS")
-    if facts.isEmpty && !isDef {
+    if isTlapm && facts.isEmpty && !isDef {
       throw createUnexpected("Expected a fact")
     }
     if isDef {
@@ -2398,7 +2452,7 @@ final class SyntaxParser {
       }
       return method
     }
-    if isAt("INSTANCE") {
+    if !isTlapm && isAt("INSTANCE") {
       let start = cursor
       let instance = try parseInstance(nil, [], false, getLocation(token))
       withRange(instance, instance.location, start)
@@ -2407,7 +2461,15 @@ final class SyntaxParser {
       return body
     }
     if isAt("DEFINE") || isDefinitionStart(0) {
-      return try parseDefineStep()
+      if !isTlapm { return try parseDefineStep() }
+      guard let definition = try attempt({ try self.withRestorePoint { try self.parseDefineStep() } })
+      else {
+        // Fall through to an assertion step when a DEFINE-like token is not one.
+        let body = SyntaxStepBody(kind: .assertion)
+        body.statement = try parseStepStatement()
+        return body
+      }
+      return definition
     }
     let body = SyntaxStepBody(kind: .assertion)
     body.statement = try parseStepStatement()
