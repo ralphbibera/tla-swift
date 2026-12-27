@@ -56,7 +56,7 @@ jobs:
             '
           else
             if [[ "${{ matrix.asset }}" == "tla-swift-macos-universal" ]]; then
-              swift build -c release --arch arm64 --arch x86_64 -Xswiftc -gnone --product tla
+              swift build -c release -Xswiftc -gnone --product tla
               BIN="$(find .build -type f -name tla -perm -111 | head -n 1)"
             else
               swift build -c release --static-swift-stdlib -Xswiftc -gnone --product tla
