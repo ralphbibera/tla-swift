@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REVISION=b91fb6c46c39895841cc29eafedc3661ef09628b
+REVISION=b02ff33
+TLAPS_URL="https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz"
 Z3_VERSION="Z3 version 5.3.2"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -21,27 +22,11 @@ fi
 if [[ "$(version "$TLAPM_BINARY")" != "${REVISION:0:7}" ]]; then
   checkout=$(mktemp -d)
   trap 'rm -rf "$checkout"' EXIT
-  git init --quiet "$checkout"
-  git -C "$checkout" fetch --quiet --depth 1 https://github.com/tlaplus/tlapm.git "$REVISION"
-  git -C "$checkout" checkout --quiet FETCH_HEAD
-  cd "$checkout"
-  eval "$(opam env)"
-  make opam-deps
-  make opam-deps-opt
-  built=0
-  for attempt in 1 2 3 4 5; do
-    if make clean && make; then
-      built=1
-      break
-    fi
-  done
-  if [[ $built != 1 ]]; then
-    exit 1
-  fi
+  curl -fsSL --retry 5 --retry-all-errors -o "$checkout/tlaps.tar.gz" "$TLAPS_URL"
+  tar -xzf "$checkout/tlaps.tar.gz" -C "$checkout"
   rm -rf "$TLAPM_DIRECTORY"
   mkdir -p "$(dirname "$TLAPM_DIRECTORY")"
-  dune install --relocatable --prefix _build/tlapm
-  mv _build/tlapm "$TLAPM_DIRECTORY"
+  mv "$checkout/tlapm" "$TLAPM_DIRECTORY"
   rm -rf "$checkout"
   trap - EXIT
 fi
