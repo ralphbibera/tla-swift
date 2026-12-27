@@ -73,6 +73,8 @@ final class Expression {
   var substitutions: [(symbol: Symbol, expression: Expression)] = []
   var value: Value?
   var level = Level.constant
+  var isSelectedSubexpression = false
+  var labelParameterSymbols: [Symbol] = []
 
   init(_ operation: Operation, _ arguments: [Expression] = [], at location: Location) {
     self.operation = operation

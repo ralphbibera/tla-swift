@@ -47,14 +47,23 @@ final class ModuleLoader {
 
   private func lintRecordFields(_ module: Module) {
     let symbols = module.constants + module.definitions
+    let builtinLocation = Location(
+      module: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
     func visit(_ expression: Expression) {
       if expression.operation == .record {
         for (index, field) in expression.fields.enumerated()
         where index < expression.fieldLocations.count {
-          guard let symbol = symbols.first(where: { $0.name == field }) else { continue }
+          let location: Location
+          if let symbol = symbols.first(where: { $0.name == field }) {
+            location = symbol.location
+          } else if Resolver.constants[field] != nil || Operation.builtins[field] != nil {
+            location = builtinLocation
+          } else {
+            continue
+          }
           let text = """
             The field name "\(field)" in the record constructor is identical to the existing definition or declaration
-            named \(field), located at \(symbol.location).
+            named \(field), located at \(location).
             The field in the record will not take the value of the \(field) definition or declaration.
             In TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.
             Therefore, DOMAIN [\(field) |-> ...] = {"\(field)"} holds true.
@@ -200,6 +209,11 @@ final class Resolver {
   private var scopeLevel = 0
   private var statements: [(Expression, Location, Bool)] = []
   private var instances: [(Module, [(symbol: Symbol, expression: Expression)], Location)] = []
+  private var hasLabelScope = false
+  private var isLabelForbidden = false
+  private var isInExcept = false
+  private var labelFormalParams: [String] = []
+  private var seenLabels: Set<String> = []
 
   static let constants: [String: Value] = [
     "TRUE": .bool(true), "FALSE": .bool(false),
@@ -456,7 +470,11 @@ final class Resolver {
       }
     case .assumption(let name, let expression, let isAxiom, let location):
       try checkRecursiveSection(location, "An ASSUME")
-      try resolve(expression)
+      if name != nil {
+        try withLabelScope { try resolve(expression) }
+      } else {
+        try resolve(expression)
+      }
       statements.append((expression, location, true))
       module.assumptions.append((name?.name, expression, isAxiom))
       if let name {
@@ -470,7 +488,11 @@ final class Resolver {
     case .theorem(let name, let expression, let location):
       guard let expression else { return }
       try checkRecursiveSection(location, "A THEOREM")
-      try resolve(expression)
+      if name != nil {
+        try withLabelScope { try resolve(expression) }
+      } else {
+        try resolve(expression)
+      }
       statements.append((expression, location, false))
       if let name {
         try declareNamed(name, expression, location)
@@ -641,7 +663,7 @@ final class Resolver {
           instance, prefix: name + "!", parameters: try declareParameters(syntax.parameters),
           isLocal: syntax.isLocal, location: syntax.location)
       }
-      var accepted: [Symbol] = []
+      var accepted: [Symbol] = [instanceSymbol]
       for symbol in created {
         if try declareInstance(symbol) {
           scope.symbols[symbol.name] = symbol
@@ -702,6 +724,26 @@ final class Resolver {
     return [symbol]
   }
 
+  private func withLabelScope<Result>(_ body: () throws -> Result) rethrows -> Result {
+    let previousScope = hasLabelScope
+    let previousForbidden = isLabelForbidden
+    let previousInExcept = isInExcept
+    let previousParams = labelFormalParams
+    let previousLabels = seenLabels
+    hasLabelScope = true
+    isLabelForbidden = false
+    labelFormalParams = []
+    seenLabels = []
+    defer {
+      hasLabelScope = previousScope
+      isLabelForbidden = previousForbidden
+      isInExcept = previousInExcept
+      labelFormalParams = previousParams
+      seenLabels = previousLabels
+    }
+    return try body()
+  }
+
   private func makeDefinition(_ syntax: DefinitionSyntax) throws -> OperatorDefinition {
     try withScope {
       let parameters = try declareParameters(syntax.parameters)
@@ -713,7 +755,7 @@ final class Resolver {
         body.bounds = bounds
         let own = Symbol(syntax.name.name, .parameter, at: syntax.name.location)
         scope.symbols[own.name] = own
-        try resolve(body)
+        try withLabelScope { try resolve(body) }
         try validateValueContexts(body)
         if uses(own, in: expression) {
           body.operation = .recursiveFunction
@@ -729,11 +771,81 @@ final class Resolver {
           body: Expression(.name, at: syntax.location), location: syntax.location,
           module: moduleName, isLocal: syntax.isLocal)
       }
-      try resolve(body)
+      try withLabelScope { try resolve(body) }
       try validateValueContexts(body)
       return OperatorDefinition(
         name: syntax.name.name, parameters: parameters, body: body, location: syntax.location,
         module: moduleName, isLocal: syntax.isLocal)
+    }
+  }
+
+  private func labelParameters(_ expression: Expression) -> [(String, Location)] {
+    guard let part = expression.parts.first else { return [] }
+    return part.arguments.compactMap { argument in
+      guard argument.operation == .name, let first = argument.parts.first else { return nil }
+      return (first.name, argument.location)
+    }
+  }
+
+  private func checkLabel(_ expression: Expression) throws {
+    let params = labelParameters(expression)
+    let name = expression.text
+    if !hasLabelScope {
+      try emit(
+        SemanticError(
+          message: "Label not in definition or proof step.", location: expression.location))
+      return
+    }
+    if isInExcept {
+      try emit(
+        SemanticError(
+          message: "Labels inside EXCEPT clauses are not yet implemented.",
+          location: expression.location))
+      return
+    }
+    var legal: [String] = []
+    for (param, location) in params {
+      if let symbol = scope.find(param), symbol.kind == .parameter {
+        legal.append(param)
+      } else {
+        try emit(
+          SemanticError(
+            message: "Illegal parameter \(param) of label `\(name)'.", location: location))
+      }
+    }
+    for (index, param) in legal.enumerated()
+    where legal.firstIndex(of: param) != index {
+      try emit(
+        SemanticError(
+          message: "Repeated formal parameter \(param) \nin label `\(name)'.",
+          location: expression.location))
+    }
+    for formal in labelFormalParams where !legal.contains(formal) {
+      try emit(
+        SemanticError(
+          message: "Label \(name) must contain formal parameter `\(formal)'.",
+          location: expression.location))
+    }
+    var extra: [String] = []
+    for param in legal where !labelFormalParams.contains(param) && !extra.contains(param) {
+      extra.append(param)
+    }
+    for (param, _) in params where !legal.contains(param) && !extra.contains(param) {
+      extra.append(param)
+    }
+    if !extra.isEmpty {
+      try emit(
+        SemanticError(
+          message:
+            "Label \(name) declares extra parameter(s)  \(extra.map { "\($0)  " }.joined())",
+          location: expression.location))
+    }
+    if seenLabels.contains(name) {
+      try emit(
+        SemanticError(
+          message: "Duplicate label `\(name)'.", location: expression.location))
+    } else {
+      seenLabels.insert(name)
     }
   }
 
@@ -860,6 +972,7 @@ final class Resolver {
         name: prefix + definition.name, parameters: parameters + definition.parameters, body: body,
         location: location, module: definition.module, isLocal: isLocal)
       created.isRecursive = definition.isRecursive
+      created.isInstance = definition.isInstance
       if let builtin = definition.builtin {
         let count = parameters.count
         created.builtin = { try builtin(BuiltinArguments(Array($0.dropFirst(count)))) }
@@ -883,7 +996,23 @@ final class Resolver {
     }
   }
 
-  private func resolve(_ expression: Expression) throws {
+  private func resolve(_ expression: Expression, isOperator: Bool = false) throws {
+    if expression.operation == .record || expression.operation == .setOfRecords {
+      var seen: Set<String> = []
+      for (index, field) in expression.fields.enumerated() {
+        if !seen.insert(field).inserted {
+          let location: Location
+          if index < expression.fieldLocations.count {
+            location = expression.fieldLocations[index]
+          } else {
+            location = expression.location
+          }
+          try emit(
+            SemanticError(message: "Non-unique fields in constructor.", location: location))
+          return
+        }
+      }
+    }
     if expression.operation != .name, expression.operation != .and,
       expression.operation != .or, !expression.text.isEmpty,
       let operation = Operation.builtins[expression.text], operation == expression.operation,
@@ -901,7 +1030,7 @@ final class Resolver {
     }
     switch expression.operation {
     case .name:
-      try resolveName(expression)
+      try resolveName(expression, isOperator: isOperator)
       return
     case .numeral:
       do {
@@ -922,6 +1051,22 @@ final class Resolver {
             message: "@ used where its meaning is not defined.", location: expression.location))
         return
       }
+      return
+    case .label:
+      expression.labelParameterSymbols = labelParameters(expression).map { name in
+        guard let symbol = scope.find(name.0), symbol.kind == .parameter else { return nil }
+        return symbol
+      }.compactMap { $0 }
+      try checkLabel(expression)
+      let previousParams = labelFormalParams
+      let previousLabels = seenLabels
+      labelFormalParams = []
+      seenLabels = []
+      defer {
+        labelFormalParams = previousParams
+        seenLabels = previousLabels
+      }
+      try attempt { try resolve(expression.arguments[0]) }
       return
     case .lambda: return try resolveLambda(expression)
     case .letIn:
@@ -978,6 +1123,10 @@ final class Resolver {
       }
       try withScope {
         try declareBounds(expression.bounds)
+        let names = expression.bounds.flatMap { $0.names.map(\.name) }
+        let previous = labelFormalParams
+        labelFormalParams = previous + names
+        defer { labelFormalParams = previous }
         for argument in expression.arguments { try attempt { try resolve(argument) } }
       }
     }
@@ -1005,6 +1154,10 @@ final class Resolver {
   private func resolveLambda(_ expression: Expression) throws {
     try withScope {
       try declareBounds(expression.bounds)
+      let names = expression.bounds.flatMap { $0.names.map(\.name) }
+      let previous = labelFormalParams
+      labelFormalParams = previous + names
+      defer { labelFormalParams = previous }
       try attempt { try resolve(expression.arguments[0]) }
     }
     let body = expression.arguments[0]
@@ -1028,6 +1181,9 @@ final class Resolver {
         try attempt { try resolve(key) }
       }
       hasExceptBase = true
+      let previousInExcept = isInExcept
+      isInExcept = true
+      defer { isInExcept = previousInExcept }
       try attempt { try resolve(update.value) }
     }
   }
@@ -1082,9 +1238,21 @@ final class Resolver {
     return expression
   }
 
-  private func resolveName(_ expression: Expression) throws {
+  private static func builtinArity(_ name: String) -> Int? {
+    guard name == "\\times" || Operation.builtins[name] != nil,
+      let info = Operators.table[name]
+    else { return nil }
+    return info.fixity == .infix ? 2 : 1
+  }
+
+  private func resolveName(_ expression: Expression, isOperator: Bool = false) throws {
     let name = expression.parts.map(\.name).joined(separator: "!")
+    let canonicalName = Operators.canonical(name)
     let arguments = expression.parts.flatMap(\.arguments)
+    if scope.find(name) == nil, expression.parts.count > 1 {
+      try resolveSelectedName(expression, isOperator: isOperator)
+      return
+    }
     if arguments.isEmpty, let value = Self.constants[name] {
       expression.value = value
       return
@@ -1098,7 +1266,7 @@ final class Resolver {
           message: "The operator \(name) requires 0 arguments.", location: location))
       return
     }
-    if !arguments.isEmpty, let operation = Operation.builtins[name],
+    if !arguments.isEmpty, Operation.builtins[name] != nil,
       Operators.table[name] != nil
     {
       let info = Operators.table[name]!
@@ -1119,6 +1287,14 @@ final class Resolver {
       if let selected = try selectSubexpression(expression) {
         return try adopt(selected, into: expression)
       }
+      if let arity = Self.builtinArity(canonicalName), arguments.isEmpty, !isOperator {
+        let location = expression.parts.first?.location ?? expression.location
+        try emit(
+          SemanticError(
+            message: "The operator \(canonicalName) requires \(arity) arguments.",
+            location: location))
+        return
+      }
       if let operation = Operation.builtins[name], arguments.isEmpty {
         return try resolveBuiltinArgument(expression, name, operation)
       }
@@ -1126,25 +1302,30 @@ final class Resolver {
         let location = expression.location
         try emit(
           SemanticError(
-            message: "Could not find declaration or definition of symbol '\(name)'.",
+            message: "Could not find declaration or definition of symbol '\(canonicalName)'.",
             location: Location(
               module: location.module, beginLine: location.beginLine,
               beginColumn: location.beginColumn, endLine: location.beginLine,
               endColumn: location.beginColumn)))
         try emit(
           SemanticError(
-            message: "Couldn't resolve prefix operator symbol `\(name)'.",
+            message: "Couldn't resolve prefix operator symbol `\(canonicalName)'.",
             location: location))
         return
       }
-      if Operators.table[name]?.fixity == .infix {
+      if Operators.table[name]?.fixity == .infix, !arguments.isEmpty,
+        expression.argumentLocation == nil,
+        expression.parts.first?.argumentLocation == nil
+      {
+        let operatorLocation = expression.parts.first?.location ?? expression.location
         try emit(
           SemanticError(
-            message: "Could not find declaration or definition of symbol '\(name)'.",
-            location: expression.parts.first?.location ?? expression.location))
+            message:
+              "Could not find declaration or definition of symbol '\(canonicalName)'.",
+            location: operatorLocation))
         try emit(
           SemanticError(
-            message: "Couldn't resolve infix operator symbol `\(name)'.",
+            message: "Couldn't resolve infix operator symbol `\(canonicalName)'.",
             location: expression.location))
         return
       }
@@ -1155,13 +1336,20 @@ final class Resolver {
       let errorLocation = Location(
         module: unknownLocation.module, beginLine: unknownLocation.beginLine,
         beginColumn: unknownLocation.beginColumn, endLine: unknownLocation.beginLine,
-        endColumn: unknownLocation.beginColumn + max(name.count, 1) - 1)
+        endColumn: unknownLocation.beginColumn + max(canonicalName.count, 1) - 1)
       try emit(
         SemanticError(
-          message: "Unknown operator: `\(name)'.", location: errorLocation))
+          message: "Unknown operator: `\(canonicalName)'.", location: errorLocation))
       return
     }
-    for argument in arguments { try attempt { try resolve(argument) } }
+    let argumentParameters = symbol.definition?.parameters ?? []
+    for (index, argument) in arguments.enumerated() {
+      try attempt {
+        try resolve(
+          argument,
+          isOperator: index < argumentParameters.count && argumentParameters[index].arity > 0)
+      }
+    }
     expression.operation = .apply
     expression.symbol = symbol
     guard symbol.arity == arguments.count else {
@@ -1180,7 +1368,7 @@ final class Resolver {
       return
     }
     if symbol.definition?.isInstance == true {
-      let nameLocation = expression.parts.first?.location ?? expression.location
+      let nameLocation = expression.parts.last?.location ?? expression.location
       try emit(
         SemanticError(
           message: "Operator name \(name) is incomplete.", location: nameLocation))
@@ -1213,7 +1401,13 @@ final class Resolver {
             && argument.operation != .string && argument.operation != .tuple
             && argument.operation != .setEnumeration && argument.operation != .record
           if !isIncompleteInstance && !isUnknownName {
-            if converted.operation != .operatorArgument {
+            if converted.symbol?.definition?.isSelection == true {
+              try emit(
+                SemanticError(
+                  message:
+                    "Expected arity \(parameter.arity) but found operator of arity \(actualArity).",
+                  location: argument.location))
+            } else if converted.operation != .operatorArgument {
               if argument.operation == .apply, argument.symbol != nil {
                 try emit(
                   SemanticError(
@@ -1269,6 +1463,78 @@ final class Resolver {
     expression.arguments = resolvedArguments
   }
 
+
+  private func resolveSelectedName(_ expression: Expression, isOperator: Bool) throws {
+    let parts = expression.parts
+    let head = parts[0]
+    if isOperator {
+      for (offset, selector) in parts.dropFirst().enumerated() {
+        let hasArguments = !selector.arguments.isEmpty
+        if hasArguments {
+          let name = selector.name == "()" ? "!(...)" : selector.name
+          var location = selector.location
+          let index = offset + 1
+          if selector.name == "()" {
+            if index == parts.count - 1 {
+              location = Location(
+                module: location.module, beginLine: location.beginLine,
+                beginColumn: location.beginColumn, endLine: expression.location.endLine,
+                endColumn: expression.location.endColumn)
+            } else {
+              let next = parts[index + 1].location
+              let endColumn = max(location.beginColumn, next.beginColumn - 2)
+              location = Location(
+                module: location.module, beginLine: next.beginLine, beginColumn: location.beginColumn,
+                endLine: next.beginLine, endColumn: endColumn)
+            }
+          }
+          try emit(
+            SemanticError(
+              message: "Selector `\(name)' should not have argument(s).",
+              location: location))
+          return
+        }
+      }
+    }
+    let canonicalHead = Operators.canonical(head.name)
+    let isBuiltinHead =
+      Self.constants[canonicalHead] != nil || Operation.builtins[canonicalHead] != nil
+      || canonicalHead == "\\times"
+    if let symbol = scope.find(head.name), symbol.kind != .definition {
+      try emit(
+        SemanticError(
+          message: "Cannot take subexpression of `\(head.name)'.", location: head.location))
+      return
+    }
+    if isBuiltinHead {
+      try emit(
+        SemanticError(
+          message: "Cannot take subexpression of `\(canonicalHead)'.", location: head.location))
+      return
+    }
+    let run = Subexpressions.SelectionRun(
+      reference: expression,
+      isOperator: isOperator,
+      lookup: { [scope] name in
+        guard let symbol = scope.find(name), symbol.definition != nil,
+          symbol.kind == .definition
+        else { return nil }
+        return symbol
+      },
+      resolveArgument: { [self] argument, isOperatorArgument in
+        try self.resolve(argument, isOperator: isOperatorArgument)
+      },
+      emit: { [self] message, location in
+        try self.emit(SemanticError(message: message, location: location))
+      },
+      moduleName: moduleName)
+    switch try run.run() {
+    case .selected(let selected):
+      try adopt(selected, into: expression)
+    case .failed:
+      break
+    }
+  }
 
   private func selectSubexpression(_ expression: Expression) throws -> Expression? {
     let parts = expression.parts
@@ -1341,6 +1607,7 @@ final class Resolver {
   }
 
   private func adopt(_ source: Expression, into target: Expression) throws {
+    target.isSelectedSubexpression = true
     target.operation = source.operation
     target.arguments = source.arguments
     target.symbol = source.symbol

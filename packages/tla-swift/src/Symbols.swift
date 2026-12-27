@@ -106,6 +106,7 @@ final class OperatorDefinition {
   var body: Expression
   var isRecursive = false
   var isInstance = false
+  var isSelection = false
   var builtin: Builtin?
 
   init(
