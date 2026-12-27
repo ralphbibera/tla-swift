@@ -1630,6 +1630,8 @@ final class Checker {
         if specification.aliasName == nil {
           text = describe(
             step.0, previous: previousState, diff: options.diffTrace && !isFinal)
+        } else if steps.count == 1 {
+          text = describeBase(step.0)
         } else {
           let described = try describeChecked(
             step.0, next, previous: isFinal ? nil : previousFields)
