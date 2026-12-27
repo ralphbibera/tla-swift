@@ -2833,6 +2833,50 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(status, 0, transcript)
   }
 
+  func testWhileLoopRunsPastOneHundredTurns() throws {
+    let source = """
+      var n: Int = 0
+      func run() {
+        var i = 0
+        while i < 150 { i += 1 }
+        n = i
+      }
+      /// @always
+      func ok() -> Bool { return n != 150 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "While150")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("n = 150"), transcript)
+  }
+
+  func testInfiniteWhileLoopFailsEvaluation() throws {
+    let source = """
+      var n: Int = 0
+      func spin() { while n >= 0 { n = 0 } }
+      /// @always
+      func ok() -> Bool { return n == 0 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "InfiniteWhile")
+    XCTAssertNotEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("did not end after 10000 turns"), transcript)
+  }
+
+  func testSetFirstElementRefusalExplainsOrder() {
+    let source = """
+      var ids: Set<Int> = [1, 2]
+      func find() -> Int {
+        for i in ids { return i }
+        return 0
+      }
+      """
+    XCTAssertThrowsError(
+      try SwiftSourceCompiler.compile(source: source, moduleName: "SetOrder")
+    ) { error in
+      XCTAssertTrue(
+        "\(error)".contains("the order of a Set is not defined"), "\(error)")
+    }
+  }
+
   func testValueHelperWithLoopAndEarlyReturn() throws {
     let source = """
       final class Leaderboard {

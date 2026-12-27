@@ -881,6 +881,7 @@ public struct Contract {
       RECURSIVE TlaSwiftShiftLeft(_, _), TlaSwiftShiftRight(_, _)
       TlaSwiftShiftLeft(TlaSwiftArgA, TlaSwiftArgN) == IF TlaSwiftArgN < 0 THEN TlaSwiftShiftRight(TlaSwiftArgA, -TlaSwiftArgN) ELSE TlaSwiftArgA * (2^TlaSwiftArgN)
       TlaSwiftShiftRight(TlaSwiftArgA, TlaSwiftArgN) == IF TlaSwiftArgN < 0 THEN TlaSwiftShiftLeft(TlaSwiftArgA, -TlaSwiftArgN) ELSE TlaSwiftArgA \\div (2^TlaSwiftArgN)
+      _TlaSwiftKeep(TlaSwiftArgA) == (TlaSwiftArgA = TlaSwiftArgA)
       """)
     sections.append(
       """

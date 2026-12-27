@@ -1,7 +1,7 @@
 import Foundation
 
 enum LargeStackThread {
-  static let stackSize = 512 * 1024 * 1024
+  static let stackSize = 1024 * 1024 * 1024
   static let margin = 1024 * 1024
   static let workerKey = "tlaSwift.largeStackWorker"
   static let startKey = "tlaSwift.stackStart"

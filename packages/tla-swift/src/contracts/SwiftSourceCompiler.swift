@@ -116,6 +116,8 @@ public enum SwiftSourceCompiler {
     var catchBody: [SwiftSourceStatement]? = nil
     var closureSerial: Int = 0
     var controlFlowExit: String? = nil
+    var sourceName: String = ""
+    var loopChecks: [SwiftSourceExpr] = []
   }
 
   @_optimize(none)
@@ -615,6 +617,7 @@ public enum SwiftSourceCompiler {
       mutableVariables: mutableVariables, helpers: helpers, enums: enumMap, structs: structMap,
       classes: classMap, symmetricValues: symmetricValues, loopBuilder: loopBuilder)
     initialEnvironment.proofLoops = proofLoops
+    initialEnvironment.sourceName = moduleName + ".swift"
     initialEnvironment.referenceClasses = referenceClasses
     initialEnvironment.heapVariables = heapVariables
     for (name, (expression, line, column)) in rawInitials {
@@ -1060,7 +1063,17 @@ public enum SwiftSourceCompiler {
               parameters: listed.parameters))
           continue
         }
-        let expression = try singleReturnExpression(function)
+        let expression: SwiftSourceExpr
+        do {
+          expression = try singleReturnExpression(function)
+        } catch let error as SwiftSourceError {
+          if loopsOverUnorderedCollection(function.body, stateTypes: stateTypes) {
+            throw SwiftSourceError(
+              "the order of a Set is not defined; collect the elements into an array first",
+              line: function.line, column: function.column)
+          }
+          throw error
+        }
         let actualType = try expressionType(
           expression, stateTypes: stateTypes, localTypes: environment.localTypes,
           helpers: helpers, line: function.line, column: function.column,
@@ -1296,6 +1309,50 @@ public enum SwiftSourceCompiler {
         { return true }
       case .labeledStatement(_, let statement, _, _):
         if statementsMutateState([statement], stateNames: stateNames) { return true }
+      default:
+        break
+      }
+    }
+    return false
+  }
+
+  private static func loopsOverUnorderedCollection(
+    _ statements: [SwiftSourceStatement], stateTypes: [String: SwiftSourceType]
+  ) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .forEachLoop(_, let collection, let body, _, _):
+        if case .variable(let name) = collection,
+          let type = stateTypes[name],
+          case .set = type
+        { return true }
+        if loopsOverUnorderedCollection(body, stateTypes: stateTypes) { return true }
+      case .tupleForEachLoop(_, let collection, let body, _, _):
+        if case .variable(let name) = collection,
+          let type = stateTypes[name],
+          case .dictionary = type
+        { return true }
+        if loopsOverUnorderedCollection(body, stateTypes: stateTypes) { return true }
+      case .branch(_, let then, let otherwise, _, _),
+        .optionalBranch(_, _, let then, let otherwise, _, _),
+        .caseBranch(_, _, let then, let otherwise, _, _):
+        if loopsOverUnorderedCollection(then, stateTypes: stateTypes)
+          || loopsOverUnorderedCollection(otherwise, stateTypes: stateTypes)
+        { return true }
+      case .switchStatement(_, let cases, _, _):
+        if cases.contains(where: { loopsOverUnorderedCollection($0.body, stateTypes: stateTypes) }) {
+          return true
+        }
+      case .block(let body), .forLoop(_, _, _, _, let body, _, _),
+        .forEachCollection(_, _, let body, _, _), .whileLoop(_, let body, _, _),
+        .repeatWhile(_, let body, _, _):
+        if loopsOverUnorderedCollection(body, stateTypes: stateTypes) { return true }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if loopsOverUnorderedCollection(tryBody, stateTypes: stateTypes)
+          || loopsOverUnorderedCollection(catchBody, stateTypes: stateTypes)
+        { return true }
+      case .labeledStatement(_, let statement, _, _):
+        if loopsOverUnorderedCollection([statement], stateTypes: stateTypes) { return true }
       default:
         break
       }
@@ -1841,6 +1898,7 @@ public enum SwiftSourceCompiler {
       allowGuards: true, guards: &guards, depth: 0)
 
     guards.append(contentsOf: environment.heapGuards)
+    guards.append(contentsOf: environment.loopChecks)
     let conditionExpression: SwiftSourceExpr?
     if guards.isEmpty {
       conditionExpression = nil
@@ -2129,6 +2187,8 @@ public enum SwiftSourceCompiler {
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops)
     bodyEnvironment.referenceClasses = environment.referenceClasses
+    bodyEnvironment.sourceName = environment.sourceName
+    bodyEnvironment.loopChecks = environment.loopChecks
     bodyEnvironment.heapVariables = environment.heapVariables
     bodyEnvironment.heapGuards = environment.heapGuards
     bodyEnvironment.didThrow = false
@@ -2137,6 +2197,7 @@ public enum SwiftSourceCompiler {
     let termination: SwiftSourceExpr
     let initialIndex: SwiftSourceExpr
     let nextIndex: SwiftSourceExpr
+    var whileTurnLimit: SwiftLoopTurnLimit? = nil
     switch source {
     case .range(let lower, let upper, let inclusive):
       initialIndex = try resolve(
@@ -2218,10 +2279,12 @@ public enum SwiftSourceCompiler {
       let resolvedCondition = try resolve(
         condition, in: &bodyEnvironment, line: line, column: column, expected: .bool)
       initialIndex = .integer(0)
-      termination = .binary(
-        "||", .binary(">=", .variable(indexParameter), .integer(100)),
-        .binary("==", resolvedCondition, .boolean(false)))
+      termination = .binary("==", resolvedCondition, .boolean(false))
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      whileTurnLimit = SwiftLoopTurnLimit(
+        turns: 10000,
+        source: environment.sourceName.isEmpty ? "Swift" : environment.sourceName,
+        line: line)
     case .enumerated(let collection, let elementType):
       let resolvedCollection = try resolve(
         collection, in: &bodyEnvironment, line: line, column: column,
@@ -2314,18 +2377,36 @@ public enum SwiftSourceCompiler {
         SwiftLoopCarriedVariable(
           name: name, parameter: parameter, next: finalValue.contract()))
     }
-    if carried.isEmpty { return }
+    var effectiveCarried = carried
+    let syntheticDummy: Bool
+    if carried.isEmpty {
+      if case .whileLoop = source {
+        syntheticDummy = true
+        effectiveCarried = [
+          SwiftLoopCarriedVariable(
+            name: "swiftLoopDummy", parameter: "swiftLoopDummy",
+            next: ContractExpression(integerLiteral: 0))
+        ]
+      } else {
+        return
+      }
+    } else {
+      syntheticDummy = false
+    }
     let loopName = environment.loopBuilder.freshName()
     let definition = SwiftLoopDefinition(
       name: loopName, indexParameter: indexParameter,
       termination: termination.contract(),
       nextIndex: nextIndex.contract(),
-      carried: carried, exitName: environment.controlFlowExit)
+      carried: effectiveCarried, exitName: environment.controlFlowExit,
+      turnLimit: whileTurnLimit)
     environment.loopBuilder.add(definition.rendered())
-    let initialArguments =
+    var initialArgumentList =
       [initialIndex.contract().tlaText]
       + stateNames.map { environment.state[$0]!.contract().tlaText }
       + localNames.map { environment.locals[$0]!.contract().tlaText }
+    if syntheticDummy { initialArgumentList.append("0") }
+    let initialArguments = initialArgumentList
     let call = "\(loopName)(\(initialArguments.joined(separator: ", ")))"
     for name in stateNames {
       let initial = SwiftSourceExpr.variable(stateParameters[name]!)
@@ -2344,6 +2425,10 @@ public enum SwiftSourceCompiler {
     {
       environment.locals[exitName] = .choose(
         .binary(">=", exitValue, .integer(3)), exitValue, .integer(0))
+    }
+    if whileTurnLimit != nil {
+      let field = effectiveCarried.first?.name ?? "swiftLoopDummy"
+      environment.loopChecks.append(.modelValue("_TlaSwiftKeep(\(call).\(field))"))
     }
   }
 
@@ -5190,6 +5275,8 @@ public enum SwiftSourceCompiler {
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     helperEnvironment.referenceClasses = environment.referenceClasses
+    helperEnvironment.sourceName = environment.sourceName
+    helperEnvironment.loopChecks = environment.loopChecks
     helperEnvironment.heapVariables = environment.heapVariables
     if let selfValue {
       helperEnvironment.locals["self"] = selfValue.0
@@ -5247,10 +5334,14 @@ public enum SwiftSourceCompiler {
       controlFlow.statements, environment: &environment, allowGuards: false,
       guards: &ignoredGuards, depth: depth + 1)
     environment.controlFlowExit = savedExit
-    guard let result = environment.locals[valueVariable] else {
+    guard var result = environment.locals[valueVariable] else {
       throw SwiftSourceError(
         "helper '\(name)' does not return a value", line: line, column: column)
     }
+    for check in environment.loopChecks {
+      result = .choose(check, result, result)
+    }
+    environment.loopChecks.removeAll()
     return result
   }
 
@@ -5524,6 +5615,8 @@ public enum SwiftSourceCompiler {
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder,
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     helperEnvironment.referenceClasses = environment.referenceClasses
+    helperEnvironment.sourceName = environment.sourceName
+    helperEnvironment.loopChecks = environment.loopChecks
     helperEnvironment.heapVariables = environment.heapVariables
     var valueIndex = 0
     for parameter in helper.parameters {
@@ -5552,6 +5645,7 @@ public enum SwiftSourceCompiler {
     }
     environment.didThrow = environment.didThrow || helperEnvironment.didThrow
     environment.didExitTry = environment.didExitTry || helperEnvironment.didExitTry
+    environment.loopChecks.append(contentsOf: helperEnvironment.loopChecks)
   }
 
   private static func statementsReference(
@@ -5693,6 +5787,8 @@ public enum SwiftSourceCompiler {
       loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops,
       catchBody: environment.catchBody)
     methodEnvironment.referenceClasses = environment.referenceClasses
+    methodEnvironment.sourceName = environment.sourceName
+    methodEnvironment.loopChecks = environment.loopChecks
     methodEnvironment.heapVariables = environment.heapVariables
     methodEnvironment.locals["self"] = resolvedBase
     methodEnvironment.localTypes["self"] = baseType
@@ -5745,6 +5841,8 @@ public enum SwiftSourceCompiler {
       loopBuilder: environment.loopBuilder, proofLoops: environment.proofLoops,
       catchBody: environment.catchBody)
     methodEnvironment.referenceClasses = environment.referenceClasses
+    methodEnvironment.sourceName = environment.sourceName
+    methodEnvironment.loopChecks = environment.loopChecks
     methodEnvironment.heapVariables = environment.heapVariables
     for (parameter, value) in zip(method.parameters, resolvedValues) {
       methodEnvironment.locals[parameter.name] = value
@@ -5855,6 +5953,8 @@ public enum SwiftSourceCompiler {
       enums: environment.enums, structs: environment.structs, classes: environment.classes,
       symmetricValues: environment.symmetricValues, loopBuilder: environment.loopBuilder)
     methodEnvironment.referenceClasses = environment.referenceClasses
+    methodEnvironment.sourceName = environment.sourceName
+    methodEnvironment.loopChecks = environment.loopChecks
     methodEnvironment.heapVariables = environment.heapVariables
     methodEnvironment.heapGuards = environment.heapGuards
     methodEnvironment.locals["self"] = instance

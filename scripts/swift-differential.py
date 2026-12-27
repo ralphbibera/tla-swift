@@ -583,11 +583,15 @@ def build_program(pid, seed):
         ]
 
     elif family == 'frontier':
-        frontier = r.choice(['dict_default', 'break_loop', 'continue_loop', 'while_loop',
-                             'repeat_while', 'labeled_loop', 'defer_stmt',
-                             'extension_computed', 'enumerated_loop',
-                             'optional_chaining', 'set_iteration', 'dict_iteration',
-                             'array_insert', 'first_index'])
+        frontier_names = ['dict_default', 'break_loop', 'continue_loop', 'while_loop',
+                          'repeat_while', 'labeled_loop', 'long_while', 'long_while_step',
+                          'nested_while', 'never_ending_while', 'defer_stmt',
+                          'extension_computed', 'enumerated_loop',
+                          'optional_chaining', 'set_iteration', 'dict_iteration',
+                          'array_insert', 'first_index']
+        frontier_weights = [1 if name != 'never_ending_while' else 0.15
+                            for name in frontier_names]
+        frontier = r.choices(frontier_names, weights=frontier_weights)[0]
         p.family = 'frontier'
         p.features = ['loops', 'optional if let', 'guard', frontier]
         p.vars = [('count', 'Int', '0'), ('xs', '[Int]', '[1, 2]'),
@@ -708,6 +712,44 @@ def build_program(pid, seed):
                 'if let v = maybe { count += v } else { maybe = n }',
             ]
             p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'long_while':
+            body = [
+                'if count != 0 { return }',
+                'var i = 0',
+                'while i < 150 { i += 1 }',
+                'count = i',
+            ]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'long_while_step':
+            body = [
+                'if count != 0 { return }',
+                'var i = 0',
+                'while i < 90 { i += 3 }',
+                'count = i',
+            ]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'nested_while':
+            body = [
+                'if count != 0 { return }',
+                'var i = 0',
+                'var total = 0',
+                'while i < 90 {',
+                '  var j = 0',
+                '  while j < 2 {',
+                '    j += 1',
+                '    total += 1',
+                '  }',
+                '  i += 1',
+                '}',
+                'count = total',
+            ]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
+        elif frontier == 'never_ending_while':
+            p.vars = [('count', 'Int', '0')]
+            body = [
+                'while count >= 0 { count = 0 }',
+            ]
+            p.funcs = [fn('step', params=[('n', 'Int')], body=body)]
         elif frontier == 'defer_stmt':
             body = [
                 'guard n > 0 else { return }',
@@ -731,8 +773,9 @@ def build_program(pid, seed):
                 'wallet.coins = count > 2 ? 2 : count',
                 'count = wallet.doubled + c',
             ])]
+        bound = 200 if frontier in ('long_while', 'long_while_step', 'nested_while') else 10
         p.invariants = [
-            {'name': 'countBounded', 'expr': 'count >= 0 && count <= 10'},
+            {'name': 'countBounded', 'expr': f'count >= 0 && count <= {bound}'},
         ]
 
     else:  # traps
@@ -799,6 +842,8 @@ def parse_tla(status, out, err):
         return {'kind':'refused', 'reason': first[:300]}
     if status == 13:
         return {'kind':'temporal_fail'}
+    if 'did not end after' in text:
+        return {'kind':'loop_limit_error', 'status':status, 'tail': text[-400:]}
     return {'kind':'error', 'status':status, 'tail': text[-400:]}
 
 def batch_swift(programs):
@@ -828,7 +873,7 @@ def run_batch(programs, tla_bin, keep=False):
         d.mkdir(exist_ok=True)
         (d/'prog.swift').write_text(p.tla_source())
         try:
-            r = subprocess.run([tla_bin, str(d/'prog.swift')], capture_output=True, text=True, timeout=15)
+            r = subprocess.run([tla_bin, str(d/'prog.swift')], capture_output=True, text=True, timeout=35)
             tla = parse_tla(r.returncode, r.stdout, r.stderr)
         except subprocess.TimeoutExpired:
             tla = {'kind':'timeout'}
@@ -862,6 +907,8 @@ def run_batch(programs, tla_bin, keep=False):
             res['verdict'] = 'refused'
         elif swift['kind'] == 'trap' and tla['kind'] == 'error' and tla.get('status') == 75:
             res['verdict'] = 'both_stopped_trap'
+        elif tla['kind'] == 'loop_limit_error' and swift['kind'] == 'timeout':
+            res['verdict'] = 'both_loop_error'
         else:
             res['verdict'] = 'tla_error'
         results.append(res)
@@ -879,7 +926,7 @@ def main():
         programs = [build_program(pid, pid * 104729 + 97) for pid in range(i, min(start + total, i + 25))]
         results.extend(run_batch(programs, tla_bin))
     counts = Counter(r['verdict'] for r in results)
-    failures = [r for r in results if r['verdict'] not in ('agree', 'refused', 'both_stopped_trap')]
+    failures = [r for r in results if r['verdict'] not in ('agree', 'refused', 'both_stopped_trap', 'both_loop_error')]
     for r in failures:
         print('FAIL', json.dumps(r)[:2000])
     print('SUMMARY', dict(counts))

@@ -719,6 +719,17 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("increment == box' = (IF (box.value < 2) THEN"), module)
   }
 
+  func testWhileLoopIsRefused() {
+    let source = """
+      var count: Int = 0
+      func spin() { while count >= 0 { count = 0 } }
+      """
+    XCTAssertThrowsError(try SwiftProofModule.module(source: source, moduleName: "Loop")) {
+      error in
+      XCTAssertTrue("\(error)".contains("can't prove a while loop"), "\(error)")
+    }
+  }
+
   func testEarlyReturnHelperIsSupported() throws {
     let source = """
       var count: Int = 0

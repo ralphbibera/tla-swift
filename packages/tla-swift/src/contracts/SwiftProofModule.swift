@@ -18,9 +18,40 @@ public enum SwiftProofModule {
     return try module(source: source, moduleName: file.deletingPathExtension().lastPathComponent)
   }
 
+  private static func functionHasWhile(_ statements: [SwiftSourceStatement]) -> Bool {
+    for statement in statements {
+      switch statement {
+      case .whileLoop, .repeatWhile:
+        return true
+      case .branch(_, let then, let otherwise, _, _),
+        .optionalBranch(_, _, let then, let otherwise, _, _),
+        .caseBranch(_, _, let then, let otherwise, _, _):
+        if functionHasWhile(then) || functionHasWhile(otherwise) { return true }
+      case .switchStatement(_, let cases, _, _):
+        if cases.contains(where: { functionHasWhile($0.body) }) { return true }
+      case .block(let body), .forLoop(_, _, _, _, let body, _, _),
+        .forEachLoop(_, _, let body, _, _), .tupleForEachLoop(_, _, let body, _, _),
+        .forEachCollection(_, _, let body, _, _):
+        if functionHasWhile(body) { return true }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if functionHasWhile(tryBody) || functionHasWhile(catchBody) { return true }
+      case .labeledStatement(_, let statement, _, _):
+        if functionHasWhile([statement]) { return true }
+      default:
+        break
+      }
+    }
+    return false
+  }
+
   /// Writes the proof module for Swift source text.
   public static func module(source: String, moduleName: String) throws -> String {
     let program = try SwiftSourceParser.parse(source)
+    if let loop = program.functions.first(where: { functionHasWhile($0.body) }) {
+      throw SwiftSourceError(
+        "tla-swift can't prove a while loop yet (in '\(loop.name)')", line: loop.line,
+        column: loop.column)
+    }
     guard !program.variables.isEmpty else {
       throw SwiftSourceError(
         "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
