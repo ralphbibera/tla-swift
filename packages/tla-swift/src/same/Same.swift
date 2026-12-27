@@ -285,7 +285,7 @@ public enum SameCommand {
     func expression(_ value: SwiftSourceExpr) {
       switch value {
       case .integer(let number): found.append(number)
-      case .not(let inner), .negate(let inner): expression(inner)
+      case .not(let inner), .negate(let inner), .awaitExpression(let inner): expression(inner)
       case .binary(_, let lhs, let rhs):
         expression(lhs)
         expression(rhs)
@@ -891,7 +891,7 @@ private struct SameValidator {
       guard variables.contains(name) else {
         throw CannotTell("it doesn't model the variable \(name), which is not a parameter or local")
       }
-    case .not(let value):
+    case .not(let value), .awaitExpression(let value):
       try validateExpression(value, variables: variables, program: program, stack: stack)
     case .negate(let value):
       try validateExpression(value, variables: variables, program: program, stack: stack)
@@ -1346,6 +1346,8 @@ private struct SameEvaluator {
         throw CannotTell("it doesn't model the variable \(name)")
       }
       return value
+    case .awaitExpression(let value):
+      return try evaluate(value, environment: environment, stack: stack)
     case .not(let value):
       let evaluated = try evaluate(value, environment: environment, stack: stack)
       guard case .bool(let flag) = evaluated else {

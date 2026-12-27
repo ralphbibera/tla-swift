@@ -423,8 +423,9 @@ public enum SwiftSourceCompiler {
           SwiftSourceFunction(
             name: "\(declaration.name)_\(method.name)", genericParameters: [],
             genericConstraints: [:], parameters: method.parameters, returnType: method.returnType,
-            body: replacingSelf(qualified, with: instanceName), tag: nil, isPrivate: false,
-            line: method.line, column: method.column))
+            body: replacingSelf(qualified, with: instanceName), tag: nil,
+            isPrivate: method.isAsync ? method.isPrivate : false,
+            line: method.line, column: method.column, isAsync: method.isAsync))
       }
     }
     let hasExplicitActions = parsedProgram.functions.contains {
@@ -450,19 +451,24 @@ public enum SwiftSourceCompiler {
             name: "\(variable.name)_\(method.name)", genericParameters: [],
             genericConstraints: [:], parameters: method.parameters,
             returnType: method.returnType, body: replacingSelf(qualified, with: variable.name),
-            tag: nil, isPrivate: false, line: method.line, column: method.column))
+            tag: nil, isPrivate: method.isAsync ? method.isPrivate : false,
+            line: method.line, column: method.column, isAsync: method.isAsync))
       }
     }
-    let baseProgram = SwiftSourceProgram(
+    var asyncNotes: [String] = []
+    let parsedBase = SwiftSourceProgram(
       variables: effectiveVariables, functions: effectiveFunctions,
       enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
       protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
+    let baseProgram = try SwiftSourceAsync.lower(parsedBase, notes: &asyncNotes)
+    structMap = Dictionary(uniqueKeysWithValues: baseProgram.structs.map { ($0.name, $0) })
     let referencePlan = try SwiftReferenceModel.plan(
       for: baseProgram, classes: classMap, structs: structMap)
     let program = SwiftSourceProgram(
-      variables: referencePlan?.variables ?? effectiveVariables, functions: effectiveFunctions,
-      enums: parsedProgram.enums, structs: mergedStructs, classes: mergedClasses,
-      protocols: parsedProgram.protocols, extensions: parsedProgram.extensions)
+      variables: referencePlan?.variables ?? baseProgram.variables,
+      functions: baseProgram.functions, enums: baseProgram.enums, structs: baseProgram.structs,
+      classes: baseProgram.classes, protocols: baseProgram.protocols,
+      extensions: baseProgram.extensions)
     let referenceClasses = referencePlan?.classes ?? []
     let heapVariables = referencePlan?.heapVariables ?? [:]
     let stateVariableClasses = referencePlan?.stateVariableClasses ?? [:]
@@ -658,7 +664,7 @@ public enum SwiftSourceCompiler {
       leadsToTargets.insert(target)
     }
     var skippedFunctions: [ContractSkippedFunction] = []
-    var notes: [String] = []
+    var notes: [String] = asyncNotes
     if programContainsLoggingCall(program) {
       notes.append("TLA-swift ignores print and logging calls")
     }
@@ -4939,6 +4945,10 @@ public enum SwiftSourceCompiler {
           column: column, enums: enums, structs: structs)
       }
       return .tuple(types)
+    case .awaitExpression(let value):
+      return try expressionType(
+        value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs, expected: expected)
     case .not(let value):
       let type = try expressionType(
         value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
@@ -6868,6 +6878,9 @@ public enum SwiftSourceCompiler {
       if let value = environment.locals[name] { return value }
       if let value = environment.state[name] { return value }
       throw SwiftSourceError("unknown variable '\(name)'; declare it with var or let, or fix the spelling", line: line, column: column)
+    case .awaitExpression(let value):
+      return try resolve(
+        value, in: &environment, line: line, column: column, depth: depth, expected: expected)
     case .not(let value):
       return .not(try resolve(value, in: &environment, line: line, column: column, depth: depth))
     case .negate(let value):
@@ -8531,7 +8544,8 @@ public enum SwiftSourceCompiler {
     switch expression {
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
       return false
-    case .not(let value), .negate(let value), .forceUnwrap(let value):
+    case .not(let value), .negate(let value), .forceUnwrap(let value),
+      .awaitExpression(let value):
       return containsHelperCall(value, structs: structs)
     case .binary(_, let lhs, let rhs):
       return containsHelperCall(lhs, structs: structs) || containsHelperCall(rhs, structs: structs)
@@ -9640,7 +9654,9 @@ extension SwiftSourceExpr {
     switch self {
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
       return false
-    case .not(let value), .negate(let value), .forceUnwrap(let value): return value.containsCall
+    case .not(let value), .negate(let value), .forceUnwrap(let value),
+      .awaitExpression(let value):
+      return value.containsCall
     case .binary(_, let lhs, let rhs): return lhs.containsCall || rhs.containsCall
     case .choose(let condition, let then, let otherwise):
       return condition.containsCall || then.containsCall || otherwise.containsCall

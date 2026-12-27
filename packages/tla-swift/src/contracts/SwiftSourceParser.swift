@@ -130,6 +130,7 @@ struct SwiftSourceFunction {
   let isPrivate: Bool
   let line: Int
   let column: Int
+  var isAsync: Bool = false
 }
 
 struct SwiftSourceProgram {
@@ -901,6 +902,7 @@ struct SwiftSourceParser {
         continue
       }
       var isWeak = false
+      var memberIsPrivate = false
       while true {
         if case .identifier(let modifier) = current.kind {
           if modifier == "weak" {
@@ -918,7 +920,7 @@ struct SwiftSourceParser {
         }
         let previousLine = current.line
         let previousColumn = current.column
-        _ = try skipDeclarationPrefix()
+        if try skipDeclarationPrefix() { memberIsPrivate = true }
         if current.line == previousLine && current.column == previousColumn { break }
       }
       if case .identifier(let nestedKeyword) = current.kind,
@@ -942,7 +944,8 @@ struct SwiftSourceParser {
       if keyword == "func" {
         advance()
         let (methodName, methodToken) = try expectIdentifier("method name")
-        let method = try parseClassMethod(name: methodName, nameToken: methodToken)
+        let method = try parseClassMethod(
+          name: methodName, nameToken: methodToken, isPrivate: memberIsPrivate)
         methods.append(method)
         continue
       }
@@ -1094,10 +1097,14 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseClassMethod(
-    name: String, nameToken: SwiftSourceToken
+    name: String, nameToken: SwiftSourceToken, isPrivate: Bool = false
   ) throws -> SwiftSourceFunction {
     let parameters = try parseParameterList()
-    if isKeyword("throws") { advance() }
+    var isAsync = false
+    while isKeyword("async") || isKeyword("throws") {
+      if isKeyword("async") { isAsync = true }
+      advance()
+    }
     var returnType: SwiftSourceType?
     if matchSymbol("->") {
       if isKeyword("Void") {
@@ -1109,8 +1116,8 @@ struct SwiftSourceParser {
     let body = try parseBlock()
     return SwiftSourceFunction(
       name: name, genericParameters: [], genericConstraints: [:], parameters: parameters,
-      returnType: returnType, body: body, tag: nil, isPrivate: false, line: nameToken.line,
-      column: nameToken.column)
+      returnType: returnType, body: body, tag: nil, isPrivate: isPrivate, line: nameToken.line,
+      column: nameToken.column, isAsync: isAsync)
   }
 
   private mutating func qualifyNewFunctions(from start: Int, with prefix: String) {
@@ -1461,12 +1468,11 @@ struct SwiftSourceParser {
         break
       }
     }
-    if isKeyword("async") {
-      throw error(
-        "async functions are not supported; remove async and await from this function",
-        at: current)
+    var isAsync = false
+    while isKeyword("async") || isKeyword("throws") {
+      if isKeyword("async") { isAsync = true }
+      advance()
     }
-    if isKeyword("throws") { advance() }
     var returnType: SwiftSourceType?
     if matchSymbol("->") {
       if isKeyword("Void") {
@@ -1487,7 +1493,7 @@ struct SwiftSourceParser {
       name: name, genericParameters: genericParameters.names,
       genericConstraints: genericConstraints, parameters: parameters,
       returnType: returnType, body: body, tag: functionTag, isPrivate: isPrivate,
-      line: nameToken.line, column: nameToken.column)
+      line: nameToken.line, column: nameToken.column, isAsync: isAsync)
   }
 
   private func validateTag(
@@ -1638,8 +1644,14 @@ struct SwiftSourceParser {
       let condition = try parseConditionExpression()
       return .repeatWhile(
         condition: condition, body: body, line: token.line, column: token.column)
-    case "defer", "await":
+    case "defer":
       throw error("'\(keyword)' statements are not supported", at: current)
+    case "await":
+      let token = advance()
+      let inner = try parseExpression()
+      return .bind(
+        name: "_", declaredType: nil, value: .awaitExpression(inner), line: token.line,
+        column: token.column)
     default:
       if case .symbol("[") = peek(1).kind {
         let nameToken = advance()
@@ -1880,19 +1892,33 @@ struct SwiftSourceParser {
 
   private mutating func parseLocalBinding() throws -> SwiftSourceStatement {
     advance()
-    let (name, nameToken) = try expectIdentifier("local binding name")
-    var declaredType: SwiftSourceType?
-    if matchSymbol(":") {
-      declaredType = try parseTypeAnnotation("local binding type")
+    var bindings: [SwiftSourceStatement] = []
+    while true {
+      let (name, nameToken) = try expectIdentifier("local binding name")
+      var declaredType: SwiftSourceType?
+      if matchSymbol(":") {
+        declaredType = try parseTypeAnnotation("local binding type")
+      }
+      try expectSymbol("=")
+      let value = try parseExpression()
+      bindings.append(
+        .bind(
+          name: name, declaredType: declaredType, value: value, line: nameToken.line,
+          column: nameToken.column))
+      if !matchSymbol(",") { break }
     }
-    try expectSymbol("=")
-    let value = try parseExpression()
-    if case .symbol(",") = current.kind {
-      throw error("multiple bindings in one declaration are not supported", at: current)
+    if bindings.count == 1 { return bindings[0] }
+    let first = bindings[0]
+    let line: Int
+    let column: Int
+    if case .bind(_, _, _, let l, let c) = first {
+      line = l
+      column = c
+    } else {
+      line = 1
+      column = 1
     }
-    return .bind(
-      name: name, declaredType: declaredType, value: value, line: nameToken.line,
-      column: nameToken.column)
+    return .block(bindings)
   }
 
   private mutating func parseConditionValueExpression() throws -> SwiftSourceExpr {
@@ -2000,6 +2026,19 @@ struct SwiftSourceParser {
       return .guardOptionalBind(name: name, value: value, line: keyword.line, column: keyword.column)
     }
     let condition = try parseConditionExpression()
+    if isKeyword("else") {
+      let saved = index
+      advance()
+      if matchSymbol("{"), isKeyword("throw") {
+        let thrown = try parseStatement()
+        _ = matchSymbol(";")
+        try expectSymbol("}")
+        return .branch(
+          condition: .not(condition), then: [thrown], otherwise: [], line: keyword.line,
+          column: keyword.column)
+      }
+      index = saved
+    }
     let fallback = try parseGuardReturn()
     if let fallback {
       return .branch(
@@ -2205,9 +2244,8 @@ struct SwiftSourceParser {
 
   private mutating func parseUnary() throws -> SwiftSourceExpr {
     if isKeyword("await") {
-      throw error(
-        "await expressions are not supported; call a synchronous function instead",
-        at: current)
+      advance()
+      return .awaitExpression(try parseUnary())
     }
     if isKeyword("try") {
       advance()

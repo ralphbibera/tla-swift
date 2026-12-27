@@ -709,6 +709,8 @@ private struct SameProofEngine {
         throw SameProofRefusal("it doesn't model the variable \(name)")
       }
       return value
+    case .awaitExpression(let value):
+      return try evaluate(value, environment: environment, program: program, stack: stack)
     case .not(let value):
       let evaluated = try evaluate(
         value, environment: environment, program: program, stack: stack)

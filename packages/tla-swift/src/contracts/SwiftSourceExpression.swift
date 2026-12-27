@@ -74,6 +74,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case tuple([SwiftSourceExpr])
   case record([SwiftSourceRecordField])
   case nilLiteral
+  case awaitExpression(SwiftSourceExpr)
   case modelValue(String)
   case update(SwiftSourceExpr, [String], SwiftSourceExpr)
   case mapUpdate(SwiftSourceExpr, SwiftSourceExpr, [String], SwiftSourceExpr)
@@ -128,7 +129,7 @@ extension SwiftSourceExpr {
     switch self {
     case .integer, .boolean, .string: return []
     case .variable(let name): return [name]
-    case .not(let value), .negate(let value): return value.references
+    case .not(let value), .negate(let value), .awaitExpression(let value): return value.references
     case .binary(_, let lhs, let rhs): return lhs.references.union(rhs.references)
     case .choose(let condition, let then, let otherwise):
       return condition.references.union(then.references).union(otherwise.references)
@@ -259,6 +260,8 @@ extension SwiftSourceExpr {
       return ContractExpression.tuple(elements.map { $0.contract() })
     case .record(let fields):
       return ContractExpression.record(fields.map { ($0.name, $0.value.contract()) })
+    case .awaitExpression(let value):
+      return value.contract()
     case .nilLiteral:
       preconditionFailure("Unresolved nil literal")
     case .modelValue(let name):

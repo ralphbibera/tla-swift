@@ -1,0 +1,1418 @@
+private final class AsyncCFGBuilder {
+  struct Block {
+    var statements: [SwiftSourceStatement] = []
+    var terminator: Terminator = .unreachable
+  }
+
+  enum Terminator {
+    case unreachable
+    case goto(Int)
+    case branch(SwiftSourceExpr, Int, Int)
+    case awaitStart(AwaitCall, Int)
+    case awaitResume(AwaitCall, Int)
+    case finish
+    case returnValue(SwiftSourceExpr?)
+    case throwValue(SwiftSourceExpr)
+  }
+
+  struct AwaitCall {
+    let callee: String
+    let arguments: [SwiftSourceCallArgument]
+    let resultLocal: String?
+  }
+
+  var blocks: [Block] = []
+  let localNames: Set<String>
+  let functions: [String: SwiftSourceFunction]
+  let asyncNames: Set<String>
+  let ownerPrefix: String?
+
+  init(
+    localNames: Set<String>, functions: [String: SwiftSourceFunction], asyncNames: Set<String>,
+    ownerPrefix: String?
+  ) {
+    self.localNames = localNames
+    self.functions = functions
+    self.asyncNames = asyncNames
+    self.ownerPrefix = ownerPrefix
+  }
+
+  func newBlock() -> Int {
+    blocks.append(Block())
+    return blocks.count - 1
+  }
+
+  private func resolveCallee(_ name: String) -> String? {
+    if asyncNames.contains(name) { return name }
+    if let ownerPrefix, asyncNames.contains("\(ownerPrefix)_\(name)") {
+      return "\(ownerPrefix)_\(name)"
+    }
+    return nil
+  }
+
+  private func flattened(_ statements: [SwiftSourceStatement]) -> [SwiftSourceStatement] {
+    var result: [SwiftSourceStatement] = []
+    for statement in statements {
+      if case .block(let body) = statement {
+        result.append(contentsOf: flattened(body))
+      } else {
+        result.append(statement)
+      }
+    }
+    return result
+  }
+
+  private func containsAwait(_ expression: SwiftSourceExpr) -> Bool {
+    switch expression {
+    case .awaitExpression:
+      return true
+    case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+      return false
+    case .not(let value), .negate(let value), .forceUnwrap(let value),
+      .enumTag(let value), .enumPayload(let value, _, _), .collectionCount(let value, _),
+      .collectionIsEmpty(let value, _), .arrayHead(let value), .arrayTail(let value),
+      .arrayLast(let value), .arrayDropLast(let value),
+      .dictionaryKeys(let value), .dictionaryValues(let value), .stringLength(let value),
+      .setConversion(let value, _), .dictionaryRead(let value, _):
+      return containsAwait(value)
+    case .binary(_, let lhs, let rhs), .arrayAppend(let lhs, let rhs),
+      .setInsert(let lhs, let rhs), .setRemove(let lhs, let rhs),
+      .arrayContains(let lhs, let rhs), .setContains(let lhs, let rhs),
+      .arrayConcat(let lhs, let rhs), .stringConcat(let lhs, let rhs),
+      .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
+      .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+      return containsAwait(lhs) || containsAwait(rhs)
+    case .choose(let condition, let then, let otherwise):
+      return containsAwait(condition) || containsAwait(then) || containsAwait(otherwise)
+    case .call(_, let arguments):
+      return arguments.contains { containsAwait($0.value) }
+    case .member(let base, _):
+      return containsAwait(base)
+    case .enumCaseValue(_, _, let arguments):
+      return arguments.contains { containsAwait($0.value) }
+    case .tuple(let elements):
+      return elements.contains(where: containsAwait)
+    case .record(let fields):
+      return fields.contains { containsAwait($0.value) }
+    case .update(let base, _, let value):
+      return containsAwait(base) || containsAwait(value)
+    case .mapUpdate(let base, let key, _, let value):
+      return containsAwait(base) || containsAwait(key) || containsAwait(value)
+    case .mapAdd(let base, let key, let value):
+      return containsAwait(base) || containsAwait(key) || containsAwait(value)
+    case .methodCall(let base, _, let arguments):
+      return containsAwait(base) || arguments.contains { containsAwait($0.value) }
+    case .closure(_, let body):
+      return containsAwait(body)
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return containsAwait(base) || (initial.map(containsAwait) ?? false) || containsAwait(body)
+    case .subscriptAccess(let base, let index):
+      return containsAwait(base) || containsAwait(index)
+    case .collectionLiteral(let elements), .arrayLiteral(let elements),
+      .setLiteral(let elements):
+      return elements.contains(where: containsAwait)
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains { containsAwait($0.key) || containsAwait($0.value) }
+    case .arrayInsertAt(let base, let index, let value):
+      return containsAwait(base) || containsAwait(index) || containsAwait(value)
+    case .arrayRemoveAt(let base, let index):
+      return containsAwait(base) || containsAwait(index)
+    case .arraySlice(let base, let lower, let upper, _):
+      return containsAwait(base) || containsAwait(lower) || containsAwait(upper)
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      return containsAwait(base) || containsAwait(length)
+    case .arrayUpdate(let base, let index, let value):
+      return containsAwait(base) || containsAwait(index) || containsAwait(value)
+    case .dictionaryUpdate(let base, let key, let value):
+      return containsAwait(base) || containsAwait(key) || containsAwait(value)
+    }
+  }
+
+  private func makeAwaitCall(
+    _ value: SwiftSourceExpr, resultLocal: String?, line: Int, column: Int,
+    currentFunction: String
+  ) throws -> AwaitCall {
+    guard case .awaitExpression(let inner) = value else {
+      throw SwiftSourceError("expected an await expression", line: line, column: column)
+    }
+    var calleeName: String?
+    var arguments: [SwiftSourceCallArgument] = []
+    switch inner {
+    case .call(let name, let args):
+      calleeName = name
+      arguments = args
+    case .methodCall(.variable(let base), let method, let args) where base == "self":
+      if let ownerPrefix, asyncNames.contains("\(ownerPrefix)_\(method)") {
+        calleeName = "\(ownerPrefix)_\(method)"
+      } else if asyncNames.contains(method) {
+        calleeName = method
+      }
+      arguments = args
+    default:
+      throw SwiftSourceError(
+        "await must call an async function directly; assign the expression to a local first",
+        line: line, column: column)
+    }
+    guard let calleeName else {
+      throw SwiftSourceError("await must call an async function", line: line, column: column)
+    }
+    guard let resolved = resolveCallee(calleeName) else {
+      throw SwiftSourceError(
+        "await calls '\(calleeName)', which is not an async function", line: line, column: column)
+    }
+    guard let callee = functions[resolved] else {
+      throw SwiftSourceError(
+        "async function '\(resolved)' was not found", line: line, column: column)
+    }
+    guard arguments.count <= callee.parameters.count else {
+      throw SwiftSourceError(
+        "async function '\(resolved)' takes \(callee.parameters.count) argument(s), found \(arguments.count)",
+        line: line, column: column)
+    }
+    var mapped: [SwiftSourceCallArgument] = []
+    for (index, parameter) in callee.parameters.enumerated() {
+      if index < arguments.count {
+        let argument = arguments[index]
+        if let label = parameter.label {
+          guard argument.label == label else {
+            throw SwiftSourceError(
+              "argument \(index + 1) of '\(resolved)' must have label '\(label)'", line: line,
+              column: column)
+          }
+        } else if argument.label != nil {
+          throw SwiftSourceError(
+            "argument \(index + 1) of '\(resolved)' must not have a label", line: line,
+            column: column)
+        }
+        mapped.append(argument)
+      } else if let defaultValue = parameter.defaultValue {
+        mapped.append(SwiftSourceCallArgument(label: parameter.label, value: defaultValue))
+      } else {
+        throw SwiftSourceError(
+          "async function '\(resolved)' takes \(callee.parameters.count) argument(s), found \(arguments.count)",
+          line: line, column: column)
+      }
+    }
+    return AwaitCall(callee: resolved, arguments: mapped, resultLocal: resultLocal)
+  }
+
+  func compileSequence(
+    _ statements: [SwiftSourceStatement], entry: Int, exit: Int, currentFunction: String
+  ) throws {
+    var current = entry
+    for statement in flattened(statements) {
+      switch statement {
+      case .bind(let name, let declaredType, let value, let line, let column):
+        if containsAwait(value) {
+          guard !containsAwaitExceptTopLevel(value) else {
+            throw SwiftSourceError(
+              "await inside a larger expression is not supported; bind it to a local first",
+              line: line, column: column)
+          }
+          let result = name == "_" ? nil : name
+          let call = try makeAwaitCall(
+            value, resultLocal: result, line: line, column: column,
+            currentFunction: currentFunction)
+          let wait = newBlock()
+          let rest = newBlock()
+          blocks[current].terminator = .awaitStart(call, wait)
+          blocks[wait].terminator = .awaitResume(call, rest)
+          current = rest
+        } else {
+          blocks[current].statements.append(
+            .bind(
+              name: name, declaredType: declaredType, value: value, line: line, column: column))
+        }
+      case .assign(let name, let operation, let value, let line, let column):
+        if containsAwait(value) {
+          throw SwiftSourceError(
+            "await in an assignment is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        blocks[current].statements.append(
+          .assign(name: name, operator: operation, value: value, line: line, column: column))
+      case .assignPath(let base, let path, let operation, let value, let line, let column):
+        if containsAwait(value) {
+          throw SwiftSourceError(
+            "await in an assignment is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        blocks[current].statements.append(
+          .assignPath(
+            base: base, path: path, operator: operation, value: value, line: line, column: column))
+      case .assignSubscript(let base, let index, let operation, let value, let line, let column):
+        if containsAwait(index) || containsAwait(value) {
+          throw SwiftSourceError(
+            "await in a subscript assignment is not supported", line: line, column: column)
+        }
+        blocks[current].statements.append(
+          .assignSubscript(
+            base: base, index: index, operator: operation, value: value, line: line,
+            column: column))
+      case .fieldSubscriptStatement(let base, let path, let index, let operation, let value,
+        let line, let column):
+        if containsAwait(index) || containsAwait(value) {
+          throw SwiftSourceError(
+            "await in a subscript assignment is not supported", line: line, column: column)
+        }
+        blocks[current].statements.append(
+          .fieldSubscriptStatement(
+            base: base, path: path, index: index, operator: operation, value: value, line: line,
+            column: column))
+      case .methodStatement(let base, let method, let arguments, let line, let column):
+        if arguments.contains(where: { containsAwait($0.value) }) {
+          throw SwiftSourceError(
+            "await inside a method argument is not supported; bind it to a local first",
+            line: line, column: column)
+        }
+        blocks[current].statements.append(
+          .methodStatement(
+            base: base, method: method, arguments: arguments, line: line, column: column))
+      case .fieldMethodStatement(let base, let path, let method, let arguments, let line,
+        let column):
+        if arguments.contains(where: { containsAwait($0.value) }) {
+          throw SwiftSourceError(
+            "await inside a method argument is not supported; bind it to a local first",
+            line: line, column: column)
+        }
+        blocks[current].statements.append(
+          .fieldMethodStatement(
+            base: base, path: path, method: method, arguments: arguments, line: line,
+            column: column))
+      case .call(let name, let arguments, let line, let column):
+        if arguments.contains(where: { containsAwait($0.value) }) {
+          throw SwiftSourceError(
+            "await inside a call argument is not supported; bind it to a local first",
+            line: line, column: column)
+        }
+        blocks[current].statements.append(
+          .call(name, arguments, line: line, column: column))
+      case .branch(let condition, let then, let otherwise, let line, let column):
+        if containsAwait(condition) {
+          throw SwiftSourceError(
+            "await in a condition is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let join = newBlock()
+        let thenEntry = newBlock()
+        let elseEntry = newBlock()
+        try compileSequence(
+          then, entry: thenEntry, exit: join, currentFunction: currentFunction)
+        try compileSequence(
+          otherwise, entry: elseEntry, exit: join, currentFunction: currentFunction)
+        blocks[current].terminator = .branch(condition, thenEntry, elseEntry)
+        current = join
+      case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
+        if containsAwait(value) {
+          throw SwiftSourceError(
+            "await in an optional binding is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let join = newBlock()
+        let thenEntry = newBlock()
+        let elseEntry = newBlock()
+        let bound: [SwiftSourceStatement] = [
+          .bind(
+            name: name, declaredType: nil, value: .forceUnwrap(value), line: line,
+            column: column)
+        ]
+        try compileSequence(
+          bound + then, entry: thenEntry, exit: join, currentFunction: currentFunction)
+        try compileSequence(
+          otherwise, entry: elseEntry, exit: join, currentFunction: currentFunction)
+        blocks[current].terminator = .branch(
+          .binary("!=", value, .nilLiteral), thenEntry, elseEntry)
+        current = join
+      case .guardCondition(let condition, let line, let column):
+        if containsAwait(condition) {
+          throw SwiftSourceError(
+            "await in a guard condition is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let success = newBlock()
+        let failure = newBlock()
+        blocks[failure].terminator = .finish
+        blocks[current].terminator = .branch(condition, success, failure)
+        current = success
+      case .guardOptionalBind(let name, let value, let line, let column):
+        if containsAwait(value) {
+          throw SwiftSourceError(
+            "await in a guard binding is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let success = newBlock()
+        let failure = newBlock()
+        blocks[failure].terminator = .finish
+        blocks[current].terminator = .branch(
+          .binary("!=", value, .nilLiteral), success, failure)
+        blocks[success].statements.append(
+          .bind(
+            name: name, declaredType: nil, value: .forceUnwrap(value), line: line, column: column))
+        current = success
+      case .whileLoop(let condition, let body, let line, let column):
+        if containsAwait(condition) {
+          throw SwiftSourceError(
+            "await in a loop condition is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let conditionBlock = newBlock()
+        let bodyEntry = newBlock()
+        let after = newBlock()
+        blocks[current].terminator = .goto(conditionBlock)
+        blocks[conditionBlock].terminator = .branch(condition, bodyEntry, after)
+        try compileSequence(
+          body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        current = after
+      case .repeatWhile(let condition, let body, let line, let column):
+        if containsAwait(condition) {
+          throw SwiftSourceError(
+            "await in a loop condition is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let bodyEntry = newBlock()
+        let conditionBlock = newBlock()
+        let after = newBlock()
+        blocks[current].terminator = .goto(bodyEntry)
+        try compileSequence(
+          body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        blocks[conditionBlock].terminator = .branch(condition, bodyEntry, after)
+        current = after
+      case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
+        let column):
+        if containsAwait(lower) || containsAwait(upper) {
+          throw SwiftSourceError(
+            "await in a for-loop bound is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        let conditionBlock = newBlock()
+        let bodyEntry = newBlock()
+        let incrementBlock = newBlock()
+        let after = newBlock()
+        blocks[current].statements.append(
+          .bind(name: variable, declaredType: .int, value: lower, line: line, column: column))
+        blocks[current].terminator = .goto(conditionBlock)
+        let comparison = inclusive ? "<=" : "<"
+        blocks[conditionBlock].terminator = .branch(
+          .binary(comparison, .variable(variable), upper), bodyEntry, after)
+        blocks[incrementBlock].statements.append(
+          .assign(name: variable, operator: "+=", value: .integer(1), line: line, column: column))
+        blocks[incrementBlock].terminator = .goto(conditionBlock)
+        try compileSequence(
+          body, entry: bodyEntry, exit: incrementBlock, currentFunction: currentFunction)
+        current = after
+      case .returnVoid:
+        blocks[current].terminator = .finish
+        return
+      case .returnExpression(let value, let line, let column):
+        if containsAwait(value) {
+          throw SwiftSourceError(
+            "await in a return expression is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        blocks[current].terminator = .returnValue(value)
+        return
+      case .throwStatement(let value, let line, let column):
+        if containsAwait(value) {
+          throw SwiftSourceError(
+            "await in a throw expression is not supported; bind it to a local first", line: line,
+            column: column)
+        }
+        blocks[current].terminator = .throwValue(value)
+        return
+      case .tryCatch(_, _, let line, let column):
+        throw SwiftSourceError(
+          "do/catch around an await is not supported; keep the throwing call in its own async function",
+          line: line, column: column)
+      case .switchStatement(_, _, let line, let column):
+        throw SwiftSourceError(
+          "switch inside an async function is not supported; use if/else", line: line,
+          column: column)
+      case .caseBranch(_, _, _, _, let line, let column):
+        throw SwiftSourceError(
+          "switch inside an async function is not supported; use if/else", line: line,
+          column: column)
+      case .guardCase(_, _, let line, let column):
+        throw SwiftSourceError(
+          "guard case inside an async function is not supported", line: line, column: column)
+      case .forEachLoop(_, _, _, let line, let column),
+        .tupleForEachLoop(_, _, _, let line, let column),
+        .forEachCollection(_, _, _, let line, let column):
+        throw SwiftSourceError(
+          "collection loops inside async functions are not supported; use a while loop",
+          line: line, column: column)
+      case .breakStatement(_, let line, let column):
+        throw SwiftSourceError(
+          "break inside an async function is not supported", line: line, column: column)
+      case .continueStatement(_, let line, let column):
+        throw SwiftSourceError(
+          "continue inside an async function is not supported", line: line, column: column)
+      case .labeledStatement(_, _, let line, let column):
+        throw SwiftSourceError(
+          "labelled loops inside async functions are not supported", line: line, column: column)
+      case .block:
+        continue
+      }
+    }
+    blocks[current].terminator = .goto(exit)
+  }
+
+  private func containsAwaitExceptTopLevel(_ expression: SwiftSourceExpr) -> Bool {
+    guard case .awaitExpression(let inner) = expression else { return containsAwait(expression) }
+    return containsAwait(inner)
+  }
+}
+
+private func asyncInt(_ value: Int) -> SwiftSourceExpr {
+  .integer(SwiftSourceInteger(String(value)))
+}
+
+enum SwiftSourceAsync {
+  static func lower(
+    _ program: SwiftSourceProgram, notes: inout [String]
+  ) throws -> SwiftSourceProgram {
+    let asyncFunctions = program.functions.filter(\.isAsync)
+    guard !asyncFunctions.isEmpty else { return program }
+    let asyncNames = Set(asyncFunctions.map(\.name))
+    let functionsByName = Dictionary(
+      uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
+    func sanitize(_ name: String) -> String {
+      String(name.map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" })
+    }
+    let sortedAsync = asyncFunctions
+    var machineIndex: [String: Int] = [:]
+    for (index, function) in sortedAsync.enumerated() { machineIndex[function.name] = index }
+    var generatedStructs: [SwiftSourceStruct] = []
+    var generatedVariables: [SwiftSourceStateVariable] = []
+    var generatedFunctions: [SwiftSourceFunction] = []
+    var replacedNames = Set<String>()
+    var maxCallsNoteAdded = false
+
+    var machineEntry: [String: Int] = [:]
+    let stateTypes = try stateVariableTypes(program)
+    let structMap = Dictionary(uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
+    let enumMap = Dictionary(uniqueKeysWithValues: program.enums.map { ($0.name, $0) })
+
+    var builders: [String: AsyncCFGBuilder] = [:]
+    var localTypesByName: [String: [String: SwiftSourceType]] = [:]
+    var exitBlocks: [String: Int] = [:]
+    for function in sortedAsync {
+      let functionLocalTypes = try collectLocalTypes(
+        function: function, program: program, stateTypes: stateTypes, structMap: structMap,
+        enumMap: enumMap, functionsByName: functionsByName)
+      let localNames = Set(functionLocalTypes.keys)
+      let ownerPrefix: String? = {
+        guard let separator = function.name.firstIndex(of: "_") else { return nil }
+        let prefix = String(function.name[..<separator])
+        return program.classes.contains(where: { $0.name == prefix }) ? prefix : nil
+      }()
+      let builder = AsyncCFGBuilder(
+        localNames: localNames, functions: functionsByName, asyncNames: asyncNames,
+        ownerPrefix: ownerPrefix)
+      let exitBlock = builder.newBlock()
+      builder.blocks[exitBlock].terminator = .finish
+      let entryBlock = builder.newBlock()
+      try builder.compileSequence(
+        function.body, entry: entryBlock, exit: exitBlock, currentFunction: function.name)
+      builders[function.name] = builder
+      localTypesByName[function.name] = functionLocalTypes
+      exitBlocks[function.name] = exitBlock
+      machineEntry[function.name] = entryBlock
+    }
+    for function in sortedAsync {
+      replacedNames.insert(function.name)
+      guard let builder = builders[function.name],
+        let functionLocalTypes = localTypesByName[function.name],
+        let entryBlock = machineEntry[function.name],
+        let exitBlock = exitBlocks[function.name]
+      else { continue }
+      let localNames = Set(functionLocalTypes.keys)
+      guard let index = machineIndex[function.name] else { continue }
+      let safeName = sanitize(function.name)
+      var frameVariables: [String] = []
+      for slot in 0..<2 {
+        let frameTypeName = "AsyncFrame_\(safeName)_\(slot)"
+        let frameVarName = "asyncFrame_\(safeName)_\(slot)"
+        frameVariables.append(frameVarName)
+        var fields: [SwiftSourceRecordField] = [
+          SwiftSourceRecordField(name: "state", value: defaultValue(for: .int, program: program)),
+          SwiftSourceRecordField(name: "pc", value: defaultValue(for: .int, program: program)),
+          SwiftSourceRecordField(
+            name: "parent", value: defaultValue(for: .int, program: program)),
+          SwiftSourceRecordField(
+            name: "calleeSlot", value: defaultValue(for: .int, program: program)),
+          SwiftSourceRecordField(
+            name: "threw", value: defaultValue(for: .bool, program: program)),
+          SwiftSourceRecordField(
+            name: "ret",
+            value: defaultValue(for: function.returnType ?? .int, program: program)),
+        ]
+        var structFields: [SwiftSourceField] = [
+          SwiftSourceField(
+            name: "state", type: .int, line: function.line, column: function.column, initial: nil),
+          SwiftSourceField(
+            name: "pc", type: .int, line: function.line, column: function.column, initial: nil),
+          SwiftSourceField(
+            name: "parent", type: .int, line: function.line, column: function.column,
+            initial: nil),
+          SwiftSourceField(
+            name: "calleeSlot", type: .int, line: function.line, column: function.column,
+            initial: nil),
+          SwiftSourceField(
+            name: "threw", type: .bool, line: function.line, column: function.column,
+            initial: nil),
+          SwiftSourceField(
+            name: "ret", type: function.returnType ?? .int, line: function.line,
+            column: function.column, initial: nil),
+        ]
+        for (name, type) in functionLocalTypes.sorted(by: { $0.key < $1.key }) {
+          let fieldName = "v_\(name)"
+          fields.append(
+            SwiftSourceRecordField(
+              name: fieldName, value: defaultValue(for: type, program: program)))
+          structFields.append(
+            SwiftSourceField(
+              name: fieldName, type: type, line: function.line, column: function.column,
+              initial: nil))
+        }
+        generatedStructs.append(
+          SwiftSourceStruct(
+            name: frameTypeName, genericParameters: [], genericConstraints: [:],
+            conformances: [], fields: structFields, line: function.line,
+            column: function.column))
+        generatedVariables.append(
+          SwiftSourceStateVariable(
+            name: frameVarName, isMutable: true, declaredType: .named(frameTypeName),
+            initial: .record(fields), line: function.line, column: function.column))
+      }
+      if !function.isPrivate {
+        if !maxCallsNoteAdded {
+          notes.append(
+            "TLA-swift allows at most 2 concurrent calls of each async function; a third call waits")
+          maxCallsNoteAdded = true
+        }
+        for slot in 0..<2 {
+          let frame = frameVariables[slot]
+          var body: [SwiftSourceStatement] = [
+            .guardCondition(
+              .binary("==", field(frame, "state"), .integer(0)), line: function.line,
+              column: function.column)
+          ]
+          body.append(assignField(frame, "state", .integer(1), function))
+          body.append(assignField(frame, "pc", asyncInt(entryBlock), function))
+          body.append(assignField(frame, "parent", .integer(0), function))
+          body.append(assignField(frame, "calleeSlot", .integer(0), function))
+          body.append(assignField(frame, "threw", .boolean(false), function))
+          for parameter in function.parameters {
+            body.append(
+              assignField(
+                frame, "v_\(parameter.name)", .variable(parameter.name), function))
+          }
+          generatedFunctions.append(
+            SwiftSourceFunction(
+              name: "async_\(safeName)_start_\(slot)", genericParameters: [],
+              genericConstraints: [:], parameters: function.parameters, returnType: nil,
+              body: body, tag: nil, isPrivate: false, line: function.line,
+              column: function.column))
+        }
+      }
+      for slot in 0..<2 {
+        let frame = frameVariables[slot]
+        let parentToken = index * 2 + slot + 1
+        var actionGuards: [SwiftSourceExpr] = []
+        func emitPath(
+          _ blockIndex: Int, _ visited: Set<Int>
+        ) throws -> [SwiftSourceStatement] {
+          if visited.contains(blockIndex) {
+            throw SwiftSourceError(
+              "an async loop must contain an await in every iteration", line: function.line,
+              column: function.column)
+          }
+          var seen = visited
+          seen.insert(blockIndex)
+          let block = builder.blocks[blockIndex]
+          var statements = rewriteStatements(
+            block.statements, locals: localNames, frameVar: frame)
+          switch block.terminator {
+          case .unreachable:
+            return statements
+          case .goto(let target):
+            statements.append(contentsOf: try emitPath(target, seen))
+            return statements
+          case .branch(let condition, let thenTarget, let elseTarget):
+            statements.append(
+              .branch(
+                condition: rewriteExpression(condition, locals: localNames, frameVar: frame),
+                then: try emitPath(thenTarget, seen),
+                otherwise: try emitPath(elseTarget, seen),
+                line: function.line, column: function.column))
+            return statements
+          case .finish:
+            statements.append(
+              contentsOf: finishStatements(frame: frame, threw: false, function: function))
+            return statements
+          case .returnValue(let value):
+            if let value, function.returnType != nil {
+              statements.append(
+                assignField(
+                  frame, "ret",
+                  rewriteExpression(value, locals: localNames, frameVar: frame), function))
+            }
+            statements.append(
+              contentsOf: finishStatements(frame: frame, threw: false, function: function))
+            return statements
+          case .throwValue:
+            statements.append(
+              contentsOf: finishStatements(frame: frame, threw: true, function: function))
+            return statements
+          case .awaitStart(let call, let waitBlock):
+            guard machineEntry[call.callee] != nil, let calleeEntry = machineEntry[call.callee]
+            else {
+              throw SwiftSourceError(
+                "async call '\(call.callee)' could not be resolved", line: function.line,
+                column: function.column)
+            }
+            let calleeSlot = slot
+            let safeCallee = sanitize(call.callee)
+            let calleeFrame = "asyncFrame_\(safeCallee)_\(calleeSlot)"
+            actionGuards.append(
+              .binary("==", field(calleeFrame, "state"), .integer(0)))
+            statements.append(assignField(calleeFrame, "state", .integer(1), function))
+            statements.append(
+              assignField(calleeFrame, "pc", asyncInt(calleeEntry), function))
+            statements.append(
+              assignField(calleeFrame, "parent", asyncInt(parentToken), function))
+            statements.append(assignField(calleeFrame, "calleeSlot", .integer(0), function))
+            statements.append(assignField(calleeFrame, "threw", .boolean(false), function))
+            if let calleeFunction = functionsByName[call.callee] {
+              for (parameter, argument) in zip(calleeFunction.parameters, call.arguments) {
+                statements.append(
+                  assignField(
+                    calleeFrame, "v_\(parameter.name)",
+                    rewriteExpression(argument.value, locals: localNames, frameVar: frame),
+                    function))
+              }
+            }
+            statements.append(assignField(frame, "calleeSlot", asyncInt(calleeSlot), function))
+            statements.append(assignField(frame, "pc", asyncInt(waitBlock), function))
+            return statements
+          case .awaitResume:
+            throw SwiftSourceError(
+              "internal async resume block reached as synchronous code", line: function.line,
+              column: function.column)
+          }
+        }
+        var entryBody = try emitPath(entryBlock, [])
+        generatedFunctions.append(
+          makeAction(
+            name: "async_\(safeName)_\(slot)_entry", frame: frame, blockIndex: entryBlock,
+            extraGuards: actionGuards, body: entryBody, function: function))
+        for (blockIndex, block) in builder.blocks.enumerated() {
+          guard case .awaitResume(let call, let nextBlock) = block.terminator else { continue }
+          let calleeSlot = slot
+          let safeCallee = sanitize(call.callee)
+          let calleeFrame = "asyncFrame_\(safeCallee)_\(calleeSlot)"
+          actionGuards = []
+          var resumeBody: [SwiftSourceStatement] = []
+          if let resultLocal = call.resultLocal {
+            resumeBody.append(
+              assignField(frame, "v_\(resultLocal)", field(calleeFrame, "ret"), function))
+          }
+          resumeBody.append(assignField(calleeFrame, "state", .integer(0), function))
+          resumeBody.append(assignField(calleeFrame, "parent", .integer(0), function))
+          resumeBody.append(contentsOf: try emitPath(nextBlock, []))
+          var thrownBody: [SwiftSourceStatement] = [
+            assignField(calleeFrame, "state", .integer(0), function),
+            assignField(calleeFrame, "parent", .integer(0), function),
+          ]
+          thrownBody.append(
+            contentsOf: finishStatements(frame: frame, threw: true, function: function))
+          var body: [SwiftSourceStatement] = [
+            .branch(
+              condition: field(calleeFrame, "threw"), then: thrownBody, otherwise: resumeBody,
+              line: function.line, column: function.column)
+          ]
+          let guards: [SwiftSourceExpr] = [
+            .binary("==", field(calleeFrame, "state"), .integer(2)),
+            .binary("==", field(frame, "calleeSlot"), asyncInt(calleeSlot)),
+          ] + actionGuards
+          generatedFunctions.append(
+            makeAction(
+              name: "async_\(safeName)_\(slot)_wait_\(blockIndex)", frame: frame,
+              blockIndex: blockIndex, extraGuards: guards, body: body, function: function))
+        }
+      }
+    }
+    let remainingFunctions = program.functions.filter { !replacedNames.contains($0.name) }
+    return SwiftSourceProgram(
+      variables: program.variables + generatedVariables,
+      functions: remainingFunctions + generatedFunctions,
+      enums: program.enums, structs: program.structs + generatedStructs,
+      classes: program.classes, protocols: program.protocols, extensions: program.extensions)
+  }
+
+  private static func makeAction(
+    name: String, frame: String, blockIndex: Int, extraGuards: [SwiftSourceExpr],
+    body: [SwiftSourceStatement], function: SwiftSourceFunction
+  ) -> SwiftSourceFunction {
+    var guards: [SwiftSourceExpr] = [
+      .binary("==", field(frame, "state"), .integer(1)),
+      .binary("==", field(frame, "pc"), asyncInt(blockIndex)),
+    ]
+    guards.append(contentsOf: extraGuards)
+    let combined = guards.dropFirst().reduce(guards[0]) { .binary("&&", $0, $1) }
+    let fullBody = [SwiftSourceStatement.guardCondition(
+      combined, line: function.line, column: function.column)] + body
+    return SwiftSourceFunction(
+      name: name, genericParameters: [], genericConstraints: [:], parameters: [],
+      returnType: nil, body: fullBody, tag: nil, isPrivate: false, line: function.line,
+      column: function.column)
+  }
+
+  private static func field(_ frame: String, _ name: String) -> SwiftSourceExpr {
+    .member(.variable(frame), name)
+  }
+
+  private static func assignField(
+    _ frame: String, _ name: String, _ value: SwiftSourceExpr, _ function: SwiftSourceFunction
+  ) -> SwiftSourceStatement {
+    .assignPath(
+      base: frame, path: [name], operator: "=", value: value, line: function.line,
+      column: function.column)
+  }
+
+  private static func finishStatements(
+    frame: String, threw: Bool, function: SwiftSourceFunction
+  ) -> [SwiftSourceStatement] {
+    var result: [SwiftSourceStatement] = []
+    if threw {
+      result.append(assignField(frame, "threw", .boolean(true), function))
+    }
+    result.append(
+      .branch(
+        condition: .binary("==", field(frame, "parent"), .integer(0)),
+        then: [assignField(frame, "state", .integer(0), function)],
+        otherwise: [assignField(frame, "state", .integer(2), function)],
+        line: function.line, column: function.column))
+    return result
+  }
+
+  private static func rewriteExpression(
+    _ expression: SwiftSourceExpr, locals: Set<String>, frameVar: String
+  ) -> SwiftSourceExpr {
+    switch expression {
+    case .variable(let name):
+      if locals.contains(name) {
+        return .member(.variable(frameVar), "v_\(name)")
+      }
+      return expression
+    case .integer, .boolean, .string, .enumCase, .nilLiteral, .modelValue:
+      return expression
+    case .awaitExpression(let value):
+      return rewriteExpression(value, locals: locals, frameVar: frameVar)
+    case .not(let value):
+      return .not(rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .negate(let value):
+      return .negate(rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .binary(let operation, let lhs, let rhs):
+      return .binary(
+        operation, rewriteExpression(lhs, locals: locals, frameVar: frameVar),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+    case .choose(let condition, let then, let otherwise):
+      return .choose(
+        rewriteExpression(condition, locals: locals, frameVar: frameVar),
+        rewriteExpression(then, locals: locals, frameVar: frameVar),
+        rewriteExpression(otherwise, locals: locals, frameVar: frameVar))
+    case .call(let name, let arguments):
+      return .call(
+        name,
+        arguments.map {
+          SwiftSourceCallArgument(
+            label: $0.label,
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        })
+    case .member(let base, let field):
+      return .member(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), field)
+    case .enumCaseValue(let enumName, let caseName, let arguments):
+      return .enumCaseValue(
+        enumName, caseName,
+        arguments.map {
+          SwiftSourceCallArgument(
+            label: $0.label,
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        })
+    case .enumTag(let base):
+      return .enumTag(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .enumPayload(let base, let caseName, let field):
+      return .enumPayload(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), caseName, field)
+    case .tuple(let elements):
+      return .tuple(elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+    case .record(let fields):
+      return .record(
+        fields.map {
+          SwiftSourceRecordField(
+            name: $0.name,
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        })
+    case .update(let base, let path, let value):
+      return .update(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), path,
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .mapUpdate(let base, let key, let path, let value):
+      return .mapUpdate(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(key, locals: locals, frameVar: frameVar), path,
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .mapAdd(let base, let key, let value):
+      return .mapAdd(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(key, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .methodCall(let base, let method, let arguments):
+      return .methodCall(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), method,
+        arguments.map {
+          SwiftSourceCallArgument(
+            label: $0.label,
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        })
+    case .closure(let parameters, let body):
+      return .closure(
+        parameters: parameters,
+        body: rewriteExpression(
+          body, locals: locals.subtracting(parameters), frameVar: frameVar))
+    case .collectionClosure(let operation, let base, let initial, let kind, let parameters,
+      let body):
+      return .collectionClosure(
+        operation: operation,
+        base: rewriteExpression(base, locals: locals, frameVar: frameVar),
+        initial: initial.map { rewriteExpression($0, locals: locals, frameVar: frameVar) },
+        kind: kind, parameters: parameters,
+        body: rewriteExpression(
+          body, locals: locals.subtracting(parameters), frameVar: frameVar))
+    case .subscriptAccess(let base, let index):
+      return .subscriptAccess(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(index, locals: locals, frameVar: frameVar))
+    case .dictionaryRead(let base, let key):
+      return .dictionaryRead(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(key, locals: locals, frameVar: frameVar))
+    case .forceUnwrap(let value):
+      return .forceUnwrap(rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .collectionLiteral(let elements):
+      return .collectionLiteral(
+        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+    case .dictionaryLiteral(let entries):
+      return .dictionaryLiteral(
+        entries.map {
+          SwiftSourceDictionaryEntry(
+            key: rewriteExpression($0.key, locals: locals, frameVar: frameVar),
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        })
+    case .arrayLiteral(let elements):
+      return .arrayLiteral(
+        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+    case .setLiteral(let elements):
+      return .setLiteral(
+        elements.map { rewriteExpression($0, locals: locals, frameVar: frameVar) })
+    case .dictionaryValueLiteral(let entries):
+      return .dictionaryValueLiteral(
+        entries.map {
+          SwiftSourceDictionaryEntry(
+            key: rewriteExpression($0.key, locals: locals, frameVar: frameVar),
+            value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        })
+    case .collectionCount(let base, let kind):
+      return .collectionCount(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), kind)
+    case .collectionIsEmpty(let base, let kind):
+      return .collectionIsEmpty(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), kind)
+    case .arrayAppend(let base, let value):
+      return .arrayAppend(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .arrayConcat(let base, let value):
+      return .arrayConcat(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .arrayInsertAt(let base, let index, let value):
+      return .arrayInsertAt(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(index, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .arrayRemoveAt(let base, let index):
+      return .arrayRemoveAt(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(index, locals: locals, frameVar: frameVar))
+    case .arrayHead(let base):
+      return .arrayHead(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .arrayTail(let base):
+      return .arrayTail(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .arrayLast(let base):
+      return .arrayLast(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .arrayDropLast(let base):
+      return .arrayDropLast(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .arrayUpdate(let base, let index, let value):
+      return .arrayUpdate(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(index, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .dictionaryUpdate(let base, let key, let value):
+      return .dictionaryUpdate(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(key, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .dictionaryKeys(let base):
+      return .dictionaryKeys(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .dictionaryValues(let base):
+      return .dictionaryValues(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .setInsert(let base, let value):
+      return .setInsert(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .setRemove(let base, let value):
+      return .setRemove(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .arrayContains(let base, let value):
+      return .arrayContains(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .setContains(let base, let value):
+      return .setContains(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .setConversion(let base, let kind):
+      return .setConversion(
+        rewriteExpression(base, locals: locals, frameVar: frameVar), kind)
+    case .stringLength(let base):
+      return .stringLength(rewriteExpression(base, locals: locals, frameVar: frameVar))
+    case .stringHasPrefix(let base, let value):
+      return .stringHasPrefix(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .stringHasSuffix(let base, let value):
+      return .stringHasSuffix(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .stringConcat(let base, let value):
+      return .stringConcat(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(value, locals: locals, frameVar: frameVar))
+    case .setUnion(let lhs, let rhs):
+      return .setUnion(
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+    case .setIntersection(let lhs, let rhs):
+      return .setIntersection(
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+    case .setSubtracting(let lhs, let rhs):
+      return .setSubtracting(
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+    case .setSubset(let lhs, let rhs):
+      return .setSubset(
+        rewriteExpression(lhs, locals: locals, frameVar: frameVar),
+        rewriteExpression(rhs, locals: locals, frameVar: frameVar))
+    case .arraySlice(let base, let lower, let upper, let inclusive):
+      return .arraySlice(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(lower, locals: locals, frameVar: frameVar),
+        rewriteExpression(upper, locals: locals, frameVar: frameVar), inclusive)
+    case .arrayPrefix(let base, let length):
+      return .arrayPrefix(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(length, locals: locals, frameVar: frameVar))
+    case .arraySuffix(let base, let length):
+      return .arraySuffix(
+        rewriteExpression(base, locals: locals, frameVar: frameVar),
+        rewriteExpression(length, locals: locals, frameVar: frameVar))
+    }
+  }
+
+  private static func rewriteStatements(
+    _ statements: [SwiftSourceStatement], locals: Set<String>, frameVar: String
+  ) -> [SwiftSourceStatement] {
+    statements.map { statement in
+      switch statement {
+      case .bind(let name, _, let value, let line, let column):
+        return .assignPath(
+          base: frameVar, path: ["v_\(name)"], operator: "=",
+          value: rewriteExpression(value, locals: locals, frameVar: frameVar), line: line,
+          column: column)
+      case .assign(let name, let operation, let value, let line, let column):
+        let rewritten = rewriteExpression(value, locals: locals, frameVar: frameVar)
+        if locals.contains(name) {
+          return .assignPath(
+            base: frameVar, path: ["v_\(name)"], operator: operation, value: rewritten,
+            line: line, column: column)
+        }
+        return .assign(
+          name: name, operator: operation, value: rewritten, line: line, column: column)
+      case .assignPath(let base, let path, let operation, let value, let line, let column):
+        let rewritten = rewriteExpression(value, locals: locals, frameVar: frameVar)
+        if locals.contains(base) {
+          return .assignPath(
+            base: frameVar, path: ["v_\(base)"] + path, operator: operation, value: rewritten,
+            line: line, column: column)
+        }
+        return .assignPath(
+          base: base, path: path, operator: operation, value: rewritten, line: line,
+          column: column)
+      case .methodStatement(let base, let method, let arguments, let line, let column):
+        let args = arguments.map {
+          SwiftSourceCallArgument(
+            label: $0.label, value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        }
+        if locals.contains(base) {
+          return .fieldMethodStatement(
+            base: frameVar, path: ["v_\(base)"], method: method, arguments: args, line: line,
+            column: column)
+        }
+        return .methodStatement(
+          base: base, method: method, arguments: args, line: line, column: column)
+      case .fieldMethodStatement(let base, let path, let method, let arguments, let line,
+        let column):
+        let args = arguments.map {
+          SwiftSourceCallArgument(
+            label: $0.label, value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+        }
+        if locals.contains(base) {
+          return .fieldMethodStatement(
+            base: frameVar, path: ["v_\(base)"] + path, method: method, arguments: args,
+            line: line, column: column)
+        }
+        return .fieldMethodStatement(
+          base: base, path: path, method: method, arguments: args, line: line, column: column)
+      case .call(let name, let arguments, let line, let column):
+        return .call(
+          name,
+          arguments.map {
+            SwiftSourceCallArgument(
+              label: $0.label,
+              value: rewriteExpression($0.value, locals: locals, frameVar: frameVar))
+          }, line: line, column: column)
+      case .assignSubscript(let base, let index, let operation, let value, let line, let column):
+        return .assignSubscript(
+          base: base,
+          index: rewriteExpression(index, locals: locals, frameVar: frameVar),
+          operator: operation,
+          value: rewriteExpression(value, locals: locals, frameVar: frameVar), line: line,
+          column: column)
+      case .fieldSubscriptStatement(let base, let path, let index, let operation, let value,
+        let line, let column):
+        return .fieldSubscriptStatement(
+          base: base, path: path,
+          index: rewriteExpression(index, locals: locals, frameVar: frameVar),
+          operator: operation,
+          value: rewriteExpression(value, locals: locals, frameVar: frameVar), line: line,
+          column: column)
+      default:
+        return statement
+      }
+    }
+  }
+
+  private static func collectLocalTypes(
+    function: SwiftSourceFunction, program: SwiftSourceProgram,
+    stateTypes: [String: SwiftSourceType], structMap: [String: SwiftSourceStruct],
+    enumMap: [String: SwiftSourceEnum], functionsByName: [String: SwiftSourceFunction]
+  ) throws -> [String: SwiftSourceType] {
+    var types: [String: SwiftSourceType] = [:]
+    for parameter in function.parameters { types[parameter.name] = parameter.type }
+    func infer(_ expression: SwiftSourceExpr, locals: [String: SwiftSourceType]) throws
+      -> SwiftSourceType?
+    {
+      try inferType(
+        expression, locals: locals, stateTypes: stateTypes, structMap: structMap,
+        enumMap: enumMap, functionsByName: functionsByName, program: program)
+    }
+    func visit(_ statements: [SwiftSourceStatement]) throws {
+      for statement in statements {
+        switch statement {
+        case .bind(let name, let declaredType, let value, let line, let column):
+          if name == "_" { continue }
+          if let declaredType {
+            types[name] = declaredType
+          } else if let inferred = try infer(value, locals: types) {
+            types[name] = inferred
+          } else {
+            throw SwiftSourceError(
+              "TLA-swift can't infer the type of local '\(name)' in async function '\(function.name)'",
+              line: line, column: column)
+          }
+        case .branch(let condition, let then, let otherwise, _, _):
+          _ = try infer(condition, locals: types)
+          try visit(then)
+          try visit(otherwise)
+        case .optionalBranch(let name, let value, let then, let otherwise, _, _):
+          _ = try infer(value, locals: types)
+          if let valueType = try infer(value, locals: types), case .optional(let inner) = valueType {
+            types[name] = inner
+          }
+          try visit(then)
+          try visit(otherwise)
+        case .guardCondition(let condition, _, _):
+          _ = try infer(condition, locals: types)
+        case .guardOptionalBind(let name, let value, _, _):
+          if let valueType = try infer(value, locals: types), case .optional(let inner) = valueType {
+            types[name] = inner
+          }
+        case .whileLoop(let condition, let body, _, _):
+          _ = try infer(condition, locals: types)
+          try visit(body)
+        case .repeatWhile(let condition, let body, _, _):
+          _ = try infer(condition, locals: types)
+          try visit(body)
+        case .forLoop(let variable, let lower, let upper, _, let body, _, _):
+          _ = try infer(lower, locals: types)
+          _ = try infer(upper, locals: types)
+          types[variable] = .int
+          try visit(body)
+        case .forEachLoop(let variable, let collection, let body, _, _):
+          if let collectionType = try infer(collection, locals: types) {
+            switch collectionType {
+            case .array(let element), .set(let element):
+              types[variable] = element
+            default:
+              break
+            }
+          }
+          try visit(body)
+        case .block(let body):
+          try visit(body)
+        case .returnExpression(let value, _, _):
+          _ = try infer(value, locals: types)
+        case .throwStatement(let value, _, _):
+          _ = try infer(value, locals: types)
+        case .assign(_, _, let value, _, _):
+          _ = try infer(value, locals: types)
+        case .assignPath(_, _, _, let value, _, _):
+          _ = try infer(value, locals: types)
+        case .methodStatement(_, _, let arguments, _, _):
+          for argument in arguments { _ = try infer(argument.value, locals: types) }
+        case .fieldMethodStatement(_, _, _, let arguments, _, _):
+          for argument in arguments { _ = try infer(argument.value, locals: types) }
+        case .call(_, let arguments, _, _):
+          for argument in arguments { _ = try infer(argument.value, locals: types) }
+        case .tryCatch(let tryBody, let catchBody, _, _):
+          try visit(tryBody)
+          try visit(catchBody)
+        case .switchStatement(let value, let cases, _, _):
+          _ = try infer(value, locals: types)
+          for item in cases { try visit(item.body) }
+        default:
+          break
+        }
+      }
+    }
+    try visit(function.body)
+    return types
+  }
+
+  private static func stateVariableTypes(_ program: SwiftSourceProgram) throws -> [String: SwiftSourceType] {
+    var types: [String: SwiftSourceType] = [:]
+    let structMap = Dictionary(uniqueKeysWithValues: program.structs.map { ($0.name, $0) })
+    let enumMap = Dictionary(uniqueKeysWithValues: program.enums.map { ($0.name, $0) })
+    let functions = Dictionary(uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
+    for variable in program.variables {
+      if let declaredType = variable.declaredType {
+        types[variable.name] = declaredType
+      } else if let initial = variable.initial,
+        let inferred = try inferType(
+          initial, locals: [:], stateTypes: types, structMap: structMap, enumMap: enumMap,
+          functionsByName: functions, program: program)
+      {
+        types[variable.name] = inferred
+      }
+    }
+    return types
+  }
+
+  private static func memberType(
+    _ baseType: SwiftSourceType, field: String, structMap: [String: SwiftSourceStruct],
+    enumMap: [String: SwiftSourceEnum]
+  ) -> SwiftSourceType? {
+    var type = baseType
+    if case .optional(let inner) = type { type = inner }
+    switch type {
+    case .named(let typeName):
+      if let declaration = structMap[typeName] {
+        if let fieldType = declaration.fields.first(where: { $0.name == field })?.type {
+          return fieldType
+        }
+      }
+      if let declaration = enumMap[typeName] {
+        if field == "rawValue" { return declaration.rawType }
+        if let property = declaration.cases.first(where: { $0 == field }) {
+          return .named(typeName)
+        }
+      }
+      return nil
+    case .array(let element):
+      if field == "count" || field == "isEmpty" { return field == "count" ? .int : .bool }
+      if field == "first" || field == "last" { return .optional(element) }
+      return nil
+    case .set:
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      return nil
+    case .dictionary(let key, let value):
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      if field == "keys" { return .set(key) }
+      if field == "values" { return .set(value) }
+      return nil
+    case .string:
+      if field == "count" { return .int }
+      if field == "isEmpty" { return .bool }
+      return nil
+    default:
+      return nil
+    }
+  }
+
+  private static func inferType(
+    _ expression: SwiftSourceExpr, locals: [String: SwiftSourceType],
+    stateTypes: [String: SwiftSourceType], structMap: [String: SwiftSourceStruct],
+    enumMap: [String: SwiftSourceEnum], functionsByName: [String: SwiftSourceFunction],
+    program: SwiftSourceProgram
+  ) throws -> SwiftSourceType? {
+    switch expression {
+    case .integer:
+      return .int
+    case .boolean:
+      return .bool
+    case .string:
+      return .string
+    case .nilLiteral:
+      return nil
+    case .modelValue:
+      return nil
+    case .variable(let name):
+      return locals[name] ?? stateTypes[name]
+    case .awaitExpression(let value):
+      return try inferType(
+        value, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program)
+    case .not:
+      return .bool
+    case .negate:
+      return .int
+    case .binary(let operation, let lhs, let rhs):
+      if ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains(operation) { return .bool }
+      if operation == "??" {
+        if let left = try inferType(
+          lhs, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+          functionsByName: functionsByName, program: program),
+          case .optional(let inner) = left
+        {
+          return inner
+        }
+        return try inferType(
+          rhs, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+          functionsByName: functionsByName, program: program)
+      }
+      return .int
+    case .choose(_, let then, let otherwise):
+      return try inferType(
+        then, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program)
+        ?? inferType(
+          otherwise, locals: locals, stateTypes: stateTypes, structMap: structMap,
+          enumMap: enumMap, functionsByName: functionsByName, program: program)
+    case .call(let name, _):
+      if let function = functionsByName[name] { return function.returnType }
+      if program.structs.contains(where: { $0.name == name })
+        || program.classes.contains(where: { $0.name == name })
+      {
+        return .named(name)
+      }
+      if enumMap["Set"] != nil { return nil }
+      return nil
+    case .methodCall(let base, let method, _):
+      let baseType = try inferType(
+        base, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program)
+      if let baseType, let result = memberType(
+        baseType, field: method, structMap: structMap, enumMap: enumMap)
+      { return result }
+      return nil
+    case .member(let base, let field):
+      guard let baseType = try inferType(
+        base, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program)
+      else { return nil }
+      return memberType(baseType, field: field, structMap: structMap, enumMap: enumMap)
+    case .enumCase(let enumName, let caseName):
+      if let enumName { return .named(enumName) }
+      if let match = enumMap.first(where: { $0.value.cases.contains(caseName) }) {
+        return .named(match.key)
+      }
+      return nil
+    case .enumCaseValue(let enumName, _, _):
+      if let enumName { return .named(enumName) }
+      return nil
+    case .forceUnwrap(let value):
+      if let type = try inferType(
+        value, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program),
+        case .optional(let inner) = type
+      { return inner }
+      return nil
+    case .arrayLiteral(let elements), .collectionLiteral(let elements):
+      if let first = elements.first, let type = try inferType(
+        first, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program)
+      { return .array(type) }
+      return nil
+    case .setLiteral(let elements):
+      if let first = elements.first, let type = try inferType(
+        first, locals: locals, stateTypes: stateTypes, structMap: structMap, enumMap: enumMap,
+        functionsByName: functionsByName, program: program)
+      { return .set(type) }
+      return nil
+    default:
+      return nil
+    }
+  }
+
+  private static func defaultValue(
+    for type: SwiftSourceType, program: SwiftSourceProgram
+  ) -> SwiftSourceExpr {
+    switch type {
+    case .int: return .integer(0)
+    case .bool: return .boolean(false)
+    case .string: return .string("")
+    case .optional: return .nilLiteral
+    case .array, .set: return .arrayLiteral([])
+    case .dictionary: return .dictionaryValueLiteral([])
+    case .tuple(let elements):
+      return .tuple(elements.map { defaultValue(for: $0, program: program) })
+    case .named(let name):
+      if let declaration = program.structs.first(where: { $0.name == name }) {
+        return .record(
+          declaration.fields.map {
+            SwiftSourceRecordField(
+              name: $0.name, value: defaultValue(for: $0.type, program: program))
+          })
+      }
+      if let declaration = program.enums.first(where: { $0.name == name }),
+        let first = declaration.cases.first
+      {
+        if declaration.associated[first] == nil {
+          return .enumCase(name, first)
+        }
+        return .enumCaseValue(name, first, [])
+      }
+      return .modelValue("Null")
+    default:
+      return .modelValue("Null")
+    }
+  }
+}

@@ -498,7 +498,41 @@ That trace proves the fixed model can complete both deposits. Remove `neverTwo` 
 
 ## Check the async code itself
 
-The Swift translator has no `async` support and no service mode that finishes interleaved requests, so this model splits the deposit by hand. Nothing else in the translator checks a function's `await` points.
+TLA-swift runs an `async` function as a series of steps: code between `await` points is one atomic step, and every `await` lets another call run. It allows at most 2 concurrent calls of each async function. Here `buy` reads the balance, suspends at `await charge()`, and then writes the balance, so two calls can both pass the check before either writes:
+
+```swift
+// AsyncDeposit.swift
+var balance: Int = 1
+var paid: Int = 0
+
+private func charge() async {}
+
+func buy() async {
+  if balance >= 1 {
+    await charge()
+    balance -= 1
+    paid += 1
+  }
+}
+
+/// @always
+func nonNegative() -> Bool { return balance >= 0 }
+```
+
+Run the model:
+
+```shell
+.build/debug/tla AsyncDeposit.swift
+```
+
+The run fails:
+
+```text
+Error: Invariant nonNegative is violated.
+Error: The behavior up to this point is:
+```
+
+The check finds the lost update: both calls pass `balance >= 1`, both resume after `charge`, and the second write makes `balance` negative. Keeping the read, check, and write between one pair of awaits does not let another call interrupt them; use an actor when the state must stay isolated across `await` boundaries.
 
 ## Next step
 

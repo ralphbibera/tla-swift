@@ -679,7 +679,8 @@ extension SwiftProofModule {
     switch expression {
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
       return false
-    case .not(let value), .negate(let value), .forceUnwrap(let value):
+    case .not(let value), .negate(let value), .forceUnwrap(let value),
+      .awaitExpression(let value):
       return expressionUsesIntArithmetic(value)
     case .binary(let operation, let lhs, let rhs):
       if ["+", "-", "*"].contains(operation) { return true }
