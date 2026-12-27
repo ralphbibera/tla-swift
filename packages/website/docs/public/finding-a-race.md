@@ -500,7 +500,7 @@ That trace proves the fixed model can complete both deposits. Remove `neverTwo` 
 
 TLA-swift runs an `async` function as a series of steps: code between `await` points is one atomic step, and every `await` lets another call run. A loop whose path skips every `await` stays one atomic step on its own and counts against the 10,000-turn loop limit. It checks at most 2 concurrent calls of each async function.
 
-An actor serializes access to its fields inside one such step, but an `await` still suspends the call and lets another call enter the actor. Create `AsyncBank.swift`:
+Collection `for` loops over arrays, sets, dictionaries, `enumerated()` and `indices` are copied once before the loop; set and dictionary orders are explored in full. An actor serializes access to its fields inside one such step, but an `await` still suspends the call and lets another call enter the actor. Create `AsyncBank.swift`:
 
 ```swift
 // AsyncBank.swift

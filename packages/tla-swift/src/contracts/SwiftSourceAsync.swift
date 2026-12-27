@@ -12,6 +12,7 @@ private final class AsyncCFGBuilder {
     case awaitResume(AwaitCall, Int)
     case suspend(Int)
     case suspendResume(Int)
+    case step(Int)
     case asyncLetStart(AwaitCall, Int, Int)
     case taskStart(AwaitCall, Int, Int)
     case asyncLetWait(AwaitCall, Int, String, String?, Int)
@@ -250,6 +251,14 @@ private final class AsyncCFGBuilder {
   ) throws {
     var current = entry
     for statement in flattened(statements) {
+      if case .call(let name, let arguments, _, _) = statement,
+        name == "__tlaSwiftStep", arguments.isEmpty
+      {
+        let next = newBlock()
+        blocks[current].terminator = .step(next)
+        current = next
+        continue
+      }
       switch statement {
       case .bind(let name, let declaredType, let value, let line, let column):
         if case .awaitExpression(.call(let callee, _)) = value,
@@ -421,11 +430,6 @@ private final class AsyncCFGBuilder {
           throw SwiftSourceError(
             "await in a loop condition is not supported; bind it to a local first", line: line,
             column: column)
-        }
-        if !statementsContainAwait(body) {
-          blocks[current].statements.append(
-            .whileLoop(condition: condition, body: body, line: line, column: column))
-          continue
         }
         let conditionBlock = newBlock()
         let bodyEntry = newBlock()
@@ -863,6 +867,14 @@ enum SwiftSourceAsync {
           case .suspend(let resumeBlock):
             statements.append(assignField(frame, "pc", asyncInt(resumeBlock), function))
             statements.append(resetRunningStatement(function))
+            return statements
+          case .step(let nextBlock):
+            loopContinuationBlocks.insert(nextBlock)
+            statements.append(assignField(frame, "pc", asyncInt(nextBlock), function))
+            statements.append(
+              .assign(
+                name: "TlaSwiftRunning", operator: "=", value: asyncInt(parentToken),
+                line: function.line, column: function.column))
             return statements
           case .suspendResume(let nextBlock):
             statements.append(contentsOf: try emitPath(nextBlock, seen))
@@ -2057,7 +2069,8 @@ enum SwiftSourceAsync {
     case .bool: return .boolean(false)
     case .string: return .string("")
     case .optional: return .nilLiteral
-    case .array, .set: return .arrayLiteral([])
+    case .array: return .arrayLiteral([])
+    case .set: return .setLiteral([])
     case .dictionary: return .dictionaryValueLiteral([])
     case .tuple(let elements):
       return .tuple(elements.map { defaultValue(for: $0, program: program) })

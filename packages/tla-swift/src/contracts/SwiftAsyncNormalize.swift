@@ -119,12 +119,170 @@ private final class Rewriter {
   var asyncLets = Set<String>()
   var awaitedLets = Set<String>()
   var ownerPrefix: String? = nil
+  var localTypes: [String: SwiftSourceType] = [:]
+  var loopCounter = 0
+
+  private func fresh(_ base: String) -> String {
+    loopCounter += 1
+    return "__\(base)\(loopCounter)"
+  }
+
+  private func enumName(forCase caseName: String) -> String? {
+    for declaration in program.enums where declaration.cases.contains(caseName) {
+      return declaration.name
+    }
+    return nil
+  }
+
+  private func enumFieldName(_ enumName: String, _ caseName: String, _ index: Int) -> String {
+    guard let declaration = program.enums.first(where: { $0.name == enumName }),
+      let values = declaration.associated[caseName], index < values.count
+    else { return "value\(index)" }
+    return values[index].label ?? "value\(index)"
+  }
+
+  private func typeOf(_ expression: SwiftSourceExpr) -> SwiftSourceType? {
+    switch expression {
+    case .integer:
+      return .int
+    case .boolean:
+      return .bool
+    case .string:
+      return .string
+    case .variable(let name):
+      return localTypes[name] ?? program.variables.first(where: { $0.name == name })?.declaredType
+    case .not, .binary:
+      if case .binary(let op, _, _) = expression,
+        !["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"].contains(op)
+      {
+        return .bool
+      }
+      return .int
+    case .negate:
+      return .int
+    case .arrayLiteral(let elements), .collectionLiteral(let elements):
+      if let first = elements.first, let type = typeOf(first) { return .array(type) }
+      return .array(.int)
+    case .setLiteral(let elements):
+      if let first = elements.first, let type = typeOf(first) { return .set(type) }
+      return .set(.int)
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      let key = entries.first.flatMap { typeOf($0.key) } ?? .int
+      let value = entries.first.flatMap { typeOf($0.value) } ?? .int
+      return .dictionary(key, value)
+    case .choose(_, let then, _):
+      return typeOf(then)
+    case .forceUnwrap(let value):
+      if case .optional(let inner)? = typeOf(value) { return inner }
+      return typeOf(value)
+    case .enumCase(let enumName, _), .enumCaseValue(let enumName, _, _):
+      if let enumName { return .named(enumName) }
+      return nil
+    case .call(let name, _):
+      if let function = program.functions.first(where: { $0.name == name }) {
+        return function.returnType
+      }
+      if program.structs.contains(where: { $0.name == name })
+        || program.classes.contains(where: { $0.name == name })
+      {
+        return .named(name)
+      }
+      return nil
+    case .methodCall(let base, let method, _):
+      guard let baseType = typeOf(base) else { return nil }
+      switch baseType {
+      case .array(let element):
+        if method == "count" { return .int }
+        if method == "isEmpty" { return .bool }
+        if method == "first" || method == "last" { return .optional(element) }
+        if method == "enumerated" { return .array(.tuple([.int, element])) }
+        return nil
+      case .set:
+        if method == "count" { return .int }
+        if method == "isEmpty" { return .bool }
+        return nil
+      case .dictionary(let key, let value):
+        if method == "keys" { return .set(key) }
+        if method == "values" { return .set(value) }
+        if method == "count" { return .int }
+        if method == "isEmpty" { return .bool }
+        return nil
+      case .string:
+        if method == "count" { return .int }
+        return nil
+      case .named(let className):
+        if let declaration = program.classes.first(where: { $0.name == className }),
+          let candidate = declaration.methods.first(where: { $0.name == method })
+        {
+          return candidate.returnType
+        }
+        return nil
+      default:
+        return nil
+      }
+    case .member(let base, let field):
+      guard let baseType = typeOf(base) else { return nil }
+      switch baseType {
+      case .array:
+        if field == "count" { return .int }
+        if field == "isEmpty" { return .bool }
+        return nil
+      case .set:
+        if field == "count" { return .int }
+        if field == "isEmpty" { return .bool }
+        return nil
+      case .dictionary:
+        if field == "count" { return .int }
+        if field == "isEmpty" { return .bool }
+        return nil
+      case .string:
+        if field == "count" { return .int }
+        return nil
+      case .optional(let inner):
+        return typeOf(.member(.variable("_"), field)) ?? {
+          _ = inner
+          return nil
+        }()
+      case .named(let typeName):
+        if let declaration = program.structs.first(where: { $0.name == typeName }) {
+          return declaration.fields.first(where: { $0.name == field })?.type
+        }
+        return nil
+      default:
+        return nil
+      }
+    case .subscriptAccess(let base, _):
+      if case .array(let element)? = typeOf(base) { return element }
+      return nil
+    case .dictionaryRead(let base, _):
+      if case .dictionary(_, let value)? = typeOf(base) { return value }
+      return nil
+    case .tuple(let elements):
+      return .tuple(elements.compactMap { typeOf($0) })
+    default:
+      return nil
+    }
+  }
+
+  private func collectionKind(_ expression: SwiftSourceExpr) -> SwiftSourceCollectionKind? {
+    guard let type = typeOf(expression) else { return nil }
+    switch type {
+    case .array: return .array
+    case .set: return .set
+    case .dictionary: return .dictionary
+    default: return nil
+    }
+  }
 
   var ensuresExpression: SwiftSourceExpr?
   var requiresExpression: SwiftSourceExpr?
 
   init(program: SwiftSourceProgram, function: SwiftSourceFunction) {
     self.program = program
+    for parameter in function.parameters { localTypes[parameter.name] = parameter.type }
+    for variable in program.variables {
+      if let type = variable.declaredType { localTypes[variable.name] = type }
+    }
     guard let tag = function.tag, tag.name == "ensures" || tag.name == "requires" else {
       return
     }
@@ -380,6 +538,13 @@ private final class Rewriter {
       }
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(value, line: line, column: column, prefix: &prefix)
+      if name != "_" {
+        if let declaredType {
+          localTypes[name] = declaredType
+        } else if let inferred = typeOf(simple) {
+          localTypes[name] = inferred
+        }
+      }
       if name == "_" {
         switch simple {
         case .call(let callee, let args):
@@ -565,19 +730,30 @@ private final class Rewriter {
     case .forEachLoop(let variable, let collection, let body, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(collection, line: line, column: column, prefix: &prefix)
-      return prefix + [
-        .forEachLoop(
-          variable: variable, collection: simple, body: normalizeStatements(body), line: line,
-          column: column)
-      ]
+      guard let rewritten = rewriteForEach(
+        variable: variable, collection: simple, body: body, line: line, column: column,
+        label: nil)
+      else {
+        return prefix + [
+          .forEachLoop(
+            variable: variable, collection: simple, body: normalizeStatements(body), line: line,
+            column: column)
+        ]
+      }
+      return prefix + rewritten
     case .tupleForEachLoop(let names, let collection, let body, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(collection, line: line, column: column, prefix: &prefix)
-      return prefix + [
-        .tupleForEachLoop(
-          names: names, collection: simple, body: normalizeStatements(body), line: line,
-          column: column)
-      ]
+      guard let rewritten = rewriteTupleForEach(
+        names: names, collection: simple, body: body, line: line, column: column, label: nil)
+      else {
+        return prefix + [
+          .tupleForEachLoop(
+            names: names, collection: simple, body: normalizeStatements(body), line: line,
+            column: column)
+        ]
+      }
+      return prefix + rewritten
     case .forEachCollection(let base, let parameters, let body, let line, let column):
       return [
         .forEachCollection(
@@ -627,10 +803,244 @@ private final class Rewriter {
     case .block(let body):
       return [.block(normalizeStatements(body))]
     case .labeledStatement(let label, let content, let line, let column):
+      switch content {
+      case .forEachLoop(let variable, let collection, let body, let innerLine, let innerColumn):
+        var prefix: [SwiftSourceStatement] = []
+        let simple = lower(collection, line: innerLine, column: innerColumn, prefix: &prefix)
+        if let rewritten = rewriteForEach(
+          variable: variable, collection: simple, body: body, line: innerLine,
+          column: innerColumn, label: label)
+        {
+          return prefix + rewritten
+        }
+      case .tupleForEachLoop(let names, let collection, let body, let innerLine, let innerColumn):
+        var prefix: [SwiftSourceStatement] = []
+        let simple = lower(collection, line: innerLine, column: innerColumn, prefix: &prefix)
+        if let rewritten = rewriteTupleForEach(
+          names: names, collection: simple, body: body, line: innerLine,
+          column: innerColumn, label: label)
+        {
+          return prefix + rewritten
+        }
+      default:
+        break
+      }
+      let normalized = normalizeStatements([content])
+      if normalized.count == 1, case .whileLoop = normalized[0] {
+        return [.labeledStatement(label: label, statement: normalized[0], line: line, column: column)]
+      }
+      if normalized.count == 1, case .repeatWhile = normalized[0] {
+        return [.labeledStatement(label: label, statement: normalized[0], line: line, column: column)]
+      }
+      if normalized.count == 1, case .forLoop = normalized[0] {
+        return [.labeledStatement(label: label, statement: normalized[0], line: line, column: column)]
+      }
       return [.labeledStatement(label: label, statement: content, line: line, column: column)]
     case .returnVoid, .breakStatement, .continueStatement:
       return [statement]
     }
+  }
+
+  private func stepMarker(_ line: Int, _ column: Int) -> SwiftSourceStatement {
+    .call("__tlaSwiftStep", [], line: line, column: column)
+  }
+
+  private func wrapLabeled(
+    _ label: String?, _ statement: SwiftSourceStatement, line: Int, column: Int
+  ) -> SwiftSourceStatement {
+    guard let label else { return statement }
+    return .labeledStatement(label: label, statement: statement, line: line, column: column)
+  }
+
+  private func rewriteForEach(
+    variable: String, collection: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int,
+    column: Int, label: String?
+  ) -> [SwiftSourceStatement]? {
+    if case .member(let base, "indices") = collection {
+      guard case .array(let element)? = typeOf(base) else { return nil }
+      let array = fresh("indices")
+      let index = fresh("idx")
+      let read = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
+      localTypes[array] = .array(element)
+      localTypes[index] = .int
+      localTypes[variable] = .int
+      let inner = normalizeStatements(body)
+      let loopBody: [SwiftSourceStatement] = [
+        .bind(name: variable, declaredType: .int, value: .variable(index), line: line, column: column),
+        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+        stepMarker(line, column),
+      ] + inner
+      _ = read
+      let loop = SwiftSourceStatement.whileLoop(
+        condition: .binary("<", .variable(index), .member(.variable(array), "count")),
+        body: loopBody, line: line, column: column)
+      return [
+        .bind(name: array, declaredType: .array(element), value: base, line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
+        stepMarker(line, column),
+        wrapLabeled(label, loop, line: line, column: column),
+      ]
+    }
+    guard let type = typeOf(collection) else { return nil }
+    switch type {
+    case .array(let element):
+      let array = fresh("arr")
+      let index = fresh("idx")
+      let read = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
+      localTypes[array] = .array(element)
+      localTypes[index] = .int
+      localTypes[variable] = element
+      let inner = normalizeStatements(body)
+      let loopBody: [SwiftSourceStatement] = [
+        .bind(name: variable, declaredType: element, value: read, line: line, column: column),
+        stepMarker(line, column),
+        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+      ] + inner
+      let loop = SwiftSourceStatement.whileLoop(
+        condition: .binary("<", .variable(index), .member(.variable(array), "count")),
+        body: loopBody, line: line, column: column)
+      return [
+        .bind(name: array, declaredType: .array(element), value: collection, line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
+        stepMarker(line, column),
+        wrapLabeled(label, loop, line: line, column: column),
+      ]
+    case .set(let element):
+      let array = fresh("set")
+      let index = fresh("idx")
+      let sequence = SwiftSourceExpr.collectionClosure(
+        operation: .map, base: collection, initial: nil, kind: .set,
+        parameters: ["__setElement"], body: .variable("__setElement"))
+      let read = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
+      localTypes[array] = .array(element)
+      localTypes[index] = .int
+      localTypes[variable] = element
+      let inner = normalizeStatements(body)
+      let loopBody: [SwiftSourceStatement] = [
+        .bind(name: variable, declaredType: element, value: read, line: line, column: column),
+        stepMarker(line, column),
+        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+      ] + inner
+      let loop = SwiftSourceStatement.whileLoop(
+        condition: .binary("<", .variable(index), .member(.variable(array), "count")),
+        body: loopBody, line: line, column: column)
+      return [
+        .bind(
+          name: array, declaredType: .array(element), value: sequence, line: line, column: column),
+        .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
+        stepMarker(line, column),
+        wrapLabeled(label, loop, line: line, column: column),
+      ]
+    case .dictionary(let keyType, let valueType):
+      let dictionary = fresh("dict")
+      let array = fresh("keys")
+      let index = fresh("idx")
+      let keys = SwiftSourceExpr.collectionClosure(
+        operation: .map, base: .member(.variable(dictionary), "keys"), initial: nil, kind: .set,
+        parameters: ["__dictKey"], body: .variable("__dictKey"))
+      let keyRead = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
+      let valueRead = SwiftSourceExpr.forceUnwrap(SwiftSourceExpr.dictionaryRead(.variable(dictionary), keyRead))
+      localTypes[dictionary] = .dictionary(keyType, valueType)
+      localTypes[array] = .array(keyType)
+      localTypes[index] = .int
+      localTypes[variable] = .tuple([keyType, valueType])
+      let inner = normalizeStatements(body)
+      let loopBody: [SwiftSourceStatement] = [
+        .bind(
+          name: variable, declaredType: .tuple([keyType, valueType]),
+          value: .tuple([keyRead, valueRead]), line: line, column: column),
+        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+        stepMarker(line, column),
+      ] + inner
+      let loop = SwiftSourceStatement.whileLoop(
+        condition: .binary("<", .variable(index), .member(.variable(array), "count")),
+        body: loopBody, line: line, column: column)
+      return [
+        .bind(
+          name: dictionary, declaredType: .dictionary(keyType, valueType), value: collection,
+          line: line, column: column),
+        .bind(name: array, declaredType: .array(keyType), value: keys, line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
+        stepMarker(line, column),
+        wrapLabeled(label, loop, line: line, column: column),
+      ]
+    default:
+      return nil
+    }
+  }
+
+  private func rewriteTupleForEach(
+    names: [String], collection: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int,
+    column: Int, label: String?
+  ) -> [SwiftSourceStatement]? {
+    if case .methodCall(let base, "enumerated", let arguments) = collection, arguments.isEmpty {
+      guard case .array(let element)? = typeOf(base), names.count == 2 else { return nil }
+      let array = fresh("arr")
+      let index = fresh("idx")
+      let read = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
+      localTypes[array] = .array(element)
+      localTypes[index] = .int
+      localTypes[names[0]] = .int
+      localTypes[names[1]] = element
+      let inner = normalizeStatements(body)
+      let loopBody: [SwiftSourceStatement] = [
+        .bind(name: names[0], declaredType: .int, value: .variable(index), line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: names[1], declaredType: element, value: read, line: line, column: column),
+        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+        stepMarker(line, column),
+      ] + inner
+      let loop = SwiftSourceStatement.whileLoop(
+        condition: .binary("<", .variable(index), .member(.variable(array), "count")),
+        body: loopBody, line: line, column: column)
+      return [
+        .bind(name: array, declaredType: .array(element), value: base, line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
+        stepMarker(line, column),
+        wrapLabeled(label, loop, line: line, column: column),
+      ]
+    }
+    if case .dictionary(let keyType, let valueType) = typeOf(collection), names.count == 2 {
+      let dictionary = fresh("dict")
+      let array = fresh("keys")
+      let index = fresh("idx")
+      let keys = SwiftSourceExpr.collectionClosure(
+        operation: .map, base: .member(.variable(dictionary), "keys"), initial: nil, kind: .set,
+        parameters: ["__dictKey"], body: .variable("__dictKey"))
+      let keyRead = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
+      let valueRead = SwiftSourceExpr.forceUnwrap(SwiftSourceExpr.dictionaryRead(.variable(dictionary), keyRead))
+      localTypes[dictionary] = .dictionary(keyType, valueType)
+      localTypes[array] = .array(keyType)
+      localTypes[index] = .int
+      localTypes[names[0]] = keyType
+      localTypes[names[1]] = valueType
+      let inner = normalizeStatements(body)
+      let loopBody: [SwiftSourceStatement] = [
+        .bind(name: names[0], declaredType: keyType, value: keyRead, line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: names[1], declaredType: valueType, value: valueRead, line: line, column: column),
+        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+        stepMarker(line, column),
+      ] + inner
+      let loop = SwiftSourceStatement.whileLoop(
+        condition: .binary("<", .variable(index), .member(.variable(array), "count")),
+        body: loopBody, line: line, column: column)
+      return [
+        .bind(
+          name: dictionary, declaredType: .dictionary(keyType, valueType), value: collection,
+          line: line, column: column),
+        .bind(name: array, declaredType: .array(keyType), value: keys, line: line, column: column),
+        stepMarker(line, column),
+        .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
+        stepMarker(line, column),
+        wrapLabeled(label, loop, line: line, column: column),
+      ]
+    }
+    return nil
   }
 
   private func lower(

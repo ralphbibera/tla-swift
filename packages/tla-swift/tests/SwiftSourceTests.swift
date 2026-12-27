@@ -3474,6 +3474,60 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(raceTranscript.contains("Invariant ok is violated."), raceTranscript)
   }
 
+  func testAsyncCollectionLoopsCopyTheirInputAndIterate() throws {
+    let source = """
+      var total: Int = 0
+      var done: Bool = false
+      func go() async {
+        if done { return }
+        done = true
+        let a: [Int] = [1, 2, 3]
+        for x in a {
+          total = total + x
+          await Task.yield()
+        }
+        let d: [Int: Int] = [1: 10, 2: 20]
+        for (k, v) in d {
+          total = total + k + v
+        }
+        for (i, x) in a.enumerated() {
+          total = total + i * x
+        }
+        for i in a.indices {
+          total = total + i
+        }
+      }
+      /// @always
+      func ok() -> Bool { return total <= 50 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "CollectionLoop")
+    XCTAssertEqual(status, 0, transcript)
+    let wrongBound = source.replacingOccurrences(of: "return total <= 50", with: "return total <= 49")
+    let (_, wrongStatus, wrongTranscript, _) = try check(wrongBound, module: "CollectionLoopBad")
+    XCTAssertEqual(wrongStatus, 12, wrongTranscript)
+  }
+
+  func testAsyncSetLoopExploresEveryOrder() throws {
+    let source = """
+      var out: Int = 0
+      var done: Bool = false
+      func go() async {
+        if done { return }
+        done = true
+        let s: Set<Int> = [1, 2, 3]
+        for x in s {
+          out = out * 10 + x
+          await Task.yield()
+        }
+      }
+      /// @always
+      func ok() -> Bool { return out != 123 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "SetLoopOrder")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant ok is violated."), transcript)
+  }
+
   func testAsyncUnsupportedConcurrencyFormsExplainRefusal() throws {
     let cases: [(String, String)] = [
       ("func go() async { await withTaskGroup(of: Void.self) { group in } }", "withTaskGroup is not supported"),

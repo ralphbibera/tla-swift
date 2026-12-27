@@ -5352,7 +5352,13 @@ public enum SwiftSourceCompiler {
           column: column)
       }
       return .function(parameterTypes, resultType)
-    case .collectionClosure:
+    case .collectionClosure(_, let base, _, let kind, _, _):
+      if kind == .set {
+        let baseType = try expressionType(
+          base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        if case .set(let element) = baseType { return .array(element) }
+      }
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
     case .update(let base, let path, let value):
@@ -5414,6 +5420,46 @@ public enum SwiftSourceCompiler {
       return try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
+    case .arrayLiteral(let elements):
+      if elements.isEmpty, let expected, case .array = expected { return expected }
+      if let first = elements.first {
+        let elementType = try expressionType(
+          first, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        return .array(elementType)
+      }
+      return .array(.int)
+    case .setLiteral(let elements):
+      if elements.isEmpty, let expected, case .set = expected { return expected }
+      if let first = elements.first {
+        let elementType = try expressionType(
+          first, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        return .set(elementType)
+      }
+      return .set(.int)
+    case .dictionaryValueLiteral(let entries):
+      if entries.isEmpty, let expected, case .dictionary = expected { return expected }
+      if let first = entries.first {
+        let keyType = try expressionType(
+          first.key, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs)
+        let valueType = try expressionType(
+          first.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+          line: line, column: column, enums: enums, structs: structs)
+        return .dictionary(keyType, valueType)
+      }
+      return .dictionary(.int, .int)
+    case .collectionCount(let base, _):
+      _ = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      return .int
+    case .collectionIsEmpty(let base, _):
+      _ = try expressionType(
+        base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      return .bool
     case .record, .modelValue, .mapUpdate, .mapAdd, .arrayLiteral, .setLiteral,
       .dictionaryValueLiteral, .collectionCount, .collectionIsEmpty, .arrayAppend,
       .arrayInsertAt, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate,
@@ -7177,8 +7223,11 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError(
         "escaping closures are not supported; pass a closure directly to map, filter, reduce, contains(where:), allSatisfy, first(where:) or sorted(by:)",
         line: line, column: column)
-    case .collectionClosure:
-      return expression
+    case .collectionClosure(let operation, let base, let initial, let kind, let parameters, let body):
+      return .collectionClosure(
+        operation: operation,
+        base: try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        initial: initial, kind: kind, parameters: parameters, body: body)
     case .dictionaryValues(let base):
       return .dictionaryValues(
         try resolve(base, in: &environment, line: line, column: column, depth: depth))
