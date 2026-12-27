@@ -2705,6 +2705,46 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(methodStatus, 0, methodTranscript)
   }
 
+  func testBreakAndContinueInLoop() throws {
+    let source = """
+      var total: Int = 0
+      func step() {
+        if total >= 2 { return }
+        for i in 0..<5 {
+          if i == 3 { break }
+          if i == 1 { continue }
+          total += 1
+        }
+      }
+      /// @always
+      func bounded() -> Bool { return total <= 2 && (total == 0 || total == 2) }
+      """
+    let (_, status, transcript, _) = try check(source, module: "BreakContinue")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
+  func testLabeledLoopBreakAndContinue() throws {
+    let source = """
+      var total: Int = 0
+      func step() {
+        if total >= 2 { return }
+        outer: for i in 0..<4 {
+          for j in 0..<4 {
+            if i == 1 && j == 1 { break outer }
+            if i == 0 && j == 1 { continue outer }
+            total += 1
+          }
+        }
+      }
+      /// @always
+      func bounded() -> Bool { return total <= 2 && (total == 0 || total == 2) }
+      """
+    let (_, status, transcript, _) = try check(source, module: "LabeledLoops")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("2 distinct states found"), transcript)
+  }
+
   func testValueHelperWithLoopAndEarlyReturn() throws {
     let source = """
       final class Leaderboard {

@@ -781,8 +781,10 @@ extension SwiftProofModule {
     case .tryCatch(let tryBody, let catchBody, _, _):
       return tryBody.contains(where: statementUsesIntArithmetic)
         || catchBody.contains(where: statementUsesIntArithmetic)
-    case .returnVoid:
+    case .returnVoid, .breakStatement, .continueStatement:
       return false
+    case .labeledStatement(_, let statement, _, _):
+      return statementUsesIntArithmetic(statement)
     case .call(_, let arguments, _, _):
       return arguments.contains { expressionUsesIntArithmetic($0.value) }
     }

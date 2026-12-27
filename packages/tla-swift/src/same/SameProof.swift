@@ -537,6 +537,10 @@ private struct SameProofEngine {
           sort: value.sort, value: value.value, trap: SameTerm.disjunction([traps, value.trap]))
       case .returnVoid:
         throw SameProofRefusal("it doesn't model a function that returns Void")
+      case .breakStatement, .continueStatement:
+        throw SameProofRefusal("it doesn't model break or continue statements in a proof yet")
+      case .labeledStatement:
+        throw SameProofRefusal("it doesn't model labeled loops in a proof yet")
       case .block:
         throw SameProofRefusal("it doesn't model nested blocks in a proof yet")
       case .guardCondition, .guardOptionalBind:

@@ -64,6 +64,7 @@ enum SwiftLoopSource {
   case stride(
     from: SwiftSourceExpr, to: SwiftSourceExpr, through: Bool, by: SwiftSourceExpr)
   case array(collection: SwiftSourceExpr, elementType: SwiftSourceType)
+  case set(collection: SwiftSourceExpr, elementType: SwiftSourceType)
   case arrayReverse(collection: SwiftSourceExpr, elementType: SwiftSourceType)
   case arrayIndices(collection: SwiftSourceExpr)
 }

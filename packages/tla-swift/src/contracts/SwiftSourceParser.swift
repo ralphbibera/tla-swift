@@ -195,6 +195,10 @@ indirect enum SwiftSourceStatement {
   case tryCatch(tryBody: [SwiftSourceStatement], catchBody: [SwiftSourceStatement], line: Int, column: Int)
   case returnVoid(line: Int, column: Int)
   case returnExpression(SwiftSourceExpr, line: Int, column: Int)
+  case breakStatement(label: String?, line: Int, column: Int)
+  case continueStatement(label: String?, line: Int, column: Int)
+  case labeledStatement(
+    label: String, statement: SwiftSourceStatement, line: Int, column: Int)
   case call(String, [SwiftSourceCallArgument], line: Int, column: Int)
 }
 
@@ -1433,6 +1437,15 @@ struct SwiftSourceParser {
     guard case .identifier(let keyword) = current.kind else {
       throw error("unsupported statement \(current.kind.description)", at: current)
     }
+    if case .symbol(":") = peek(1).kind, case .identifier(let innerKeyword) = peek(2).kind,
+      innerKeyword == "for" || innerKeyword == "while" || innerKeyword == "repeat"
+    {
+      let labelToken = advance()
+      advance()
+      let statement = try parseStatement()
+      return .labeledStatement(
+        label: keyword, statement: statement, line: labelToken.line, column: labelToken.column)
+    }
     switch keyword {
     case "let":
       return try parseLocalBinding()
@@ -1486,7 +1499,23 @@ struct SwiftSourceParser {
           "try? is not supported; handle the error with do/catch instead", at: current)
       }
       return try parseStatement()
-    case "repeat", "defer", "break", "continue", "await":
+    case "break":
+      let token = advance()
+      var label: String?
+      if case .identifier(let name) = current.kind, !Self.keywords.contains(name) {
+        label = name
+        advance()
+      }
+      return .breakStatement(label: label, line: token.line, column: token.column)
+    case "continue":
+      let token = advance()
+      var label: String?
+      if case .identifier(let name) = current.kind, !Self.keywords.contains(name) {
+        label = name
+        advance()
+      }
+      return .continueStatement(label: label, line: token.line, column: token.column)
+    case "repeat", "defer", "await":
       throw error("'\(keyword)' statements are not supported", at: current)
     default:
       if case .symbol("[") = peek(1).kind {

@@ -443,8 +443,10 @@ public enum SameCommand {
         case .whileLoop(let condition, let body, _, _):
           expression(condition)
           statements(body)
-        case .returnVoid:
+        case .returnVoid, .breakStatement, .continueStatement:
           break
+        case .labeledStatement(_, let statement, _, _):
+          statements([statement])
         case .returnExpression(let value, _, _):
           expression(value)
         case .call(_, let arguments, _, _):
@@ -846,8 +848,11 @@ private struct SameValidator {
       case .whileLoop(let condition, let body, _, _):
         try validateExpression(condition, variables: variables, program: program, stack: stack)
         try validateStatements(body, variables: variables, program: program, stack: stack)
-      case .returnVoid:
+      case .returnVoid, .breakStatement, .continueStatement:
         break
+      case .labeledStatement(_, let statement, _, _):
+        try validateStatements(
+          [statement], variables: variables, program: program, stack: stack)
       case .returnExpression(let value, _, _):
         try validateExpression(value, variables: variables, program: program, stack: stack)
       case .call(let name, let arguments, _, _):
@@ -1145,6 +1150,10 @@ private struct SameEvaluator {
         throw CannotTell("it doesn't model forEach")
       case .returnVoid:
         return .void
+      case .breakStatement, .continueStatement:
+        throw CannotTell("it doesn't model break or continue statements")
+      case .labeledStatement(_, let statement, _, _):
+        return try execute([statement], environment: &environment, stack: stack)
       case .returnExpression(let value, _, _):
         return try evaluate(value, environment: environment, stack: stack)
       case .forLoop(

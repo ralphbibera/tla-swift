@@ -127,7 +127,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func arrayRemoving(at index: Self) -> Self {
     let references = references.union(index.references)
-    let valid = "((\(index.text) >= 0) /\\ (\(index.text) < Len(\(text)))"
+    let valid = "((\(index.text) >= 0) /\\ (\(index.text) < Len(\(text))))"
     let body =
       "[TlaSwiftRemoveIndex \\in 1..(Len(\(text)) - 1) |-> IF TlaSwiftRemoveIndex <= \(index.text) THEN \(text)[TlaSwiftRemoveIndex] ELSE \(text)[TlaSwiftRemoveIndex + 1]]"
     let failure = "\(text)[(\(index.text) + 1)]"

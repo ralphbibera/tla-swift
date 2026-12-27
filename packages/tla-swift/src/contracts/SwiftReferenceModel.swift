@@ -480,8 +480,10 @@ enum SwiftReferenceModel {
         if containsClassConstruction(body, classes: classes) { return true }
       case .throwStatement(let value, _, _), .returnExpression(let value, _, _):
         if containsClassConstruction(value, classes: classes) { return true }
-      case .returnVoid:
+      case .returnVoid, .breakStatement, .continueStatement:
         break
+      case .labeledStatement(_, let statement, _, _):
+        if containsClassConstruction([statement], classes: classes) { return true }
       }
     }
     return false

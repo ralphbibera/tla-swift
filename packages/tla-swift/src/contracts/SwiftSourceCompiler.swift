@@ -2097,6 +2097,20 @@ public enum SwiftSourceCompiler {
       nextIndex = .binary("+", .variable(indexParameter), resolvedBy)
       bodyEnvironment.locals[variable] = .variable(indexParameter)
       bodyEnvironment.localTypes[variable] = .int
+    case .set(let collection, let elementType):
+      let resolvedCollection = try resolve(
+        collection, in: &bodyEnvironment, line: line, column: column,
+        expected: .set(elementType))
+      let sequence = SwiftSourceExpr.collectionClosure(
+        operation: .map, base: resolvedCollection, initial: nil, kind: .set,
+        parameters: ["swiftSetElement"], body: .variable("swiftSetElement"))
+      initialIndex = .integer(1)
+      termination = .binary(
+        ">", .variable(indexParameter), .collectionCount(sequence, .array))
+      nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      bodyEnvironment.locals[variable] = .subscriptAccess(
+        sequence, .variable(indexParameter))
+      bodyEnvironment.localTypes[variable] = elementType
     case .array(let collection, let elementType), .arrayReverse(
       let collection, let elementType):
       let resolvedCollection = try resolve(
@@ -2184,7 +2198,7 @@ public enum SwiftSourceCompiler {
       let exitValue = environment.locals[exitName]
     {
       environment.locals[exitName] = .choose(
-        .binary("==", exitValue, .integer(3)), exitValue, .integer(0))
+        .binary(">=", exitValue, .integer(3)), exitValue, .integer(0))
     }
   }
 
@@ -3134,6 +3148,51 @@ public enum SwiftSourceCompiler {
             let resolved = try resolve(
               argument, in: &environment, line: line, column: column, expected: elementType)
             updated = .arrayAppend(selected, resolved)
+          case "remove":
+            guard arguments.count == 1,
+              let indexArgument = arguments.first(where: { $0.label == "at" }) ?? arguments.first
+            else {
+              throw SwiftSourceError(
+                "method 'remove' takes an 'at' index", line: line, column: column)
+            }
+            let indexType = try expressionType(
+              indexArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: .int)
+            guard indexType == .int else {
+              throw SwiftSourceError(
+                "remove index must be Int, found \(indexType.name)", line: line, column: column)
+            }
+            let resolvedIndex = try resolve(
+              indexArgument.value, in: &environment, line: line, column: column, expected: .int)
+            updated = .arrayRemoveAt(selected, resolvedIndex)
+          case "insert":
+            guard arguments.count == 2,
+              let atArgument = arguments.first(where: { $0.label == "at" }),
+              let valueArgument =
+                arguments.first(where: { $0.label == nil })
+                ?? arguments.first(where: { $0.label != "at" })
+            else {
+              throw SwiftSourceError(
+                "method 'insert' takes a value and an 'at' index", line: line, column: column)
+            }
+            let valueType = try expressionType(
+              valueArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: elementType)
+            guard isAssignable(valueType, to: elementType) else {
+              throw SwiftSourceError(
+                "argument for 'insert' has type \(valueType.name), expected \(elementType.name)",
+                line: line, column: column)
+            }
+            let resolvedValue = try resolve(
+              valueArgument.value, in: &environment, line: line, column: column,
+              expected: elementType)
+            let resolvedIndex = try resolve(
+              atArgument.value, in: &environment, line: line, column: column, expected: .int)
+            updated = .arrayInsertAt(selected, resolvedIndex, resolvedValue)
           case "removeFirst":
             guard arguments.isEmpty else {
               throw SwiftSourceError(
@@ -3466,15 +3525,22 @@ public enum SwiftSourceCompiler {
           collection, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
           helpers: environment.helpers, line: line, column: column, enums: environment.enums,
           structs: environment.structs)
-        guard case .array(let elementType) = collectionType else {
+        switch collectionType {
+        case .array(let elementType):
+          try compileRecursiveLoop(
+            body: body, variable: variable, source: .array(
+              collection: collection, elementType: elementType),
+            environment: &environment, depth: depth, line: line, column: column)
+        case .set(let elementType):
+          try compileRecursiveLoop(
+            body: body, variable: variable, source: .set(
+              collection: collection, elementType: elementType),
+            environment: &environment, depth: depth, line: line, column: column)
+        default:
           throw SwiftSourceError(
-            "for-in loop requires an array, found \(collectionType.name)", line: line,
+            "for-in loop requires an array or set, found \(collectionType.name)", line: line,
             column: column)
         }
-        try compileRecursiveLoop(
-          body: body, variable: variable, source: .array(
-            collection: collection, elementType: elementType),
-          environment: &environment, depth: depth, line: line, column: column)
       case .forEachCollection(
         let base, let parameters, let body, let line, let column):
         sawStatement = true
@@ -3586,7 +3652,8 @@ public enum SwiftSourceCompiler {
           throw SwiftSourceError(
             "duplicate local binding '\(variable)'", line: line, column: column)
         }
-        if let lowerValue = try? constantInt(lower, line: line, column: column),
+        if environment.controlFlowExit == nil,
+          let lowerValue = try? constantInt(lower, line: line, column: column),
           let upperValue = try? constantInt(upper, line: line, column: column)
         {
           let end = inclusive ? upperValue : upperValue - 1
@@ -3668,6 +3735,13 @@ public enum SwiftSourceCompiler {
       case .returnExpression(_, let line, let column):
         throw SwiftSourceError(
           "return values are only supported in helper functions", line: line, column: column)
+      case .breakStatement, .continueStatement:
+        throw SwiftSourceError(
+          "break and continue are only supported inside a loop", line: 0, column: 0)
+      case .labeledStatement(_, let statement, _, _):
+        try compileStatements(
+          [statement], environment: &environment, allowGuards: allowGuards, guards: &guards,
+          depth: depth)
       case .call(let name, let arguments, let line, let column):
         sawStatement = true
         if ["print", "debugPrint", "NSLog", "os_log"].contains(name) { continue }
@@ -4146,6 +4220,22 @@ public enum SwiftSourceCompiler {
           guard arguments.isEmpty else {
             throw SwiftSourceError(
               "method '\(method)' takes no arguments", line: line, column: column)
+          }
+          return elementType
+        case "remove":
+          guard arguments.count == 1,
+            let indexArgument = arguments.first(where: { $0.label == "at" }) ?? arguments.first
+          else {
+            throw SwiftSourceError(
+              "method 'remove' takes an 'at' index", line: line, column: column)
+          }
+          let indexType = try expressionType(
+            indexArgument.value, stateTypes: stateTypes, localTypes: localTypes,
+            helpers: helpers, line: line, column: column, enums: enums, structs: structs,
+            expected: .int)
+          guard indexType == .int else {
+            throw SwiftSourceError(
+              "remove index must be Int, found \(indexType.name)", line: line, column: column)
           }
           return elementType
         case "popLast":
@@ -6585,6 +6675,46 @@ public enum SwiftSourceCompiler {
             arguments[0].value, in: &environment, line: line, column: column, depth: depth,
             expected: elementType)
           return .arrayContains(resolvedBase, argument)
+        case "remove":
+          guard arguments.count == 1,
+            let indexArgument = arguments.first(where: { $0.label == "at" }) ?? arguments.first
+          else {
+            throw SwiftSourceError(
+              "method 'remove' takes an 'at' index", line: line, column: column)
+          }
+          let resolvedIndex = try resolve(
+            indexArgument.value, in: &environment, line: line, column: column, depth: depth,
+            expected: .int)
+          let old: SwiftSourceExpr
+          let stateName: String
+          let fieldName: String?
+          let record: SwiftSourceExpr
+          if case .variable(let name) = base,
+            environment.mutableVariables.contains(name),
+            let value = environment.state[name]
+          {
+            old = value
+            stateName = name
+            fieldName = nil
+            record = value
+          } else if case .member(.variable(let name), let field) = base,
+            let value = environment.state[name]
+          {
+            old = .member(value, field)
+            stateName = name
+            fieldName = field
+            record = value
+          } else {
+            throw SwiftSourceError(
+              "method 'remove' requires a mutable state array", line: line, column: column)
+          }
+          if let fieldName {
+            environment.state[stateName] = .update(
+              record, [fieldName], .arrayRemoveAt(old, resolvedIndex))
+          } else {
+            environment.state[stateName] = .arrayRemoveAt(old, resolvedIndex)
+          }
+          return .subscriptAccess(old, .binary("+", resolvedIndex, .integer(1)))
         case "removeFirst", "removeLast", "popLast":
           guard arguments.isEmpty else {
             throw SwiftSourceError(
