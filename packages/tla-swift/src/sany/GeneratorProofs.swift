@@ -64,7 +64,9 @@ private func generateFacts(
       if let items = getSelectorItems(reference), isGeneralId(items) {
         let node = generateSelector(generation, reference, expectedArity: 0, isFact: true)
         if case .symbol(.thmOrAssumpDef) = node {
-          fatalError("Expected a fact")
+          generation.addError(
+            messageLocation(getLocation(generation.file!, reference)), "Expected a fact")
+          continue
         }
         result.append(factNode(node))
       } else {
@@ -333,21 +335,21 @@ private func generateStepBody(
   let bodyLocation = getSpanLocation(file, bodySpan)
   switch body.kind {
   case .have:
-    return .expr(.expr(.opAppl(try! applyBuiltin(
+    return .expr(.expr(.opAppl(applyBuiltin(
       generation, name: "$Have", operands: [.expr(generateExpression(generation, body.expression!))],
       location: bodyLocation))))
   case .caseOf:
-    return .expr(.expr(.opAppl(try! applyBuiltin(
+    return .expr(.expr(.opAppl(applyBuiltin(
       generation, name: "$Pfcase",
       operands: [.expr(generateExpression(generation, body.expression!))],
       location: bodyLocation))))
   case .witness:
-    return .expr(.expr(.opAppl(try! applyBuiltin(
+    return .expr(.expr(.opAppl(applyBuiltin(
       generation, name: "$Witness",
       operands: body.expressions.map { .expr(generateExpression(generation, $0)) },
       location: bodyLocation))))
   case .qed:
-    return .expr(.expr(.opAppl(try! applyBuiltin(
+    return .expr(.expr(.opAppl(applyBuiltin(
       generation, name: "$Qed", operands: [], location: bodyLocation))))
   case .take, .pick:
     let isPick = body.kind == .pick
@@ -359,7 +361,7 @@ private func generateStepBody(
     if !body.bounds.isEmpty {
       let bounds = generateBounds(generation, body.bounds, searchStart: bodySpan.start)
       let operands = getOperands(bounds.bounded.flatMap { $0 })
-      return .expr(.expr(.opAppl(try! applyBuiltin(
+      return .expr(.expr(.opAppl(applyBuiltin(
         generation, name: name, operands: operands, location: bodyLocation,
         binding: OpApplBinding(
           unbounded: nil, bounded: bounds.bounded, tupleOrs: bounds.tupleOrs,
@@ -373,7 +375,7 @@ private func generateStepBody(
         isAdded: true)
     }
     let operands = getOperands(unbounded)
-    return .expr(.expr(.opAppl(try! applyBuiltin(
+    return .expr(.expr(.opAppl(applyBuiltin(
       generation, name: name, operands: operands, location: bodyLocation,
       binding: OpApplBinding(unbounded: unbounded)))))
   default:
@@ -527,7 +529,7 @@ private func generateProof(
         stepBody = .assumeProve(node)
       case .expression(let expression):
         if isSuffices {
-          stepBody = .expr(.expr(.opAppl(try! applyBuiltin(
+          stepBody = .expr(.expr(.opAppl(applyBuiltin(
             generation, name: "$Suffices",
             operands: [.expr(generateExpression(generation, expression))],
             location: getSpanLocation(file, bodySpan)))))
@@ -541,7 +543,7 @@ private func generateProof(
               let resolved = try resolveName(
                 generation, name: atStep.operator,
                 location: getLocation(file, expression))
-              let nop = try applyBuiltin(
+              let nop = applyBuiltin(
                 generation, name: "$Nop", operands: [right],
                 location: getLocation(file, atStep.at))
               generated = .opAppl(

@@ -99,7 +99,10 @@ func generateSelector(
 ) -> SemanticNode {
   let file = generation.file!
   guard let items = getSelectorItems(expression) else {
-    fatalError("Expected a name, found \(expression.kind)")
+    generation.addError(
+      messageLocation(location ?? getLocation(file, expression)),
+      "Expected a name, found \(expression.kind)")
+    return .levelNode(.expr(.expr(.opAppl(createNullNode(generation)))))
   }
   let span = expressionSpan(file, expression)
   let located = locateSelectorItems(file, items, span)
@@ -146,15 +149,20 @@ private func generateSelectorExpression(
 ) -> OpApplNode {
   let node = generateSelector(generation, expression)
   guard case .levelNode(.expr(.expr(.opAppl(let application)))) = node else {
-    fatalError("Expected an expression")
+    generation.addError(
+      messageLocation(getLocation(generation.file!, expression)),
+      "Expected an expression")
+    return createNullNode(generation)
   }
   return application
 }
 
 private func checkRecursion(_ generation: ModuleGeneration, _ node: ExprNode) {
   guard case .opAppl(let application) = node else { return }
-  if let recursive = generation.functions.first(where: { $0.name == application.operator.name }) {
-    recursive.node.operator = .opDef(try! getBuiltin(generation, "$RecursiveFcnSpec"))
+  if let recursive = generation.functions.first(where: { $0.name == application.operator.name }),
+    let builtin = generation.builtinsByName["$RecursiveFcnSpec"]
+  {
+    recursive.node.operator = .opDef(builtin)
   }
 }
 
@@ -207,7 +215,7 @@ private func generateBoundApplication(
     let symbols = generateBounds(generation, bounds, searchStart: searchStart)
     let operand = generateWithParams(generation, symbols.bounded.flatMap { $0 }, body)
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: name, operands: [.expr(operand)], location: location,
         binding: OpApplBinding(
           unbounded: nil, bounded: symbols.bounded, tupleOrs: symbols.tupleOrs,
@@ -296,7 +304,8 @@ func generateOperatorArgument(
   if case .levelNode(.expr(.expr(.opAppl(let application)))) = node {
     return .expr(.opAppl(application))
   }
-  fatalError("Expected an operator argument")
+  generation.addError(messageLocation(location), "Expected an operator argument")
+  return .expr(.opAppl(createNullNode(generation)))
 }
 
 func generateArgument(
@@ -346,7 +355,8 @@ func generateArgument(
     if case .levelNode(.expr(.expr(.opAppl(let application)))) = node {
       return .expr(.opAppl(application))
     }
-    fatalError("Expected an operator argument")
+    generation.addError(messageLocation(location), "Expected an operator argument")
+    return .expr(.opAppl(createNullNode(generation)))
   }
   if argument.kind == .lambda && argument.location.range != nil && argument.operatorName == nil {
     let lambda = generateLambda(generation, argument)
@@ -390,7 +400,7 @@ private func generateJunction(
   let operands = expression.kind == .and ? expression.operands : expression.operands
   if expression.isBulleted == true {
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: expression.kind == .and ? "$ConjList" : "$DisjList",
         operands: operands.map { .expr(generateExpression(generation, $0)) },
         location: location))
@@ -403,7 +413,7 @@ private func generateJunction(
     let operandSpan = getOperandSpan(file, operand)
     let end = index == operands.count - 1 ? span.end : operandSpan.end
     left = .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: name,
         operands: [.expr(left), .expr(generateExpression(generation, operand))],
         location: getSpanLocation(file, TokenSpan(start: span.start, end: end))))
@@ -437,7 +447,7 @@ private func generateCase(
     arms.append(
       .expr(
         .opAppl(
-          try! applyBuiltin(
+          applyBuiltin(
             generation, name: "$Pair", operands: operands.map { .expr($0) },
             location: getSpanLocation(
               file,
@@ -449,12 +459,12 @@ private func generateCase(
     arms.append(
       .expr(
         .opAppl(
-          try! applyBuiltin(
+          applyBuiltin(
             generation, name: "$Pair", operands: [nil, .expr(generateExpression(generation, other))],
             location: getSpanLocation(file, TokenSpan(start: otherIndex, end: span.end))))))
   }
   return .opAppl(
-    try! applyBuiltin(generation, name: "$Case", operands: arms, location: getSpanLocation(file, span)))
+    applyBuiltin(generation, name: "$Case", operands: arms, location: getSpanLocation(file, span)))
 }
 
 func findNameOrKeyword(_ file: SourceFile, _ start: Int, _ name: String) -> Int {
@@ -471,7 +481,7 @@ private func generateExcept(
   let span = expressionSpan(file, expression)
   let location = getSpanLocation(file, span)
   var operands: [ExprOrOpArgNode] = [.expr(generateExpression(generation, expression.function!))]
-  let exceptNode = try! applyBuiltin(
+  let exceptNode = applyBuiltin(
     generation, name: "$Except", operands: operands, location: location)
   let functionSpan = expressionSpan(file, expression.function!)
   var cursor = findToken(file, functionSpan.end + 1, span.end, "EXCEPT") + 1
@@ -490,14 +500,14 @@ private func generateExcept(
       pathCursor = getMatchingIndex(file, open) + 1
       if step.args.count == 1 { return generateExpression(generation, step.args[0]) }
       return .opAppl(
-        try! applyBuiltin(
+        applyBuiltin(
           generation, name: "$Tuple",
           operands: step.args.map { .expr(generateExpression(generation, $0)) },
           location: getSpanLocation(file, expressionSpan(file, step.tupleRange))))
     }
-    let sequence = try! applyBuiltin(
+    let sequence = applyBuiltin(
       generation, name: "$Seq", operands: components.map { .expr($0) }, location: specLocation)
-    let pair = try! applyBuiltin(
+    let pair = applyBuiltin(
       generation, name: "$Pair", operands: [.expr(.opAppl(sequence))], location: specLocation)
     generation.exceptSpecStack.append(pair)
     generation.exceptStack.append(exceptNode)
@@ -533,12 +543,12 @@ private func generateRecordFields(
     pairs.append(
       .expr(
         .opAppl(
-          try! applyBuiltin(
+          applyBuiltin(
             generation, name: "$Pair",
             operands: [.expr(nameNode), .expr(generateExpression(generation, field.value))],
             location: getSpanLocation(file, TokenSpan(start: nameIndex, end: valueSpan.end))))))
   }
-  let record = try! applyBuiltin(
+  let record = applyBuiltin(
     generation, name: `operator`, operands: pairs, location: getSpanLocation(file, span))
   generation.currentModule.records.append(record)
   return .opAppl(record)
@@ -564,7 +574,7 @@ private func generateChoose(
       }
       let body = generateWithParams(generation, params, expression.body!)
       return .opAppl(
-        try! applyBuiltin(
+        applyBuiltin(
           generation, name: "$UnboundedChoose", operands: [.expr(body)], location: location,
           binding: OpApplBinding(unbounded: params)))
     }
@@ -579,7 +589,7 @@ private func generateChoose(
     }
     let body = generateWithParams(generation, params, expression.body!)
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$BoundedChoose", operands: [.expr(body)], location: location,
         binding: OpApplBinding(
           bounded: [params], tupleOrs: [pattern.kind == .tuple], ranges: [range])))
@@ -684,32 +694,32 @@ func generateExpression(
     return generateJunction(generation, expression)
   case .prime:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "'",
         operands: [.expr(generateExpression(generation, expression.expression!))], location: location))
   case .unchanged:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "UNCHANGED",
         operands: [.expr(generateExpression(generation, expression.expression!))], location: location))
   case .enabled:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "ENABLED",
         operands: [.expr(generateExpression(generation, expression.expression!))], location: location))
   case .always:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "[]",
         operands: [.expr(generateExpression(generation, expression.expression!))], location: location))
   case .eventually:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "<>",
         operands: [.expr(generateExpression(generation, expression.expression!))], location: location))
   case .ifThenElse:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$IfThenElse",
         operands: [
           .expr(generateExpression(generation, expression.condition!)),
@@ -743,7 +753,7 @@ func generateExpression(
       }
       let body = generateWithParams(generation, params, expression.body!)
       return .opAppl(
-        try! applyBuiltin(
+        applyBuiltin(
           generation, name: name, operands: [.expr(body)], location: location,
           binding: OpApplBinding(unbounded: params)))
     }
@@ -751,13 +761,13 @@ func generateExpression(
     return generateChoose(generation, expression)
   case .setEnumeration:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$SetEnumerate",
         operands: expression.elements.map { .expr(generateExpression(generation, $0)) },
         location: location))
   case .tuple:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$Tuple",
         operands: expression.elements.map { .expr(generateExpression(generation, $0)) },
         location: location))
@@ -768,7 +778,7 @@ func generateExpression(
       let bounds = generateBoundsWithRanges(generation, [bound], searchStart: span.start, ranges: [range])
       let body = generateWithParams(generation, bounds.bounded.flatMap { $0 }, expression.predicate!)
       return .opAppl(
-        try! applyBuiltin(
+        applyBuiltin(
           generation, name: "$SubsetOf", operands: [.expr(body)], location: location,
           binding: OpApplBinding(
             bounded: bounds.bounded, tupleOrs: bounds.tupleOrs, ranges: bounds.ranges)))
@@ -784,7 +794,7 @@ func generateExpression(
       searchStart: span.start, body: expression.body!, location: location)
   case .functionSet:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$SetOfFcns",
         operands: [
           .expr(generateExpression(generation, expression.domain!)),
@@ -797,7 +807,8 @@ func generateExpression(
   case .except:
     return generateExcept(generation, expression)
   case .enabledVariable:
-    fatalError("Expected an expression")
+    generation.addError(messageLocation(location), "Expected an expression")
+    return .opAppl(createNullNode(generation))
   case .exceptAt:
     guard let except = generation.exceptStack.last, let component = generation.exceptSpecStack.last else {
       generation.addError(messageLocation(location), "@ used where its meaning is not defined.")
@@ -832,19 +843,19 @@ func generateExpression(
       argument = generateExpression(generation, expression.args[0])
     } else {
       argument = .opAppl(
-        try! applyBuiltin(
+        applyBuiltin(
           generation, name: "$Tuple",
           operands: expression.args.map { .expr(generateExpression(generation, $0)) },
           location: location))
     }
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$FcnApply", operands: [.expr(functionNode), .expr(argument)],
         location: location))
   case .fieldAccess:
     let record = generateExpression(generation, expression.record!)
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$RcdSelect",
         operands: [
           .expr(record),
@@ -855,13 +866,13 @@ func generateExpression(
         ], location: location))
   case .product:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation, name: "$CartesianProd",
         operands: expression.factors.map { .expr(generateExpression(generation, $0)) },
         location: location))
   case .boxAction, .angleAction:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation,
         name: expression.kind == .boxAction ? "$SquareAct" : "$AngleAct",
         operands: [
@@ -870,7 +881,7 @@ func generateExpression(
         ], location: location))
   case .weakFairness, .strongFairness:
     return .opAppl(
-      try! applyBuiltin(
+      applyBuiltin(
         generation,
         name: expression.kind == .weakFairness ? "$WF" : "$SF",
         operands: [

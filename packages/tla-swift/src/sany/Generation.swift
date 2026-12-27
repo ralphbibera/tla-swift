@@ -369,9 +369,14 @@ func applyBuiltin(
   operands: [ExprOrOpArgNode?],
   location: SanyLocation,
   binding: OpApplBinding = OpApplBinding()
-) throws -> OpApplNode {
-  createOpAppl(
-    generation, operator: .opDef(try getBuiltin(generation, name)), operands: operands,
+) -> OpApplNode {
+  guard let builtin = generation.builtinsByName[name] else {
+    generation.addError(
+      messageLocation(location), "SANY has no builtin operator \(name)")
+    return createNullNode(generation)
+  }
+  return createOpAppl(
+    generation, operator: .opDef(builtin), operands: operands,
     location: location, binding: binding)
 }
 

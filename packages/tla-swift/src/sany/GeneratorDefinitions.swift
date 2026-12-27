@@ -208,7 +208,7 @@ func processFunction(
       generation, name: definition.name, arity: 0, location: location,
       isAdded: existing == nil)
   }
-  let node = try! applyBuiltin(
+  let node = applyBuiltin(
     generation, name: "$NonRecursiveFcnSpec", operands: [], location: location,
     binding: OpApplBinding(
       unbounded: [recursionParam], bounded: bounds.bounded, tupleOrs: bounds.tupleOrs,
