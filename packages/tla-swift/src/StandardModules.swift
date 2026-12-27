@@ -80,6 +80,7 @@ enum StandardModules {
         }
         return try run(arguments)
       } catch let error as EvaluationError where !error.isFromModule {
+        if error.isFingerprint { throw error }
         throw EvaluationError(
           Code.moduleValueJavaMethodOverride, [method, error.message])
       }
@@ -636,7 +637,7 @@ enum StandardModules {
       do {
         try arguments[0].forceForFormatting()
       } catch let error as EvaluationError {
-        throw EvaluationError(message: error.message, isFromModule: true)
+        throw error.fingerprinted().bypassingOverrideWrap()
       }
       CheckSession.current.line(arguments[0].printed)
       return .bool(true)
@@ -835,8 +836,14 @@ extension Value {
       try function.normalize()
     case .lambda(let lambda):
       for domain in lambda.domains { try domain.validateEnumerableForFormatting() }
-      let function = try lambda.convert()
-      for value in function.values { try value.forceForFormatting() }
+      if lambda.domains.allSatisfy(\.isEnumerable) {
+        do {
+          let function = try lambda.convert()
+          for value in function.values { try value.forceForFormatting() }
+        } catch let error as EvaluationError {
+          throw error.fingerprinted()
+        }
+      }
     default: break
     }
   }
