@@ -259,6 +259,11 @@ final class State {
     version += 1
   }
 
+  func assignValue(_ value: Value?, at index: Int) {
+    values[index] = value
+    version += 1
+  }
+
   subscript(variable: Symbol) -> Value? {
     variable.index < values.count ? values[variable.index] : nil
   }

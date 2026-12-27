@@ -43,10 +43,69 @@ extension Evaluator {
       .solve(first.expression, first.context, pending)
   }
 
+  private func fastNextProgram(for expression: Expression) -> FastNextProgram? {
+    switch expression.fastNext {
+    case .program(let program):
+      return program
+    case .unsupported:
+      return nil
+    case .unchecked:
+      if let program = FastNextCompiler.compile(expression) {
+        expression.fastNext = .program(program)
+        return program
+      }
+      expression.fastNext = .unsupported
+      return nil
+    }
+  }
+
+  private func fastSuccessors(of state: State, _ expression: Expression) throws -> [State]? {
+    guard coverage == nil, !isTracing, let program = fastNextProgram(for: expression) else {
+      return nil
+    }
+    do {
+      return try NextRunner().run(program, state, state.values.count)
+    } catch {
+      return nil
+    }
+  }
+
+  private func slowSuccessors(of state: State, _ action: Action) throws -> [State] {
+    var result: [State] = []
+    try Solver(self, .next, state, State(count: state.values.count), { state in
+      result.append(state)
+      return true
+    }).solve(action.expression, action.context, nil)
+    return result
+  }
+
   func forEachSuccessor(
     of state: State, _ action: Action, generator: SuccessorGenerator? = nil,
     _ body: @escaping (State) throws -> Bool
   ) throws {
+    if generator == nil, action.context == nil {
+      if let fast = try fastSuccessors(of: state, action.expression) {
+        if session.verifyFastPath {
+          let slow = try slowSuccessors(of: state, action)
+          let same = fast.count == slow.count && zip(fast, slow).allSatisfy { left, right in
+            zip(left.values, right.values).allSatisfy { left, right in
+              left?.printed == right?.printed
+            }
+          }
+          if !same {
+            fatalError("Fast successor path differs for \(action.expression.location)")
+          }
+          for successor in slow {
+            if try !body(successor) { return }
+          }
+          return
+        }
+        for successor in fast {
+          if try !body(successor) { return }
+        }
+        return
+      }
+    }
     try Solver(self, .next, state, State(count: state.values.count), body, generator: generator)
       .solve(action.expression, action.context, nil)
   }

@@ -76,6 +76,7 @@ final class Expression {
   var isSelectedSubexpression = false
   var labelParameterSymbols: [Symbol] = []
   var fast: FastCompilation = .unchecked
+  var fastNext: FastNextCompilation = .unchecked
 
   init(_ operation: Operation, _ arguments: [Expression] = [], at location: Location) {
     self.operation = operation
