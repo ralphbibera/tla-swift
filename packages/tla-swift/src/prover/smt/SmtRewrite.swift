@@ -1214,8 +1214,10 @@ func encode(_ encoder: SmtEncoder, _ expression: Expr, _ env: SmtEnv?, _ mode: S
     return wrapIdv(at)
   case .tquant, .tsub, .fair:
     throw TlaProverError("Backend.Smtlib: Unsupported expression")
-  case .lambda, .bang:
-    throw TlaProverError("Type.Synthesize: Unexpected expression constructor")
+  case .lambda:
+    throw TlaProverError("Type.Synthesize: Unexpected Lambda constructor")
+  case .bang:
+    throw TlaProverError("Type.Synthesize: Unexpected Bang constructor")
   default:
     throw TlaUnsupportedError("the expression")
   }

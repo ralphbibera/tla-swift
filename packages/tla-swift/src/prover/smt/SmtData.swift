@@ -234,7 +234,7 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
           "(forall ((a Idv) (s Idv) (x Int) (y Int)) (! (=> (or (< y x) (and (\(MEM) s (\(SEQ) a)) (<= 1 x) (<= y (\(PROJ_INT) (\(LEN) s))))) (\(MEM) \(SUB_SEQ_RANGE) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) \(SUB_SEQ_RANGE))))"),
         axiom(
           "SeqSubseqLen", [],
-          "(forall ((s Idv) (x Int) (y Int)) (! (and (=> (<= x (+ y 1)) (= (\(LEN) \(SUB_SEQ_RANGE)) (\(CAST_INT) (- (+ y 1) x)))) (=> (> x (+ y 1)) (= (\(LEN) \(SUB_SEQ_RANGE)) (\(CAST_INT) 0)))) :pattern \(SUB_SEQ_RANGE)))"),
+          "(forall ((s Idv) (x Int) (y Int)) (! (and (=> (<= x (+ y 1)) (= (\(LEN) \(SUB_SEQ_RANGE)) (\(CAST_INT) (- (+ y 1) x)))) (=> (> x (+ y 1)) (= (\(LEN) \(SUB_SEQ_RANGE)) (\(CAST_INT) 0)))) :pattern (\(SUB_SEQ_RANGE))))"),
         axiom(
           "SeqSubseqApp", [],
           "(forall ((s Idv) (x Int) (y Int) (z Int)) (! (=> (and (<= 1 x) (<= 1 z) (<= z (- (+ y 1) x))) (= (\(FUN_APP) \(SUB_SEQ_RANGE) (\(CAST_INT) z)) (\(FUN_APP) s (\(CAST_INT) (- (+ z x) 1))))) :pattern ((\(FUN_APP) \(SUB_SEQ_RANGE) (\(CAST_INT) z)))))"),

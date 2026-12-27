@@ -2295,11 +2295,9 @@ final class SyntaxParser {
   }
 
   private func parseNewSymbol() throws -> SyntaxNewSymbol {
-    let newStart = cursor
-    let newLocation = getLocation(peek())
     let isNew = accept("NEW")
-    let start = newStart
-    let location = newLocation
+    let start = cursor
+    let location = getLocation(peek())
     let level = peek().kind == .keyword ? syntaxNewSymbolLevels[peek().text] : nil
     if !isNew && level == nil {
       throw createUnexpected("Expected a declaration but found \(describeToken(peek()))")

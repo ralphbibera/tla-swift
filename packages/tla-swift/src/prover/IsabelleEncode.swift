@@ -272,7 +272,7 @@ private final class IsabelleLemmaPrinter {
         }
       }
       return try withBound(name) { bound in
-        "Choice(\(bound). \(try printExpr(body)))"
+        "Choice(%\(bound). \(try printExpr(body)))"
       }
     case .setSt(let name, let domain, let body):
       let printedDomain = try printExpr(domain)

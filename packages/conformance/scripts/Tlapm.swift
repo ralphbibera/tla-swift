@@ -208,7 +208,9 @@ func getEncodings(_ cacheDirectory: String, _ moduleName: String) -> String {
     encodings.append((backend, trimEnd(text)))
   }
   encodings.sort { left, right in
-    left.backend == right.backend ? left.text < right.text : left.backend < right.backend
+    left.backend == right.backend
+      ? left.text.localizedCompare(right.text) == .orderedAscending
+      : left.backend.localizedCompare(right.backend) == .orderedAscending
   }
   return encodings.map { "--- \($0.backend)\n\($0.text)" }.joined(separator: "\n\n")
 }
