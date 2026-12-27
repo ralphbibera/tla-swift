@@ -813,7 +813,13 @@ final class Evaluator {
         )
       }
       var chosen: Value?
-      try domain.forEachElement { element in
+      let elements: [Value]
+      do {
+        elements = try domain.enumerateNormalized()
+      } catch let error as EvaluationError {
+        throw error.fingerprinted([location, bound.domain!.location])
+      }
+      for element in elements {
         var extended = context
         if bound.isTuple {
           guard let tuple = try element.toTuple(), tuple.elements.count == bound.symbols.count
@@ -833,9 +839,8 @@ final class Evaluator {
           EvaluationError(Code.expectedValue, ["boolean", description])
         }) {
           chosen = element
-          return false
+          break
         }
-        return true
       }
       if let chosen { return chosen }
       throw EvaluationError(
@@ -889,7 +894,7 @@ final class Evaluator {
       for index in arguments.indices {
         let isTrue = try boolean(index) {
           EvaluationError(
-            "A non-boolean expression (\($0.kindDescription)) was used as a formula in a \(isConjunction ? "conjunction" : "disjunction").\n\($0.printed)"
+            "A non-boolean expression (\($0.kindDescription)) was used as a formula in a \(isConjunction ? "conjunction" : "disjunction").\n\(describeNode(arguments[index]))"
           )
         }
         if isTrue != isConjunction { return .bool(isTrue) }
@@ -912,7 +917,8 @@ final class Evaluator {
       }
       return result
     case .functionApply:
-      let function = try evaluate(arguments[0], context, state, next, control)
+      let function = try evaluate(
+        arguments[0], context, state, next, control.union(.keepsLazy))
       guard function.isFunctionLike else {
         throw EvaluationError(
           "A non-function (\(function.kindDescription)) was applied as a function.\n\(location)")
@@ -948,8 +954,10 @@ final class Evaluator {
         lambda.makeRecursive(expression.symbol!)
         return .lambda(lambda)
       }
-      if domains.allSatisfy(\.isReducible), canEagerlyConvert(domains) {
-        return .function(try lambda.convert())
+      if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
+        canEagerlyConvert(domains)
+      {
+        return .function(try lambda.convertFingerprinted())
       }
       return .lambda(lambda)
     case .ifThenElse:
@@ -1108,7 +1116,9 @@ final class Evaluator {
       guard try boolean(0, operand("P => Q", "P")) else { return .bool(true) }
       return .bool(try boolean(1, operand("P => Q", "Q")))
     case .equivalent:
-      guard case (.bool(let left), .bool(let right)) = (try value(0), try value(1)) else {
+      let first = try value(0)
+      let second = try value(1)
+      guard case (.bool(let left), .bool(let right)) = (first, second) else {
         throw EvaluationError(
           "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.\n\(location)"
         )

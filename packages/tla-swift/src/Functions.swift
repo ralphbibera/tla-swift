@@ -282,6 +282,10 @@ final class LambdaFunction {
 
   /// Evaluates the function at every argument once and keeps the result.
   func convert() throws -> FunctionValue {
+    try convertBody()
+  }
+
+  func convertFingerprinted() throws -> FunctionValue {
     do {
       return try convertBody()
     } catch let error as EvaluationError {
