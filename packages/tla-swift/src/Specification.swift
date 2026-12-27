@@ -675,7 +675,11 @@ final class Specification {
           EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
           continue
         }
-        throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
+        if symbols[name]?.replacement == nil,
+          let literal = definition.body.value, case .bool(false) = literal
+        {
+          throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
+        }
       }
       guard
         getLevel(definition.body, nil, treatingConstantOperatorsAsConstant: true) <= .state
@@ -713,7 +717,7 @@ final class Specification {
         throw ConfigError(Code.configIdRequiresNoArg, name)
       }
       specification = definition
-      try addSpecification(definition.body, nil, definition)
+      try addSpecification(definition.body, nil, definition, topLevel: true)
     } else {
       if let name = config["INIT"] {
         let definition = try findFormula("initial predicate", name)
@@ -1179,7 +1183,8 @@ final class Specification {
   }
 
   private func addSpecification(
-    _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?
+    _ expression: Expression, _ context: Context?, _ definition: OperatorDefinition?,
+    topLevel: Bool = false
   ) throws {
     try rejectTheorems(expression, context, usage: "spec")
     let isReference =
@@ -1190,6 +1195,11 @@ final class Specification {
       let name = expression.symbol?.name ?? expression.parts.last?.name ?? expression.text
       if case .bool(let isTrue) = value {
         if !isTrue { throw ConfigError(Code.configSpecIsTrivial, name) }
+        return
+      }
+      if topLevel {
+        let target = expression.symbol?.definition ?? definition
+        initial.append(Action(target?.body ?? expression, context, target))
         return
       }
       throw ConfigError(Code.configOpIsEqual, name, value.description, "spec")
