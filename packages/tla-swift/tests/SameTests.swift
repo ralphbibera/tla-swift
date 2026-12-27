@@ -135,6 +135,16 @@ final class SameTests: XCTestCase {
         for x in a { total = total + x }
         return total + 1
       }
+      func countArrayHelper(a: [Int]) -> Int {
+        var total = 0
+        for x in a { total += 1 }
+        return total
+      }
+      func countArrayCaller(a: [Int]) -> Int { return countArrayHelper(a) }
+      func countArrayCapped(a: [Int]) -> Int {
+        if a.count > 5 { return 3 }
+        return countArrayHelper(a)
+      }
       func whileFive(x: Int) -> Int {
         var n = 0
         while n < 5 { n += 1 }
@@ -466,6 +476,18 @@ final class SameTests: XCTestCase {
     let different = SameCommand.run(
       arguments: [reference("sumArray"), reference("sumArrayWrong")])
     XCTAssertEqual(different.status, 12, different.stderr)
+  }
+
+  func testArrayLoopInsideHelperReportsItsBound() throws {
+    try requireSolver()
+    let output = SameCommand.run(
+      arguments: [reference("countArrayCaller"), reference("countArrayCapped")])
+    XCTAssertEqual(output.status, 75)
+    XCTAssertEqual(output.stdout, "")
+    XCTAssertTrue(
+      output.stderr.contains(
+        "they do the same for every array of up to 3 elements, but it found no proof for longer ones"),
+      output.stderr)
   }
 
   func testWhileLoopIsRefused() {

@@ -42,6 +42,10 @@ private struct SameSymbolicValue {
   }
 }
 
+private final class ArrayLoopFlag {
+  var isBounded = false
+}
+
 private struct SameProofEngine {
   let leftProgram: SwiftSourceProgram
   let rightProgram: SwiftSourceProgram
@@ -51,7 +55,7 @@ private struct SameProofEngine {
   let sorts: [SameSort]
   let integerType: SameIntegerType
   let inputAssumptions: SameTerm
-  let hasBoundedArrayLoop: Bool
+  let arrayLoopFlag = ArrayLoopFlag()
 
   init(
     leftProgram: SwiftSourceProgram, rightProgram: SwiftSourceProgram,
@@ -177,7 +181,6 @@ private struct SameProofEngine {
       }
       return false
     }
-    self.hasBoundedArrayLoop = hasForEach(leftFunction.body) || hasForEach(rightFunction.body)
     var assumptions: [SameTerm] = []
     for (index, parameter) in leftFunction.parameters.enumerated() {
       let name = symbols[index].name
@@ -359,7 +362,7 @@ private struct SameProofEngine {
     let bad = SameTerm.conjunction([inputAssumptions, difference])
     switch await SameSolver.solve(bad: bad, symbols: symbols) {
     case .unsat:
-      if hasBoundedArrayLoop {
+      if arrayLoopFlag.isBounded {
         return .cannotTell(
           "they do the same for every array of up to 3 elements, but it found no proof for longer ones")
       }
@@ -649,6 +652,7 @@ private struct SameProofEngine {
         return try execute(
           expanded, environment: environment, initialTrap: traps, program: program, stack: stack)
       case .forEachLoop(let variable, let collection, let body, let line, let column):
+        arrayLoopFlag.isBounded = true
         var expanded: [SwiftSourceStatement] = []
         for offset in 0..<3 {
           let condition: SwiftSourceExpr = .binary(
