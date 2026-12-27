@@ -30,7 +30,7 @@ func getCommands(_ launch: SolverLaunch, path: String) -> [ProcessCommand] {
   case .shell(let command):
     return [
       ProcessCommand(
-        path: "sh", args: ["-c", "file=\(quoteShellArgument(path)); \(command)"])
+        path: "env", args: ["sh", "-c", "file=\(quoteShellArgument(path)); \(command)"])
     ]
   case .installed(let installed):
     return SOLVERS[installed.solver]!.commands.enumerated().map { index, command in
