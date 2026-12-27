@@ -4,8 +4,8 @@ import XCTest
 final class ParserPrecedenceTests: XCTestCase {
   private func parseBody(_ expression: String) throws -> TLA.Expression {
     let source = "---- MODULE Probe ----\nV == \(expression)\n====\n"
-    let module = syntaxLowerModule(try parseModule(source))
-    let definition = module.units.compactMap { unit -> DefinitionSyntax? in
+    let modules = try parseLegacyModules(source)
+    let definition = modules[0].units.compactMap { unit -> DefinitionSyntax? in
       if case .definition(let definition) = unit { return definition }
       return nil
     }.first!
@@ -43,13 +43,12 @@ final class ParserPrecedenceTests: XCTestCase {
     assertConflict("x ^ -1")
   }
 
-  func testPrecedenceConflictInsideCallIsReported() {
+  func testPrecedenceConflictInsideCallRecordsSanyStack() {
     XCTAssertThrowsError(try parseBody("PrintT(1 & 2 && 3)")) { error in
-      guard let parseError = error as? SyntaxParseError else {
-        return XCTFail("Expected SyntaxParseError")
-      }
-      XCTAssertTrue(parseError.message.contains("Precedence conflict between & and &&"))
-      XCTAssertEqual(parseError.line, 2)
+      guard let syntaxError = error as? SyntaxError else { return XCTFail("Expected SyntaxError") }
+      XCTAssertEqual(syntaxError.stackTrace.count, 5)
+      XCTAssertTrue(syntaxError.stackTrace[3].hasPrefix("Optional Arguments starting at line "))
+      XCTAssertTrue(syntaxError.stackTrace[4].hasPrefix("Primitive expression starting at line "))
     }
   }
 

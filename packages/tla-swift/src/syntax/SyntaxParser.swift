@@ -11,6 +11,7 @@ final class SyntaxParseError: Error, CustomStringConvertible {
   let line: Int
   let column: Int
   let isEnd: Bool
+  var stackTrace: [String] = []
   var proofStop: SyntaxPoint? = nil
   var proofException: String? = nil
   var proofPrinted: String? = nil
@@ -348,6 +349,7 @@ final class SyntaxParser {
   private var incompletePragma: SyntaxToken? = nil
   private var didReachTab = false
   private var isKeywordModuleName = false
+  private var callContexts: [(function: SyntaxSourceLocation, openParen: SyntaxSourceLocation)] = []
 
   init(source: String, mode: SyntaxParseMode, sourceTokens: [SyntaxToken]?) throws {
     self.source = source
@@ -795,6 +797,33 @@ final class SyntaxParser {
     return args
   }
 
+  private func parseCallArguments(_ function: SyntaxToken) throws -> [SyntaxExpression] {
+    let open = peek()
+    callContexts.append((getLocation(function), getLocation(open)))
+    defer { callContexts.removeLast() }
+    return try parseArguments()
+  }
+
+  private func precedenceStackTrace(_ left: SyntaxExpression?) -> [String] {
+    guard let context = callContexts.last, let left else { return [] }
+    let leftLocation: SyntaxSourceLocation
+    let rightLocation: SyntaxSourceLocation
+    if left.kind == .apply, left.args.count == 2 {
+      leftLocation = left.args[0].location
+      rightLocation = left.args[1].location
+    } else {
+      leftLocation = left.location
+      rightLocation = left.location
+    }
+    return [
+      "ExtendableExpr starting at line \(rightLocation.line), column \(rightLocation.column).",
+      "ExtendableExpr starting at line \(leftLocation.line), column \(leftLocation.column).",
+      "Expression starting at line \(leftLocation.line), column \(leftLocation.column).",
+      "Optional Arguments starting at line \(context.openParen.line), column \(context.openParen.column).",
+      "Primitive expression starting at line \(context.function.line), column \(context.function.column).",
+    ]
+  }
+
   private func parseJunctionList() throws -> SyntaxExpression {
     let bullet = try advance()
     offsideColumns.append(bullet.column)
@@ -1190,7 +1219,7 @@ final class SyntaxParser {
         result.body = body
         return result
       }
-      let args: [SyntaxExpression]? = isAt("(") ? try parseArguments() : nil
+      let args: [SyntaxExpression]? = isAt("(") ? try parseCallArguments(token) : nil
       if try !isSelectorAhead() {
         if name == "@" && args == nil {
           return SyntaxExpression(kind: .exceptAt, location: location)
@@ -1212,7 +1241,7 @@ final class SyntaxParser {
     let isOperatorNamed = token.kind == .operatorToken
       && (syntaxIsOperatorName(token.text) || token.text == "'")
     if isOperatorNamed && isAt("(") {
-      let args = try parseArguments()
+      let args = try parseCallArguments(token)
       if try isSelectorAhead() {
         return try parseSelections(token.text, args, lastArgumentsRange?.sourceRange, start, location)
       }
@@ -1448,8 +1477,10 @@ final class SyntaxParser {
       if let previous {
         let isOverlapping = !(previous.low > infix.high || previous.high < infix.low)
         if isOverlapping && !(isChained && (infix.isAssociative || token.text == "\\X")) {
-          throw createError(
+          let error = createError(
             "Precedence conflict between \(previous.text) and \(token.text)", token)
+          error.stackTrace = precedenceStackTrace(left)
+          throw error
         }
       }
       _ = try advance()
