@@ -704,15 +704,15 @@ enum StandardModules {
       .function(FunctionValue(domain: [$0[0]], values: [$0[1]], isNormalized: true))
     },
     "@@": value("CombineFcn", 2) { arguments in
-      let converted = try arguments.map { try $0.toFunction() }
       let labels = ["first", "second"]
       var functions: [FunctionValue] = []
-      for (index, function) in converted.enumerated() {
+      for (index, argument) in arguments.enumerated() {
+        let function = argument.isFunctionLike ? try argument.toFunction() : nil
         guard let function else {
-          switch arguments[index] {
+          switch argument {
           case .filtered:
             do {
-              try arguments[index].forceForFormatting()
+              try argument.forceForFormatting()
             } catch let error as EvaluationError where error.bypassesOverrideWrap {
               throw EvaluationError(error.message)
             }
@@ -720,7 +720,7 @@ enum StandardModules {
             break
           }
           throw EvaluationError.module(
-            Code.moduleArgumentError, labels[index], "@@", "function", arguments[index].printed)
+            Code.moduleArgumentError, labels[index], "@@", "function", argument.printed)
         }
         functions.append(function)
       }

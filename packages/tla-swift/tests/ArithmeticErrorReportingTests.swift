@@ -262,6 +262,14 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to enumerate S \\ T when S:"), output)
   }
 
+  func testCombineFunctionsRejectsANonFunctionFirstArgumentBeforeTheSecond() {
+    let output = check(
+      "Integers, TLC",
+      "ASSUME PrintT(BOOLEAN @@ {1, \"a\"}) = TRUE",
+      config: "", status: 10)
+    XCTAssertTrue(output.contains("The first argument of @@ should be a function"), output)
+  }
+
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {
     let output = check(
       "Integers",
