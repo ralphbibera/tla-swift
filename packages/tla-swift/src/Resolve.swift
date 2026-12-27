@@ -113,18 +113,15 @@ final class ModuleLoader {
   }
 
   private func checkExtends(source: String, moduleName: String) throws {
-    guard let module = try? parseLegacyModules(source).first else { return }
-    func check(_ module: ModuleSyntax) throws {
-      for extendee in module.extends {
-        if readModule(extendee.name) == nil {
-          throw SanyFatalError(
-            location: "In module \(moduleName)",
-            message:
-              "Cannot find source file for module \(extendee.name) imported in module \(moduleName).")
-        }
+    guard let module = try? parseModules(source).first else { return }
+    for extendee in module.extends {
+      if readModule(extendee) == nil {
+        throw SanyFatalError(
+          location: "In module \(moduleName)",
+          message:
+            "Cannot find source file for module \(extendee) imported in module \(moduleName).")
       }
     }
-    try check(module)
   }
 
   func loadedModule(_ name: String) -> Module? { modules[name] }
@@ -277,86 +274,10 @@ final class Resolver {
     }
   }
 
-  func resolve(_ syntax: ModuleSyntax) throws -> Module {
-    let module = Module(name: syntax.name.name)
-    currentModule = module
-    module.location = syntax.location
-    moduleName = module.name
-    for instance in syntax.proofInstances {
-      _ = try loader.load(
-        instance.module.name, at: instance.module.location, importedIn: moduleName)
-    }
-    for name in syntax.extends {
-      let extended =
-        try scope.findModule(name.name)
-        ?? loader.load(name.name, at: name.location, importedIn: moduleName)
-      if scope.findModule(name.name) == nil { dependencies[extended.name] = extended }
-      module.extended.formUnion(extended.extended.union([extended.name]))
-      module.instanceLimits.merge(extended.instanceLimits, uniquingKeysWith: min)
-      module.hasNonconstantTheorem = module.hasNonconstantTheorem || extended.hasNonconstantTheorem
-      for symbol in extended.symbols where symbol.definition?.isLocal != true {
-        if let existing = scope.find(symbol.name) {
-          if existing === symbol { continue }
-          if symbolClass(existing) != symbolClass(symbol) {
-            throw SemanticError(
-              message:
-                "The \(symbolClassName(symbol)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
-              location: symbol.location)
-          }
-          loader.addWarning(
-            SemanticWarning(
-              message:
-                "Warning: the \(symbolClassName(existing)) of '\(symbol.name)' conflicts with \nits \(symbolClassName(existing)) at \(existing.location).",
-              location: symbol.location))
-          continue
-        }
-        scope.symbols[symbol.name] = symbol
-        switch symbol.kind {
-        case .constant: module.constants.append(symbol)
-        case .variable: module.variables.append(symbol)
-        default: module.definitions.append(symbol)
-        }
-      }
-      for (nestedName, nested) in extended.nestedModules {
-        if let existing = scope.modules[nestedName] {
-          if existing === nested { continue }
-        } else if scope.findModule(nestedName) !== nested {
-          scope.modules[nestedName] = nested
-          module.nestedModules[nestedName] = nested
-        }
-      }
-      module.assumptions += extended.assumptions
-      module.theorems += extended.theorems
-    }
-    for unit in syntax.units { try attempt { try resolve(unit, in: module) } }
-    module.dependencies = dependencies
-    if diagnostics?.hasErrors != true {
-      let levels = LevelChecker()
-      try attempt { try levels.check(module.definitions) }
-      for (expression, location, assumption) in statements {
-        try attempt {
-          try levels.check(expression, at: location, assumption: assumption)
-          if !assumption && expression.level != .constant { module.hasNonconstantTheorem = true }
-        }
-      }
-      for (source, substitutions, location) in instances {
-        try attempt {
-          let limits = try levels.check(source, substitutions: substitutions, at: location)
-          module.instanceLimits.merge(limits, uniquingKeysWith: min)
-        }
-      }
-    }
-    for symbol in recursiveSymbols where symbol.definition?.body.operation == .name {
-      try emit(
-        SemanticError(
-          message: "Symbol \(symbol.name) declared in RECURSIVE statement but not defined.",
-          location: symbol.location))
-    }
-    for (index, variable) in module.variables.enumerated() { variable.index = index }
-    return module
-  }
   func resolve(_ syntax: SyntaxModule) throws -> Module {
     let module = Module(name: syntax.name)
+    currentModule = module
+    module.location = syntaxLowerLocation(syntax.location, moduleName)
     moduleName = module.name
     let extends: [Identifier] = syntax.extends.enumerated().map { index, extendee in
       let location =
@@ -425,11 +346,14 @@ final class Resolver {
             try declare(symbol)
             if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
           }
+        case .recursive:
+          let symbols = try declareRecursive(
+            unit.declarations.map { syntaxLowerDeclaration($0, moduleName) })
+          recursiveSymbols += symbols
+          module.definitions += symbols
         case .definition:
           if let definition = unit.definition {
             module.definitions += try defineSyntax(definition)
-          } else if let lowered = syntaxLowerUnit(unit, moduleName) {
-            try resolve(lowered, in: module)
           }
         case .instance:
           if let instance = unit.instance {
@@ -495,10 +419,19 @@ final class Resolver {
               }
             }
           }
-        default:
-          if let lowered = syntaxLowerUnit(unit, moduleName) {
-            try resolve(lowered, in: module)
+        case .module:
+          if let nested = unit.module {
+            let location = syntaxLowerLocation(nested.location, moduleName)
+            try checkRecursiveSection(location, "A MODULE ")
+            let resolver = Resolver(loader: loader, outer: scope, diagnostics: diagnostics)
+            let resolved = try resolver.resolve(nested)
+            scope.modules[nested.name] = resolved
+            module.nestedModules[nested.name] = resolved
+            module.ownNestedModules.insert(nested.name)
+            dependencies.merge(resolver.dependencies) { existing, _ in existing }
           }
+        case .use:
+          break
         }
       }
     }
@@ -639,109 +572,6 @@ final class Resolver {
         location: location))
   }
 
-  private func resolve(_ unit: Unit, in module: Module) throws {
-    switch unit {
-    case .constants(let declarations):
-      if let first = declarations.first?.location, let last = declarations.last?.location {
-        let location = Location(
-          module: first.module, beginLine: first.beginLine,
-          beginColumn: max(1, first.beginColumn - 10), endLine: last.endLine,
-          endColumn: last.endColumn)
-        try checkRecursiveSection(location, "A declaration")
-      }
-      for declaration in declarations {
-        let symbol = Symbol(
-          declaration.name, .constant, arity: declaration.arity, at: declaration.location)
-        try declare(symbol)
-        if scope.symbols[symbol.name] === symbol { module.constants.append(symbol) }
-      }
-    case .variables(let names):
-      if let first = names.first?.location, let last = names.last?.location {
-        let location = Location(
-          module: first.module, beginLine: first.beginLine,
-          beginColumn: max(1, first.beginColumn - 10), endLine: last.endLine,
-          endColumn: last.endColumn)
-        try checkRecursiveSection(location, "A VARIABLE declaration")
-      }
-      for name in names {
-        let symbol = Symbol(name.name, .variable, at: name.location)
-        try declare(symbol)
-        if scope.symbols[symbol.name] === symbol { module.variables.append(symbol) }
-      }
-    case .recursive(let declarations):
-      let symbols = try declareRecursive(declarations)
-      recursiveSymbols += symbols
-      for symbol in symbols { module.definitions.append(symbol) }
-    case .definition(let definition):
-      module.definitions += try define(definition)
-    case .instance(let instance, let isLocal):
-      if scope.findModule(instance.module.name) != nil {
-        module.usedNestedModules.insert(instance.module.name)
-      }
-      let created = try instantiate(
-        instance, prefix: "", parameters: [], isLocal: isLocal, location: instance.location)
-      let suppress = module.extended.contains(instance.module.name)
-      for symbol in created {
-        if try declareInstance(
-          symbol, from: instance.module.name, suppressWarnings: suppress
-        ) { module.definitions.append(symbol) }
-      }
-    case .assumption(let name, let expression, let isAxiom, let location):
-      try checkRecursiveSection(location, "An ASSUME")
-      if name != nil {
-        try withLabelScope { try resolve(expression) }
-      } else {
-        try resolve(expression)
-      }
-      statements.append((expression, location, true))
-      module.assumptions.append((name?.name, expression, isAxiom))
-      if let name {
-        try declareNamed(name, expression, location)
-        if let symbol = scope.symbols[name.name],
-          !module.definitions.contains(where: { $0 === symbol })
-        {
-          module.definitions.append(symbol)
-        }
-      }
-    case .theorem(let name, let expression, let location):
-      guard let expression else { return }
-      try checkRecursiveSection(location, "A THEOREM")
-      if name != nil {
-        try withLabelScope { try resolve(expression) }
-      } else {
-        try resolve(expression)
-      }
-      statements.append((expression, location, false))
-      if let name {
-        try declareNamed(name, expression, location)
-        if let symbol = scope.symbols[name.name] {
-          if !module.theorems.contains(where: { $0.symbol === symbol }) {
-            module.theorems.append((name.name, symbol))
-          }
-          if !module.definitions.contains(where: { $0 === symbol }) {
-            module.definitions.append(symbol)
-          }
-        }
-      }
-    case .module(let syntax):
-      try checkRecursiveSection(syntax.location, "A MODULE ")
-      let nestedName = syntax.name.name
-      if let existing = scope.modules[nestedName] ?? module.nestedModules[nestedName] ?? loader.loadedModule(nestedName) {
-        try emit(
-          SemanticError(
-            message:
-              "Multiply-defined module '\(nestedName)': this definition or declaration conflicts \nwith the one at \(existing.location ?? .unknown).",
-            location: syntax.location))
-        return
-      }
-      let resolver = Resolver(loader: loader, outer: scope, diagnostics: diagnostics)
-      let nested = try resolver.resolve(syntax)
-      scope.modules[nestedName] = nested
-      module.nestedModules[nestedName] = nested
-      module.ownNestedModules.insert(nestedName)
-      dependencies.merge(resolver.dependencies) { existing, _ in existing }
-    }
-  }
 
   private func declareNamed(
     _ name: Identifier, _ expression: Expression, _ location: Location
@@ -1162,7 +992,7 @@ final class Resolver {
         resolved, prefix: name + "!", parameters: parameterSymbols,
         isLocal: instance.isLocal, location: location, resolveSubstitutions: false)
     }
-    var accepted: [Symbol] = []
+    var accepted: [Symbol] = [instanceSymbol]
     for symbol in created {
       if try declareInstance(symbol, from: instance.module) {
         scope.symbols[symbol.name] = symbol
