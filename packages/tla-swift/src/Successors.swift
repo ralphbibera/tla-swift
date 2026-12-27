@@ -490,14 +490,19 @@ private final class Solver {
       var bound: Context? = nil
       do {
         bound = try lambda.bind(argument, isStrict: true)
-      } catch let error as EvaluationError
-      where error.message.contains("which is not in its domain.")
-      {
-        if let location = lambda.location { evaluator.removeTrace(location) }
-        let message = error.message.replacingOccurrences(
-          of: "\nwhich is not in its domain.", with: "which is not in its domain.")
-        throw EvaluationError(
-          message + "\n\(formula.arguments[0].location.description)")
+      } catch let error as EvaluationError {
+        if error.message.contains("which is not in its domain.") {
+          if let location = lambda.location { evaluator.removeTrace(location) }
+          let message = error.message.replacingOccurrences(
+            of: "\nwhich is not in its domain.", with: "which is not in its domain.")
+          throw EvaluationError(
+            message + "\n\(formula.arguments[0].location.description)")
+        }
+        if lambda.closure.body.level >= .action {
+          throw EvaluationError(
+            error.message + formula.arguments[0].location.description)
+        }
+        throw error
       }
       if match.replacement == nil, match.suffixes.isEmpty, let extended = bound {
         do {

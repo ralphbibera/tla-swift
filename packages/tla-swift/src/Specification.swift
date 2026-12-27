@@ -222,7 +222,9 @@ final class Specification {
   ) -> Bool {
     if let symbol = expression.symbol, let definition = symbol.definition {
       if definition.module == "TLC" || definition.module == "TLCExt" {
-        if definition.builtin != nil { return true }
+        if definition.builtin != nil, definition.name != "Print", definition.name != "PrintT" {
+          return true
+        }
       }
       if !visited.contains(symbol) {
         visited.insert(symbol)
@@ -254,7 +256,7 @@ final class Specification {
       let value =
         definition.builtin != nil
         ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
-      guard let value, case .bool = value else { continue }
+      guard let value else { continue }
       try? value.normalizeDeeply()
       symbol.replacement = .value(value)
     }

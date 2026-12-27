@@ -1314,7 +1314,7 @@ final class Checker {
     var previous: Location?
     var lines: [String] = []
     if !empty {
-      for location in evaluator.trace where location != previous {
+      for location in evaluator.reportedTrace where location != previous {
         lines.append("\(lines.count). \(location.stackDescription)\n")
         previous = location
         if firstOnly { break }
@@ -1687,7 +1687,7 @@ final class Checker {
   private func reportFingerprintTrace(_ reason: String, sources: [Location] = []) {
     var previous: Location?
     var lines: [String] = []
-    var locations = evaluator.trace
+    var locations = evaluator.reportedTrace
     locations.append(contentsOf: sources)
     for location in locations where location != previous {
       lines.append("\(lines.count). \(location.stackDescription)\n")

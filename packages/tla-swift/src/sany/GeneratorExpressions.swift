@@ -809,7 +809,9 @@ func generateExpression(
     if isAbsent(functionNode) { return functionNode }
     checkRecursion(generation, functionNode)
     var operatorNode: OpDefNode? = nil
-    if case .opAppl(let app) = functionNode, case .opDef(let definition) = app.operator {
+    if case .opAppl(let app) = functionNode, case .opDef(let definition) = app.operator,
+      definition.defKind == .userDefined
+    {
       operatorNode = definition
     }
     if let body = operatorNode?.body, case .opAppl(let bodyApp) = body,

@@ -183,7 +183,7 @@ final class DepthFirstChecker {
   private func nestedExpressionsText() -> String {
     var previous: Location?
     var lines: [String] = []
-    for location in evaluator.trace where location != previous {
+    for location in evaluator.reportedTrace where location != previous {
       lines.append("\(lines.count). \(location.stackDescription)")
       previous = location
     }

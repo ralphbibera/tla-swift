@@ -35,9 +35,12 @@ final class Evaluator {
   // An evaluator is confined to one thread; fast path and general path never run concurrently.
   @exclusivity(unchecked) private(set) var trace: [Location] = []
   @exclusivity(unchecked) private var isTraceFrozen = false
+  @exclusivity(unchecked) private var ignoredTrace: [Location] = []
+  var reportedTrace: [Location] { trace.filter { !ignoredTrace.contains($0) } }
   @exclusivity(unchecked) var isTracing = false {
     didSet {
       trace = []
+      ignoredTrace = []
       isTraceFrozen = false
     }
   }
@@ -182,6 +185,12 @@ final class Evaluator {
   }
 
   func removeTrace(_ location: Location) {
+    ignoredTrace.append(location)
+    trace.removeAll { $0 == location }
+  }
+
+  func dropTrace(_ location: Location) {
+    ignoredTrace.append(location)
     trace.removeAll { $0 == location }
   }
 

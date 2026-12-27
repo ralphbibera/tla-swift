@@ -105,6 +105,7 @@ final class OperatorDefinition {
   let isLocal: Bool
   var body: Expression
   var isRecursive = false
+  var isFunctionDefinition = false
   var isInstance = false
   var isSelection = false
   var builtin: Builtin?

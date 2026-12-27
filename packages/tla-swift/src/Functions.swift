@@ -135,6 +135,7 @@ final class LambdaFunction {
   let location: Location?
   private(set) var updates: [Update] = []
   // Mutated only while normalizing, before this value is shared.
+  private(set) var isRecursive = false
   @exclusivity(unchecked) private var storedConverted: FunctionValue?
   var converted: FunctionValue? {
     get { storedConverted }
@@ -152,12 +153,14 @@ final class LambdaFunction {
   }
 
   func makeRecursive(_ name: Symbol) {
+    isRecursive = true
     context = Context(name, .value(.lambda(self)), context)
   }
 
   func adding(_ update: Update) -> LambdaFunction {
     let copy = LambdaFunction(bounds: bounds, domains: domains, closure: closure, location: location)
     copy.context = context
+    copy.isRecursive = isRecursive
     copy.updates = updates + [update]
     return copy
   }
@@ -234,8 +237,10 @@ final class LambdaFunction {
     if parameterCount == 1 {
       guard try contains(domains[0], argument) else {
         guard isStrict else { return nil }
+        let newline = closure.body.level >= .action ? "" : "\n"
+        if closure.body.level >= .action, let location { closure.evaluator.dropTrace(location) }
         throw EvaluationError(
-          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\nwhich is not in its domain.\n"
+          "In applying the function\n\(name()),\nthe first argument is:\n\(argument.printed)\(newline)which is not in its domain.\n"
         )
       }
       if bounds[0].isTuple {
@@ -341,8 +346,8 @@ final class LambdaFunction {
   var lambdaDescription: String {
     let parameters = zip(bounds, domains).map { bound, domain in
       let names = bound.symbols.map(\.name).joined(separator: ", ")
-      let name = bound.isTuple ? "<<\(names)>>" : (bound.symbols.first?.name ?? names)
-      return name + " \\in \(domain)"
+      let shown = bound.isTuple ? "<<\(names)>>" : (bound.symbols.first?.name ?? names)
+      return shown + " \\in \(domain)"
     }
     let body: String
     switch closure.body.operation {
@@ -451,7 +456,11 @@ extension Value {
       record.normalize()
       return FunctionValue(
         domain: record.names.map { .string($0) }, values: record.values, isNormalized: true)
-    case .lambda(let lambda): return try lambda.convert()
+    case .lambda(let lambda):
+      if !lambda.isRecursive, lambda.domains.allSatisfy(\.isReducible) {
+        return try lambda.convertFingerprinted()
+      }
+      return try lambda.convert()
     default: return nil
     }
   }
