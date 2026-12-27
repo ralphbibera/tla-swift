@@ -146,6 +146,11 @@ func buildSyntaxExpression(_ expression: SyntaxExpression, _ module: String) -> 
     let rawName = expression.operatorName ?? ""
     let name = Operators.canonical(rawName)
     let arguments = expression.args.map { buildSyntaxExpression($0, module) }
+    if arguments.isEmpty {
+      let result = make(.name)
+      result.parts = [NamePart(name: name, arguments: [], location: location)]
+      return result
+    }
     if name.contains("!") {
       let result = make(.name)
       result.parts = buildSyntaxNameParts(

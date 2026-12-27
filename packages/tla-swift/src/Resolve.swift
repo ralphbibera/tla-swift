@@ -1104,16 +1104,24 @@ final class Resolver {
 
   private func resolvedInstance(_ instance: SyntaxInstance) throws -> InstanceSyntax {
     let built = buildSyntaxInstance(instance, moduleName)
+    let module =
+      try scope.findModule(instance.module)
+      ?? loader.load(
+        instance.module, at: built.module.location, importedIn: moduleName)
+    let declarations = module.constants + module.variables
     var substitutions: [(name: Identifier, expression: Expression)] = []
     for substitution in instance.substitutions {
+      let canonical = Operators.canonical(substitution.name)
       let name = Identifier(
-        name: Operators.canonical(substitution.name),
+        name: canonical,
         location: syntaxLowerLocation(
           SyntaxPoint(
             line: substitution.nameRange.start.line,
             column: substitution.nameRange.start.column,
             range: substitution.nameRange), moduleName))
-      substitutions.append((name, try resolveExpression(substitution.expression)))
+      let arity = declarations.first(where: { $0.name == canonical })?.arity ?? 0
+      substitutions.append(
+        (name, try resolveExpression(substitution.expression, isOperator: arity > 0)))
     }
     return InstanceSyntax(
       module: built.module, substitutions: substitutions, location: built.location)
@@ -1435,9 +1443,9 @@ final class Resolver {
     }
   }
 
-  private func resolveExpression(_ syntax: SyntaxExpression) throws -> Expression {
+  private func resolveExpression(_ syntax: SyntaxExpression, isOperator: Bool = false) throws -> Expression {
     let expression = buildSyntaxExpression(syntax, moduleName)
-    try resolve(expression)
+    try resolve(expression, isOperator: isOperator)
     return expression
   }
 
