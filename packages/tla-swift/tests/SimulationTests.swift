@@ -2,6 +2,23 @@ import XCTest
 @testable import TLA
 
 final class SimulationTests: XCTestCase {
+  func testToolModeSummaryPrintsProgressLine() throws {
+    let source = #"""
+      ---- MODULE Sim ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' \in 0..2
+      ====
+      """#
+    let (_, result, output) = try simulate(
+      source, "INIT Init\nNEXT Next",
+      SimulationOptions(seed: 4, traceDepth: 4, traceLimit: 3), tool: true)
+    XCTAssertEqual(result.errorCode, 0, output)
+    let progressLines = output.components(separatedBy: "@!@!@STARTMSG 2209:0 @!@!@").count - 1
+    XCTAssertEqual(progressLines, 2, output)
+  }
+
   func testSummaryFollowsFinalProgress() throws {
     let source = #"""
       ---- MODULE Sim ----
@@ -48,7 +65,7 @@ final class SimulationTests: XCTestCase {
   }
 
   private func simulate(
-    _ source: String, _ config: String, _ options: SimulationOptions
+    _ source: String, _ config: String, _ options: SimulationOptions, tool: Bool = false
   ) throws -> (Specification, SimulationResult, String) {
     let parsed = try Config.parse(config)
     let loader = ModuleLoader { name in
@@ -58,6 +75,7 @@ final class SimulationTests: XCTestCase {
     let specification = try Specification(module: module, config: parsed)
     var output = ""
     let reporter = Reporter { output += $0 }
+    reporter.isToolMode = tool
     let result = CheckSession.$current.withValue(CheckSession(reporter: reporter)) {
       Simulator(specification, options, reporter).run()
     }

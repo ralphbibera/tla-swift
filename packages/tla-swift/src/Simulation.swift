@@ -303,7 +303,6 @@ final class Simulator {
       }
       let result = finishInitial(initialFailure)
       if initEvaluationError {
-        reportProgress(number: 0)
         reportSummary()
       }
       return result
@@ -412,16 +411,16 @@ final class Simulator {
     }
     if let failure = simulationFailure {
       _ = printFailure(failure)
+      let progress = failure.code == Code.stateNotCompletelySpecifiedNext
+        ? max(1, options.traceLimit) : statistics.traces
       if failure.code == Code.moduleValueJavaMethodOverride || failure.skipsSummary {
-        reportProgress(number: statistics.traces)
+        reportProgress(number: progress)
         return SimulationResult(
           errorCode: failure.code, statistics: statistics, trace: visibleTrace(lastTrace))
       }
-      reportSummary()
+      reportSummary(progress: progress)
       setCounterexample(failure.trace)
       let postcondition = checkPostconditions()
-      let progress = failure.code == Code.stateNotCompletelySpecifiedNext
-        ? max(1, options.traceLimit) : statistics.traces
       reportProgress(number: progress)
       let code = postcondition.map { combine(failure.code, $0) } ?? failure.code
       return SimulationResult(
@@ -1208,8 +1207,9 @@ final class Simulator {
     }
   }
 
-  private func reportSummary() {
+  private func reportSummary(progress: Int? = nil) {
     writeActionFlowGraph()
+    if reporter.isToolMode { reportProgress(number: progress ?? statistics.traces) }
     reporter.report(
       Code.statsSimu, .none,
       [String(statistics.generatedStates), String(options.seed), String(options.aril)])
