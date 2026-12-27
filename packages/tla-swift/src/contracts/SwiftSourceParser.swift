@@ -287,7 +287,7 @@ struct SwiftSourceParser {
 
   private static let harmlessAttributes: Set<String> = [
     "discardableResult", "inlinable", "available", "escaping", "autoclosure",
-    "usableFromInline", "frozen", "inline",
+    "usableFromInline", "frozen", "inline", "invariant",
   ]
 
   private mutating func skipDeclarationPrefix() throws -> Bool {
