@@ -49,7 +49,7 @@ private func liveAtom(
 ) throws -> LiveExpr {
   if level == .constant {
     let value = try spec.evaluator.evaluateBoolean(expression, context, nil, nil) { _ in
-      EvaluationError("TLC expected a boolean value, but did not find one.")
+      EvaluationError(Code.expectedValue, ["boolean", expression.location.description])
     }
     return createLiveBoolean(value)
   }
