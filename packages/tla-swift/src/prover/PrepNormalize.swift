@@ -560,11 +560,11 @@ final class DeferredHiddenTable {
   }
 }
 
-private var deferredHiddenTables: [ObjectIdentifier: DeferredHiddenTable] = [:]
+private var deferredHiddenTables: [SequentIdentity: DeferredHiddenTable] = [:]
 
 func getDeferredHiddenTable(_ sequent: Sequent) -> DeferredHiddenTable? {
   guard let identity = sequent.identity else { return nil }
-  return deferredHiddenTables[ObjectIdentifier(identity)]
+  return deferredHiddenTables[identity]
 }
 
 func getOrigLevelInfos(_ origContext: [Hyp]) throws -> (infos: [LevelInfo], hasExcept: [UInt8]) {
@@ -786,7 +786,7 @@ func normalizeExpandFast(_ sequent: Sequent) throws -> Sequent {
   if hasAnyDeferred {
     let identity = SequentIdentity()
     result.identity = identity
-    deferredHiddenTables[ObjectIdentifier(identity)] = DeferredHiddenTable(
+    deferredHiddenTables[identity] = DeferredHiddenTable(
       origContext: keys, outPos: outPos, rawExprs: rawExprs, exprs: exprs,
       outToOrig: Array(outToOrigBuf[0..<outLen]), factTags: Array(factTagsBuf[0..<outLen]),
       isAllNonTemporal: isAllNonTemporal)

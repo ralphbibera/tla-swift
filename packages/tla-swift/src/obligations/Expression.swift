@@ -290,7 +290,13 @@ struct Hyp {
   var location: Locus?
 }
 
-final class SequentIdentity {}
+final class SequentIdentity: Hashable {
+  static func == (left: SequentIdentity, right: SequentIdentity) -> Bool { left === right }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine(ObjectIdentifier(self))
+  }
+}
 
 struct Sequent {
   var context: [Hyp]

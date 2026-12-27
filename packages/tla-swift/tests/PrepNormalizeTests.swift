@@ -54,6 +54,22 @@ final class PrepNormalizeTests: XCTestCase {
     XCTAssertTrue(try isTrivial(expanded))
   }
 
+  func testDeferredHiddenTablesFollowTheirOwnIdentity() throws {
+    let first = try normalizeExpandFast(
+      Sequent(
+        context: [getFact(Expr(.num("1", "0")), .hidden, .now, nil)],
+        active: Expr(.num("1", "0"))))
+    let second = try normalizeExpandFast(
+      Sequent(
+        context: [getFact(Expr(.num("2", "0")), .hidden, .now, nil)],
+        active: Expr(.num("2", "0"))))
+    XCTAssertNotNil(first.identity)
+    XCTAssertNotNil(second.identity)
+    XCTAssertFalse(first.identity === second.identity)
+    XCTAssertNotNil(getDeferredHiddenTable(first))
+    XCTAssertNotNil(getDeferredHiddenTable(second))
+  }
+
   func testNormalizeSequentRewritesRecordExcept() throws {
     let record = Expr(
       .record([
