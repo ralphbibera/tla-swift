@@ -198,8 +198,6 @@ final class LazyValue {
     let value: Value
     let state: State?
     let next: State?
-    let stateVersion: Int
-    let nextVersion: Int
     let control: Control
   }
 
@@ -215,12 +213,24 @@ final class LazyValue {
     self.isCachable = isCachable
   }
 
+  private func agrees(_ cached: State?, _ current: State?) -> Bool {
+    guard let cached else { return current == nil }
+    guard let current else { return false }
+    for (index, value) in cached.values.enumerated() {
+      guard let value else { continue }
+      guard index < current.values.count, let other = current.values[index],
+        (try? value.isEqual(to: other)) == true
+      else { return false }
+    }
+    return true
+  }
+
   func cachedValue(_ state: State?, _ next: State?, _ control: Control) -> Value? {
     lock.lock()
     let cache = self.cache
     lock.unlock()
-    guard let cache, cache.state === state, cache.next === next, cache.control == control,
-      cache.stateVersion == state?.version ?? 0, cache.nextVersion == next?.version ?? 0
+    guard let cache, cache.control == control,
+      agrees(cache.state, state), agrees(cache.next, next)
     else { return nil }
     return cache.value
   }
@@ -234,8 +244,7 @@ final class LazyValue {
     if isCachable, CheckSession.current.dynamicVersion == version {
       lock.lock()
       cache = Cache(
-        value: value, state: state, next: next, stateVersion: state?.version ?? 0,
-        nextVersion: next?.version ?? 0, control: control)
+        value: value, state: state?.copy(), next: next?.copy(), control: control)
       lock.unlock()
     }
     return value

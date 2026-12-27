@@ -518,20 +518,39 @@ extension Value {
     case .tuple(let tuple):
       guard case .integer(let index) = argument else {
         throw EvaluationError(
-          "Attempted to access tuple at a non integral index: \(argument.printed)")
+          "Attempted to access tuple at a non integral index: \(argument.printed)"
+        ).fingerprinted()
       }
       return index > 0 && index <= tuple.elements.count ? tuple.elements[Int(index) - 1] : nil
     case .record(let record):
       guard case .string(let name) = argument else {
         throw EvaluationError(
-          "Attempted to access record by a non-string argument: \(argument.printed)")
+          "Attempted to access record by a non-string argument: \(argument.printed)"
+        ).fingerprinted()
       }
       return record.get(name)
     case .function(let function): return try function.select(argument)
-    case .lambda(let lambda): return try lambda.select(argument)
+    case .lambda(let lambda):
+      if lambda.parameterCount == 1 {
+        let domain = lambda.domains[0]
+        let isIntervalDomain: Bool
+        if case .interval = domain {
+          isIntervalDomain = true
+        } else {
+          isIntervalDomain = lambda.bounds.first?.domain?.symbol?.name == ".."
+        }
+        if isIntervalDomain, case .integer = argument {} else if isIntervalDomain {
+          throw EvaluationError(
+            "Attempted to apply function with integer domain to the non-integer argument \(argument.printed)"
+          )
+        }
+      }
+      return try lambda.select(argument)
     default:
       try normalizeDeeply()
-      throw EvaluationError("Attempted to apply EXCEPT construct to the value \(printed).")
+      throw EvaluationError(
+        "Attempted to apply EXCEPT construct to the value \(printed)."
+      ).fingerprinted()
     }
   }
 

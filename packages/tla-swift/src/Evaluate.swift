@@ -910,21 +910,25 @@ final class Evaluator {
       }
       return .bool(isConjunction)
     case .except:
-      var result = try value(0)
-      for update in expression.updates {
-        let path = try update.path.map { try evaluate($0, context, state, next, control) }
-        var base: Value? = result
-        for key in path { base = try base?.select(key) }
-        guard let base else {
-          EvaluationError.reporter.warn(
-            Code.exceptAppliedToUnknownField, [arguments[0].location.description])
-          continue
+      do {
+        var result = try value(0)
+        for update in expression.updates {
+          let path = try update.path.map { try evaluate($0, context, state, next, control) }
+          var base: Value? = result
+          for key in path { base = try base?.select(key) }
+          guard let base else {
+            EvaluationError.reporter.warn(
+              Code.exceptAppliedToUnknownField, [arguments[0].location.description])
+            continue
+          }
+          let replacement = try evaluate(
+            update.value, Context(.exceptBase, .value(base), context), state, next, control)
+          result = try result.updating(Update(path: path[...], value: replacement))
         }
-        let replacement = try evaluate(
-          update.value, Context(.exceptBase, .value(base), context), state, next, control)
-        result = try result.updating(Update(path: path[...], value: replacement))
+        return result
+      } catch let error as EvaluationError where error.isFingerprint {
+        throw error.fingerprinted([arguments[0].location])
       }
-      return result
     case .functionApply:
       let function = try evaluate(
         arguments[0], context, state, next, control.union(.keepsLazy))
@@ -967,6 +971,27 @@ final class Evaluator {
         canEagerlyConvert(domains)
       {
         return .function(try lambda.convertFingerprinted())
+      }
+      if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
+        domains.allSatisfy(\.isReducible), expression.bounds.count == 1,
+        !expression.bounds[0].isTuple,
+        expression.bounds[0].symbols.count == 1, let domain = domains.first, domain.isEnumerable,
+        shouldAnalyzeBound(domain)
+      {
+        var first: Value?
+        try domain.forEachElement { element in
+          first = element
+          return false
+        }
+        if let first {
+          do {
+            _ = try lambda.apply(first, control: control)
+          } catch var error as EvaluationError {
+            error.isFingerprint = false
+            error.fingerprintSources = []
+            throw error
+          }
+        }
       }
       return .lambda(lambda)
     case .ifThenElse:

@@ -420,6 +420,9 @@ private final class FastFunctionConstruction: FastNode {
       }
       values.append(try body.evaluate(frame))
     }
+    if case .interval(let interval) = domain, !bound.isTuple, bound.slots.count == 1 {
+      return .function(FunctionValue(interval: interval, values: values))
+    }
     let isNormalized: Bool
     if case .set(let set) = domain { isNormalized = set.isNormalized } else { isNormalized = false }
     return .function(
