@@ -588,7 +588,17 @@ final class Evaluator {
         "In computing AssertError, a non-string expression was used as the err of an AssertError(err, exp).")
     }
     do {
-      _ = try evaluate(expression.arguments[1], context, state, next, control)
+      var value = try evaluate(expression.arguments[1], context, state, next, control)
+      switch value {
+      case .interval, .filtered, .union, .intersection, .difference, .bigUnion:
+        value = .set(try value.convertToCachedSet())
+      case .lambda(let lambda):
+        value = .function(try lambda.convert())
+      case .functionSet, .recordSet, .tupleSet, .powerset:
+        value = .set(try value.convertToCachedSet())
+      default:
+        try value.normalizeDeeply()
+      }
     } catch let error as EvaluationError {
       return .bool(rawErrorMessage(error) == message.text)
     } catch {
