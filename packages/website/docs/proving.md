@@ -153,7 +153,7 @@ File "./deposit.tla", line 1, character 1 to line 37, character 4:
 [INFO]: All 16 obligations proved.
 ```
 
-The exit code is 0. You don't write the proof. TLA-swift translates the file to a TLA+ module and adds a proof by induction. The proof shows that every invariant holds at the start, and that every exported action keeps it true. `deposit.tla` is the name of that module. The run keeps it in a temporary folder and does not save it in your project.
+The exit code is 0. You don't write the proof. TLA-swift translates the file to a TLA+ module and adds a proof by induction. The proof shows that every invariant holds at the start, and that every exported action keeps it true. `deposit.tla` is the name of that module. The run does not save it in your project.
 
 The `Note:` line appears when the file adds, subtracts or multiplies `Int`. The proof covers an unbounded `Int`, while Swift stops the program on overflow, so the invariants hold in every state the real program reaches, but the proof does not show that no overflow happens.
 
