@@ -873,6 +873,7 @@ public enum StandardModules {
     "TLCNoOp": value("TLCNoOp", 1) { $0[0] },
     "Trace": value("Trace", 0) { _ in
       let session = CheckSession.current
+      if let provider = session.simulationTraceProvider { return provider() }
       let records = (session.traceView?.fields() ?? []).map { fields -> Value in
         recorded(fields)
       }

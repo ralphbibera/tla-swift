@@ -284,6 +284,9 @@ final class Specification {
         !usesCheckerRuntime(definition.body), !callsDynamicBuiltin(definition.body),
         !callsPickSuccessor(definition.body)
       else { continue }
+      if definition.builtin != nil, definition.module == "TLC" || definition.module == "TLCExt" {
+        continue
+      }
       symbol.isMemoizableConstant = true
     }
     for symbol in module.definitions
