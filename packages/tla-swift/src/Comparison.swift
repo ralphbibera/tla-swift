@@ -20,10 +20,20 @@ extension Value {
     case (.infinite(let set), _):
       if case .infinite = other {
         if case .any = set.kind {
-          throw EvaluationError.module(
-            Code.moduleCompareValue, Value.infinite(set).printed, other.printed)
+          throw EvaluationError(
+            Code.moduleCompareValue,
+            [Value.infinite(set).printed, other.printed],
+            isFromModule: true, isCodedEvaluator: true)
         }
-        return try set.compare(other) == 0
+        do {
+          return try set.compare(other) == 0
+        } catch let error as EvaluationError where
+          error.isFromModule && error.code == Code.moduleCompareValue
+        {
+          throw EvaluationError(
+            Code.moduleCompareValue, error.parameters ?? [],
+            isFromModule: true, isCodedEvaluator: true)
+        }
       }
       throw EvaluationError(
         "Attempted to compare overridden value \(try checkedPrinted()) with non-overridden value:\n\(try other.checkedPrinted())")

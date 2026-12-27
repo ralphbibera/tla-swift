@@ -707,9 +707,12 @@ extension Value {
     case .infinite(let set):
       if case .any = set.kind {
         throw EvaluationError("Shouldn't call isEmpty() on value \(try checkedPrinted())")
+          .fingerprinted()
       }
       return false
-    default: throw EvaluationError("Shouldn't call isEmpty() on value \(try checkedPrinted())")
+    default:
+      throw EvaluationError("Shouldn't call isEmpty() on value \(try checkedPrinted())")
+        .fingerprinted()
     }
   }
 

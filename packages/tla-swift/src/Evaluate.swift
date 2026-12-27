@@ -840,8 +840,18 @@ final class Evaluator {
       return try function.getDomain()
     case .enabled:
       return .bool(try isEnabled(arguments[0], Context.branch(context), state))
-    case .equal: return .bool(try value(0).isEqual(to: value(1)))
-    case .notEqual: return .bool(try !value(0).isEqual(to: value(1)))
+    case .equal, .notEqual:
+      let left = try value(0)
+      let right = try value(1)
+      do {
+        let isEqual = try left.isEqual(to: right)
+        return .bool(expression.operation == .equal ? isEqual : !isEqual)
+      } catch let error as EvaluationError where !error.isFromModule {
+        if error.isFingerprint {
+          throw error.fingerprinted([expression.arguments[0].location])
+        }
+        throw error
+      }
     case .and:
       guard try boolean(0, operand("P /\\ Q", "P")) else { return .bool(false) }
       return .bool(try boolean(1, operand("P /\\ Q", "Q")))
@@ -873,7 +883,19 @@ final class Evaluator {
       }
     case .isIn, .isNotIn:
       let element = try value(0)
-      return .bool(try value(1).contains(element) == (expression.operation == .isIn))
+      let container = try value(1)
+      do {
+        return .bool(try container.contains(element) == (expression.operation == .isIn))
+      } catch let error as EvaluationError where container.isEnumerable || error.isFromModule {
+        let operand = expression.arguments[1]
+        var sources = [operand.location]
+        if [.union, .intersection, .difference].contains(operand.operation),
+          operand.arguments.count > 1
+        {
+          sources.append(operand.arguments[1].location)
+        }
+        throw error.fingerprinted(sources)
+      }
     case .difference: return try value(0).subtract(value(1))
     case .intersection: return try value(0).intersect(value(1))
     case .union: return try value(0).unite(value(1))

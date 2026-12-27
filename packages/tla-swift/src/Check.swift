@@ -1431,7 +1431,9 @@ final class Checker {
       try expand(index, isRepeat: true) { _ in }
     } catch let error as EvaluationError {
       reportTrace()
-      if nextPhase, error.isFromModule, error.code == Code.moduleCompareValue {
+      if nextPhase, error.isFromModule, error.isCodedEvaluator,
+        error.code == Code.moduleCompareValue
+      {
         throw Stop(code: Code.general)
       }
       throw Stop(
