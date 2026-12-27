@@ -27,7 +27,8 @@ import Foundation
 /// Generated contracts always set `CHECK_DEADLOCK FALSE`, matching tla-ts models where a
 /// normal final state is not a deadlock.
 public enum SwiftSourceCompiler {
-  /// Compiles a `.swift` file into a `Contract`. The module name comes from the file name.
+  /// Compiles a `.swift` file into a `Contract`. The module name comes from the file name,
+  /// without a trailing `.tla.swift` suffix.
   public static func compile(file: URL) throws -> Contract {
     let source: String
     do {
@@ -36,7 +37,8 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError(
         "cannot read \(file.path): \(error.localizedDescription)", line: 1, column: 1)
     }
-    let fallback = file.deletingPathExtension().lastPathComponent
+    let stem = file.deletingPathExtension().lastPathComponent
+    let fallback = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     return try compile(
       source: source, moduleName: fallback, sourceDirectory: file.deletingLastPathComponent())
   }

@@ -1,10 +1,43 @@
 # Separate models
 
-This page shows how TLA-ts keeps a model in its own `[name].tla.ts` file and imports the code under test into it. TLA-swift reads a single Swift file, so the sections about importing code and services are not supported yet. Classes and splitting an operation into separate actions by hand work.
+This page shows how to keep a Swift model in its own `[name].tla.swift` file. Importing the code under test is not supported yet. Classes and splitting an operation into separate actions by hand work.
 
 ## Name the model file
 
-Not supported yet. A Swift model is one file, and the file name gives the TLA+ module name; a TLA+ model keeps the conventional `Module.tla` with `Module.cfg` today.
+Name a model that is separate from your code `[name].tla.swift`, such as `bank.tla.swift` next to `bank.swift`. The name is a convention. The CLI checks it like any other `.swift` file and uses `bank` as the TLA+ module name.
+
+Save this as `bank.tla.swift`:
+
+```swift
+// bank.tla.swift
+var balance: Int = 0
+func withdraw() {
+  if balance < 1 { return }
+  balance -= 1
+}
+/// @always
+func nonnegative() -> Bool { return balance >= 0 }
+```
+
+Running `.build/debug/tla bank.tla.swift` passes:
+
+```text
+Model checking completed. No error has been found.
+1 states generated, 1 distinct states found, 0 states left on queue.
+```
+
+The CLI also takes a glob. Quote it so your shell passes it through:
+
+```shell
+.build/debug/tla "*.tla.swift"
+```
+
+It checks the same file and passes:
+
+```text
+Model checking completed. No error has been found.
+1 states generated, 1 distinct states found, 0 states left on queue.
+```
 
 ## Import the code under test
 

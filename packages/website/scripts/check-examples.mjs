@@ -99,6 +99,7 @@ function run(command, files) {
     }
     const parts = command
       .split(/\s+/)
+      .map((part) => part.replace(/^(["'])(.*)\1$/, "$2"))
       .map((part) => (part === ".build/debug/tla" || part === "tla" ? binary : part));
     const result = spawnSync(parts[0], parts.slice(1), { cwd: tempDir, encoding: "utf8", timeout: 60000 });
     return normalize(`${result.stdout || ""}${result.stderr || ""}`, tempDir);

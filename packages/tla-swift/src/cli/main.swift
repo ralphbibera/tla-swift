@@ -1,12 +1,18 @@
 import Foundation
 import TLA
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 private let usage = """
-  Usage: tla file.tla|file.swift [-config file.cfg] [-seed n] [-tool] [-deadlock] [-continue]
+  Usage: tla file.tla|file.swift... [-config file.cfg] [-seed n] [-tool] [-github] [-deadlock] [-continue]
       [-nowarning] [-dfid depth] [-workers n|auto]
     -config     Use this configuration instead of the module's sibling .cfg file
     -seed       Use this seed for the Randomization and RandomElement operators
     -tool       Emit TLC tool messages
+    -github     Print a GitHub Actions error annotation for each failure
     -deadlock   Disable deadlock checking
     -continue   Continue after a violation
     -nowarning  Suppress warnings
@@ -150,6 +156,7 @@ private func splitLikeJava(_ text: String, _ separator: Character) -> [String] {
 private struct ParsedCommandLine {
   var options = CheckOptions()
   var isTool = false
+  var isGithub = false
   var showsWarnings = true
   var suppressedCodes: [Int] = []
   var errorCodes: [Int] = []
@@ -248,8 +255,10 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
     index += 1
     switch flag {
     case "-modelcheck", "-cleanup", "-gzip", "-debug", "-strictThrows", "-checkTypes",
-      "-github", "-shared":
+      "-shared":
       break
+    case "-github":
+      state.isGithub = true
     case "-checkDeadlock":
       state.options.checksSwiftDeadlock = true
     case "-difftrace":
@@ -582,6 +591,19 @@ private func describe(_ error: ContractError) -> String {
   }
 }
 
+private func makeReporter(_ parsed: ParsedCommandLine) -> Reporter {
+  let reporter = Reporter { print($0, terminator: "") }
+  reporter.isToolMode = parsed.isTool
+  reporter.showsWarnings = parsed.showsWarnings
+  reporter.suppressedCodes = Set(parsed.suppressedCodes)
+  reporter.errorCodes = Set(parsed.errorCodes)
+  reporter.onWarningAsError = { code in
+    fflush(stdout)
+    exit(Reporter.exitStatus(for: code))
+  }
+  return reporter
+}
+
 private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporter) -> Int32 {
   do {
     var contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
@@ -612,12 +634,76 @@ private func checkSwift(_ path: String, options: CheckOptions, reporter: Reporte
     }
     return try contract.check(reporter: reporter, options: options)
   } catch let error as SwiftSourceError {
-    fail("\(path):\(error.line):\(error.column): \(error.message)")
+    return reportFailure("\(path):\(error.line):\(error.column): \(error.message)")
   } catch let error as ContractError {
-    fail("\(path):1:1: \(describe(error))")
+    return reportFailure("\(path):1:1: \(describe(error))")
   } catch {
-    fail("\(path):1:1: \(error)")
+    return reportFailure("\(path):1:1: \(error)")
   }
+}
+
+private func reportFailure(_ message: String) -> Int32 {
+  FileHandle.standardError.write(Data("Error: \(message)\n".utf8))
+  return 255
+}
+
+private func expandInputPaths(_ inputs: [String]) -> [String] {
+  let globCharacters = CharacterSet(charactersIn: "*?[{")
+  return inputs.flatMap { argument -> [String] in
+    guard argument.rangeOfCharacter(from: globCharacters) != nil,
+      !FileManager.default.fileExists(atPath: argument)
+    else { return [argument] }
+    var matches = glob_t()
+    defer { globfree(&matches) }
+    guard glob(argument, GLOB_BRACE, nil, &matches) == 0 else { return [] }
+    return (0..<Int(matches.gl_pathc)).compactMap { index in
+      matches.gl_pathv[index].map { String(cString: $0) }
+    }.sorted()
+  }
+}
+
+private func githubEscapeData(_ text: String) -> String {
+  text.replacingOccurrences(of: "%", with: "%25")
+    .replacingOccurrences(of: "\r", with: "%0D")
+    .replacingOccurrences(of: "\n", with: "%0A")
+}
+
+private func githubEscapeProperty(_ text: String) -> String {
+  githubEscapeData(text)
+    .replacingOccurrences(of: ":", with: "%3A")
+    .replacingOccurrences(of: ",", with: "%2C")
+}
+
+private func githubRelativePath(_ path: String) -> String {
+  let current = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+  let target = URL(fileURLWithPath: path).standardizedFileURL
+  let prefix = current.path.hasSuffix("/") ? current.path : current.path + "/"
+  if target.path.hasPrefix(prefix) {
+    return String(target.path.dropFirst(prefix.count))
+  }
+  return target.path
+}
+
+private func githubFailureAnnotation(path: String, status: Int32) -> String {
+  let file = githubEscapeProperty(githubRelativePath(path))
+  return "::error file=\(file),title=tla-swift::\(githubEscapeData("tla-swift stops with exit status \(status). The job log has its output."))"
+}
+
+private func checkSwiftFiles(
+  _ paths: [String], options: CheckOptions, parsed: ParsedCommandLine
+) -> Int32 {
+  var exitCodes: [Int32] = []
+  for (index, path) in paths.enumerated() {
+    if index > 0 { print("") }
+    print("Checking \(URL(fileURLWithPath: path).lastPathComponent)")
+    fflush(stdout)
+    let status = checkSwift(path, options: options, reporter: makeReporter(parsed))
+    exitCodes.append(status)
+    if parsed.isGithub && status != 0 {
+      print(githubFailureAnnotation(path: path, status: status))
+    }
+  }
+  return exitCodes.first(where: { $0 != 0 }) ?? 0
 }
 
 
@@ -638,9 +724,11 @@ private func run() -> Int32 {
   }
   do {
     var parsed = try parseCommandLine(arguments)
-    let specFile = parsed.specs.first {
+    let expandedSpecs = expandInputPaths(parsed.specs)
+    let eligibleSpecs = expandedSpecs.filter {
       $0.hasSuffix(".tla") || $0.hasSuffix(".swift") || !$0.contains(".")
-    } ?? parsed.specs.first
+    }
+    let specFile = eligibleSpecs.first ?? expandedSpecs.first
     let specDirectory = specFile.map {
       URL(fileURLWithPath: $0).deletingLastPathComponent()
     } ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -663,11 +751,18 @@ private func run() -> Int32 {
         "Error: more than one input files: \(parsed.specs[0].hasSuffix(".tla") ? String(parsed.specs[0].dropLast(4)) : parsed.specs[0]) and \(parsed.specs[1])",
         status: 1, isTool: parsed.isTool)
     }
-    let specs = parsed.specs.filter {
-      $0.hasSuffix(".tla") || $0.hasSuffix(".swift") || !$0.contains(".")
-    }
+    var seenSpecs = Set<String>()
+    let specs = eligibleSpecs.filter { seenSpecs.insert($0).inserted }
     guard let spec = specs.first else {
       commandLineFail("Error: Missing input TLA+ module.", status: 1, isTool: parsed.isTool)
+    }
+    if parsed.configPath != nil && specs.count > 1 {
+      commandLineFail(
+        "Error: -config applies to one specification, but several were given.",
+        status: 1, isTool: parsed.isTool)
+    }
+    if specs.count > 1 && specs.allSatisfy({ $0.hasSuffix(".swift") }) {
+      return checkSwiftFiles(specs, options: parsed.options, parsed: parsed)
     }
     let module = URL(fileURLWithPath: spec)
     let base = module.deletingPathExtension()
@@ -731,15 +826,7 @@ private func run() -> Int32 {
           isTool: parsed.isTool)
       }
     }
-    let reporter = Reporter { print($0, terminator: "") }
-    reporter.isToolMode = parsed.isTool
-    reporter.showsWarnings = parsed.showsWarnings
-    reporter.suppressedCodes = Set(parsed.suppressedCodes)
-    reporter.errorCodes = Set(parsed.errorCodes)
-    reporter.onWarningAsError = { code in
-      fflush(stdout)
-      exit(Reporter.exitStatus(for: code))
-    }
+    let reporter = makeReporter(parsed)
     if let recover = parsed.recoverDirectory {
       let checkpoint = recover + "/vars.chkpt"
       if !FileManager.default.fileExists(atPath: checkpoint) {
@@ -752,7 +839,11 @@ private func run() -> Int32 {
       guard parsed.configPath == nil else {
         fail("A Swift source file is checked with its generated configuration; -config is not supported.")
       }
-      return checkSwift(spec, options: options, reporter: reporter)
+      let status = checkSwift(spec, options: options, reporter: reporter)
+      if parsed.isGithub && status != 0 {
+        print(githubFailureAnnotation(path: spec, status: status))
+      }
+      return status
     }
     guard let source = try? String(contentsOf: module, encoding: .utf8) else {
       fail("Cannot read module \(module.path)", status: 150)
@@ -782,13 +873,17 @@ private func run() -> Int32 {
     options.runtimeInvariants = parsed.invariants
     options.postConditions = parsed.postConditions
     options.userFile = parsed.userFile
-    return ModelChecker.run(
+    let status = ModelChecker.run(
       module: base.lastPathComponent, config: configuration, options: options,
       reporter: reporter
     ) { name in
       if name == base.lastPathComponent { return source }
       return try? String(contentsOf: directory.appendingPathComponent(name + ".tla"), encoding: .utf8)
     }
+    if parsed.isGithub && status != 0 {
+      print(githubFailureAnnotation(path: spec, status: status))
+    }
+    return status
   } catch CLIParseError.usage {
     print(tlcUsage())
     return 1

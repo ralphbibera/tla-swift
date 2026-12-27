@@ -18,7 +18,7 @@ The prompt has three instructions:
 
 ## What llms.txt gives the agent
 
-`https://ralphbibera.github.io/tla-swift/llms.txt` is a short index written for language models. It states that TLA-swift ships as a Swift package and links every page of these docs as Markdown. It lists no installer; the agent builds the package with `swift build` and runs `.build/debug/tla <file>.swift`.
+`https://ralphbibera.github.io/tla-swift/llms.txt` is a short index written for language models. It states that TLA-swift ships as a Swift package and links every page of these docs as Markdown. It lists no installer; the agent builds the package with `swift build` and runs `.build/debug/tla` on one or more `.swift` files or a quoted glob.
 
 The linked pages cover how to model the code, run the check and report a failure, plus the [Limits](/limits) page that says which Swift constructs the translator accepts.
 
@@ -89,7 +89,7 @@ The properties also come from somewhere. If the agent writes the invariants, rea
 
 ## Where the agent puts models
 
-The translator reads one Swift file. State variables and actions live in that file, and the CLI takes one input file per run; there is no separate model file format or file naming convention for Swift. If a project is split across files, the agent writes a model file that holds the state and copies the guard and update logic it wants to check, as in [Finding a race](/finding-a-race).
+The translator reads a Swift file. State variables and actions live in that file; there is no separate model file format for Swift. The CLI takes one or more Swift files or a quoted glob, so a folder of models can be checked in one run. Name a model that lives in its own file `[name].tla.swift`; the name is a convention, and the CLI uses `[name]` as the TLA+ module name. If a project is split across files, the agent writes a model file that holds the state and copies the guard and update logic it wants to check, as in [Finding a race](/finding-a-race).
 
 ## Next step
 

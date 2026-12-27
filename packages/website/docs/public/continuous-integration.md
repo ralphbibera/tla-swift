@@ -59,17 +59,38 @@ Error: Invariant small is violated.
 
 ## Check several files in one command
 
-The `tla` command takes one input file. Passing a second file does not run a second check, and there is no glob expansion. Run a shell loop to check a folder:
+Pass more than one file, or a quoted glob. TLA-swift expands the glob itself, checks each file in sorted order, and prints a `Checking <file>` line before each file when there is more than one:
 
 ```shell
-for f in models/*.swift; do
-  .build/debug/tla -noGenerateSpecTE "$f" || exit $?
-done
+.build/debug/tla "*.swift"
 ```
 
-A failing file stops the loop with its status; in the example above the loop exits 12 on `models/broken.swift`. Pass `-noGenerateSpecTE` to keep a failing run from writing a trace exploration spec next to the Swift file.
+The output has one section per file:
 
-There is no `-github` annotation mode: the option is accepted but prints no `::error` line.
+```text
+Checking broken.swift
+Error: Invariant small is violated.
+Checking counter.swift
+Model checking completed. No error has been found.
+```
+
+The command checks every file even after one fails, then exits with the first status that isn't 0. In the example above the exit status is 12 from `broken.swift`, even though `counter.swift` runs after it and passes. Pass `-noGenerateSpecTE` to keep a failing run from writing a trace exploration spec next to a TLA+ spec.
+
+## GitHub Actions annotations
+
+Pass `-github` to print a GitHub Actions error annotation for each file that fails. The annotation uses the same format as TLA-ts and points at the file path relative to the working directory:
+
+```shell
+.build/debug/tla -github broken.swift
+```
+
+The run exits with status 12 and prints:
+
+```text
+::error file=broken.swift,title=tla-swift::tla-swift stops with exit status 12. The job log has its output.
+```
+
+A run that passes prints no annotation.
 
 ## A GitHub Actions job
 
@@ -88,13 +109,10 @@ jobs:
         with:
           swift-version: "6.0.3"
       - run: swift build
-      - run: |
-          for f in models/*.swift; do
-            .build/debug/tla -noGenerateSpecTE "$f" || exit $?
-          done
+      - run: .build/debug/tla -noGenerateSpecTE -github "models/*.swift"
 ```
 
-The last step uses the loop from the section above. Its nonzero status fails the job, and the trace is in the job log.
+The last step checks all the models in sorted order and exits with the first failing status, which fails the job. Each failure gets an annotation on the pull request, and the trace is in the job log.
 
 If the job also checks TLA+ specs, keep `-noGenerateSpecTE` for those runs too: a failing TLA+ spec otherwise writes its trace to two `_TTrace_` files next to the spec.
 

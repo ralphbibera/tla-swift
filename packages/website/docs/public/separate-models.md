@@ -1,10 +1,43 @@
 # Separate models
 
-This page shows how TLA-ts keeps a model in its own `[name].tla.ts` file and imports the code under test into it. TLA-swift reads a single Swift file, so the sections about importing code and services are not supported yet. Classes and splitting an operation into separate actions by hand work.
+This page shows how to keep a Swift model in its own `[name].tla.swift` file. Importing the code under test is not supported yet. Classes and splitting an operation into separate actions by hand work.
 
 ## Name the model file
 
-Not supported yet. A Swift model is one file, and the file name gives the TLA+ module name; a TLA+ model keeps the conventional `Module.tla` with `Module.cfg` today.
+Name a model that is separate from your code `[name].tla.swift`, such as `bank.tla.swift` next to `bank.swift`. The name is a convention. The CLI checks it like any other `.swift` file and uses `bank` as the TLA+ module name.
+
+Save this as `bank.tla.swift`:
+
+```swift
+// bank.tla.swift
+var balance: Int = 0
+func withdraw() {
+  if balance < 1 { return }
+  balance -= 1
+}
+/// @always
+func nonnegative() -> Bool { return balance >= 0 }
+```
+
+Running `.build/debug/tla bank.tla.swift` passes:
+
+```text
+Model checking completed. No error has been found.
+1 states generated, 1 distinct states found, 0 states left on queue.
+```
+
+The CLI also takes a glob. Quote it so your shell passes it through:
+
+```shell
+.build/debug/tla "*.tla.swift"
+```
+
+It checks the same file and passes:
+
+```text
+Model checking completed. No error has been found.
+1 states generated, 1 distinct states found, 0 states left on queue.
+```
 
 ## Import the code under test
 
@@ -83,9 +116,93 @@ State 3: <withdraw(2) line 15, col 21 to line 15, col 123 of module ClassFail>
 account = [balance |-> -1]
 ```
 
+Aliasing two variables to one class instance is not supported yet. Each top-level class variable is modeled as its own record, so the translator refuses both forms instead of checking a copy. Save this as `Alias.swift`:
+
+```swift
+final class Account {
+  var balance: Int = 2
+}
+var account = Account()
+var alias = account
+```
+
+Running `.build/debug/tla Alias.swift` gives:
+
+```text
+Error: Alias.swift:5:5: initial value of state variable 'alias' cannot alias 'account'; aliasing is not supported yet
+```
+
+Assigning a class instance variable to another one, such as `other = account`, fails with `aliasing class instance 'other' is not supported yet`.
+
 ### Export a class
 
-Not supported yet. Only free functions are compiled; there is no implicit instance whose methods are called as actions today.
+A top-level `final class` that no top-level variable instantiates is exported: TLA-swift creates one instance state variable named `Class_this` (TLA+ identifiers cannot contain the `$` in tla-ts's `Class$this`). Its `Void` methods become actions named `Class_method`, and its `Bool` methods with no parameters become invariants. Save this as `ExportClass.swift`:
+
+```swift
+final class History {
+  var entries: [String] = []
+  var index: Int = 0
+
+  func push(entry: String) {
+    if self.entries.count == 2 { self.entries.removeFirst() }
+    self.entries.append(entry)
+    self.index = self.entries.count - 1
+  }
+
+  func undo() {
+    if self.index > 0 { self.index -= 1 }
+  }
+
+  func withinBounds() -> Bool {
+    return self.index >= 0 && self.index <= 2
+  }
+}
+```
+
+Running `.build/debug/tla ExportClass.swift` passes with 22 distinct states:
+
+```text
+Model checking completed. No error has been found.
+89 states generated, 22 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+```
+
+Change the guard in `undo` to `if self.index >= 0` so an undo after the start reads past the list. Save this as `ExportClassFail.swift`:
+
+```swift
+final class History {
+  var entries: [String] = []
+  var index: Int = 0
+
+  func push(entry: String) {
+    if self.entries.count == 2 { self.entries.removeFirst() }
+    self.entries.append(entry)
+    self.index = self.entries.count - 1
+  }
+
+  func undo() {
+    if self.index >= 0 { self.index -= 1 }
+  }
+
+  func withinBounds() -> Bool {
+    return self.index >= 0 && self.index <= 2
+  }
+}
+```
+
+Running `.build/debug/tla ExportClassFail.swift` fails with exit status 12:
+
+```text
+Error: Invariant History_withinBounds is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+History_this = [entries |-> <<>>, index |-> 0]
+
+State 2: <History_undo line 19, col 17 to line 19, col 150 of module ExportClassFail>
+History_this = [entries |-> <<>>, index |-> -1]
+```
+
+An exported class whose methods can change state is capped at 1,000 distinct states. When the cap is reached the check stops with exit status 75 and reports that it stopped after more than 1,000 states, so add a `@constraint` method to keep the search smaller.
 
 ## Async functions
 

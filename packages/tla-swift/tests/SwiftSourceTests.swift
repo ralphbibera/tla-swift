@@ -552,6 +552,22 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(failingStatus, 13, failingTranscript)
   }
 
+  func testModelFileNameDropsTLASuffix() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "swift-model-name-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("Counter.tla.swift")
+    try """
+      var count: Int = 0
+      func step() { count += 1 }
+      /// @always
+      func small() -> Bool { return count < 2 }
+      """.write(to: file, atomically: true, encoding: .utf8)
+    let contract = try SwiftSourceCompiler.compile(file: file)
+    XCTAssertTrue(try contract.translate().module.contains("---- MODULE Counter ----"))
+  }
+
   func testClassInstanceStoredAsRecordStateVariable() throws {
     let passing = """
       final class Account {
