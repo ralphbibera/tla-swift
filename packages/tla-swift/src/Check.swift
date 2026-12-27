@@ -1023,7 +1023,7 @@ final class Checker {
     } else {
       fields = output.fields
     }
-    let prefix = isDiff || fields.count > 1 ? "/\\ " : ""
+    let prefix = output.fields.count > 1 ? "/\\ " : ""
     return (fields.map { "\(prefix)\($0.0) = \($0.1.printed)\n" }.joined(), fields)
   }
 
@@ -1853,10 +1853,26 @@ final class Checker {
     recordViolation(.livenessViolation, witness.names.first, loopStart: witness.loop)
     reporter.error(Code.temporalPropertyViolated, witness.names)
     reporter.error(Code.counterExample)
+    var previousFields: [(String, Value)]?
     for (index, step) in witness.path.dropLast().enumerated() {
       let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let previous = index > 0 ? (witness.path[index - 1].nextState ?? entries[witness.path[index - 1].state].state) : nil
-      reporter.report(Code.statePrint2, .state, [String(index + 1), label, describe(step.nextState ?? entries[step.state].state, previous: previous, diff: options.diffTrace)])
+      let state = step.nextState ?? entries[step.state].state
+      let text: String
+      if specification.aliasName == nil {
+        text = describe(state, previous: previous, diff: options.diffTrace)
+      } else {
+        do {
+          let described = try describeChecked(
+            state, previous: options.diffTrace ? previousFields : nil)
+          previousFields = described.fields
+          text = described.text
+        } catch {
+          reporter.error(Code.general, [Self.describe(error)])
+          return Code.general
+        }
+      }
+      reporter.report(Code.statePrint2, .state, [String(index + 1), label, text])
     }
     if let action = witness.path.last?.action {
       reporter.report(Code.backToState, reporter.isToolMode ? .state : .none, [String(witness.loop + 1), "<\(action.label)>"])
@@ -1902,13 +1918,26 @@ final class Checker {
       loopStart: witness.loop)
     syncOutcome()
     writeTraceBinaryOutput()
+    var previousFields: [(String, Value)]?
     for (index, step) in steps.enumerated() {
       let label = step.action.map { "<\($0.label)>" } ?? "<Initial predicate>"
       let previous = index > 0 ? entries[witness.path[index - 1].state].state : nil
-      reporter.report(
-        Code.statePrint2, .state,
-        [String(index + 1), label,
-         describe(entries[step.state].state, previous: previous, diff: options.diffTrace)])
+      let state = entries[step.state].state
+      let text: String
+      if specification.aliasName == nil {
+        text = describe(state, previous: previous, diff: options.diffTrace)
+      } else {
+        do {
+          let described = try describeChecked(
+            state, previous: options.diffTrace ? previousFields : nil)
+          previousFields = described.fields
+          text = described.text
+        } catch {
+          reporter.error(Code.general, [Self.describe(error)])
+          return
+        }
+      }
+      reporter.report(Code.statePrint2, .state, [String(index + 1), label, text])
     }
   }
 
@@ -1973,7 +2002,7 @@ final class Checker {
     replayCoverage(steps)
     lastTrace = steps
     syncOutcome()
-    if let initial = specification.initial.first?.expression,
+    if index != 0, let initial = specification.initial.first?.expression,
       initial.operation != .or && initial.operation != .disjunctionList
     {
       replayInitial()

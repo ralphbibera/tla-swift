@@ -84,6 +84,7 @@ final class DepthFirstChecker {
     }
     defer { try? stateWriter?.close() }
     if let code = checkAssumptions() { return code }
+    CheckSession.current.level = 1
     do {
       try computeInitialStates()
     } catch let stop as Stop {
@@ -168,6 +169,7 @@ final class DepthFirstChecker {
   private func unexpectedHeader(_ cause: String, _ error: Error) -> String {
     let exception =
       error is TooManyPossibleStatesError
+      || (error as? EvaluationError)?.code == Code.configUndefinedOrNoOperator
       ? "java.lang.RuntimeException" : "tlc2.tool.EvalException"
     let message =
       error is TooManyPossibleStatesError
@@ -593,6 +595,9 @@ final class DepthFirstChecker {
   private func checkSuccessor(
     _ state: State, _ successor: State, isNew: Bool, depth: Int, successorCount: Int
   ) throws {
+    let savedLevel = CheckSession.current.level
+    CheckSession.current.level = depth + 2
+    defer { CheckSession.current.level = savedLevel }
     if isNew {
       for (name, invariant) in specification.invariants {
         let violated: Bool

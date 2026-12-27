@@ -887,7 +887,7 @@ final class Specification {
     }
     switch formula.operation {
     case .and, .conjunctionList:
-      for argument in formula.arguments { try addSpecification(argument, inner, nil) }
+      for argument in formula.arguments { try addSpecification(argument, inner, owner) }
       return
     case .temporalExists, .temporalForall:
       throw ConfigError(Code.specificationFeaturesTemporalQuantifier)
@@ -901,7 +901,10 @@ final class Specification {
       else { break }
       warnAboutSubscript(action.arguments[1], actionContext)
       guard next == nil else { throw ConfigError(Code.cantHandleTooManyNextStateRels) }
-      next = Action(action.arguments[0], actionContext, nil)
+      let labelLocation =
+        definition?.module != module.name ? definition?.location : nil
+      next = Action(
+        action.arguments[0], actionContext, nil, labelLocation: labelLocation)
       return
     default: break
     }
