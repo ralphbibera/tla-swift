@@ -188,8 +188,16 @@ func buildSyntaxExpression(_ expression: SyntaxExpression, _ module: String) -> 
     }
     let operation: Operation = expression.kind == .and ? .and : .or
     guard var result = operands.first else { return make(operation) }
-    for operand in operands.dropFirst() {
-      result = make(operation, [result, operand])
+    for (index, operand) in operands.dropFirst().enumerated() {
+      var pairLocation = location
+      if let end = expression.prefixEnds?[safe: index] {
+        let parsed = syntaxLowerLocation(end, module)
+        pairLocation = Location(
+          module: location.module, beginLine: location.beginLine,
+          beginColumn: location.beginColumn, endLine: parsed.endLine,
+          endColumn: parsed.endColumn)
+      }
+      result = Expression(operation, [result, operand], at: pairLocation)
     }
     return result
   case .prime:
