@@ -522,8 +522,12 @@ final class Evaluator {
       guard expression.arguments.count == 1 else {
         throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)")
       }
+      let argument = expression.arguments[0]
+      let cacheKey = "TLCEval:" + expression.location.description
+      let isCached = context == nil && argument.level == .constant
+      if isCached, let cached = CheckSession.current.tlcCache[cacheKey] { return cached }
       guard var value = try Optional(
-        evaluate(expression.arguments[0], context, state, next, control))
+        evaluate(argument, context, state, next, control))
       else { throw EvaluationError("Argument mismatch in operator application.\n\(expression.location)") }
       switch value {
       case .interval, .filtered, .union, .intersection, .difference, .bigUnion:
@@ -535,6 +539,7 @@ final class Evaluator {
       default:
         try value.normalizeDeeply()
       }
+      if isCached { CheckSession.current.tlcCache[cacheKey] = value }
       return value
     } catch let error as EvaluationError where error.code != Code.moduleValueJavaMethodOverride {
       throw EvaluationError(Code.moduleValueJavaMethodOverride, [method, error.message])
