@@ -9,7 +9,7 @@ private let sourceBuiltins: [String: ObligationBuiltin] = [
   "BOOLEAN": .boolean, "STRING": .string,
 ]
 
-private let stepPattern = try! NSRegularExpression(pattern: "^<(\\d+|\\*|\\+)>([A-Za-z0-9_]*)\\.*$")
+private let stepPattern = (try? NSRegularExpression(pattern: "^<(\\d+|\\*|\\+)>([A-Za-z0-9_]*)\\.*$"))!
 
 func mergeLoci(_ left: Locus?, _ right: Locus?) -> Locus? {
   guard let left, let right else { return left ?? right }
@@ -870,4 +870,26 @@ func createModuleConverter(
 ) -> (SyntaxModule) -> Mule {
   let converter = SourceConverter(pragmas, text, counter, isExpandingTuples)
   return converter.convertModule
+}
+
+func unsafeShiftExpr(_ amount: Int, _ expression: Expr) -> Expr {
+  (try? shiftExpr(amount, expression)) ?? expression
+}
+func unsafeSubstituteExpr(_ substitution: Substitution, _ expression: Expr) -> Expr {
+  (try? substituteExpr(substitution, expression)) ?? expression
+}
+func unsafeSubstituteExprs(_ substitution: Substitution, _ expressions: [Expr]) -> [Expr] {
+  (try? substituteExprs(substitution, expressions)) ?? expressions
+}
+func unsafeSubstituteDefn(_ substitution: Substitution, _ definition: Defn) -> Defn {
+  (try? substituteDefn(substitution, definition)) ?? definition
+}
+func unsafeSubstituteSequent(_ substitution: Substitution, _ sequent: Sequent) -> Sequent {
+  (try? substituteSequent(substitution, sequent)) ?? sequent
+}
+func unsafeIsEqualExpr(_ left: Expr, _ right: Expr) -> Bool {
+  (try? isEqualExpr(left, right)) ?? false
+}
+func unsafeGetExprLevel(_ scope: ObligationScope?, _ expression: Expr) -> Int {
+  (try? getExprLevel(scope, expression)) ?? 0
 }

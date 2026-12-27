@@ -34,7 +34,7 @@ private func getAssumedFacts(_ offset: Int, _ sequent: Sequent) -> [Expr] {
   var facts: [Expr] = []
   for (index, hyp) in sequent.context.enumerated() {
     if case .fact(let expression, let visibility, _, _) = hyp.kind, visibility == .visible {
-      facts.append(try! shiftExpr(offset + sequent.context.count - 1 - index, expression))
+      facts.append(unsafeShiftExpr(offset + sequent.context.count - 1 - index, expression))
     }
   }
   return facts
@@ -115,7 +115,7 @@ func proveAssertion(_ context: [Hyp], _ step: AssertionStep, _ time: ObligationT
     getFact(
       Expr(.ix(1), location: assertion.location), .hidden, scopeTime, assertion.location))
   return ProvedAssertion(
-    context: newContext, active: try! shiftExpr(3, sequent.active), time: scopeTime)
+    context: newContext, active: unsafeShiftExpr(3, sequent.active), time: scopeTime)
 }
 
 private func getAssertionFact(_ step: AssertionStep, _ time: ObligationTime) -> Hyp {
@@ -139,7 +139,7 @@ func useAssertion(
     getStepDefinition(
       step.step, Expr(exprifySequent(sequent), location: step.step.location), time))
   newContext.append(getAssertionFact(step, time))
-  return UsedAssertion(context: newContext, active: try! shiftExpr(2, goal))
+  return UsedAssertion(context: newContext, active: unsafeShiftExpr(2, goal))
 }
 
 private func getFactTime(_ context: [Hyp], _ fact: Expr, _ time: ObligationTime) -> ObligationTime {
@@ -185,7 +185,7 @@ private func isDomainMatch(_ fact: Expr, _ domain: Expr) -> Bool {
   guard isBuiltinApply(fact, .mem), case .apply(_, let args) = fact.kind,
     args.count >= 2, case .ix(let index) = args[0].kind, index == 0
   else { return false }
-  return try! isEqualExpr(domain, args[1])
+  return unsafeIsEqualExpr(domain, args[1])
 }
 
 private func hideExpression(_ context: [Hyp], _ fact: Expr, _ onWarning: Warn) -> [Hyp] {
@@ -193,10 +193,10 @@ private func hideExpression(_ context: [Hyp], _ fact: Expr, _ onWarning: Warn) -
   var current = fact
   var result = context
   for index in stride(from: context.count - 1, through: 0, by: -1) {
-    current = try! shiftExpr(-1, current)
+    current = unsafeShiftExpr(-1, current)
     let hyp = context[index]
     if case .fact(let expression, let visibility, let factTime, let useLocation) = hyp.kind {
-      if try! isEqualExpr(expression, current) {
+      if unsafeIsEqualExpr(expression, current) {
         isFound = true
         if visibility == .hidden { continue }
         result[index] = Hyp(
@@ -407,7 +407,7 @@ final class ObligationGenerator {
         newStep.obligation = obligation
         return GeneratedStep(
           sequent: Sequent(
-            context: sequent.context + [hyp], active: try! shiftExpr(1, sequent.active)),
+            context: sequent.context + [hyp], active: unsafeShiftExpr(1, sequent.active)),
           step: newStep, time: time)
       }
       if !usable.facts.isEmpty {
@@ -424,7 +424,7 @@ final class ObligationGenerator {
       return GeneratedStep(
         sequent: Sequent(
           context: sequent.context + definitions.map(getDefineHyp),
-          active: try! shiftExpr(definitions.count, sequent.active)),
+          active: unsafeShiftExpr(definitions.count, sequent.active)),
         step: step, time: time)
     case .assert:
       guard let assertion = assertionStep(step) else { fatalError("not an assertion") }
@@ -477,7 +477,7 @@ final class ObligationGenerator {
       usable.defs.isEmpty
       ? context : mutateOne(context, Usable(facts: [], defs: usable.defs), location, &obligations)
     for index in usable.facts.indices {
-      let facts = [try! shiftExpr(index, usable.facts[index])]
+      let facts = [unsafeShiftExpr(index, usable.facts[index])]
       current = mutateOne(
         current, Usable(facts: facts, defs: []), location, &obligations)
     }

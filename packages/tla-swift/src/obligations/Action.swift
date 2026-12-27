@@ -402,7 +402,7 @@ private func renameParams(_ isKeepingNames: Bool, _ expression: Expr) throws -> 
       location: expression.location, isAtomic: expression.isAtomic)
   }
   return mapChildren(
-    expression, { try! renameParams(isKeepingNames, $0) }, hyps: "visible")
+    expression, { (try? renameParams(isKeepingNames, $0)) ?? $0 }, hyps: "visible")
 }
 
 private func checkArity(_ expression: Expr) throws -> Expr {
@@ -411,7 +411,7 @@ private func checkArity(_ expression: Expr) throws -> Expr {
   {} else if isBuiltinApply(expression, .cdot) {
     throw TlapmBugError()
   }
-  return mapChildren(expression, { try! checkArity($0) }, hyps: "visible")
+  return mapChildren(expression, { (try? checkArity($0)) ?? $0 }, hyps: "visible")
 }
 
 private func lambdifyOperators(

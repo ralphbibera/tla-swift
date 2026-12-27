@@ -125,7 +125,7 @@ private func getIndices(_ count: Int) -> [Expr] {
   (0..<count).map { Expr(.ix(count - $0)) }
 }
 
-private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) -> Expr {
+private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) throws -> Expr {
   switch expression.kind {
   case .quant(_, let bounds, let body):
     if bounds.count != args.count {
@@ -134,7 +134,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), body)
+    return try substituteExpr(consAll(args, shift(0)), body)
   case .fcn(let bounds, let body):
     if bounds.count != args.count {
       let expected = bounds.count
@@ -142,7 +142,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), body)
+    return try substituteExpr(consAll(args, shift(0)), body)
   case .setOf(let element, let bounds):
     if bounds.count != args.count {
       let expected = bounds.count
@@ -150,9 +150,9 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), element)
+    return try substituteExpr(consAll(args, shift(0)), element)
   case .tquant(let quantifier, let names, let body):
-    return instantiate(
+    return try instantiate(
       onWarning,
       Expr(
         .quant(
@@ -163,7 +163,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
         location: expression.location),
       args)
   case .lambda(let params, let body):
-    return instantiate(
+    return try instantiate(
       onWarning,
       Expr(
         .quant(
@@ -179,14 +179,14 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
       warnError(onWarning, expression.location, message)
       fatalError(message)
     }
-    return try! substituteExpr(consAll(args, shift(0)), body)
+    return try substituteExpr(consAll(args, shift(0)), body)
   default:
     warnError(onWarning, expression.location, "Cannot instantiate non-binding expression")
     fatalError("Cannot instantiate non-binding expression")
   }
 }
 
-private func abstract(_ onWarning: Warn, _ definitionCount: Int, _ expression: Expr) -> ([ObligationParam], Expr) {
+private func abstract(_ onWarning: Warn, _ definitionCount: Int, _ expression: Expr) throws -> ([ObligationParam], Expr) {
   let params: [ObligationParam]
   switch expression.kind {
   case .quant(_, let bounds, _):
@@ -207,13 +207,13 @@ private func abstract(_ onWarning: Warn, _ definitionCount: Int, _ expression: E
       "Cannot abstract over bound variables in a non-binding expression")
     fatalError("Cannot abstract over bound variables in a non-binding expression")
   }
-  let shifted = try! substituteExpr(getReversal(definitionCount, params.count), expression)
-  return (params, instantiate(onWarning, shifted, getIndices(params.count)))
+  let shifted = try substituteExpr(getReversal(definitionCount, params.count), expression)
+  return (params, try instantiate(onWarning, shifted, getIndices(params.count)))
 }
 
 private func getNumbered(
   _ onWarning: Warn, _ expression: Expr, _ position: Int, _ origin: Expr, _ message: String
-) -> ([Defn], Expr) {
+) throws -> ([Defn], Expr) {
   func checkAtMost(_ count: Int) {
     if position <= count { return }
     warnError(onWarning, origin.location, message)
@@ -224,7 +224,7 @@ private func getNumbered(
     return items[position - 1]
   }
   if case .with(let inner, _) = expression.kind {
-    return getNumbered(onWarning, inner, position, origin, message)
+    return try getNumbered(onWarning, inner, position, origin, message)
   }
   let result: Expr
   switch expression.kind {
@@ -243,7 +243,7 @@ private func getNumbered(
     } else {
       factExpression = sequent.active
     }
-    let shifted = try! substituteExpr(shift(-(position - 1)), factExpression)
+    let shifted = try substituteExpr(shift(-(position - 1)), factExpression)
     if hasNegativeIndex(shifted) {
       let innerMessage = "Subexpression of ASSUME/PROVE uses identifiers declared therein\n\nTlapm does not handle yet such subexpression namings."
       warnError(onWarning, expression.location, innerMessage)
@@ -331,7 +331,7 @@ private func permute(_ indices: [Int], _ args: [Expr]) -> [Expr] {
 private func resolveLabel(
   _ onWarning: Warn, _ definitionCount: Int, _ expression: Expr, _ label: String,
   _ labelArgs: [Expr]
-) -> Resolution {
+) throws -> Resolution {
   guard let found = findLabel(expression, label, []) else {
     onWarning(getErrorNote(expression.location, "Could not find label \(label)"))
     return Resolution(params: [], definitions: [], expression: UNRESOLVED)
@@ -360,10 +360,10 @@ private func resolveLabel(
           reified),
         location: reified.location)
     default:
-      reified = try! substituteExpr(shift(-1), reified)
+      reified = try substituteExpr(shift(-1), reified)
     }
   }
-  let shifted = try! substituteExpr(getReversal(definitionCount, params.count), reified)
+  let shifted = try substituteExpr(getReversal(definitionCount, params.count), reified)
   var definitions: [Defn] = []
   var body = shifted
   var remaining = permute(indices.map(\.index), args)
@@ -371,13 +371,13 @@ private func resolveLabel(
     if case .letExpr(let definitionList, let inner) = body.kind, definitionList.count == 1 {
       definitions.append(definitionList[0])
       body = inner
-      remaining = remaining.map { try! substituteExpr(shift(1), $0) }
+      remaining = try remaining.map { try substituteExpr(shift(1), $0) }
       continue
     }
     guard case .quant(_, let bounds, let inner) = body.kind, bounds.count == 1 else {
       fatalError("File \"src/expr/e_deref.ml\", line 477, characters 21-33: Assertion failed")
     }
-    body = try! substituteExpr(consSubstitution(remaining[0], shift(0)), inner)
+    body = try substituteExpr(consSubstitution(remaining[0], shift(0)), inner)
     remaining.removeFirst()
   }
   return Resolution(params: params, definitions: definitions, expression: body)
@@ -386,7 +386,7 @@ private func resolveLabel(
 private func resolveLetOperator(
   _ onWarning: Warn, _ definitionCount: Int, _ expression: Expr, _ label: String,
   _ args: [Expr]
-) -> Resolution {
+) throws -> Resolution {
   guard case .letExpr(let definitions, _) = expression.kind else {
     let message = "not a LET expression"
     warnError(onWarning, expression.location, message)
@@ -422,7 +422,7 @@ private func resolveLetOperator(
     labelled = Expr(
       .parens(body, .xlabel(label, [])), location: body.location)
   }
-  return resolveLabel(
+  return try resolveLabel(
     onWarning, definitionCount,
     Expr(
       .letExpr(Array(definitions[..<index]), labelled), location: body.location),
@@ -432,7 +432,7 @@ private func resolveLetOperator(
 private func resolveSelectors(
   _ onWarning: Warn, _ hyps: [Hyp], _ isLabel: Bool, _ state: Resolution,
   _ selectors: [ObligationSelector]
-) -> Expr {
+) throws -> Expr {
   guard let selector = selectors.first else {
     let withDefinitions =
       state.definitions.isEmpty
@@ -456,8 +456,8 @@ private func resolveSelectors(
   var next: Resolution
   var nextRest = rest
   var nextIsLabel = false
-  func resolveNumbered(_ position: Int, _ message: String) -> Resolution {
-    let (definitions, inner) = getNumbered(
+  func resolveNumbered(_ position: Int, _ message: String) throws -> Resolution {
+    let (definitions, inner) = try getNumbered(
       onWarning, expression, position, state.expression, message)
     return Resolution(params: [], definitions: definitions, expression: inner)
   }
@@ -466,7 +466,7 @@ private func resolveSelectors(
     if case .letExpr = expression.kind, let label = rest.first,
       case .label(let labelName, let labelArgs) = label, isLabel
     {
-      let resolution = resolveLetOperator(
+      let resolution = try resolveLetOperator(
         onWarning, count, expression, labelName, labelArgs)
       next = resolution
       nextRest = Array(rest.dropFirst())
@@ -479,32 +479,32 @@ private func resolveSelectors(
       fatalError("!: is forbidden for this expression.\n")
     }
   case .number(let value):
-    next = resolveNumbered(value, "Cannot resolve !\(value)")
+    next = try resolveNumbered(value, "Cannot resolve !\(value)")
   case .left:
-    next = resolveNumbered(1, "Cannot resolve !<<")
+    next = try resolveNumbered(1, "Cannot resolve !<<")
   case .right:
-    next = resolveNumbered(2, "Cannot resolve !>>")
+    next = try resolveNumbered(2, "Cannot resolve !>>")
   case .instance(let args):
     next = Resolution(
       params: [], definitions: [],
-      expression: instantiate(onWarning, expression, args))
+      expression: try instantiate(onWarning, expression, args))
   case .label(let label, let args):
     let resolution: Resolution
     if case .letExpr = expression.kind, !isLabel {
-      resolution = resolveLetOperator(onWarning, count, expression, label, args)
+      resolution = try resolveLetOperator(onWarning, count, expression, label, args)
     } else {
-      resolution = resolveLabel(onWarning, count, expression, label, args)
+      resolution = try resolveLabel(onWarning, count, expression, label, args)
     }
     next = resolution
     nextIsLabel = true
   case .at:
-    let (params, inner) = abstract(onWarning, count, expression)
+    let (params, inner) = try abstract(onWarning, count, expression)
     next = Resolution(params: params, definitions: [], expression: inner)
   }
   let mappedRest = nextRest.map { item in
-    mapSelectorArgs(item) { try! substituteExpr(shift(next.definitions.count), $0) }
+    mapSelectorArgs(item) { (try? substituteExpr(shift(next.definitions.count), $0)) ?? $0 }
   }
-  return resolveSelectors(
+  return try resolveSelectors(
     onWarning, hyps, nextIsLabel,
     Resolution(
       params: state.params + next.params,
@@ -513,23 +513,23 @@ private func resolveSelectors(
     mappedRest)
 }
 
-private func getInitialResolution(_ onWarning: Warn, _ op: Expr, _ args: [Expr]) -> Resolution {
+private func getInitialResolution(_ onWarning: Warn, _ op: Expr, _ args: [Expr]) throws -> Resolution {
   if !args.isEmpty {
     return Resolution(
-      params: [], definitions: [], expression: instantiate(onWarning, op, args))
+      params: [], definitions: [], expression: try instantiate(onWarning, op, args))
   }
   guard case .lambda = op.kind else {
     return Resolution(params: [], definitions: [], expression: op)
   }
-  let (params, expression) = abstract(onWarning, 0, op)
+  let (params, expression) = try abstract(onWarning, 0, op)
   return Resolution(params: params, definitions: [], expression: expression)
 }
 
 func resolveSubexpression(
   _ onWarning: Warn, _ hyps: [Hyp], _ op: Expr, _ args: [Expr], _ selectors: [ObligationSelector]
-) -> Expr {
-  let result = resolveSelectors(
-    onWarning, hyps, true, getInitialResolution(onWarning, op, args), selectors)
+) throws -> Expr {
+  let result = try resolveSelectors(
+    onWarning, hyps, true, try getInitialResolution(onWarning, op, args), selectors)
   if isUnresolved(result) {
     let message = "Could not resolve subexpression reference"
     warnError(onWarning, op.location, message)

@@ -261,7 +261,7 @@ private final class Simplifier {
       let previousRight: Expr? = steps.last.flatMap { getRightOperand($0) }
       _ = right
       if case .assert(let sequent, let stepProof) = step.kind, let previousRight {
-        let active = replaceAt(sequent.active, try! shiftExpr(2, previousRight))
+        let active = replaceAt(sequent.active, unsafeShiftExpr(2, previousRight))
         let updated = copyStep(step)
         updated.kind = .assert(
           sequent: Sequent(context: sequent.context, active: active), proof: stepProof)

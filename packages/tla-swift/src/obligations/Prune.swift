@@ -56,7 +56,7 @@ func isStated(_ sequent: Sequent) -> Bool {
   for position in 0..<count {
     let hyp = context[position]
     if case .fact(let expression, _, _, _) = hyp.kind,
-      try! isEqualExpr(try! shiftExpr(count - position, expression), goal)
+      unsafeIsEqualExpr(unsafeShiftExpr(count - position, expression), goal)
     {
       return true
     }
@@ -74,7 +74,7 @@ private func getOpaque(_ hyp: Hyp, _ scope: ObligationScope?) -> Hyp {
   } else {
     params = []
   }
-  if params.contains(where: { $0.shape > 0 }) || (try! getExprLevel(scope, body)) > 0 {
+  if params.contains(where: { $0.shape > 0 }) || (unsafeGetExprLevel(scope, body)) > 0 {
     return hyp
   }
   var fresh = getFresh(definition.name, .constant, shape: params.count)

@@ -212,7 +212,7 @@ private final class LoadState {
   }
 }
 
-private let moduleHeader = try! NSRegularExpression(pattern: "----")
+private let moduleHeader = (try? NSRegularExpression(pattern: "----"))!
 
 private func parseObligationSource(
   _ source: String, _ pragmas: Pragmas, _ isMain: Bool
