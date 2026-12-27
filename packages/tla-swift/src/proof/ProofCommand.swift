@@ -206,6 +206,12 @@ private func proofJSONString(_ text: String) -> String {
 }
 
 public func runTlapm(_ args: [String]) -> Int {
+  runWithLargeStack(session: CheckSession.current) {
+    runTlapmCommand(args)
+  }
+}
+
+private func runTlapmCommand(_ args: [String]) -> Int {
   var options = ProofArguments()
   if let status = options.parse(args) { return status }
   if let path = options.value("--printfp") {
