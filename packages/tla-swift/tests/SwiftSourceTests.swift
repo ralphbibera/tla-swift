@@ -130,9 +130,6 @@ final class SwiftSourceTests: XCTestCase {
 
   func testRejectsDivisionAndUnsupportedSyntax() {
     assertError(
-      "import Foundation\nvar x: Int = 0\n",
-      line: 1, column: 1, message: "unsupported top-level declaration 'import'")
-    assertError(
       "var x: Int = 0\nfunc step(x: Int) {}\n",
       line: 2, column: 6, message: "parameter 'x' shadows a state variable")
     assertError(
@@ -1937,6 +1934,105 @@ final class SwiftSourceTests: XCTestCase {
       func ok() -> Bool { return true }
       """,
       line: 13, column: 3, message: "type 'Bad' does not conform to protocol 'P'")
+  }
+
+  func testOrdinaryEnumPatternAndSwitchProblem() throws {
+    let source = """
+      enum Order: Equatable {
+        case pending(retries: Int)
+        case paid
+        case failed(reason: String)
+      }
+      var order: Order = .pending(retries: 0)
+      func retry() {
+        if case .pending(let retries) = order, retries < 3 {
+          order = .pending(retries: retries + 1)
+        }
+      }
+      func pay() { if case .pending = order { order = .paid } }
+      func bounded() -> Bool {
+        switch order {
+        case .pending(let r): return r <= 2
+        default: return true
+        }
+      }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OrdinaryEnum")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant bounded is violated."), transcript)
+    XCTAssertTrue(transcript.contains("retries |-> 3"), transcript)
+  }
+
+  func testOrdinaryCartCollectionProblem() throws {
+    let source = """
+      struct Item { let id: Int; var qty: Int }
+      var cart: [Item] = []
+      func add(id: Int) {
+        guard id >= 1 && id <= 2 else { return }
+        if let index = cart.firstIndex(where: { $0.id == id }) {
+          if cart[index].qty < 2 { cart[index].qty += 1 }
+        } else {
+          cart.append(Item(id: id, qty: 1))
+        }
+      }
+      func remove(id: Int) { cart.removeAll { $0.id == id } }
+      func unique() -> Bool { return Set(cart.map { $0.id }).count == cart.count }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OrdinaryCart")
+    XCTAssertEqual(status, 0, transcript)
+    XCTAssertTrue(transcript.contains("13 distinct states found"), transcript)
+  }
+
+  func testOrdinaryQueueTrapProblem() throws {
+    let source = """
+      var queue: [Int] = []
+      func push(_ x: Int) { guard (0...1).contains(x), queue.count < 3 else { return }; queue.insert(x, at: 0) }
+      func pop() -> Int? { return queue.popLast() }
+      func drop() { queue.removeFirst() }
+      func ok() -> Bool { return queue.count <= 3 }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OrdinaryQueue")
+    XCTAssertNotEqual(status, 0)
+    XCTAssertTrue(transcript.contains("Tail to the empty sequence"), transcript)
+    XCTAssertTrue(transcript.contains("queue = <<>>"), transcript)
+  }
+
+  func testOrdinaryClassRateLimiterProblem() throws {
+    let source = """
+      import Foundation
+      final class RateLimiter {
+        private var tokens = 2
+        private(set) var allowed = 0
+        func acquire() -> Bool {
+          guard tokens > 0 else { return false }
+          tokens -= 1
+          allowed += 1
+          return true
+        }
+        func refill() { tokens = min(tokens + 1, 2) }
+      }
+      let limiter = RateLimiter()
+      func neverNegative() -> Bool { return limiter.allowed <= 3 }
+      """
+    let (_, status, transcript, moduleText) = try check(source, module: "OrdinaryLimiter")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant neverNegative is violated."), transcript)
+    XCTAssertTrue(transcript.contains("allowed |-> 4"), transcript)
+    XCTAssertTrue(moduleText.contains("limiter_acquire =="), moduleText)
+  }
+
+  func testOrdinarySetAndDictionaryProblem() throws {
+    let source = """
+      var names: Set<String> = []
+      var log: [String: Int] = [:]
+      func join(_ name: String) { names.insert(name); log[name, default: 0] += 1 }
+      func leave(_ name: String) { names.remove(name) }
+      func ok() -> Bool { return names.allSatisfy { log[$0] != nil } && log.values.allSatisfy { $0 < 3 } }
+      """
+    let (_, status, transcript, _) = try check(source, module: "OrdinaryLog")
+    XCTAssertEqual(status, 12, transcript)
+    XCTAssertTrue(transcript.contains("Invariant ok is violated."), transcript)
+    XCTAssertTrue(transcript.contains("a |-> 3"), transcript)
   }
 
   private func assertError(

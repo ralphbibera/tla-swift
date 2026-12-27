@@ -505,6 +505,11 @@ extension SwiftProofModule {
       .arrayHead(let base), .arrayTail(let base), .arrayLast(let base),
       .arrayDropLast(let base):
       return expressionUsesIntArithmetic(base)
+    case .arrayInsertAt(let base, let index, let value):
+      return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(index)
+        || expressionUsesIntArithmetic(value)
+    case .dictionaryKeys(let base), .dictionaryValues(let base):
+      return expressionUsesIntArithmetic(base)
     case .tuple(let elements), .collectionLiteral(let elements), .arrayLiteral(let elements),
       .setLiteral(let elements):
       return elements.contains(where: expressionUsesIntArithmetic)

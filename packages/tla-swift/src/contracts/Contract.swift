@@ -102,6 +102,16 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("(\(text) \\cup {\(value.text)})", references: references.union(value.references))
   }
 
+  public func arrayInserting(_ value: Self, at index: Self) -> Self {
+    let references = references.union(index.references).union(value.references)
+    let count = "Len(\(text))"
+    let valid = "((\(index.text) >= 0) /\\ (\(index.text) <= \(count)))"
+    let body =
+      "[TlaSwiftInsertIndex \\in 1..(\(count) + 1) |-> IF TlaSwiftInsertIndex < (\(index.text) + 1) THEN \(text)[TlaSwiftInsertIndex] ELSE IF TlaSwiftInsertIndex = (\(index.text) + 1) THEN \(value.text) ELSE \(text)[TlaSwiftInsertIndex - 1]]"
+    let failure = "\(text)[(\(index.text) + 1)]"
+    return Self("(IF \(valid) THEN \(body) ELSE \(failure))", references: references)
+  }
+
   public func removing(_ value: Self) -> Self {
     Self("(\(text) \\ {\(value.text)})", references: references.union(value.references))
   }
@@ -125,8 +135,14 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("Cardinality(DOMAIN \(text))", references: references)
   }
 
+  public func dictionaryKeys() -> Self {
+    Self("(DOMAIN \(text))", references: references)
+  }
+
   public func dictionaryValues() -> Self {
-    Self("{\(text)[TlaSwiftValueKey] : TlaSwiftValueKey \\in DOMAIN \(text)}", references: references)
+    Self(
+      "{\(text)[TlaSwiftValueKey] : TlaSwiftValueKey \\in DOMAIN \(text)}",
+      references: references)
   }
 
   public func setUnion(_ other: Self) -> Self {
@@ -282,7 +298,9 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       let p = key(0, fallback: "TlaSwiftClosureX")
       switch operation {
       case .map:
-        text = "[\(p) \\in DOMAIN \(baseText) |-> \(bodyText)]"
+        let elementBody = Self.substituteIdentifier(
+          bodyText, p, with: "\(baseText)[\(p)]")
+        text = "[\(p) \\in DOMAIN \(baseText) |-> \(elementBody)]"
       case .filter:
         text = "SelectSeq(\(baseText), LAMBDA \(p): \(bodyText))"
       case .contains:

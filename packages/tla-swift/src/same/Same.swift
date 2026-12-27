@@ -342,6 +342,12 @@ public enum SameCommand {
         .setContains(let base, let value):
         expression(base)
         expression(value)
+      case .arrayInsertAt(let base, let index, let value):
+        expression(base)
+        expression(index)
+        expression(value)
+      case .dictionaryKeys(let base), .dictionaryValues(let base):
+        expression(base)
       case .arrayUpdate(let base, let index, let value):
         expression(base)
         expression(index)
@@ -948,6 +954,12 @@ private struct SameValidator {
     case .arrayAppend(let base, let value), .arrayContains(let base, let value):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .arrayInsertAt(let base, let index, let value):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
+      try validateExpression(index, variables: variables, program: program, stack: stack)
+      try validateExpression(value, variables: variables, program: program, stack: stack)
+    case .dictionaryKeys(let base), .dictionaryValues(let base):
+      try validateExpression(base, variables: variables, program: program, stack: stack)
     case .arrayUpdate(let base, let index, let value):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
@@ -1525,6 +1537,10 @@ private struct SameEvaluator {
         base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model appending to this value") }
       return .array(elements + [try evaluate(value, environment: environment, stack: stack)])
+    case .arrayInsertAt:
+      throw CannotTell("it doesn't model array insertion")
+    case .dictionaryKeys, .dictionaryValues:
+      throw CannotTell("it doesn't model dictionary key or value views")
     case .arrayHead(let base):
       guard let first = try evaluate(base, environment: environment, stack: stack).arrayFirst
       else { throw SameTrap() }

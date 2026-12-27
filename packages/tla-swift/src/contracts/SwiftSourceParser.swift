@@ -196,6 +196,7 @@ indirect enum SwiftSourceStatement {
 struct SwiftSourceParser {
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
   private var suppressTrailingClosures = false
+  private var suppressRangeOperators = false
   private static let keywords: Set<String> = [
     "if", "else", "guard", "let", "var", "func", "return", "for", "while", "repeat",
     "switch", "case", "default", "do", "catch", "defer", "break", "continue", "throw",
@@ -267,6 +268,52 @@ struct SwiftSourceParser {
     SwiftSourceError(message, line: token.line, column: token.column)
   }
 
+  private mutating func skipDeclarationPrefix() -> Bool {
+    var isPrivate = false
+    while true {
+      if matchSymbol("@") {
+        if case .identifier = current.kind { advance() }
+        if matchSymbol("(") {
+          var depth = 1
+          while depth > 0 {
+            if matchSymbol("(") {
+              depth += 1
+            } else if matchSymbol(")") {
+              depth -= 1
+            } else if current.kind == .endOfFile {
+              break
+            } else {
+              advance()
+            }
+          }
+        }
+        continue
+      }
+      if case .identifier(let modifier) = current.kind,
+        ["private", "fileprivate", "public", "internal", "open", "final"].contains(modifier)
+      {
+        if modifier == "private" || modifier == "fileprivate" { isPrivate = true }
+        advance()
+        if matchSymbol("(") {
+          var depth = 1
+          while depth > 0 {
+            if matchSymbol("(") {
+              depth += 1
+            } else if matchSymbol(")") {
+              depth -= 1
+            } else if current.kind == .endOfFile {
+              break
+            } else {
+              advance()
+            }
+          }
+        }
+        continue
+      }
+      return isPrivate
+    }
+  }
+
   private mutating func parseProgram() throws -> SwiftSourceProgram {
     var variables: [SwiftSourceStateVariable] = []
     var variableNames = Set<String>()
@@ -296,16 +343,15 @@ struct SwiftSourceParser {
       }
       if matchSymbol(";") { continue }
 
-      if isKeyword("final"), case .identifier("class") = peek(1).kind {
+      if isKeyword("import") {
         advance()
+        if case .identifier = current.kind { advance() }
+        while matchSymbol(".") {
+          if case .identifier = current.kind { advance() }
+        }
+        continue
       }
-      var isPrivate = false
-      if case .identifier(let modifier) = current.kind,
-        modifier == "private" || modifier == "fileprivate"
-      {
-        isPrivate = true
-        advance()
-      }
+      let isPrivate = skipDeclarationPrefix()
       guard case .identifier(let keyword) = current.kind else {
         throw error("unsupported top-level construct \(current.kind.description)", at: current)
       }
@@ -746,18 +792,24 @@ struct SwiftSourceParser {
         throw error("doc comments in classes are not supported", at: current)
       }
       var isWeak = false
-      while case .identifier(let modifier) = current.kind,
-        modifier == "private" || modifier == "fileprivate" || modifier == "weak"
-          || modifier == "override" || modifier == "deinit"
-      {
-        if modifier == "weak" { isWeak = true }
-        if modifier == "override" {
-          throw error("method overriding is not supported", at: current)
+      while true {
+        if case .identifier(let modifier) = current.kind {
+          if modifier == "weak" {
+            isWeak = true
+            advance()
+            continue
+          }
+          if modifier == "override" {
+            throw error("method overriding is not supported", at: current)
+          }
+          if modifier == "deinit" {
+            throw error("deinit is not supported", at: current)
+          }
         }
-        if modifier == "deinit" {
-          throw error("deinit is not supported", at: current)
-        }
-        advance()
+        let previousLine = current.line
+        let previousColumn = current.column
+        _ = skipDeclarationPrefix()
+        if current.line == previousLine && current.column == previousColumn { break }
       }
       if case .identifier(let nestedKeyword) = current.kind,
         nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
@@ -1051,11 +1103,7 @@ struct SwiftSourceParser {
       if case .docComment = current.kind {
         throw error("doc comments are only supported before top-level declarations", at: current)
       }
-      if case .identifier(let modifier) = current.kind,
-        modifier == "private" || modifier == "fileprivate"
-      {
-        advance()
-      }
+      _ = skipDeclarationPrefix()
       if case .identifier(let nestedKeyword) = current.kind,
         nestedKeyword == "struct" || nestedKeyword == "enum" || nestedKeyword == "class"
       {
@@ -1300,7 +1348,18 @@ struct SwiftSourceParser {
         let nameToken = advance()
         try expectSymbol("[")
         let index = try parseExpression()
+        var subscriptDefault: SwiftSourceExpr?
+        if matchSymbol(",") {
+          if isKeyword("default") { advance() }
+          try expectSymbol(":")
+          subscriptDefault = try parseExpression()
+        }
         try expectSymbol("]")
+        var memberPath: [String] = []
+        while matchSymbol(".") {
+          let (field, _) = try expectIdentifier("member name")
+          memberPath.append(field)
+        }
         guard case .symbol(let operation) = current.kind,
           Self.assignmentOperators.contains(operation)
         else {
@@ -1308,8 +1367,44 @@ struct SwiftSourceParser {
         }
         _ = advance()
         let value = try parseExpression()
+        if let subscriptDefault, memberPath.isEmpty {
+          let existing = SwiftSourceExpr.subscriptAccess(.variable(keyword), index)
+          let present = SwiftSourceExpr.binary("!=", existing, .nilLiteral)
+          let thenStatement = SwiftSourceStatement.assignSubscript(
+            base: keyword, index: index, operator: operation, value: value,
+            line: nameToken.line, column: nameToken.column)
+          let elseValue: SwiftSourceExpr
+          if operation == "=" {
+            elseValue = value
+          } else {
+            elseValue = .binary(String(operation.dropLast()), subscriptDefault, value)
+          }
+          let elseStatement = SwiftSourceStatement.assignSubscript(
+            base: keyword, index: index, operator: "=", value: elseValue,
+            line: nameToken.line, column: nameToken.column)
+          return .block([
+            .branch(
+              condition: present, then: [thenStatement], otherwise: [elseStatement],
+              line: nameToken.line, column: nameToken.column)
+          ])
+        }
+        guard !memberPath.isEmpty else {
+          return .assignSubscript(
+            base: keyword, index: index, operator: operation, value: value, line: nameToken.line,
+            column: nameToken.column)
+        }
+        let element = SwiftSourceExpr.subscriptAccess(.variable(keyword), index)
+        var previous = element
+        for field in memberPath { previous = .member(previous, field) }
+        let newValue: SwiftSourceExpr
+        if operation == "=" {
+          newValue = value
+        } else {
+          newValue = .binary(String(operation.dropLast()), previous, value)
+        }
         return .assignSubscript(
-          base: keyword, index: index, operator: operation, value: value, line: nameToken.line,
+          base: keyword, index: index, operator: "=",
+          value: .update(element, memberPath, newValue), line: nameToken.line,
           column: nameToken.column)
       }
       var path: [String] = []
@@ -1348,6 +1443,15 @@ struct SwiftSourceParser {
         return .forEachCollection(
           base: keyword, parameters: parameters, body: body, line: nameToken.line,
           column: nameToken.column)
+      }
+      if path.count == 1, path[0] == "removeAll", case .symbol("{") = peek(offset).kind {
+        let nameToken = advance()
+        for _ in 0..<(path.count * 2) { advance() }
+        let closure = try parseClosure()
+        return .methodStatement(
+          base: keyword, method: "removeAll",
+          arguments: [SwiftSourceCallArgument(label: nil, value: closure)],
+          line: nameToken.line, column: nameToken.column)
       }
       if path.count >= 1, case .symbol("(") = peek(offset).kind {
         let nameToken = advance()
@@ -1394,9 +1498,12 @@ struct SwiftSourceParser {
     }
     advance()
     let savedTrailingClosures = suppressTrailingClosures
+    let savedRangeOperators = suppressRangeOperators
     suppressTrailingClosures = true
+    suppressRangeOperators = true
     let lower = try parseExpression()
     suppressTrailingClosures = savedTrailingClosures
+    suppressRangeOperators = savedRangeOperators
     func whereCondition() throws -> SwiftSourceExpr? {
       guard isKeyword("where") else { return nil }
       advance()
@@ -1450,11 +1557,16 @@ struct SwiftSourceParser {
       column: nameToken.column)
   }
 
-  private mutating func parseConditionExpression() throws -> SwiftSourceExpr {
+  private mutating func parseConditionValueExpression() throws -> SwiftSourceExpr {
     let saved = suppressTrailingClosures
     suppressTrailingClosures = true
     defer { suppressTrailingClosures = saved }
     return try parseExpression()
+  }
+
+  private mutating func parseConditionExpression() throws -> SwiftSourceExpr {
+    let first = try parseConditionValueExpression()
+    return try parseAdditionalConditions() ?? first
   }
 
   private mutating func parseIf() throws -> SwiftSourceStatement {
@@ -1463,7 +1575,8 @@ struct SwiftSourceParser {
       advance()
       let pattern = try parseCasePattern()
       try expectSymbol("=")
-      let value = try parseConditionExpression()
+      let value = try parseConditionValueExpression()
+      let condition = try parseAdditionalConditions()
       let thenBlock = try parseBlock()
       var otherwise: [SwiftSourceStatement] = []
       if isKeyword("else") {
@@ -1473,6 +1586,16 @@ struct SwiftSourceParser {
         } else {
           otherwise = try parseBlock()
         }
+      }
+      if let condition {
+        return .caseBranch(
+          pattern: pattern, value: value,
+          then: [
+            .branch(
+              condition: condition, then: thenBlock, otherwise: otherwise,
+              line: keyword.line, column: keyword.column)
+          ],
+          otherwise: otherwise, line: keyword.line, column: keyword.column)
       }
       return .caseBranch(
         pattern: pattern, value: value, then: thenBlock, otherwise: otherwise,
@@ -1522,7 +1645,7 @@ struct SwiftSourceParser {
       advance()
       let pattern = try parseCasePattern()
       try expectSymbol("=")
-      let value = try parseConditionExpression()
+      let value = try parseConditionValueExpression()
       let fallback = try parseGuardReturn()
       guard fallback == nil else {
         throw error("guard case cannot return a value yet", at: keyword)
@@ -1540,13 +1663,23 @@ struct SwiftSourceParser {
     }
     let condition = try parseConditionExpression()
     let fallback = try parseGuardReturn()
-    if let fallback {
-      return .branch(
-        condition: .not(condition),
-        then: [.returnExpression(fallback, line: keyword.line, column: keyword.column)],
-        otherwise: [], line: keyword.line, column: keyword.column)
+    if fallback != nil {
+      return .guardCondition(condition, line: keyword.line, column: keyword.column)
     }
     return .guardCondition(condition, line: keyword.line, column: keyword.column)
+  }
+
+  private mutating func parseAdditionalConditions() throws -> SwiftSourceExpr? {
+    var condition: SwiftSourceExpr?
+    while matchSymbol(",") {
+      let next = try parseExpression()
+      if let previous = condition {
+        condition = .binary("&&", previous, next)
+      } else {
+        condition = next
+      }
+    }
+    return condition
   }
 
   private mutating func parseGuardReturn() throws -> SwiftSourceExpr? {
@@ -1692,6 +1825,7 @@ struct SwiftSourceParser {
     ["||"],
     ["&&"],
     ["===", "!==", "==", "!=", "<", "<=", ">", ">="],
+    ["...", "..<"],
     ["+", "-"],
     ["*", "/", "%"],
   ]
@@ -1704,6 +1838,7 @@ struct SwiftSourceParser {
     while case .symbol(let operation) = current.kind,
       Self.binaryLevels[level].contains(operation)
     {
+      if suppressRangeOperators && (operation == "..." || operation == "..<") { break }
       advance()
       let right = try parseBinary(level + 1)
       left = .binary(operation, left, right)

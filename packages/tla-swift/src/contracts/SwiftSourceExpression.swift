@@ -92,18 +92,20 @@ indirect enum SwiftSourceExpr: Equatable {
   case collectionCount(SwiftSourceExpr, SwiftSourceCollectionKind)
   case collectionIsEmpty(SwiftSourceExpr, SwiftSourceCollectionKind)
   case arrayAppend(SwiftSourceExpr, SwiftSourceExpr)
+  case arrayInsertAt(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
   case arrayHead(SwiftSourceExpr)
   case arrayTail(SwiftSourceExpr)
   case arrayLast(SwiftSourceExpr)
   case arrayDropLast(SwiftSourceExpr)
   case arrayUpdate(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
   case dictionaryUpdate(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
+  case dictionaryKeys(SwiftSourceExpr)
+  case dictionaryValues(SwiftSourceExpr)
   case setInsert(SwiftSourceExpr, SwiftSourceExpr)
   case setRemove(SwiftSourceExpr, SwiftSourceExpr)
   case arrayContains(SwiftSourceExpr, SwiftSourceExpr)
   case setContains(SwiftSourceExpr, SwiftSourceExpr)
   case setConversion(SwiftSourceExpr, SwiftSourceCollectionKind)
-  case dictionaryValues(SwiftSourceExpr)
   case setUnion(SwiftSourceExpr, SwiftSourceExpr)
   case setIntersection(SwiftSourceExpr, SwiftSourceExpr)
   case setSubtracting(SwiftSourceExpr, SwiftSourceExpr)
@@ -162,7 +164,9 @@ extension SwiftSourceExpr {
       .setRemove(let base, let value), .arrayContains(let base, let value),
       .setContains(let base, let value):
       return base.references.union(value.references)
-    case .setConversion(let base, _), .dictionaryValues(let base):
+    case .arrayInsertAt(let base, let index, let value):
+      return base.references.union(index.references).union(value.references)
+    case .setConversion(let base, _):
       return base.references
     case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
@@ -171,6 +175,8 @@ extension SwiftSourceExpr {
       return base.references.union(index.references).union(value.references)
     case .dictionaryUpdate(let base, let key, let value):
       return base.references.union(key.references).union(value.references)
+    case .dictionaryKeys(let base), .dictionaryValues(let base):
+      return base.references
     }
   }
 
@@ -270,6 +276,8 @@ extension SwiftSourceExpr {
       return count == ContractExpression(integerLiteral: 0)
     case .arrayAppend(let base, let value):
       return base.contract().appending(value.contract())
+    case .arrayInsertAt(let base, let index, let value):
+      return base.contract().arrayInserting(value.contract(), at: index.contract())
     case .arrayHead(let base):
       return base.contract().head()
     case .arrayTail(let base):
@@ -282,6 +290,10 @@ extension SwiftSourceExpr {
       return base.contract().arrayUpdate(index.contract(), to: value.contract())
     case .dictionaryUpdate(let base, let key, let value):
       return base.contract().subscriptUpdate(key.contract(), to: value.contract())
+    case .dictionaryKeys(let base):
+      return base.contract().dictionaryKeys()
+    case .dictionaryValues(let base):
+      return base.contract().dictionaryValues()
     case .setInsert(let base, let value):
       return base.contract().inserting(value.contract())
     case .setRemove(let base, let value):
@@ -290,8 +302,6 @@ extension SwiftSourceExpr {
       return base.contract().containsElement(value.contract())
     case .setContains(let base, let value):
       return base.contract().containsMember(value.contract())
-    case .dictionaryValues(let base):
-      return base.contract().dictionaryValues()
     case .setUnion(let lhs, let rhs):
       return lhs.contract().setUnion(rhs.contract())
     case .setIntersection(let lhs, let rhs):

@@ -962,6 +962,10 @@ private struct SameProofEngine {
       let appended = try evaluate(
         value, environment: environment, program: program, stack: stack)
       return try arrayAppend(receiver, appended)
+    case .arrayInsertAt:
+      throw SameProofRefusal("it doesn't model array insertion")
+    case .dictionaryKeys, .dictionaryValues:
+      throw SameProofRefusal("it doesn't model dictionary key or value views")
     case .arrayHead(let base):
       return try arraySubscript(
         try evaluate(base, environment: environment, program: program, stack: stack),
