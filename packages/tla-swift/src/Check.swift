@@ -1496,6 +1496,22 @@ final class Checker {
     }
     if let fingerprint = error as? FingerprintFailure {
       let underlying = fingerprint.error
+      if let evaluation = underlying as? EvaluationError, !evaluation.isFromModule,
+        evaluation.fingerprintSources.isEmpty
+      {
+        reporter.error(
+          Code.general,
+          [
+            """
+            TLC threw an unexpected exception.
+            This was probably caused by an error in the spec or model.
+            See the User Output or TLC Console for clues to what happened.
+            The exception was a java.lang.RuntimeException
+            : \(evaluation.message)
+            """
+          ])
+        return Code.general
+      }
       if let evaluation = underlying as? EvaluationError, evaluation.isStateNormalization {
         reporter.error(
           Code.general,
