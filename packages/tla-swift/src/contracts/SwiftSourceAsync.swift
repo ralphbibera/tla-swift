@@ -35,6 +35,8 @@ private final class AsyncCFGBuilder {
   var asyncLetOrder: [String] = []
   var awaitedAsyncLets: Set<String> = []
   var asyncLetCounts: [String: Int] = [:]
+  var controlStack: [(breakTarget: Int, continueTarget: Int, label: String?)] = []
+  var pendingLoopLabel: String? = nil
 
   init(
     localNames: Set<String>, functions: [String: SwiftSourceFunction], asyncNames: Set<String>,
@@ -380,10 +382,14 @@ private final class AsyncCFGBuilder {
         let conditionBlock = newBlock()
         let bodyEntry = newBlock()
         let after = newBlock()
+        let loopLabel = pendingLoopLabel
+        pendingLoopLabel = nil
         blocks[current].terminator = .goto(conditionBlock)
         blocks[conditionBlock].terminator = .branch(condition, bodyEntry, after)
+        controlStack.append((after, conditionBlock, loopLabel))
         try compileSequence(
           body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        controlStack.removeLast()
         current = after
       case .repeatWhile(let condition, let body, let line, let column):
         if containsAwait(condition) {
@@ -398,6 +404,12 @@ private final class AsyncCFGBuilder {
         try compileSequence(
           body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
         blocks[conditionBlock].terminator = .branch(condition, bodyEntry, after)
+        let loopLabel = pendingLoopLabel
+        pendingLoopLabel = nil
+        controlStack.append((after, conditionBlock, loopLabel))
+        try compileSequence(
+          body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        controlStack.removeLast()
         current = after
       case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
         let column):
@@ -419,8 +431,12 @@ private final class AsyncCFGBuilder {
         blocks[incrementBlock].statements.append(
           .assign(name: variable, operator: "+=", value: .integer(1), line: line, column: column))
         blocks[incrementBlock].terminator = .goto(conditionBlock)
+        let loopLabel = pendingLoopLabel
+        pendingLoopLabel = nil
+        controlStack.append((after, incrementBlock, loopLabel))
         try compileSequence(
           body, entry: bodyEntry, exit: incrementBlock, currentFunction: currentFunction)
+        controlStack.removeLast()
         current = after
       case .asyncLet(let name, let declaredType, let value, let line, let column):
         _ = declaredType
@@ -487,15 +503,31 @@ private final class AsyncCFGBuilder {
         throw SwiftSourceError(
           "collection loops inside async functions are not supported; use a while loop",
           line: line, column: column)
-      case .breakStatement(_, let line, let column):
-        throw SwiftSourceError(
-          "break inside an async function is not supported", line: line, column: column)
-      case .continueStatement(_, let line, let column):
-        throw SwiftSourceError(
-          "continue inside an async function is not supported", line: line, column: column)
-      case .labeledStatement(_, _, let line, let column):
-        throw SwiftSourceError(
-          "labelled loops inside async functions are not supported", line: line, column: column)
+      case .breakStatement(let label, let line, let column):
+        guard let loop = controlStack.last(where: { label == nil || $0.label == label }) else {
+          throw SwiftSourceError(
+            "break does not name an enclosing loop", line: line, column: column)
+        }
+        blocks[current].terminator = .goto(loop.breakTarget)
+        return
+      case .continueStatement(let label, let line, let column):
+        guard let loop = controlStack.last(where: { label == nil || $0.label == label }) else {
+          throw SwiftSourceError(
+            "continue does not name an enclosing loop", line: line, column: column)
+        }
+        blocks[current].terminator = .goto(loop.continueTarget)
+        return
+      case .labeledStatement(let label, let statement, let line, let column):
+        switch statement {
+        case .whileLoop, .repeatWhile, .forLoop:
+          pendingLoopLabel = label
+          try compileSequence(
+            [statement], entry: current, exit: exit, currentFunction: currentFunction)
+          return
+        default:
+          throw SwiftSourceError(
+            "a label in an async function must name a loop", line: line, column: column)
+        }
       case .block:
         continue
       }
