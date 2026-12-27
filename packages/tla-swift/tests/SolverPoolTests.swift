@@ -58,6 +58,14 @@ final class SolverPoolTests: XCTestCase {
     XCTAssertTrue(result.output.contains("(error bad)"), result.output)
   }
 
+  func testSessionTimeoutWhileStreamingOutput() async throws {
+    let pool = openSolverPool()
+    let result = try await pool.ask(
+      ProcessCommand(path: "sh", args: ["-c", "while true; do printf 'chunk\\n'; done"]),
+      rlimit: nil, "hello", ProcessOptions(timeLimitMs: 100))
+    XCTAssertEqual(result.ending, .timedOut)
+  }
+
   func testSessionTimeoutStopsChild() async throws {
     let pool = openSolverPool()
     let result = try await pool.ask(

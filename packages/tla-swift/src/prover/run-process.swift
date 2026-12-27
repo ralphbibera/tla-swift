@@ -92,9 +92,15 @@ final class StreamReader {
     source.resume()
   }
 
+  private func isActive() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return !isFinished && !isStopped
+  }
+
   private func drain() {
     while true {
-      guard !isFinished, !isStopped else { return }
+      guard isActive() else { return }
       var buffer = [UInt8](repeating: 0, count: 65536)
       let count = read(handle.fileDescriptor, &buffer, buffer.count)
       if count > 0 {
