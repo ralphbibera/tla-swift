@@ -521,15 +521,18 @@ private final class LiveGraphBuilder {
             }
           }
         }
+        let storedState = targetIndex < self.states.count ? self.states[targetIndex] : next
+        let successorState =
+          try liveSameState(storedState, next) ? storedState : next
         var duplicate = false
         for item in raw where item.index == targetIndex {
-          if try liveSameState(item.state, next) {
+          if try liveSameState(item.state, successorState) {
             duplicate = true
             break
           }
         }
         if !duplicate {
-          raw.append(LiveSuccessor(index: targetIndex, state: next))
+          raw.append(LiveSuccessor(index: targetIndex, state: successorState))
         }
         return true
       }
@@ -551,8 +554,12 @@ private final class LiveGraphBuilder {
     var raw: [LiveSuccessor] = []
     if index < transitions.count {
       for step in transitions[index] where step.action != nil {
-        let candidate = LiveSuccessor(
-          index: step.state, state: step.nextState ?? states[step.state])
+        let rawState = step.nextState ?? states[step.state]
+        var nextState = rawState
+        if step.state < states.count, try liveSameState(rawState, states[step.state]) {
+          nextState = states[step.state]
+        }
+        let candidate = LiveSuccessor(index: step.state, state: nextState)
         if try !raw.contains(where: { item in
           if item.index != candidate.index { return false }
           return try liveSameState(item.state, candidate.state)
