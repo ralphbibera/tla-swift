@@ -166,10 +166,9 @@ final class Specification {
       while scoped[source] == nil, let original = source.instanceSource, original !== source {
         source = original
       }
-      guard let entries = plainOrigins.contains(origin(symbol)) ? root : scoped[source] else {
-        continue
-      }
-      let name = source.name
+      let plain = plainOrigins.contains(origin(symbol))
+      guard let entries = plain ? root : scoped[source] else { continue }
+      let name = plain ? symbol.name : source.name
       let target = entries.targets[name]
       let assignments = target == nil ? entries : root
       let key = target ?? name
