@@ -1240,7 +1240,7 @@ public enum SwiftSourceCompiler {
     return (parameters, rungs, nil)
   }
 
-  private static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
+  static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
     for statement in statements {
       switch statement {
       case .assign, .assignPath, .assignSubscript, .methodStatement, .call:

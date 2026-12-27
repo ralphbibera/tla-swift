@@ -319,7 +319,10 @@ private func swiftFailureSummary(
   file: String, source: String, module: String, obligations: [PrintedObligation]
 ) {
   guard let program = try? SwiftSourceParser.parse(source) else { return }
-  let actions = program.functions.filter { $0.returnType == nil && !$0.isPrivate }
+  let actions = program.functions.filter {
+    !$0.isPrivate
+      && ($0.returnType == nil || SwiftSourceCompiler.containsStateMutation($0.body))
+  }
   let invariants = program.functions.filter {
     $0.returnType == .bool && !$0.isPrivate && $0.parameters.isEmpty
   }

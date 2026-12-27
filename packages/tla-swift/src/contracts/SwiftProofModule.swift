@@ -72,41 +72,7 @@ public enum SwiftProofModule {
     var invariantDefinitions: [ProofDefinition] = []
     var invariants: [ProofOperator] = []
     for function in program.functions where !function.isPrivate {
-      switch function.returnType {
-      case nil:
-        guard let compiled = contract.actions.first(where: { $0.name == function.name }) else {
-          throw SwiftSourceError(
-            "tla-swift can't prove the action '\(function.name)'", line: function.line,
-            column: function.column)
-        }
-        var parameters: [ProofParameter] = []
-        for parameter in function.parameters {
-          guard let domain = domain(of: parameter.type, in: program) else {
-            throw SwiftSourceError(
-              "tla-swift can't prove the parameter '\(parameter.name)' of type \(parameter.type.name) yet",
-              line: function.line, column: function.column)
-          }
-          parameters.append(ProofParameter(name: parameter.name, domain: domain))
-          optionalSources.append(parameter.type)
-        }
-        let signature =
-          parameters.isEmpty
-          ? function.name
-          : "\(function.name)(\(parameters.map(\.name).joined(separator: ", ")))"
-        var terms: [String] = []
-        if compiled.condition.tlaText != "TRUE" { terms.append(compiled.condition.tlaText) }
-        for variable in variables {
-          if let update = compiled.updates[variable.name] {
-            terms.append("\(variable.name)' = \(update.tlaText)")
-          } else {
-            terms.append("UNCHANGED \(variable.name)")
-          }
-        }
-        actions.append(
-          ProofAction(
-            name: function.name, parameters: parameters,
-            text: "\(signature) == \(terms.joined(separator: " /\\ "))"))
-      case .bool:
+      if function.returnType == .bool {
         guard function.parameters.isEmpty else {
           throw SwiftSourceError(
             "tla-swift can't prove the invariant '\(function.name)' with parameters yet",
@@ -120,9 +86,42 @@ public enum SwiftProofModule {
         invariantDefinitions.append(
           ProofDefinition(name: function.name, text: "\(function.name) == \(expression.tlaText)"))
         invariants.append(ProofOperator(name: function.name, parameters: []))
-      default:
         continue
       }
+      let compiledAction = contract.actions.first(where: { $0.name == function.name })
+      if compiledAction == nil, function.returnType == nil {
+        throw SwiftSourceError(
+          "tla-swift can't prove the action '\(function.name)'", line: function.line,
+          column: function.column)
+      }
+      guard let compiled = compiledAction else { continue }
+      var parameters: [ProofParameter] = []
+      for parameter in function.parameters {
+        guard let domain = domain(of: parameter.type, in: program) else {
+          throw SwiftSourceError(
+            "tla-swift can't prove the parameter '\(parameter.name)' of type \(parameter.type.name) yet",
+            line: function.line, column: function.column)
+        }
+        parameters.append(ProofParameter(name: parameter.name, domain: domain))
+        optionalSources.append(parameter.type)
+      }
+      let signature =
+        parameters.isEmpty
+        ? function.name
+        : "\(function.name)(\(parameters.map(\.name).joined(separator: ", ")))"
+      var terms: [String] = []
+      if compiled.condition.tlaText != "TRUE" { terms.append(compiled.condition.tlaText) }
+      for variable in variables {
+        if let update = compiled.updates[variable.name] {
+          terms.append("\(variable.name)' = \(update.tlaText)")
+        } else {
+          terms.append("UNCHANGED \(variable.name)")
+        }
+      }
+      actions.append(
+        ProofAction(
+          name: function.name, parameters: parameters,
+          text: "\(signature) == \(terms.joined(separator: " /\\ "))"))
     }
 
     var definitions: [ProofDefinition] = []

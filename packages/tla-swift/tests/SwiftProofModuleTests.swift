@@ -237,6 +237,20 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("TypeOK == /\\ count \\in Int\n          /\\ ready \\in BOOLEAN"), module)
   }
 
+  func testValueReturningActionIsProved() throws {
+    let source = """
+      var x = 0
+      func bump() -> Int {
+        x = 1
+        return x
+      }
+      func xAtMostZero() -> Bool { return x <= 0 }
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "bump")
+    XCTAssertTrue(module.contains("bump == x' = 1"), module)
+    XCTAssertTrue(module.contains("Next == bump"), module)
+  }
+
   func testNoStateMessage() throws {
     let swift = directory.appendingPathComponent("NoState.swift")
     try "func isReady() -> Bool { return true }\n".write(to: swift, atomically: true, encoding: .utf8)
