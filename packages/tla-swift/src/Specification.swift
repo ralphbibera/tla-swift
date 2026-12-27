@@ -941,37 +941,33 @@ final class Specification {
   }
 
   private func warnAboutSubscript(_ expression: Expression, _ context: Context?) {
-    func hasLiteral(_ expression: Expression) -> Bool {
-      switch expression.operation {
-      case .numeral, .decimal, .string: return true
-      default: return expression.arguments.contains(where: hasLiteral)
-      }
-    }
-    switch expression.operation {
-    case .numeral, .decimal, .string:
-      EvaluationError.reporter.warn(Code.couldNotDetermineSubscript)
-      return
-    default:
-      if hasLiteral(expression) {
-        EvaluationError.reporter.warn(Code.couldNotDetermineSubscript)
-        return
-      }
-    }
     var found: Set<Symbol> = []
-    func collect(_ expression: Expression, _ context: Context?) {
+    func collect(_ expression: Expression, _ context: Context?) -> Bool {
+      switch expression.operation {
+      case .numeral, .decimal, .string:
+        return false
+      case .tuple:
+        return expression.arguments.allSatisfy { collect($0, context) }
+      case .label:
+        return collect(expression.arguments[0], context)
+      default:
+        break
+      }
       if let variable = evaluator.findVariable(expression, context) {
         found.insert(variable)
-        return
+        return true
       }
-      if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil) {
-        if formula.operation == .tuple {
-          for argument in formula.arguments { collect(argument, inner) }
-        } else if formula !== expression {
-          collect(formula, inner)
-        }
+      if case .formula(let formula, let inner, _)? = try? unfold(expression, context, nil),
+        formula !== expression
+      {
+        return collect(formula, inner)
       }
+      return true
     }
-    collect(expression, context)
+    guard collect(expression, context) else {
+      EvaluationError.reporter.warn(Code.couldNotDetermineSubscript)
+      return
+    }
     for variable in module.variables.sorted(by: { $0.name < $1.name })
     where !found.contains(variable) {
       EvaluationError.reporter.warn(Code.subscriptContainNoStateVar, [variable.name])
