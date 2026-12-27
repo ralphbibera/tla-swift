@@ -809,7 +809,9 @@ final class Checker {
       }
     }
     guard !failed.isEmpty else { return nil }
-    if counts.allSatisfy({ $0 == 0 }) {
+    let onlyActionLevel =
+      specification.possibleChecks.allSatisfy { !specification.isStateLevel($0.1) }
+    if onlyActionLevel && generatedCount == 1 && seen.count == 1 {
       reporter.line("<<>>")
     } else {
       let ordered = specification.possibleChecks.indices.sorted {
