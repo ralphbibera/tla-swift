@@ -2007,6 +2007,7 @@ final class Checker {
         return
       }
     }
+    replayInitial()
     for number in steps.indices.dropFirst() {
       if let action = steps[number].1 {
         replayAction(action, from: steps[number - 1].0, to: steps[number].0)
@@ -2020,16 +2021,26 @@ final class Checker {
   private func replayInitial() {
     guard let initial = specification.initial.first else { return }
     let saved = evaluator.isTracing
+    let coverage = evaluator.coverage
     evaluator.isTracing = false
-    defer { evaluator.isTracing = saved }
+    evaluator.coverage = nil
+    defer {
+      evaluator.isTracing = saved
+      evaluator.coverage = coverage
+    }
     _ = try? evaluator.forEachInitialState(
       [initial], variableCount: specification.module.variables.count) { _ in true }
   }
 
   private func replayAction(_ action: Action, from previous: State, to state: State) {
     let saved = evaluator.isTracing
+    let coverage = evaluator.coverage
     evaluator.isTracing = false
-    defer { evaluator.isTracing = saved }
+    evaluator.coverage = nil
+    defer {
+      evaluator.isTracing = saved
+      evaluator.coverage = coverage
+    }
     _ = try? evaluator.evaluate(action.expression, action.context, previous, state, [])
   }
 

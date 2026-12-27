@@ -524,6 +524,36 @@ final class ModelCheckerTests: XCTestCase {
       output.contains("TLC expected a boolean value, but did not find one. 1"), output)
   }
 
+  func testConstantInitialPredicateIsRejected() {
+    let output = check(
+      """
+      D == 3
+      Init == D
+      Next == x' = x
+      """, status: 151)
+    XCTAssertTrue(
+      output.contains("The initial predicate Init cannot be a constant."), output)
+  }
+
+  func testPrimedInvariantIncludesLevelBugNote() {
+    let output = check(
+      """
+      Init == x = 0
+      Next == x' = x
+      Inv == x' = x
+      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 76)
+    XCTAssertTrue(
+      output.contains(
+        "The invariant Inv is not a state predicate (one with no primes or temporal operators)."),
+      output)
+    XCTAssertTrue(
+      output.contains("Note that a bug can cause TLC to incorrectly report this error."), output)
+    XCTAssertTrue(
+      output.contains(
+        "please check if this bug described in LevelNode.java starting at line 590ff affects you."),
+      output)
+  }
+
   func testConstantBooleanInvariantDefinitionIsStillChecked() {
     let output = check(
       """

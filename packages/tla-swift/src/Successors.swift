@@ -489,6 +489,7 @@ private final class Solver {
       } catch let error as EvaluationError
       where error.message.contains("which is not in its domain.")
       {
+        if let location = lambda.location { evaluator.removeTrace(location) }
         let message = error.message.replacingOccurrences(
           of: "\nwhich is not in its domain.", with: "which is not in its domain.")
         throw EvaluationError(
@@ -620,8 +621,11 @@ private final class Solver {
     _ expression: Expression, _ context: Context?, _ pending: PendingFormula?
   ) throws -> Bool {
     try evaluator.nest(expression.location) {
-      if let variable = evaluator.findVariable(
-        expression, context, stopsAtBranch: mode == .enabled)
+      let hasOperatorArguments =
+        expression.operation == .apply && !expression.arguments.isEmpty
+      if mode == .enabled || !hasOperatorArguments,
+        let variable = evaluator.findVariable(
+          expression, context, stopsAtBranch: mode == .enabled)
       {
         let before =
           mode == .enabled ? try evaluate(expression, context) : current?[variable]

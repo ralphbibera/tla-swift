@@ -12,15 +12,18 @@ final class CoverageTests: XCTestCase {
     ====
     """
 
-  private func run(coverage: Int?) -> (Int32, String) {
+  private func run(
+    coverage: Int?, config: String = "INIT Init\nNEXT Next", source: String? = nil
+  ) -> (Int32, String) {
     var options = CheckOptions()
     options.coverage = coverage
     var output = ""
     let reporter = Reporter { output += $0 }
     reporter.isToolMode = true
+    let text = source ?? self.source
     let result = ModelChecker.run(
-      module: "Coverage", config: "INIT Init\nNEXT Next", options: options, reporter: reporter
-    ) { $0 == "Coverage" ? self.source : nil }
+      module: "Coverage", config: config, options: options, reporter: reporter
+    ) { $0 == "Coverage" ? text : nil }
     return (result, output)
   }
 
@@ -46,6 +49,27 @@ final class CoverageTests: XCTestCase {
     XCTAssertTrue(
       output.contains("  line 5, col 9 to line 5, col 24 of module Coverage: 3"), output)
     XCTAssertTrue(output.contains("End of statistics."), output)
+  }
+
+  func testViolationReplayDoesNotDoubleCoverageCounts() {
+    let source = """
+      ---- MODULE Coverage ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      Inv == x = 0
+      ====
+      """
+    let (status, output) = run(
+      coverage: 1, config: "INIT Init\nNEXT Next\nINVARIANT Inv", source: source)
+    XCTAssertEqual(status, 12, output)
+    XCTAssertTrue(
+      output.contains("  line 4, col 9 to line 4, col 13 of module Coverage: 2"), output)
+    XCTAssertTrue(
+      output.contains("  line 5, col 9 to line 5, col 24 of module Coverage: 2"), output)
+    XCTAssertTrue(
+      output.contains("  |line 5, col 14 to line 5, col 24 of module Coverage: 3"), output)
   }
 
   func testLegacyFormatterOmitsVariablesAndConstraints() {
