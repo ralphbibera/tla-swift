@@ -1398,6 +1398,7 @@ final class SyntaxParser {
       var definitions: [SyntaxDefinition] = []
       var instances: [SyntaxInstance] = []
       var recursive: [SyntaxDeclaration] = []
+      var letUnits: [SyntaxLetUnit] = []
       recursiveScopes.append(Set())
       repeat {
         if isTlapm && isAt("RECURSIVE") {
@@ -1406,13 +1407,18 @@ final class SyntaxParser {
         if accept("RECURSIVE") {
           let declarations = try declareRecursive()
           recursive.append(contentsOf: declarations)
+          for declaration in declarations { letUnits.append(.recursive(declaration)) }
           openModules[openModules.count - 1].hasRecursiveLet = true
           continue
         }
         let unit = try parseDefinition(!isTlapm && accept("LOCAL"))
         switch unit {
-        case .instance(let instance): instances.append(instance)
-        case .definition(let definition): definitions.append(definition)
+        case .instance(let instance):
+          instances.append(instance)
+          letUnits.append(.instance(instance))
+        case .definition(let definition):
+          definitions.append(definition)
+          letUnits.append(.definition(definition))
         }
       } while !accept("IN")
       recursiveScopes.removeLast()
@@ -1420,6 +1426,7 @@ final class SyntaxParser {
       result.definitions = definitions
       if !instances.isEmpty { result.instances = instances }
       if !recursive.isEmpty { result.recursive = recursive }
+      result.letUnits = letUnits
       result.body = try parseExpression()
       return result
     case "CHOOSE":

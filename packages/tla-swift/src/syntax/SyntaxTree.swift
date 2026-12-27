@@ -315,6 +315,12 @@ enum SyntaxExpressionKind {
   case label, subexpression, selection
 }
 
+enum SyntaxLetUnit {
+  case recursive(SyntaxDeclaration)
+  case definition(SyntaxDefinition)
+  case instance(SyntaxInstance)
+}
+
 final class SyntaxExpression {
   var kind: SyntaxExpressionKind
   var location: SyntaxSourceLocation
@@ -367,6 +373,7 @@ final class SyntaxExpression {
   var definitions: [SyntaxDefinition] = []
   var instances: [SyntaxInstance]? = nil
   var recursive: [SyntaxDeclaration]? = nil
+  var letUnits: [SyntaxLetUnit] = []
 
   // Quantifiers / Choose / SetFilter / SetMap / FunctionConstruction
   var bounds: [SyntaxBound] = []

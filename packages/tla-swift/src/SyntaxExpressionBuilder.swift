@@ -232,20 +232,39 @@ func buildSyntaxExpression(_ expression: SyntaxExpression, _ module: String) -> 
     return result
   case .letIn:
     let result = make(.letIn)
-    for declaration in expression.recursive ?? [] {
-      let unit = SyntaxModuleUnit(kind: .recursive, location: declaration.location)
-      unit.declarations = [declaration]
-      result.units.append(unit)
-    }
-    for definition in expression.definitions {
-      let unit = SyntaxModuleUnit(kind: .definition, location: definition.location)
-      unit.definition = definition
-      result.units.append(unit)
-    }
-    for instance in expression.instances ?? [] {
-      let unit = SyntaxModuleUnit(kind: .instance, location: instance.location)
-      unit.instance = instance
-      result.units.append(unit)
+    if expression.letUnits.isEmpty {
+      for declaration in expression.recursive ?? [] {
+        let unit = SyntaxModuleUnit(kind: .recursive, location: declaration.location)
+        unit.declarations = [declaration]
+        result.units.append(unit)
+      }
+      for definition in expression.definitions {
+        let unit = SyntaxModuleUnit(kind: .definition, location: definition.location)
+        unit.definition = definition
+        result.units.append(unit)
+      }
+      for instance in expression.instances ?? [] {
+        let unit = SyntaxModuleUnit(kind: .instance, location: instance.location)
+        unit.instance = instance
+        result.units.append(unit)
+      }
+    } else {
+      for letUnit in expression.letUnits {
+        switch letUnit {
+        case .recursive(let declaration):
+          let unit = SyntaxModuleUnit(kind: .recursive, location: declaration.location)
+          unit.declarations = [declaration]
+          result.units.append(unit)
+        case .definition(let definition):
+          let unit = SyntaxModuleUnit(kind: .definition, location: definition.location)
+          unit.definition = definition
+          result.units.append(unit)
+        case .instance(let instance):
+          let unit = SyntaxModuleUnit(kind: .instance, location: instance.location)
+          unit.instance = instance
+          result.units.append(unit)
+        }
+      }
     }
     result.arguments = expression.body.map { [buildSyntaxExpression($0, module)] } ?? []
     return result
