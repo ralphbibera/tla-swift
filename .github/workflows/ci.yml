@@ -97,7 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install archive and build tools
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils dpkg-dev build-essential
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl wget unzip xz-utils dpkg-dev build-essential
       - uses: ./.github/actions/solvers
       - run: swift build -j 2
       - name: Fetch tla-ts recordings
