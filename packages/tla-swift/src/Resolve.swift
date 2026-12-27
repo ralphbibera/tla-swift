@@ -524,7 +524,9 @@ final class Resolver {
               "Multiple declarations or definitions for symbol \(symbol.name).  \nThis duplicates the one at \(existing.location).",
               at: symbol.location)
           }
-          if symbol.kind == .definition {
+          if symbol.kind == .definition,
+            !(symbol.definition?.isInstance == true && existing.definition?.isInstance == true)
+          {
             let message =
               isFunction
               ? "Function name `\(symbol.name)' already defined or declared."

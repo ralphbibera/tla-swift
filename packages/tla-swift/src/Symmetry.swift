@@ -23,6 +23,22 @@ struct SymmetryPermutation: Hashable {
     self.init(mapping: mapping)
   }
 
+  /// TLC's `MVPerm#compose` compares two moved model values of different types, which throws.
+  func validatedCompose(_ other: SymmetryPermutation) throws -> SymmetryPermutation {
+    for (source, image) in mapping {
+      let final = other.mapping[image] ?? image
+      if let sourceType = source.type, let finalType = final.type, sourceType != finalType {
+        _ = try Value.model(source).isEqual(to: .model(final))
+      }
+    }
+    for (source, image) in other.mapping where mapping[source] == nil {
+      if let sourceType = source.type, let imageType = image.type, sourceType != imageType {
+        _ = try Value.model(source).isEqual(to: .model(image))
+      }
+    }
+    return compose(other)
+  }
+
   /// TLC's `MVPerm.compose`: the result maps each value through `self` and then `other`.
   func compose(_ other: SymmetryPermutation) -> SymmetryPermutation {
     var result: [ModelValue: ModelValue] = [:]
@@ -159,7 +175,7 @@ final class SymmetryGroup {
       for index in 0..<generatorCount {
         let generator = group[index]
         for position in frontierStart..<frontierEnd {
-          let composed = generator.compose(group[position])
+          let composed = try generator.validatedCompose(group[position])
           if !composed.isEmpty, seen.insert(composed).inserted {
             group.append(composed)
           }

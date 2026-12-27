@@ -1362,6 +1362,247 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)
   }
 
+  func testUnusedOperatorArgumentKeepsSanyLevel() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      F(p) == x = 0
+      H == F(x')
+      Spec == Init /\\ [][Next]_x /\\ []H
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 255, output)
+    XCTAssertTrue(output.contains("TLC cannot handle the temporal formula"), output)
+  }
+
+  func testInstanceActionTemporalPropertyIsRejected() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE x
+      ---- MODULE P ----
+      EXTENDS Naturals
+      VARIABLE z
+      Step == z' = (z + 1) % 2
+      SpecArg(A) == [][A]_z
+      Prop == SpecArg(Step)
+      ====
+      I == INSTANCE P WITH z <- x
+      Init == x = 0
+      Next == x' = (x + 1) % 2
+      Spec == Init /\\ [][Next]_x
+      Check == I!Prop
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Check", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 255, output)
+    XCTAssertTrue(
+      output.contains("Temporal formulas containing actions must be of forms <>[]A or []<>A."),
+      output)
+  }
+
+  func testTemporalStateCheckFailureIsReported() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 4
+      P == <>((CHOOSE n \\in {1, 2} : n > x) = 1)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 255, output)
+    XCTAssertTrue(output.contains("CHOOSE x \\in S: P, but no element of S satisfied P."), output)
+  }
+
+  func testFairnessSubscriptAddsTypeCheckError() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE t
+      A == t' = <<TRUE, FALSE>>
+      Spec == t = <<0, FALSE>> /\\ [][A]_t /\\ WF_t(A)
+      Prop == <>(t = t)
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Prop", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 255, output)
+    XCTAssertTrue(output.contains("Attempted to check equality of integer 0 with non-integer"),
+      output)
+  }
+
+  func testSymmetrySetCannotReadCheckerStatistic() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS TLC, Naturals
+      CONSTANT a, b
+      VARIABLE x
+      Init == x \\in {a, b}
+      Next == UNCHANGED x
+      Sym == {p \\in Permutations({a, b}) : TLCGet("distinct") = 0}
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next\nCONSTANTS a = a b = b\nSYMMETRY Sym",
+      options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : StandardModules.read($0) }
+    XCTAssertEqual(result, 255, output)
+    XCTAssertTrue(output.contains("TLCGet(distinct) was undefined."), output)
+  }
+
+  func testSymmetryCompositionRejectsDifferentModelValueTypes() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS TLC, Naturals, FiniteSets
+      CONSTANTS A1, A2, U1, U2, C1, C2
+      VARIABLE x
+      Perms == {(A1 :> U1 @@ U1 :> A1 @@ A2 :> U2 @@ U2 :> A2),
+                (C1 :> U1 @@ U1 :> C1 @@ C2 :> U2 @@ U2 :> C2)}
+      Sym == Perms
+      Init == x = 0
+      Next == UNCHANGED x
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let config = """
+      CONSTANTS
+      A1 = a_1
+      A2 = a_2
+      U1 = u1
+      U2 = u2
+      C1 = c_1
+      C2 = c_2
+      INIT Init
+      NEXT Next
+      SYMMETRY Sym
+      """
+    let result = ModelChecker.run(
+      module: "M", config: config, options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : StandardModules.read($0) }
+    XCTAssertEqual(result, 255, output)
+    XCTAssertTrue(
+      output.contains("Attempted to check equality of the differently-typed model values"),
+      output)
+  }
+
+  func testProofStepAtRequiresBinaryInfix() {
+    let source = """
+      ---- MODULE M ----
+      THEOREM T == TRUE
+      <1>1. 1 = 1 OBVIOUS
+      <1>2. @ /\\ TRUE /\\ TRUE OBVIOUS
+      <1> QED
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 150, output)
+    XCTAssertTrue(output.contains("@ used where its meaning is not defined."), output)
+  }
+
+  func testConfigTableOverridesModuleBuiltin() {
+    let source = """
+      ---- MODULE M ----
+      EXTENDS Naturals, FiniteSets, TLC
+      VARIABLE x
+      ASSUME PrintT(<<Cardinality({1}), Cardinality({1, 2})>>)
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "CONSTANT Cardinality({1}) = [FiniteSets] 7\nINIT Init\nNEXT Next",
+      options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : StandardModules.read($0) }
+    XCTAssertEqual(result, 10, output)
+    XCTAssertTrue(output.contains("which is undefined."), output)
+  }
+
+  func testInstanceAcceptsUnusedOperatorArgument() {
+    let main = """
+      ---- MODULE Main ----
+      EXTENDS Naturals
+      VARIABLE x
+      RECURSIVE R(_)
+      R(n) == 0
+      G(n) == R(n)
+      H(K(_)) == G(K(1))
+      F(a) == H(LAMBDA b : a')
+      I == INSTANCE Pure WITH c <- 1, Op <- F
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    let pure = """
+      ---- MODULE Pure ----
+      EXTENDS Naturals
+      CONSTANT c, Op(_)
+      Use == Op(c) + c
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "Main", config: "INIT Init\nNEXT Next", options: CheckOptions(),
+      reporter: reporter
+    ) { $0 == "Main" ? main : $0 == "Pure" ? pure : nil }
+    XCTAssertEqual(result, 0, output)
+  }
+
+  func testDuplicateNamedInstanceIsWarning() {
+    let source = """
+      ---- MODULE M ----
+      J == INSTANCE Naturals
+      J == INSTANCE Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let result = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    XCTAssertEqual(result, 0, output)
+    XCTAssertTrue(output.contains("Multiple declarations or definitions for symbol J."), output)
+  }
+
   func testOperatorArgumentConjunctIsTriviallyFalse() {
     let source = """
       ---- MODULE M ----

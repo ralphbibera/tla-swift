@@ -321,7 +321,8 @@ private func semanticNode(_ fact: FactNode) -> SemanticNode {
 }
 
 private func getNonLeibnizParams(_ operand: ExprOrOpArgNode, _ isUsed: Bool) -> Set<SymbolNode> {
-  if case .opArg(let opArg) = operand, isUsed, let fields = fields(opArg.op) {
+  if case .opArg(let opArg) = operand {
+    guard isUsed, let fields = fields(opArg.op) else { return [] }
     return fields.nonLeibnizParams
   }
   return fields(operand).nonLeibnizParams

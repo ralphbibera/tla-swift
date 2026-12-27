@@ -414,6 +414,39 @@ private func liveHoldsNode(
   return true
 }
 
+private func evaluateLiveActionAtoms(
+  _ behavior: LiveBehavior, _ expression: LiveExpr, _ state: State, _ next: State,
+  _ spec: Specification
+) throws {
+  switch expression.kind {
+  case .action:
+    _ = try behavior.evaluateActionPredicate(expression, state, next, spec)
+  case .not(let body), .always(let body), .eventually(let body), .next(let body):
+    try evaluateLiveActionAtoms(behavior, body, state, next, spec)
+  case .and(let operands), .or(let operands):
+    for operand in operands {
+      try evaluateLiveActionAtoms(behavior, operand, state, next, spec)
+    }
+  default:
+    break
+  }
+}
+
+private func evaluateLiveAtoms(
+  _ behavior: LiveBehavior, _ expression: LiveExpr, _ state: State, _ spec: Specification
+) throws {
+  switch expression.kind {
+  case .state, .enabled:
+    _ = try behavior.evaluateStatePredicate(expression, state, spec)
+  case .not(let body), .always(let body), .eventually(let body), .next(let body):
+    try evaluateLiveAtoms(behavior, body, state, spec)
+  case .and(let operands), .or(let operands):
+    for operand in operands { try evaluateLiveAtoms(behavior, operand, state, spec) }
+  default:
+    break
+  }
+}
+
 private func liveWriteNode(
   _ behavior: LiveBehavior, _ node: Int, _ targets: [Int], _ actions: [Int],
   _ actionResults: [[Int]], _ selfPosition: Int?
@@ -693,6 +726,19 @@ private final class LiveGraphBuilder {
       }
       if !behavior.hasState(index) { behavior.stateCount += 1 }
       behavior.isDone[index] = true
+      for node in tableau.nodes {
+        for predicate in node.statePredicates {
+          try evaluateLiveAtoms(behavior, predicate, state, spec)
+        }
+      }
+      for successor in set {
+        for node in tableau.nodes {
+          for term in node.particle {
+            try evaluateLiveActionAtoms(behavior, term, state, successor.state, spec)
+          }
+        }
+        _ = try liveActionResults(behavior, state, successor.state, spec)
+      }
       let existingNodes = behavior.stateNodes(index)
       guard !existingNodes.isEmpty else { continue }
       let sourceResults = try liveStateResults(behavior, state, spec)

@@ -198,7 +198,6 @@ final class LevelChecker {
             location: op.location)
         }
         result.limits[param] = .action
-        result.dependencies.insert(param)
       }
     }
     definitions[symbol] = result
@@ -292,7 +291,10 @@ final class LevelChecker {
       let part = parts[index]
       let limit = body.limits[param] ?? .temporal
       if let name, part.level > limit { throw invalid(name, index, location) }
-      result.include(part, weighted: body.dependencies.contains(param), limit: limit)
+      let used = body.dependencies.contains(param)
+      let prior = result.nonLeibniz
+      result.include(part, weighted: used, limit: limit)
+      if !used { result.nonLeibniz = prior }
       if body.nonLeibniz.contains(param) { result.nonLeibniz.formUnion(part.all) }
     }
     for (position, requirement) in body.requirements {

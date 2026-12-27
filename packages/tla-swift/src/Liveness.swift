@@ -200,7 +200,7 @@ private func convertLive(
       let taken = Expression(.angleAction, [actionBody, subscriptExpr], at: expression.location)
       let enabled = LiveExpr(.enabled(taken, context))
       let disabled = createLiveNot(enabled)
-      let takenAtom = LiveExpr(.action(taken, nil, nil, context, enabled))
+      let takenAtom = LiveExpr(.action(actionBody, subscriptExpr, nil, context, enabled))
       if expression.operation == .weakFairness {
         return createLiveAlways(createLiveEventually(createLivePair(1, disabled, takenAtom)))
       }
@@ -268,7 +268,7 @@ func liveHoldsAction(
     if let subscriptExpr {
       let before = try spec.evaluator.evaluate(subscriptExpr, context, state, nil, [])
       let after = try spec.evaluator.evaluate(subscriptExpr, context, next, nil, [])
-      if before.description == after.description { return false }
+      if try before.isEqual(to: after) { return false }
     }
     return try spec.evaluator.evaluateBoolean(expression, context, state, next) { _ in
       EvaluationError(Code.liveEncounteredNonboolPredicate, [])

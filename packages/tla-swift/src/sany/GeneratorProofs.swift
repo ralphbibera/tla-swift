@@ -458,8 +458,8 @@ private func getAtSteps(_ steps: [SyntaxProofStep]) -> [ObjectIdentifier: AtStep
     } else {
       infix = nil
     }
-    if isPreviousInfix, let infix, let left = infix.operands.first,
-      left.kind == .exceptAt, !left.isParenthesized
+    if isPreviousInfix, let infix, infix.operands.count == 2,
+      let left = infix.operands.first, left.kind == .exceptAt, !left.isParenthesized
     {
       atSteps[ObjectIdentifier(step)] = AtStep(
         operator: infix.operator, at: left, right: infix.operands[1])

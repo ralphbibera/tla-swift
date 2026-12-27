@@ -167,7 +167,9 @@ final class Specification {
       }
       try validate(entries, owner.definitions)
       for symbol in owner.definitions where entries.contains(symbol.name) {
-        if entries.targets[symbol.name] != nil || symbol.definition?.builtin == nil {
+        if entries.targets[symbol.name] != nil || symbol.definition?.builtin == nil
+          || entries.tables[symbol.name] != nil
+        {
           scoped[symbol] = entries
         }
       }
@@ -422,6 +424,78 @@ final class Specification {
       return level
     }
     return visit(expression, context, overrides: [:])
+  }
+
+  private func getSanyLevel(_ expression: Expression, _ context: Context?) -> Level {
+    var active: Set<Symbol> = []
+    func visit(_ expression: Expression, _ context: Context?, formals: Set<Symbol>) -> Level {
+      if let symbol = expression.symbol, formals.contains(symbol) { return .constant }
+      switch expression.operation {
+      case .always, .eventually, .leadsTo, .guarantees, .weakFairness, .strongFairness,
+        .temporalExists, .temporalForall:
+        return .temporal
+      case .prime, .unchanged, .squareAction, .angleAction, .compose:
+        return .action
+      case .enabled:
+        return .state
+      case .substitution:
+        return visit(
+          expression.arguments[0], evaluator.bindSubstitutions(expression, context),
+          formals: formals)
+      default:
+        break
+      }
+      var level = Level.constant
+      if let symbol = expression.symbol {
+        if symbol.kind == .parameter { return .constant }
+        switch evaluator.lookup(symbol, context) {
+        case .lazy(let lazy):
+          level = max(level, visit(lazy.expression, lazy.context, formals: formals))
+        case .symbol(let found):
+          if let definition = found.definition {
+            if active.insert(found).inserted {
+              level = max(
+                level,
+                visit(definition.body, nil, formals: Set(definition.parameters)))
+              active.remove(found)
+            }
+          } else if found.kind == .variable {
+            level = .state
+          }
+        case .value:
+          break
+        case nil:
+          if symbol.kind == .variable { level = .state }
+        }
+        return level
+      }
+      for argument in expression.arguments {
+        level = max(level, visit(argument, context, formals: formals))
+      }
+      if expression.operation == .letIn {
+        for symbol in expression.definedSymbols {
+          if let body = symbol.definition?.body {
+            level = max(level, visit(body, context, formals: formals))
+          }
+        }
+      }
+      for bound in expression.bounds {
+        if let domain = bound.domain {
+          level = max(level, visit(domain, context, formals: formals))
+        }
+      }
+      if let other = expression.other {
+        level = max(level, visit(other, context, formals: formals))
+      }
+      for update in expression.updates {
+        for key in update.path {
+          level = max(level, visit(key, context, formals: formals))
+        }
+        level = max(level, visit(update.value, context, formals: formals))
+      }
+      return level
+    }
+    return visit(expression, context, formals: [])
   }
 
   private func hasLevelParameters(_ expression: Expression, _ context: Context?) -> Bool {
@@ -721,6 +795,8 @@ final class Specification {
     }
     let value: Value
     do {
+      CheckSession.current.isEvaluatingConfig = true
+      defer { CheckSession.current.isEvaluatingConfig = false }
       value = try evaluator.evaluate(definition.body)
     } catch let error as EvaluationError {
       throw symmetryFailure(error.message)
@@ -1076,7 +1152,9 @@ final class Specification {
       throw ConfigError(Code.specificationFeaturesTemporalQuantifier)
     case .always:
       let body = formula.arguments[0]
-      if body.operation != .letIn, getLevel(body, inner) <= .state {
+      if body.operation != .letIn, body.operation != .label,
+        getSanyLevel(body, inner) < .action
+      {
         throw ConfigError(Code.liveCannotHandleFormula, body.location.description)
       }
       guard case .formula(let action, let actionContext, _) = try unfold(body, inner, nil),
@@ -1147,6 +1225,27 @@ final class Specification {
     return expression.arguments.contains(where: containsUnprimedVariable)
   }
 
+  private func callsParameterizedOperator(_ expression: Expression) -> Bool {
+    if expression.operation == .apply, let symbol = expression.symbol, symbol.arity > 0,
+      symbol.kind == .parameter || symbol.definition != nil
+    {
+      return true
+    }
+    if expression.arguments.contains(where: callsParameterizedOperator) { return true }
+    if expression.bounds.contains(where: {
+      $0.domain.map(callsParameterizedOperator) ?? false
+    }) { return true }
+    if let other = expression.other, callsParameterizedOperator(other) { return true }
+    for update in expression.updates {
+      if update.path.contains(where: callsParameterizedOperator)
+        || callsParameterizedOperator(update.value)
+      {
+        return true
+      }
+    }
+    return false
+  }
+
   private func usesParameterApplication(_ expression: Expression, _ context: Context?) -> Bool {
     if expression.operation == .apply, let symbol = expression.symbol, symbol.arity > 0 {
       if symbol.kind == .parameter { return true }
@@ -1171,6 +1270,14 @@ final class Specification {
     try rejectTheorems(expression, context, usage: "property")
     let propertyName = propertyName ?? name
     var name = name
+    let fromInstance: Bool
+    if let symbol = expression.symbol, symbol.instanceSource != nil,
+      let body = symbol.definition?.body
+    {
+      fromInstance = callsParameterizedOperator(body)
+    } else {
+      fromInstance = false
+    }
     let unfolded = try unfold(expression, context, nil, usage: "property")
     if case .formula(_, _, let owner?) = unfolded { name = owner.name }
     guard case .formula(let formula, let inner, _) = unfolded else { return }
@@ -1203,7 +1310,7 @@ final class Specification {
       }
     case .always:
       let body = formula.arguments[0]
-      if body.operation == .squareAction {
+      if body.operation == .squareAction, !fromInstance {
         impliedActions.append((name, Action(body, inner, nil)))
       } else if getLevel(body, inner) <= .state, !callsPickSuccessor(body),
         !usesParameterApplication(body, inner)
