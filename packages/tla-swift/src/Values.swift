@@ -73,6 +73,7 @@ final class CheckSession: @unchecked Sendable {
   var shouldStop = false
   var checkerStarted = false
   var traceView: TraceView?
+  var simulationTraceProvider: (() -> Value)?
   var traceBuilds = 0
   let verifyFastPath = ProcessInfo.processInfo.environment["TLA_VERIFY_FAST"] == "1"
   var tlcCache: [String: Value] = [:]
@@ -139,10 +140,10 @@ struct TraceView {
   let base: Int?
   let pending: State?
 
-  func fields() -> [[(String, Value)]] {
+  func fields(includePending: Bool = true) -> [[(String, Value)]] {
     var result: [[(String, Value)]] = []
     if let base { result = checker.traceFields(to: base) }
-    if let pending { result.append(checker.fields(pending)) }
+    if includePending, let pending { result.append(checker.fields(pending)) }
     return result
   }
 }

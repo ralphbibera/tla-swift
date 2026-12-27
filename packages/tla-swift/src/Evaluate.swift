@@ -280,7 +280,8 @@ final class Evaluator {
       throw EvaluationError("Attempted to evaluate an expression that cannot be evaluated.\n\(expression.location)")
     }
     if symbol.name == "Trace", expression.arguments.isEmpty {
-      return try evaluateTrace()
+      let pending = CheckSession.current.traceView?.pending
+      return try evaluateTrace(includePending: pending == nil || state === pending)
     }
     switch lookup(symbol, context, state) {
     case .value(let value):
@@ -356,7 +357,9 @@ final class Evaluator {
   }
 
 
-  private func evaluateTrace() throws -> Value {
+  private func evaluateTrace(includePending: Bool = true) throws -> Value {
+    let session = self.session
+    if let provider = session.simulationTraceProvider { return provider() }
     if let prefix = tracePrefix, let variables = traceVariables {
       let values = prefix.map { item in
         Value.record(
@@ -378,14 +381,15 @@ final class Evaluator {
         return .tuple(TupleValue([record([])]))
       }
       let missing = session.variableNames
+      let noun = missing.count > 1 ? "variables" : "variable"
       let message =
-        "In evaluating TLCExt!Trace, the state is not completely specified yet (variable \(missing.joined(separator: ", ")) undefined)."
+        "In evaluating TLCExt!Trace, the state is not completely specified yet (\(noun) \(missing.joined(separator: ", ")) undefined)."
       let inner = EvaluationError(Code.general, [message])
       let method =
         "public static tlc2.value.impl.TupleValue tlc2.module.TLCExt.getTrace(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel) throws java.io.IOException"
       throw overriddenError(method, inner)
     }
-    if let trace = session.traceView?.fields(), !trace.isEmpty {
+    if let trace = session.traceView?.fields(includePending: includePending), !trace.isEmpty {
       return .tuple(TupleValue(trace.map(record)))
     }
     if let state = session.evalState {

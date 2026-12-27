@@ -219,6 +219,7 @@ final class Simulator {
     session.currentAction = nil
     session.pendingDeferred = nil
     session.isSimulation = true
+    session.simulationTraceProvider = nil
     session.checkDeadlock = options.checksDeadlock
     let fieldOrder = [
       "behavior", "install", "mode", "deadlock", "seed", "worker", "traces", "id", "actions",
@@ -592,6 +593,11 @@ final class Simulator {
           return false
         }
         do {
+          let initialNode = SimulationNode(
+            state: state, action: self.specification.initial.last, level: 1)
+          CheckSession.current.simulationTraceProvider = { [weak self] in
+            self?.traceValue([initialNode]) ?? .emptyTuple
+          }
           for (name, invariant) in self.specification.invariants {
             guard try self.holds(invariant, state) else {
               failure = SimulationFailure(
@@ -763,6 +769,42 @@ final class Simulator {
     CheckSession.current.counterexampleRecord = record
   }
 
+  private func traceValue(_ nodes: [SimulationNode]) -> Value {
+    .tuple(
+      TupleValue(
+        nodes.map { node in
+          var fields = stateFields(node.state)
+          if let action = node.action {
+            let location = action.expression.location
+            let actionRecord = Value.record(
+              RecordValue(
+                names: [InternedString.get("name"), InternedString.get("location")],
+                values: [
+                  .string(action.name ?? action.definition?.name ?? "UnnamedAction"),
+                  .record(
+                    RecordValue(
+                      names: [
+                        InternedString.get("beginLine"), InternedString.get("beginColumn"),
+                        InternedString.get("endLine"), InternedString.get("endColumn"),
+                        InternedString.get("module"),
+                      ],
+                      values: [
+                        .integer(Int32(location.beginLine)),
+                        .integer(Int32(location.beginColumn)),
+                        .integer(Int32(location.endLine)),
+                        .integer(Int32(location.endColumn)),
+                        .string(location.module),
+                      ], isNormalized: false)),
+                ], isNormalized: false))
+            fields.append(("_action", actionRecord))
+          }
+          return .record(
+            RecordValue(
+              names: fields.map { InternedString.get($0.0) },
+              values: fields.map(\.1), isNormalized: false))
+        }))
+  }
+
   private func stateFields(_ state: State) -> [(String, Value)] {
     specification.orderedVariables.map { variable in
       (variable.name, state[variable] ?? .model(ModelValue("null")))
@@ -908,6 +950,9 @@ final class Simulator {
             let nextTrace = nodes + [
               SimulationNode(state: state, action: action, level: currentLevel + 1)
             ]
+            CheckSession.current.simulationTraceProvider = { [weak self] in
+              self?.traceValue(nextTrace) ?? .emptyTuple
+            }
             for (name, invariant) in self.specification.invariants {
               let valid: Bool
               do {
