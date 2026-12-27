@@ -43,7 +43,8 @@ public enum SwiftSourceCompiler {
 
   /// Compiles Swift source text into a `Contract`.
   public static func compile(
-    source: String, moduleName: String? = nil, sourceDirectory: URL? = nil
+    source: String, moduleName: String? = nil, sourceDirectory: URL? = nil,
+    validate: Bool = true
   ) throws -> Contract {
     let program = try SwiftSourceParser.parse(source)
     guard let name = moduleName, !name.isEmpty else {
@@ -51,8 +52,9 @@ public enum SwiftSourceCompiler {
     }
     let contract = try build(
       parsedProgram: program, moduleName: name, sourceDirectory: sourceDirectory)
-    if !(contract.actions.isEmpty && !contract.skippedFunctions.isEmpty
-      && contract.skippedFunctions.count == contract.exportedFunctionCount)
+    if validate
+      && !(contract.actions.isEmpty && !contract.skippedFunctions.isEmpty
+        && contract.skippedFunctions.count == contract.exportedFunctionCount)
     {
       _ = try contract.translate()
     }

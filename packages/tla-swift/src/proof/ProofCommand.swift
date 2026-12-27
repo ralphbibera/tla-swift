@@ -198,6 +198,20 @@ public func runTlapm(_ args: [String]) -> Int {
       "\n\\* TLAPM version \(proofVersion)\n\\* launched at \(date.string(from: Date())) with command line:\n\\* \(command)\n\n"
     FileHandle.standardOutput.write(Data(header.utf8))
   }
+  if let swiftFile = options.files.first(where: { $0.hasSuffix(".swift") }) {
+    do {
+      return try runSwiftProof(swiftFile, options)
+    } catch let error as SwiftSourceError {
+      proofError("\(swiftFile):\(error.line):\(error.column): \(error.message)")
+      return 1
+    } catch let error as ContractError {
+      proofError("\(swiftFile):1:1: \(describeContractError(error))")
+      return 1
+    } catch {
+      proofError("Error: \(error)")
+      return 3
+    }
+  }
   do {
     if let manager = environment.manager {
       return try runManager(manager, args: args, toolbox: options.toolbox)
@@ -207,4 +221,31 @@ public func runTlapm(_ args: [String]) -> Int {
     proofError("Error: \(error)")
     return 3
   }
+}
+
+private func describeContractError(_ error: ContractError) -> String {
+  switch error {
+  case .missingVariables: return "the Swift source declares no state variables"
+  case .missingActions: return "the Swift source declares no action functions"
+  case .invalidName(let name): return "invalid TLA+ name '\(name)'"
+  case .duplicateName(let name): return "duplicate TLA+ name '\(name)'"
+  case .unknownVariable(let name): return "unknown variable '\(name)'"
+  case .unknownAction(let name): return "unknown action '\(name)'"
+  case .nonconstantInitialValue(let name): return "initial value of '\(name)' is not constant"
+  }
+}
+
+private func runSwiftProof(_ file: String, _ options: ProofArguments) throws -> Int {
+  guard options.files.count == 1 else {
+    proofError("Error: tla tlapm takes one Swift file at a time.")
+    return 1
+  }
+  let url = URL(fileURLWithPath: file)
+  let module = try SwiftProofModule.module(file: url)
+  let base = url.deletingPathExtension().lastPathComponent
+  let directory = url.deletingLastPathComponent().path
+  let virtualPath =
+    directory.isEmpty || directory == "." ? "\(base).tla" : (directory as NSString).appendingPathComponent("\(base).tla")
+  return try inspectObligations(
+    options, virtualSource: (name: file, path: virtualPath, source: module))
 }

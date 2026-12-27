@@ -1,0 +1,201 @@
+import Foundation
+import XCTest
+
+@testable import TLA
+
+final class SwiftProofModuleTests: XCTestCase {
+  private let depositSource = """
+    var balance = 0
+
+    func deposit(amount: Int) {
+      if amount <= 0 { return }
+      balance += amount
+    }
+
+    func isSolvent() -> Bool { return balance >= 0 }
+    """
+
+  private let brokenSource = """
+    var balance = 0
+
+    func deposit(amount: Int) {
+      balance += amount
+    }
+
+    func isSolvent() -> Bool { return balance >= 0 }
+    """
+
+  private let startedSource = """
+    var x = 0
+    var y = 0
+
+    func step() {
+      x += 1
+      y += x
+    }
+
+    func isPositive() -> Bool { return y >= 0 }
+    """
+
+  private var directory: URL!
+
+  override func setUpWithError() throws {
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  }
+
+  override func tearDownWithError() throws {
+    try FileManager.default.removeItem(at: directory)
+  }
+
+  private func run(_ arguments: [String]) -> (status: Int, stdout: String, stderr: String) {
+    let previous = FileManager.default.currentDirectoryPath
+    FileManager.default.changeCurrentDirectoryPath(directory.path)
+    defer { FileManager.default.changeCurrentDirectoryPath(previous) }
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    let outFD = dup(STDOUT_FILENO)
+    let errFD = dup(STDERR_FILENO)
+    dup2(outPipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+    dup2(errPipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+    let status = runTlapm(arguments)
+    fflush(stdout)
+    fflush(stderr)
+    dup2(outFD, STDOUT_FILENO)
+    dup2(errFD, STDERR_FILENO)
+    close(outFD)
+    close(errFD)
+    try? outPipe.fileHandleForWriting.close()
+    try? errPipe.fileHandleForWriting.close()
+    let stdout = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let stderr = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    return (status, stdout, stderr)
+  }
+
+  func testDepositProofModule() throws {
+    let expected = """
+      ---- MODULE deposit ----
+      EXTENDS Integers, Sequences, FiniteSets, TLAPS
+
+      VARIABLE balance
+
+      vars == <<balance>>
+
+      TypeOK == balance \\in Int
+
+      Init == balance = 0
+
+      deposit(amount) == (~(amount <= 0)) /\\ balance' = (balance + amount)
+
+      Next == \\E amount \\in Int : deposit(amount)
+
+      Spec == Init /\\ [][Next]_vars
+
+      isSolvent == (balance >= 0)
+
+      Inv == /\\ TypeOK
+             /\\ isSolvent
+
+      THEOREM Invariance == Spec => []Inv
+      <1>1. Init => Inv
+        BY DEF Init, Inv, TypeOK, isSolvent
+      <1>2. Inv /\\ [Next]_vars => Inv'
+        <2> SUFFICES ASSUME Inv, [Next]_vars PROVE Inv' OBVIOUS
+        <2>1. ASSUME NEW amount \\in Int, deposit(amount) PROVE Inv'
+          BY <2>1 DEF Inv, TypeOK, deposit, vars, isSolvent
+        <2>2. CASE UNCHANGED vars
+          BY <2>2 DEF Inv, TypeOK, vars, isSolvent
+        <2>. QED BY <2>1, <2>2 DEF Next
+      <1>. QED BY <1>1, <1>2, PTL DEF Spec
+
+      THEOREM Spec => []isSolvent BY Invariance, PTL DEF Inv
+
+      ====
+
+      """
+    let module = try SwiftProofModule.module(source: depositSource, moduleName: "deposit")
+    XCTAssertEqual(module, expected)
+  }
+
+  func testDepositObligations() throws {
+    let swift = directory.appendingPathComponent("deposit.swift")
+    try depositSource.write(to: swift, atomically: true, encoding: .utf8)
+    let result = run(["-N", "--toolbox", "1", "9999", "--printallobs", "deposit.swift"])
+    XCTAssertEqual(result.status, 0, result.stderr)
+    XCTAssertEqual(
+      result.stderr.components(separatedBy: "@!!id:").count - 1, 16, result.stderr)
+    XCTAssertTrue(result.stderr.contains("NEW CONSTANT amount \\in Int"), result.stderr)
+    XCTAssertTrue(result.stderr.contains("PROVE  <2>1"), result.stderr)
+    XCTAssertTrue(result.stderr.contains("@!!count:16"), result.stderr)
+  }
+
+  func testBrokenDepositDropsGuard() throws {
+    let module = try SwiftProofModule.module(source: brokenSource, moduleName: "broken")
+    XCTAssertTrue(module.contains("deposit(amount) == balance' = (balance + amount)"), module)
+    XCTAssertTrue(
+      module.contains("<2>1. ASSUME NEW amount \\in Int, deposit(amount) PROVE Inv'"), module)
+    let swift = directory.appendingPathComponent("broken.swift")
+    try brokenSource.write(to: swift, atomically: true, encoding: .utf8)
+    let result = run(["-N", "--toolbox", "1", "9999", "--printallobs", "broken.swift"])
+    XCTAssertEqual(result.status, 0, result.stderr)
+    XCTAssertTrue(result.stderr.contains("PROVE  <2>1"), result.stderr)
+    XCTAssertTrue(result.stderr.contains("NEW CONSTANT amount \\in Int"), result.stderr)
+    XCTAssertEqual(
+      result.stderr.components(separatedBy: "@!!id:").count - 1, 16, result.stderr)
+  }
+
+  func testIsPositiveNeedsIsStarted() throws {
+    let module = try SwiftProofModule.module(source: startedSource, moduleName: "started")
+    XCTAssertTrue(module.contains("Inv == /\\ TypeOK\n       /\\ isPositive"), module)
+    let withStarted =
+      startedSource + "\n\nfunc isStarted() -> Bool { return x >= 0 }\n"
+    let proved = try SwiftProofModule.module(source: withStarted, moduleName: "started")
+    XCTAssertTrue(proved.contains("isStarted == (x >= 0)"), proved)
+    XCTAssertTrue(proved.contains("Inv == /\\ TypeOK\n       /\\ isPositive\n       /\\ isStarted"), proved)
+    XCTAssertTrue(proved.contains("THEOREM Spec => []isPositive BY Invariance, PTL DEF Inv"), proved)
+    XCTAssertTrue(proved.contains("THEOREM Spec => []isStarted BY Invariance, PTL DEF Inv"), proved)
+  }
+
+  func testDeclaredTypeAndUninitializedVariable() throws {
+    let source = """
+      var count: Int
+      var ready: Bool = false
+      """
+    let module = try SwiftProofModule.module(source: source, moduleName: "counters")
+    XCTAssertTrue(module.contains("VARIABLES count, ready"), module)
+    XCTAssertTrue(module.contains("count \\in Int"), module)
+    XCTAssertTrue(module.contains("ready = FALSE"), module)
+    XCTAssertTrue(module.contains("Init == /\\ count \\in Int\n        /\\ ready = FALSE"), module)
+    XCTAssertTrue(module.contains("Next == UNCHANGED vars"), module)
+    XCTAssertTrue(module.contains("TypeOK == /\\ count \\in Int\n          /\\ ready \\in BOOLEAN"), module)
+  }
+
+  func testNoStateMessage() throws {
+    let swift = directory.appendingPathComponent("NoState.swift")
+    try "func isReady() -> Bool { return true }\n".write(to: swift, atomically: true, encoding: .utf8)
+    XCTAssertThrowsError(try SwiftProofModule.module(file: swift)) { error in
+      XCTAssertEqual(
+        error as? SwiftSourceError,
+        SwiftSourceError(
+          "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
+          column: 1))
+    }
+    let result = run(["-N", "--toolbox", "1", "9999", "NoState.swift"])
+    XCTAssertEqual(result.status, 1)
+    XCTAssertTrue(
+      result.stderr.contains(
+        "NoState.swift:1:1: tla-swift finds no state to prove: declare the state with a top-level var"),
+      result.stderr)
+  }
+
+  func testUnsupportedTypeMessage() throws {
+    let swift = directory.appendingPathComponent("bad.swift")
+    try "var name: String = \"a\"\n".write(to: swift, atomically: true, encoding: .utf8)
+    let result = run(["-N", "--toolbox", "1", "9999", "bad.swift"])
+    XCTAssertEqual(result.status, 1)
+    XCTAssertTrue(
+      result.stderr.contains(
+        "bad.swift:1:5: tla-swift can't prove a state variable of type String yet"),
+      result.stderr)
+  }
+}

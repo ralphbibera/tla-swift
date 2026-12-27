@@ -1,0 +1,314 @@
+import Foundation
+
+/// Writes the TLA+ proof module for a Swift source program.
+///
+/// The module states that every invariant holds in every reachable state, proved by
+/// induction over the program's actions. It mirrors the proof module tla-ts writes for a
+/// TypeScript source file, with the same shape and the same helpers.
+public enum SwiftProofModule {
+  /// Writes the proof module for a `.swift` file, named after the file.
+  public static func module(file: URL) throws -> String {
+    let source: String
+    do {
+      source = try String(contentsOf: file, encoding: .utf8)
+    } catch {
+      throw SwiftSourceError(
+        "cannot read \(file.path): \(error.localizedDescription)", line: 1, column: 1)
+    }
+    return try module(source: source, moduleName: file.deletingPathExtension().lastPathComponent)
+  }
+
+  /// Writes the proof module for Swift source text.
+  public static func module(source: String, moduleName: String) throws -> String {
+    let program = try SwiftSourceParser.parse(source)
+    guard !program.variables.isEmpty else {
+      throw SwiftSourceError(
+        "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
+        column: 1)
+    }
+    var compileName = "\(moduleName)Source"
+    while program.functions.contains(where: { $0.name == compileName }) { compileName += "X" }
+    let contract = try SwiftSourceCompiler.compile(
+      source: source, moduleName: compileName, validate: false)
+
+    var variables: [ProofVariable] = []
+    for variable in program.variables {
+      let type: SwiftSourceType
+      if let declared = variable.declaredType {
+        type = declared
+      } else if let initial = variable.initial, let inferred = inferType(initial) {
+        type = inferred
+      } else {
+        throw SwiftSourceError(
+          "tla-swift can't prove the type of state variable '\(variable.name)' without a type annotation",
+          line: variable.line, column: variable.column)
+      }
+      guard let domain = domain(of: type) else {
+        throw SwiftSourceError(
+          "tla-swift can't prove a state variable of type \(type.name) yet", line: variable.line,
+          column: variable.column)
+      }
+      let initial: String
+      if let value = contract.initial[variable.name] {
+        initial = "\(variable.name) = \(value.tlaText)"
+      } else {
+        initial = "\(variable.name) \\in \(domain)"
+      }
+      variables.append(ProofVariable(name: variable.name, domain: domain, initial: initial))
+    }
+
+    var actions: [ProofAction] = []
+    var invariantDefinitions: [ProofDefinition] = []
+    var invariants: [ProofOperator] = []
+    for function in program.functions where !function.isPrivate {
+      switch function.returnType {
+      case nil:
+        guard let compiled = contract.actions.first(where: { $0.name == function.name }) else {
+          throw SwiftSourceError(
+            "tla-swift can't prove the action '\(function.name)'", line: function.line,
+            column: function.column)
+        }
+        var parameters: [ProofParameter] = []
+        for parameter in function.parameters {
+          guard let domain = domain(of: parameter.type) else {
+            throw SwiftSourceError(
+              "tla-swift can't prove the parameter '\(parameter.name)' of type \(parameter.type.name) yet",
+              line: function.line, column: function.column)
+          }
+          parameters.append(ProofParameter(name: parameter.name, domain: domain))
+        }
+        let signature =
+          parameters.isEmpty
+          ? function.name
+          : "\(function.name)(\(parameters.map(\.name).joined(separator: ", ")))"
+        var terms: [String] = []
+        if compiled.condition.tlaText != "TRUE" { terms.append(compiled.condition.tlaText) }
+        for variable in variables {
+          if let update = compiled.updates[variable.name] {
+            terms.append("\(variable.name)' = \(update.tlaText)")
+          } else {
+            terms.append("UNCHANGED \(variable.name)")
+          }
+        }
+        actions.append(
+          ProofAction(
+            name: function.name, parameters: parameters,
+            text: "\(signature) == \(terms.joined(separator: " /\\ "))"))
+      case .bool:
+        guard function.parameters.isEmpty else {
+          throw SwiftSourceError(
+            "tla-swift can't prove the invariant '\(function.name)' with parameters yet",
+            line: function.line, column: function.column)
+        }
+        guard let expression = contract.invariants[function.name] else {
+          throw SwiftSourceError(
+            "tla-swift can't prove the temporal property '\(function.name)' yet",
+            line: function.line, column: function.column)
+        }
+        invariantDefinitions.append(
+          ProofDefinition(name: function.name, text: "\(function.name) == \(expression.tlaText)"))
+        invariants.append(ProofOperator(name: function.name, parameters: []))
+      default:
+        continue
+      }
+    }
+
+    return formatProofModule(
+      ModuleParts(
+        name: moduleName, variables: variables, definitions: [], actions: actions,
+        invariantDefinitions: invariantDefinitions, invariants: invariants,
+        isEachInvariantProved: false))
+  }
+
+  private static func inferType(_ expression: SwiftSourceExpr) -> SwiftSourceType? {
+    switch expression {
+    case .integer: return .int
+    case .boolean: return .bool
+    case .string: return .string
+    default: return nil
+    }
+  }
+
+  private static func domain(of type: SwiftSourceType) -> String? {
+    switch type {
+    case .int: return "Int"
+    case .bool: return "BOOLEAN"
+    default: return nil
+    }
+  }
+}
+
+private struct ProofParameter {
+  let name: String
+  let domain: String
+}
+
+private struct ProofDefinition {
+  let name: String
+  let text: String
+}
+
+private struct ProofOperator {
+  let name: String
+  let parameters: [ProofParameter]
+}
+
+private struct ProofAction {
+  let name: String
+  let parameters: [ProofParameter]
+  let text: String
+}
+
+private struct ProofVariable {
+  let name: String
+  let domain: String
+  let initial: String
+}
+
+private struct ModuleParts {
+  let name: String
+  let variables: [ProofVariable]
+  let definitions: [ProofDefinition]
+  let actions: [ProofAction]
+  let invariantDefinitions: [ProofDefinition]
+  let invariants: [ProofOperator]
+  let isEachInvariantProved: Bool
+}
+
+private let helperDefinitions: [ProofDefinition] = [
+  ProofDefinition(name: "Abs", text: "Abs(a) == IF a >= 0 THEN a ELSE -a"),
+  ProofDefinition(name: "Max", text: "Max(a, b) == IF a >= b THEN a ELSE b"),
+  ProofDefinition(name: "Min", text: "Min(a, b) == IF a <= b THEN a ELSE b"),
+  ProofDefinition(
+    name: "Remainder",
+    text: "Remainder(a, b) == IF a >= 0 THEN a % Abs(b) ELSE -((-a) % Abs(b))"),
+  ProofDefinition(
+    name: "TruncDiv", text: "TruncDiv(a, b) == IF a >= 0 THEN a \\div b ELSE -((-a) \\div b)"),
+  ProofDefinition(
+    name: "FloorDiv", text: "FloorDiv(a, b) == IF b > 0 THEN a \\div b ELSE (-a) \\div (-b)"),
+  ProofDefinition(name: "CeilDiv", text: "CeilDiv(a, b) == -((-a) \\div b)"),
+]
+
+private func calledNames(_ text: String) -> [String] {
+  guard let regex = try? NSRegularExpression(pattern: "\\w+(?=\\(") else { return [] }
+  let string = text as NSString
+  return regex.matches(in: text, range: NSRange(location: 0, length: string.length)).map {
+    string.substring(with: $0.range)
+  }
+}
+
+private func proofHelpers(_ texts: [String]) -> [ProofDefinition] {
+  var called = Set(texts.flatMap(calledNames))
+  for helper in helperDefinitions.reversed() where called.contains(helper.name) {
+    for name in calledNames(helper.text) { called.insert(name) }
+  }
+  return helperDefinitions.filter { called.contains($0.name) }
+}
+
+private func formatList(_ name: String, _ bullet: String, _ items: [String]) -> String {
+  if items.count == 1 { return "\(name) == \(items[0])" }
+  let pad = String(repeating: " ", count: name.count + 4)
+  return "\(name) == "
+    + items.map { "\(bullet) \($0)" }.joined(separator: "\n" + pad)
+}
+
+private func formatBounds(_ operatorValue: ProofOperator) -> String {
+  operatorValue.parameters.map { "\($0.name) \\in \($0.domain)" }.joined(separator: ", ")
+}
+
+private func formatCall(_ operatorValue: ProofOperator) -> String {
+  operatorValue.parameters.isEmpty
+    ? operatorValue.name
+    : "\(operatorValue.name)(\(operatorValue.parameters.map(\.name).joined(separator: ", ")))"
+}
+
+private func formatProofModule(_ parts: ModuleParts) -> String {
+  let actions = parts.actions
+  let helperTexts: [String] =
+    parts.definitions.map(\.text) + actions.map(\.text)
+    + parts.invariantDefinitions.map(\.text) + parts.variables.map(\.initial)
+  let definitions = proofHelpers(helperTexts) + parts.definitions
+  let definitionNames = (definitions + parts.invariantDefinitions).map(\.name)
+  let variableNames = parts.variables.map(\.name)
+  func formatDefs(_ names: String...) -> String {
+    "DEF " + (names + definitionNames).joined(separator: ", ")
+  }
+  let invariantTexts = parts.invariants.map { invariant in
+    invariant.parameters.isEmpty
+      ? invariant.name
+      : "\\A \(formatBounds(invariant)) : \(formatCall(invariant))"
+  }
+  let goals = ["TypeOK"] + invariantTexts
+  let goalSteps = goals.indices.map { "<3>\($0 + 1)" }
+  func proveGoals(_ step: String, _ facts: String) -> String {
+    guard parts.isEachInvariantProved else { return "    BY \(step) \(facts)" }
+    var lines: [String] = []
+    for (index, goal) in goals.enumerated() {
+      let factsForGoal = ([step] + goalSteps.prefix(index)).joined(separator: ", ")
+      lines.append("    \(goalSteps[index]). (\(goal))'\n      BY \(factsForGoal) \(facts)")
+    }
+    lines.append("    <3>. QED BY \(goalSteps.joined(separator: ", ")) DEF Inv")
+    return lines.joined(separator: "\n")
+  }
+  var steps: [String] = []
+  for (index, action) in actions.enumerated() {
+    let assumed: String
+    if action.parameters.isEmpty {
+      assumed = action.name
+    } else {
+      let bounds = action.parameters.map { "\($0.name) \\in \($0.domain)" }.joined(
+        separator: ", NEW ")
+      assumed = "NEW \(bounds), \(formatCall(ProofOperator(name: action.name, parameters: action.parameters)))"
+    }
+    let step = "<2>\(index + 1)"
+    steps.append(
+      "  \(step). ASSUME \(assumed) PROVE Inv'\n"
+        + proveGoals(step, formatDefs("Inv", "TypeOK", action.name, "vars")))
+  }
+  let unchangedStep = "<2>\(actions.count + 1)"
+  steps.append(
+    "  \(unchangedStep). CASE UNCHANGED vars\n    BY \(unchangedStep) \(formatDefs("Inv", "TypeOK", "vars"))"
+  )
+
+  var sections: [String] = []
+  sections.append(
+    "---- MODULE \(parts.name) ----\nEXTENDS Integers, Sequences, FiniteSets, TLAPS")
+  sections.append(
+    "VARIABLE\(variableNames.count == 1 ? "" : "S") \(variableNames.joined(separator: ", "))")
+  sections.append("vars == <<\(variableNames.joined(separator: ", "))>>")
+  sections.append(contentsOf: definitions.map(\.text))
+  sections.append(
+    formatList(
+      "TypeOK", "/\\", parts.variables.map { "\($0.name) \\in \($0.domain)" }))
+  sections.append(formatList("Init", "/\\", parts.variables.map(\.initial)))
+  sections.append(contentsOf: actions.map(\.text))
+  sections.append(
+    formatList(
+      "Next", "\\/",
+      actions.isEmpty
+        ? ["UNCHANGED vars"]
+        : actions.map { action in
+          action.parameters.isEmpty
+            ? action.name
+            : "\\E \(formatBounds(ProofOperator(name: action.name, parameters: action.parameters))) : \(formatCall(ProofOperator(name: action.name, parameters: action.parameters)))"
+        }))
+  sections.append("Spec == Init /\\ [][Next]_vars")
+  sections.append(contentsOf: parts.invariantDefinitions.map(\.text))
+  sections.append(formatList("Inv", "/\\", goals))
+  sections.append(
+    [
+      "THEOREM Invariance == Spec => []Inv",
+      "<1>1. Init => Inv\n  BY \(formatDefs("Init", "Inv", "TypeOK"))",
+      "<1>2. Inv /\\ [Next]_vars => Inv'",
+      "  <2> SUFFICES ASSUME Inv, [Next]_vars PROVE Inv' OBVIOUS",
+      steps.joined(separator: "\n"),
+      "  <2>. QED BY \(steps.indices.map { "<2>\($0 + 1)" }.joined(separator: ", ")) DEF Next",
+      "<1>. QED BY <1>1, <1>2, PTL DEF Spec",
+    ].joined(separator: "\n"))
+  sections.append(
+    contentsOf: invariantTexts.map { invariant in
+      "THEOREM Spec => []\(invariant.hasPrefix("\\A") ? "(\(invariant))" : invariant) BY Invariance, PTL DEF Inv"
+    })
+  sections.append("====")
+  return sections.joined(separator: "\n\n") + "\n"
+}

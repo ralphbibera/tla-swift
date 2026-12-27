@@ -23,27 +23,43 @@ private func emitWarning(_ warning: ObligationWarning, _ options: ProofArguments
   }
 }
 
-func inspectObligations(_ options: ProofArguments) throws -> Int {
+func inspectObligations(
+  _ options: ProofArguments, virtualSource: (name: String, path: String, source: String)? = nil
+) throws -> Int {
   let directories =
     ["."] + options.includes + options.files.map { ($0 as NSString).deletingLastPathComponent }
   var reports: [(name: String, location: Locus?, obligations: [PrintedObligation], summary: ModuleSummary, file: String)] = []
   for file in options.files.reversed() {
-    guard let path = obligationLocate(file, directories) else {
-      proofError(
-        "File \"<unknown>\":\nError: File \"\(file)\" not found\n tlapm ending abnormally with Failure(\"Module.Parser.parse_file\")\n"
-      )
-      if options.toolbox {
-        toolboxMessage(["type:warning", "msg:File \"<unknown>\"\n\nFile \(file) not found\n\n"])
+    let path: String
+    let input: String
+    if let virtualSource, file == virtualSource.name {
+      path = virtualSource.path
+      input = virtualSource.source
+    } else {
+      guard let located = obligationLocate(file, directories) else {
+        proofError(
+          "File \"<unknown>\":\nError: File \"\(file)\" not found\n tlapm ending abnormally with Failure(\"Module.Parser.parse_file\")\n"
+        )
+        if options.toolbox {
+          toolboxMessage(["type:warning", "msg:File \"<unknown>\"\n\nFile \(file) not found\n\n"])
+        }
+        return 3
       }
-      return 3
-    }
-    guard let input = try? String(contentsOfFile: path, encoding: .utf8) else {
-      return 3
+      guard let text = try? String(contentsOfFile: located, encoding: .utf8) else {
+        return 3
+      }
+      path = located
+      input = text
     }
     let loadModule: (String) -> ObligationInput? = { name in
-      guard let modulePath = obligationLocate(name, directories) else { return nil }
-      guard let source = try? String(contentsOfFile: modulePath, encoding: .utf8) else { return nil }
-      return ObligationInput(file: modulePath, source: source)
+      if let modulePath = obligationLocate(name, directories),
+        let source = try? String(contentsOfFile: modulePath, encoding: .utf8)
+      {
+        return ObligationInput(file: modulePath, source: source)
+      }
+      let moduleName = name.hasSuffix(".tla") ? String(name.dropLast(4)) : name
+      guard let source = TLAPM_LIBRARY[moduleName] else { return nil }
+      return ObligationInput(file: "\(moduleName).tla", source: source)
     }
     let lines = LineRange(start: options.start, end: options.end == 0 ? Int.max : options.end)
     let obligationOptions = ObligationOptions(

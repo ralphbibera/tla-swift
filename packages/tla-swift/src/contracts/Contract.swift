@@ -5,6 +5,9 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
   fileprivate let text: String
   fileprivate let references: Set<String>
 
+  /// The TLA+ text of the expression, for other generated modules such as proof modules.
+  var tlaText: String { text }
+
   private init(_ text: String, references: Set<String> = []) {
     self.text = text
     self.references = references
