@@ -746,7 +746,9 @@ private func liveFindFirstModel(_ behavior: LiveBehavior) throws -> LiveErrorMod
       held.formUnion(behavior.nodeResults[node])
       let startEdge = behavior.edgeStarts[node]
       for edge in startEdge..<(startEdge + behavior.edgeCounts[node]) {
-        if components[behavior.edgeTargets[edge]] != component || !hasActions(edge, allowed) { continue }
+        let target = behavior.edgeTargets[edge]
+        if target < 0 || target >= components.count { continue }
+        if components[target] != component || !hasActions(edge, allowed) { continue }
         taken.formUnion(behavior.edgeActions[edge])
       }
     }
@@ -777,6 +779,7 @@ private func liveFindFirstModel(_ behavior: LiveBehavior) throws -> LiveErrorMod
         let edge = nextEdges[node]
         nextEdges[node] += 1
         let next = behavior.edgeTargets[edge]
+        if next < 0 || next >= components.count { continue }
         if components[next] != region || !hasActions(edge, allowed) { continue }
         if links[next] == -1 {
           depth += 1
@@ -958,6 +961,7 @@ private func liveFindLassoInModel(
         let count = behavior.edgeCounts[currentNode]
         for edge in startEdge..<(startEdge + count) {
           let next = behavior.edgeTargets[edge]
+          if next < 0 || next >= behavior.nodeStates.count { continue }
           if membersByState[behavior.nodeStates[next]] != nil {
             if !members.contains(next) || !edgeHasAllowed(edge) { continue }
             lastNext = next
@@ -988,7 +992,12 @@ private func liveFindLassoInModel(
           let preEnd = preStart + behavior.edgeCounts[previous]
           for edge in preStart..<preEnd {
             let next = behavior.edgeTargets[edge]
-            if members.contains(next) && !seen.contains(next) { unvisitedNext = next; break }
+            if next >= 0 && next < behavior.nodeStates.count && members.contains(next)
+              && !seen.contains(next)
+            {
+              unvisitedNext = next
+              break
+            }
           }
         }
         if unvisitedNext == -1 { break }
@@ -1047,7 +1056,9 @@ private func liveFindLassoInModel(
       let start = behavior.edgeStarts[node]
       let end = start + behavior.edgeCounts[node]
       for edge in start..<end {
-        if roots[behavior.edgeTargets[edge]] != root || !edgeHasAllowed(edge) { continue }
+        let target = behavior.edgeTargets[edge]
+        if target < 0 || target >= roots.count { continue }
+        if roots[target] != root || !edgeHasAllowed(edge) { continue }
         taken.formUnion(behavior.edgeActions[edge])
       }
     }
@@ -1099,6 +1110,7 @@ private func liveFindLassoInModel(
       let end = begin + behavior.edgeCounts[node]
       for edge in begin..<end {
         let next = behavior.edgeTargets[edge]
+        if next < 0 || next >= links.count { continue }
         if !behavior.isWritten(next) { continue }
         if !edgeHasAllowed(edge) {
           if links[next] == -1 { enqueue(next) }
