@@ -213,9 +213,10 @@ private let moduleHeader = try! NSRegularExpression(pattern: "----")
 private func parseObligationSource(
   _ source: String, _ pragmas: Pragmas, _ isMain: Bool
 ) throws -> SyntaxModule {
-  _ = pragmas
   _ = isMain
-  return try parseModule(source)
+  let module = try parseModule(source)
+  attachObligationPragmas(module, source, pragmas)
+  return module
 }
 
 private func createPrinted(
