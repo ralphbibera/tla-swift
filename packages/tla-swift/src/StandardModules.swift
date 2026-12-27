@@ -561,7 +561,7 @@ enum StandardModules {
       let values = keys.map { registerTuple(session.namedRegisters[$0]!) }
       return .function(FunctionValue(domain: domain, values: values, isNormalized: true))
     case "spec":
-      return session.specificationRecord ?? .emptyTuple
+      return session.specificationRecord?() ?? .emptyTuple
     case "revision":
       return recorded([
         ("timestamp", .integer(0)),

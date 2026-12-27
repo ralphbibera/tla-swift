@@ -710,6 +710,19 @@ final class Coverage {
     tree.charge(expression, secondary: cost)
   }
 
+  func actionCounts(kind: CoverageKind, expression: Expression) -> [(String, Int)]? {
+    guard let node = tree.relationNode(kind: kind, expression: expression) else { return nil }
+    let counts = tree.nodes[node]
+    if kind == .initial {
+      return [("generated", counts.primary + counts.secondary), ("distinct", counts.primary)]
+    }
+    if kind == .next {
+      return [("generated", counts.primary), ("distinct", counts.secondary)]
+    }
+    let child = counts.children.first
+    return [("count", child.map { tree.nodes[$0].primary } ?? counts.primary)]
+  }
+
   func report(variableOrder: [Int]? = nil) -> CoverageReport {
     let order = variableOrder ?? Array(moduleVariables.indices)
     let variableReports = order.map { index in

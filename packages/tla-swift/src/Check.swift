@@ -229,8 +229,36 @@ final class Checker {
             .string(location.module),
           ], isNormalized: false))
     }
-    func actionRecords(_ actions: [(name: String, action: Action)]) -> Value {
-      records(actions.map { ($0.name, $0.action.expression.location) })
+    func actionRecords(
+      _ actions: [(name: String, action: Action)], kind: CoverageKind? = nil
+    ) -> Value {
+      .set(
+        EnumeratedSet(
+          actions.map { item in
+            var names = [InternedString.get("name"), InternedString.get("location")]
+            var values = [Value.string(item.name), locationValue(item.action.expression.location)]
+            if let coverage, let kind,
+              let counts = coverage.actionCounts(kind: kind, expression: item.action.expression)
+            {
+              names.append(InternedString.get("coverage"))
+              values.append(
+                .record(
+                  RecordValue(
+                    names: counts.map { InternedString.get($0.0) },
+                    values: counts.map { .integer(Int32($0.1)) }, isNormalized: false)))
+            }
+            return .record(RecordValue(names: names, values: values, isNormalized: false))
+          }, isNormalized: true))
+    }
+    func actionRecords(_ actions: [Action], kind: CoverageKind) -> Value {
+      let named = actions.map { action in
+        (
+          name: action.name ?? action.definition?.name
+            ?? (kind == .initial ? "Initial predicate" : "Action"),
+          action: action
+        )
+      }
+      return actionRecords(named, kind: kind)
     }
     func records(_ pairs: [(String, Location)]) -> Value {
       .set(
@@ -242,24 +270,18 @@ final class Checker {
                 values: [.string(name), locationValue(location)], isNormalized: false))
           }, isNormalized: true))
     }
-    let initial = specification.initial.map { action in
-      (action.name ?? action.definition?.name ?? "Initial predicate", action.expression.location)
-    }
-    let actions = specification.actions.map { action in
-      (action.name ?? action.definition?.name ?? "Action", action.expression.location)
-    }
     let variables = specification.module.variables.map { ($0.name, $0.location) }
     func constraintRecords(_ definitions: [OperatorDefinition]) -> Value {
       records(definitions.map { ($0.name, $0.location) })
     }
     let fields: [(String, Value)] = [
-      ("impliedinits", actionRecords(specification.impliedInitials)),
+      ("impliedinits", actionRecords(specification.impliedInitials, kind: .implied)),
       ("impliedactions", actionRecords(specification.impliedActions)),
-      ("invariants", actionRecords(specification.invariants)),
+      ("invariants", actionRecords(specification.invariants, kind: .invariant)),
       ("impliedtemporals", actionRecords(specification.impliedTemporals)),
       ("temporals", actionRecords(specification.temporals)),
-      ("actions", records(actions)),
-      ("inits", records(initial)),
+      ("actions", actionRecords(specification.actions, kind: .next)),
+      ("inits", actionRecords(specification.initial, kind: .initial)),
       ("variables", records(variables)),
       ("actionconstraints", constraintRecords(specification.actionConstraints)),
       ("constraints", constraintRecords(specification.constraints)),
@@ -343,7 +365,7 @@ final class Checker {
     session.startedAt = Date()
     session.traceView = nil
     session.tlcCache = [:]
-    session.specificationRecord = specificationValue()
+    session.specificationRecord = { [weak self] in self?.specificationValue() ?? .emptyTuple }
     session.checkDeadlock = options.checksDeadlock
     possibleCounts = [Int](repeating: 0, count: specification.possibleChecks.count)
     let live: Liveness?
