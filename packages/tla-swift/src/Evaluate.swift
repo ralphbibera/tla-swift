@@ -1022,9 +1022,7 @@ final class Evaluator {
       if !control.contains(.keepsLazy), domains.allSatisfy(\.isReducible),
         canEagerlyConvert(domains)
       {
-        do {
-          return .function(try lambda.convertFingerprinted())
-        } catch is EvaluationError {}
+        return .function(try lambda.convertFingerprinted())
       }
       if !control.contains(.keepsLazy), expression.operation != .recursiveFunction,
         expression.bounds.count == 1, !expression.bounds[0].isTuple,
@@ -1454,9 +1452,6 @@ extension Operation {
 
 extension Value {
   func nonEnumerableMessage(describedAt location: String) -> String {
-    if case .integer(let number) = self, number >= 0 {
-      return "TLC encountered a non-enumerable quantifier bound\n\(printed).\n\(printed)"
-    }
     if case .infinite(let set) = self {
       switch set.kind {
       case .naturals, .integers, .reals:

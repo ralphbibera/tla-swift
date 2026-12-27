@@ -710,7 +710,7 @@ enum StandardModules {
       for (index, function) in converted.enumerated() {
         guard let function else {
           switch arguments[index] {
-          case .filtered, .intersection, .difference:
+          case .filtered:
             do {
               try arguments[index].forceForFormatting()
             } catch let error as EvaluationError where error.bypassesOverrideWrap {
