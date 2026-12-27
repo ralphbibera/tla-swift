@@ -97,6 +97,10 @@ done
 baseline_file="$root/.build/main-failing-tests.txt"
 baseline_worktree="$root/.build/main-baseline"
 
+without_git_env() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX -u GIT_COMMON_DIR "$@"
+}
+
 build_main_baseline() { # base sha, candidate failures file, output list
   compare_base=$1
   compare_candidates=$2
@@ -105,17 +109,27 @@ build_main_baseline() { # base sha, candidate failures file, output list
     mkdir -p "$root/.build"
     rm -rf "$baseline_worktree"
     git worktree prune 2>/dev/null || true
-    if ! git worktree add -q --detach "$baseline_worktree" "$compare_base" >/dev/null 2>&1; then
+    if ! without_git_env git worktree add -q --detach "$baseline_worktree" "$compare_base" \
+      > "$tmp_dir/worktree.log" 2>&1; then
       echo "push check: could not check out main to compare test failures" >&2
+      cat "$tmp_dir/worktree.log" >&2
       return 1
     fi
-  elif ! git -C "$baseline_worktree" checkout -q --detach "$compare_base" >/dev/null 2>&1 ||
-    ! git -C "$baseline_worktree" reset -q --hard >/dev/null 2>&1 ||
-    ! git -C "$baseline_worktree" clean -q -fd >/dev/null 2>&1; then
+  elif ! (
+    : > "$tmp_dir/worktree.log"
+    without_git_env git -C "$baseline_worktree" checkout -q --detach "$compare_base" \
+      >> "$tmp_dir/worktree.log" 2>&1 &&
+    without_git_env git -C "$baseline_worktree" reset -q --hard \
+      >> "$tmp_dir/worktree.log" 2>&1 &&
+    without_git_env git -C "$baseline_worktree" clean -q -fd \
+      >> "$tmp_dir/worktree.log" 2>&1
+  ); then
     echo "push check: could not check out main to compare test failures" >&2
+    cat "$tmp_dir/worktree.log" >&2
     return 1
   fi
-  if ! (cd "$baseline_worktree" && swift build --build-tests) > "$tmp_dir/baseline-build.log" 2>&1; then
+  if ! (cd "$baseline_worktree" && without_git_env swift build --build-tests) \
+    > "$tmp_dir/baseline-build.log" 2>&1; then
     echo "push check: main does not build, so test failures cannot be compared" >&2
     return 1
   fi
@@ -124,7 +138,10 @@ build_main_baseline() { # base sha, candidate failures file, output list
     if [ -z "$compare_test" ]; then
       continue
     fi
-    if ! (cd "$baseline_worktree" && TLA_BASELINE_CHECK=1 swift test --skip-build --filter "$compare_test") >/dev/null 2>&1; then
+    if ! (
+      cd "$baseline_worktree" &&
+      without_git_env env TLA_BASELINE_CHECK=1 swift test --skip-build --filter "$compare_test"
+    ) >/dev/null 2>&1; then
       echo "$compare_test" >> "$compare_out"
     fi
   done < "$compare_candidates"

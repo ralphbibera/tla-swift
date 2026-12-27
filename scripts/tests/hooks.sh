@@ -803,6 +803,22 @@ else
 fi
 resync
 
+resync
+rm -f "$repo/.build/main-failing-tests.txt"
+wt="$tmp/main-worktree"
+git -C "$repo" worktree add -q -b wt-check "$wt" HEAD
+printf 'worktree\n' > "$wt/worktree-change.swift"
+git -C "$wt" add worktree-change.swift
+git -C "$wt" commit -q -m "feat(swift): add a worktree baseline case"
+: > "$log"
+out=$(cd "$wt" && PATH="$stub:$PATH" STUB_LOG="$log" STUB_FAIL="test" STUB_FAIL_TEST="FakeTests.testWorktree" git push origin HEAD:main 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "already failing on main: FakeTests.testWorktree"; then
+  ok "accepts a test failure already failing on main when pushing from a linked worktree"
+else
+  not_ok "accepts a test failure already failing on main when pushing from a linked worktree" "status=$rc output=$out"
+fi
+
 printf '%d passed, %d failed\n' "$passed" "$failed"
 if [ "$failed" -ne 0 ]; then
   exit 1
