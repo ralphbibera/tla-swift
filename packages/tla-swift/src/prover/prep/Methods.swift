@@ -1,6 +1,6 @@
 import Foundation
 
-struct Method {
+struct ProofMethod {
   var prover: String
   var timeLimitMs: Double
   var isLimitExact: Bool?
@@ -8,7 +8,7 @@ struct Method {
   var tactic: String?
 }
 
-func getBudget(_ method: Method) -> Double {
+func getBudget(_ method: ProofMethod) -> Double {
   method.rlimit.map(Double.init) ?? method.timeLimitMs / 1000
 }
 
@@ -23,10 +23,10 @@ private let LS4_SECONDS = 10.0
 private let RLIMIT_BASE = 3_000_000.0
 private let MAX_RLIMIT = Double(UInt32.max)
 
-let DEFAULT_METHODS: [Method] = [
-  Method(prover: "smt", timeLimitMs: SMT_SECONDS * 1000),
-  Method(prover: "zenon", timeLimitMs: ZENON_SECONDS * 1000),
-  Method(prover: "isabelle", timeLimitMs: ISABELLE_SECONDS * 1000, tactic: "auto"),
+let DEFAULT_METHODS: [ProofMethod] = [
+  ProofMethod(prover: "smt", timeLimitMs: SMT_SECONDS * 1000),
+  ProofMethod(prover: "zenon", timeLimitMs: ZENON_SECONDS * 1000),
+  ProofMethod(prover: "isabelle", timeLimitMs: ISABELLE_SECONDS * 1000, tactic: "auto"),
 ]
 
 private struct KnownProver {
@@ -75,9 +75,9 @@ private struct ProverLimits {
   var tactic: String?
 }
 
-private func getProverMethod(_ known: KnownProver, _ limits: ProverLimits) -> Method {
+private func getProverMethod(_ known: KnownProver, _ limits: ProverLimits) -> ProofMethod {
   let seconds = known.budget == "fixed" ? known.seconds : (limits.timeout ?? known.seconds)
-  var method = Method(
+  var method = ProofMethod(
     prover: known.prover,
     timeLimitMs: limits.rlimit != nil ? .infinity : seconds * 1000)
   if let rlimit = limits.rlimit { method.rlimit = rlimit }
@@ -202,7 +202,7 @@ private func getRlimit(_ budget: String, _ locus: Locus?) throws -> Int {
 
 private func computeMethod(
   _ settings: [PragmaSetting], _ args: [Expr], _ use: Locus?
-) throws -> Method {
+) throws -> ProofMethod {
   var limits = ProverLimits()
   var prover: String?
   var proverLocus: Locus?
@@ -279,7 +279,7 @@ private func computeMethod(
   return getProverMethod(known, limits)
 }
 
-private func getNamedMethod(_ method: OldMethod) throws -> Method {
+private func getNamedMethod(_ method: OldMethod) throws -> ProofMethod {
   guard let known = PROVERS[method.name] else {
     throw TlaProverError("Unknown prover: \(method.name)")
   }
@@ -301,8 +301,8 @@ private func getCitedHyp(
   return (definition, visibility)
 }
 
-private func getCitedMethods(_ sequent: Sequent) throws -> [Method] {
-  var methods: [Method] = []
+private func getCitedMethods(_ sequent: Sequent) throws -> [ProofMethod] {
+  var methods: [ProofMethod] = []
   var useLocation: Locus?
   var hasUseLocation = false
   for (index, hyp) in sequent.context.enumerated() {
@@ -345,21 +345,21 @@ struct MethodObligation {
 
 struct FoundMethods {
   let frontends: Set<String>
-  let provers: [Method]
+  let provers: [ProofMethod]
   let isEnabledAxiomsSound: Bool?
 }
 
 func findMethods(
-  _ obligation: MethodObligation, defaultMethods: [Method] = DEFAULT_METHODS
+  _ obligation: MethodObligation, defaultMethods: [ProofMethod] = DEFAULT_METHODS
 ) throws -> FoundMethods {
-  let methods: [Method]
+  let methods: [ProofMethod]
   if let method = obligation.method {
     methods = [try getNamedMethod(method)]
   } else {
     methods = try getCitedMethods(obligation.sequent)
   }
   var frontends: Set<String> = []
-  var provers: [Method] = []
+  var provers: [ProofMethod] = []
   for method in methods {
     if FRONTENDS.contains(method.prover) { frontends.insert(method.prover) }
     else { provers.append(method) }
@@ -386,7 +386,7 @@ private let DEFAULT_METHOD_NAMES: [String: String] = [
   "tptp": "tptp", "ls4": "ls4", "fail": "fail",
 ]
 
-func parseDefaultMethods(_ text: String) throws -> [Method] {
+func parseDefaultMethods(_ text: String) throws -> [ProofMethod] {
   try text.components(separatedBy: ",").map { entry in
     let separator = entry.firstIndex(of: ":")
     let name = separator == nil ? entry : String(entry[..<separator!])
@@ -419,11 +419,11 @@ public struct BackendLimit: Sendable, Equatable {
   }
 }
 
-func getBackendMethod(_ backend: Backend) throws -> Method {
+func getBackendMethod(_ backend: Backend) throws -> ProofMethod {
   try getNamedMethod(OldMethod(name: backend.rawValue))
 }
 
-func getBackendMethod(_ limit: BackendLimit) throws -> Method {
+func getBackendMethod(_ limit: BackendLimit) throws -> ProofMethod {
   let method = try getNamedMethod(OldMethod(name: limit.name.rawValue))
   guard limit.timeLimitMs > 0 else {
     throw TlaProverError("timeLimitMs must be a positive number, not \(limit.timeLimitMs)")

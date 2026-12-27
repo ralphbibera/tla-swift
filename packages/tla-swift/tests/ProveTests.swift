@@ -3,7 +3,7 @@ import XCTest
 
 final class ProveTests: XCTestCase {
   private func obligation(prover: String, timeLimitMs: Double, isLimitExact: Bool = true)
-    throws -> (PrintedObligation, Method)
+    throws -> (PrintedObligation, ProofMethod)
   {
     let source = """
       ---- MODULE Probe ----
@@ -17,7 +17,7 @@ final class ProveTests: XCTestCase {
     let printed = try XCTUnwrap(results.first?.obligations.first)
     return (
       printed,
-      Method(
+      ProofMethod(
         prover: prover, timeLimitMs: timeLimitMs, isLimitExact: isLimitExact, rlimit: nil,
         tactic: nil)
     )

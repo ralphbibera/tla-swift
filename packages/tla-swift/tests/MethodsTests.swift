@@ -27,7 +27,7 @@ final class MethodsTests: XCTestCase {
     XCTAssertEqual(methods[0].timeLimitMs, 2000)
     XCTAssertEqual(methods[1].tactic, "auto")
     XCTAssertEqual(methods[1].timeLimitMs, 5000)
-    XCTAssertEqual(getBudget(Method(prover: "z3", timeLimitMs: 1000, rlimit: 7)), 7)
+    XCTAssertEqual(getBudget(ProofMethod(prover: "z3", timeLimitMs: 1000, rlimit: 7)), 7)
     XCTAssertThrowsError(try parseDefaultMethods("unknown"))
   }
 

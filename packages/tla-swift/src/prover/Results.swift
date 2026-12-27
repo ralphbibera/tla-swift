@@ -2,19 +2,19 @@ import Foundation
 
 enum ProofAttempt {
   case decided(
-    method: Method, verdict: Verdict, ending: ProcessEnding, timeUsedMs: Double, proof: String?,
+    method: ProofMethod, verdict: Verdict, ending: ProcessEnding, timeUsedMs: Double, proof: String?,
     note: String?, errorOutput: String)
-  case error(method: Method)
-  case refused(method: Method, reason: String)
-  case unencoded(method: Method, reason: String)
-  case unavailable(method: Method, warning: String, shipped: String)
-  case skipped(method: Method, reason: String)
-  case missing(method: Method, reason: String, hint: String)
-  case cached(method: Method, isProved: Bool, reason: String?)
-  case stored(method: Method, isLegacy: Bool, isProved: Bool, reason: String?)
-  case reused(method: Method, isProved: Bool, reason: String?, shipped: String?)
+  case error(method: ProofMethod)
+  case refused(method: ProofMethod, reason: String)
+  case unencoded(method: ProofMethod, reason: String)
+  case unavailable(method: ProofMethod, warning: String, shipped: String)
+  case skipped(method: ProofMethod, reason: String)
+  case missing(method: ProofMethod, reason: String, hint: String)
+  case cached(method: ProofMethod, isProved: Bool, reason: String?)
+  case stored(method: ProofMethod, isLegacy: Bool, isProved: Bool, reason: String?)
+  case reused(method: ProofMethod, isProved: Bool, reason: String?, shipped: String?)
 
-  var method: Method {
+  var method: ProofMethod {
     switch self {
     case .decided(let method, _, _, _, _, _, _), .error(let method),
       .refused(let method, _), .unencoded(let method, _),
@@ -97,7 +97,7 @@ final class ObligationResults {
     return find(failureKey)
   }
 
-  private func findCached(_ method: Method) -> ProofAttempt? {
+  private func findCached(_ method: ProofMethod) -> ProofAttempt? {
     let found = findByKey { key in cache?.find(key, method) }
     guard let found else { return nil }
     return .cached(method: method, isProved: found.failure == nil, reason: found.failure)
@@ -111,7 +111,7 @@ final class ObligationResults {
     return attempts
   }
 
-  func find(_ method: Method) -> ProofAttempt? {
+  func find(_ method: ProofMethod) -> ProofAttempt? {
     if !isFingerprinted {
       table.removeValue(forKey: fingerprint.key)
       if let failureKey = fingerprint.failureKey { table.removeValue(forKey: failureKey) }

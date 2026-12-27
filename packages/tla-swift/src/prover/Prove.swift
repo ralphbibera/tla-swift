@@ -7,7 +7,7 @@ private let failingFrontends = [
 ]
 
 struct BackendSettings {
-  var defaultMethods: [Method]? = nil
+  var defaultMethods: [ProofMethod]? = nil
   var stretch: Double = 1
   var isFlattened: Bool = true
   var smtLogic: String = "UFNIA"
@@ -16,7 +16,7 @@ struct BackendSettings {
 }
 
 struct ProverSettings {
-  var defaultMethods: [Method]? = nil
+  var defaultMethods: [ProofMethod]? = nil
   var stretch: Double = 1
   var isFlattened: Bool = true
   var smtLogic: String = "UFNIA"
@@ -72,7 +72,7 @@ public struct ProveOptions: Sendable {
 }
 
 struct ObligationsOptions {
-  var defaultMethods: [Method]? = nil
+  var defaultMethods: [ProofMethod]? = nil
   var stretch: Double = 1
   var isFlattened: Bool = true
   var smtLogic: String = "UFNIA"
@@ -91,7 +91,7 @@ struct ObligationsOptions {
   var onResults: ((ResultTable) -> Void)? = nil
 }
 
-private func getEnforcedLimit(_ method: Method) -> Double {
+private func getEnforcedLimit(_ method: ProofMethod) -> Double {
   method.isLimitExact == true ? method.timeLimitMs : max(method.timeLimitMs, backendWaitMs)
 }
 
@@ -183,7 +183,7 @@ private struct BackendInput {
   let obligation: PrintedObligation
   let sequent: Sequent
   let shipped: Sequent
-  let method: Method
+  let method: ProofMethod
   let session: SmtEncodingSession
   let name: String
   let settings: ProverSettings
@@ -194,7 +194,7 @@ private struct BackendInput {
 private struct Encoder {
   var encode: (BackendInput) throws -> Void
   var suffix: String
-  var getProof: ((Method, String, Decision) -> String?)? = nil
+  var getProof: ((ProofMethod, String, Decision) -> String?)? = nil
   var getNote: ((Decision) -> String?)? = nil
 }
 
@@ -333,7 +333,7 @@ private enum ProofLaunch {
 }
 
 private func getLaunch(
-  _ backend: Backend, _ method: Method, _ solvers: SolverLookups, _ smtCommand: String?
+  _ backend: Backend, _ method: ProofMethod, _ solvers: SolverLookups, _ smtCommand: String?
 ) -> ProofLaunch {
   if backend != .smt { return .lookup(solvers[backend.solver!]!) }
   if let smtCommand { return .shell(smtCommand) }
@@ -545,7 +545,7 @@ private func proveWithBackends(
     recordAttempt(
       Attempted(
         attempt: .refused(
-          method: Method(prover: prover, timeLimitMs: .infinity), reason: error.message),
+          method: ProofMethod(prover: prover, timeLimitMs: .infinity), reason: error.message),
         failure: nil),
       &attempts, results)
     var falsified = try normalizeSequent(try expandDefs(obligation.sequent))
@@ -585,7 +585,7 @@ private func proveWithBackends(
   }
   let solving = run.solving
   struct CascadeMethod: Hashable {
-    let method: Method
+    let method: ProofMethod
     static func == (left: CascadeMethod, right: CascadeMethod) -> Bool {
       left.method.prover == right.method.prover
         && left.method.timeLimitMs == right.method.timeLimitMs
@@ -742,7 +742,7 @@ func prove(_ options: ProveOptions) async throws -> ProveResult {
     throw TlaProverError("workers must be a positive integer, not \(workers)")
   }
   let source = options.source
-  let defaultMethods: [Method]?
+  let defaultMethods: [ProofMethod]?
   switch options.backends {
   case .none, .some(.tlapm): defaultMethods = nil
   case .some(.list(let backends)):
@@ -798,7 +798,7 @@ func encodeForBackend(
   let methods = try findMethods(getMethodObligation(obligation))
   let method =
     methods.provers.first(where: { $0.prover == prover.rawValue })
-    ?? Method(prover: prover.rawValue, timeLimitMs: .infinity)
+    ?? ProofMethod(prover: prover.rawValue, timeLimitMs: .infinity)
   var chunks: [String] = []
   let sequent = try normalizeExpand(getMethodObligation(obligation), nil, methods)
   let settings = ProverSettings()

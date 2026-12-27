@@ -3,7 +3,7 @@ import XCTest
 
 final class ResultsTests: XCTestCase {
   func testClassifiesDecidedAndStoredAttempts() {
-    let method = Method(prover: "z3", timeLimitMs: 5_000)
+    let method = ProofMethod(prover: "z3", timeLimitMs: 5_000)
     let proved = ProofAttempt.decided(
       method: method, verdict: .unsat, ending: .complete, timeUsedMs: 1, proof: nil,
       note: nil, errorOutput: "")
@@ -26,7 +26,7 @@ final class ResultsTests: XCTestCase {
     let fingerprint = ProofFingerprint(key: "main")
     let results = openObligationResults(
       fingerprint: fingerprint, isFingerprinted: true, table: [:], cache: nil)
-    let method = Method(prover: "z3", timeLimitMs: 5_000)
+    let method = ProofMethod(prover: "z3", timeLimitMs: 5_000)
     results.add(
       .decided(
         method: method, verdict: .unsat, ending: .complete, timeUsedMs: 1, proof: nil,

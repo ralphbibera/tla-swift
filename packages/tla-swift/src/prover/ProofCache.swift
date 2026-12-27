@@ -121,7 +121,7 @@ private func cacheJSONNumber(_ value: Double) -> String {
 }
 
 private func proofCacheKey(
-  _ fingerprint: String, _ method: Method, _ identity: [SolverIdentity]?
+  _ fingerprint: String, _ method: ProofMethod, _ identity: [SolverIdentity]?
 ) -> String? {
   guard let identity else { return nil }
   let identityJSON =
@@ -182,7 +182,7 @@ final class ProofCache {
     self.results = readProofCacheResults(path)
   }
 
-  private func key(_ fingerprint: String, _ method: Method) -> String? {
+  private func key(_ fingerprint: String, _ method: ProofMethod) -> String? {
     guard let backend = Backend(rawValue: method.prover) else {
       if method.prover == "smt" { return proofCacheKey(fingerprint, method, identities[.smt]!) }
       return nil
@@ -190,12 +190,12 @@ final class ProofCache {
     return proofCacheKey(fingerprint, method, identities[backend]!)
   }
 
-  func find(_ fingerprint: String, _ method: Method) -> CachedResult? {
+  func find(_ fingerprint: String, _ method: ProofMethod) -> CachedResult? {
     guard let key = key(fingerprint, method), let result = results[key] else { return nil }
     return result.failure == nil || result.budget >= getBudget(method) ? result : nil
   }
 
-  func add(_ fingerprint: String, _ method: Method, _ failure: String?) {
+  func add(_ fingerprint: String, _ method: ProofMethod, _ failure: String?) {
     guard let key = key(fingerprint, method), isWritable else { return }
     let result = failure == nil ? "proved" : "failed \(getBudget(method)) \(failure!)"
     do {

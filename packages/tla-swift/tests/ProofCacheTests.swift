@@ -7,7 +7,7 @@ final class ProofCacheTests: XCTestCase {
     defer { try? FileManager.default.removeItem(atPath: directory) }
     var lookups = findSolvers([:])
     lookups[.z3] = .installed(InstalledSolver(solver: .z3, paths: ["/bin/sh"]))
-    let method = Method(prover: "z3", timeLimitMs: 5_000)
+    let method = ProofMethod(prover: "z3", timeLimitMs: 5_000)
     let cache = openProofCache(directory, lookups)
     cache.add("fingerprint", method, "false")
 

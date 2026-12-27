@@ -11,7 +11,7 @@ final class TlapmCacheTests: XCTestCase {
     let known = getKnownResults(["fingerprint": empty])
     known.results["fingerprint"] = [
       "zenon": .decided(
-        method: Method(prover: "zenon", timeLimitMs: 10_000), verdict: .unsat,
+        method: ProofMethod(prover: "zenon", timeLimitMs: 10_000), verdict: .unsat,
         ending: .complete, timeUsedMs: 1, proof: nil, note: nil, errorOutput: "")
     ]
     try known.save(path)

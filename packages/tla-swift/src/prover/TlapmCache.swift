@@ -157,7 +157,7 @@ private func tlapmDecodeResult(
   let isProved: Bool
   if case .integer(0) = outcome { isProved = true } else { isProved = false }
   return .stored(
-    method: Method(prover: prover, timeLimitMs: seconds * 1000, tactic: tactic),
+    method: ProofMethod(prover: prover, timeLimitMs: seconds * 1000, tactic: tactic),
     isLegacy: isLegacy, isProved: isProved, reason: reason)
 }
 
