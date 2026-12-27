@@ -198,12 +198,16 @@ final class SwiftProofModuleTests: XCTestCase {
       var account: Account = Account()
       """
     try source.write(to: swift, atomically: true, encoding: .utf8)
+    let module = try SwiftProofModule.module(source: source, moduleName: "bank")
+    XCTAssertTrue(module.contains("TypeOK == account \\in [balance: Int]"), module)
+  }
+
+  func testUnknownTypeMessage() throws {
+    let swift = directory.appendingPathComponent("bad.swift")
+    try "var thing: Widget = 0\n".write(to: swift, atomically: true, encoding: .utf8)
     let result = run(["-N", "--toolbox", "1", "9999", "bad.swift"])
     XCTAssertEqual(result.status, 1)
-    XCTAssertTrue(
-      result.stderr.contains(
-        "bad.swift:5:5: tla-swift can't prove a state variable of type Account yet"),
-      result.stderr)
+    XCTAssertTrue(result.stderr.contains("bad.swift:1:5:"), result.stderr)
   }
 
   func testActionNamedLikeModule() throws {

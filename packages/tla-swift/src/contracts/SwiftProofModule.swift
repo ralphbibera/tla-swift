@@ -167,6 +167,22 @@ public enum SwiftProofModule {
         }
         return "[\(fields.joined(separator: ", "))]"
       }
+      if let declaration = program.classes.first(where: { $0.name == name }) {
+        var fields: [String] = []
+        for field in declaration.fields {
+          let fieldType: SwiftSourceType
+          if let declared = field.declaredType {
+            fieldType = declared
+          } else if let initial = field.initial, let inferred = inferType(initial) {
+            fieldType = inferred
+          } else {
+            return nil
+          }
+          guard let fieldDomain = domain(of: fieldType, in: program) else { return nil }
+          fields.append("\(field.name): \(fieldDomain)")
+        }
+        return "[\(fields.joined(separator: ", "))]"
+      }
       return nil
     case .array(let element):
       guard let elementDomain = domain(of: element, in: program) else { return nil }
