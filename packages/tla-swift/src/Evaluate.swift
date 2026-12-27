@@ -920,10 +920,21 @@ final class Evaluator {
       }
       do {
         return try function.apply(try value(1), control: control)
-      } catch let error as EvaluationError
-      where control.contains(.keepsLazy) && error.message.contains("which is not in its domain.") {
-        throw EvaluationError(
-          error.message + "\n\(arguments[0].location.description)")
+      } catch var error as EvaluationError {
+        if control.contains(.keepsLazy)
+          && error.message.contains("which is not in its domain.")
+        {
+          throw EvaluationError(
+            error.message + "\n\(arguments[0].location.description)")
+        }
+        if error.isFingerprint {
+          if arguments[1].operation != .numeral {
+            error.isFingerprint = false
+          } else {
+            throw error.fingerprinted([arguments[0].location])
+          }
+        }
+        throw error
       }
     case .function, .recursiveFunction:
       let domains = try expression.bounds.map {
@@ -1083,21 +1094,7 @@ final class Evaluator {
         let isEqual = try left.isEqual(to: right)
         return .bool(expression.operation == .equal ? isEqual : !isEqual)
       } catch let error as EvaluationError where !error.isFromModule {
-        if error.isFingerprint {
-          if error.fromSetNormalization {
-            throw error.prependingFingerprint(expression.arguments[0].location)
-          }
-          throw error.fingerprintSources.isEmpty
-            ? error.fingerprinted([expression.arguments[0].location]) : error
-        }
-        if !error.isOverriddenCompare,
-          left.isEnumerable || right.isEnumerable || left.isFunctionLike,
-          error.message.hasPrefix("Attempted to compare")
-            || error.message.hasPrefix("Attempted to check equality")
-        {
-          throw error.fingerprinted([expression.arguments[0].location])
-        }
-        throw error
+        throw error.fingerprinted([expression.arguments[0].location])
       }
     case .and:
       guard try boolean(0, operand("P /\\ Q", "P")) else { return .bool(false) }
@@ -1139,13 +1136,7 @@ final class Evaluator {
       }
       do {
         return .bool(try container.contains(element) == (expression.operation == .isIn))
-      } catch let error as EvaluationError where container.isEnumerable {
-        if case .filtered = container { throw error }
-        if case .interval = container { throw error }
-        if case .set = container, error.message.hasPrefix("Attempted to compare") { throw error }
-        if error.message.hasPrefix("Cannot decide if element:") {
-          throw error.fingerprinted()
-        }
+      } catch let error as EvaluationError where !error.isFromModule || container.isEnumerable {
         let operand = expression.arguments[1]
         var sources = [operand.location]
         if [.union, .intersection, .difference].contains(operand.operation),

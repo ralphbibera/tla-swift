@@ -457,21 +457,25 @@ extension Value {
     case .tuple(let tuple):
       guard case .integer(let index) = argument else {
         throw EvaluationError(
-          "Attempted to access tuple at a non integral index: \(argument.printed)")
+          "Attempted to access tuple at a non integral index: \(argument.printed)"
+        ).fingerprinted()
       }
       guard index > 0, index <= tuple.elements.count else {
         throw EvaluationError(
-          "Attempted to access index \(index) of tuple\n\(printed)\nwhich is out of bounds.")
+          "Attempted to access index \(index) of tuple\n\(printed)\nwhich is out of bounds."
+        ).fingerprinted()
       }
       return tuple.elements[Int(index) - 1]
     case .record(let record):
       guard case .string(let name) = argument else {
         throw EvaluationError(
-          "Attempted to access record by a non-string argument: \(argument.printed)")
+          "Attempted to access record by a non-string argument: \(argument.printed)"
+        ).fingerprinted()
       }
       guard let value = record.get(name) else {
         throw EvaluationError(
-          "Attempted to access nonexistent field '\(name.text)' of record\n\(printed)")
+          "Attempted to access nonexistent field '\(name.text)' of record\n\(printed)"
+        ).fingerprinted()
       }
       return value
     case .lambda(let lambda): return try lambda.apply(argument, control: control)
