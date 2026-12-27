@@ -828,6 +828,16 @@ final class FastCompiler {
     return result
   }
 
+  private static func containsPrime(_ expression: Expression) -> Bool {
+    if expression.operation == .prime { return true }
+    if expression.arguments.contains(where: containsPrime) { return true }
+    if expression.bounds.contains(where: { $0.domain.map(containsPrime) ?? false }) { return true }
+    if let other = expression.other, containsPrime(other) { return true }
+    return expression.updates.contains {
+      $0.path.contains(where: containsPrime) || containsPrime($0.value)
+    }
+  }
+
   private func compileApply(_ expression: Expression) -> FastNode? {
     guard let symbol = expression.symbol else { return nil }
     if let replacement = symbol.replacement {
@@ -844,6 +854,7 @@ final class FastCompiler {
     }
     if let definition = symbol.definition {
       guard symbol.kind == .definition, !definition.isRecursive, definition.builtin == nil,
+        !Self.containsPrime(definition.body),
         symbol.name != "Trace", symbol.name != "AssertError", symbol.name != "TLCCache",
         symbol.name != "TLCEvalDefinition", symbol.name != "TLCDefer",
         symbol.name != "TLCEval", symbol.name != "TLCGet", symbol.name != "TLCSet",

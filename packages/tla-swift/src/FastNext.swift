@@ -124,6 +124,16 @@ final class FastNextCompiler {
     "TLCSet", "Print", "PrintT", "RandomElement", "RandomSubset", "JavaTime",
   ]
 
+  private static func containsPrime(_ expression: Expression) -> Bool {
+    if expression.operation == .prime { return true }
+    if expression.arguments.contains(where: containsPrime) { return true }
+    if expression.bounds.contains(where: { $0.domain.map(containsPrime) ?? false }) { return true }
+    if let other = expression.other, containsPrime(other) { return true }
+    return expression.updates.contains {
+      $0.path.contains(where: containsPrime) || containsPrime($0.value)
+    }
+  }
+
   private func compileBranches(_ expression: Expression) -> [[FastNextProgram.Item]]? {
     if let branches = compileBranchesImpl(expression) { return branches }
     if failure == nil { failure = "\(expression.operation) at \(expression.location)" }
@@ -139,7 +149,8 @@ final class FastNextCompiler {
     }
     if expression.operation == .apply, let symbol = expression.symbol,
       symbol.replacement == nil, let definition = symbol.definition, definition.builtin == nil,
-      !definition.isRecursive, definition.module != "TLCExt", definition.module != "TLC",
+      !definition.isRecursive, !Self.containsPrime(definition.body),
+      definition.module != "TLCExt", definition.module != "TLC",
       !Self.excludedNames.contains(symbol.name),
       definition.parameters.count == expression.arguments.count,
       definition.parameters.allSatisfy({ $0.arity == 0 })
