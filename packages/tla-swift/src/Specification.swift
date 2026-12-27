@@ -675,11 +675,7 @@ final class Specification {
           EvaluationError.reporter.warn(Code.invariantConstantLevel, [name, "TRUE"])
           continue
         }
-        if symbols[name]?.replacement == nil,
-          let literal = definition.body.value, case .bool(false) = literal
-        {
-          throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
-        }
+        throw ConfigError(Code.configIdHasValue, "invariant", name, "FALSE")
       }
       guard
         getLevel(definition.body, nil, treatingConstantOperatorsAsConstant: true) <= .state
