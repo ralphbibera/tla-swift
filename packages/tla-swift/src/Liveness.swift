@@ -365,9 +365,17 @@ func evaluateLiveOnLasso(
   switch expression.kind {
   case .boolean(let value): return value
   case .state, .enabled:
+    let session = CheckSession.current
+    let previousLevel = session.level
+    session.level = position + 1
+    defer { session.level = previousLevel }
     result = try liveHoldsState(expression, state: states[position], spec: spec)
   case .action:
     let next = position + 1 < states.count ? states[position + 1] : states[cycleStart]
+    let session = CheckSession.current
+    let previousLevel = session.level
+    session.level = position + 1
+    defer { session.level = previousLevel }
     result = try liveHoldsAction(expression, states[position], next, spec)
   case .not(let body):
     result = try !evaluateLiveOnLasso(body, states, cycleStart, position, spec, cache)
