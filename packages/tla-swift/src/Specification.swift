@@ -445,7 +445,9 @@ final class Specification {
     } else {
       if let name = config["INIT"] {
         let definition = try findFormula("initial predicate", name)
-        guard getLevel(definition.body, nil) != .constant else {
+        if definition.body.operation == .apply, definition.body.symbol?.kind == .definition,
+          getLevel(definition.body, nil) == .constant
+        {
           throw ConfigError(Code.configIdMustNotBeConstant, "initial predicate", name)
         }
         initial.append(Action(definition.body, nil, definition))
@@ -849,6 +851,16 @@ final class Specification {
   private func containsPrime(_ expression: Expression) -> Bool {
     if expression.operation == .prime { return true }
     return expression.arguments.contains(where: containsPrime)
+  }
+
+  private func containsUnprimedVariable(_ expression: Expression) -> Bool {
+    if expression.operation == .prime || expression.operation == .squareAction
+      || expression.operation == .angleAction
+    {
+      return false
+    }
+    if expression.symbol?.kind == .variable { return true }
+    return expression.arguments.contains(where: containsUnprimedVariable)
   }
 
   private func addProperty(

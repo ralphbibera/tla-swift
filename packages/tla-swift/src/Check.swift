@@ -2013,7 +2013,6 @@ final class Checker {
         replayAction(action, from: steps[number - 1].0, to: steps[number].0)
       }
     }
-    replayInitial()
     writeTraceExports(steps)
     writeTraceBinaryOutput()
   }
