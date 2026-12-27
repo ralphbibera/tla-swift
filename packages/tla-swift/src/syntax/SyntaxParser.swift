@@ -53,6 +53,28 @@ private struct SyntaxSpan {
   var stop: SyntaxPoint
 }
 
+private enum SyntaxTlapmFixity {
+  case prefix
+  case infix
+  case postfix
+}
+
+private struct SyntaxTlapmOperator {
+  let name: String
+  let low: Int
+  let high: Int
+  let start: Int
+  let end: Int
+  let fixity: SyntaxTlapmFixity
+  let isLeft: Bool
+  let apply: ([SyntaxExpression], Int) -> SyntaxExpression
+}
+
+private enum SyntaxTlapmItem {
+  case expression(SyntaxExpression)
+  case op(SyntaxTlapmOperator)
+}
+
 private enum SyntaxPreproof {
   case leaf(proof: SyntaxProof, span: SyntaxSpan, first: Int, end: Int)
   case step(
@@ -1534,7 +1556,307 @@ final class SyntaxParser {
   }
 
   private func parseExpression(_ minimumPrecedence: Int = 0) throws -> SyntaxExpression {
-    try parseSanyExpression(minimumPrecedence)
+    if isTlapm { return try parseTlapmExpression() }
+    return try parseSanyExpression(minimumPrecedence)
+  }
+
+  private func withRestorePoint<T>(_ parse: () throws -> T) rethrows -> T {
+    if restoreToken != nil { return try parse() }
+    restoreToken = tokens[cursor - 1]
+    defer { restoreToken = nil }
+    return try parse()
+  }
+
+  private func withBracketLayout<T>(_ parse: () throws -> T) rethrows -> T {
+    if !isTlapm { return try parse() }
+    offsideColumns.append(syntaxNoOffside)
+    defer { offsideColumns.removeLast() }
+    return try parse()
+  }
+
+  private func isTlapmAtomStart(_ token: SyntaxToken) -> Bool {
+    if [.number, .decimal, .string, .identifier].contains(token.kind) { return true }
+    if token.kind == .step, isStepReference(token), token.text.hasPrefix("<"),
+      token.text.count > 1, token.text.dropFirst().first?.isNumber == true
+    {
+      return true
+    }
+    if token.kind == .operatorToken || token.kind == .keyword {
+      return syntaxTlapmAtomStarts.contains(token.text)
+    }
+    return false
+  }
+
+  private func getTlapmOperator(
+    _ start: Int, _ fixity: SyntaxTlapmFixity, _ precedence: SyntaxPrecedence,
+    _ isLeft: Bool = false,
+    _ apply: @escaping ([SyntaxExpression], Int) -> SyntaxExpression
+  ) -> SyntaxTlapmOperator {
+    let token = tokens[start]
+    return SyntaxTlapmOperator(
+      name: fixity == .prefix && token.text == "-" ? "-." : token.text,
+      low: precedence.low, high: precedence.high, start: start, end: cursor - 1,
+      fixity: fixity, isLeft: isLeft, apply: apply)
+  }
+
+  private func parseTlapmNonfixPostfix(_ token: SyntaxToken) throws -> SyntaxExpression? {
+    guard token.kind == .operatorToken, syntaxDefinablePostfixOperators.contains(token.text),
+      isAt("(", 1)
+    else { return nil }
+    return try attempt {
+      try self.withBracketLayout {
+        let start = self.cursor
+        _ = try self.advance()
+        _ = try self.advance()
+        let operand = try self.parseExpression()
+        let end = self.cursor - 1
+        try self.expect(")")
+        let applied = self.getPostfixApplication(token, operand)
+        return self.withRange(applied, applied.location, start, end)
+      }
+    }
+  }
+
+  private func hasNonfixComma() -> Bool {
+    var depth = 1
+    var index = cursor + 2
+    while index < tokens.count {
+      let token = tokens[index]
+      if depth == 1, token.kind == .operatorToken, token.text == "," { return true }
+      depth += getBracketDepthChange(index)
+      if depth == 0 { return false }
+      index += 1
+    }
+    return false
+  }
+
+  private func parseTlapmNonfixInfix(_ token: SyntaxToken) throws -> SyntaxExpression? {
+    guard isAt("(", 1), hasNonfixComma() else { return nil }
+    return try attempt {
+      try self.withBracketLayout {
+        let start = self.cursor
+        _ = try self.advance()
+        _ = try self.advance()
+        let left = try self.parseExpression()
+        try self.expect(",")
+        let right = try self.parseExpression()
+        let end = self.cursor - 1
+        try self.expect(")")
+        let expression: SyntaxExpression
+        if token.text == "\\X" {
+          expression = self.getInfixApplication(
+            token, left, right, !self.isParenthesized(left), end)
+        } else {
+          expression = SyntaxExpression(kind: .apply, location: self.getLocation(token))
+          expression.operatorName = token.text
+          expression.args = [left, right]
+        }
+        return self.withRange(expression, expression.location, start, end)
+      }
+    }
+  }
+
+  private func isTlapmOperatorItem(_ item: SyntaxTlapmItem?) -> SyntaxTlapmOperator? {
+    if case .op(let op) = item { return op }
+    return nil
+  }
+
+  private func isTlapmOperandItem(_ item: SyntaxTlapmItem?) -> SyntaxExpression? {
+    if case .expression(let expression) = item { return expression }
+    return nil
+  }
+
+  private func applyTlapmOperator(
+    _ op: SyntaxTlapmOperator, _ operands: [SyntaxExpression], _ end: Int
+  ) -> SyntaxExpression {
+    let first = operands[0]
+    let last = operands[operands.count - 1]
+    let start = min(
+      op.start, (getTokenLocation(first.location).range != nil ? getTokenLocation(first.location).startTokenIndex : op.start))
+    let endIndex = max(
+      op.end, (getTokenLocation(last.location).range != nil ? getTokenLocation(last.location).endTokenIndex : op.end))
+    let result = op.apply(operands, end)
+    return withRange(result, result.location, start, endIndex)
+  }
+
+  private func reduceTlapmItems(_ stack: inout [SyntaxTlapmItem]) throws {
+    guard stack.count >= 2 else { throw createError("incomplete expression") }
+    let rightItem = stack.removeLast()
+    let operatorItem = stack.removeLast()
+    guard let right = isTlapmOperandItem(rightItem), let op = isTlapmOperatorItem(operatorItem)
+    else { throw createError("incomplete expression") }
+    var operands: [SyntaxExpression]
+    if op.fixity == .infix {
+      guard let leftItem = stack.popLast(), let left = isTlapmOperandItem(leftItem) else {
+        throw createError("incomplete expression")
+      }
+      operands = [left, right]
+    } else {
+      operands = [right]
+    }
+    let first = operands[0]
+    let last = operands[operands.count - 1]
+    let start = min(
+      op.start, (getTokenLocation(first.location).range != nil ? getTokenLocation(first.location).startTokenIndex : op.start))
+    let end = max(
+      op.end, (getTokenLocation(last.location).range != nil ? getTokenLocation(last.location).endTokenIndex : op.end))
+    let result = op.apply(operands, end)
+    stack.append(.expression(withRange(result, result.location, start, end)))
+  }
+
+  private func getPreviousTlapmOperator(_ stack: [SyntaxTlapmItem]) -> SyntaxTlapmOperator? {
+    guard stack.count >= 2 else { return nil }
+    return isTlapmOperatorItem(stack[stack.count - 2])
+  }
+
+  private func isTlapmBelow(_ left: SyntaxTlapmOperator, _ right: SyntaxTlapmOperator?) -> Bool {
+    guard let right else { return false }
+    return left.high < right.low
+  }
+
+  private func parseTlapmItem(_ isStart: Bool) throws -> SyntaxTlapmItem? {
+    let start = cursor
+    let token = peek()
+    let isOperator = token.kind == .operatorToken || token.kind == .keyword
+    let infix = isOperator ? syntaxInfixOperators[token.text] : nil
+    if !isStart {
+      if isAt("[") {
+        let location = getLocation(token)
+        guard let args = try attempt({ try self.parseFunctionArguments() }) else { return nil }
+        return .op(getTlapmOperator(start, .postfix, SyntaxPrecedence(low: 17, high: 17)) {
+          operands, _ in
+          let result = SyntaxExpression(kind: .functionApplication, location: location)
+          result.function = operands[0]
+          result.args = args
+          return result
+        })
+      }
+      if isAt(".") && isFieldName(peek(1)) {
+        let location = getLocation(token)
+        _ = try advance()
+        let field = try advance().text
+        return .op(getTlapmOperator(start, .postfix, SyntaxPrecedence(low: 17, high: 17)) {
+          operands, _ in
+          let result = SyntaxExpression(kind: .fieldAccess, location: location)
+          result.record = operands[0]
+          result.field = field
+          return result
+        })
+      }
+      if let infix {
+        if try parseTlapmNonfixInfix(token) != nil {
+          cursor = start
+          return nil
+        }
+        _ = try advance()
+        let opToken = token
+        return .op(getTlapmOperator(start, .infix, SyntaxPrecedence(low: infix.low, high: infix.high),
+          infix.isAssociative || infix.text == "\\X")
+        {
+          operands, end in
+          self.getInfixApplication(
+            opToken, operands[0], operands[1],
+            syntaxIsChainExpression(operands[0]) && !self.isParenthesized(operands[0]), end)
+        })
+      }
+      if token.kind != .operatorToken || !syntaxDefinablePostfixOperators.contains(token.text) {
+        return nil
+      }
+      if try parseTlapmNonfixPostfix(token) != nil {
+        cursor = start
+        return nil
+      }
+      _ = try advance()
+      let postfixToken = token
+      return .op(getTlapmOperator(start, .postfix, SyntaxPrecedence(low: 15, high: 15)) {
+        operands, _ in
+        self.getPostfixApplication(postfixToken, operands[0])
+      })
+    }
+    if syntaxIsBullet(token) {
+      if let junction = try attempt({ try self.parseJunctionList() }) {
+        return .expression(ensureExpressionRange(junction, start))
+      }
+    }
+    if let infix {
+      if let nonfix = try parseTlapmNonfixInfix(token) {
+        _ = infix
+        return .expression(nonfix)
+      }
+    }
+    if let nonfixPostfix = try parseTlapmNonfixPostfix(token) {
+      return .expression(nonfixPostfix)
+    }
+    if let prefix = isOperator ? syntaxPrefixPrecedence[token.text] : nil {
+      let location = getLocation(token)
+      _ = try advance()
+      let prefixToken = token
+      return .op(getTlapmOperator(start, .prefix, prefix) { operands, _ in
+        syntaxGetOperatorApplication(
+          prefixToken.text == "-" ? "-." : prefixToken.text, operands[0], location)
+      })
+    }
+    if !isTlapmAtomStart(token) { return nil }
+    let isTransparent = token.kind == .operatorToken && syntaxOpeningBrackets.contains(token.text)
+    let atom = isTransparent ? try attempt({ try self.parsePrimary() }) : try commit { try self.parsePrimary() }
+    guard let atom else { return nil }
+    return .expression(ensureExpressionRange(atom, start))
+  }
+
+  private func parseTlapmExpression() throws -> SyntaxExpression {
+    try withRestorePoint {
+      guard let first = try self.parseTlapmItem(true) else {
+        let token = self.peekRaw()
+        if token.kind == .end {
+          throw self.createUnexpected("Unexpected end of expression", token)
+        }
+        throw self.createError(
+          "required expressions(s) missing before '\(self.syntaxGetTlapmName(token))'", token)
+      }
+      return try self.commit {
+        var stack: [SyntaxTlapmItem] = [first]
+        while true {
+          let item = try self.parseTlapmItem(self.isTlapmOperatorItem(stack.last) != nil)
+          guard let item else { break }
+          if self.isTlapmOperandItem(item) != nil {
+            stack.append(item)
+            continue
+          }
+          if let op = self.isTlapmOperatorItem(item), op.fixity == .prefix {
+            stack.append(item)
+            continue
+          }
+          while let op = self.isTlapmOperatorItem(item),
+            self.isTlapmBelow(op, self.getPreviousTlapmOperator(stack))
+          {
+            try self.reduceTlapmItems(&stack)
+          }
+          guard let op = self.isTlapmOperatorItem(item) else { continue }
+          let previous = self.getPreviousTlapmOperator(stack)
+          let isLeftChain =
+            previous?.fixity == .infix && op.fixity == .infix && op.isLeft
+            && previous?.name == op.name
+          if isLeftChain {
+            try self.reduceTlapmItems(&stack)
+          } else if let previous, !self.isTlapmBelow(previous, op) {
+            throw self.createError(
+              "ambiguous expression: operators \(previous.name) and \(op.name) have conflicting precedence; use parentheses")
+          }
+          if op.fixity == .postfix, let operand = self.isTlapmOperandItem(stack.last) {
+            stack.removeLast()
+            let applied = self.applyTlapmOperator(op, [operand], 0)
+            stack.append(.expression(applied))
+            continue
+          }
+          stack.append(item)
+        }
+        while stack.count > 1 { try self.reduceTlapmItems(&stack) }
+        guard let result = self.isTlapmOperandItem(stack[0]) else {
+          throw self.createError("incomplete expression")
+        }
+        return result
+      }
+    }
   }
 
   private func parseParams() throws -> [SyntaxOperatorParam] {
@@ -1853,6 +2175,7 @@ final class SyntaxParser {
   }
 
   private func parseDefs() throws -> ([SyntaxFact], [Int: [SyntaxDefEntryError]]?) {
+    if isTlapm { return (try parseSeparated(parseDefinable), nil) }
     var defErrors: [Int: [SyntaxDefEntryError]] = [:]
     var count = 0
     let defs = try parseSeparated { () -> SyntaxFact in

@@ -148,7 +148,7 @@ private final class LoadState {
       if let proofPrinted = failure.proofPrinted {
         onWarning(getErrorNote(locus, proofPrinted))
         onWarning(getErrorSetting(locus, failure.reason))
-        throw TlaProofError(failure.reason, exception: failure.proofException)
+        throw TlaProofError(failure.reason, failure: failure.proofException)
       }
       let message = "\(getLocusText(locus))\n\(failure.reason)"
       onWarning(ObligationWarning(text: message, channel: .stderr, locus: nil))

@@ -142,6 +142,9 @@ final class SyntaxTokenLocation: SyntaxSourceLocation {
     self.startToken = startToken
     self.endToken = endToken
   }
+
+  var startTokenIndex: Int { startToken }
+  var endTokenIndex: Int { endToken }
 }
 
 final class SyntaxTokenRange {
