@@ -297,6 +297,9 @@ final class Evaluator {
       if definition.module == "TLCExt" && definition.name == "TLCCache" {
         return try evaluateTlcCache(expression, context, state, next, control)
       }
+      if definition.module == "TLCExt" && definition.name == "PickSuccessor", state == nil {
+        return .bool(true)
+      }
       if definition.module == "TLCExt" && definition.name == "TLCEvalDefinition" {
         return try evaluateTlcDefinition(expression, context, state, next, control)
       }
