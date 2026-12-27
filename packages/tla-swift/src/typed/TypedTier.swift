@@ -453,10 +453,18 @@ final class TypedTier {
     var tempLimit = 0
     var localLimit = 0
     var actionExpressions: [Expression] = []
+    enum InitialExpression {
+      case value(Expression)
+      case membership(Expression)
+    }
+    enum CompiledInitial {
+      case value(Int, Node)
+      case membership(Int, Value)
+    }
     var slots = Set<Int>()
-    var initialExpressions: [(slot: Int, expression: Expression)] = []
+    var initialExpressions: [(slot: Int, expression: InitialExpression)] = []
     var invariantExpressions: [Expression] = []
-    var initializers: [(slot: Int, value: Node)] = []
+    var initializers: [CompiledInitial] = []
     var branches: [Branch] = []
     var invariants: [Node] = []
     var visiting: Set<ObjectIdentifier> = []
@@ -1354,6 +1362,19 @@ final class TypedTier {
       var initialized = Set<Int>()
       let ok = flattenConjunction(expression) { conjunct in
         let conjunct = unwrap(conjunct)
+        if conjunct.operation == .isIn, conjunct.arguments.count == 2 {
+          let left = unwrap(conjunct.arguments[0])
+          guard left.operation == .apply, left.arguments.isEmpty, let symbol = left.symbol,
+            symbol.kind == .variable, symbol.index >= 0, !initialized.contains(symbol.index),
+            let domainType = try? infer(
+              conjunct.arguments[1], allowedVariables: initialized),
+            let element = try? setElement(domainType),
+            (try? unify(variableTypes[symbol.index], element)) != nil
+          else { return false }
+          initialExpressions.append((symbol.index, .membership(conjunct.arguments[1])))
+          initialized.insert(symbol.index)
+          return true
+        }
         guard conjunct.operation == .equal, conjunct.arguments.count == 2 else { return false }
         let left = unwrap(conjunct.arguments[0])
         guard left.operation == .apply, left.arguments.isEmpty, let symbol = left.symbol,
@@ -1362,7 +1383,7 @@ final class TypedTier {
         guard let valueType = try? infer(conjunct.arguments[1], allowedVariables: initialized),
           (try? unify(variableTypes[symbol.index], valueType)) != nil
         else { return false }
-        initialExpressions.append((symbol.index, conjunct.arguments[1]))
+        initialExpressions.append((symbol.index, .value(conjunct.arguments[1])))
         initialized.insert(symbol.index)
         return true
       }
@@ -1526,8 +1547,7 @@ final class TypedTier {
           guard variable.operation == .apply, variable.arguments.isEmpty,
             let symbol = variable.symbol, symbol.kind == .variable, symbol.index >= 0
           else { throw Unsupported() }
-          let node = try compileExpression(variable, env: env)
-          guard node.shape.matches(layouts[symbol.index]) else { throw Unsupported() }
+          let node = Node(.variable(offsets[symbol.index]), layouts[symbol.index])
           next.append((symbol.index, node))
         }
         try compileItemQueue(
@@ -1630,11 +1650,20 @@ final class TypedTier {
         cursor += layouts[index].words
       }
       width = cursor
-      for (slot, expression) in initialExpressions {
-        guard let node = try? compileExpression(expression),
-          node.shape.matches(layouts[slot])
-        else { return false }
-        initializers.append((slot, node))
+      for (slot, item) in initialExpressions {
+        switch item {
+        case .value(let expression):
+          guard let node = try? compileExpression(expression),
+            node.shape.matches(layouts[slot])
+          else { return false }
+          initializers.append(.value(slot, node))
+        case .membership(let expression):
+          var visited = Set<ObjectIdentifier>()
+          guard isConstant(expression, bound: [], visited: &visited),
+            let value = try? evaluator.evaluate(expression), value.isEnumerable
+          else { return false }
+          initializers.append(.membership(slot, value))
+        }
         slots.insert(slot)
       }
       guard slots.count == variableCount else { return false }
@@ -2130,12 +2159,22 @@ final class TypedTier {
   static func run(
     _ specification: Specification, _ options: CheckOptions, _ reporter: Reporter
   ) -> Int? {
-    guard specification.supportsTypedSearch, options.workers == 1, !options.isSimulation,
+    let temporalsAreFairness = specification.temporals.allSatisfy {
+      let operation = $0.action.expression.operation
+      return operation == .weakFairness || operation == .strongFairness
+    }
+    let assumptionsHold = specification.module.assumptions.allSatisfy { assumption in
+      assumption.isAxiom
+        || (try? specification.evaluator.evaluateBoolean(
+          assumption.expression, nil, nil, nil) { _ in EvaluationError("expected boolean") })
+          != nil
+    }
+    guard temporalsAreFairness, assumptionsHold, options.workers == 1, !options.isSimulation,
       options.depthFirstDepth == nil,
       options.loadTracePath == nil, options.coverage == nil, options.dumpPath == nil,
-      options.traceExports.isEmpty, specification.temporals.isEmpty,
+      options.traceExports.isEmpty,
       specification.impliedTemporals.isEmpty, specification.impliedActions.isEmpty,
-      specification.impliedInitials.isEmpty, specification.module.assumptions.isEmpty,
+      specification.impliedInitials.isEmpty,
       options.postConditions.isEmpty, !specification.hasPostconditions,
       specification.possibleChecks.isEmpty,
       specification.constraints.isEmpty, specification.actionConstraints.isEmpty,
@@ -2149,14 +2188,12 @@ final class TypedTier {
     for variable in variables { byName[variable.name] = variable.index }
     let compiler = Compiler(
       variables: byName, variableCount: variables.count, evaluator: specification.evaluator)
-    guard let initial = specification.initial.first, specification.initial.count == 1,
-      initial.context == nil
+    guard let initial = specification.initial.first, specification.initial.count == 1
     else { return nil }
     compiler.collectAtoms(specification)
     guard (try? compiler.atoms.finalize()) != nil else { return nil }
     guard compiler.inferInitial(initial.expression) else { return nil }
-    guard let nextAction = specification.next ?? (specification.actions.count == 1 ? specification.actions.first : nil),
-      nextAction.context == nil
+    guard let nextAction = specification.next ?? (specification.actions.count == 1 ? specification.actions.first : nil)
     else { return nil }
     guard compiler.inferAction(nextAction.expression) else { return nil }
     compiler.actionExpressions.append(nextAction.expression)
@@ -2249,19 +2286,10 @@ final class TypedTier {
   ) throws -> (Int, Summary) {
     let width = compiler.width
     reporter.report(Code.computingInit)
-    var initialWords = [Int64](repeating: 0, count: width)
     let locals = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, compiler.localLimit))
     defer { locals.deallocate() }
     let scratch = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, compiler.tempLimit))
     defer { scratch.deallocate() }
-    try initialWords.withUnsafeMutableBufferPointer { pointer in
-      for (slot, node) in compiler.initializers {
-        try node.evaluate(
-          pointer.baseAddress!, locals, scratch,
-          into: pointer.baseAddress! + compiler.offsets[slot])
-      }
-    }
-    let initialFingerprint = try fingerprint(initialWords, specification, options, compiler)
 
     var arena = UnsafeMutablePointer<Int64>.allocate(capacity: max(1, width) * 64)
     var capacity = 64
@@ -2289,18 +2317,57 @@ final class TypedTier {
       return id
     }
 
-    initialWords.withUnsafeBufferPointer { store(Array($0)) }
-    seen[initialFingerprint] = 0
-    queue.append(0)
-    levels.append(1)
-    generated = 1
-    let initialDistinct = 1
+    var initialWords = [Int64](repeating: 0, count: width)
+    var initialGenerated = 0
+    var initialDistinct = 0
+    func enumerateInitial(_ index: Int) throws {
+      if index == compiler.initializers.count {
+        initialGenerated += 1
+        let value = try fingerprint(initialWords, specification, options, compiler)
+        if seen[value] == nil {
+          let newID = store(initialWords)
+          seen[value] = newID
+          queue.append(newID)
+          levels.append(1)
+          initialDistinct += 1
+        }
+        return
+      }
+      switch compiler.initializers[index] {
+      case .value(let slot, let node):
+        try initialWords.withUnsafeMutableBufferPointer { pointer in
+          try node.evaluate(
+            pointer.baseAddress!, locals, scratch,
+            into: pointer.baseAddress! + compiler.offsets[slot])
+        }
+        try enumerateInitial(index + 1)
+      case .membership(let slot, let domain):
+        var elements: [Value] = []
+        let complete = try domain.forEachElement { element in
+          elements.append(element)
+          return elements.count <= 65536
+        }
+        guard complete ~= true, elements.count <= 65536 else { throw Unsupported() }
+        elements.sort { ((try? $0.compare($1)) ?? 0) < 0 }
+        let layout = compiler.layouts[slot]
+        let offset = compiler.offsets[slot]
+        for element in elements {
+          var words: [Int64] = []
+          try compiler.encodeConstant(element, layout, into: &words)
+          guard words.count == layout.words else { throw Unsupported() }
+          for position in 0..<words.count { initialWords[offset + position] = words[position] }
+          try enumerateInitial(index + 1)
+        }
+      }
+    }
+    try enumerateInitial(0)
+    generated = initialGenerated
     let plural = initialDistinct == 1 ? "" : "s"
-    if generated == initialDistinct {
-      reporter.report(Code.initGenerated1, .none, [String(generated), plural])
+    if initialGenerated == initialDistinct {
+      reporter.report(Code.initGenerated1, .none, [String(initialGenerated), plural])
     } else {
       reporter.report(
-        Code.initGenerated2, .none, [String(generated), plural, String(initialDistinct)])
+        Code.initGenerated2, .none, [String(initialGenerated), plural, String(initialDistinct)])
     }
 
     var assigned = [Bool](repeating: false, count: compiler.variableCount)
