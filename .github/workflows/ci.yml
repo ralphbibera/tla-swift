@@ -70,8 +70,8 @@ jobs:
       - name: Create case-sensitive build volume
         id: volume
         run: |
-          hdiutil create -type SPARSE -fs 'Case-sensitive APFS' -size 8g -volname tlaswiftbuild "$RUNNER_TEMP/build.dmg"
-          hdiutil attach -nobrowse "$RUNNER_TEMP/build.dmg"
+          hdiutil create -type SPARSE -fs 'Case-sensitive APFS' -size 8g -volname tlaswiftbuild "$RUNNER_TEMP/build.sparseimage"
+          hdiutil attach -nobrowse "$RUNNER_TEMP/build.sparseimage"
           echo "path=/Volumes/tlaswiftbuild" >> "$GITHUB_OUTPUT"
       - name: Install z3
         run: brew install z3
