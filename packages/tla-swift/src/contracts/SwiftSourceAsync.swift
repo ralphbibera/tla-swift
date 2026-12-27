@@ -551,6 +551,7 @@ enum SwiftSourceAsync {
     trace: inout SwiftAsyncTrace?
   ) throws -> SwiftSourceProgram {
     let program = SwiftAsyncNormalize.normalize(program)
+    let globalNames = Set(program.variables.map(\.name))
     let asyncFunctions = program.functions.filter(\.isAsync)
     guard !asyncFunctions.isEmpty else { return program }
     let asyncNames = Set(asyncFunctions.map(\.name))
@@ -909,7 +910,23 @@ enum SwiftSourceAsync {
         }
         var entryBody = try emitPath(entryBlock, [])
         let displayName = displayNames[function.name] ?? function.name
-        if !function.isPrivate {
+        let hasContract = function.tag?.name == "ensures" || function.tag?.name == "requires"
+        let hasClassParameter = function.parameters.contains { parameter in
+          if case .named(let name) = parameter.type {
+            return program.classes.contains(where: { $0.name == name })
+          }
+          return false
+        }
+        let globalsHaveClass = program.variables.contains { variable in
+          if case .named(let name)? = variable.declaredType {
+            return program.classes.contains(where: { $0.name == name })
+          }
+          return false
+        }
+        let environmentCanStart =
+          !function.isPrivate && !(hasClassParameter && !globalsHaveClass)
+          && (hasContract || functionReferencesGlobal(function, globals: globalNames))
+        if environmentCanStart {
           let startName = "async_\(safeName)_start_\(slot)"
           var setup: [SwiftSourceStatement] = []
           setup.append(assignField(frame, "state", .integer(1), function))
@@ -1018,6 +1035,58 @@ enum SwiftSourceAsync {
       functions: remainingFunctions + generatedFunctions,
       enums: program.enums, structs: program.structs + generatedStructs,
       classes: program.classes, protocols: program.protocols, extensions: program.extensions)
+  }
+
+  private static func functionReferencesGlobal(
+    _ function: SwiftSourceFunction, globals: Set<String>
+  ) -> Bool {
+    func expression(_ value: SwiftSourceExpr) -> Bool {
+      if !value.references.isDisjoint(with: globals) { return true }
+      switch value {
+      case .methodCall(let base, _, let args):
+        return expression(base) || args.contains { expression($0.value) }
+      case .call(_, let args):
+        return args.contains { expression($0.value) }
+      case .binary(_, let lhs, let rhs):
+        return expression(lhs) || expression(rhs)
+      default:
+        return false
+      }
+    }
+    func statements(_ list: [SwiftSourceStatement]) -> Bool {
+      for statement in list {
+        switch statement {
+        case .asyncLet(_, _, let value, _, _):
+          if expression(value) { return true }
+        case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
+          .assignPath(_, _, _, let value, _, _), .throwStatement(let value, _, _),
+          .returnExpression(let value, _, _), .guardCondition(let value, _, _):
+          if expression(value) { return true }
+        case .methodStatement(let base, _, let args, _, _):
+          if globals.contains(base) || args.contains(where: { expression($0.value) }) {
+            return true
+          }
+        case .branch(let c, let t, let o, _, _):
+          if expression(c) || statements(t) || statements(o) { return true }
+        case .optionalBranch(_, let v, let t, let o, _, _):
+          if expression(v) || statements(t) || statements(o) { return true }
+        case .whileLoop(let c, let body, _, _), .repeatWhile(let c, let body, _, _):
+          if expression(c) || statements(body) { return true }
+        case .forLoop(_, let l, let u, _, let body, _, _):
+          if expression(l) || expression(u) || statements(body) { return true }
+        case .forEachLoop(_, let c, let body, _, _), .tupleForEachLoop(_, let c, let body, _, _):
+          if expression(c) || statements(body) { return true }
+        case .block(let body), .tryCatch(let body, _, _, _):
+          if statements(body) { return true }
+        case .switchStatement(let v, let cases, _, _):
+          if expression(v) || cases.contains(where: { statements($0.body) }) { return true }
+        default:
+          break
+        }
+      }
+      return false
+    }
+    return statements(function.body)
   }
 
   private static func makeAction(
