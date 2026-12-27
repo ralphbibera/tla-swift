@@ -898,8 +898,17 @@ final class Checker {
         recordViolation(.postconditionViolation, condition.name)
         return Code.postconditionFalse
       } catch {
+        let description = Self.describe(error)
+        if error is StackOverflow || description.contains("StackOverflow") {
+          reporter.error(Code.systemStackOverflow)
+          return Code.systemStackOverflow
+        }
+        if error is TooManyPossibleStatesError || description.contains("too many elements") {
+          reporter.error(Code.systemOutOfMemory)
+          return Code.systemOutOfMemory
+        }
         reporter.error(
-          Code.postconditionEvaluationError, [condition.name, location, Self.describe(error)])
+          Code.postconditionEvaluationError, [condition.name, location, description])
         return Code.postconditionEvaluationError
       }
     }

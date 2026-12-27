@@ -232,7 +232,9 @@ struct Config {
     var config = ""
     for line in source.replacingLineEndings().split(separator: "\n", omittingEmptySubsequences: false) {
       let text = String(line)
-      if !config.isEmpty && text.hasPrefix("====") { break }
+      if !config.isEmpty && text.hasPrefix("===="),
+        text.dropFirst(4).allSatisfy({ $0 == " " || $0 == "\t" })
+      { break }
       if config.isEmpty && matchesConfigMarker(text, name: name) {
         config = " "
         continue
@@ -380,7 +382,7 @@ private struct ConfigTokenizer {
 private mutating func run() -> [ConfigToken] {
     while index < characters.count {
       let character = characters[index]
-      if character == " " || character == "\t" || character == "\r" || character == "\n" {
+      if character.unicodeScalars.allSatisfy({ $0.value <= 0x20 }) {
         advance()
         continue
       }

@@ -16,8 +16,9 @@ struct SyntaxError: Error {
 
 extension String {
   func replacingLineEndings() -> String {
-    guard contains("\r\n") else { return self }
-    return String(map { $0 == "\r\n" ? "\n" : $0 })
+    guard contains("\r") else { return self }
+    return replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
   }
 }
 
@@ -64,7 +65,7 @@ enum Parser {
   }
 
   static func extractModule(source: String, name: String) -> String? {
-    var text = source
+    var text = source.replacingLineEndings()
     if text.hasSuffix("\r\n") {
       text.removeLast(2)
     } else if text.hasSuffix("\n") || text.hasSuffix("\r") {

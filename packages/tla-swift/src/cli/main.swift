@@ -871,7 +871,7 @@ private func checkTLAFile(
       configuration = text
     }
   } else {
-    let name = base.lastPathComponent + ".cfg"
+    let name = (spec as NSString).deletingPathExtension + ".cfg"
     guard let text = readText(URL(fileURLWithPath: name)) else {
       return reportMissingConfig(name)
     }
