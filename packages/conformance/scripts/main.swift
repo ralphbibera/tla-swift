@@ -82,11 +82,41 @@ struct Options: @unchecked Sendable {
   }
 }
 
+func referencedSiblingModules(from file: URL, source: String) throws -> [String] {
+  let directory = file.deletingLastPathComponent()
+  let existing = Set(
+    try FileManager.default.contentsOfDirectory(atPath: directory.path).filter {
+      $0.hasSuffix(".tla")
+    })
+  let rootName = file.lastPathComponent
+  var names: Set<String> = []
+  var scanned: Set<String> = []
+  var pending: [(String, String)] = [(rootName, source)]
+  while !pending.isEmpty {
+    let (name, text) = pending.removeFirst()
+    guard scanned.insert(name).inserted else { continue }
+    for word in text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }) {
+      let candidate = String(word) + ".tla"
+      guard candidate != rootName, existing.contains(candidate),
+        names.insert(candidate).inserted
+      else { continue }
+      if let nested = try? String(
+        contentsOf: directory.appendingPathComponent(candidate), encoding: .utf8)
+      {
+        pending.append((candidate, nested))
+      }
+    }
+  }
+  return names.sorted()
+}
+
 func check(_ replay: Replay, file: URL, options: Options) throws {
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: directory) }
-  for name in replay.includes {
+  var includes = Set(replay.includes)
+  includes.formUnion(try referencedSiblingModules(from: file, source: replay.source))
+  for name in includes.sorted() {
     guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else {
       throw ReplayError("Invalid include path: \(name)")
     }

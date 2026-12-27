@@ -1422,8 +1422,8 @@ final class OrderModuleSet {
     var isStandard = false
     var source = loadModule?(name)
     if source == nil {
-      source = StandardModules.read(name)
-      isStandard = StandardModules.readResource(name) != nil
+      source = getSanyStandardModuleText(name)
+      isStandard = source != nil
     }
     if let source {
       loadedSources[name] = source

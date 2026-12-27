@@ -2333,7 +2333,7 @@ public enum ModelChecker {
     guard !expressions.isEmpty else { return [] }
     var sources: [String: String] = [:]
     let runtimeLoader = ModuleLoader(
-      readModule: { sources[$0] ?? readModule($0) ?? StandardModules.read($0) },
+      readModule: { sources[$0] ?? readModule($0) ?? getSanyStandardModuleText($0) },
       diagnostics: nil)
     runtimeLoader.register(module)
     let stamp = Int64(Date().timeIntervalSince1970 * 1000)
@@ -2431,7 +2431,6 @@ public enum ModelChecker {
         do {
           let parsed = try parseSanySpecification(source, loadModule: { module in
             loadSource(module) ?? getSanyStandardModuleText(module)
-              ?? StandardModules.read(module)
               ?? Parser.extractModule(source: source, name: module)
           })
           let generated = generateSanySpecification(parsed)
@@ -2469,7 +2468,7 @@ public enum ModelChecker {
         }
       }
       let loaderRead: (String) -> String? = { module in
-        loadSource(module) ?? StandardModules.read(module)
+        loadSource(module) ?? getSanyStandardModuleText(module)
           ?? rootSource.flatMap { Parser.extractModule(source: $0, name: module) }
       }
       let diagnostics = Diagnostics()
@@ -2685,7 +2684,7 @@ public enum ModelChecker {
       let makeWorkerSpecification: () throws -> Specification = {
         let diagnostics = Diagnostics()
         let loader = ModuleLoader(
-          readModule: { readModule($0) ?? StandardModules.read($0) }, diagnostics: diagnostics)
+          readModule: { readModule($0) ?? getSanyStandardModuleText($0) }, diagnostics: diagnostics)
         let workerModule = try loader.load(name)
         let workerConfig = try Config.parse(configText)
         return try Specification(module: workerModule, config: workerConfig)

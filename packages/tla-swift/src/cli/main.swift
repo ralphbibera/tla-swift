@@ -185,6 +185,7 @@ private struct ParsedCommandLine {
   var depth: Int32 = 100
   var aril: Int64 = 0
   var maxSetSize: Int32?
+  var libraryPaths: [String] = []
   var fingerprintIndex: Int?
   var mode = "model-check"
   var seedWasSet = false
@@ -270,6 +271,13 @@ private func parseCommandLine(_ args: [String]) throws -> ParsedCommandLine {
       state.options.checksSwiftDeadlock = true
     case "-difftrace":
       state.options.diffTrace = true
+    case let library where library.hasPrefix("-DTLA-Library="):
+      let paths = library.dropFirst("-DTLA-Library=".count)
+      state.libraryPaths.append(
+        contentsOf: paths.split(separator: ":", omittingEmptySubsequences: false).map(String.init))
+    case "-lib":
+      guard let path = take() else { throw reject("Error: expect a path for -lib option.") }
+      state.libraryPaths.append(path)
     case "-frame":
       state.options.printsFrame = true
     case "-terse":
@@ -813,12 +821,19 @@ private func checkTLAFile(
   options.runtimeInvariants = parsed.invariants
   options.postConditions = parsed.postConditions
   options.userFile = parsed.userFile
+  let libraryDirectories = parsed.libraryPaths.filter { !$0.isEmpty }.map {
+    URL(fileURLWithPath: $0)
+  }
   return ModelChecker.run(
     module: base.lastPathComponent, config: configuration, options: options,
     reporter: reporter
   ) { name in
     if name == base.lastPathComponent { return source }
-    return readText(directory.appendingPathComponent(name + ".tla"))
+    if let text = readText(directory.appendingPathComponent(name + ".tla")) { return text }
+    for library in libraryDirectories {
+      if let text = readText(library.appendingPathComponent(name + ".tla")) { return text }
+    }
+    return nil
   }
 }
 
