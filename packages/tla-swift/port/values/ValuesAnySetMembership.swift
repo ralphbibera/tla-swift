@@ -1,6 +1,8 @@
 /// tla-ts src/values.ts, lines 8402 to 8587.
 
-func isElementOfAnySet(_ element: Value, _ set: Value, _ isMember: MemberTest) throws -> Bool {
+func isElementOfAnySet(_ element: Value, _ set: Value, _ isMember: @escaping MemberTest) throws
+  -> Bool
+{
   guard case .object(let object) = set else {
     throw try createAttemptError { try describeNonSetMembership(element, set) }
   }

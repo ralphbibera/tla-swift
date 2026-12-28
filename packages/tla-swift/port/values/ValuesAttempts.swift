@@ -93,7 +93,9 @@ func isElementOf(_ element: Value, _ set: Value) throws -> Bool {
   try isElementOfWith(element, set, isElementOf)
 }
 
-func isElementOfWith(_ element: Value, _ set: Value, _ isMember: MemberTest) throws -> Bool {
+func isElementOfWith(_ element: Value, _ set: Value, _ isMember: @escaping MemberTest) throws
+  -> Bool
+{
   let sets = setTrace.sets
   guard let sets else { return try isElementOfSet(element, set, isMember) }
   sets.push(set)

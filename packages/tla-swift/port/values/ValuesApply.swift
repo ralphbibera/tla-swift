@@ -92,7 +92,7 @@ func checkBoundArguments(
 
 func checkBoundArgumentsWith(
   _ functionValue: LazyFunctionValue, _ tupleLengths: [Int?], _ argument: Value,
-  _ isMember: MemberTest
+  _ isMember: @escaping MemberTest
 ) throws -> FunctionValue {
   let domain = functionValue.domain
   guard let elements = try getSequenceElements(argument) else {
@@ -120,7 +120,7 @@ func checkBoundArgumentsWith(
 }
 
 func checkLazyArgumentWith(
-  _ functionValue: LazyFunctionValue, _ argument: Value, _ isMember: MemberTest
+  _ functionValue: LazyFunctionValue, _ argument: Value, _ isMember: @escaping MemberTest
 ) throws -> Value {
   let tupleLengths = functionValue.boundTupleLengths
   if let tupleLengths {
@@ -134,14 +134,14 @@ func checkLazyArgumentWith(
 
 func applyLazyBody(
   _ functionValue: LazyFunctionValue, _ body: LazyFunctionValue, _ argument: Value,
-  _ isMember: MemberTest, _ isKeepLazy: Bool?
+  _ isMember: @escaping MemberTest, _ isKeepLazy: Bool?
 ) throws -> Value {
   try body.apply(try checkLazyArgumentWith(functionValue, argument, isMember), isKeepLazy)
 }
 
 func selectLazyBody(
   _ functionValue: LazyFunctionValue, _ body: LazyFunctionValue, _ argument: Value,
-  _ isMember: MemberTest
+  _ isMember: @escaping MemberTest
 ) throws -> Value? {
   if try functionValue.boundTupleLengths != nil && getSequenceElements(argument) == nil {
     throw try createArgumentListError(functionValue, argument)
@@ -151,15 +151,16 @@ func selectLazyBody(
 
 func applyUncheckedBody(
   _ _functionValue: LazyFunctionValue, _ body: LazyFunctionValue, _ argument: Value,
-  _ _isMember: MemberTest, _ isKeepLazy: Bool?
+  _ _isMember: @escaping MemberTest, _ isKeepLazy: Bool?
 ) throws -> Value {
   try body.apply(argument, isKeepLazy)
 }
 
 // TLC compares the argument with each EXCEPT, and checks the domain only when none ends at it.
 func applyExcepts(
-  _ functionValue: LazyFunctionValue, _ argument: Value, _ isMember: MemberTest,
-  _ evaluateBody: (LazyFunctionValue, LazyFunctionValue, Value, MemberTest, Bool?) throws -> Value?,
+  _ functionValue: LazyFunctionValue, _ argument: Value, _ isMember: @escaping MemberTest,
+  _ evaluateBody: (LazyFunctionValue, LazyFunctionValue, Value, @escaping MemberTest, Bool?) throws
+    -> Value?,
   _ isKeepLazy: Bool?
 ) throws -> Value? {
   var deeper: [LazyFunctionCopy] = []
@@ -225,7 +226,7 @@ func applyFunction(
 
 func applyFunctionWith(
   _ functionValue: Value, _ argument: Value,
-  _ describeMissing: ((FunctionValue, Value) throws -> String)?, _ isMember: MemberTest,
+  _ describeMissing: ((FunctionValue, Value) throws -> String)?, _ isMember: @escaping MemberTest,
   _ isKeepLazy: Bool?
 ) throws -> Value {
   guard case .object(let object) = functionValue, object.kind == .lazyFunction,

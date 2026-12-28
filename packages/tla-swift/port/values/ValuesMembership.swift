@@ -1,6 +1,7 @@
 /// tla-ts src/values.ts, lines 8210 to 8400.
 
-func isElementOfSet(_ element: Value, _ set: Value, _ isMember: MemberTest) throws -> Bool {
+func isElementOfSet(_ element: Value, _ set: Value, _ isMember: @escaping MemberTest) throws -> Bool
+{
   if case .number(let number) = element, case .object(let object) = set {
     if object.kind == .set && !isTypedModelValueCreated {
       if let isMemberOfSet = isIntegerInSortedSet(number, object.asSet) {
@@ -44,7 +45,8 @@ func isIntervalInSortedSet(_ interval: IntervalValue, _ set: SetValue) -> Bool? 
   return true
 }
 
-func isIntervalSubset(_ interval: IntervalValue, _ set: Value, _ isMember: MemberTest) throws
+func isIntervalSubset(_ interval: IntervalValue, _ set: Value, _ isMember: @escaping MemberTest)
+  throws
   -> Bool
 {
   let isWithin: Bool
@@ -78,7 +80,9 @@ func isIntervalSubset(_ interval: IntervalValue, _ set: Value, _ isMember: Membe
   return true
 }
 
-func isStreamedSubsetMember(_ element: Value, _ set: PowerSetValue, _ isMember: MemberTest) throws
+func isStreamedSubsetMember(
+  _ element: Value, _ set: PowerSetValue, _ isMember: @escaping MemberTest
+) throws
   -> Bool
 {
   if !isSetValue(element) || isOverriddenSet(element) {
@@ -87,7 +91,8 @@ func isStreamedSubsetMember(_ element: Value, _ set: PowerSetValue, _ isMember: 
   return try !someStreamedElement(element, { item in try !isMember(item, set.base) })
 }
 
-func isPowerSetMember(_ element: Value, _ set: PowerSetValue, _ isMember: MemberTest) throws -> Bool
+func isPowerSetMember(_ element: Value, _ set: PowerSetValue, _ isMember: @escaping MemberTest)
+  throws -> Bool
 {
   if case .object(let object) = element, object.kind == .interval {
     return try isIntervalSubset(object.asInterval, set.base, isMember)
@@ -129,7 +134,8 @@ func getFunctionSetMemberRange(_ element: Value, _ set: FunctionSetValue) throws
   return isDomain ? functionValue.range : nil
 }
 
-func isRecordSetMember(_ element: Value, _ set: RecordSetValue, _ isMember: MemberTest) throws
+func isRecordSetMember(_ element: Value, _ set: RecordSetValue, _ isMember: @escaping MemberTest)
+  throws
   -> Bool
 {
   try forgetOwnWrittenOrder(element)
@@ -200,7 +206,8 @@ func describeUnenumerableUnionMember(_ element: Value, _ set: UnionValue) throws
   "Attempted to check if:\n \(prettyPrint(try formatValue(element)))\nis an element of the non-enumerable set:\n \(prettyPrint(try formatUnion(set)))"
 }
 
-func isStreamedUnionMember(_ element: Value, _ set: UnionValue, _ isMember: MemberTest) throws
+func isStreamedUnionMember(_ element: Value, _ set: UnionValue, _ isMember: @escaping MemberTest)
+  throws
   -> Bool
 {
   if !isTlcEnumerable(set.base) {
@@ -233,7 +240,9 @@ func describeInfiniteSetMember(_ element: Value, _ set: InfiniteSetValue) throws
   "Attempted to check if the value:\n\(prettyPrint(try formatValue(element)))\nis an element of \(set.name.rawValue)."
 }
 
-func areElementsOf(_ elements: ValueArray, _ set: Value, _ isMember: MemberTest) throws -> Bool {
+func areElementsOf(_ elements: ValueArray, _ set: Value, _ isMember: @escaping MemberTest) throws
+  -> Bool
+{
   let n = elements.length
   for index in 0..<n {
     if try !isMember(elements[index], set) { return false }
