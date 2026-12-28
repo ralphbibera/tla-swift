@@ -53,7 +53,7 @@ final class SanyParseErrorTests: XCTestCase {
       "---- MODULE M ----\nD == LET f[v \\in {LET N == 1 IN N}] == v IN f[1]\n====\n",
     ]
     for source in sources {
-      XCTAssertNil(getSanyParseError(source), source)
+      XCTAssertNotNil(try? parse(source, .sany), source)
     }
   }
 
@@ -67,11 +67,66 @@ final class SanyParseErrorTests: XCTestCase {
       I == 1
       ====
       """
-    XCTAssertNil(getSanyParseError(source))
+    XCTAssertNotNil(try? parse(source, .sany))
+  }
+}
+
+extension SanyParseErrorTests {
+  private func runSource(_ source: String) -> (Int32, String) {
+    var output = ""
+    let reporter = Reporter { output += $0 }
+    let code = ModelChecker.run(
+      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
+    ) { $0 == "M" ? source : nil }
+    return (code, output)
   }
 
-  func testDecimalLexicalErrorIsReported() {
-    let message = getSanyParseError("---- MODULE M ----\nA == \\b1.1\n====\n")
-    XCTAssertTrue(message?.hasPrefix("***Parse Error***\nExpected decimal digits") == true)
+  func testAcceptedSanyExtensionsParse() {
+    let forms = [
+      "Test == [y \\in LET S == {1} IN S |-> y]",
+      "Test == {1}.DOMAIN",
+      "Test == x.THEOREM",
+    ]
+    for form in forms {
+      let source = """
+        ---- MODULE M ----
+        VARIABLE x
+        \(form)
+        Init == x = 0
+        Next == x' = x
+        ====
+        """
+      do {
+        _ = try parse(source, .sany)
+      } catch {
+        XCTFail("\(form): \(error)")
+      }
+    }
+  }
+
+  func testSanyExtensionFormsInCommentDoNotHideSyntaxError() {
+    let source = """
+      ---- MODULE M ----
+      (* [y \\in LET S == {1} IN S |-> y] {1}.DOMAIN x.THEOREM *)
+      VARIABLE x
+      Init == x =
+      Next == x' = x
+      ====
+      """
+    let (code, output) = runSource(source)
+    XCTAssertEqual(code, 150, output)
+  }
+
+  func testChainedEqualityIsRejected() {
+    let source = """
+      ---- MODULE M ----
+      VARIABLE x
+      A == 1 = 2 = 3
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    let (code, output) = runSource(source)
+    XCTAssertEqual(code, 150, output)
   }
 }

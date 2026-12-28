@@ -2833,7 +2833,12 @@ public enum ModelChecker {
       if let source = rootSource {
         do {
           _ = try parseModules(source)
-        } catch {
+        } catch is SyntaxParseError {
+          if let parseError = getSanyParseError(source) {
+            return reportSanyParseError(
+              parseError, name, reporter, starting: reportsCommandLine)
+          }
+        } catch is SyntaxLexerError {
           if let parseError = getSanyParseError(source) {
             return reportSanyParseError(
               parseError, name, reporter, starting: reportsCommandLine)

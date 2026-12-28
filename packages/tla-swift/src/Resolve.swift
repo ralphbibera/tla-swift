@@ -187,6 +187,11 @@ final class ModuleLoader {
         throw SanyParseFailure(message: parseError, moduleName: name)
       }
       throw SyntaxError(message: error.message, line: error.line, column: error.column)
+    } catch let error as SyntaxLexerError {
+      if let parseError = getSanyParseError(source) {
+        throw SanyParseFailure(message: parseError, moduleName: name)
+      }
+      throw SyntaxError(message: error.message, line: error.line, column: error.column)
     }
     guard syntax.name == name else {
       throw SanyFatalError(

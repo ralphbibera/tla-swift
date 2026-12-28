@@ -281,14 +281,27 @@ private func analyzeXmlSany(
       isToolOutputDiscarded: isTlc174 && isXmlExport)
     return XmlSanyAnalysis(report: report, specification: nil, isFailed: true)
   }
-  if let parseError = isTlc174 ? getSany174LexicalError(source) : getSanyParseError(source) {
+  let parseFailure: (String) -> XmlSanyAnalysis = { parseError in
     reportXmlFailure(
       report, name: nameForMessages, location: .module(rootName),
       message: "Could not parse module \(rootName) from file \(fileName.replacingOccurrences(of: "\\.tla$", with: "", options: .regularExpression)).tla",
       parseError: parseError, isTlc174: isTlc174, isToolOutputDiscarded: isTlc174 && isXmlExport)
     return XmlSanyAnalysis(report: report, specification: nil, isFailed: true)
   }
-  let rootModuleName = (try? parse(source, .sany))?.name ?? rootName
+  if isTlc174, let parseError = getSany174LexicalError(source) {
+    return parseFailure(parseError)
+  }
+  let rootAst: SyntaxModule
+  do {
+    rootAst = try parse(source, .sany)
+  } catch let error as SyntaxParseError {
+    return parseFailure(getSanyParseError(source) ?? "***Parse Error***\n\(error.message)")
+  } catch let error as SyntaxLexerError {
+    return parseFailure(getSanyParseError(source) ?? "***Parse Error***\n\(error.message)")
+  } catch {
+    return parseFailure("\(error)")
+  }
+  let rootModuleName = rootAst.name
   if rootModuleName != rootName {
     reportXmlFailure(
       report, name: nameForMessages, location: .unknown,
@@ -297,18 +310,16 @@ private func analyzeXmlSany(
       isTlc174: isTlc174, isToolOutputDiscarded: isTlc174 && isXmlExport)
     return XmlSanyAnalysis(report: report, specification: nil, isFailed: true)
   }
-  if let rootAst = try? parse(source, .sany) {
-    let localModules = Set(collectSanyModuleNames(rootAst))
-    for dependency in collectSanyModuleDependencies(rootAst)
-    where !localModules.contains(dependency.name) {
-      if loadSource(dependency.name) != nil { continue }
-      reportXmlFailure(
-        report, name: nameForMessages, location: .module(dependency.importer),
-        message:
-          "Cannot find source file for module \(dependency.name) imported in module \(dependency.importer).",
-        isTlc174: isTlc174, isToolOutputDiscarded: isTlc174 && isXmlExport)
-      return XmlSanyAnalysis(report: report, specification: nil, isFailed: true)
-    }
+  let localModules = Set(collectSanyModuleNames(rootAst))
+  for dependency in collectSanyModuleDependencies(rootAst)
+  where !localModules.contains(dependency.name) {
+    if loadSource(dependency.name) != nil { continue }
+    reportXmlFailure(
+      report, name: nameForMessages, location: .module(dependency.importer),
+      message:
+        "Cannot find source file for module \(dependency.name) imported in module \(dependency.importer).",
+      isTlc174: isTlc174, isToolOutputDiscarded: isTlc174 && isXmlExport)
+    return XmlSanyAnalysis(report: report, specification: nil, isFailed: true)
   }
   let parsed: [SanyParsedSource]
   do {

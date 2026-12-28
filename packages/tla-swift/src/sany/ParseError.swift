@@ -2380,24 +2380,5 @@ func getSanyParseError(_ source: String) -> String? {
   if !isParsed, let report = state.report {
     errors.append("***Parse Error***\n\(report)")
   }
-  if !errors.isEmpty && isAcceptedSanyExtension(source) { return nil }
-  let checkKey = "TLA.SanyParseError.checking"
-  if errors.isEmpty, Thread.current.threadDictionary[checkKey] == nil {
-    Thread.current.threadDictionary[checkKey] = true
-    defer { Thread.current.threadDictionary.removeObject(forKey: checkKey) }
-    do {
-      _ = try parse(source, .sany)
-    } catch let error as SyntaxParseError where error.message.hasPrefix("Expected decimal digits") {
-      return "***Parse Error***\n\(error.message)"
-    } catch {}
-  }
   return errors.isEmpty ? nil : errors.joined(separator: "\n")
-}
-
-private func isAcceptedSanyExtension(_ source: String) -> Bool {
-  if source.range(of: #"\[\s*[A-Za-z_][A-Za-z0-9_]*\s*\\in\s*\{?\s*LET\b"#, options: .regularExpression) != nil {
-    return true
-  }
-  return source.range(
-    of: #"[.!](THEOREM|AXIOM|DOMAIN)\b"#, options: .regularExpression) != nil
 }
