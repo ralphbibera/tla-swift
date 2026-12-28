@@ -155,3 +155,11 @@ extension Definition {
 
 /// tla-ts src/subexpressions.ts, line 68
 typealias Lookup = (_ name: String) -> Definition?
+
+func bindNames(
+  _ bound: [String: String], _ names: [String], _ rename: (_ name: String) -> String
+) -> [String: String] {
+  var result = bound
+  for name in names { result[name] = rename(name) }
+  return result
+}
