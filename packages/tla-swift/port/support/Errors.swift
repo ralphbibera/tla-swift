@@ -257,6 +257,17 @@ final class TlaIllegalStateError: TlaEvaluationError, @unchecked Sendable {
   }
 }
 
+class TlaUnsupportedError: TlaError, @unchecked Sendable {}
+
+final class TlaJavaException: TlaUnsupportedError, @unchecked Sendable {
+  let unwound: String
+
+  init(_ message: String, _ unwound: String) {
+    self.unwound = unwound
+    super.init(message)
+  }
+}
+
 func getErrorExitCode(_ error: TlaError) -> Int {
   getExitCode(error)
     ?? (error is TlaConfigError
