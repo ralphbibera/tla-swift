@@ -18,6 +18,7 @@ final class EnumeratedSet {
       elements = try Self.sort(elements)
     } catch var error as EvaluationError {
       error.fromSetNormalization = true
+      if let source { error = error.fingerprinted([source]) }
       throw error
     }
     isNormalized = true
@@ -458,11 +459,9 @@ final class InfiniteSet {
       }
     }
     if case .model = other { return 1 }
-    var error = EvaluationError(
+    throw EvaluationError(
       "Attempted to compare overridden value \(Value.infinite(self).printed) with non-overridden value:\n\(try other.checkedPrinted())"
     )
-    error.isOverriddenCompare = true
-    throw error
   }
 }
 

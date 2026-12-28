@@ -1497,22 +1497,6 @@ final class Checker {
     }
     if let fingerprint = error as? FingerprintFailure {
       let underlying = fingerprint.error
-      if let evaluation = underlying as? EvaluationError, !evaluation.isFromModule,
-        evaluation.fingerprintSources.isEmpty
-      {
-        reporter.error(
-          Code.general,
-          [
-            """
-            TLC threw an unexpected exception.
-            This was probably caused by an error in the spec or model.
-            See the User Output or TLC Console for clues to what happened.
-            The exception was a java.lang.RuntimeException
-            : \(evaluation.message)
-            """
-          ])
-        return Code.general
-      }
       if let evaluation = underlying as? EvaluationError, evaluation.isStateNormalization {
         reporter.error(
           Code.general,
@@ -1550,7 +1534,8 @@ final class Checker {
         reason = retraced.message
       } catch {}
       if specification.view == nil {
-        reportTrace(firstOnly: true)
+        reportFingerprintTrace(
+          reason, sources: (underlying as? EvaluationError)?.fingerprintSources ?? [])
       } else {
         var previous: Location?
         var lines: [String] = []
@@ -1989,16 +1974,6 @@ final class Checker {
   }
 
   private func reportFingerprintTrace(_ reason: String, sources: [Location] = []) {
-    if sources.count > 1 {
-      var previous: Location?
-      var lines: [String] = []
-      for location in sources where location != previous {
-        lines.append("\(lines.count)) \(location.description)\n")
-        previous = location
-      }
-      reporter.error(Code.fingerprintException, [lines.reversed().joined(), reason])
-      return
-    }
     var previous: Location?
     var lines: [String] = []
     var locations = evaluator.reportedTrace
