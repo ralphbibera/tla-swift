@@ -364,23 +364,25 @@ final class SubexpressionResolutionTests: XCTestCase {
     }
   }
 
+  private func lintRecordFields(_ source: String) throws -> [SanyMessage] {
+    let module = try parse(source, .sany)
+    let generated = generateSanySpecification([
+      SanyParsedSource(text: source, module: module)
+    ])
+    return generated.modules.filter { $0.name == "M" }.flatMap(lintSanyModule)
+  }
+
   func testBuiltinFieldNameWarning() throws {
-    let loader = ModuleLoader { name in
-      name == "M" ? "---- MODULE M ----\nTest == [TRUE |-> 2].TRUE\n====" : StandardModules.read(name)
-    }
-    _ = try loader.load("M")
-    XCTAssertEqual(loader.lintWarnings.count, 1)
-    XCTAssertTrue(loader.lintWarnings[0].message.contains("named TRUE, located at In module --TLA+ BUILTINS--."))
+    let warnings = try lintRecordFields(
+      "---- MODULE M ----\nTest == [TRUE |-> 2].TRUE\n====")
+    XCTAssertEqual(warnings.count, 1)
+    XCTAssertTrue(warnings[0].text.contains("named TRUE, located at In module --TLA+ BUILTINS--."))
   }
 
   func testRecordSetFieldNameWarning() throws {
-    let loader = ModuleLoader { name in
-      name == "M"
-        ? "---- MODULE M ----\nx == 1\nTest == [x : {2}] = {[x |-> 2]}\n===="
-        : StandardModules.read(name)
-    }
-    _ = try loader.load("M")
-    XCTAssertEqual(loader.lintWarnings.count, 2)
+    let warnings = try lintRecordFields(
+      "---- MODULE M ----\nx == 1\nTest == [x : {2}] = {[x |-> 2]}\n====")
+    XCTAssertEqual(warnings.count, 2)
   }
 
 
