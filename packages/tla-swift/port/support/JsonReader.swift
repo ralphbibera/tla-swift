@@ -16,7 +16,7 @@ private struct Keyword {
   let token: Peeked
 }
 
-private enum Scope {
+private enum JsonScope {
   case emptyArray
   case nonemptyArray
   case emptyObject
@@ -94,7 +94,7 @@ func readJson(_ text: [UInt16]) throws -> JsonElement {
   var isLenient = true
   var peeked = Peeked.none
   var peekedNumberLength = 0
-  var stack = [Scope.emptyDocument]
+  var stack = [JsonScope.emptyDocument]
   var pathNames: [[UInt16]?] = [nil]
   var pathIndices = [0]
 
@@ -436,7 +436,7 @@ func readJson(_ text: [UInt16]) throws -> JsonElement {
     return Array(text[start..<position])
   }
 
-  func push(_ scope: Scope) throws {
+  func push(_ scope: JsonScope) throws {
     if stack.count - 1 >= nestingLimit {
       throw TlaEvaluationError(
         "com.google.gson.stream.MalformedJsonException: Nesting limit \(nestingLimit) reached\(getLocation())"
