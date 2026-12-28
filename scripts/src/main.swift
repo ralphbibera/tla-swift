@@ -6,6 +6,12 @@ let usage = """
   Commands:
     check-commits          check RANGE, --message FILE, --staged or --pre-push
     check-docs             run the documentation examples
+    compare-async          compare random actor programs with an interpreter
+                           [--mode await|async-let|task] [--count N] [--start ID]
+    compare-swift          compare random programs with the code swiftc makes
+                           [--count N] [--start ID]
+    compare-typed          compare the typed engine with the general engine
+                           [--count N] [--seed N] [--start INDEX]
     summarize-conformance  summarize the logs of a sharded replay
   """
 
@@ -16,6 +22,28 @@ do {
   switch command {
   case "check-commits": try CommitRepository().check(arguments)
   case "check-docs": exit(try checkDocs() ? 0 : 1)
+  case "compare-async":
+    let options = try ScriptOptions(arguments, allowed: ["--mode", "--count", "--start"])
+    guard let mode = AsyncMode(rawValue: options["--mode"] ?? AsyncMode.await.rawValue) else {
+      throw ScriptError("Unknown mode: \(options["--mode"] ?? "")")
+    }
+    let isEqual = try compareAsyncPrograms(
+      checker: debugChecker, mode: mode, count: try options.integer("--count") ?? 200,
+      start: try options.integer("--start") ?? 500_000)
+    exit(isEqual ? 0 : 1)
+  case "compare-swift":
+    let options = try ScriptOptions(arguments, allowed: ["--count", "--start"])
+    let isEqual = try compareStatePrograms(
+      checker: debugChecker, count: try options.integer("--count") ?? 50,
+      start: try options.integer("--start") ?? 400_000)
+    exit(isEqual ? 0 : 1)
+  case "compare-typed":
+    let options = try ScriptOptions(arguments, allowed: ["--count", "--seed", "--start"])
+    let isEqual = try compareTypedModels(
+      checker: debugChecker, count: try options.integer("--count") ?? 2000,
+      seed: try options.integer("--seed") ?? 20_261_227,
+      start: try options.integer("--start") ?? 0)
+    exit(isEqual ? 0 : 1)
   case "summarize-conformance": exit(try summarizeConformance(arguments) ? 0 : 1)
   default: throw ScriptError("Unknown command: \(command)\n\(usage)")
   }

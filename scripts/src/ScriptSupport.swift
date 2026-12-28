@@ -27,8 +27,19 @@ struct ScriptOptions {
     return value
   }
 
+  func integer(_ name: String) throws -> Int? {
+    guard let value = values[name] else { return nil }
+    guard let number = Int(value), number >= 0 else {
+      throw ScriptError("\(name) needs a number, not \(value)")
+    }
+    return number
+  }
+
   func file(_ name: String) -> URL? { values[name].map { URL(fileURLWithPath: $0) } }
 }
+
+/// The checker that `swift build` makes in this repository.
+let debugChecker = URL(fileURLWithPath: ".build/debug/tla")
 
 struct Pattern {
   private let expression: NSRegularExpression

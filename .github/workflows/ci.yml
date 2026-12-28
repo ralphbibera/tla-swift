@@ -121,11 +121,9 @@ jobs:
       image: swift:6.0
     steps:
       - uses: actions/checkout@v4
-      - name: Install Python
-        run: apt-get update && apt-get install -y --no-install-recommends python3
       - run: swift build -j 2
-      - run: python3 scripts/swift-differential.py
-      - run: python3 scripts/swift-async-differential.py 50
+      - run: .build/debug/scripts compare-swift
+      - run: .build/debug/scripts compare-async --count 50
 
   docs-check:
     name: Documentation examples
