@@ -319,7 +319,7 @@ final class Specification {
       let value =
         definition.builtin != nil
         ? try? definition.builtin!(BuiltinArguments()) : try? evaluator.evaluate(definition.body)
-      guard let value else { continue }
+      guard let value, case .bool = value else { continue }
       do {
         try value.normalizeDeeply()
       } catch {
