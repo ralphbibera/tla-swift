@@ -1031,8 +1031,7 @@ private func runTranslate(_ arguments: [String]) -> Int32 {
   return 0
 }
 
-private func run() -> Int32 {
-  let arguments = Array(CommandLine.arguments.dropFirst())
+private func run(_ arguments: [String], standardSources: StandardSources? = nil) -> Int32 {
   if let output = XmlExportCommand.launch(arguments: arguments) {
     if !output.stdout.isEmpty {
       FileHandle.standardOutput.write(Data(output.stdout.utf8))
@@ -1060,6 +1059,7 @@ private func run() -> Int32 {
   }
   do {
     var parsed = try parseCommandLine(arguments)
+    parsed.options.standardSources = standardSources
     let expandedSpecs = expandInputPaths(parsed.specs, isConfigured: parsed.configPath != nil)
     let eligibleSpecs = expandedSpecs.filter {
       $0.hasSuffix(".tla") || $0.hasSuffix(".swift")
@@ -1163,4 +1163,17 @@ private func run() -> Int32 {
   }
 }
 
-exit(run())
+if let value = ProcessInfo.processInfo.environment["TLA_CONFORMANCE_FD"],
+  let descriptor = Int32(value), CommandLine.arguments.count == 1
+{
+  unsetenv("TLA_CONFORMANCE_FD")
+  let standard = StandardSources()
+  do {
+    try serveWorker(descriptor: descriptor) { run($0, standardSources: standard) }
+  } catch {
+    FileHandle.standardError.write(Data("\(error)\n".utf8))
+    exit(1)
+  }
+} else {
+  exit(run(Array(CommandLine.arguments.dropFirst())))
+}
