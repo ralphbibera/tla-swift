@@ -92,16 +92,22 @@ final class DeferredPositionTable: PositionTable {
   }
 }
 
-protocol SourceLocation {
+protocol SourceLocation: AnyObject {
   var line: Int { get }
   var column: Int { get }
   var range: SourceRange? { get }
 }
 
-struct Point: SourceLocation {
-  var line: Int
-  var column: Int
-  var range: SourceRange? = nil
+final class Point: SourceLocation {
+  let line: Int
+  let column: Int
+  let range: SourceRange?
+
+  init(line: Int, column: Int, range: SourceRange? = nil) {
+    self.line = line
+    self.column = column
+    self.range = range
+  }
 }
 
 struct SourceRange {
@@ -409,6 +415,68 @@ final class Expression {
     self.kind = kind
     self.location = location
   }
+
+  /// `{ ...expression }`
+  func copy(location: SourceLocation? = nil) -> Expression {
+    let copy = Expression(kind: kind, location: location ?? self.location)
+    copy.value = value
+    copy.stringValue = stringValue
+    copy.text = text
+    copy.name = name
+    copy.spelling = spelling
+    copy.selectorRanges = selectorRanges
+    copy.resolution = resolution
+    copy.writtenKey = writtenKey
+    copy.operatorName = operatorName
+    copy.operatorRange = operatorRange
+    copy.args = args
+    copy.argumentCounts = argumentCounts
+    copy.argumentsRange = argumentsRange
+    copy.argumentRanges = argumentRanges
+    copy.hasSubstitutedOperator = hasSubstitutedOperator
+    copy.params = params
+    copy.paramRanges = paramRanges
+    copy.head = head
+    copy.body = body
+    copy.operands = operands
+    copy.isBulleted = isBulleted
+    copy.prefixEnds = prefixEnds
+    copy.expression = expression
+    copy.condition = condition
+    copy.consequent = consequent
+    copy.alternative = alternative
+    copy.arms = arms
+    copy.other = other
+    copy.otherRange = otherRange
+    copy.definitions = definitions
+    copy.instances = instances
+    copy.recursive = recursive
+    copy.bounds = bounds
+    copy.quantifier = quantifier
+    copy.names = names
+    copy.nameRanges = nameRanges
+    copy.isTemporal = isTemporal
+    copy.pattern = pattern
+    copy.set = set
+    copy.bound = bound
+    copy.predicate = predicate
+    copy.definition = definition
+    copy.elements = elements
+    copy.factors = factors
+    copy.domain = domain
+    copy.range = range
+    copy.fields = fields
+    copy.function = function
+    copy.updates = updates
+    copy.substitution = substitution
+    copy.record = record
+    copy.field = field
+    copy.action = action
+    copy.`subscript` = `subscript`
+    copy.isEnabled = isEnabled
+    copy.selectors = selectors
+    return copy
+  }
 }
 
 // MARK: - Definitions, instances and modules
@@ -591,10 +659,7 @@ enum DefineItem {
   case instance(Instance)
 }
 
-enum AssertStatement {
-  case expression(Expression)
-  case assumeProve(AssumeProve)
-}
+typealias AssertStatement = TheoremStatement
 
 enum StepBodyKind {
   case useOrHide, instance, define, have, take, witness, pick, caseOf, assertion, qed

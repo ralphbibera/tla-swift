@@ -21,3 +21,12 @@ final class WeakMap<Key: AnyObject, Item> {
     limit = Swift.max(1024, entries.count * 2)
   }
 }
+
+/// JavaScript's WeakSet.
+final class WeakSet<Item: AnyObject> {
+  private let items = WeakMap<Item, Bool>()
+
+  func has(_ item: Item) -> Bool { items.has(item) }
+
+  func add(_ item: Item) { items.set(item, true) }
+}
