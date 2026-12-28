@@ -1,4 +1,4 @@
-/// A non-negative JavaScript BigInt, for the subset counts of values.ts.
+/// A non-negative JavaScript BigInt, for the subset counts of values.ts and random.ts.
 struct BigInteger: Comparable {
   /// Base 2^32, the lowest limb first, without leading zero limbs.
   private var limbs: [UInt32]
@@ -43,6 +43,47 @@ struct BigInteger: Comparable {
     }
     while quotient.limbs.last == 0 { quotient.limbs.removeLast() }
     return quotient
+  }
+
+  func adding(_ other: BigInteger) -> BigInteger {
+    var sum = BigInteger(0)
+    var carry: UInt64 = 0
+    for index in 0..<max(limbs.count, other.limbs.count) {
+      let part =
+        UInt64(index < limbs.count ? limbs[index] : 0)
+        + UInt64(index < other.limbs.count ? other.limbs[index] : 0) + carry
+      sum.limbs.append(UInt32(truncatingIfNeeded: part))
+      carry = part >> 32
+    }
+    if carry > 0 { sum.limbs.append(UInt32(carry)) }
+    return sum
+  }
+
+  /// `other` is not larger than this number.
+  func subtracting(_ other: BigInteger) -> BigInteger {
+    var difference = self
+    var borrow: Int64 = 0
+    for index in limbs.indices {
+      var part =
+        Int64(limbs[index]) - Int64(index < other.limbs.count ? other.limbs[index] : 0) - borrow
+      borrow = part < 0 ? 1 : 0
+      if part < 0 { part += 1 << 32 }
+      difference.limbs[index] = UInt32(part)
+    }
+    while difference.limbs.last == 0 { difference.limbs.removeLast() }
+    return difference
+  }
+
+  func remainder(dividingBy divisor: BigInteger) -> BigInteger {
+    var rest = BigInteger(0)
+    for limb in limbs.reversed() {
+      for bit in (0..<32).reversed() {
+        rest = rest.adding(rest)
+        if limb >> UInt32(bit) & 1 == 1 { rest = rest.adding(BigInteger(1)) }
+        if !(rest < divisor) { rest = rest.subtracting(divisor) }
+      }
+    }
+    return rest
   }
 
   static func < (left: BigInteger, right: BigInteger) -> Bool {
