@@ -350,7 +350,7 @@ func syntaxGetEndOfFile(_ source: String) -> (line: Int, column: Int) {
   return (lines[index], columns[index])
 }
 
-private func syntaxJSONString(_ text: String) -> String {
+func syntaxJSONString(_ text: String) -> String {
   var result = "\""
   for scalar in text.unicodeScalars {
     switch scalar {

@@ -463,7 +463,7 @@ final class SyntaxParser {
   }
 
   private func describeToken(_ token: SyntaxToken) -> String {
-    token.kind == .end ? "end of input" : "\"\(token.text)\""
+    token.kind == .end ? "end of input" : syntaxJSONString(token.text)
   }
 
   private func getPreviousEnd(_ position: SyntaxPoint) -> SyntaxPoint {
@@ -596,7 +596,7 @@ final class SyntaxParser {
   @discardableResult
   private func expect(_ text: String) throws -> SyntaxToken {
     if !accept(text) {
-      throw createUnexpected("Expected \"\(text)\" but found \(describeToken(peek()))")
+      throw createUnexpected("Expected \(syntaxJSONString(text)) but found \(describeToken(peek()))")
     }
     return tokens[cursor - 1]
   }
@@ -746,7 +746,7 @@ final class SyntaxParser {
       return patterns.map { SyntaxBound(pattern: $0, set: set) }
     }
     var bounds = try parseBound()
-    while isAt(",") && isBoundAhead(1) {
+    while isAt(",") && (!isTlapm || isBoundAhead(1)) {
       _ = try advance()
       bounds.append(contentsOf: try parseBound())
     }
@@ -1247,7 +1247,7 @@ final class SyntaxParser {
     if argumentCounts.dropLast().contains(where: { $0 > 0 }) {
       result.argumentCounts = argumentCounts
     }
-    result.argumentsRange = argumentRanges.last ?? getRange(start).sourceRange
+    result.argumentsRange = argumentRanges[argumentRanges.count - 1] ?? getRange(start).sourceRange
     result.selectorRanges = selectorRanges
     result.argumentRanges = argumentRanges
     return result
@@ -2304,9 +2304,11 @@ final class SyntaxParser {
   }
 
   private func parseNewSymbol() throws -> SyntaxNewSymbol {
-    let start = cursor
+    let newStart = cursor
+    let newLocation = getLocation(peek())
     let isNew = accept("NEW")
-    let location = getLocation(peek())
+    let start = isTlapm ? cursor : newStart
+    let location = isTlapm ? getLocation(peek()) : newLocation
     let level = peek().kind == .keyword ? syntaxNewSymbolLevels[peek().text] : nil
     if !isNew && level == nil {
       throw createUnexpected("Expected a declaration but found \(describeToken(peek()))")
