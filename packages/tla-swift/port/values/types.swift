@@ -482,7 +482,8 @@ final class LazyFunctionCopy: LazyFunctionValue {
 
 enum JavaClass { case opLambdaValue, methodValue }
 
-final class OperatorValue: ObjectValue {
+/// isLazySet of tla-ts also accepts an operator, so it has the fields of a lazy set.
+final class OperatorValue: ConvertibleSetValue {
   let name: String
   let arity: Int
   let call: (ValueArray) throws -> Value
@@ -502,7 +503,7 @@ final class OperatorValue: ObjectValue {
     self.expression = expression
     self.javaClass = javaClass
     self.signature = signature
-    super.init(.operator)
+    super.init(.operator, nil)
   }
 }
 
