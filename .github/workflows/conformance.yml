@@ -28,10 +28,10 @@ jobs:
       - name: Install z3
         run: apt-get update && apt-get install -y --no-install-recommends z3
       - name: Build binaries
-        run: swift build -j 2
+        run: swift build -c release -j 2
       - name: Package binaries
         run: |
-          bin=$(swift build --show-bin-path)
+          bin=$(swift build -c release --show-bin-path)
           mkdir -p "$RUNNER_TEMP/conformance-bin"
           cp "$bin/tla" "$bin/conformance" "$RUNNER_TEMP/conformance-bin/"
           for resource in "$bin"/*.resources "$bin"/*.bundle; do
