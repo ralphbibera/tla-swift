@@ -1,7 +1,7 @@
 import Foundation
 
 let usage =
-  "Usage: conformance [--tla PATH] [--filter TEXT] [--list FILE] [--limit N] [--timeout SECONDS] [--jobs N] [--shard I/N] [FILE|DIRECTORY ...]"
+  "Usage: conformance [--tla PATH] [--filter TEXT] [--list FILE] [--limit N] [--timeout SECONDS] [--jobs N] [--reuse-workers] [--reverse] [--shard I/N] [FILE|DIRECTORY ...]"
 
 struct Shard: Equatable {
   let index: Int
@@ -28,6 +28,8 @@ struct Options: @unchecked Sendable {
   var limit = Int.max
   var timeout = 30
   var jobs = ProcessInfo.processInfo.activeProcessorCount
+  var reuseWorkers = false
+  var reverse = false
   var shard: Shard?
   var roots: [URL] = []
 
@@ -52,6 +54,8 @@ struct Options: @unchecked Sendable {
       case "--limit": limit = try positive()
       case "--timeout": timeout = try positive()
       case "--jobs": jobs = try positive()
+      case "--reuse-workers": reuseWorkers = true
+      case "--reverse": reverse = true
       case "--shard":
         guard let shard = Shard(try value()) else { throw ReplayError("Invalid --shard") }
         self.shard = shard
@@ -84,7 +88,7 @@ struct Options: @unchecked Sendable {
   }
 }
 
-func check(_ replay: Replay, file: URL, options: Options) throws {
+func check(_ replay: Replay, file: URL, options: Options, worker: CheckerWorker?) throws {
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -116,7 +120,7 @@ func check(_ replay: Replay, file: URL, options: Options) throws {
   arguments.append(file.lastPathComponent)
   let result = try runProcess(
     executable: options.executable, arguments: arguments, directory: directory,
-    timeout: options.timeout)
+    timeout: options.timeout, worker: worker)
   if result.timedOut {
     throw ReplayError("Checker timed out after \(options.timeout)s")
   }
@@ -172,12 +176,21 @@ struct ReplayJob: @unchecked Sendable {
 final class OutcomeStore: @unchecked Sendable {
   private let lock = NSLock()
   private var outcomes: [String]
+  private var nextJob = 0
   private var next = 0
   private var passed = 0
   private var failed = 0
 
   init(count: Int) {
     outcomes = Array(repeating: "", count: count)
+  }
+
+  func takeJob() -> Int? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard nextJob < outcomes.count else { return nil }
+    defer { nextJob += 1 }
+    return nextJob
   }
 
   func record(_ outcome: String, at index: Int) {
@@ -199,10 +212,10 @@ final class OutcomeStore: @unchecked Sendable {
   }
 }
 
-func outcome(for job: ReplayJob, options: Options) -> String {
+func outcome(for job: ReplayJob, options: Options, worker: CheckerWorker?) -> String {
   guard let replay = job.replay else { return "FAIL \(job.label): \(job.parseError ?? "")" }
   do {
-    try check(replay, file: job.file, options: options)
+    try check(replay, file: job.file, options: options, worker: worker)
     return "PASS \(job.label)"
   } catch {
     return "FAIL \(job.label): \(error)"
@@ -256,26 +269,15 @@ do {
     jobs.removeLast(jobs.count - options.limit)
   }
   guard !jobs.isEmpty else { throw ReplayError("No recorded TLC tests selected") }
+  if options.reverse { jobs.reverse() }
   let outcomes = OutcomeStore(count: jobs.count)
-  if options.jobs == 1 {
-    for (index, job) in jobs.enumerated() {
-      outcomes.record(outcome(for: job, options: options), at: index)
+  let selected = jobs
+  DispatchQueue.concurrentPerform(iterations: min(options.jobs, selected.count)) { _ in
+    let worker = options.reuseWorkers ? CheckerWorker() : nil
+    while let index = outcomes.takeJob() {
+      let result = outcome(for: selected[index], options: options, worker: worker)
+      outcomes.record(result, at: index)
     }
-  } else {
-    let queue = DispatchQueue(label: "conformance", attributes: .concurrent)
-    let group = DispatchGroup()
-    let semaphore = DispatchSemaphore(value: options.jobs)
-    for (index, job) in jobs.enumerated() {
-      semaphore.wait()
-      group.enter()
-      queue.async {
-        let result = outcome(for: job, options: options)
-        outcomes.record(result, at: index)
-        semaphore.signal()
-        group.leave()
-      }
-    }
-    group.wait()
   }
   let (passed, failed) = outcomes.counts()
   let totalPassed = passed + tlapmPassed

@@ -15,7 +15,14 @@ to replay additional trusted fixtures. `--filter` matches a path substring;
 `--limit` counts contexts, not files. `--list FILE` keeps only fixtures whose
 path ends with a line in FILE. `--shard I/N` keeps every Nth context after
 sorting paths, so an N-way run covers every context once. The default timeout
-is 30 seconds per run.
+is 30 seconds per run. `--reverse` reverses the selected TLC contexts after
+sharding and limiting.
+
+By default each case starts a new checker process. With `--reuse-workers`,
+each job handles one TLC case at a time in a dedicated checker process.
+The runner replaces the process after a crash, timeout, early exit, or 128
+completed cases. Use a matching build of `tla` with this option. Proof replays
+always start fresh processes.
 
 Each context runs in a fresh temporary directory with the recording removed,
 the header retained for source positions, and a generated `.cfg`. The runner
