@@ -1474,7 +1474,7 @@ final class Checker {
       return Code.nestedExpression
     }
     if let evaluation = error as? EvaluationError, evaluation.isFingerprint,
-      !evaluation.isFromModule
+      !evaluation.isFromModule, !evaluation.fingerprintSources.isEmpty
     {
       if let state = failedInitialState {
         reporter.error(Code.initialState, [Self.describe(evaluation), describe(state)])
@@ -1989,15 +1989,27 @@ final class Checker {
   }
 
   private func reportFingerprintTrace(_ reason: String, sources: [Location] = []) {
+    if sources.count > 1 {
+      var previous: Location?
+      var lines: [String] = []
+      for location in sources where location != previous {
+        lines.append("\(lines.count)) \(location.description)\n")
+        previous = location
+      }
+      reporter.error(Code.fingerprintException, [lines.reversed().joined(), reason])
+      return
+    }
     var previous: Location?
     var lines: [String] = []
-    for location in sources where location != previous {
-      lines.append("\(lines.count)) \(location.description)\n")
+    var locations = evaluator.reportedTrace
+    locations.append(contentsOf: sources)
+    for location in locations where location != previous {
+      lines.append("\(lines.count). \(location.stackDescription)\n")
       previous = location
     }
     reporter.error(
       Code.fingerprintException,
-      [lines.isEmpty ? "    The error call stack is empty.\n" : lines.reversed().joined(), reason])
+      [lines.isEmpty ? "    The error call stack is empty.\n" : lines.joined() + "\n", reason])
   }
 
   /// Expands a state again to report the expressions around its error.
