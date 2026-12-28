@@ -744,16 +744,15 @@ func getRecursiveNames(_ module: SyntaxModule) -> [String] {
   getRecursiveDeclarations(module).map(\.name)
 }
 
-private var functionConstructions: [ObjectIdentifier: SyntaxExpression] = [:]
-
 func getFunctionConstruction(_ definition: SyntaxDefinition) -> SyntaxExpression {
   let key = ObjectIdentifier(definition)
-  if let known = functionConstructions[key] { return known }
+  let session = CheckSession.current
+  if let known = session.functionConstructions[key] { return known }
   let construction = SyntaxExpression(kind: .functionConstruction, location: definition.location)
   construction.bounds = definition.bounds
   construction.body = definition.body
   construction.definition = definition
-  functionConstructions[key] = construction
+  session.functionConstructions[key] = construction
   return construction
 }
 

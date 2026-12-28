@@ -2,6 +2,18 @@ import XCTest
 @testable import TLA
 
 final class SessionTests: XCTestCase {
+  func testModelValueLimitIsLocalToEachCheck() throws {
+    let reporter = Reporter { _ in }
+    try CheckSession.$current.withValue(CheckSession(reporter: reporter)) {
+      for index in 0..<ModelValue.maximum { _ = try ModelValue.create("v\(index)") }
+      XCTAssertNoThrow(try ModelValue.create("v0"))
+      XCTAssertThrowsError(try ModelValue.create("next"))
+    }
+    try CheckSession.$current.withValue(CheckSession(reporter: reporter)) {
+      _ = try ModelValue.create("next")
+    }
+  }
+
   func testNestedCheckRestoresStringOrderAndReporter() {
     var output = ""
     let outer = Reporter { output += $0 }

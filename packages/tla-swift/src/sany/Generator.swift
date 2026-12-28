@@ -233,6 +233,8 @@ func generateSanySpecification(
       }
     }
     checkForUndefinedRecursiveOps(generation)
+    generation.generateLet = nil
+    generation.selectorToNode = nil
     return currentModule
   }
 

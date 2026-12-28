@@ -72,6 +72,8 @@ final class CheckSession: @unchecked Sendable {
   fileprivate let lock = NSLock()
   let strings: StringTable
   fileprivate var modelValues: [ModelValue] = []
+  fileprivate var createdModelNames: Set<String> = []
+  var functionConstructions: [ObjectIdentifier: SyntaxExpression] = [:]
   private var modelValueNames: Set<String> = []
   // A session belongs to one checker thread; workers create their own sessions.
   @exclusivity(unchecked) var variableNames: [String] = []
@@ -245,16 +247,16 @@ extension CheckSession {
 
 final class ModelValue: Hashable {
   static let maximum = 32768
-  private static var created: Set<String> = []
 
   static func create(_ name: String) throws -> ModelValue {
-    if !created.contains(name) {
-      if created.count >= maximum {
+    let session = CheckSession.current
+    if !session.createdModelNames.contains(name) {
+      if session.createdModelNames.count >= maximum {
         throw ConfigError(
           Code.featureUnsupported,
           "TLC supports at most \(maximum) model values, but model value \(name) exceeds this limit.")
       }
-      created.insert(name)
+      session.createdModelNames.insert(name)
     }
     return ModelValue(name)
   }
