@@ -447,24 +447,13 @@ final class LambdaFunction {
     guard let tuple = try argument.toTuple() else {
       throw mismatch("argument list", argument)
     }
-    let isLazyDomain = domains.contains { (try? $0.isFinite()) != true }
-    func missingDomain() -> EvaluationError {
-      if isLazyDomain {
-        return mismatch("argument list", argument)
-      }
-      return EvaluationError(
-        "Attempted to apply function:\n\(name())\nto argument \(argument.printed), which is not in the domain of the function."
-      )
-    }
-    guard tuple.elements.count >= parameterCount else {
-      throw missingDomain()
-    }
     var position = 0
     for (bound, domain) in zip(bounds, domains) {
       for symbol in bound.isTuple ? [bound.symbols[0]] : bound.symbols {
         guard position < tuple.elements.count else {
-          throw EvaluationError(
-            "Index \(position) out of bounds for length \(tuple.elements.count)")
+          guard isStrict else { return nil }
+          // Deviation from TLC: FcnLambdaValue#apply indexes past a shorter argument tuple where tla-ts rejects the list.
+          throw mismatch("argument list", argument)
         }
         let element = tuple.elements[position]
         position += 1
@@ -484,7 +473,7 @@ final class LambdaFunction {
     }
     if tuple.elements.count != parameterCount {
       guard isStrict else { return nil }
-      throw missingDomain()
+      throw mismatch("argument list", argument)
     }
     return context
   }

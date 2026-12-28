@@ -133,6 +133,18 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     let arity = check(
       "Integers", "ASSUME [x, y \\in Nat |-> x + y][1, 2, 3] = 3", config: "", status: 10)
     XCTAssertTrue(arity.contains("does not match its formal parameter"), arity)
+    let finiteArity = check(
+      "Integers", "ASSUME [x, y \\in 1..2 |-> x + y][1, 2, 3] = 3", config: "", status: 10)
+    XCTAssertTrue(finiteArity.contains("does not match its formal parameter"), finiteArity)
+    let short = check(
+      "Integers", "ASSUME [x, y \\in 1..2 |-> x + y][1] = 3", config: "", status: 10)
+    XCTAssertTrue(short.contains("does not match its formal parameter"), short)
+    let shortBadFirst = check(
+      "Integers, TLC", "ASSUME ([x \\in {1}, y \\in {2} |-> x + y])[1 :> 2] = 3",
+      config: "", status: 10)
+    XCTAssertTrue(
+      shortBadFirst.contains("the argument number 1 is:\n2\nwhich is not in the function's domain"),
+      shortBadFirst)
     let eager = check(
       "Integers", "ASSUME DOMAIN [x \\in 1..2 |-> 1 \\div 0] = 1..2", config: "", status: 10)
     XCTAssertTrue(eager.contains("second argument of \\div is 0"), eager)
