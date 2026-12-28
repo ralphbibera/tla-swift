@@ -70,9 +70,10 @@ final class Instantiation {
     getOuterDefinition: @escaping (String) -> Definition?,
     isSubstitutedConstant: @escaping (String) -> Bool,
     isParameterized: @escaping (String) -> Bool,
-    addDefinition: @escaping (
-      String, String, Bool, @escaping (String) -> String?, (String) -> Definition, String?
-    ) -> String,
+    addDefinition:
+      @escaping (
+        String, String, Bool, @escaping (String) -> String?, (String) -> Definition, String?
+      ) -> String,
     createName: @escaping (String) -> String, originalNames: OrderedMap<String, String>,
     frame: Expression? = nil, isLocal: Bool = false
   ) {
@@ -151,3 +152,6 @@ extension Definition {
     return copy
   }
 }
+
+/// tla-ts src/subexpressions.ts, line 68
+typealias Lookup = (_ name: String) -> Definition?
