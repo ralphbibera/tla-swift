@@ -152,8 +152,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(scalar.contains("Attempted to compute the number of elements in the integer 1."), scalar)
     let mixed = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
-      #"ASSUME PrintT([f : ({}), g : ({1, "a"})])"#, config: "", status: 0)
-    XCTAssertFalse(mixed.contains("Attempted to compare string"), mixed)
+      #"ASSUME PrintT([f : ({}), g : ({1, "a"})])"#, config: "", status: 10)
+    XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:\n1"), mixed)
   }
 
   func testProductFormattingUsesComponentSizesBeforeEnumeration() {
@@ -198,6 +198,58 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     let output = check("Integers", "ASSUME \\E e \\in 1 : TRUE", config: "", status: 10)
     XCTAssertTrue(
       output.contains("TLC encountered a non-enumerable quantifier bound\n1.\n1"), output)
+  }
+
+  func testProductFormattingMatchesReferenceValidationOrder() {
+    let extends = "Integers, Sequences, FiniteSets, Bags, TLC"
+    let scalar = check(extends, #"ASSUME PrintT(1 \X Nat)"#, config: "", status: 10)
+    XCTAssertTrue(
+      scalar.contains("Attempted to compute the number of elements in the integer 1."), scalar)
+    let trueFactor = check(extends, #"ASSUME PrintT(TRUE \X {})"#, config: "", status: 10)
+    XCTAssertTrue(
+      trueFactor.contains("Attempted to compute the number of elements in the boolean TRUE."),
+      trueFactor)
+    let emptyFirst = check(extends, #"ASSUME PrintT({} \X 5)"#, config: "", status: 0)
+    XCTAssertTrue(emptyFirst.hasPrefix("{}"), emptyFirst)
+    let mixed = check(extends, #"ASSUME PrintT(Nat \X {1, "a"})"#, config: "", status: 10)
+    XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:\n1"), mixed)
+    let bag = check(extends, "ASSUME PrintT(SetToBag({1}) \\X FALSE)", config: "", status: 10)
+    XCTAssertTrue(bag.contains("Attempted to compute the number of elements in the boolean FALSE."), bag)
+    let tuple = check(extends, "ASSUME PrintT(<<1, 2>> \\X {})", config: "", status: 10)
+    XCTAssertTrue(tuple.contains("Shouldn't call isEmpty() on value <<1, 2>>"), tuple)
+    let emptyTuple = check(extends, "ASSUME PrintT(<<>> \\X FALSE)", config: "", status: 10)
+    XCTAssertTrue(emptyTuple.contains("Shouldn't call isEmpty() on value <<>>"), emptyTuple)
+    let overflowFactor = check(extends, "ASSUME PrintT((SUBSET (1..40)) \\X {})", config: "", status: 10)
+    XCTAssertTrue(
+      overflowFactor.contains("Overflow when computing the number of elements in:\nSUBSET (1..40)"),
+      overflowFactor)
+    let largeUnexpanded = check(
+      extends, "ASSUME PrintT((1..2000) \\X <<1, 2>>)", config: "", status: 0)
+    XCTAssertTrue(largeUnexpanded.hasPrefix("(1..2000 \\X <<1, 2>>)"), largeUnexpanded)
+    let emptyThenNested = check(
+      extends, "ASSUME PrintT({} \\X [a: 2, b: {}])", config: "", status: 0)
+    XCTAssertTrue(emptyThenNested.hasPrefix("{}"), emptyThenNested)
+    let mixedSubset = check(
+      extends, #"ASSUME PrintT({} \X SUBSET {1, "a"})"#, config: "", status: 10)
+    XCTAssertTrue(
+      mixedSubset.contains("Attempted to compare string \"a\" with non-string:\n1"), mixedSubset)
+    let mixedSeq = check(
+      extends, #"ASSUME PrintT(Seq({1, "a"}) \X {})"#, config: "", status: 10)
+    XCTAssertTrue(
+      mixedSeq.contains("Attempted to compare string \"a\" with non-string:\n1"), mixedSeq)
+    let emptyDiffRecord = check(
+      extends, #"ASSUME PrintT(ToString([n1: {}, n2: Nat \ {0}]))"#, config: "", status: 0)
+    XCTAssertTrue(emptyDiffRecord.hasPrefix("\"{}\""), emptyDiffRecord)
+  }
+
+  func testRecordSetFormattingMatchesReferenceValidationOrder() {
+    let extends = "Integers, Sequences, FiniteSets, Bags, TLC"
+    let emptyFirst = check(extends, "ASSUME PrintT([a: {}, b: 5])", config: "", status: 0)
+    XCTAssertTrue(emptyFirst.hasPrefix("{}"), emptyFirst)
+    let scalarFirst = check(extends, "ASSUME PrintT([a: 5, b: {}])", config: "", status: 10)
+    XCTAssertTrue(
+      scalarFirst.contains("Attempted to compute the number of elements in the integer 5."),
+      scalarFirst)
   }
 
   func testProductSetFormattingChecksEmptinessBeforeEnumeration() {

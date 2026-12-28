@@ -989,37 +989,11 @@ extension Value {
         try expandForFormatting()
       }
     case .recordSet(let set):
-      for value in set.values {
-        if value.isEnumerable, try value.isEmptySet() { return }
-        try value.forceForFormatting()
-        if case .infinite = value {
-          throw EvaluationError(
-            "Attempted to compute the number of elements in the overridden value \(value.description).")
-        }
-      }
-      if let elements = try expandedForPrinting() {
-        let set = EnumeratedSet(elements, isNormalized: false)
-        try set.normalize()
-        for element in set.elements { try element.forceForFormatting() }
-      } else {
-        try validateUnexpandedSetParts()
-      }
+      for value in set.values { try value.normalizeDeeply() }
+      try expandForFormatting()
     case .tupleSet(let set):
-      for base in set.sets {
-        if base.isEnumerable, try base.isEmptySet() { return }
-        try base.forceForFormatting()
-        if case .infinite = base {
-          throw EvaluationError(
-            "Attempted to compute the number of elements in the overridden value \(base.description).")
-        }
-      }
-      if let elements = try expandedForPrinting() {
-        let set = EnumeratedSet(elements, isNormalized: false)
-        try set.normalize()
-        for element in set.elements { try element.forceForFormatting() }
-      } else {
-        try validateUnexpandedSetParts()
-      }
+      for base in set.sets { try base.normalizeDeeply() }
+      try expandForFormatting()
     case .set(let set):
       for element in set.elements { try element.forceForFormatting() }
       try set.normalize()
@@ -1090,7 +1064,13 @@ extension Value {
     var total = 1
     for set in sets {
       if total == 0 { return 0 }
-      total *= try set.printingCardinality()
+      let factor = try set.printingCardinality()
+      if factor == 0 {
+        total = 0
+      } else {
+        let (product, overflow) = total.multipliedReportingOverflow(by: factor)
+        total = overflow ? Int.max : product
+      }
     }
     return total
   }
@@ -1213,6 +1193,12 @@ extension Value {
       try set.right.normalizeDeeply()
     case .bigUnion(let set):
       try set.base.normalizeDeeply()
+    case .infinite(let set):
+      switch set.kind {
+      case .sequences(let base), .boundedSequences(let base, _):
+        try base.normalizeDeeply()
+      default: break
+      }
     default: break
     }
   }
