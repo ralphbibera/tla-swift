@@ -1153,6 +1153,8 @@ private func findModuleHeader(_ characters: [Character]) -> Int? {
 }
 
 func scanOrderTokens(_ source: String) throws -> [OrderToken] {
+  let cache = CheckSession.current.parsedSources?.standard
+  if let tokens = cache?.orderTokens[Data(source.utf8)] { return tokens }
   let characters = Array(source)
   guard let header = findModuleHeader(characters) else {
     throw SyntaxError(
@@ -1167,7 +1169,11 @@ func scanOrderTokens(_ source: String) throws -> [OrderToken] {
     }
   }
   var scanner = OrderScanner(source, start: header, line: line, lineStart: lineStart)
-  return try scanner.scan()
+  let tokens = try scanner.scan()
+  if let cache, cache.sources.contains(Data(source.utf8)) {
+    cache.orderTokens[Data(source.utf8)] = tokens
+  }
+  return tokens
 }
 
 private let orderStringEscapes: [Character: String] = [

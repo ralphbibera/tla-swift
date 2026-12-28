@@ -727,9 +727,13 @@ func tokenizeSyntax(_ source: String, isTlapm: Bool = false) throws -> [SyntaxTo
     return try scanTokens(source, isTlapm)
   }
   let key = Data(source.utf8)
-  if let tokens = cache.tokens[key] { return tokens }
+  if let tokens = cache.tokens[key] ?? cache.standard?.tokens[key] { return tokens }
   let tokens = try scanTokens(source, false)
-  cache.tokens[key] = tokens
+  if let standard = cache.standard, standard.sources.contains(key) {
+    standard.tokens[key] = tokens
+  } else {
+    cache.tokens[key] = tokens
+  }
   return tokens
 }
 

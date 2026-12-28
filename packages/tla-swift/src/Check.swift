@@ -1,6 +1,7 @@
 import Foundation
 
 public struct CheckOptions {
+  package var standardSources: StandardSources?
   public var checksDeadlock = true
   public var checksSwiftDeadlock = false
   public var swiftCalls = 2
@@ -2720,7 +2721,7 @@ public enum ModelChecker {
     defer { SetBound.value = savedSetBound }
     let session = CheckSession(
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
-    session.parsedSources = ParsedSources()
+    session.parsedSources = ParsedSources(standard: options.standardSources)
     session.userFile = options.userFile
     session.configWorker = Int32(max(1, options.workers))
     session.communityModulesOverrides = options.communityModulesOverrides

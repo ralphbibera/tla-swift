@@ -1,3 +1,5 @@
+import Foundation
+
 extension SanyLocation {
   static let zero = SanyLocation(
     file: "--TLA+ BUILTINS--", beginLine: 0, beginColumn: 0, endLine: 0, endColumn: 0)
@@ -30,6 +32,8 @@ private let sourceOpeners: [String: String] = [
 func createSourceFile(
   name: String, source: String, sourceTokens: [SyntaxToken]? = nil
 ) throws -> SourceFile {
+  let cache = sourceTokens == nil ? CheckSession.current.parsedSources?.standard : nil
+  if let file = cache?.files[name], file.source.utf8.elementsEqual(source.utf8) { return file }
   let sourceTokens = try sourceTokens ?? tokenizeSyntax(source, isTlapm: false)
   let tokens = sourceTokens.filter { $0.kind != .end }.map(readAtAsIdentifier)
   let characters = Array(source)
@@ -42,9 +46,11 @@ func createSourceFile(
       lineOffsets.append(index + 1)
     }
   }
-  return SourceFile(
+  let file = SourceFile(
     name: name, source: source, characters: characters, tokens: tokens,
     lineOffsets: lineOffsets)
+  if let cache, cache.sources.contains(Data(source.utf8)) { cache.files[name] = file }
+  return file
 }
 
 func isToken(_ file: SourceFile, _ index: Int, _ text: String) -> Bool {
