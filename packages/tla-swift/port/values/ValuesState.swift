@@ -91,3 +91,7 @@ let maximumExpandedProduct = 1999
 let minimumUnexpandedKSubsets = 64
 let maximumFormatDepth = 1000
 let maximumCopyDepth = 1000
+
+let emptyStream = ListStream(ValueArray())
+
+let emptyChargedStream = PlainStream(emptyStream)
