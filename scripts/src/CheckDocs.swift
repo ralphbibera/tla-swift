@@ -483,7 +483,16 @@ func comparableOutput(_ text: String) throws -> [String] {
   return try normalizedOutput(text).filter { !isBlank($0) && !banner.isFound(in: $0) }
 }
 
+/// The examples show what tla prints on a machine without TLAPS.
+private func hideTemporalProver() {
+  unsetenv("TLAPM_BACKENDS")
+  let folders = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+  let shown = folders.filter { !FileManager.default.fileExists(atPath: "\($0)/ls4") }
+  setenv("PATH", shown.joined(separator: ":"), 1)
+}
+
 func checkDocs() throws -> Bool {
+  hideTemporalProver()
   let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
   let binary = ProcessInfo.processInfo.environment["TLA_BIN"] ?? ".build/debug/tla"
   let tla = URL(fileURLWithPath: binary)
