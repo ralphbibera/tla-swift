@@ -256,3 +256,10 @@ final class TlaIllegalStateError: TlaEvaluationError, @unchecked Sendable {
     super.init("current state is not a legal state")
   }
 }
+
+func getErrorExitCode(_ error: TlaError) -> Int {
+  getExitCode(error)
+    ?? (error is TlaConfigError
+      ? ExitStatus.configParseError
+      : error is TlaEvaluationError ? ExitStatus.specEvaluationFailure : ExitStatus.error)
+}
