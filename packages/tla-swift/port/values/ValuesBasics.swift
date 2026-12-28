@@ -12,11 +12,11 @@ func isCartesianProduct(_ value: ObjectValue) -> Bool {
 /// `set` is a SetValue or a MixedSetValue.
 func isNormalizedSet(_ set: ObjectValue) -> Bool {
   set.kind == .mixedSet
-    ? set.asMixedSet.enumerated != nil : (set.flags & VALUE_NORMALIZED) != 0
+    ? set.asMixedSet.enumerated != nil : (set.flags & valueNormalized) != 0
 }
 
 func setNormalized(_ set: SetValue, _ isNormalized: Bool) {
-  set.flags = isNormalized ? set.flags | VALUE_NORMALIZED : set.flags & ~VALUE_NORMALIZED
+  set.flags = isNormalized ? set.flags | valueNormalized : set.flags & ~valueNormalized
 }
 
 // TLC's SetEnumValue sorts itself as elements(), size(), compareTo or equals reads it, and member then searches it by halves.
@@ -31,7 +31,7 @@ func getSortedFiniteElements(_ set: Value) throws -> ValueArray {
 
 func getSetBound() -> Int { setBound }
 
-func getMaximumSetSize() -> Int { max(setBound, VALUE_VEC_CAPACITY) }
+func getMaximumSetSize() -> Int { max(setBound, valueVecCapacity) }
 
 func getSetBoundMessage() -> String {
   "Attempted to construct a set with too many elements (>\(setBound))."
@@ -70,7 +70,7 @@ func forEachElement(_ elements: IntervalValue, _ visit: (Value) throws -> Void) 
 
 func createAllocationError(_ size: Int) -> TlaOutOfMemoryError {
   TlaOutOfMemoryError(
-    size > MAXIMUM_JAVA_ARRAY_LENGTH ? "Requested array size exceeds VM limit" : "Java heap space")
+    size > maximumJavaArrayLength ? "Requested array size exceeds VM limit" : "Java heap space")
 }
 
 func isSetValue(_ value: Value) -> Bool {
@@ -103,10 +103,10 @@ func describeKind(_ value: Value) -> String {
   }
 }
 
-func isTlcInteger(_ value: Int) -> Bool { value <= MAXIMUM_INTEGER && value >= MINIMUM_INTEGER }
+func isTlcInteger(_ value: Int) -> Bool { value <= maximumInteger && value >= minimumInteger }
 
 func normalizeUnsortedFunction(_ functionValue: FunctionValue) throws {
-  if (functionValue.flags & VALUE_UNSORTED) == 0 { return }
+  if (functionValue.flags & valueUnsorted) == 0 { return }
   let domain = functionValue.domain.slice()
   let range = functionValue.range.slice()
   try sortPairsLikeFcnRcdValue(domain, range)
@@ -114,7 +114,7 @@ func normalizeUnsortedFunction(_ functionValue: FunctionValue) throws {
     functionValue.domain[index] = domain[index]
     functionValue.range[index] = range[index]
   }
-  functionValue.flags &= ~VALUE_UNSORTED
+  functionValue.flags &= ~valueUnsorted
 }
 
 func forgetWrittenOrder(_ functionValue: FunctionValue) throws {
@@ -222,7 +222,7 @@ func forgetOwnWrittenOrder(_ value: Value) throws {
   guard case .object(let object) = value, object.kind == .function else { return }
   let value = object.asFunction
   try forgetWrittenOrder(value)
-  if value.functionClass == .record { value.flags |= VALUE_NORMALIZED }
+  if value.functionClass == .record { value.flags |= valueNormalized }
 }
 
 func isRecordDomain(_ domain: ValueArray) -> Bool {

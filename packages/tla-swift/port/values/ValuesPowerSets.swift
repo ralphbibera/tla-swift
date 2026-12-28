@@ -211,10 +211,10 @@ func openKSubsetBase(_ value: KSubsetValue, _ charges: ChargeTable?) throws -> V
   if value.size == 0 { return .object(createSortedSet(ValueArray())) }
   _ = try getCardinality(value.base, nil, charges)
   let count = try getKSubsetCount(value, nil, charges)
-  if count > BigInteger(MAXIMUM_LONG) {
+  if count > BigInteger(maximumLong) {
     throw try createAttemptError { try describeKSubsetOverflow(value) }
   }
-  if count > BigInteger(MAXIMUM_INTEGER) { throw TlaEvaluationError("Subset too large.") }
+  if count > BigInteger(maximumInteger) { throw TlaEvaluationError("Subset too large.") }
   return value.base
 }
 

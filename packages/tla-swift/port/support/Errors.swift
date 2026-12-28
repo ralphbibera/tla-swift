@@ -8,12 +8,12 @@ func getUnexpectedException(_ exceptionClass: String) -> String {
   "\(getUnexpectedThrowable(exceptionClass)): "
 }
 
-let UNEXPECTED_STACK_OVERFLOW =
+let unexpectedStackOverflow =
   "\(getUnexpectedThrowable("java.lang.StackOverflowError"))java.lang.StackOverflowError"
-let UNEXPECTED_EXCEPTION = getUnexpectedException("java.lang.RuntimeException")
-let UNEXPECTED_EVAL_EXCEPTION = getUnexpectedException("tlc2.tool.EvalException")
-let WRONG_INVOCATION_EXCEPTION = getUnexpectedException("util.WrongInvocationException")
-let FILE_NOT_FOUND_EXCEPTION = getUnexpectedException("java.io.FileNotFoundException")
+let unexpectedException = getUnexpectedException("java.lang.RuntimeException")
+let unexpectedEvalException = getUnexpectedException("tlc2.tool.EvalException")
+let wrongInvocationException = getUnexpectedException("util.WrongInvocationException")
+let fileNotFoundException = getUnexpectedException("java.io.FileNotFoundException")
 
 /// JavaScript throws a RangeError when its stack is full. checkStack throws this instead.
 final class EngineStackOverflow: Error {}
@@ -74,11 +74,11 @@ func isVirtualMachineError(_ error: any Error) -> Bool {
   isStackOverflow(error) || error is TlaOutOfMemoryError
 }
 
-let STACK_OVERFLOW_MESSAGE =
+let stackOverflowMessage =
   "This was a Java StackOverflowError. It was probably the result\nof an incorrect recursive function definition that caused TLC to enter\nan infinite loop when trying to compute the function or its application\nto an element in its putative domain."
 
 final class TlaStackOverflowError: TlaEvaluationError, @unchecked Sendable {
-  init() { super.init(STACK_OVERFLOW_MESSAGE) }
+  init() { super.init(stackOverflowMessage) }
 }
 
 func createStackOverflowError() -> TlaStackOverflowError {
@@ -86,7 +86,7 @@ func createStackOverflowError() -> TlaStackOverflowError {
 }
 
 func createUnexpectedError(_ message: String) -> TlaEvaluationError {
-  setExitCode(TlaEvaluationError("\(UNEXPECTED_EXCEPTION)\(message)"), ExitStatus.error)
+  setExitCode(TlaEvaluationError("\(unexpectedException)\(message)"), ExitStatus.error)
 }
 
 final class TlaSequenceLimitError: TlaError, @unchecked Sendable {
@@ -213,7 +213,7 @@ func isTraceStateFailure(_ error: any Error) -> Bool {
 
 func getTracePrintFailure(_ error: any Error) throws -> String {
   // Deviation from TLC: it reports an overflow while it prints a trace as "TLC threw an unexpected exception" with a Java stack trace.
-  if isStackOverflow(error) { return STACK_OVERFLOW_MESSAGE }
+  if isStackOverflow(error) { return stackOverflowMessage }
   guard let error = error as? TlaAliasFormatError else { throw error }
   return try error.message
 }
@@ -233,10 +233,10 @@ final class TlaFileError: TlaEvaluationError, @unchecked Sendable {
   }
 }
 
-let TOO_MANY_STATES_MESSAGE = "Too many possible next states for the last state in the trace."
+let tooManyStatesMessage = "Too many possible next states for the last state in the trace."
 
 final class TlaTooManyStatesError: TlaEvaluationError, @unchecked Sendable {
-  init() { super.init(TOO_MANY_STATES_MESSAGE) }
+  init() { super.init(tooManyStatesMessage) }
 }
 
 final class TlaWarningAsError: TlaEvaluationError, @unchecked Sendable {

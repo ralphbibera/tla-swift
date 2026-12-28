@@ -66,7 +66,7 @@ struct ValueOptions {
 
 func setValueOptions(_ options: ValueOptions) {
   isVersion174 = options.version == .v174
-  setBound = options.maxSetSize ?? DEFAULT_SET_BOUND
+  setBound = options.maxSetSize ?? defaultSetBound
   printing.isExpanded = options.isLazyValueExpanded ?? true
   printing.isViewPrinted = options.isViewPrinted ?? false
 }

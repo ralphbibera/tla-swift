@@ -23,18 +23,18 @@ func createSameValueCheck(_ isClassSensitive: Bool) -> (Value, Value) throws -> 
       let left = leftObject.asFunction
       let right = rightObject.asFunction
       let bothFlags = left.flags & right.flags
-      if (bothFlags & VALUE_TEXT_UNITS) != 0 {
+      if (bothFlags & valueTextUnits) != 0 {
         return unsafeDowncast(left, to: TextUnits.self).text
           === unsafeDowncast(right, to: TextUnits.self).text
       }
-      if ((left.flags | right.flags) & VALUE_TEXT_UNITS) != 0 && left.functionClass == .tuple
+      if ((left.flags | right.flags) & valueTextUnits) != 0 && left.functionClass == .tuple
         && right.functionClass == .tuple
       {
         let leftLen =
-          (left.flags & VALUE_TEXT_UNITS) != 0
+          (left.flags & valueTextUnits) != 0
           ? unsafeDowncast(left, to: TextUnits.self).length : left.domain.length
         let rightLen =
-          (right.flags & VALUE_TEXT_UNITS) != 0
+          (right.flags & valueTextUnits) != 0
           ? unsafeDowncast(right, to: TextUnits.self).length : right.domain.length
         if leftLen != rightLen { return false }
       }
@@ -118,7 +118,7 @@ func hasUnhashedLazyPart(_ value: Value) -> Bool {
 
 func isShareable(_ value: Value) -> Bool {
   guard case .object(let value) = value else { return false }
-  return (value.kind == .set || value.kind == .function) && (value.flags & VALUE_UNSHARED) == 0
+  return (value.kind == .set || value.kind == .function) && (value.flags & valueUnshared) == 0
 }
 
 func createCanonicalizer(_ isViewed: Bool = false, _ kept: KeptValues = KeptValues())

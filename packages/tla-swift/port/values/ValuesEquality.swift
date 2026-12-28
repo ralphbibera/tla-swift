@@ -13,28 +13,28 @@ func isSameFingerprintValue(_ left: Value, _ right: Value) throws -> Bool {
     let leftFn = leftObject.asFunction
     let rightFn = rightObject.asFunction
     let sharedFlags = leftFn.flags & rightFn.flags
-    if (sharedFlags & VALUE_TEXT_UNITS) != 0 {
+    if (sharedFlags & valueTextUnits) != 0 {
       return unsafeDowncast(leftFn, to: TextUnits.self).text
         === unsafeDowncast(rightFn, to: TextUnits.self).text
     }
-    if ((leftFn.flags | rightFn.flags) & VALUE_TEXT_UNITS) != 0
+    if ((leftFn.flags | rightFn.flags) & valueTextUnits) != 0
       && leftFn.functionClass == .tuple && rightFn.functionClass == .tuple
     {
       let leftLen =
-        (leftFn.flags & VALUE_TEXT_UNITS) != 0
+        (leftFn.flags & valueTextUnits) != 0
         ? unsafeDowncast(leftFn, to: TextUnits.self).length : leftFn.domain.length
       let rightLen =
-        (rightFn.flags & VALUE_TEXT_UNITS) != 0
+        (rightFn.flags & valueTextUnits) != 0
         ? unsafeDowncast(rightFn, to: TextUnits.self).length : rightFn.domain.length
       if leftLen != rightLen { return false }
     }
-    if ((leftFn.flags | rightFn.flags) & VALUE_UNSORTED) != 0
+    if ((leftFn.flags | rightFn.flags) & valueUnsorted) != 0
       || leftFn.writtenKeys != nil || rightFn.writtenKeys != nil
     {
       return try valuesEqual(.object(leftFn), .object(rightFn))
     }
     if leftFn.hash != 0 && rightFn.hash != 0
-      && leftFn.hash != UNFINGERPRINTABLE_HASH && rightFn.hash != UNFINGERPRINTABLE_HASH
+      && leftFn.hash != unfingerprintableHash && rightFn.hash != unfingerprintableHash
       && leftFn.hash != rightFn.hash
     {
       return false
@@ -69,14 +69,14 @@ func isSameFingerprintValue(_ left: Value, _ right: Value) throws -> Bool {
   if leftObject.kind == .set {
     let leftSet = leftObject.asSet
     let rightSet = rightObject.asSet
-    if (leftSet.flags & rightSet.flags & VALUE_NORMALIZED) == 0 {
+    if (leftSet.flags & rightSet.flags & valueNormalized) == 0 {
       return try valuesEqual(.object(leftSet), .object(rightSet))
     }
     let leftEls = leftSet.elements
     let rightEls = rightSet.elements
     if leftEls.length != rightEls.length { return false }
     if leftSet.hash != 0 && rightSet.hash != 0
-      && leftSet.hash != UNFINGERPRINTABLE_HASH && rightSet.hash != UNFINGERPRINTABLE_HASH
+      && leftSet.hash != unfingerprintableHash && rightSet.hash != unfingerprintableHash
       && leftSet.hash != rightSet.hash
     {
       return false
@@ -98,7 +98,7 @@ func valuesEqual(_ left: Value, _ right: Value) throws -> Bool {
   if left === right {
     if case .object(let object) = left, object.kind != .modelValue,
       !((object.kind == .function || object.kind == .set)
-        && (object.flags & VALUE_SELF_COMPARED) != 0)
+        && (object.flags & valueSelfCompared) != 0)
     {
       _ = try compareWithItself(left, true)
     }

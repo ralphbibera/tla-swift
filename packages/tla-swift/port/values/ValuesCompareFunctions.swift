@@ -4,17 +4,17 @@
 @inline(__always) private func isSelfCompared(_ value: Value) -> Bool {
   guard case .object(let value) = value else { return true }
   return value.kind == .modelValue
-    || ((value.kind == .function || value.kind == .set) && (value.flags & VALUE_SELF_COMPARED) != 0)
+    || ((value.kind == .function || value.kind == .set) && (value.flags & valueSelfCompared) != 0)
 }
 
 // Deviation from TLC 1.7.4: compare domains before ranges to avoid false type errors on unequal domains (tlaplus/tlaplus#652).
 func compareFunctions(_ left: FunctionValue, _ right: FunctionValue, _ isEquality: Bool) throws
   -> Int
 {
-  if left.functionClass == .record { left.flags |= VALUE_NORMALIZED }
-  if right.functionClass == .record { right.flags |= VALUE_NORMALIZED }
+  if left.functionClass == .record { left.flags |= valueNormalized }
+  if right.functionClass == .record { right.flags |= valueNormalized }
   let sharedFlags = left.flags & right.flags
-  if (sharedFlags & VALUE_TEXT_UNITS) != 0 {
+  if (sharedFlags & valueTextUnits) != 0 {
     let leftText = unsafeDowncast(left, to: TextUnits.self).text
     let rightText = unsafeDowncast(right, to: TextUnits.self).text
     let length = leftText.length
@@ -23,15 +23,15 @@ func compareFunctions(_ left: FunctionValue, _ right: FunctionValue, _ isEqualit
     if isEquality { return 1 }
     return leftText.units.lexicographicallyPrecedes(rightText.units) ? -1 : 1
   }
-  if ((left.flags | right.flags) & VALUE_TEXT_UNITS) != 0, left.functionClass == .tuple,
+  if ((left.flags | right.flags) & valueTextUnits) != 0, left.functionClass == .tuple,
     right.functionClass == .tuple, left.writtenKeys == nil, right.writtenKeys == nil
   {
-    let leftIsText = (left.flags & VALUE_TEXT_UNITS) != 0
+    let leftIsText = (left.flags & valueTextUnits) != 0
     let leftLen =
       leftIsText ? unsafeDowncast(left, to: TextUnits.self).length : left.domain.length
     let rightLen =
       !leftIsText ? unsafeDowncast(right, to: TextUnits.self).length : right.domain.length
-    if leftLen != rightLen, leftLen <= MAXIMUM_ARRAY_LENGTH, rightLen <= MAXIMUM_ARRAY_LENGTH {
+    if leftLen != rightLen, leftLen <= maximumArrayLength, rightLen <= maximumArrayLength {
       return leftLen - rightLen
     }
   }
@@ -92,7 +92,7 @@ func compareFunctions(_ left: FunctionValue, _ right: FunctionValue, _ isEqualit
     } else if !isSameRecordShape && hasCompoundKeys(leftDomain) {
       for index in 0..<leftDomain.length {
         guard case .object(let key) = leftDomain[index] else { continue }
-        if (key.kind == .function || key.kind == .set) && (key.flags & VALUE_SELF_COMPARED) != 0 {
+        if (key.kind == .function || key.kind == .set) && (key.flags & valueSelfCompared) != 0 {
           continue
         }
         _ = try compareWithItself(.object(key), isEquality)

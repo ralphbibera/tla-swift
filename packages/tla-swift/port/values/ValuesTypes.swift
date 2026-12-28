@@ -208,7 +208,7 @@ final class TextUnits: FunctionValue {
     super.init()
     functionClass = .tuple
     flags =
-      VALUE_SELF_COMPARED | VALUE_DEEPLY_NORMALIZED | VALUE_ENUMERATED_WITHIN | VALUE_TEXT_UNITS
+      valueSelfCompared | valueDeeplyNormalized | valueEnumeratedWithin | valueTextUnits
   }
 
   var length: Int { text.length }

@@ -47,17 +47,17 @@ func enumerateSet(
       { (elements: ValueArray, _: Void) throws -> ValueArray in try sortLikeTlc(elements) },
       object.asMixedSet.elements, ())
   case .interval:
-    if try getCardinality(value) > MAXIMUM_ARRAY_LENGTH {
+    if try getCardinality(value) > maximumArrayLength {
       throw createAllocationError(try getCardinality(value))
     }
     return getDomainOfInterval(object.asInterval)
   case .subset:
     // TLC's SubsetValue#toSetEnum takes size() before it enumerates the base, so an overflow precedes the base's -maxSetSize failure.
-    if try getSubsetBaseSize(object.asSubset) > MAXIMUM_ENUMERATED_SUBSET_BASE {
+    if try getSubsetBaseSize(object.asSubset) > maximumEnumeratedSubsetBase {
       throw try createAttemptError { try describeOverflow(value) }
     }
     let base = try getSubsetBase(object.asSubset)
-    if BigInteger.powerOfTwo(base.length) > BigInteger(MAXIMUM_ARRAY_LENGTH) {
+    if BigInteger.powerOfTwo(base.length) > BigInteger(maximumArrayLength) {
       throw TlaOutOfMemoryError()
     }
     let subsets = try getSortedSubsets(base, 0, base.length, object.asSubset.cost?.node)

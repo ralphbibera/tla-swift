@@ -7,9 +7,9 @@ private func createIntervalElements(_ interval: IntervalValue) -> ValueArray {
 }
 
 func getIntervalDomain(_ length: Int) -> ValueArray {
-  if length <= MAX_SHARED_INTERVAL_LENGTH, let shared = intervalDomains[length] { return shared }
+  if length <= maxSharedIntervalLength, let shared = intervalDomains[length] { return shared }
   let domain = createIntervalElements(IntervalValue(1, length))
-  if length <= MAX_SHARED_INTERVAL_LENGTH { intervalDomains[length] = domain }
+  if length <= maxSharedIntervalLength { intervalDomains[length] = domain }
   return domain
 }
 
@@ -19,7 +19,7 @@ func getDomainOfInterval(_ interval: IntervalValue) -> ValueArray {
 }
 
 func getIntervalElements(_ value: IntervalValue) throws -> ValueArray {
-  if try getCardinality(.object(value)) > MAXIMUM_ARRAY_LENGTH {
+  if try getCardinality(.object(value)) > maximumArrayLength {
     throw TlaOutOfMemoryError()
   }
   if value.low == 1 && value.high >= 1 { return getIntervalDomain(value.high) }
@@ -53,8 +53,8 @@ func getCodeUnits(_ text: TlaString) -> ValueArray {
 }
 
 func checkUnitsLength(_ units: TextUnits) throws {
-  if units.length > MAXIMUM_ARRAY_LENGTH {
-    throw TlaSequenceLimitError(units.length, MAXIMUM_ARRAY_LENGTH)
+  if units.length > maximumArrayLength {
+    throw TlaSequenceLimitError(units.length, maximumArrayLength)
   }
 }
 
@@ -63,7 +63,7 @@ func createTuple(_ elements: ValueArray) -> FunctionValue {
     createSortedFunction(getIntervalDomain(elements.length), elements),
     .tuple
   )
-  if elements.length == 0 { tuple.flags |= SCALAR_TUPLE_FLAGS }
+  if elements.length == 0 { tuple.flags |= scalarTupleFlags }
   return tuple
 }
 
@@ -72,12 +72,12 @@ func createScalarTuple(_ elements: ValueArray) -> FunctionValue {
     createSortedFunction(getIntervalDomain(elements.length), elements),
     .tuple
   )
-  tuple.flags |= SCALAR_TUPLE_FLAGS
+  tuple.flags |= scalarTupleFlags
   return tuple
 }
 
 func stringToUnits(_ text: TlaString) throws -> FunctionValue {
-  if text.length > MAX_SHARED_INTERVAL_LENGTH {
+  if text.length > maxSharedIntervalLength {
     let units = TextUnits(text)
     try checkUnitsLength(units)
     return units
@@ -92,7 +92,7 @@ func copySequence(_ source: FunctionValue) throws -> FunctionValue {
   let range = source.range
   if !isIntervalDomain(source.domain) { return createTuple(range.slice()) }
 
-  var isScalar = (source.flags & VALUE_SCALAR_RANGE) != 0
+  var isScalar = (source.flags & valueScalarRange) != 0
   if !isScalar {
     isScalar = true
     for index in 0..<range.length {
@@ -101,7 +101,7 @@ func copySequence(_ source: FunctionValue) throws -> FunctionValue {
         break
       }
     }
-    if isScalar { source.flags |= VALUE_SCALAR_RANGE }
+    if isScalar { source.flags |= valueScalarRange }
   }
   return setFunctionClass(
     createSortedFunction(source.domain, isScalar ? range : range.slice()),
@@ -122,7 +122,7 @@ func createSortedRecord(_ names: ValueArray, _ range: ValueArray, _ shape: Int =
 
 func createNormalizedRecord(_ names: ValueArray, _ range: ValueArray) -> FunctionValue {
   let record = createSortedRecord(names, range)
-  record.flags |= VALUE_NORMALIZED
+  record.flags |= valueNormalized
   return record
 }
 

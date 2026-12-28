@@ -10,7 +10,7 @@ func combineHash(_ hash: Int32, _ value: Int32) -> Int32 { imul(hash ^ value, 0x
 
 func hashString(_ value: TlaString) -> Int32 {
   if value.hasHash { return value.hash }
-  var hash = HASH_SEED
+  var hash = hashSeed
   for unit in value.units { hash = imul(hash ^ Int32(unit), 0x0100_0193) }
   value.hash = finalizeHash(hash)
   value.hasHash = true
@@ -25,27 +25,27 @@ func hashString(_ value: TlaString) -> Int32 {
   finalizeHash(imul(keyHash, 0x27d4_eb2d) &+ valueHash)
 }
 
-func isUnfingerprintableHash(_ hash: Int32) -> Bool { hash == UNFINGERPRINTABLE_HASH }
+func isUnfingerprintableHash(_ hash: Int32) -> Bool { hash == unfingerprintableHash }
 
 /// `value` is a SetValue or a FunctionValue.
 func computeValueHash(_ value: ObjectValue) throws -> Int32 {
   if value.kind == .set {
     let elements = value.asSet.elements
-    var hash = SET_HASH_SEED
+    var hash = setHashSeed
     for index in 0..<elements.length {
       let elementHash = try getValueHash(elements[index])
-      if elementHash == UNFINGERPRINTABLE_HASH { return UNFINGERPRINTABLE_HASH }
+      if elementHash == unfingerprintableHash { return unfingerprintableHash }
       hash = hash &+ getElementContribution(elementHash)
     }
     return hash
   }
   let value = value.asFunction
-  var hash = FUNCTION_HASH_SEED
-  if (value.flags & VALUE_TEXT_UNITS) != 0 {
+  var hash = functionHashSeed
+  if (value.flags & valueTextUnits) != 0 {
     let units = unsafeDowncast(value, to: TextUnits.self).text.units
-    let tableLimit = min(units.count, TUPLE_KEY_LIMIT)
+    let tableLimit = min(units.count, tupleKeyLimit)
     for index in 0..<tableLimit {
-      hash = hash &+ finalizeHash(TUPLE_KEY_HASH_MULS[index] &+ getNumberHash(Int(units[index])))
+      hash = hash &+ finalizeHash(tupleKeyHashMuls[index] &+ getNumberHash(Int(units[index])))
     }
     for index in tableLimit..<units.count {
       hash =
@@ -59,19 +59,19 @@ func computeValueHash(_ value: ObjectValue) throws -> Int32 {
   let domain = value.domain
   let range = value.range
   let length = domain.length
-  if shape > 0 || (value.functionClass == .tuple && length <= TUPLE_KEY_LIMIT) {
-    let keyHashMuls = shape > 0 ? shapeKeyHashMuls[shape] : TUPLE_KEY_HASH_MULS
+  if shape > 0 || (value.functionClass == .tuple && length <= tupleKeyLimit) {
+    let keyHashMuls = shape > 0 ? shapeKeyHashMuls[shape] : tupleKeyHashMuls
     for index in 0..<length {
       let itemHash = try getValueHash(range[index])
-      if itemHash == UNFINGERPRINTABLE_HASH { return UNFINGERPRINTABLE_HASH }
+      if itemHash == unfingerprintableHash { return unfingerprintableHash }
       hash = hash &+ finalizeHash(keyHashMuls[index] &+ itemHash)
     }
   } else {
     for index in 0..<length {
       let keyHash = try getValueHash(domain[index])
-      if keyHash == UNFINGERPRINTABLE_HASH { return UNFINGERPRINTABLE_HASH }
+      if keyHash == unfingerprintableHash { return unfingerprintableHash }
       let itemHash = try getValueHash(range[index])
-      if itemHash == UNFINGERPRINTABLE_HASH { return UNFINGERPRINTABLE_HASH }
+      if itemHash == unfingerprintableHash { return unfingerprintableHash }
       hash = hash &+ getEntryContribution(keyHash, itemHash)
     }
   }
@@ -79,25 +79,25 @@ func computeValueHash(_ value: ObjectValue) throws -> Int32 {
 }
 
 func createIntervalPrefix(_ getContribution: (Int32) -> Int32) -> [Int32] {
-  var prefix = [Int32](repeating: 0, count: INTERVAL_PREFIX_SIZE)
+  var prefix = [Int32](repeating: 0, count: intervalPrefixSize)
   var sum: Int32 = 0
-  for index in 0..<INTERVAL_PREFIX_SIZE - 1 {
+  for index in 0..<intervalPrefixSize - 1 {
     sum = sum &+ getContribution(Int32(index))
     prefix[index + 1] = sum
   }
   return prefix
 }
 
-let INTERVAL_HASH_PREFIX = createIntervalPrefix {
+let intervalHashPrefix = createIntervalPrefix {
   getElementContribution(finalizeHash($0 ^ 0x5bd1_e995))
 }
 
 func getIntervalHash(_ value: IntervalValue) throws -> Int32 {
   let end = value.low + (try getIntervalSize(value.low, value.high))
-  if value.low >= 0 && end < INTERVAL_PREFIX_SIZE {
-    return SET_HASH_SEED &+ INTERVAL_HASH_PREFIX[end] &- INTERVAL_HASH_PREFIX[value.low]
+  if value.low >= 0 && end < intervalPrefixSize {
+    return setHashSeed &+ intervalHashPrefix[end] &- intervalHashPrefix[value.low]
   }
-  var hash = SET_HASH_SEED
+  var hash = setHashSeed
   var element = value.low
   while element < end {
     hash = hash &+ getElementContribution(getNumberHash(element))
@@ -119,10 +119,10 @@ func fingerprintValue(_ value: Value) throws {
     if object.kind == .infiniteSet || object.kind == .sequenceSet {
       throw try createUnfingerprintableError(value)
     }
-    if object.kind == .set { object.flags |= VALUE_NORMALIZED }
+    if object.kind == .set { object.flags |= valueNormalized }
     if object.kind == .set || object.kind == .function {
       let hash = object.kind == .set ? object.asSet.hash : object.asFunction.hash
-      if hash != 0 && hash != UNFINGERPRINTABLE_HASH { return }
+      if hash != 0 && hash != unfingerprintableHash { return }
     }
     if object.kind == .set {
       for item in object.asSet.elements { try fingerprintValue(item) }
@@ -152,7 +152,7 @@ func fingerprintValue(_ value: Value) throws {
 func getFingerprintError(_ value: Value) throws -> TlaEvaluationError? {
   if !value.isObject || value.kind == .modelValue { return nil }
   do {
-    if try getValueHash(value) == UNFINGERPRINTABLE_HASH { try fingerprintValue(value) }
+    if try getValueHash(value) == unfingerprintableHash { try fingerprintValue(value) }
     return nil
   } catch let error as TlaEvaluationError {
     return error
@@ -174,14 +174,14 @@ func getFingerprintFailure<Input>(_ fingerprint: (Input) throws -> Void, _ input
   }
 }
 
-let BYTE_HASHES = (0..<256).map { finalizeHash(Int32($0) ^ 0x5bd1_e995) }
+let byteHashes = (0..<256).map { finalizeHash(Int32($0) ^ 0x5bd1_e995) }
 
 @inline(__always) func getNumberHash(_ value: Int) -> Int32 {
-  value >= 0 && value < 256 ? BYTE_HASHES[value] : finalizeHash(toInt32(value) ^ 0x5bd1_e995)
+  value >= 0 && value < 256 ? byteHashes[value] : finalizeHash(toInt32(value) ^ 0x5bd1_e995)
 }
 
-let TUPLE_KEY_HASHES = (0..<TUPLE_KEY_LIMIT).map { finalizeHash(Int32($0 + 1) ^ 0x5bd1_e995) }
-let TUPLE_KEY_HASH_MULS = TUPLE_KEY_HASHES.map { imul($0, 0x27d4_eb2d) }
+let tupleKeyHashes = (0..<tupleKeyLimit).map { finalizeHash(Int32($0 + 1) ^ 0x5bd1_e995) }
+let tupleKeyHashMuls = tupleKeyHashes.map { imul($0, 0x27d4_eb2d) }
 
 func hasEnumerableParameters(_ value: LazyFunctionValue) throws -> Bool {
   guard let domains = getLazyParameterDomains(value) else { return try isEnumerable(value.domain) }
@@ -200,30 +200,30 @@ func getValueHash(_ value: Value) throws -> Int32 {
     if object.kind == .set {
       let set = object.asSet
       // TLC sorts a set in place as it fingerprints it, also a union that inherited its hash, so every lookup marks it.
-      set.flags |= VALUE_NORMALIZED
+      set.flags |= valueNormalized
       if set.hash == 0 {
-        if (set.flags & VALUE_UNSORTED) != 0 { return UNFINGERPRINTABLE_HASH }
+        if (set.flags & valueUnsorted) != 0 { return unfingerprintableHash }
         set.hash = try computeValueHash(set)
-        if set.hash != UNFINGERPRINTABLE_HASH { set.flags |= VALUE_SELF_COMPARED }
+        if set.hash != unfingerprintableHash { set.flags |= valueSelfCompared }
       }
       return set.hash
     }
     if object.kind == .function {
       let function = object.asFunction
       if function.hash == 0 {
-        if (function.flags & VALUE_UNSORTED) != 0 { return UNFINGERPRINTABLE_HASH }
+        if (function.flags & valueUnsorted) != 0 { return unfingerprintableHash }
         function.hash = try computeValueHash(function)
-        if function.hash != UNFINGERPRINTABLE_HASH { function.flags |= VALUE_SELF_COMPARED }
+        if function.hash != unfingerprintableHash { function.flags |= valueSelfCompared }
       }
       return function.hash
     }
     if object.kind == .modelValue { return object.asModelValue.hash }
     if object.kind == .lazyFunction {
       return try hasEnumerableParameters(object.asLazyFunction)
-        ? getValueHash(.object(toFiniteFunction(value))) : UNFINGERPRINTABLE_HASH
+        ? getValueHash(.object(toFiniteFunction(value))) : unfingerprintableHash
     }
     if object.kind == .interval { return try getIntervalHash(object.asInterval) }
-    if try !isEnumerable(value) { return UNFINGERPRINTABLE_HASH }
+    if try !isEnumerable(value) { return unfingerprintableHash }
     if let charges = getSetCharges(value) { charges.hasHashedSet = true }
     return try getValueHash(.object(convertAndCacheSet(value)))
   }
@@ -242,11 +242,11 @@ func hasEmptyFunctionBase(_ value: SubsetValue) throws -> Bool {
   return second ^ shiftUnsigned(second, 15)
 }
 
-let BYTE_FINGERPRINTS = (0..<256).map { finalizeFingerprint(Int32($0) ^ 0x68e3_1da4) }
-let TUPLE_KEY_FINGERPRINTS = (0..<TUPLE_KEY_LIMIT).map {
+let byteFingerprints = (0..<256).map { finalizeFingerprint(Int32($0) ^ 0x68e3_1da4) }
+let tupleKeyFingerprints = (0..<tupleKeyLimit).map {
   finalizeFingerprint(Int32($0 + 1) ^ 0x68e3_1da4)
 }
-let TUPLE_KEY_FINGERPRINT_MULS = TUPLE_KEY_FINGERPRINTS.map { imul($0, 0x1656_67b1) }
+let tupleKeyFingerprintMuls = tupleKeyFingerprints.map { imul($0, 0x1656_67b1) }
 
 func fingerprintString(_ value: TlaString) -> Int32 {
   if value.hasFingerprint { return value.fingerprint }
@@ -273,28 +273,28 @@ func getEntryFingerprint(_ key: Value, _ value: Value) throws -> Int32 {
 /// The fingerprint of a number, which tla-ts writes out where it needs it.
 @inline(__always) private func getNumberFingerprint(_ value: Int) -> Int32 {
   value >= 0 && value < 256
-    ? BYTE_FINGERPRINTS[value] : finalizeFingerprint(toInt32(value) ^ 0x68e3_1da4)
+    ? byteFingerprints[value] : finalizeFingerprint(toInt32(value) ^ 0x68e3_1da4)
 }
 
 /// `value` is a SetValue or a FunctionValue.
 func computeValueFingerprint(_ value: ObjectValue) throws -> Int32 {
   if value.kind == .set {
     let elements = value.asSet.elements
-    var fingerprint = SET_FINGERPRINT_SEED
+    var fingerprint = setFingerprintSeed
     for index in 0..<elements.length {
       fingerprint = fingerprint &+ (try getElementFingerprint(elements[index]))
     }
     return fingerprint
   }
   let value = value.asFunction
-  var fingerprint = FUNCTION_FINGERPRINT_SEED
-  if (value.flags & VALUE_TEXT_UNITS) != 0 {
+  var fingerprint = functionFingerprintSeed
+  if (value.flags & valueTextUnits) != 0 {
     let units = unsafeDowncast(value, to: TextUnits.self).text.units
-    let tableLimit = min(units.count, TUPLE_KEY_LIMIT)
+    let tableLimit = min(units.count, tupleKeyLimit)
     for index in 0..<tableLimit {
       let charFingerprint = getNumberFingerprint(Int(units[index]))
       fingerprint =
-        fingerprint &+ finalizeFingerprint(TUPLE_KEY_FINGERPRINT_MULS[index] &+ charFingerprint)
+        fingerprint &+ finalizeFingerprint(tupleKeyFingerprintMuls[index] &+ charFingerprint)
     }
     for index in tableLimit..<units.count {
       let charFingerprint = getNumberFingerprint(Int(units[index]))
@@ -309,8 +309,8 @@ func computeValueFingerprint(_ value: ObjectValue) throws -> Int32 {
   let domain = value.domain
   let range = value.range
   let length = domain.length
-  if shape > 0 || (value.functionClass == .tuple && length <= TUPLE_KEY_LIMIT) {
-    let keyFingerprintMuls = shape > 0 ? shapeKeyFingerprintMuls[shape] : TUPLE_KEY_FINGERPRINT_MULS
+  if shape > 0 || (value.functionClass == .tuple && length <= tupleKeyLimit) {
+    let keyFingerprintMuls = shape > 0 ? shapeKeyFingerprintMuls[shape] : tupleKeyFingerprintMuls
     for index in 0..<length {
       fingerprint =
         fingerprint
@@ -324,17 +324,17 @@ func computeValueFingerprint(_ value: ObjectValue) throws -> Int32 {
   return fingerprint
 }
 
-let INTERVAL_FINGERPRINT_PREFIX = createIntervalPrefix {
+let intervalFingerprintPrefix = createIntervalPrefix {
   finalizeFingerprint(finalizeFingerprint($0 ^ 0x68e3_1da4) &+ 0x7f4a_7c15)
 }
 
 func getIntervalFingerprint(_ value: IntervalValue) throws -> Int32 {
   let end = value.low + (try getIntervalSize(value.low, value.high))
-  if value.low >= 0 && end < INTERVAL_PREFIX_SIZE {
-    return SET_FINGERPRINT_SEED &+ INTERVAL_FINGERPRINT_PREFIX[end]
-      &- INTERVAL_FINGERPRINT_PREFIX[value.low]
+  if value.low >= 0 && end < intervalPrefixSize {
+    return setFingerprintSeed &+ intervalFingerprintPrefix[end]
+      &- intervalFingerprintPrefix[value.low]
   }
-  var fingerprint = SET_FINGERPRINT_SEED
+  var fingerprint = setFingerprintSeed
   var element = value.low
   while element < end {
     fingerprint = fingerprint &+ (try getElementFingerprint(.number(element)))

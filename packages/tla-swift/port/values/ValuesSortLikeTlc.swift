@@ -72,7 +72,7 @@ func hasLazyKeys(_ domain: Value) -> Bool {
 func compareSharedParts(_ left: Value, _ right: Value) throws {
   guard case .object(let left) = left, case .object(let right) = right else { return }
   if left.kind == .function && right.kind == .function {
-    if (left.flags & right.flags & VALUE_SELF_COMPARED) != 0 { return }
+    if (left.flags & right.flags & valueSelfCompared) != 0 { return }
     if left.asFunction.functionClass == nil {
       try compareSharedPrefix(left.asFunction.domain, right.asFunction.domain)
     }
@@ -92,7 +92,7 @@ func compareSharedPrefix(_ left: ValueArray, _ right: ValueArray) throws {
     }
     guard case .object(let partObject) = part else { continue }
     if (partObject.kind == .function || partObject.kind == .set)
-      && (partObject.flags & VALUE_SELF_COMPARED) != 0
+      && (partObject.flags & valueSelfCompared) != 0
     {
       continue
     }
@@ -156,21 +156,21 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
   guard case .object(let value) = value else { return deeper }
   let kind = value.kind
   if kind != .function && kind != .set { return deeper }
-  if (value.flags & VALUE_DEEPLY_NORMALIZED) != 0 { return deeper }
-  if depth == MAXIMUM_MARK_DEPTH {
+  if (value.flags & valueDeeplyNormalized) != 0 { return deeper }
+  if depth == maximumMarkDepth {
     let pending = deeper ?? ValueArray()
     pending.push(.object(value))
     return pending
   }
   var pending = deeper
   if kind == .set {
-    value.flags |= VALUE_NORMALIZED | VALUE_DEEPLY_NORMALIZED
+    value.flags |= valueNormalized | valueDeeplyNormalized
     let elements = value.asSet.elements
     for index in 0..<elements.length {
       let element = elements[index]
       if case .object(let elementObject) = element,
         elementObject.kind == .function || elementObject.kind == .set,
-        (elementObject.flags & VALUE_DEEPLY_NORMALIZED) == 0
+        (elementObject.flags & valueDeeplyNormalized) == 0
       {
         pending = try markNormalizedWithin(element, depth + 1, pending)
       }
@@ -178,7 +178,7 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
     return pending
   }
   try forgetWrittenOrder(value.asFunction)
-  value.flags |= VALUE_DEEPLY_NORMALIZED
+  value.flags |= valueDeeplyNormalized
   let flags = value.flags
   if value.asFunction.shape == 0 && value.asFunction.functionClass != .tuple {
     let domain = value.asFunction.domain
@@ -186,19 +186,19 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
       let key = domain[index]
       if case .object(let keyObject) = key,
         keyObject.kind == .function || keyObject.kind == .set,
-        (keyObject.flags & VALUE_DEEPLY_NORMALIZED) == 0
+        (keyObject.flags & valueDeeplyNormalized) == 0
       {
         pending = try markNormalizedWithin(key, depth + 1, pending)
       }
     }
   }
-  if (flags & VALUE_SCALAR_RANGE) != 0 { return pending }
+  if (flags & valueScalarRange) != 0 { return pending }
   let range = value.asFunction.range
   for index in 0..<range.length {
     let item = range[index]
     if case .object(let itemObject) = item,
       itemObject.kind == .function || itemObject.kind == .set,
-      (itemObject.flags & VALUE_DEEPLY_NORMALIZED) == 0
+      (itemObject.flags & valueDeeplyNormalized) == 0
     {
       pending = try markNormalizedWithin(item, depth + 1, pending)
     }
@@ -208,7 +208,7 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
 
 func markNormalized(_ value: Value) throws {
   guard case .object(let object) = value, object.kind == .function || object.kind == .set,
-    (object.flags & VALUE_DEEPLY_NORMALIZED) == 0
+    (object.flags & valueDeeplyNormalized) == 0
   else { return }
   let deeper = try markNormalizedWithin(value, 0, nil)
   var inner = deeper?.pop()

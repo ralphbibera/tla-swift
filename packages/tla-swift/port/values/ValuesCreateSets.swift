@@ -32,7 +32,7 @@ func isAscendingIntegers(_ elements: ValueArray) -> Bool {
 
 func createSet(_ elements: ValueArray) throws -> SetValue {
   if try elements.length < 2 || isStrictlySorted(elements) { return createSortedSet(elements) }
-  if elements.length > MAXIMUM_INSERTION_SORT_LENGTH && !hasTypedModelValues() {
+  if elements.length > maximumInsertionSortLength && !hasTypedModelValues() {
     let sorted = elements.slice()
     sorted.items = ContiguousArray(try ArraySort.sort(Array(sorted.items), compareValues))
     // TLC makes each element after the first a compareTo receiver, which keeps a set it converts.
@@ -180,12 +180,12 @@ func getSortedUnion(_ left: SetValue, _ right: SetValue) throws -> SetValue {
   }
   if added.length == 0 { return left }
   let union = createSortedSet(merged)
-  if left.hash != 0 && left.hash != UNFINGERPRINTABLE_HASH {
+  if left.hash != 0 && left.hash != unfingerprintableHash {
     var hash = left.hash
     var index = 0
     while index < added.length {
       let elementHash = try getValueHash(added[index])
-      if elementHash == UNFINGERPRINTABLE_HASH { break }
+      if elementHash == unfingerprintableHash { break }
       hash = hash &+ getElementContribution(elementHash)
       index += 1
     }

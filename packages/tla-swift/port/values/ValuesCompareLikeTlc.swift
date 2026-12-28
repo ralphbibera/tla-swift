@@ -76,14 +76,14 @@ private struct ScalarKind {
   let equality: String
 }
 
-private let SCALAR_KINDS: [String: ScalarKind] = [
+private let scalarKinds: [String: ScalarKind] = [
   "number": ScalarKind(name: "integer", other: "non-integer", equality: "check equality of"),
   "string": ScalarKind(name: "string", other: "non-string", equality: "check equality of"),
   "boolean": ScalarKind(name: "boolean", other: "non-boolean", equality: "compare equality of"),
 ]
 
 func describeScalarMismatch(_ left: Value, _ right: Value, _ isEquality: Bool) throws -> String {
-  let kind = SCALAR_KINDS[left.isNumber ? "number" : (left.isString ? "string" : "boolean")]!
+  let kind = scalarKinds[left.isNumber ? "number" : (left.isString ? "string" : "boolean")]!
   return
     "Attempted to \(isEquality ? kind.equality : "compare") \(kind.name) \(prettyPrint(try formatValue(left))) with \(kind.other):\n\(prettyPrint(try formatValue(right)))"
 }

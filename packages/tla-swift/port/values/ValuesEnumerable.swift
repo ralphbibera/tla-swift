@@ -163,7 +163,7 @@ func getCartesianProduct<Element>(
     setTrace.sets?.pop()
     throw TlaSetBoundError(getSetBoundMessage())
   }
-  if total > MAXIMUM_ARRAY_LENGTH { throw TlaOutOfMemoryError() }
+  if total > maximumArrayLength { throw TlaOutOfMemoryError() }
   var elements: [Element] = []
   if total == 0 { return elements }
   let lengths = lists.map(getListLength)

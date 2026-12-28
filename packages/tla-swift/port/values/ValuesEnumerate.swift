@@ -135,20 +135,20 @@ func findSortedPart(_ value: Value, _ isAnyLazy: Bool, _ isUnsortedFound: Bool) 
         if isUnsortedFound && set.elements.length > 1 && !isNormalizedSet(innerObject) {
           return true
         }
-        if isAnyLazy && (innerObject.flags & VALUE_SELF_COMPARED) != 0 { break }
+        if isAnyLazy && (innerObject.flags & valueSelfCompared) != 0 { break }
         for index in 0..<set.elements.length {
           pending.push(set.elements[index])
         }
       case .function:
         let function = innerObject.asFunction
         if isUnsortedFound && function.writtenKeys != nil { return true }
-        if isAnyLazy && (innerObject.flags & VALUE_SELF_COMPARED) != 0 { break }
+        if isAnyLazy && (innerObject.flags & valueSelfCompared) != 0 { break }
         for index in 0..<function.domain.length {
           pending.push(function.domain[index])
           pending.push(function.range[index])
         }
       case .infiniteSet:
-        if isAnyLazy && innerObject === ANY_SET { return true }
+        if isAnyLazy && innerObject === anySet { return true }
       case .modelValue, .interval:
         break
       default:

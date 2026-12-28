@@ -75,7 +75,7 @@ func isOrderless(_ value: Value) -> Bool {
   if object.kind == .modelValue && object.asModelValue.type == nil { return true }
   if object.kind == .function {
     let function = object.asFunction
-    return (function.flags & VALUE_SELF_COMPARED) != 0
+    return (function.flags & valueSelfCompared) != 0
       || (function.writtenKeys == nil
         && function.domain.every { isOrderlessKey($0) }
         && function.range.every { isOrderless($0) })
@@ -88,13 +88,13 @@ func isOrderlessKey(_ key: Value) -> Bool {
 }
 
 func hasOrderlessKeys(_ functionValue: FunctionValue) -> Bool {
-  if (functionValue.flags & VALUE_KEYS_ORDERLESS) != 0 { return true }
-  if (functionValue.flags & VALUE_UNSORTED) != 0
+  if (functionValue.flags & valueKeysOrderless) != 0 { return true }
+  if (functionValue.flags & valueUnsorted) != 0
     || !functionValue.domain.every({ isOrderless($0) })
   {
     return false
   }
-  functionValue.flags |= VALUE_KEYS_ORDERLESS
+  functionValue.flags |= valueKeysOrderless
   return true
 }
 
@@ -206,7 +206,7 @@ func combineSortedFunctions(_ left: FunctionValue, _ right: FunctionValue) throw
         let replacedRange = right.range.slice()
         replacedRange[found] = singleValue
         let replaced = createSortedFunction(nextDomain, replacedRange)
-        replaced.flags |= VALUE_KEYS_ORDERLESS
+        replaced.flags |= valueKeysOrderless
         if rightKeys === rightDomain && found == 0 { return replaced }
         let nextKeys = ValueArray(repeating: .boolean(false), count: rightLength)
         nextKeys[0] = singleKey
@@ -262,7 +262,7 @@ func combineSortedFunctions(_ left: FunctionValue, _ right: FunctionValue) throw
     return try createWrittenFunction(leftPairs + addedPairs)
   }
   let combined = createSortedFunction(merged.0, merged.1)
-  combined.flags |= VALUE_KEYS_ORDERLESS
+  combined.flags |= valueKeysOrderless
   for index in 0..<keys.length {
     if keys[index] !== combined.domain[index] {
       return setWrittenOrder(combined, keys)
@@ -294,7 +294,7 @@ func insertSortedEntry(
     insertedRange[index + 1] = range[index]
   }
   let inserted = createSortedFunction(insertedDomain, insertedRange)
-  inserted.flags |= VALUE_KEYS_ORDERLESS
+  inserted.flags |= valueKeysOrderless
   for index in 0...length {
     if (index == 0 ? key : keys[index - 1]) !== insertedDomain[index] {
       return setWrittenOrder(inserted, ValueArray([key]).concat(keys))
@@ -389,7 +389,7 @@ func sortWrittenPairsLikeTlc(_ pairs: [ValuePair]) throws -> FunctionValue {
 func createUnsortedFunction(_ domain: ValueArray, _ range: ValueArray) -> FunctionValue {
   let functionValue = createSortedFunction(domain, range)
   functionValue.writtenKeys = domain
-  functionValue.flags |= VALUE_UNSORTED
+  functionValue.flags |= valueUnsorted
   return functionValue
 }
 

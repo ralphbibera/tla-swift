@@ -10,8 +10,8 @@ func isOverriddenComparison(_ left: Value, _ right: Value) -> Bool {
 }
 
 func markSorted(_ set: SetValue) throws {
-  if (set.flags & VALUE_NORMALIZED) != 0 { return }
-  set.flags |= VALUE_NORMALIZED
+  if (set.flags & valueNormalized) != 0 { return }
+  set.flags |= valueNormalized
   if attempt == .stopping {
     if attemptSortedCount == attemptSortedSets.count {
       attemptSortedSets.append(set)
@@ -31,16 +31,16 @@ func hasUnsortedPart(_ elements: ValueArray) -> Bool {
     guard case .object(let element) = elements[index],
       element.kind == .set || element.kind == .function
     else { continue }
-    if (element.flags & SORTED_WITHIN) != 0 || isHashed(element) { continue }
+    if (element.flags & sortedWithin) != 0 || isHashed(element) { continue }
     if element.kind == .set {
-      if (element.flags & VALUE_NORMALIZED) == 0 || hasUnsortedPart(element.asSet.elements) {
+      if (element.flags & valueNormalized) == 0 || hasUnsortedPart(element.asSet.elements) {
         return true
       }
     } else {
       let element = element.asFunction
       if element.writtenKeys != nil
         || (hasCompoundKeys(element.domain) && hasUnsortedPart(element.domain))
-        || ((element.flags & VALUE_SCALAR_RANGE) == 0 && hasUnsortedPart(element.range))
+        || ((element.flags & valueScalarRange) == 0 && hasUnsortedPart(element.range))
       {
         return true
       }
@@ -71,7 +71,7 @@ func forgetAttemptSortedSets(_ sortedMark: Int) {
 func unmarkAttemptSortedSets(_ sortedMark: Int) {
   var index = sortedMark
   while index < attemptSortedCount {
-    if let set = attemptSortedSets[index] { set.flags &= ~VALUE_NORMALIZED }
+    if let set = attemptSortedSets[index] { set.flags &= ~valueNormalized }
     index += 1
   }
   forgetAttemptSortedSets(sortedMark)
@@ -161,7 +161,7 @@ func isHashed(_ value: ObjectValue) -> Bool {
     hash = value.asFunction.hash
     fingerprint = value.asFunction.fingerprint
   }
-  return fingerprint != 0 || (hash != 0 && hash != UNFINGERPRINTABLE_HASH)
+  return fingerprint != 0 || (hash != 0 && hash != unfingerprintableHash)
 }
 
 // TLC's equals and compareTo walk a value compared with itself, sorting its sets and evaluating its lazy functions; equals stops at an empty set of functions, records or tuples, and compareTo enumerates such a set.
@@ -175,14 +175,14 @@ func compareWithItself(_ value: Value, _ isEquality: Bool) throws -> Bool {
     return true
   case .sequenceSet: return try compareWithItself(object.asSequenceSet.base, false)
   case .infiniteSet:
-    if object === ANY_SET { throw try createAnyComparisonError(value) }
+    if object === anySet { throw try createAnyComparisonError(value) }
     return true
   case .lazyFunction:
     return try compareWithItself(.object(try toFiniteFunction(value)), isEquality)
   case .function:
     let function = object.asFunction
-    if (function.flags & VALUE_SELF_COMPARED) != 0 || isHashed(function) { return true }
-    if function.functionClass == .record { function.flags |= VALUE_NORMALIZED }
+    if (function.flags & valueSelfCompared) != 0 || isHashed(function) { return true }
+    if function.functionClass == .record { function.flags |= valueNormalized }
     if function.writtenKeys != nil {
       if literalSort == .building {
         throw TlaEvaluationError("The set literal holds a function in written order")
@@ -201,15 +201,15 @@ func compareWithItself(_ value: Value, _ isEquality: Bool) throws -> Bool {
       isInnerSettled = try compareWithItself(range[index], isEquality) && isInnerSettled
     }
     sets?.pop()
-    if isInnerSettled { function.flags |= VALUE_SELF_COMPARED }
+    if isInnerSettled { function.flags |= valueSelfCompared }
     return isInnerSettled
   case .set:
     let set = object.asSet
-    if (set.flags & VALUE_SELF_COMPARED) != 0 || isHashed(set) { return true }
-    if (set.flags & VALUE_NORMALIZED) == 0 && literalSort == .building {
+    if (set.flags & valueSelfCompared) != 0 || isHashed(set) { return true }
+    if (set.flags & valueNormalized) == 0 && literalSort == .building {
       throw TlaEvaluationError("The set literal holds an unsorted set")
     }
-    set.flags |= VALUE_NORMALIZED
+    set.flags |= valueNormalized
     let elements = set.elements
     let sets = setTrace.sets
     sets?.push(value)
@@ -218,7 +218,7 @@ func compareWithItself(_ value: Value, _ isEquality: Bool) throws -> Bool {
       isInnerSettled = try compareWithItself(elements[index], isEquality) && isInnerSettled
     }
     sets?.pop()
-    if isInnerSettled { set.flags |= VALUE_SELF_COMPARED }
+    if isInnerSettled { set.flags |= valueSelfCompared }
     return isInnerSettled
   default: break
   }
@@ -286,7 +286,7 @@ func getComparableSize(_ set: Value) -> Int? {
   guard case .object(let object) = set else { return nil }
   if object.kind == .set {
     let set = object.asSet
-    return set.elements.length < 2 || (set.flags & VALUE_NORMALIZED) != 0
+    return set.elements.length < 2 || (set.flags & valueNormalized) != 0
       ? set.elements.length : nil
   }
   if object.kind != .functionSet || object.asFunctionSet.domain.kind != .interval
@@ -340,8 +340,8 @@ func compareValues(_ left: Value, _ right: Value) throws -> Int {
       try checkModelValueTypes(left, right, false)
       return leftKind == .modelValue ? -1 : 1
     }
-    if leftObject === ANY_SET || rightObject === ANY_SET {
-      throw try createAnyComparisonError(leftObject === ANY_SET ? right : left)
+    if leftObject === anySet || rightObject === anySet {
+      throw try createAnyComparisonError(leftObject === anySet ? right : left)
     }
     if leftKind == .sequenceSet && rightKind == .sequenceSet {
       return try compareReceiver(leftObject.asSequenceSet.base, rightObject.asSequenceSet.base)

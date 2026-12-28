@@ -4,7 +4,7 @@ func normalizeDeeplyWithin(
   _ value: Value, _ depth: Int, _ deeper: ValueArray?, _ walked: WalkedValues
 ) throws -> ValueArray? {
   guard case .object(let object) = value else { return deeper }
-  if depth == MAXIMUM_MARK_DEPTH {
+  if depth == maximumMarkDepth {
     let pending = deeper ?? ValueArray()
     pending.push(value)
     return pending
@@ -26,18 +26,18 @@ func normalizeChildrenWithin(
   var pending = deeper
   switch value.kind {
   case .set:
-    if (value.flags & VALUE_ENUMERATED_WITHIN) != 0 { return pending }
-    value.flags |= VALUE_NORMALIZED | VALUE_ENUMERATED_WITHIN
+    if (value.flags & valueEnumeratedWithin) != 0 { return pending }
+    value.flags |= valueNormalized | valueEnumeratedWithin
     walked.values.append(value)
     let elements = value.asSet.elements
-    let isDirect = setTrace.sets == nil && depth + 1 < MAXIMUM_MARK_DEPTH
+    let isDirect = setTrace.sets == nil && depth + 1 < maximumMarkDepth
     for index in 0..<elements.length {
       let element = elements[index]
       guard case .object(let elementObject) = element, elementObject.kind != .modelValue else {
         continue
       }
       if (elementObject.kind == .function || elementObject.kind == .set)
-        && (elementObject.flags & VALUE_ENUMERATED_WITHIN) != 0
+        && (elementObject.flags & valueEnumeratedWithin) != 0
       {
         continue
       }
@@ -59,8 +59,8 @@ func normalizeChildrenWithin(
     return pending
   case .function:
     let function = value.asFunction
-    if (value.flags & VALUE_ENUMERATED_WITHIN) != 0 { return pending }
-    value.flags |= VALUE_NORMALIZED | VALUE_ENUMERATED_WITHIN
+    if (value.flags & valueEnumeratedWithin) != 0 { return pending }
+    value.flags |= valueNormalized | valueEnumeratedWithin
     walked.values.append(value)
     // TLC normalizes a function's values here, but only sorts its domain, and FcnRcdValue#sort compares its keys only when it holds two unsorted ones.
     let isKeyCompared = function.writtenKeys != nil && function.domain.length > 1
@@ -73,14 +73,14 @@ func normalizeChildrenWithin(
         if !isScalarValue(key) { try markNormalized(key) }
       }
     }
-    if (flags & VALUE_SCALAR_RANGE) != 0 { return pending }
+    if (flags & valueScalarRange) != 0 { return pending }
     let range = function.range
-    let isDirect = setTrace.sets == nil && depth + 1 < MAXIMUM_MARK_DEPTH
+    let isDirect = setTrace.sets == nil && depth + 1 < maximumMarkDepth
     for index in 0..<range.length {
       let item = range[index]
       guard case .object(let itemObject) = item, itemObject.kind != .modelValue else { continue }
       if (itemObject.kind == .function || itemObject.kind == .set)
-        && (itemObject.flags & VALUE_ENUMERATED_WITHIN) != 0
+        && (itemObject.flags & valueEnumeratedWithin) != 0
       {
         continue
       }
@@ -133,7 +133,7 @@ func normalizeChildrenWithin(
 
 func rollbackNormalized(_ walked: WalkedValues) {
   for index in 0..<walked.values.count {
-    walked.values[index].flags &= ~VALUE_ENUMERATED_WITHIN
+    walked.values[index].flags &= ~valueEnumeratedWithin
   }
 }
 
@@ -141,7 +141,7 @@ func normalizeDeeply(_ value: Value) throws {
   guard case .object(let object) = value else { return }
   if object.kind == .modelValue { return }
   if (object.kind == .function || object.kind == .set)
-    && (object.flags & VALUE_ENUMERATED_WITHIN) != 0
+    && (object.flags & valueEnumeratedWithin) != 0
   {
     return
   }

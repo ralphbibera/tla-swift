@@ -4,9 +4,9 @@ func hasTypedModelValues() -> Bool { isTypedModelValueCreated }
 
 func createModelValue(_ name: String) throws -> ModelValue {
   if let known = modelValues[name] { return known }
-  if modelValues.count == MAXIMUM_MODEL_VALUES {
+  if modelValues.count == maximumModelValues {
     throw TlaFeatureUnsupportedError(
-      "TLC supports at most \(MAXIMUM_MODEL_VALUES) model values, but model value \(name) exceeds this limit."
+      "TLC supports at most \(maximumModelValues) model values, but model value \(name) exceeds this limit."
     )
   }
   let text = TlaString.get(name)
@@ -27,7 +27,7 @@ func createSortedSet(_ elements: ValueArray) -> SetValue { SetValue(elements) }
 
 func createNormalizedSet(_ elements: ValueArray) -> SetValue {
   let set = createSortedSet(elements)
-  set.flags = VALUE_NORMALIZED
+  set.flags = valueNormalized
   return set
 }
 
@@ -143,13 +143,13 @@ func isTupleAgainstConvertedLambda(_ left: FunctionValue, _ right: Value) -> Boo
 func isCachedSet(_ value: ObjectValue) -> Bool { isLazySet(value) && value.asLazySet.isCached }
 
 func getValueFlags() -> Int {
-  (hasStreamedSet ? STREAMED_SET_MADE : 0)
-    | (isTypedModelValueCreated ? TYPED_MODEL_VALUE_MADE : 0)
+  (hasStreamedSet ? streamedSetMade : 0)
+    | (isTypedModelValueCreated ? typedModelValueMade : 0)
 }
 
 func raiseValueFlags(_ flags: Int) {
-  hasStreamedSet = hasStreamedSet || (flags & STREAMED_SET_MADE) != 0
-  isTypedModelValueCreated = isTypedModelValueCreated || (flags & TYPED_MODEL_VALUE_MADE) != 0
+  hasStreamedSet = hasStreamedSet || (flags & streamedSetMade) != 0
+  isTypedModelValueCreated = isTypedModelValueCreated || (flags & typedModelValueMade) != 0
 }
 
 func getModelValueCount() -> Int { modelValues.count }
@@ -188,7 +188,7 @@ func isDeeplyNormalizedSet(_ value: Value) -> Bool {
 // TLC's convertAndCache deep-normalizes the set it keeps, which sorts the functions and records inside it in place.
 func normalizeCachedSet(_ value: Value) throws {
   if isDeeplyNormalizedSet(value), let enumerated = value.object!.asLazySet.enumerated,
-    (enumerated.flags & VALUE_ENUMERATED_WITHIN) == 0
+    (enumerated.flags & valueEnumeratedWithin) == 0
   {
     try normalizeDeeply(.object(enumerated))
   }
