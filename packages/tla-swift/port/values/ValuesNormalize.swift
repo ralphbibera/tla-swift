@@ -203,7 +203,8 @@ func isUnenumeratedSet(_ value: Value) -> Bool {
 // TLC's SetEnumValue#equals enumerates the right side before it sorts a set literal on the left.
 func isFailingLikeTlc(_ left: Value, _ right: Value) -> Bool {
   guard case .object(let leftObject) = left else { return false }
-  return (leftObject.kind == .function && isTupleAgainstConvertedLambda(leftObject.asFunction, right))
+  return
+    (leftObject.kind == .function && isTupleAgainstConvertedLambda(leftObject.asFunction, right))
     || (isSetValue(left) && !isModelValue(right)
       && (isComparedByClass(leftObject, right)
         || (isSetValue(right)

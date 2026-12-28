@@ -93,11 +93,13 @@ func getComparisonVerb(_ isEquality: Bool) -> String {
 }
 
 // Deviation from TLC: a string precedence bug in MethodValue#compareTo and #equals leaves only the other value in the message.
-func describeOperatorComparison(_ isEquality: Bool, _ left: Value, _ right: Value) throws -> String {
+func describeOperatorComparison(_ isEquality: Bool, _ left: Value, _ right: Value) throws -> String
+{
   "Attempted to \(getComparisonVerb(isEquality)) operator \(prettyPrint(try formatValue(left))) with value:\n\(prettyPrint(try formatValue(right)))"
 }
 
-func describeFunctionComparison(_ isEquality: Bool, _ left: Value, _ right: Value) throws -> String {
+func describeFunctionComparison(_ isEquality: Bool, _ left: Value, _ right: Value) throws -> String
+{
   "Attempted to \(getComparisonVerb(isEquality)) the function \(prettyPrint(try formatValue(left))) with the value:\n\(prettyPrint(try formatValue(right)))"
 }
 
@@ -113,9 +115,10 @@ func describeSetComparison(_ isEquality: Bool, _ left: Value, _ right: Value) th
   "Attempted to \(getComparisonVerb(isEquality)) the set \(prettyPrint(try formatValue(left))) with the value:\n\(prettyPrint(try formatValue(right)))"
 }
 
-func compareTlcFunctions(_ functionValue: TlcFunction, _ left: Value, _ right: Value,
-  _ isEquality: Bool) throws -> Int
-{
+func compareTlcFunctions(
+  _ functionValue: TlcFunction, _ left: Value, _ right: Value,
+  _ isEquality: Bool
+) throws -> Int {
   guard let other = try toTlcFunction(right) else {
     if isModelValue(right) {
       return try compareModelValueWith(right.object!.asModelValue, left, isEquality)
@@ -186,7 +189,9 @@ func compareFunctionLikeTlc(_ left: ObjectValue, _ right: Value, _ isEquality: B
       if isModelValue(right) {
         return try compareModelValueWith(right.object!.asModelValue, .object(left), isEquality)
       }
-      throw try createAttemptError { try describeRecordComparison(isEquality, .object(left), right) }
+      throw try createAttemptError {
+        try describeRecordComparison(isEquality, .object(left), right)
+      }
     }
     try forgetOwnWrittenOrder(.object(left))
     let domainDifference = functionValue.domain.length - record.domain.length

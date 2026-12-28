@@ -2,7 +2,8 @@
 
 enum ValueKind: UInt8 {
   case modelValue, set, mixedSet, function, interval, infiniteSet, subset, kSubset, functionSet
-  case recordSet, productSet, sequenceSet, setOperation, filteredSet, union, lazyFunction, `operator`
+  case recordSet, productSet, sequenceSet, setOperation, filteredSet, union, lazyFunction,
+    `operator`
 
   /// The name of the kind in tla-ts, such as "SetOperation".
   var name: String {
@@ -60,7 +61,8 @@ enum Value {
   /// Whether `typeof left === typeof right`.
   @inline(__always) func hasSameType(as other: Value) -> Bool {
     switch (self, other) {
-    case (.object, .object), (.number, .number), (.string, .string), (.boolean, .boolean): return true
+    case (.object, .object), (.number, .number), (.string, .string), (.boolean, .boolean):
+      return true
     default: return false
     }
   }
@@ -80,11 +82,19 @@ class ObjectValue {
   }
 
   // Each cast is what TypeScript infers after a check of `kind`.
-  @inline(__always) final var asModelValue: ModelValue { cast(ModelValue.self, kind == .modelValue) }
+  @inline(__always) final var asModelValue: ModelValue {
+    cast(ModelValue.self, kind == .modelValue)
+  }
   @inline(__always) final var asSet: SetValue { cast(SetValue.self, kind == .set) }
-  @inline(__always) final var asMixedSet: MixedSetValue { cast(MixedSetValue.self, kind == .mixedSet) }
-  @inline(__always) final var asFunction: FunctionValue { cast(FunctionValue.self, kind == .function) }
-  @inline(__always) final var asInterval: IntervalValue { cast(IntervalValue.self, kind == .interval) }
+  @inline(__always) final var asMixedSet: MixedSetValue {
+    cast(MixedSetValue.self, kind == .mixedSet)
+  }
+  @inline(__always) final var asFunction: FunctionValue {
+    cast(FunctionValue.self, kind == .function)
+  }
+  @inline(__always) final var asInterval: IntervalValue {
+    cast(IntervalValue.self, kind == .interval)
+  }
   @inline(__always) final var asInfiniteSet: InfiniteSetValue {
     cast(InfiniteSetValue.self, kind == .infiniteSet)
   }
@@ -227,7 +237,12 @@ final class IntervalValue: ObjectValue {
   }
 }
 
-enum InfiniteSetName: String { case nat = "Nat", int = "Int", string = "STRING", any = "Any" }
+enum InfiniteSetName: String {
+  case nat = "Nat"
+  case int = "Int"
+  case string = "STRING"
+  case any = "Any"
+}
 
 final class InfiniteSetValue: ObjectValue {
   let name: InfiniteSetName
@@ -344,7 +359,11 @@ final class SequenceSetValue: ConvertibleSetValue {
   }
 }
 
-enum SetOperator: String { case cup = "\\cup", cap = "\\cap", minus = "\\" }
+enum SetOperator: String {
+  case cup = "\\cup"
+  case cap = "\\cap"
+  case minus = "\\"
+}
 
 final class SetOperationValue: ConvertibleSetValue {
   let `operator`: SetOperator
@@ -352,7 +371,8 @@ final class SetOperationValue: ConvertibleSetValue {
   let right: Value
   let hasFilter: Bool
 
-  init(_ operator: SetOperator, _ left: Value, _ right: Value, _ hasFilter: Bool, _ cost: SetCost?) {
+  init(_ operator: SetOperator, _ left: Value, _ right: Value, _ hasFilter: Bool, _ cost: SetCost?)
+  {
     self.operator = `operator`
     self.left = left
     self.right = right
@@ -523,15 +543,15 @@ final class ChargeTable {
   }
   var isMember: MemberTest
   /// (set, convert(value, isSortedRead), isSortedRead, isCached)
-  var convertCharged:
-    (ConvertibleSetValue, SetConverter, Bool, Bool) throws -> SetValue
+  var convertCharged: (ConvertibleSetValue, SetConverter, Bool, Bool) throws -> SetValue
   var chargeIsEmpty: (Value) throws -> Void
   var isFinite: (Value) throws -> Bool
   var hasHashedSet = false
 
   init(
     isMember: @escaping MemberTest,
-    convertCharged: @escaping (ConvertibleSetValue, SetConverter, Bool, Bool)
+    convertCharged:
+      @escaping (ConvertibleSetValue, SetConverter, Bool, Bool)
       throws -> SetValue,
     chargeIsEmpty: @escaping (Value) throws -> Void, isFinite: @escaping (Value) throws -> Bool
   ) {
@@ -571,7 +591,9 @@ enum ElementList {
   case subsets(LazySubsets)
 }
 
-enum StreamKind { case list, interval, subsets, filter, product, concatenated, selected, unioned, cup }
+enum StreamKind {
+  case list, interval, subsets, filter, product, concatenated, selected, unioned, cup
+}
 
 /// OpenedStream: ElementStream | CupStream. Only a CupStream has the kind `.cup`.
 class ElementStream {
@@ -704,7 +726,8 @@ final class CupStream: ElementStream {
 typealias FilterPredicate = (FilteredSetValue) -> Bool
 
 enum ChargedStreamKind {
-  case plain, chargedLeaf, chargedProduct, chargedUnion, chargedSelected, chargedFilter, chargedUnioned
+  case plain, chargedLeaf, chargedProduct, chargedUnion, chargedSelected, chargedFilter,
+    chargedUnioned
 }
 
 class ChargedStream {

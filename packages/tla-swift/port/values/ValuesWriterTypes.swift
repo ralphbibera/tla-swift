@@ -47,7 +47,8 @@ enum CopyPart {
   case value(Value, isWrittenOrderKept: Bool, isCopied: Bool)
   /// A SetValue or a MixedSetValue.
   case setEnd(ObjectValue, isCopied: Bool)
-  case functionEnd(FunctionValue, lazy: LazyFunctionValue?, isWrittenOrderKept: Bool, isCopied: Bool)
+  case functionEnd(
+    FunctionValue, lazy: LazyFunctionValue?, isWrittenOrderKept: Bool, isCopied: Bool)
 }
 
 final class ValueCopier {

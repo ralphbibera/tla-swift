@@ -138,7 +138,8 @@ func searchLikeTlc(_ element: Value, _ sorted: ValueArray) throws -> (index: Int
 }
 
 func isElementOfLikeTlc(_ element: Value, _ elements: ValueArray) throws -> Bool {
-  try elements.some { member in try callTracedMethod(member) { try equalsLikeTlc(member, element) } }
+  try elements.some { member in try callTracedMethod(member) { try equalsLikeTlc(member, element) }
+  }
 }
 
 func getWrittenElements(_ set: ObjectValue) -> ValueArray {
@@ -168,7 +169,7 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
     for index in 0..<elements.length {
       let element = elements[index]
       if case .object(let elementObject) = element,
-        (elementObject.kind == .function || elementObject.kind == .set),
+        elementObject.kind == .function || elementObject.kind == .set,
         (elementObject.flags & VALUE_DEEPLY_NORMALIZED) == 0
       {
         pending = try markNormalizedWithin(element, depth + 1, pending)
@@ -184,7 +185,7 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
     for index in 0..<domain.length {
       let key = domain[index]
       if case .object(let keyObject) = key,
-        (keyObject.kind == .function || keyObject.kind == .set),
+        keyObject.kind == .function || keyObject.kind == .set,
         (keyObject.flags & VALUE_DEEPLY_NORMALIZED) == 0
       {
         pending = try markNormalizedWithin(key, depth + 1, pending)
@@ -196,7 +197,7 @@ func markNormalizedWithin(_ value: Value, _ depth: Int, _ deeper: ValueArray?) t
   for index in 0..<range.length {
     let item = range[index]
     if case .object(let itemObject) = item,
-      (itemObject.kind == .function || itemObject.kind == .set),
+      itemObject.kind == .function || itemObject.kind == .set,
       (itemObject.flags & VALUE_DEEPLY_NORMALIZED) == 0
     {
       pending = try markNormalizedWithin(item, depth + 1, pending)

@@ -113,7 +113,8 @@ func createRecord(_ fields: [(TlaString, Value)]) throws -> FunctionValue {
   try setFunctionClass(createFunction(fields.map { (.string($0.0), $0.1) }), .record)
 }
 
-func createSortedRecord(_ names: ValueArray, _ range: ValueArray, _ shape: Int = 0) -> FunctionValue {
+func createSortedRecord(_ names: ValueArray, _ range: ValueArray, _ shape: Int = 0) -> FunctionValue
+{
   let record = setFunctionClass(createSortedFunction(names, range), .record)
   record.shape = shape
   return record
