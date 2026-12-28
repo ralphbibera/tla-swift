@@ -23,6 +23,8 @@ struct ArraySort<Element> {
 
   private mutating func sort() throws {
     if work.count < 2 { return }
+    // V8 14 only inserts up to this length. V8 13 counted a run first.
+    if work.count <= 7 { return try insertBinary(0, 0, work.count) }
     var low = 0
     var remaining = work.count
     var minimumRun = remaining

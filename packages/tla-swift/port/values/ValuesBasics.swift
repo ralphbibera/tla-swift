@@ -42,6 +42,11 @@ func addBoundedElement(_ elements: ValueArray, _ element: Value) throws {
   elements.push(element)
 }
 
+func addBoundedElement<Element>(_ elements: inout [Element], _ element: Element) throws {
+  if elements.count == getMaximumSetSize() { throw TlaSetBoundError(getSetBoundMessage()) }
+  elements.append(element)
+}
+
 func isBeyondSetBound(_ value: Value) -> Bool {
   guard case .object(let value) = value, value.kind == .interval else { return false }
   return value.asInterval.high - value.asInterval.low >= getMaximumSetSize()
