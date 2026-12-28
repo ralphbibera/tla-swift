@@ -1,0 +1,23 @@
+/// A JavaScript WeakMap: an entry ends with its key.
+final class WeakMap<Key: AnyObject, Item> {
+  private struct Entry {
+    weak var key: Key?
+    var item: Item
+  }
+  private var entries: [ObjectIdentifier: Entry] = [:]
+  private var limit = 1024
+
+  func get(_ key: Key) -> Item? {
+    guard let entry = entries[ObjectIdentifier(key)], entry.key === key else { return nil }
+    return entry.item
+  }
+
+  func has(_ key: Key) -> Bool { get(key) != nil }
+
+  func set(_ key: Key, _ item: Item) {
+    entries[ObjectIdentifier(key)] = Entry(key: key, item: item)
+    guard entries.count > limit else { return }
+    entries = entries.filter { $0.value.key != nil }
+    limit = Swift.max(1024, entries.count * 2)
+  }
+}
