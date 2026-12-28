@@ -1061,29 +1061,17 @@ extension Value {
           "Attempted to enumerate the nonenumerable set:\nUNION(\(try set.base.checkedPrinted()))")
       }
       var isFirst = true
-      var collected: [Value] = []
-      do {
-        try set.base.forEachElement { member in
-          guard member.isEnumerable else {
-            throw EvaluationError(
-              isFirst
-                ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
-                : "Attempted to enumerate the nonenumerable set:\n\(try member.checkedPrinted())\nwhen enumerating:\nUNION(\(try set.base.checkedPrinted()))"
-            )
-          }
-          isFirst = false
-          return try member.forEachElement { element in
-            collected.append(element)
-            return true
-          }
+      return try set.base.forEachElement { member in
+        guard member.isEnumerable else {
+          throw EvaluationError(
+            isFirst
+              ? "Attempted to enumerate UNION(s), but some element of s is nonenumerable."
+              : "Attempted to enumerate the nonenumerable set:\n\(try member.checkedPrinted())\nwhen enumerating:\nUNION(\(try set.base.checkedPrinted()))"
+          )
         }
-      } catch let error as EvaluationError where !error.isFingerprint {
-        throw error.fingerprinted()
+        isFirst = false
+        return try member.forEachElement(body)
       }
-      let merged = EnumeratedSet(try EnumeratedSet.sort(collected), isNormalized: true)
-      set.cache = merged
-      for element in merged.elements where try !body(element) { return false }
-      return true
     default: return true
     }
   }

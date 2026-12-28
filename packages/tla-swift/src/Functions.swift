@@ -418,7 +418,12 @@ final class LambdaFunction {
         isIntervalDomain = false
       }
       if isIntervalDomain, case .integer = argument {
-      } else if isIntervalDomain {
+      } else if isIntervalDomain, case .string = argument {
+        guard isStrict else { return nil }
+        throw EvaluationError(
+          "Attempted to apply function with integer domain to the non-integer argument \(argument.printed)"
+        )
+      } else if isIntervalDomain, case .model = argument {
         guard isStrict else { return nil }
         throw EvaluationError(
           "Attempted to apply function with integer domain to the non-integer argument \(argument.printed)"
