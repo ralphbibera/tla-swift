@@ -1534,8 +1534,7 @@ final class Checker {
         reason = retraced.message
       } catch {}
       if specification.view == nil {
-        reportFingerprintTrace(
-          reason, sources: (underlying as? EvaluationError)?.fingerprintSources ?? [])
+        reportTrace(firstOnly: true)
       } else {
         var previous: Location?
         var lines: [String] = []

@@ -1561,7 +1561,8 @@ final class Evaluator {
         }()
         let isIntegerRightOperand =
           if case .integer = right { true } else { false }
-        if !isIntegerRightOperand,
+        let hasBigUnion = expression.arguments.first?.operation == .bigUnion
+        if !isIntegerRightOperand, (!error.isOverriddenCompare || hasBigUnion),
           left.isEnumerable || right.isEnumerable || leftIsTupleOrRecord,
           error.message.hasPrefix("Attempted to compare")
             || error.message.hasPrefix("Attempted to check equality")
