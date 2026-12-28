@@ -516,6 +516,10 @@ final class ChargeTable {
   let values = WeakMap<ObjectValue, Int>()
   var secondary: [Int] = []
   var costModels: [ValueCostModel] = []
+  /// `costModels[node]`, which is undefined past the end of the array.
+  func getCostModel(_ node: Int) -> ValueCostModel? {
+    node < costModels.count ? costModels[node] : nil
+  }
   var isMember: MemberTest
   /// (set, convert(value, isSortedRead), isSortedRead, isCached)
   var convertCharged:
