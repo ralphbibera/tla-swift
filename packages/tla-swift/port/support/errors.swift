@@ -1,0 +1,258 @@
+/// tla-ts src/errors.ts, without the errors of the JavaScript front end.
+
+private func getUnexpectedThrowable(_ throwableClass: String) -> String {
+  "TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a \(throwableClass)\n"
+}
+
+func getUnexpectedException(_ exceptionClass: String) -> String {
+  "\(getUnexpectedThrowable(exceptionClass)): "
+}
+
+let UNEXPECTED_STACK_OVERFLOW =
+  "\(getUnexpectedThrowable("java.lang.StackOverflowError"))java.lang.StackOverflowError"
+let UNEXPECTED_EXCEPTION = getUnexpectedException("java.lang.RuntimeException")
+let UNEXPECTED_EVAL_EXCEPTION = getUnexpectedException("tlc2.tool.EvalException")
+let WRONG_INVOCATION_EXCEPTION = getUnexpectedException("util.WrongInvocationException")
+let FILE_NOT_FOUND_EXCEPTION = getUnexpectedException("java.io.FileNotFoundException")
+
+/// JavaScript throws a RangeError when its stack is full. checkStack throws this instead.
+final class EngineStackOverflow: Error {}
+
+func isStackOverflow(_ error: any Error) -> Bool { error is EngineStackOverflow }
+
+class TlaError: Error, @unchecked Sendable {
+  private var text: String?
+  private var describe: (() throws -> String)?
+  final let cause: (any Error)?
+  final var assignedExitCode: Int?
+
+  init(_ message: String, cause: (any Error)? = nil) {
+    text = message
+    self.cause = cause
+  }
+
+  fileprivate init(describe: @escaping () throws -> String, cause: (any Error)?) {
+    self.describe = describe
+    self.cause = cause
+  }
+
+  /// A deferred message is formatted once, when it is first read, and formatting can fail.
+  final var message: String {
+    get throws {
+      if let text { return text }
+      let text = try describe?() ?? ""
+      self.text = text
+      describe = nil
+      return text
+    }
+  }
+}
+
+class TlaEvaluationError: TlaError, @unchecked Sendable {
+  final var unsortedSet: ObjectValue?
+
+  override init(_ message: String, cause: (any Error)? = nil) { super.init(message, cause: cause) }
+
+  init(deferred describe: @escaping () throws -> String, cause: (any Error)? = nil) {
+    super.init(describe: describe, cause: cause)
+  }
+
+  final func formatMessage() throws { _ = try message }
+}
+
+final class TlaConfigError: TlaError, @unchecked Sendable {}
+
+final class TlaStoppedAttemptError: TlaError, @unchecked Sendable {
+  init() { super.init("") }
+}
+
+final class TlaOutOfMemoryError: TlaError, @unchecked Sendable {
+  init(_ message: String = "Java heap space") { super.init(message) }
+}
+
+func isVirtualMachineError(_ error: any Error) -> Bool {
+  isStackOverflow(error) || error is TlaOutOfMemoryError
+}
+
+let STACK_OVERFLOW_MESSAGE =
+  "This was a Java StackOverflowError. It was probably the result\nof an incorrect recursive function definition that caused TLC to enter\nan infinite loop when trying to compute the function or its application\nto an element in its putative domain."
+
+final class TlaStackOverflowError: TlaEvaluationError, @unchecked Sendable {
+  init() { super.init(STACK_OVERFLOW_MESSAGE) }
+}
+
+func createStackOverflowError() -> TlaStackOverflowError {
+  setExitCode(TlaStackOverflowError(), ExitStatus.error)
+}
+
+func createUnexpectedError(_ message: String) -> TlaEvaluationError {
+  setExitCode(TlaEvaluationError("\(UNEXPECTED_EXCEPTION)\(message)"), ExitStatus.error)
+}
+
+final class TlaSequenceLimitError: TlaError, @unchecked Sendable {
+  init(_ length: Int, _ most: Int) {
+    super.init("tla-swift can't hold a sequence of \(length) elements, which holds at most \(most)")
+  }
+}
+
+final class TlaStoreLimitError: TlaError, @unchecked Sendable {
+  init(_ limit: Int, _ states: Int) {
+    super.init(
+      "tla-swift can't check this program within \(limit) stored values: its search passed them at \(states) distinct states"
+    )
+  }
+}
+
+final class TlaDumpLimitError: TlaError, @unchecked Sendable {
+  let states: Int
+  init(_ limit: Int, _ states: Int) {
+    self.states = states
+    super.init(
+      "tla-swift can't dump a state graph within \(limit) characters: its dump passed them at \(states) states"
+    )
+  }
+}
+
+final class TlaDumpSizeError: TlaError, @unchecked Sendable {
+  init(_ limit: Int) { super.init("tla-swift can't write a dump longer than \(limit) bytes") }
+}
+
+class TlaUncodedError: TlaEvaluationError, @unchecked Sendable {}
+
+final class TlaHeadedError: TlaEvaluationError, @unchecked Sendable {
+  let messageCode: Int
+  let headline: String
+  let inner: TlaEvaluationError
+
+  init(_ messageCode: Int, _ headline: String, _ inner: TlaEvaluationError) throws {
+    self.messageCode = messageCode
+    self.headline = headline
+    self.inner = inner
+    super.init("\(headline)\n\(try inner.message)", cause: inner)
+  }
+}
+
+final class TlaBoundValueError: TlaEvaluationError, @unchecked Sendable {}
+
+final class TlaIncompleteSuccessorError: TlaEvaluationError, @unchecked Sendable {
+  let state: [Value?]
+  let action: String?
+  let variables: [String]
+
+  init(_ message: String, _ state: [Value?], _ action: String?, _ variables: [String]) {
+    self.state = state
+    self.action = action
+    self.variables = variables
+    super.init(message)
+  }
+}
+
+final class TlaUnassignedError: TlaEvaluationError, @unchecked Sendable {
+  let variable: String
+
+  init(_ message: String, _ variable: String) {
+    self.variable = variable
+    super.init(message)
+  }
+}
+
+class TlaModuleError: TlaEvaluationError, @unchecked Sendable {
+  final let exitCode: Int
+
+  init(_ message: String, _ exitCode: Int = ExitStatus.error) {
+    self.exitCode = exitCode
+    super.init(message)
+  }
+
+  init(deferred describe: @escaping () throws -> String, _ exitCode: Int = ExitStatus.error) {
+    self.exitCode = exitCode
+    super.init(deferred: describe)
+  }
+}
+
+final class TlaNullPointerError: TlaEvaluationError, @unchecked Sendable {}
+
+final class TlaAssertionError: TlaModuleError, @unchecked Sendable {
+  let isStringMessage: Bool
+
+  init(_ message: String, _ isStringMessage: Bool) {
+    self.isStringMessage = isStringMessage
+    super.init(message, ExitStatus.assertViolation)
+  }
+}
+
+final class TlaFeatureUnsupportedError: TlaEvaluationError, @unchecked Sendable {
+  init(_ message: String) {
+    super.init(message)
+    setExitCode(self, ExitStatus.error)
+  }
+}
+
+final class TlaEndOfInputError: TlaUncodedError, @unchecked Sendable {
+  init() {
+    super.init(
+      "PickSuccessor reached the end of standard input without an answer whether to extend the behavior."
+    )
+  }
+}
+
+final class TlaCorruptTraceError: TlaUncodedError, @unchecked Sendable {}
+
+final class TlaMissingCheckpointError: TlaEvaluationError, @unchecked Sendable {
+  init(_ directory: String) {
+    super.init("The directory \(directory) holds no checkpoint to recover from.")
+    setExitCode(self, ExitStatus.error)
+  }
+}
+
+final class TlaAliasFormatError: TlaEvaluationError, @unchecked Sendable {}
+
+func isTraceStateFailure(_ error: any Error) -> Bool {
+  error is TlaEvaluationError && !(error is TlaAliasFormatError)
+}
+
+func getTracePrintFailure(_ error: any Error) throws -> String {
+  // Deviation from TLC: it reports an overflow while it prints a trace as "TLC threw an unexpected exception" with a Java stack trace.
+  if isStackOverflow(error) { return STACK_OVERFLOW_MESSAGE }
+  guard let error = error as? TlaAliasFormatError else { throw error }
+  return try error.message
+}
+
+final class TlaSetBoundError: TlaEvaluationError, @unchecked Sendable {}
+
+final class TlaFileError: TlaEvaluationError, @unchecked Sendable {
+  let path: String
+  let code: String
+  let reason: String
+
+  init(_ path: String, _ code: String, _ reason: String) {
+    self.path = path
+    self.code = code
+    self.reason = reason
+    super.init("\(path) (\(reason))")
+  }
+}
+
+let TOO_MANY_STATES_MESSAGE = "Too many possible next states for the last state in the trace."
+
+final class TlaTooManyStatesError: TlaEvaluationError, @unchecked Sendable {
+  init() { super.init(TOO_MANY_STATES_MESSAGE) }
+}
+
+final class TlaWarningAsError: TlaEvaluationError, @unchecked Sendable {
+  let code: Int
+
+  init(_ code: Int, _ message: String) {
+    self.code = code
+    super.init(message)
+  }
+}
+
+final class TlaIllegalStateError: TlaEvaluationError, @unchecked Sendable {
+  let state: [Value?]
+
+  init(_ state: [Value?]) {
+    self.state = state
+    super.init("current state is not a legal state")
+  }
+}
