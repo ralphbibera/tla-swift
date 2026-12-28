@@ -125,6 +125,10 @@ class ObjectValue {
   @inline(__always) final var asOperator: OperatorValue {
     cast(OperatorValue.self, kind == .operator)
   }
+  /// `value.elements` of SetValue | MixedSetValue.
+  @inline(__always) final var listedElements: ValueArray {
+    kind == .set ? asSet.elements : asMixedSet.elements
+  }
   /// `value as ConvertibleSetValue`: every kind that isLazySet accepts.
   @inline(__always) final var asLazySet: ConvertibleSetValue {
     cast(ConvertibleSetValue.self, isLazySet(self))

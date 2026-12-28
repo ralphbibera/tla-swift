@@ -196,7 +196,7 @@ func isChargedUnion(_ charges: ChargeTable, _ value: UnionValue) -> Bool {
   if isKeptLikeTlc(value) { return false }
   if !isCostedSet(charges, .object(value)) || !isTlcEnumerable(value.base) { return false }
   if !isEnumeratedSet(value.base) { return isChargedPart(charges, value.base) }
-  let sets = value.base.object!.asSet.elements
+  let sets = value.base.object!.listedElements
   for index in 0..<sets.length {
     if !isTlcEnumerable(sets[index]) { return true }
     if !isChargedPart(charges, sets[index]) { return false }

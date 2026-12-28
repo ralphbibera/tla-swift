@@ -16,7 +16,7 @@ func isPredicated(_ value: Value, _ matches: FilterPredicate? = nil) throws -> B
     let base = set.base
     return try !set.isCached
       && (isEnumeratedSet(base)
-        ? hasPredicatedSet(base.object!.asSet.elements, matches)
+        ? hasPredicatedSet(base.object!.listedElements, matches)
         : isPredicated(base, matches))
   case .functionSet, .recordSet, .productSet:
     return try isPredicatedProduct(unsafeDowncast(object, to: CartesianProduct.self), matches)

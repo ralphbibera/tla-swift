@@ -145,7 +145,7 @@ func copyValue(
   if case .object(let object) = value {
     switch object.kind {
     case .set, .mixedSet:
-      let elements = object.kind == .set ? object.asSet.elements : object.asMixedSet.elements
+      let elements = object.listedElements
       try copyItems(copier, elements, isWrittenOrderKept, false)
       return try endSetCopy(copier, object, isCopied)
     case .function:
