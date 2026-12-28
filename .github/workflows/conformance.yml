@@ -3,7 +3,6 @@ name: Conformance
 on:
   push:
     branches: [main]
-    paths-ignore: ["**/*.md", "packages/website/**"]
   workflow_dispatch:
 
 permissions:

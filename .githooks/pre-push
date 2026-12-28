@@ -1,2 +1,3 @@
 #!/bin/sh
-exec sh "$(dirname "$0")/../scripts/check-push.sh"
+bin=.build/debug/scripts; for src in Package.swift scripts/src scripts/src/*.swift; do if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then nice -n 10 swift build -j 2 --product scripts </dev/null || exit 1; break; fi; done
+exec "$bin" check-commits --pre-push
