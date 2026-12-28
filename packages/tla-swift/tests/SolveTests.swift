@@ -55,6 +55,13 @@ final class SolveTests: XCTestCase {
     XCTAssertNil(decision.failure)
   }
 
+  func testWritingToStoppedCommandKeepsProcessAlive() throws {
+    let pipe = Pipe()
+    try pipe.fileHandleForReading.close()
+    writeInput(pipe.fileHandleForWriting, "(check-sat)\n")
+    writeInput(pipe.fileHandleForWriting, "(check-sat)\n")
+  }
+
   func testDescribeFailure() {
     let withError = ProcessResult(
       output: "", errorOutput: "  boom details\nsecond", ending: .complete,

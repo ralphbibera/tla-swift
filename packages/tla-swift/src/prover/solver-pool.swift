@@ -89,8 +89,7 @@ private func askSession(
       waiter.resolve()
     }
     if let stdin = child.stdin {
-      let text = "\(script)\n(echo \"\(marker)\")\n(reset)\n"
-      try? stdin.write(contentsOf: Data(text.utf8))
+      writeInput(stdin, "\(script)\n(echo \"\(marker)\")\n(reset)\n")
     }
     await waiter.wait()
   }

@@ -383,6 +383,31 @@ func startCommand(_ command: ProcessCommand, stdin mode: ProcessStdin) throws ->
   return child
 }
 
+/// Writes text to a command's input and drops the error of a command that stopped before it read all its input,
+/// as the empty `error` listener in tla-ts's `startCommand` does. Node also keeps SIGPIPE from ending the process.
+func writeInput(_ stdin: FileHandle, _ text: String) {
+  #if canImport(Darwin)
+  _ = fcntl(stdin.fileDescriptor, F_SETNOSIGPIPE, 1)
+  try? stdin.write(contentsOf: Data(text.utf8))
+  #else
+  // The signal goes to the thread that writes, so other threads and later children keep their own setting.
+  var pipeSignal = sigset_t()
+  var previousMask = sigset_t()
+  sigemptyset(&pipeSignal)
+  sigaddset(&pipeSignal, SIGPIPE)
+  pthread_sigmask(SIG_BLOCK, &pipeSignal, &previousMask)
+  try? stdin.write(contentsOf: Data(text.utf8))
+  var pending = sigset_t()
+  sigemptyset(&pending)
+  sigpending(&pending)
+  if sigismember(&pending, SIGPIPE) == 1 {
+    var received: Int32 = 0
+    sigwait(&pipeSignal, &received)
+  }
+  pthread_sigmask(SIG_SETMASK, &previousMask, nil)
+  #endif
+}
+
 private func signalName(_ code: Int32) -> String {
   switch code {
   case 1: return "SIGHUP"
