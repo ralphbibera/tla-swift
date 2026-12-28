@@ -2530,7 +2530,7 @@ final class TypedTier {
       assumption.isAxiom
         || (try? specification.evaluator.evaluateBoolean(
           assumption.expression, nil, nil, nil) { _ in EvaluationError("expected boolean") })
-          != nil
+          == true
     }
     guard temporalsAreFairness, assumptionsHold else { return nil }
     let variables = specification.module.variables
