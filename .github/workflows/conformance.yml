@@ -95,7 +95,7 @@ jobs:
         run: |
           set +e
           ulimit -v $((3500 * 1024))
-          "$RUNNER_TEMP/bin/conformance" --tla "$RUNNER_TEMP/bin/tla" --jobs 4 --reuse-workers --shard "$SHARD" "$TLC_ROOT" > "$RUNNER_TEMP/result-${{ matrix.id }}.log" 2>&1
+          "$RUNNER_TEMP/bin/conformance" --tla "$RUNNER_TEMP/bin/tla" --jobs 4 --shard "$SHARD" "$TLC_ROOT" > "$RUNNER_TEMP/result-${{ matrix.id }}.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/result-${{ matrix.id }}.log"
           if [ "$status" -le 1 ] && grep -Eq '^[0-9]+ passed, [0-9]+ failed$' "$RUNNER_TEMP/result-${{ matrix.id }}.log"; then
