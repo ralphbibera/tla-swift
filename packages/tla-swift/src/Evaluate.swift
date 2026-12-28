@@ -1514,10 +1514,7 @@ final class Evaluator {
             "Attempted to apply the operator ~ to a non-boolean\n(\($0.kindDescription))\n\(location)"
           )
         })
-    case .powerset:
-      let powerset = Powerset(try value(0))
-      powerset.source = location
-      return .powerset(powerset)
+    case .powerset: return .powerset(Powerset(try value(0)))
     case .bigUnion:
       let base = try value(0)
       if !control.contains(.keepsLazy), case .set(let set) = base {

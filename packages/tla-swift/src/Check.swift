@@ -1473,11 +1473,12 @@ final class Checker {
       reportSummary()
       return Code.nestedExpression
     }
-    if let evaluation = error as? EvaluationError, evaluation.isFingerprint,
-      !evaluation.isFromModule, !evaluation.fingerprintSources.isEmpty
-    {
-      if let state = failedInitialState {
+    if let evaluation = error as? EvaluationError, evaluation.isFingerprint {
+      if let state = failedInitialState, !evaluation.isFromModule {
         reporter.error(Code.initialState, [Self.describe(evaluation), describe(state)])
+      } else if evaluation.isFromModule {
+        reporter.error(Code.general)
+        reporter.report(evaluation.code, .none, evaluation.parameters ?? [])
       } else {
         reporter.error(Code.general, [Self.describe(evaluation)])
       }
@@ -1549,8 +1550,7 @@ final class Checker {
         reason = retraced.message
       } catch {}
       if specification.view == nil {
-        reportFingerprintTrace(
-          reason, sources: (underlying as? EvaluationError)?.fingerprintSources ?? [])
+        reportTrace(firstOnly: true)
       } else {
         var previous: Location?
         var lines: [String] = []
