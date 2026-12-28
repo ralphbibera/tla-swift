@@ -654,7 +654,6 @@ final class Checker {
             outDegrees[seen.count - seenBefore, default: 0] += 1
             throw error
           }
-          try periodicWork()
           if let liveChecker {
             let lasso: LiveLasso?
             evaluator.isTracing = true
@@ -697,6 +696,8 @@ final class Checker {
                 code: pendingDeadlock ? Code.deadlockReached : Code.invariantViolatedBehavior)
             }
           }
+          // The liveness graph must hold the expanded state before it is checked during the search.
+          if !pendingDeadlock { try periodicWork() }
           syncSession()
           if checkSession.shouldStop { break }
         }

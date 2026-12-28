@@ -1351,6 +1351,11 @@ private func liveFindFirstModel(_ behavior: LiveBehaviorGraph) -> LiveErrorModel
     return false
   }
 
+  /// During the search an edge can lead to a state that the graph does not hold yet.
+  func isInComponent(_ node: Int, _ component: Int32) -> Bool {
+    node >= 0 && node < nodeCount && components[node] == component
+  }
+
   func popComponent(_ root: Int, _ end: Int) -> Int {
     var start = end
     repeat {
@@ -1384,7 +1389,7 @@ private func liveFindFirstModel(_ behavior: LiveBehaviorGraph) -> LiveErrorModel
       }
       let lastEdge = Int(edgeStarts[node]) + Int(edgeCounts[node])
       for edge in Int(edgeStarts[node])..<lastEdge {
-        if components[Int(targets[edge])] != component
+        if !isInComponent(Int(targets[edge]), component)
           || !liveHasActions(edgeActions, edge * actionWords, allowed)
         {
           continue
@@ -1450,7 +1455,7 @@ private func liveFindFirstModel(_ behavior: LiveBehaviorGraph) -> LiveErrorModel
         let edge = Int(nextEdges[node])
         nextEdges[node] += 1
         let next = Int(targets[edge])
-        if Int(components[next]) != region
+        if !isInComponent(next, Int32(region))
           || !liveHasActions(edgeActions, edge * actionWords, allowed)
         {
           continue
@@ -1595,7 +1600,7 @@ private func liveFindLassoInModel(
             path.append(start)
             return path
           }
-          let nextState = Int(behavior.nodeStates.data[next])
+          let nextState = Int(behavior.nodeStates.value(next, default: Int32(liveNoNode)))
           if membersByState[nextState] == nil || seen.contains(nextState) { continue }
           seen.insert(nextState)
           innerQueue.append((nextState, state))
@@ -1648,7 +1653,7 @@ private func liveFindLassoInModel(
         for index in range {
           let next = Int(targets[index])
           defer { edge += 1 }
-          let nodeState = Int(behavior.nodeStates.data[next])
+          let nodeState = Int(behavior.nodeStates.value(next, default: Int32(liveNoNode)))
           if membersByState[nodeState] != nil {
             if !members.contains(next) || !isAllowed(currentNode, edge) { continue }
             lastNext = next

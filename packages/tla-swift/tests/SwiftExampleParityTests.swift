@@ -95,4 +95,30 @@ final class SwiftExampleParityTests: XCTestCase {
         "\(example.name):\n\(transcript)")
     }
   }
+
+  func testLivenessCheckDuringSearchMatchesFinalResult() throws {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .appendingPathComponent("fixtures/swift/examples")
+    for example in examples where example.distinct <= 100 {
+      let path = root.appendingPathComponent(example.name).appendingPathComponent(example.file)
+      let source = try String(contentsOf: path, encoding: .utf8)
+      let moduleName = path.deletingPathExtension().lastPathComponent
+      let contract = try SwiftSourceCompiler.compile(source: source, moduleName: moduleName)
+      for expanded in [1, 3, 8, 21] where expanded <= example.distinct {
+        var calls = 0
+        var options = CheckOptions()
+        options.clock = {
+          calls += 1
+          return calls > expanded ? 100_000 : 0
+        }
+        var transcript = ""
+        let status = try contract.check(
+          reporter: Reporter { transcript += $0 }, options: options)
+        if let expected = example.status {
+          XCTAssertEqual(status, expected, "\(example.name) after \(expanded):\n\(transcript)")
+        }
+      }
+    }
+  }
 }
