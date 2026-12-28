@@ -409,6 +409,12 @@ final class FilteredSetValue: ConvertibleSetValue {
   }
 }
 
+// TLC's SetPredValue#convertAndCache replaces inVal, which toString prints and CallStackTool copies, with the filtered elements.
+func getFilterInput(_ value: FilteredSetValue) -> Value {
+  if value.isCached, let enumerated = value.enumerated { return .object(enumerated) }
+  return value.base
+}
+
 final class UnionValue: ConvertibleSetValue {
   let base: Value
 
