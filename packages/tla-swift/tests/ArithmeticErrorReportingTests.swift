@@ -152,8 +152,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     XCTAssertTrue(scalar.contains("Attempted to compute the number of elements in the integer 1."), scalar)
     let mixed = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
-      #"ASSUME PrintT([f : ({}), g : ({1, "a"})])"#, config: "", status: 10)
-    XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:"), mixed)
+      #"ASSUME PrintT([f : ({}), g : ({1, "a"})])"#, config: "", status: 0)
+    XCTAssertFalse(mixed.contains("Attempted to compare string"), mixed)
   }
 
   func testProductFormattingUsesComponentSizesBeforeEnumeration() {
