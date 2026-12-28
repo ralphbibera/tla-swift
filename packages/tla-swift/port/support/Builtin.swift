@@ -39,3 +39,42 @@ final class Builtin {
     return copy
   }
 }
+
+/// `(Value | undefined)[]`: a variable without a value holds `unassigned`.
+typealias State = ValueArray
+
+/// The `undefined` in a state. No specification can make this object.
+nonisolated(unsafe) private let unassigned = OperatorValue(
+  name: "undefined", arity: 0, javaClass: .opLambdaValue
+) { _ in throw TlaEvaluationError("undefined") }
+
+extension ValueArray {
+  /// `Array(count).fill(undefined)`
+  static func unassignedState(_ count: Int) -> State {
+    State(repeating: .object(unassigned), count: count)
+  }
+
+  /// `state[index]`, which can be undefined.
+  @inline(__always) func getAssigned(_ index: Int) -> Value? {
+    guard index < items.count else { return nil }
+    if case .object(let object) = items[index], object === unassigned { return nil }
+    return items[index]
+  }
+
+  /// `state[index] = value`, where the value can be undefined.
+  @inline(__always) func setAssigned(_ index: Int, _ value: Value?) {
+    items[index] = value ?? .object(unassigned)
+  }
+}
+
+func isComplete(_ partial: State) -> Bool {
+  for index in 0..<partial.length where partial.getAssigned(index) == nil { return false }
+  return true
+}
+
+// LazyValue#getCachedValue ignores TLC's KeepLazy, Init and Const flags.
+enum EvalControl {
+  case clear
+  case enabled
+  case primed
+}

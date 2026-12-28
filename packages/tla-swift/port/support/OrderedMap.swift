@@ -1,0 +1,29 @@
+/// A JavaScript Map: shared by reference, and its entries keep the order in which their keys came.
+final class OrderedMap<Key: Hashable, Item> {
+  private(set) var entries: [(key: Key, value: Item)] = []
+  private var positions: [Key: Int] = [:]
+
+  init() {}
+
+  init<Entries: Sequence>(_ entries: Entries) where Entries.Element == (key: Key, value: Item) {
+    for entry in entries { set(entry.key, entry.value) }
+  }
+
+  var size: Int { entries.count }
+
+  func has(_ key: Key) -> Bool { positions[key] != nil }
+
+  func get(_ key: Key) -> Item? { positions[key].map { entries[$0].value } }
+
+  func set(_ key: Key, _ value: Item) {
+    if let position = positions[key] {
+      entries[position].value = value
+      return
+    }
+    positions[key] = entries.count
+    entries.append((key, value))
+  }
+
+  /// `new Map(map)`
+  func copy() -> OrderedMap { OrderedMap(entries) }
+}
