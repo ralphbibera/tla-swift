@@ -12,6 +12,12 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "packages" / "website" / "docs"
 TLA = Path(os.environ.get("TLA_BIN", ROOT / ".build" / "debug" / "tla"))
 
+# The examples show what tla prints on a machine without TLAPS.
+os.environ.pop("TLAPM_BACKENDS", None)
+os.environ["PATH"] = os.pathsep.join(
+    folder for folder in os.environ["PATH"].split(os.pathsep)
+    if not (Path(folder) / "ls4").exists())
+
 OVERRIDES = [
     ("quickstart.md", "var count: Int = 0\n\nfunc increment() {\n  if count >= 2", "Counter.swift"),
     ("coding-agents.md", "var count: Int = 0\n\nfunc increment() {\n  count += 1", "counter.swift"),
