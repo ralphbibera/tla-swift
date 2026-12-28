@@ -1,0 +1,165 @@
+import Foundation
+
+struct ScriptError: Error, CustomStringConvertible {
+  let description: String
+
+  init(_ description: String) {
+    self.description = description
+  }
+}
+
+struct ScriptOptions {
+  private var values: [String: String] = [:]
+
+  init(_ arguments: [String], allowed: Set<String>) throws {
+    var iterator = arguments.makeIterator()
+    while let name = iterator.next() {
+      guard allowed.contains(name) else { throw ScriptError("Unknown option: \(name)") }
+      guard let value = iterator.next() else { throw ScriptError("Missing value for \(name)") }
+      values[name] = value
+    }
+  }
+
+  subscript(name: String) -> String? { values[name] }
+
+  func required(_ name: String) throws -> String {
+    guard let value = values[name] else { throw ScriptError("Missing option: \(name)") }
+    return value
+  }
+
+  func file(_ name: String) -> URL? { values[name].map { URL(fileURLWithPath: $0) } }
+}
+
+struct Pattern {
+  private let expression: NSRegularExpression
+
+  init(_ pattern: String, ignoringCase: Bool = false) throws {
+    expression = try NSRegularExpression(
+      pattern: pattern, options: ignoringCase ? [.caseInsensitive] : [])
+  }
+
+  func matches(in text: String) -> [[String?]] {
+    let whole = NSRange(text.startIndex..., in: text)
+    return expression.matches(in: text, range: whole).map { match in
+      (0..<match.numberOfRanges).map { group in
+        Range(match.range(at: group), in: text).map { String(text[$0]) }
+      }
+    }
+  }
+
+  func firstMatch(in text: String) -> [String?]? {
+    let whole = NSRange(text.startIndex..., in: text)
+    guard let match = expression.firstMatch(in: text, range: whole) else { return nil }
+    return (0..<match.numberOfRanges).map { group in
+      Range(match.range(at: group), in: text).map { String(text[$0]) }
+    }
+  }
+
+  func isFound(in text: String) -> Bool { firstMatch(in: text) != nil }
+
+  func replacingMatches(in text: String, with template: String) -> String {
+    expression.stringByReplacingMatches(
+      in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+  }
+
+  func split(_ text: String) -> [String] {
+    var parts: [String] = []
+    var start = text.startIndex
+    for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+      guard let range = Range(match.range, in: text) else { continue }
+      parts.append(String(text[start..<range.lowerBound]))
+      start = range.upperBound
+    }
+    parts.append(String(text[start...]))
+    return parts
+  }
+}
+
+struct CommandResult {
+  let exitCode: Int32?
+  let output: String
+  let errorOutput: String
+  let seconds: Double
+
+  var allOutput: String { output + errorOutput }
+}
+
+// `exitCode` is nil when the command was stopped at the timeout.
+func runCommand(
+  _ arguments: [String], in directory: URL? = nil, input: String? = nil, timeout: Double? = nil
+) throws -> CommandResult {
+  let files = FileManager.default
+  let scratch = files.temporaryDirectory.appendingPathComponent("scripts-\(UUID().uuidString)")
+  try files.createDirectory(at: scratch, withIntermediateDirectories: false)
+  defer { try? files.removeItem(at: scratch) }
+  let output = scratch.appendingPathComponent("output")
+  let errorOutput = scratch.appendingPathComponent("error")
+  let inputFile = scratch.appendingPathComponent("input")
+  try Data().write(to: output)
+  try Data().write(to: errorOutput)
+  try Data((input ?? "").utf8).write(to: inputFile)
+
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+  process.arguments = arguments
+  if let directory { process.currentDirectoryURL = directory }
+  process.standardInput = try FileHandle(forReadingFrom: inputFile)
+  process.standardOutput = try FileHandle(forWritingTo: output)
+  process.standardError = try FileHandle(forWritingTo: errorOutput)
+  let finished = DispatchSemaphore(value: 0)
+  process.terminationHandler = { _ in finished.signal() }
+  let start = Date()
+  try process.run()
+  var didTimeOut = false
+  if let timeout, finished.wait(timeout: .now() + timeout) == .timedOut {
+    didTimeOut = true
+    kill(process.processIdentifier, SIGKILL)
+  }
+  process.waitUntilExit()
+  return CommandResult(
+    exitCode: didTimeOut ? nil : process.terminationStatus,
+    output: String(decoding: try Data(contentsOf: output), as: UTF8.self),
+    errorOutput: String(decoding: try Data(contentsOf: errorOutput), as: UTF8.self),
+    seconds: Date().timeIntervalSince(start))
+}
+
+func readText(_ file: URL) throws -> String {
+  String(decoding: try Data(contentsOf: file), as: UTF8.self)
+}
+
+func writeText(_ text: String, to file: URL) throws {
+  try FileManager.default.createDirectory(
+    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try Data(text.utf8).write(to: file)
+}
+
+func isDirectory(_ url: URL) -> Bool {
+  var isDirectory: ObjCBool = false
+  return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+    && isDirectory.boolValue
+}
+
+func lines(of text: String) -> [String] {
+  var lines = text.utf8.split(separator: 10, omittingEmptySubsequences: false).map { line in
+    String(decoding: line.last == 13 ? line.dropLast() : line, as: UTF8.self)
+  }
+  if lines.last == "" { lines.removeLast() }
+  return lines
+}
+
+func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+
+func trimmingTrailingWhitespace(_ text: String) -> String {
+  var end = text.endIndex
+  while end > text.startIndex, text[text.index(before: end)].isWhitespace {
+    end = text.index(before: end)
+  }
+  return String(text[..<end])
+}
+
+func splitCaseMode(_ text: String) -> (path: String, mode: String?) {
+  guard text.hasSuffix("]"), let separator = text.range(of: " [", options: .backwards) else {
+    return (text, nil)
+  }
+  return (String(text[..<separator.lowerBound]), String(text[separator.upperBound...].dropLast()))
+}

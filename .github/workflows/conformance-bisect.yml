@@ -36,7 +36,7 @@ jobs:
           BAD: ${{ inputs.bad }}
           FILES: ${{ inputs.files }}
         run: |
-          python3 packages/conformance/scripts/find_lost_commits.py \
+          swift run scripts find-lost-commits \
             --repo "$GITHUB_REPOSITORY" \
             --good "$GOOD" \
             --bad "$BAD" \

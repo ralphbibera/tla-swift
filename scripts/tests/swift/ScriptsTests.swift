@@ -1,0 +1,95 @@
+import XCTest
+
+@testable import scripts
+
+final class ScriptsTests: XCTestCase {
+  private let root = "/tmp/tla-ts/packages/conformance/test/tlc/"
+
+  private func summary(
+    _ log: String, previousCommit: String = "", previousFailures: Set<String> = []
+  ) throws -> ConformanceSummary {
+    let parsed = try parseConformanceLog(log)
+    return ConformanceSummary(
+      records: parsed.records, logCount: 1, incompleteLogs: parsed.isComplete ? [] : ["result-a.log"],
+      expectedShards: 1, commit: "abc", previousCommit: previousCommit,
+      previousFailures: previousFailures, commitsBetween: [])
+  }
+
+  func testSummaryCountsFoldersAndNamesLostCases() throws {
+    let log = """
+      PASS \(root)generated/binary/cross/a.tla [assume]
+      FAIL \(root)generated/binary/cross/b.tla [assume]: Expected exit 10, got 0
+      - 2154:1 expected
+      + actual
+      - ignored
+      FAIL \(root)checker/c.tla: Expected exit 0, got 12
+      1 passed, 2 failed
+      """
+    let summary = try summary(
+      log, previousCommit: "0123456789abcdef", previousFailures: ["tlc/checker/c.tla"])
+    XCTAssertEqual(summary.lost, ["tlc/generated/binary/cross/b.tla [assume]"])
+    XCTAssertEqual(
+      summary.failureTable(),
+      "case\treason\texpected\tactual\n"
+        + "tlc/generated/binary/cross/b.tla [assume]\tExpected exit 10, got 0\t2154:1 expected\tactual\n"
+        + "tlc/checker/c.tla\tExpected exit 0, got 12\t\t\n")
+    let markdown = try summary.markdown()
+    for line in [
+      "| generated/binary | 1 | 1 | 2 |", "| checker | 0 | 1 | 1 |",
+      "| Broken specs that pass (expected error, got 0) | 1 |", "| Correct specs refused | 1 |",
+      "## Lost since 0123456789ab",
+    ] {
+      XCTAssertTrue(lines(of: markdown).contains(line), line)
+    }
+    XCTAssertTrue(summary.isComplete)
+  }
+
+  func testSummaryReportsALogWithoutTotals() throws {
+    let summary = try summary("PASS \(root)checker/a.tla\n")
+    XCTAssertFalse(summary.isComplete)
+    XCTAssertTrue(try summary.markdown().contains("- `result-a.log` did not finish"))
+  }
+
+  func testBisectFindsTheFirstFailingCommitOfEachFile() throws {
+    let expected = ["a": 0, "b": 3, "c": 6, "d": 3]
+    let found = try bisect(["a", "b", "c", "d"], commitCount: 7) { groups in
+      var didPass: [String: Bool] = [:]
+      for (index, files) in groups {
+        for file in files { didPass[file] = index < (expected[file] ?? 0) }
+      }
+      return didPass
+    }
+    XCTAssertEqual(found, expected)
+  }
+
+  func testFixturePathsAreRelativeAndUnique() {
+    XCTAssertEqual(
+      uniqueFixturePaths([
+        "tlc/checker/a.tla [model]\tExpected exit 0", "\(root)checker/a.tla", "", "/errors/b.tla",
+      ]), ["checker/a.tla", "errors/b.tla"])
+  }
+
+  func testMissingLinesKeepsOrderAndIgnoresTimes() throws {
+    let actual = "one\nFinished in 12s at (2026-01-02 03:04:05)\ntwo\n"
+    XCTAssertEqual(
+      try missingLines(expected: "one\nFinished in 0s at (2025-01-01 00:00:00)", actual: actual), [])
+    XCTAssertEqual(try missingLines(expected: "Finished in 0s at (<time>)", actual: actual), [])
+    XCTAssertEqual(try missingLines(expected: "two\n\none", actual: actual), ["one"])
+  }
+
+  func testExitCodesComeFromSentencesAboutTheCommand() throws {
+    XCTAssertEqual(
+      try exitCodes(in: "The command exits with status 12. It has 3 states.", subject: "A.swift"), [12])
+    XCTAssertEqual(try exitCodes(in: "Another tool exits with 7.", subject: "A.swift"), [])
+  }
+
+  func testRunCommandStopsAtTheTimeout() throws {
+    let stopped = try runCommand(["sleep", "30"], timeout: 0.2)
+    XCTAssertNil(stopped.exitCode)
+    XCTAssertLessThan(stopped.seconds, 10)
+    let finished = try runCommand(["/bin/sh", "-c", "cat; echo bad >&2; exit 3"], input: "in")
+    XCTAssertEqual(finished.exitCode, 3)
+    XCTAssertEqual(finished.output, "in")
+    XCTAssertEqual(finished.errorOutput, "bad\n")
+  }
+}

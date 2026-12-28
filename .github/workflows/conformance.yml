@@ -161,7 +161,7 @@ jobs:
           if [ -n "$PREVIOUS_COMMIT" ]; then
             git log --reverse --format='- %h %s' "$PREVIOUS_COMMIT..HEAD" > "$commits_file" || true
           fi
-          python3 .github/scripts/summarize_conformance.py \
+          swift run scripts summarize-conformance \
             --logs "$RUNNER_TEMP/results" \
             --expected-shards 14 \
             --commit "$GITHUB_SHA" \
@@ -181,7 +181,7 @@ jobs:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.previous_commit }}
         run: |
           if [ -s "$RUNNER_TEMP/lost-files.txt" ]; then
-            python3 packages/conformance/scripts/find_lost_commits.py \
+            swift run scripts find-lost-commits \
               --repo "$GITHUB_REPOSITORY" \
               --good "$PREVIOUS_COMMIT" \
               --bad "$GITHUB_SHA" \

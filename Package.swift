@@ -21,10 +21,12 @@ let package = Package(
       name: "tla", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
       swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(name: "conformance", path: "packages/conformance/scripts"),
+    .executableTarget(name: "scripts", path: "scripts/src"),
     .testTarget(
       name: "TLATests", dependencies: ["TLA"], path: "packages/tla-swift/tests",
       exclude: ["fixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .testTarget(
-      name: "ConformanceTests", dependencies: ["conformance"], path: "packages/conformance/tests")
+      name: "ConformanceTests", dependencies: ["conformance"], path: "packages/conformance/tests"),
+    .testTarget(name: "ScriptsTests", dependencies: ["scripts"], path: "scripts/tests/swift")
   ]
 )

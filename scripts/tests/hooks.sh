@@ -62,6 +62,10 @@ if [ "$1" = build ] && [ "${STUB_FAIL:-}" = build ]; then
   echo "stub swift failing: $*" >&2
   exit 1
 fi
+if [ "$*" = "run scripts check-docs" ] && [ "${STUB_FAIL:-}" = docs ]; then
+  echo "stub docs failing" >&2
+  exit 1
+fi
 if [ "$1" = test ]; then
   if [ "${STUB_ZERO_TESTS:-}" != 1 ]; then
     echo "[1/1] Testing StubTests.testCase"
@@ -92,12 +96,6 @@ case "$*" in
   *swift-differential.py*)
     if [ "${STUB_FAIL:-}" = differential ]; then
       echo "stub differential failing" >&2
-      exit 1
-    fi
-    ;;
-  *check-docs.py*)
-    if [ "${STUB_FAIL:-}" = docs ]; then
-      echo "stub docs failing" >&2
       exit 1
     fi
     ;;
@@ -564,7 +562,7 @@ try_commit_file "feat(swift): add a docs case" >/dev/null
 out=$(push_stub "docs" "" origin HEAD:main)
 rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qF "documentation examples failed" &&
-  grep -qF "check-docs.py" "$log"; then
+  grep -qF "swift run scripts check-docs" "$log"; then
   ok "refuses a push when the documentation examples fail"
 else
   not_ok "refuses a push when the documentation examples fail" "status=$rc output=$out"
