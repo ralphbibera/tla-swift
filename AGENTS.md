@@ -24,23 +24,23 @@ Before you implement anything, read the matching tla-ts source file. When it lea
 
 ## Verifying changes
 
-- Run `sh scripts/setup.sh` once per clone; the hooks check commit messages, staged changes and pushes.
-- Use `sh scripts/push.sh` to land commits: it refuses a dirty tree, rebases on `origin/main`, retries up to 15 times while main moves, and stops on conflicts or failed checks.
-- The pre-push check runs the full build (`swift build --build-tests`), all tests in parallel, the regression sample, the differential check, the docs examples and, when proof code changes, the `errors` and `obligations` recordings. It reuses a passing result only for the exact tree and base. Fixtures come from `git config tla.fixtures <tla-ts>/packages/conformance/test/tlc`; without them a push fails unless `TLA_NO_FIXTURES=1` is set. `scripts/push.sh` holds a per-clone lock and refuses to push while main CI is red unless `TLA_FIX_MAIN=1` marks a repair.
-- `sh scripts/tests/push.sh` and `sh scripts/tests/hooks.sh` cover the push helper and hooks.
-- While you edit, run `swift build` and `swift test --filter <YourTests>`.
-- Before a push: rebase on `origin/main`, run `swift build` again, then your own tests and the conformance folder you changed.
-- Never push code that does not compile, and never weaken a test to make it pass.
-- Code must compile with Swift 6.0.3 and later, on Linux and macOS.
+Run `git config core.hooksPath .githooks` once per clone. The hooks check staged changes, commit messages and every commit you push.
+
+Test what you changed with `swift test --filter <YourTests>` or replay the affected conformance folder. Code must compile with Swift 6.0.3 and later on Linux and macOS. Never weaken a test to make it pass.
+
+Push small commits straight to `main`. No pull requests. Start with a clean tree.
 
 ```sh
-swift build
-.build/debug/conformance --timeout 3 --limit 300 <tla-ts>/packages/conformance/test/tlc/<folder>
+git fetch origin
+git rebase origin/main
+git push origin HEAD:main
 ```
+
+GitHub runs the full suite on every push. If a case stops passing, fix the regression or revert the change before the next push. If main CI is red, use `TLA_FIX_MAIN=1` only for the repair.
 
 ## Commits
 
-Push small commits straight to `main`. Use conventional commits: `type(scope): summary`, in the imperative, with no period at the end. Types are `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci` and `chore`.
+Use conventional commits: `type(scope): summary`, in the imperative, with no period at the end. Types are `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci` and `chore`.
 
 Examples: `feat(parser): parse LET and IN`, `fix(checker): compare records by field`.
 
