@@ -1,0 +1,685 @@
+import Foundation
+
+enum TokenKind: String {
+  case identifier = "Identifier"
+  case number = "Number"
+  case decimal = "Decimal"
+  case string = "String"
+  case operatorToken = "Operator"
+  case keyword = "Keyword"
+  case step = "Step"
+  case separator = "Separator"
+  case moduleEnd = "ModuleEnd"
+  case end = "End"
+}
+
+struct Token {
+  var kind: TokenKind
+  var text: String
+  var spelling: String? = nil
+  var line: Int
+  var column: Int
+  var endColumn: Int
+}
+
+let keywords: Set<String> = Set([
+  "ACTION", "ACTIONS", "ASSUME", "ASSUMPTION", "AXIOM", "BY", "CASE", "CHOOSE",
+  "CONSTANT", "CONSTANTS", "COROLLARY", "DEF", "DEFINE", "DEFS", "DOMAIN", "ELSE",
+  "ENABLED", "EXCEPT", "EXTENDS", "HAVE", "HIDE", "IF", "IN", "INSTANCE", "LAMBDA",
+  "LEMMA", "LET", "LOCAL", "MODULE", "NEW", "OBVIOUS", "OMITTED", "ONLY", "OTHER",
+  "PICK", "PROOF", "PROPOSITION", "PROVE", "QED", "RECURSIVE", "STATE", "SUBSET",
+  "SUFFICES", "TAKE", "TEMPORAL", "TEMPORALS", "THEN", "THEOREM", "UNCHANGED",
+  "UNION", "USE", "VARIABLE", "VARIABLES", "WITH", "WITNESS",
+])
+
+private let operatorSpellings: [(String, String)] = [
+  ("\\", "\\"), ("\\in", "\\in"), ("\\notin", "\\notin"), ("\\subseteq", "\\subseteq"),
+  ("\\subset", "\\subset"), ("\\supseteq", "\\supseteq"), ("\\supset", "\\supset"),
+  ("\\cup", "\\cup"), ("\\union", "\\cup"), ("\\cap", "\\cap"),
+  ("\\intersect", "\\cap"), ("\\X", "\\X"), ("\\times", "\\X"), ("\\o", "\\o"),
+  ("\\circ", "\\o"), ("\\div", "\\div"), ("\\land", "/\\"), ("\\lor", "\\/"),
+  ("\\lnot", "~"), ("\\neg", "~"), ("\\equiv", "<=>"), ("\\leq", "<="),
+  ("\\geq", ">="), ("\\A", "\\A"), ("\\forall", "\\A"), ("\\E", "\\E"),
+  ("\\exists", "\\E"), ("\\AA", "\\AA"), ("\\EE", "\\EE"), ("\\cdot", "\\cdot"),
+  ("\\sqsubseteq", "\\sqsubseteq"), ("\\sqsupseteq", "\\sqsupseteq"),
+  ("\\sqsubset", "\\sqsubset"), ("\\sqsupset", "\\sqsupset"), ("\\sqcap", "\\sqcap"),
+  ("\\sqcup", "\\sqcup"), ("\\oplus", "\\oplus"), ("\\ominus", "\\ominus"),
+  ("\\otimes", "\\otimes"), ("\\oslash", "\\oslash"), ("\\odot", "\\odot"),
+  ("\\uplus", "\\uplus"), ("\\prec", "\\prec"), ("\\preceq", "\\preceq"),
+  ("\\succ", "\\succ"), ("\\succeq", "\\succeq"), ("\\sim", "\\sim"),
+  ("\\simeq", "\\simeq"), ("\\approx", "\\approx"), ("\\cong", "\\cong"),
+  ("\\asymp", "\\asymp"), ("\\doteq", "\\doteq"), ("\\propto", "\\propto"),
+  ("\\wr", "\\wr"), ("\\star", "\\star"), ("\\bullet", "\\bullet"),
+  ("\\bigcirc", "\\bigcirc"), ("\\ll", "\\ll"), ("\\gg", "\\gg"), ("-+->", "-+->"),
+  ("(\\X)", "\\otimes"), ("<=>", "<=>"), ("|->", "|->"), ("...", "..."),
+  ("::=", "::="), (">>_", ">>_"), ("(+)", "\\oplus"), ("(-)", "\\ominus"),
+  ("(.)", "\\odot"), ("(/)", "\\oslash"), ("==", "=="), ("=>", "=>"), ("=<", "<="),
+  ("=|", "=|"), ("<<", "<<"), ("<=", "<="), ("<>", "<>"), ("<-", "<-"), (">>", ">>"),
+  (">=", ">="), ("/\\", "/\\"), ("\\/", "\\/"), ("/=", "#"), ("[]", "[]"),
+  ("]_", "]_"), ("|-", "|-"), ("|=", "|="), ("||", "||"), ("->", "->"), ("-|", "-|"),
+  ("~>", "~>"), ("..", ".."), ("::", "::"), (":=", ":="), (":>", ":>"), ("<:", "<:"),
+  ("@@", "@@"), ("++", "++"), ("--", "--"), ("-.", "-."), ("**", "**"), ("//", "//"),
+  ("^^", "^^"), ("^+", "^+"), ("^*", "^*"), ("^#", "^#"), ("%%", "%%"), ("##", "##"),
+  ("&&", "&&"), ("$$", "$$"), ("??", "??"), ("!!", "!!"), ("=", "="), ("<", "<"),
+  (">", ">"), ("/", "/"), ("[", "["), ("]", "]"), ("(", "("), (")", ")"), ("{", "{"),
+  ("}", "}"), ("|", "|"), ("-", "-"), ("~", "~"), (".", "."), (":", ":"), ("@", "@"),
+  (",", ","), ("'", "'"), ("!", "!"), ("#", "#"), ("%", "%"), ("+", "+"), ("*", "*"),
+  ("^", "^"), ("&", "&"), ("$", "$"), ("?", "?"), ("∃", "\\E"), ("∀", "\\A"),
+  ("∷", "::"), ("≜", "=="), ("⟨", "<<"), ("⟩_", ">>_"), ("⟩", ">>"), ("→", "->"),
+  ("←", "<-"), ("↦", "|->"), ("⁺", "^+"), ("¬", "~"), ("□", "[]"), ("◇", "<>"),
+  ("∧", "/\\"), ("∨", "\\/"), ("∈", "\\in"), ("≈", "\\approx"), ("≔", ":="),
+  ("≍", "\\asymp"), ("◯", "\\bigcirc"), ("⩴", "::="), ("●", "\\bullet"),
+  ("∩", "\\cap"), ("⋅", "\\cdot"), ("∘", "\\o"), ("≅", "\\cong"), ("∪", "\\cup"),
+  ("÷", "\\div"), ("≐", "\\doteq"), ("‥", ".."), ("…", "..."), ("≡", "<=>"),
+  ("‼", "!!"), ("≥", ">="), ("≫", "\\gg"), ("⇔", "<=>"), ("⇒", "=>"),
+  ("⫤", "=|"), ("↝", "~>"), ("≤", "<="), ("≪", "\\ll"), ("⊣", "-|"),
+  ("≠", "#"), ("∉", "\\notin"), ("⊙", "\\odot"), ("⊖", "\\ominus"),
+  ("⊕", "\\oplus"), ("⊘", "\\oslash"), ("⊗", "\\otimes"), ("⇸", "-+->"),
+  ("≺", "\\prec"), ("⪯", "\\preceq"), ("∝", "\\propto"), ("⁇", "??"),
+  ("⊨", "|="), ("⊢", "|-"), ("∼", "\\sim"), ("≃", "\\simeq"), ("⊓", "\\sqcap"),
+  ("⊔", "\\sqcup"), ("⊏", "\\sqsubset"), ("⊑", "\\sqsubseteq"), ("⊐", "\\sqsupset"),
+  ("⊒", "\\sqsupseteq"), ("⋆", "\\star"), ("⊂", "\\subset"), ("⊆", "\\subseteq"),
+  ("≻", "\\succ"), ("⪰", "\\succeq"), ("⊃", "\\supset"), ("⊇", "\\supseteq"),
+  ("×", "\\X"), ("⊎", "\\uplus"), ("‖", "||"), ("≀", "\\wr"),
+]
+
+private func getUnits(_ text: String) -> [UInt16] { Array(text.utf16) }
+
+private func getSubstring(_ units: [UInt16], _ start: Int, _ end: Int) -> String {
+  let from = max(0, min(start, units.count))
+  let to = max(from, min(end, units.count))
+  return String(decoding: units[from..<to], as: UTF16.self)
+}
+
+private func getCharCode(_ units: [UInt16], _ index: Int) -> Int {
+  index >= 0 && index < units.count ? Int(units[index]) : -1
+}
+
+private func startsWith(_ units: [UInt16], _ text: String, _ index: Int) -> Bool {
+  let target = getUnits(text)
+  if index < 0 || index + target.count > units.count { return false }
+  for offset in 0..<target.count where units[index + offset] != target[offset] { return false }
+  return true
+}
+
+private func indexOf(_ units: [UInt16], _ byte: Int, _ from: Int) -> Int {
+  var index = max(0, from)
+  while index < units.count {
+    if Int(units[index]) == byte { return index }
+    index += 1
+  }
+  return -1
+}
+
+private func getBasedLiteral(_ text: String) -> String {
+  let units = getUnits(text)
+  let second = units.count > 1 ? String(UnicodeScalar(Int(units[1]))!) : ""
+  let flag = second == "h" || second == "H" ? "x" : second.lowercased()
+  return "0\(flag)" + getSubstring(units, 2, units.count)
+}
+
+private func parseBasedLiteral(_ text: String) -> (UInt64, Int)? {
+  let literal = getBasedLiteral(text)
+  guard literal.count > 2 else { return nil }
+  let prefix = String(literal.prefix(2))
+  let digits = String(literal.dropFirst(2))
+  let radix = prefix == "0x" ? 16 : prefix == "0o" ? 8 : prefix == "0b" ? 2 : 10
+  return UInt64(digits, radix: radix).map { ($0, radix) }
+}
+
+func getNumeralValue(_ text: String) -> Double {
+  if text.hasPrefix("\\") {
+    guard let (value, _) = parseBasedLiteral(text) else { return 0 }
+    return Double(value)
+  }
+  return Double(text) ?? 0
+}
+
+let moduleHeader = createPattern("-{4,} *MODULE")
+
+private let codeTab = 9
+private let codeNewline = 10
+private let codeReturn = 13
+private let codeSpace = 32
+private let codeQuote = 34
+private let codeOpenParen = 40
+private let codeStar = 42
+private let codeDash = 45
+private let codeDot = 46
+private let codeLessThan = 60
+private let codeEquals = 61
+private let codeBackslash = 92
+private let codeUnderscore = 95
+
+private let digitClass = 1
+private let letterClass = 2
+private let underscoreClass = 4
+private let binaryDigitClass = 8
+private let octalDigitClass = 16
+private let hexDigitClass = 32
+private let identifierClass = digitClass | letterClass | underscoreClass
+
+private let lowercase = Array("abcdefghijklmnopqrstuvwxyz")
+private let characterClasses: [Int] = {
+  var classes = [Int](repeating: 0, count: 128)
+  func mark(_ text: String, _ characterClass: Int) {
+    for scalar in text.unicodeScalars where scalar.value < 128 {
+      classes[Int(scalar.value)] |= characterClass
+    }
+  }
+  mark("0123456789", digitClass | hexDigitClass)
+  mark("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", letterClass)
+  mark("_", underscoreClass)
+  mark("01", binaryDigitClass)
+  mark("01234567", octalDigitClass)
+  mark("abcdefABCDEF", hexDigitClass)
+  return classes
+}()
+
+private func isInClass(_ code: Int, _ characterClass: Int) -> Bool {
+  code >= 0 && code < 128 && (characterClasses[code] & characterClass) != 0
+}
+
+private func skipClass(_ units: [UInt16], _ index: Int, _ characterClass: Int) -> Int {
+  var end = index
+  while isInClass(getCharCode(units, end), characterClass) { end += 1 }
+  return end
+}
+
+private struct LexerOperator {
+  let spelling: String
+  let text: String
+  let units: [UInt16]
+}
+
+private func getOperatorPrefix(_ units: [UInt16], _ index: Int) -> Int {
+  let first = getCharCode(units, index)
+  let second = getCharCode(units, index + 1)
+  return ((first < 0 ? 0 : first) << 16) | (second < 0 ? 0 : second)
+}
+
+private let singleOperators: [Int: LexerOperator] = {
+  var result: [Int: LexerOperator] = [:]
+  for (spelling, text) in operatorSpellings {
+    let spellingUnits = getUnits(spelling)
+    if spellingUnits.count == 1 {
+      result[Int(spellingUnits[0])] = LexerOperator(
+        spelling: spelling, text: text, units: spellingUnits)
+    }
+  }
+  return result
+}()
+
+private let longOperators: [Int: [LexerOperator]] = {
+  var result: [Int: [LexerOperator]] = [:]
+  for (spelling, text) in operatorSpellings {
+    let spellingUnits = getUnits(spelling)
+    if spellingUnits.count == 1 { continue }
+    let prefix = getOperatorPrefix(spellingUnits, 0)
+    var candidates = result[prefix] ?? []
+    candidates.append(
+      LexerOperator(spelling: spelling, text: text, units: spellingUnits))
+    result[prefix] = candidates
+  }
+  for (prefix, candidates) in result {
+    result[prefix] = candidates.enumerated().sorted { left, right in
+      if left.element.units.count == right.element.units.count {
+        return left.offset < right.offset
+      }
+      return left.element.units.count > right.element.units.count
+    }.map(\.element)
+  }
+  return result
+}()
+
+private func matchOperator(_ units: [UInt16], _ index: Int) -> LexerOperator? {
+  if let candidates = longOperators[getOperatorPrefix(units, index)] {
+    for candidate in candidates {
+      if candidate.units.count == 2 || startsWith(units, candidate.spelling, index) {
+        return candidate
+      }
+    }
+  }
+  let code = getCharCode(units, index)
+  return code >= 0 ? singleOperators[code] : nil
+}
+
+private let unicodeNames: Set<String> = ["ℕ", "ℤ", "ℝ"]
+
+func skipWhile(
+  _ source: String, _ index: Int, _ isMatch: (Character) -> Bool
+) -> Int {
+  let characters = Array(source)
+  var end = index
+  while end < characters.count && isMatch(characters[end]) { end += 1 }
+  return end
+}
+
+private func matchStep(_ units: [UInt16], _ index: Int, _ isTlapm: Bool) -> Int {
+  let next = getCharCode(units, index + 1)
+  let isImplicit = next == 43 || next == 42
+  let levelEnd = isImplicit ? index + 2 : skipClass(units, index + 1, digitClass)
+  if levelEnd == index + 1 || getCharCode(units, levelEnd) != 62 { return 0 }
+  let isNamed = !isImplicit || !isTlapm
+  let nameEnd = isNamed ? skipClass(units, levelEnd + 1, identifierClass) : levelEnd + 1
+  let isDash =
+    isNamed && nameEnd == levelEnd + 1
+    && (getCharCode(units, nameEnd) == 42 || getCharCode(units, nameEnd) == 45)
+  let start = isDash ? nameEnd + 1 : nameEnd
+  var end = start
+  while getCharCode(units, end) == 46 { end += 1 }
+  return end - index
+}
+
+func readAtAsIdentifier(_ token: Token) -> Token {
+  if token.kind == .operatorToken && token.text == "@" {
+    var result = token
+    result.kind = .identifier
+    return result
+  }
+  return token
+}
+
+private let stringEscapes: [String: String] = ["n": "\n", "t": "\t", "r": "\r", "f": "\u{0c}"]
+
+private let basedNumberDigits: [String: Int] = [
+  "b": binaryDigitClass, "o": octalDigitClass, "h": hexDigitClass,
+]
+
+// tlapm's lexer reads only \b, \o and \h, and SANY's their capitals too.
+private func matchBasedNumber(_ units: [UInt16], _ index: Int, _ isTlapm: Bool) -> Int {
+  let baseCode = getCharCode(units, index + 1)
+  guard baseCode >= 0 else { return 0 }
+  let base = String(UnicodeScalar(baseCode)!)
+  guard let digits = basedNumberDigits[isTlapm ? base : base.lowercased()] else { return 0 }
+  let end = skipClass(units, index + 2, digits)
+  return end == index + 2 ? 0 : end - index
+}
+
+func toJsonText(_ text: String) -> String {
+  var result = "\""
+  for scalar in text.unicodeScalars {
+    switch scalar {
+    case "\"": result += "\\\""
+    case "\\": result += "\\\\"
+    case "\u{8}": result += "\\b"
+    case "\u{c}": result += "\\f"
+    case "\n": result += "\\n"
+    case "\r": result += "\\r"
+    case "\t": result += "\\t"
+    default:
+      if scalar.value < 0x20 {
+        result += String(format: "\\u%04x", scalar.value)
+      } else {
+        result.unicodeScalars.append(scalar)
+      }
+    }
+  }
+  return result + "\""
+}
+
+private final class Lexer {
+  var tokens: [Token] = []
+  let units: [UInt16]
+  var index: Int
+  var line: Int
+  var columnBase: Int
+  var nextTab: Int
+
+  init(units: [UInt16], index: Int, line: Int, lineStart: Int) {
+    self.units = units
+    self.index = index
+    self.line = line
+    columnBase = lineStart
+    nextTab = indexOf(units, codeTab, lineStart)
+  }
+
+  func getColumn() -> Int {
+    while nextTab != -1 && nextTab <= index {
+      let tab = nextTab
+      if tab >= columnBase {
+        columnBase = tab + 1 - getTabStop(tab - columnBase)
+      }
+      nextTab = indexOf(units, codeTab, max(tab + 1, columnBase))
+    }
+    return index - columnBase + 1
+  }
+
+  func pushToken(_ kind: TokenKind, _ text: String, _ length: Int, _ spelling: String? = nil) {
+    let column = getColumn()
+    tokens.append(
+      Token(
+        kind: kind, text: text, spelling: spelling, line: line, column: column,
+        endColumn: column + length - 1))
+    index += length
+  }
+
+  func advanceOver(_ length: Int) {
+    for _ in 0..<length {
+      let code = getCharCode(units, index)
+      if code == codeNewline
+        || (code == codeReturn && getCharCode(units, index + 1) != codeNewline)
+      {
+        line += 1
+        columnBase = index + 1
+      }
+      index += 1
+    }
+  }
+
+  func createError(_ message: String) -> TlaSyntaxError {
+    let column = getColumn()
+    return TlaSyntaxError(
+      "\(message) at line \(line), column \(column)",
+      failure: SyntaxFailure(
+        reason: message, line: line, column: column, isEnd: index >= units.count))
+  }
+}
+
+func scanTokens(_ input: String, _ isTlapm: Bool) throws -> [Token] {
+  let nsInput = input as NSString
+  guard
+    let headerMatch = moduleHeader.firstMatch(
+      in: input, range: NSRange(location: 0, length: nsInput.length))
+  else {
+    // SANY skips the text before a module header, so it fails at the end of the file.
+    let end = getEndOfFile(input)
+    let reason = "Expected a module header such as ---- MODULE Name ----"
+    throw TlaSyntaxError(
+      "\(reason) at line \(end.line), column \(end.column)",
+      failure: SyntaxFailure(reason: reason, line: end.line, column: end.column, isEnd: true))
+  }
+  let headerIndex = headerMatch.range.location
+  let inputUnits = getUnits(input)
+  let tab = isTlapm ? indexOf(inputUnits, codeTab, headerIndex) : -1
+  let sourceUnits: [UInt16]
+  if tab == -1 {
+    sourceUnits = inputUnits
+  } else {
+    sourceUnits = Array(inputUnits[0..<tab])
+  }
+  let names = Set<String>()
+  var prefixLineCount = 1
+  var lastLineStart = 0
+  var prefixIndex = 0
+  while prefixIndex < headerIndex {
+    let c = getCharCode(sourceUnits, prefixIndex)
+    if c == codeNewline {
+      prefixLineCount += 1
+      lastLineStart = prefixIndex + 1
+    } else if c == codeReturn {
+      if getCharCode(sourceUnits, prefixIndex + 1) == codeNewline {
+        prefixIndex += 1
+      }
+      prefixLineCount += 1
+      lastLineStart = prefixIndex + 1
+    }
+    prefixIndex += 1
+  }
+  let prefixLastLength = headerIndex - lastLineStart
+  let lexer = Lexer(
+    units: sourceUnits, index: headerIndex, line: prefixLineCount,
+    lineStart: headerIndex - prefixLastLength)
+  var moduleDepth = 0
+
+  scanLoop: while lexer.index < sourceUnits.count {
+    let index = lexer.index
+    let code = getCharCode(sourceUnits, index)
+
+    if code == codeSpace || code == codeTab {
+      var end = index + 1
+      while getCharCode(sourceUnits, end) == codeSpace || getCharCode(sourceUnits, end) == codeTab {
+        end += 1
+      }
+      lexer.index = end
+      continue
+    }
+    if code == codeNewline || code == codeReturn {
+      lexer.advanceOver(1)
+      continue
+    }
+    if code == codeBackslash {
+      if getCharCode(sourceUnits, index + 1) == codeStar {
+        var end = index
+        while end < sourceUnits.count && getCharCode(sourceUnits, end) != codeNewline
+          && getCharCode(sourceUnits, end) != codeReturn
+        {
+          end += 1
+        }
+        lexer.index = end
+        continue
+      }
+      let basedLength = matchBasedNumber(sourceUnits, index, isTlapm)
+      if basedLength > 0 {
+        let numeral = getSubstring(sourceUnits, index, index + basedLength)
+        let text =
+          isTlapm ? String(parseBasedLiteral(numeral)?.0 ?? 0) : numeral
+        lexer.pushToken(.number, text, basedLength)
+        continue
+      }
+    }
+    if code == codeOpenParen && getCharCode(sourceUnits, index + 1) == codeStar {
+      if isTlapm && getCharCode(sourceUnits, index + 2) == 123 {
+        lexer.pushToken(.operatorToken, "(*{", 3)
+        continue
+      }
+      var depth = 0
+      var unterminated = false
+      repeat {
+        var markIndex = lexer.index
+        var mark: String? = nil
+        while markIndex < sourceUnits.count {
+          let c = getCharCode(sourceUnits, markIndex)
+          let next = getCharCode(sourceUnits, markIndex + 1)
+          if c == codeOpenParen && next == codeStar {
+            mark = "(*"
+            markIndex += 2
+            break
+          }
+          if c == codeStar && next == 41 {
+            mark = "*)"
+            markIndex += 2
+            break
+          }
+          if c == codeNewline {
+            mark = "\n"
+            markIndex += 1
+            break
+          }
+          if c == codeReturn {
+            if next == codeNewline {
+              mark = "\n"
+              markIndex += 2
+              break
+            }
+            mark = "\r"
+            markIndex += 1
+            break
+          }
+          markIndex += 1
+        }
+        guard let mark else {
+          lexer.index = sourceUnits.count
+          if lexer.index == tab { break scanLoop }
+          unterminated = true
+          break
+        }
+        lexer.index = markIndex
+        if mark == "(*" {
+          depth += 1
+        } else if mark == "*)" {
+          depth -= 1
+        } else {
+          lexer.line += 1
+          lexer.columnBase = lexer.index
+        }
+      } while depth > 0
+      if unterminated { throw lexer.createError("Unterminated comment") }
+      continue
+    }
+    if code == codeDash && startsWith(sourceUnits, "----", index) {
+      var end = index
+      while getCharCode(sourceUnits, end) == codeDash { end += 1 }
+      let length = end - index
+      var keyword = index + length
+      while getCharCode(sourceUnits, keyword) == codeSpace { keyword += 1 }
+      let isHeader = startsWith(sourceUnits, "MODULE", keyword)
+      let image = getSubstring(
+        sourceUnits, index, isHeader ? keyword + 6 : index + length)
+      lexer.pushToken(
+        .separator, "----", length, image == "----" ? nil : image)
+      if !isHeader { continue }
+      // SANY and tlapm lex a module header through MODULE, so a name may follow it without a space.
+      moduleDepth += 1
+      lexer.advanceOver(keyword - lexer.index)
+      lexer.pushToken(.keyword, "MODULE", 6)
+      continue
+    }
+    if code == codeEquals && startsWith(sourceUnits, "====", index) {
+      var end = index
+      while getCharCode(sourceUnits, end) == codeEquals { end += 1 }
+      let length = end - index
+      lexer.pushToken(
+        .moduleEnd, "====", length,
+        length == 4 ? nil : getSubstring(sourceUnits, index, index + length))
+      moduleDepth -= 1
+      if moduleDepth <= 0 { break }
+      continue
+    }
+    if code == codeQuote {
+      let startLine = lexer.line
+      let column = lexer.getColumn()
+      var characters: [String]? = isTlapm ? nil : []
+      lexer.advanceOver(1)
+      while getCharCode(sourceUnits, lexer.index) != codeQuote {
+        let next = getCharCode(sourceUnits, lexer.index)
+        if lexer.index >= sourceUnits.count || next == codeNewline || next == codeReturn {
+          if lexer.index == tab { break scanLoop }
+          throw lexer.createError("Unterminated string")
+        }
+        if next == codeBackslash {
+          let escaped = getCharCode(sourceUnits, lexer.index + 1)
+          if characters == nil {
+            let escapedChar = escaped >= 0 ? String(UnicodeScalar(escaped)!) : ""
+            lexer.index += escapedChar == "\"" || escapedChar == "\\" ? 2 : 1
+            continue
+          }
+          let escapedChar = escaped >= 0 ? String(UnicodeScalar(escaped)!) : ""
+          if escaped < 0 || !"ntrf\\\"".contains(escapedChar) {
+            throw lexer.createError("Invalid escape in string")
+          }
+          characters?.append(stringEscapes[escapedChar] ?? escapedChar)
+          lexer.advanceOver(2)
+          continue
+        }
+        var end = lexer.index + 1
+        while end < sourceUnits.count {
+          let inner = getCharCode(sourceUnits, end)
+          if inner == codeQuote || inner == codeBackslash || inner == codeNewline
+            || inner == codeReturn
+          {
+            break
+          }
+          end += 1
+        }
+        if characters != nil {
+          characters?.append(getSubstring(sourceUnits, lexer.index, end))
+        }
+        lexer.index = end
+      }
+      lexer.advanceOver(1)
+      lexer.tokens.append(
+        Token(
+          kind: .string,
+          text: characters?.joined() ?? getSubstring(sourceUnits, index + 1, lexer.index - 1),
+          spelling: nil, line: startLine, column: column,
+          endColumn: lexer.getColumn() - 1))
+      continue
+    }
+    if isInClass(code, identifierClass) {
+      let firstLetter = skipClass(sourceUnits, index, digitClass | underscoreClass)
+      if !isInClass(getCharCode(sourceUnits, firstLetter), letterClass) {
+        while lexer.index < firstLetter {
+          let start = lexer.index
+          if getCharCode(sourceUnits, start) == codeUnderscore {
+            lexer.pushToken(.operatorToken, "_", 1)
+            continue
+          }
+          let end = skipClass(sourceUnits, start, digitClass)
+          let fractionEnd =
+            isTlapm && getCharCode(sourceUnits, end) == codeDot
+            ? skipClass(sourceUnits, end + 1, digitClass) : end
+          let isDecimal = fractionEnd > end + 1
+          let number = getSubstring(
+            sourceUnits, start, isDecimal ? fractionEnd : end)
+          lexer.pushToken(isDecimal ? .decimal : .number, number, number.utf16.count)
+        }
+        continue
+      }
+      if startsWith(sourceUnits, "WF_", index)
+        || startsWith(sourceUnits, "SF_", index)
+      {
+        lexer.pushToken(
+          .keyword, getSubstring(sourceUnits, index, index + 3), 3)
+        continue
+      }
+      let wordEnd = skipClass(sourceUnits, firstLetter + 1, identifierClass)
+      let word = getSubstring(sourceUnits, index, wordEnd)
+      let name = names.contains(word) ? word : word
+      if !names.contains(word) {
+        // The reference interns identifiers, but spelling is unchanged.
+      }
+      lexer.pushToken(
+        keywords.contains(word) ? .keyword : .identifier, name, word.utf16.count)
+      continue
+    }
+    let characterCode = code
+    let character =
+      characterCode >= 0 ? String(UnicodeScalar(characterCode)!) : ""
+    if isTlapm
+      && (character == ";"
+        || (character == "}" && startsWith(sourceUnits, "}*)", index)))
+    {
+      let text = character == ";" ? ";" : "}*)"
+      lexer.pushToken(.operatorToken, text, text.utf16.count)
+      continue
+    }
+    if code >= 128 && unicodeNames.contains(character) {
+      lexer.pushToken(.identifier, character, 1)
+      continue
+    }
+    if code == codeLessThan {
+      let stepLength = matchStep(sourceUnits, index, isTlapm)
+      if stepLength > 0 {
+        lexer.pushToken(
+          .step, getSubstring(sourceUnits, index, index + stepLength), stepLength)
+        continue
+      }
+    }
+    if let op = matchOperator(sourceUnits, index) {
+      let spelling = op.spelling
+      lexer.pushToken(
+        .operatorToken, op.text, op.units.count,
+        spelling == op.text ? nil : spelling)
+      continue
+    }
+    throw lexer.createError("Unexpected character \(toJsonText(character))")
+  }
+
+  let endColumn = lexer.getColumn()
+  lexer.tokens.append(
+    Token(
+      kind: .end, text: "", spelling: lexer.index == tab ? "\t" : nil,
+      line: lexer.line, column: endColumn, endColumn: endColumn))
+  return lexer.tokens
+}
+
+func tokenize(_ source: String, isTlapm: Bool = false) throws -> [Token] {
+  try scanTokens(source, isTlapm)
+}
+
+extension Token {
+  var endLine: Int {
+    line + text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+  }
+}

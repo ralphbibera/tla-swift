@@ -60,6 +60,100 @@ class TlaEvaluationError: TlaError, @unchecked Sendable {
   final func formatMessage() throws { _ = try message }
 }
 
+struct SyntaxFailure {
+  struct Proof {
+    let stop: Point
+    let exception: String
+    let printed: String
+  }
+
+  let reason: String
+  let line: Int
+  let column: Int
+  let isEnd: Bool
+  var proof: Proof?
+}
+
+struct SanyError {
+  let location: String
+  let message: String
+  /// SANY drops an error it already has only when the codes match too, so two errors can share text.
+  var code: String?
+}
+
+struct SanyReport {
+  let errors: [SanyError]
+  let warnings: [SanyError]
+  let isFatal: Bool
+  var parseError: String?
+}
+
+class TlaSyntaxError: TlaError, @unchecked Sendable {
+  final var failure: SyntaxFailure?
+  final var sany: SanyReport?
+
+  init(
+    _ message: String, cause: (any Error)? = nil, failure: SyntaxFailure? = nil,
+    sany: SanyReport? = nil
+  ) {
+    self.failure = failure
+    self.sany = sany
+    super.init(message, cause: cause)
+  }
+}
+
+class TlaSanyFatalError: TlaSyntaxError, @unchecked Sendable {
+  final let location: String?
+  final let parseError: String?
+
+  init(_ message: String, _ location: String?, _ parseError: String? = nil) {
+    self.location = location
+    self.parseError = parseError
+    super.init(message)
+  }
+}
+
+final class TlaMissingModuleError: TlaSanyFatalError, @unchecked Sendable {
+  override init(_ name: String, _ importer: String?, _ location: String?) {
+    super.init(
+      "Cannot find source file for module \(name) imported in module \(importer ?? "undefined").",
+      location)
+  }
+}
+
+func createSanyError(
+  _ errors: [SanyError], isFatal: Bool = false, parseError: String? = nil,
+  warnings: [SanyError] = []
+) -> TlaSyntaxError {
+  TlaSyntaxError(
+    errors.map { "\($0.location)\n\n\($0.message)" }.joined(separator: "\n\n"),
+    sany: SanyReport(
+      errors: errors, warnings: warnings, isFatal: isFatal, parseError: parseError))
+}
+
+func createMissingModuleError(_ name: String, _ importer: String?) -> TlaSyntaxError {
+  let importer = importer ?? "undefined"
+  return createSanyError(
+    [
+      SanyError(
+        location: "In module \(importer)",
+        message: "Cannot find source file for module \(name) imported in module \(importer).")
+    ], isFatal: true)
+}
+
+func formatSanyWarnings(_ warnings: [SanyError]) -> String {
+  let texts = warnings.map { "\($0.location)\n\n\($0.message)\n\n\n" }
+  return "*** Warnings: \(warnings.count)\n\n\(texts.joined(separator: "\n"))"
+}
+
+func formatRange(_ range: SourceRange) -> String {
+  "line \(range.start.line), col \(range.start.column) to line \(range.end.line), col \(range.end.column) of module \(range.module)"
+}
+
+func createSemanticError(_ message: String, _ range: SourceRange) -> TlaSyntaxError {
+  createSanyError([SanyError(location: formatRange(range), message: message)])
+}
+
 final class TlaConfigError: TlaError, @unchecked Sendable {}
 
 final class TlaStoppedAttemptError: TlaError, @unchecked Sendable {
@@ -270,7 +364,9 @@ final class TlaJavaException: TlaUnsupportedError, @unchecked Sendable {
 
 func getErrorExitCode(_ error: TlaError) -> Int {
   getExitCode(error)
-    ?? (error is TlaConfigError
-      ? ExitStatus.configParseError
-      : error is TlaEvaluationError ? ExitStatus.specEvaluationFailure : ExitStatus.error)
+    ?? (error is TlaSyntaxError
+      ? ExitStatus.specParseError
+      : error is TlaConfigError
+        ? ExitStatus.configParseError
+        : error is TlaEvaluationError ? ExitStatus.specEvaluationFailure : ExitStatus.error)
 }

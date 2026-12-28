@@ -56,7 +56,7 @@ private enum NumberChar {
   case exponentDigit
 }
 
-private let keywords = [
+private let literalKeywords = [
   Keyword(lower: Array("true".utf16), upper: Array("TRUE".utf16), token: .true),
   Keyword(lower: Array("false".utf16), upper: Array("FALSE".utf16), token: .false),
   Keyword(lower: Array("null".utf16), upper: Array("NULL".utf16), token: .null),
@@ -212,7 +212,7 @@ func readJson(_ text: [UInt16]) throws -> JsonElement {
 
   func peekKeyword() throws -> Peeked {
     var keyword: Keyword? = nil
-    for candidate in keywords {
+    for candidate in literalKeywords {
       if position < text.count
         && (text[position] == candidate.lower[0] || text[position] == candidate.upper[0])
       {
