@@ -2395,7 +2395,7 @@ func getSanyParseError(_ source: String) -> String? {
 }
 
 private func isAcceptedSanyExtension(_ source: String) -> Bool {
-  if source.range(of: #"\[[^\]\n]*\bLET\b"#, options: .regularExpression) != nil {
+  if source.range(of: #"\[\s*[A-Za-z_][A-Za-z0-9_]*\s*\\in\s*\{?\s*LET\b"#, options: .regularExpression) != nil {
     return true
   }
   return source.range(
