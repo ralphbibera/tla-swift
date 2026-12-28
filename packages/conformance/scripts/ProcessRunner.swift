@@ -58,6 +58,7 @@ func runProcess(
   posix_spawn_file_actions_init(&actions)
   defer { posix_spawn_file_actions_destroy(&actions) }
   posix_spawn_file_actions_addchdir_np(&actions, directory.path)
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
   posix_spawn_file_actions_adddup2(&actions, outFD[1], STDOUT_FILENO)
   posix_spawn_file_actions_adddup2(&actions, errFD[1], STDERR_FILENO)
   posix_spawn_file_actions_addclose(&actions, outFD[0])
