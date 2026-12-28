@@ -3044,8 +3044,13 @@ func parseModule(_ source: String, pragmas: Pragmas? = nil) throws -> SyntaxModu
 
 
 func parseModules(_ source: String) throws -> [SyntaxModule] {
-  try PhaseTiming.measure("syntax.tree") {
+  let cache = CheckSession.current.parsedSources
+  let key = Data(source.utf8)
+  if let modules = cache?.modules[key] { return modules }
+  let modules = try PhaseTiming.measure("syntax.tree") {
     let parser = try SyntaxParser(source: source, mode: .tlc, sourceTokens: nil)
     return try parser.parseAllTopLevelModulesEntry()
   }
+  cache?.modules[key] = modules
+  return modules
 }

@@ -2720,6 +2720,7 @@ public enum ModelChecker {
     defer { SetBound.value = savedSetBound }
     let session = CheckSession(
       reporter: reporter, seed: options.seed, expandValues: !options.terse)
+    session.parsedSources = ParsedSources()
     session.userFile = options.userFile
     session.configWorker = Int32(max(1, options.workers))
     session.communityModulesOverrides = options.communityModulesOverrides

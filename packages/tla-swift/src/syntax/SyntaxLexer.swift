@@ -350,8 +350,6 @@ func syntaxGetEndOfFile(_ source: String) -> (line: Int, column: Int) {
   return (lines[index], columns[index])
 }
 
-private func syntaxGetStoredStandardTokens(_ text: String) -> String? { nil }
-
 private func syntaxJSONString(_ text: String) -> String {
   var result = "\""
   for scalar in text.unicodeScalars {
@@ -725,9 +723,14 @@ func scanTokens(_ input: String, _ isTlapm: Bool) throws -> [SyntaxToken] {
 }
 
 func tokenizeSyntax(_ source: String, isTlapm: Bool = false) throws -> [SyntaxToken] {
-  let stored = isTlapm ? nil : syntaxGetStoredStandardTokens(source)
-  if stored == nil { return try scanTokens(source, isTlapm) }
-  return try scanTokens(source, isTlapm)
+  guard !isTlapm, let cache = CheckSession.current.parsedSources else {
+    return try scanTokens(source, isTlapm)
+  }
+  let key = Data(source.utf8)
+  if let tokens = cache.tokens[key] { return tokens }
+  let tokens = try scanTokens(source, false)
+  cache.tokens[key] = tokens
+  return tokens
 }
 
 

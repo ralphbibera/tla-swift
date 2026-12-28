@@ -42,6 +42,7 @@ final class StringTable: @unchecked Sendable {
 
 final class CheckSession: @unchecked Sendable {
   @TaskLocal static var current = CheckSession(reporter: Reporter { _ in })
+  var parsedSources: ParsedSources?
   let reporter: Reporter
   let randomization: Randomization
   // A session belongs to one checker thread; workers create their own sessions.
