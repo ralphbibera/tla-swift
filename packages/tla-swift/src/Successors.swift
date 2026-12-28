@@ -675,33 +675,17 @@ private final class Solver {
       }
       return true
     }
-    var assigning = false
-    do {
-      if let coverage = evaluator.coverage {
-        if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
-          coverage.charge(formula.arguments[1], set.elements.count + 1)
-        }
-        let counted = try domain.forEachElement { element in
-          assigning = true
-          coverage.count(formula)
-          let result = try assign(element, to: variable, pending)
-          assigning = false
-          return result
-        }
-        return counted
+    if let coverage = evaluator.coverage {
+      if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
+        coverage.charge(formula.arguments[1], set.elements.count + 1)
       }
       return try domain.forEachElement { element in
-        assigning = true
-        let result = try assign(element, to: variable, pending)
-        assigning = false
-        return result
+        coverage.count(formula)
+        return try assign(element, to: variable, pending)
       }
-    } catch let error as EvaluationError
-      where !error.isFingerprint && !assigning
-        && error.message.hasPrefix(
-          "Attempted to compute the number of elements in the overridden value")
-    {
-      throw error.fingerprinted([formula.location, formula.arguments[1].location])
+    }
+    return try domain.forEachElement { element in
+      try assign(element, to: variable, pending)
     }
   }
 
