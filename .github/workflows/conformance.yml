@@ -121,9 +121,6 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    permissions:
-      contents: read
-      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -169,26 +166,10 @@ jobs:
             --previous-commit "$PREVIOUS_COMMIT" \
             --commits-file "$commits_file" \
             --out-failures "$RUNNER_TEMP/failures.tsv" \
-            --out-lost-files "$RUNNER_TEMP/lost-files.txt" \
             --out-summary "$RUNNER_TEMP/summary.md"
           code=$?
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
           echo "code=$code" >> "$GITHUB_OUTPUT"
-      - name: Attribute lost files to commits
-        if: steps.previous.outputs.previous_commit != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.previous_commit }}
-        run: |
-          if [ -s "$RUNNER_TEMP/lost-files.txt" ]; then
-            swift run scripts find-lost-commits \
-              --repo "$GITHUB_REPOSITORY" \
-              --good "$PREVIOUS_COMMIT" \
-              --bad "$GITHUB_SHA" \
-              --files-file "$RUNNER_TEMP/lost-files.txt" \
-              --out "$RUNNER_TEMP/lost-commits.md"
-            cat "$RUNNER_TEMP/lost-commits.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Upload failure list
         if: always() && needs.build.result == 'success' && needs.replay.result == 'success'
         uses: actions/upload-artifact@v4
@@ -201,13 +182,6 @@ jobs:
         with:
           name: conformance-summary
           path: ${{ runner.temp }}/summary.md
-          if-no-files-found: ignore
-      - name: Upload lost commits
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lost-commits
-          path: ${{ runner.temp }}/lost-commits.md
           if-no-files-found: ignore
       - name: Fail on lost cases or incomplete shards
         if: always()

@@ -50,25 +50,6 @@ final class ScriptsTests: XCTestCase {
     XCTAssertTrue(try summary.markdown().contains("- `result-a.log` did not finish"))
   }
 
-  func testBisectFindsTheFirstFailingCommitOfEachFile() throws {
-    let expected = ["a": 0, "b": 3, "c": 6, "d": 3]
-    let found = try bisect(["a", "b", "c", "d"], commitCount: 7) { groups in
-      var didPass: [String: Bool] = [:]
-      for (index, files) in groups {
-        for file in files { didPass[file] = index < (expected[file] ?? 0) }
-      }
-      return didPass
-    }
-    XCTAssertEqual(found, expected)
-  }
-
-  func testFixturePathsAreRelativeAndUnique() {
-    XCTAssertEqual(
-      uniqueFixturePaths([
-        "tlc/checker/a.tla [model]\tExpected exit 0", "\(root)checker/a.tla", "", "/errors/b.tla",
-      ]), ["checker/a.tla", "errors/b.tla"])
-  }
-
   func testMissingLinesKeepsOrderAndIgnoresTimes() throws {
     let actual = "one\nFinished in 12s at (2026-01-02 03:04:05)\ntwo\n"
     XCTAssertEqual(

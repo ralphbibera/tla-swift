@@ -136,7 +136,7 @@ func summarizeConformance(_ arguments: [String]) throws -> Bool {
     arguments,
     allowed: [
       "--logs", "--expected-shards", "--commit", "--previous-failures", "--previous-commit",
-      "--commits-file", "--out-failures", "--out-lost-files", "--out-summary",
+      "--commits-file", "--out-failures", "--out-summary",
     ])
   guard let expectedShards = Int(try options.required("--expected-shards")) else {
     throw ScriptError("Invalid --expected-shards")
@@ -170,10 +170,6 @@ func summarizeConformance(_ arguments: [String]) throws -> Bool {
 
   try writeText(
     summary.failureTable(), to: URL(fileURLWithPath: try options.required("--out-failures")))
-  if let file = options.file("--out-lost-files") {
-    let paths = Set(summary.lost.map { splitCaseMode($0).path.dropFirst("tlc/".count) }).sorted()
-    try writeText(paths.map { "\($0)\n" }.joined(), to: file)
-  }
   try writeText(
     try summary.markdown(), to: URL(fileURLWithPath: try options.required("--out-summary")))
   return summary.lost.isEmpty && summary.isComplete
