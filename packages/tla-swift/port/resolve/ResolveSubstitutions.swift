@@ -169,6 +169,7 @@ func checkSubstitutions(
         : try getSymbolArity(item.expression, item.declaration.name, scope, unit)
     if (arity != item.declaration.arity
       || (item.declaration.arity > 0
+        // Deviation from SANY: Generator#checkSubstitutionForCorrectArity accepts a module instance of the right arity, and level checking the substitute then throws a NullPointerException.
         && (hasOperatorParam(item.declaration.name) || item.symbol.kind == .instance)))
       && instanceRange != nil
     {
