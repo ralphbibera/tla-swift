@@ -54,7 +54,7 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils dpkg-dev build-essential
       - uses: ./.github/actions/solvers
       - run: swift build --build-tests
-      - run: swift test --skip-build
+      - run: swift test --skip-build --parallel
 
   macos:
     name: macOS Swift
@@ -73,7 +73,7 @@ jobs:
         id: swift
         run: echo "version=$(swift --version | head -n 1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
       - run: swift build --build-tests --scratch-path "${{ steps.volume.outputs.path }}/scratch"
-      - run: swift test --skip-build --scratch-path "${{ steps.volume.outputs.path }}/scratch"
+      - run: swift test --skip-build --parallel --scratch-path "${{ steps.volume.outputs.path }}/scratch"
 
   tlapm-recordings:
     name: TLAPM recordings

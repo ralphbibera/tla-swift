@@ -1,8 +1,9 @@
 name: Conformance
 
 on:
-  schedule:
-    - cron: "0 * * * *"
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "packages/website/**"]
   workflow_dispatch:
 
 permissions:
@@ -62,55 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: binary-1
-            roots: generated/binary
-            shard: 1/6
-          - id: binary-2
-            roots: generated/binary
-            shard: 2/6
-          - id: binary-3
-            roots: generated/binary
-            shard: 3/6
-          - id: binary-4
-            roots: generated/binary
-            shard: 4/6
-          - id: binary-5
-            roots: generated/binary
-            shard: 5/6
-          - id: binary-6
-            roots: generated/binary
-            shard: 6/6
-          - id: random-1
-            roots: generated/random
-            shard: 1/3
-          - id: random-2
-            roots: generated/random
-            shard: 2/3
-          - id: random-3
-            roots: generated/random
-            shard: 3/3
-          - id: precedence
-            roots: generated/precedence
-            shard: 1/1
-          - id: state-levels
-            roots: generated/state_space generated/levels
-            shard: 1/1
-          - id: expression-membership
-            roots: expressions generated/membership
-            shard: 1/1
-          - id: operators-config
-            roots: generated/operators generated/config_values
-            shard: 1/1
-          - id: syntax-liveness
-            roots: syntax generated/liveness
-            shard: 1/1
-          - id: arithmetic-equality-config
-            roots: generated/arithmetic generated/equality config
-            shard: 1/1
-          - id: core
-            roots: standard checker temporal modules imported cli errors engine262
-            shard: 1/1
+        id: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@v4
       - name: Install runtime tools
@@ -138,16 +91,11 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          ROOTS: ${{ matrix.roots }}
-          SHARD: ${{ matrix.shard }}
+          SHARD: ${{ matrix.id }}/${{ strategy.job-total }}
         run: |
           set +e
-          args=()
-          for root in $ROOTS; do
-            args+=("$TLC_ROOT/$root")
-          done
           ulimit -v $((3500 * 1024))
-          "$RUNNER_TEMP/bin/conformance" --tla "$RUNNER_TEMP/bin/tla" --jobs 4 --shard "$SHARD" "${args[@]}" > "$RUNNER_TEMP/result-${{ matrix.id }}.log" 2>&1
+          "$RUNNER_TEMP/bin/conformance" --tla "$RUNNER_TEMP/bin/tla" --jobs 4 --shard "$SHARD" "$TLC_ROOT" > "$RUNNER_TEMP/result-${{ matrix.id }}.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/result-${{ matrix.id }}.log"
           if [ "$status" -le 1 ] && grep -Eq '^[0-9]+ passed, [0-9]+ failed$' "$RUNNER_TEMP/result-${{ matrix.id }}.log"; then
@@ -215,7 +163,7 @@ jobs:
           fi
           python3 .github/scripts/summarize_conformance.py \
             --logs "$RUNNER_TEMP/results" \
-            --expected-shards 16 \
+            --expected-shards 14 \
             --commit "$GITHUB_SHA" \
             --previous-failures "$RUNNER_TEMP/previous/failures.tsv" \
             --previous-commit "$PREVIOUS_COMMIT" \
