@@ -675,13 +675,26 @@ private final class Solver {
       }
       return true
     }
-    if let coverage = evaluator.coverage {
-      if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
-        coverage.charge(formula.arguments[1], set.elements.count + 1)
+    var assigning = false
+    do {
+      if let coverage = evaluator.coverage {
+        if let set = try? domain.convertToCachedSet(), formula.operation == .isIn {
+          coverage.charge(formula.arguments[1], set.elements.count + 1)
+        }
+        let counted = try domain.forEachElement { element in
+          assigning = true
+          coverage.count(formula)
+          let result = try assign(element, to: variable, pending)
+          assigning = false
+          return result
+        }
+        return counted
       }
       return try domain.forEachElement { element in
-        coverage.count(formula)
-        return try assign(element, to: variable, pending)
+        assigning = true
+        let result = try assign(element, to: variable, pending)
+        assigning = false
+        return result
       }
     } catch let error as EvaluationError
       where !error.isFingerprint && !assigning
