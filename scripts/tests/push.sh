@@ -35,8 +35,8 @@ counter="$tmp/counter"
 git init -q --bare "$remote"
 git clone -q "$remote" "$repo" 2>/dev/null
 git -C "$repo" checkout -q -b main
-git -C "$repo" config user.name "Ralph Bibera"
-git -C "$repo" config user.email "git@ralphbibera.com"
+git -C "$repo" config user.name "Test Author"
+git -C "$repo" config user.email "dev@example.com"
 printf 'base\n' > "$repo/file.txt"
 mkdir -p "$repo/scripts"
 printf 'exit 0\n' > "$repo/scripts/regression.sh"
@@ -45,8 +45,8 @@ git -C "$repo" commit -q -m "chore: initial"
 git -C "$repo" push -q origin main
 git -C "$remote" symbolic-ref HEAD refs/heads/main
 git clone -q "$remote" "$other" 2>/dev/null
-git -C "$other" config user.name "Ralph Bibera"
-git -C "$other" config user.email "git@ralphbibera.com"
+git -C "$other" config user.name "Test Author"
+git -C "$other" config user.email "dev@example.com"
 git -C "$repo" remote set-url origin https://github.com/ralphbibera/tla-swift.git
 git -C "$repo" config url."$remote".insteadOf https://github.com/ralphbibera/tla-swift.git
 git -C "$other" remote set-url origin https://github.com/ralphbibera/tla-swift.git

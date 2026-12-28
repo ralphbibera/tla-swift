@@ -50,8 +50,8 @@ git clone -q "$remote" "$repo" 2>/dev/null
 git -C "$repo" checkout -q -b main
 cp -R "$source_root/.githooks" "$repo/.githooks"
 cp -R "$source_root/scripts" "$repo/scripts"
-git -C "$repo" config user.name "Ralph Bibera"
-git -C "$repo" config user.email "git@ralphbibera.com"
+git -C "$repo" config user.name "Test Author"
+git -C "$repo" config user.email "dev@example.com"
 chmod +x "$repo/.githooks/"* "$repo/scripts/"*.sh
 
 mkdir -p "$stub"
@@ -418,7 +418,7 @@ else
   not_ok "rejects a commit from the wrong email" "status=$rc output=$out"
 fi
 fresh
-git -C "$repo" config tla.requiredEmail "git@ralphbibera.com"
+git -C "$repo" config tla.requiredEmail "dev@example.com"
 stage_content "identity.txt" 'x\n'
 out=$(try_commit_file "chore(test): check identity")
 rc=$?
@@ -668,7 +668,7 @@ else
   not_ok "refuses deleting main" "status=$rc output=$out"
 fi
 
-git -C "$repo" config tla.requiredEmail "git@ralphbibera.com"
+git -C "$repo" config tla.requiredEmail "dev@example.com"
 git -C "$repo" checkout -q -b side
 stage_content "side.txt" 'side\n'
 try_commit_file "feat(repo): add a side branch file" >/dev/null
@@ -716,7 +716,7 @@ else
 fi
 resync
 
-git -C "$repo" config tla.requiredEmail "git@ralphbibera.com"
+git -C "$repo" config tla.requiredEmail "dev@example.com"
 GIT_AUTHOR_EMAIL="other@example.com" GIT_COMMITTER_EMAIL="other@example.com" \
   git -C "$repo" commit -q --allow-empty --no-verify -m "chore(repo): commit from another email"
 try_commit "feat(repo): add a valid follow up" >/dev/null
