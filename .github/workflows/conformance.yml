@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: conformance-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   TLA_TS_COMMIT: 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
