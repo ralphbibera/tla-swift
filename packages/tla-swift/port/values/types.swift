@@ -3,6 +3,12 @@
 enum ValueKind: UInt8 {
   case modelValue, set, mixedSet, function, interval, infiniteSet, subset, kSubset, functionSet
   case recordSet, productSet, sequenceSet, setOperation, filteredSet, union, lazyFunction, `operator`
+
+  /// The name of the kind in tla-ts, such as "SetOperation".
+  var name: String {
+    let name = String(describing: self)
+    return name.prefix(1).uppercased() + name.dropFirst()
+  }
 }
 
 enum Value {
