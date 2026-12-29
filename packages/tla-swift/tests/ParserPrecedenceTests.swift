@@ -4,17 +4,11 @@ import XCTest
 final class ParserPrecedenceTests: XCTestCase {
   private func parseBody(_ expression: String) throws -> TLA.Expression {
     let source = "---- MODULE Probe ----\nV == \(expression)\n====\n"
-    do {
-      let modules = try parseModules(source)
-      guard let definition = modules[0].definitions.first else {
-        throw SyntaxError(message: "Expected expression", line: 1, column: 1)
-      }
-      return buildSyntaxExpression(definition.body, modules[0].name)
-    } catch let error as SyntaxParseError {
-      throw SyntaxError(
-        message: error.message, line: error.line, column: error.column,
-        stackTrace: error.stackTrace)
+    let module = try parse(source, .sany)
+    guard let definition = module.definitions.first else {
+      throw TlaSyntaxError("Expected expression")
     }
+    return definition.body
   }
 
   private func assertConflict(_ expression: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -26,13 +20,15 @@ final class ParserPrecedenceTests: XCTestCase {
 
   func testUnaryMinusAsApplicationArgumentParses() throws {
     let body = try parseBody("F(-1, -x)")
-    XCTAssertEqual(body.operation, .name)
-    let arguments = body.parts[0].arguments
-    XCTAssertEqual(arguments.count, 2)
-    XCTAssertEqual(arguments[0].parts[0].name, "-.")
-    XCTAssertEqual(arguments[0].parts[0].arguments[0].operation, .numeral)
-    XCTAssertEqual(arguments[1].parts[0].name, "-.")
-    XCTAssertEqual(arguments[1].parts[0].arguments[0].parts[0].name, "x")
+    XCTAssertEqual(body.kind, .apply)
+    XCTAssertEqual(body.operatorName, "F")
+    XCTAssertEqual(body.args.count, 2)
+    XCTAssertEqual(body.args[0].kind, .apply)
+    XCTAssertEqual(body.args[0].operatorName, "-.")
+    XCTAssertEqual(body.args[0].args[0].kind, .number)
+    XCTAssertEqual(body.args[1].kind, .apply)
+    XCTAssertEqual(body.args[1].operatorName, "-.")
+    XCTAssertEqual(body.args[1].args[0].name, "x")
   }
 
   func testMixedSamePrecedenceOperatorsConflict() {
@@ -45,19 +41,22 @@ final class ParserPrecedenceTests: XCTestCase {
     assertConflict("x ^ -1")
   }
 
-  func testPrecedenceConflictInsideCallRecordsSanyStack() {
-    XCTAssertThrowsError(try parseBody("PrintT(1 & 2 && 3)")) { error in
-      guard let syntaxError = error as? SyntaxError else { return XCTFail("Expected SyntaxError") }
-      XCTAssertEqual(syntaxError.stackTrace.count, 5)
-      XCTAssertTrue(syntaxError.stackTrace[3].hasPrefix("Optional Arguments starting at line "))
-      XCTAssertTrue(syntaxError.stackTrace[4].hasPrefix("Primitive expression starting at line "))
+  func testPrecedenceConflictInsideCallRecordsSanyStack() throws {
+    let source = "---- MODULE Probe ----\nV == PrintT(1 & 2 && 3)\n====\n"
+    let report = try XCTUnwrap(getSanyParseError(source))
+    let stackLines = report.split(separator: "\n").map(String.init).filter {
+      $0.contains(" starting at line ")
     }
+    XCTAssertEqual(stackLines.count, 5, report)
+    XCTAssertTrue(stackLines[3].hasPrefix("Optional Arguments starting at line "), report)
+    XCTAssertTrue(stackLines[4].hasPrefix("Primitive expression starting at line "), report)
   }
 
   func testNonfixOperatorApplicationParses() throws {
     let body = try parseBody("\\cap({1}, {1})")
-    XCTAssertEqual(body.operation, .intersection)
-    XCTAssertEqual(body.arguments.count, 2)
+    XCTAssertEqual(body.kind, .apply)
+    XCTAssertEqual(body.operatorName, "\\cap")
+    XCTAssertEqual(body.args.count, 2)
   }
 
   func testMinusDotIsNotAnExpressionPrefix() {

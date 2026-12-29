@@ -2,212 +2,221 @@ import XCTest
 @testable import TLA
 
 final class RandomizationTests: XCTestCase {
-  private func makeSet(_ values: [Value]) -> Value {
-    .set(EnumeratedSet(values, isNormalized: true))
+  private func makeSet(_ values: [Value]) throws -> Value {
+    .object(try createSet(ValueArray(values)))
   }
 
-  private func integerElements(_ value: Value) -> [Int32] {
-    guard case .set(let set) = value else { return [] }
-    return set.elements.compactMap {
-      if case .integer(let number) = $0 { return number }
+  private func integerElements(_ value: Value) -> [Int] {
+    guard case .object(let object) = value, object.kind == .set else { return [] }
+    return object.asSet.elements.compactMap {
+      if case .number(let number) = $0 { return number }
       return nil
     }
   }
 
   private func assertError(
     _ expression: @autoclosure () throws -> Value,
-    code: Int,
+    code: Int?,
     containing text: String,
     file: StaticString = #filePath,
     line: UInt = #line
   ) {
     XCTAssertThrowsError(try expression(), file: file, line: line) { error in
-      guard let error = error as? EvaluationError else {
-        XCTFail("expected EvaluationError, got \(error)", file: file, line: line)
+      guard let error = error as? TlaEvaluationError else {
+        XCTFail("expected TlaEvaluationError, got \(error)", file: file, line: line)
         return
       }
-      XCTAssertEqual(error.code, code, file: file, line: line)
-      XCTAssertTrue(error.message.contains(text), error.message, file: file, line: line)
+      let message = (try? error.message) ?? ""
+      if let code {
+        XCTAssertEqual(getCodedMessage(message)?.code, code, message, file: file, line: line)
+      } else {
+        XCTAssertNil(getCodedMessage(message), message, file: file, line: line)
+      }
+      XCTAssertTrue(message.contains(text), message, file: file, line: line)
     }
   }
 
+  private func runSubset(_ picks: Value, _ set: Value, seed: Int) throws -> Value {
+    .object(try drawRandomSubset(picks, set, createRuntime(true, seed)))
+  }
+
+  private func runSetOfSubsets(
+    _ picks: Value, _ size: Value, _ set: Value, seed: Int
+  ) throws -> Value {
+    .object(try getRandomSetOfSubsets(ValueArray([picks, size, set]), createRuntime(true, seed)))
+  }
+
   func testJavaRandomMatchesReferenceSequence() {
-    var random = Randomization.JavaRandom(seed: 0)
+    let random = JavaRandom(0)
     XCTAssertEqual(random.nextDouble(), 0.730967787376657, accuracy: 1e-15)
     XCTAssertEqual(random.nextInt(10), 9)
 
     random.setSeed(42)
     XCTAssertEqual(random.nextInt(5), 0)
-    XCTAssertEqual(random.nextPrime(), 1278131)
+    XCTAssertEqual(nextPrime(random), 1278131)
   }
 
   func testRandomSubsetMatchesTlcLcgSequence() throws {
-    let set = makeSet([.integer(1), .integer(2), .integer(3), .integer(4), .integer(5)])
-    let random = Randomization(seed: 42)
-    let result = try random.randomSubset(.integer(3), set)
+    let set = try makeSet([.number(1), .number(2), .number(3), .number(4), .number(5)])
+    let result = try runSubset(.number(3), set, seed: 42)
     XCTAssertEqual(integerElements(result), [3, 5, 4])
 
-    let fullRandom = Randomization(seed: 42)
-    let full = try fullRandom.randomSubset(.integer(5), set)
+    let full = try runSubset(.number(5), set, seed: 42)
     XCTAssertEqual(integerElements(full), [3, 5, 4, 2, 1])
   }
 
   func testRandomSubsetEdgesAndDeterminism() throws {
-    let set = makeSet([.integer(1), .integer(2), .integer(3), .integer(4)])
-    let emptyCount = try Randomization(seed: 7).randomSubset(.integer(0), set)
-    XCTAssertTrue(try emptyCount.isEqual(to: .emptySet))
+    let set = try makeSet([.number(1), .number(2), .number(3), .number(4)])
+    let emptyCount = try runSubset(.number(0), set, seed: 7)
+    XCTAssertTrue(try isEqualLikeTlc(emptyCount, .object(emptySet)))
     XCTAssertEqual(integerElements(emptyCount), [])
 
-    let fromEmpty = try Randomization(seed: 7).randomSubset(
-      .integer(2), .set(EnumeratedSet([], isNormalized: true)))
-    XCTAssertTrue(try fromEmpty.isEqual(to: .emptySet))
+    let fromEmpty = try runSubset(.number(2), .object(emptySet), seed: 7)
+    XCTAssertTrue(try isEqualLikeTlc(fromEmpty, .object(emptySet)))
 
-    let first = try Randomization(seed: 7).randomSubset(.integer(4), set)
+    let first = try runSubset(.number(4), set, seed: 7)
     XCTAssertEqual(integerElements(first).sorted(), [1, 2, 3, 4])
-    let second = try Randomization(seed: 7).randomSubset(.integer(4), set)
+    let second = try runSubset(.number(4), set, seed: 7)
     XCTAssertEqual(integerElements(first), integerElements(second))
   }
 
-  func testRandomSubsetErrors() {
-    let set = makeSet([.integer(1), .integer(2), .integer(3)])
-    let random = Randomization(seed: 1)
+  func testRandomSubsetErrors() throws {
+    let set = try makeSet([.number(1), .number(2), .number(3)])
     assertError(
-      try random.randomSubset(.bool(true), set),
-      code: Code.moduleArgumentError, containing: "RandomSubset")
+      try self.runSubset(.boolean(true), set, seed: 1),
+      code: 2169, containing: "RandomSubset")
     assertError(
-      try random.randomSubset(.integer(-1), set),
-      code: Code.moduleArgumentError, containing: "nonnegative integer")
+      try self.runSubset(.number(-1), set, seed: 1),
+      code: 2169, containing: "nonnegative integer")
     assertError(
-      try random.randomSubset(.integer(2), .infinite(InfiniteSet(.naturals))),
-      code: Code.moduleArgumentError, containing: "a finite set")
+      try self.runSubset(.number(2), .object(InfiniteSetValue(.nat)), seed: 1),
+      code: 2169, containing: "a finite set")
   }
 
   func testRandomSetOfSubsetsMatchesReference() throws {
-    let set = makeSet([.integer(1), .integer(2), .integer(3), .integer(4)])
-    let random = Randomization(seed: 7)
-    let result = try random.randomSetOfSubsets(.integer(3), .integer(2), set)
-    let expected = Value.set(EnumeratedSet([
-      makeSet([.integer(3)]),
-      makeSet([.integer(2), .integer(3)]),
-      makeSet([.integer(1)]),
-    ], isNormalized: false))
-    XCTAssertTrue(try result.isEqual(to: expected))
+    let set = try makeSet([.number(1), .number(2), .number(3), .number(4)])
+    let result = try runSetOfSubsets(.number(3), .number(2), set, seed: 7)
+    let expected = try makeSet([
+      try makeSet([.number(3)]),
+      try makeSet([.number(2), .number(3)]),
+      try makeSet([.number(1)]),
+    ])
+    XCTAssertTrue(try isEqualLikeTlc(result, expected))
 
-    let more = try Randomization(seed: 7).randomSetOfSubsets(.integer(4), .integer(2), set)
-    let expectedMore = Value.set(EnumeratedSet([
-      makeSet([.integer(3)]),
-      makeSet([.integer(2), .integer(3)]),
-      makeSet([.integer(1)]),
-      makeSet([.integer(2), .integer(3), .integer(4)]),
-    ], isNormalized: false))
-    XCTAssertTrue(try more.isEqual(to: expectedMore))
+    let more = try runSetOfSubsets(.number(4), .number(2), set, seed: 7)
+    let expectedMore = try makeSet([
+      try makeSet([.number(3)]),
+      try makeSet([.number(2), .number(3)]),
+      try makeSet([.number(1)]),
+      try makeSet([.number(2), .number(3), .number(4)]),
+    ])
+    XCTAssertTrue(try isEqualLikeTlc(more, expectedMore))
   }
 
   func testRandomSetOfSubsetsEdges() throws {
-    let set = makeSet([.integer(1), .integer(2), .integer(3), .integer(4)])
-    let emptyPicks = try Randomization(seed: 7).randomSetOfSubsets(
-      .integer(0), .integer(2), set)
-    XCTAssertTrue(try emptyPicks.isEqual(to: .emptySet))
+    let set = try makeSet([.number(1), .number(2), .number(3), .number(4)])
+    let emptyPicks = try runSetOfSubsets(.number(0), .number(2), set, seed: 7)
+    XCTAssertTrue(try isEqualLikeTlc(emptyPicks, .object(emptySet)))
 
-    let zeroProbability = try Randomization(seed: 7).randomSetOfSubsets(
-      .integer(3), .integer(0), set)
-    XCTAssertTrue(try zeroProbability.isEqual(to: makeSet([.emptySet])))
+    let zeroProbability = try runSetOfSubsets(.number(3), .number(0), set, seed: 7)
+    XCTAssertTrue(try isEqualLikeTlc(zeroProbability, try makeSet([.object(emptySet)])))
 
-    let duplicates = try Randomization(seed: 7).randomSetOfSubsets(
-      .integer(8), .integer(0), set)
-    XCTAssertTrue(try duplicates.isEqual(to: makeSet([.emptySet])))
+    let duplicates = try runSetOfSubsets(.number(8), .number(0), set, seed: 7)
+    XCTAssertTrue(try isEqualLikeTlc(duplicates, try makeSet([.object(emptySet)])))
 
-    let emptyBase = try Randomization(seed: 7).randomSetOfSubsets(
-      .integer(1), .integer(0), .set(EnumeratedSet([], isNormalized: true)))
-    XCTAssertTrue(try emptyBase.isEqual(to: makeSet([.emptySet])))
+    let emptyBase = try runSetOfSubsets(.number(1), .number(0), .object(emptySet), seed: 7)
+    XCTAssertTrue(try isEqualLikeTlc(emptyBase, try makeSet([.object(emptySet)])))
 
-    let maxPicks = try Randomization(seed: 7).randomSetOfSubsets(
-      .integer(16), .integer(1), set)
-    guard case .set(let maxSet) = maxPicks else {
+    let maxPicks = try runSetOfSubsets(.number(16), .number(1), set, seed: 7)
+    guard case .object(let maxObject) = maxPicks, maxObject.kind == .set else {
       return XCTFail("expected a set")
     }
-    XCTAssertLessThanOrEqual(maxSet.elements.count, 16)
+    XCTAssertLessThanOrEqual(maxObject.asSet.elements.length, 16)
   }
 
-  func testRandomSetOfSubsetsErrors() {
-    let set = makeSet([.integer(1), .integer(2), .integer(3), .integer(4)])
-    let random = Randomization(seed: 1)
+  func testRandomSetOfSubsetsErrors() throws {
+    let set = try makeSet([.number(1), .number(2), .number(3), .number(4)])
     assertError(
-      try random.randomSetOfSubsets(.integer(-1), .integer(2), set),
-      code: Code.moduleArgumentError, containing: "nonnegative integer")
+      try self.runSetOfSubsets(.number(-1), .number(2), set, seed: 1),
+      code: 2169, containing: "nonnegative integer")
     assertError(
-      try random.randomSetOfSubsets(.integer(1), .integer(-1), set),
-      code: Code.moduleArgumentError, containing: "nonnegative integer")
+      try self.runSetOfSubsets(.number(1), .number(-1), set, seed: 1),
+      code: 2169, containing: "nonnegative integer")
     assertError(
-      try random.randomSetOfSubsets(.integer(1), .integer(5), set),
-      code: Code.moduleArgumentError, containing: "0..Cardinality(S)")
+      try self.runSetOfSubsets(.number(1), .number(5), set, seed: 1),
+      code: 2169, containing: "0..Cardinality(S)")
     assertError(
-      try random.randomSetOfSubsets(.integer(17), .integer(1), set),
-      code: Code.moduleArgumentError, containing: "2^4")
+      try self.runSetOfSubsets(.number(17), .number(1), set, seed: 1),
+      code: 2169, containing: "2^4")
     assertError(
-      try random.randomSetOfSubsets(
-        .integer(1), .integer(0), .infinite(InfiniteSet(.naturals))),
-      code: Code.moduleArgumentError, containing: "finite set")
+      try self.runSetOfSubsets(.number(1), .number(0), .object(InfiniteSetValue(.nat)), seed: 1),
+      code: 2169, containing: "finite set")
   }
 
   func testRandomElementMatchesReference() throws {
-    let interval = Value.interval(Interval(1, 1000))
+    let interval = Value.object(IntervalValue(1, 1000))
     XCTAssertTrue(
-      try Randomization(seed: 7).randomElement(interval).isEqual(to: .integer(731)))
+      try isEqualLikeTlc(try getRandomElement(interval, JavaRandom(7)), .number(731)))
 
-    let set = makeSet([.integer(10), .integer(20), .integer(30)])
+    let set = try makeSet([.number(10), .number(20), .number(30)])
     XCTAssertTrue(
-      try Randomization(seed: 11).randomElement(set).isEqual(to: .integer(30)))
+      try isEqualLikeTlc(try getRandomElement(set, JavaRandom(11)), .number(30)))
 
     assertError(
-      try Randomization(seed: 1).randomElement(.integer(5)),
-      code: Code.moduleApplyingToWrongValue, containing: "RandomElement")
+      try getRandomElement(.number(5), JavaRandom(1)),
+      code: 2176, containing: "RandomElement")
     assertError(
-      try Randomization(seed: 1).randomElement(.emptySet),
-      code: Code.general, containing: "Index 0 out of bounds for length 0")
+      try getRandomElement(.object(emptySet), JavaRandom(1)),
+      code: nil, containing: "Index 0 out of bounds for length 0")
     assertError(
-      try Randomization(seed: 1).randomElement(.interval(Interval(1, 0))),
-      code: Code.general, containing: "out-of-bounds element from the interval value")
+      try getRandomElement(.object(IntervalValue(1, 0)), JavaRandom(1)),
+      code: nil, containing: "out-of-bounds element from the interval value")
   }
 
   func testRandomElementCartesianProducts() throws {
-    let functionSet = FunctionSet(
-      domain: .interval(Interval(1, 2)),
-      range: makeSet([.integer(3), .integer(4)]))
-    let function = try Randomization(seed: 3).randomElement(.functionSet(functionSet))
-    let expectedFunction = Value.function(
-      FunctionValue(
-        domain: [.integer(1), .integer(2)],
-        values: [.integer(4), .integer(3)],
-        isNormalized: true))
-    XCTAssertTrue(try function.isEqual(to: expectedFunction))
+    let functionSet = try createFunctionSet(
+      .object(IntervalValue(1, 2)),
+      try makeSet([.number(3), .number(4)]),
+      nil)
+    let function = try getRandomElement(.object(functionSet), JavaRandom(3))
+    let expectedFunction = Value.object(
+      createSortedFunction(
+        ValueArray([.number(1), .number(2)]),
+        ValueArray([.number(4), .number(3)])))
+    XCTAssertTrue(try isEqualLikeTlc(function, expectedFunction))
 
-    let tupleSet = TupleSet([makeSet([.integer(1), .integer(2)]), makeSet([.integer(3), .integer(4), .integer(5)])])
-    let tuple = try Randomization(seed: 3).randomElement(.tupleSet(tupleSet))
+    let tupleSet = try createProductSet(
+      ValueArray([
+        try makeSet([.number(1), .number(2)]),
+        try makeSet([.number(3), .number(4), .number(5)]),
+      ]),
+      nil)
+    let tuple = try getRandomElement(.object(tupleSet), JavaRandom(3))
     XCTAssertTrue(
-      try tuple.isEqual(to: .tuple(TupleValue([.integer(2), .integer(3)]))))
+      try isEqualLikeTlc(tuple, .object(createTuple(ValueArray([.number(2), .number(3)])))))
 
-    let first = InternedString.get("a")
-    let second = InternedString.get("b")
-    let recordSet = RecordSet(
-      names: [first, second],
-      values: [makeSet([.integer(1), .integer(2)]), makeSet([.integer(10), .integer(20)])])
-    let record = try Randomization(seed: 3).randomElement(.recordSet(recordSet))
-    let expectedRecord = Value.record(
-      RecordValue(
-        names: [first, second],
-        values: [.integer(2), .integer(10)],
-        isNormalized: true))
-    XCTAssertTrue(try record.isEqual(to: expectedRecord))
+    let first = rankString(TlaString.get("a"))
+    let second = rankString(TlaString.get("b"))
+    let recordSet = try createRecordSet(
+      [first, second],
+      ValueArray([
+        try makeSet([.number(1), .number(2)]),
+        try makeSet([.number(10), .number(20)]),
+      ]),
+      nil)
+    let record = try getRandomElement(.object(recordSet), JavaRandom(3))
+    let expectedRecord = Value.object(
+      try createTlcRecord([(first, .number(2)), (second, .number(10))]))
+    XCTAssertTrue(try isEqualLikeTlc(record, expectedRecord))
   }
 
   func testRandomElementRepeatsDrawsForEachRequest() throws {
-    let set = makeSet([.integer(1), .integer(2), .integer(3), .integer(4), .integer(5)])
-    let random = Randomization(seed: 3)
-    var picks: [Int32] = []
+    let set = try makeSet([.number(1), .number(2), .number(3), .number(4), .number(5)])
+    let random = JavaRandom(3)
+    var picks: [Int] = []
     for _ in 0..<4 {
-      let value = try random.randomElement(set)
-      guard case .integer(let number) = value else {
+      let value = try getRandomElement(set, random)
+      guard case .number(let number) = value else {
         return XCTFail("expected an integer")
       }
       picks.append(number)
@@ -215,7 +224,7 @@ final class RandomizationTests: XCTestCase {
     XCTAssertEqual(picks, [4, 1, 1, 4])
   }
 
-  func testStandardModulesDispatchSeededRandomization() {
+  func testStandardModulesDispatchSeededRandomization() throws {
     let source = """
       ---- MODULE Seeds ----
       EXTENDS Integers, FiniteSets, Randomization, TLC, Sequences
@@ -227,19 +236,15 @@ final class RandomizationTests: XCTestCase {
       """
     for seed: Int64 in [7, 7] {
       var output = ""
-      var options = CheckOptions()
+      var options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next"))
       options.seed = seed
-      let result = ModelChecker.run(
-        module: "Seeds", config: "INIT Init\nNEXT Next", options: options,
-        reporter: Reporter { output += $0 }
-      ) { $0 == "Seeds" ? source : nil }
-      XCTAssertEqual(result, 0, output)
+      options.onPrint = { output += $0 }
+      let result = try checkSequentially(options, 0, Clock { 0 })
+      XCTAssertEqual(result.status, .success, output)
       XCTAssertTrue(output.contains("<<{1, 3, 5}, {{2}, {1, 2}}, 591>>"), output)
     }
 
     var other = ""
-    var options = CheckOptions()
-    options.seed = 42
     let source42 = """
       ---- MODULE Seed42 ----
       EXTENDS Integers, Randomization, TLC
@@ -249,11 +254,11 @@ final class RandomizationTests: XCTestCase {
       ASSUME PrintT(RandomSubset(3, 1..5))
       ====
       """
-    let result = ModelChecker.run(
-      module: "Seed42", config: "INIT Init\nNEXT Next", options: options,
-      reporter: Reporter { other += $0 }
-    ) { $0 == "Seed42" ? source42 : nil }
-    XCTAssertEqual(result, 0, other)
+    var options = CheckOptions(source: .text(source42), config: .text("INIT Init\nNEXT Next"))
+    options.seed = 42
+    options.onPrint = { other += $0 }
+    let result = try checkSequentially(options, 0, Clock { 0 })
+    XCTAssertEqual(result.status, .success, other)
     XCTAssertTrue(other.contains("{3, 4, 5}"), other)
   }
 
@@ -270,33 +275,32 @@ final class RandomizationTests: XCTestCase {
       ASSUME PrintT(RandomElement(1..1000))
       ====
       """
-    let result = ModelChecker.run(
-      module: "Outer", config: "", options: .init(),
-      reporter: Reporter { output += $0 }
-    ) { name in
-      guard name == "Outer" else { return nil }
-      let session = CheckSession.current
-      let first = try? session.randomization.randomElement(.interval(Interval(1, 1000)))
-      var innerOutput = ""
-      let inner = ModelChecker.run(
-        module: "Inner", config: "INIT Init\nNEXT Next", options: .init(),
-        reporter: Reporter { innerOutput += $0 }
-      ) { $0 == "Inner" ? innerSource : nil }
-      XCTAssertEqual(inner, 0, innerOutput)
-      XCTAssertTrue(innerOutput.contains("731"), innerOutput)
-      let second = try? session.randomization.randomElement(.interval(Interval(1, 1000)))
-      outerPicks = [first, second].compactMap { $0 }
-      return outerSource
-    }
-    XCTAssertEqual(result, 0, output)
-    let reference = Randomization(seed: 0)
+    let outerRuntime = createRuntime(true, 0)
+    let outerRandom = try outerRuntime.getRandom()
+    var options = CheckOptions(source: .text(outerSource), config: .text(""))
+    options.onPrint = { output += $0 }
+    options.loadModule = { _ in nil }
+    let first = try getRandomElement(.object(IntervalValue(1, 1000)), outerRandom)
+    let result = try checkSequentially(options, 0, Clock { 0 })
+    XCTAssertEqual(result.status, .success, output)
+    var innerOutput = ""
+    var innerOptions = CheckOptions(
+      source: .text(innerSource), config: .text("INIT Init\nNEXT Next"))
+    innerOptions.seed = 0
+    innerOptions.onPrint = { innerOutput += $0 }
+    let inner = try checkSequentially(innerOptions, 0, Clock { 0 })
+    XCTAssertEqual(inner.status, .success, innerOutput)
+    XCTAssertTrue(innerOutput.contains("731"), innerOutput)
+    let second = try getRandomElement(.object(IntervalValue(1, 1000)), outerRandom)
+    outerPicks = [first, second]
+    let reference = JavaRandom(0)
     let expected = try [
-      reference.randomElement(.interval(Interval(1, 1000))),
-      reference.randomElement(.interval(Interval(1, 1000))),
+      getRandomElement(.object(IntervalValue(1, 1000)), reference),
+      getRandomElement(.object(IntervalValue(1, 1000)), reference),
     ]
     XCTAssertEqual(outerPicks.count, 2)
     for (actual, expectedValue) in zip(outerPicks, expected) {
-      XCTAssertTrue(try actual.isEqual(to: expectedValue))
+      XCTAssertTrue(try isEqualLikeTlc(actual, expectedValue))
     }
   }
 }

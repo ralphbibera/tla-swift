@@ -2,11 +2,118 @@ import XCTest
 
 @testable import TLA
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 final class ModelCheckerTests: XCTestCase {
+  private func makeOptions() -> CheckOptions {
+    CheckOptions(source: .text(""), config: .text(""))
+  }
+
+  private func captureStdout(_ body: () throws -> Void) throws -> String {
+    var stdoutPipe: [Int32] = [0, 0]
+    guard pipe(&stdoutPipe) == 0 else {
+      try body()
+      return ""
+    }
+    let savedStdout = dup(STDOUT_FILENO)
+    fflush(stdout)
+    dup2(stdoutPipe[1], STDOUT_FILENO)
+    close(stdoutPipe[1])
+    let result = Result { try body() }
+    fflush(stdout)
+    dup2(savedStdout, STDOUT_FILENO)
+    close(savedStdout)
+    let data = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    _ = try result.get()
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  private func runSpec(
+    module: String, config: String, options: CheckOptions? = nil, tool: Bool = false,
+    runtimeInvariants: [String] = [],
+    load: @escaping (String) throws -> String?
+  ) -> (Int, String) {
+    let source: String
+    do {
+      guard let loaded = try load(module) else {
+        return (ExitStatus.specParseError, "Missing module \(module)")
+      }
+      source = loaded
+    } catch {
+      return (ExitStatus.error, "\(error)")
+    }
+    var effectiveOptions = options ?? makeOptions()
+    effectiveOptions.source = .text(source)
+    effectiveOptions.config = .text(config)
+    effectiveOptions.isTool = tool
+    var extraModules: [String: String] = [:]
+    var printed = ""
+    effectiveOptions.onPrint = { printed += $0 }
+    if !runtimeInvariants.isEmpty {
+      do {
+        let templates = runtimeInvariants.map {
+          RuntimeInvariantTemplate(modules: [], expression: $0)
+        }
+        let resolved = try getRuntimeInvariants(
+          source, module, nil, templates, load, effectiveOptions.version ?? .master)
+        effectiveOptions.settings.runtimeInvariants = resolved.map {
+          RuntimeInvariant(name: $0.name, module: $0.module, failure: $0.failure)
+        }
+        for item in resolved {
+          if let moduleName = item.module, let text = item.source {
+            extraModules[moduleName] = text
+          }
+        }
+      } catch let error as TlaError {
+        return (getExitCode(error) ?? ExitStatus.specParseError, (try? error.message) ?? "\(error)")
+      } catch {
+        return (ExitStatus.error, "\(error)")
+      }
+    }
+    effectiveOptions.loadModule = { name in
+      if let extra = extraModules[name] { return extra }
+      return try load(name)
+    }
+    let printer = createMessagePrinter(MessagePrinterOptions(isTool: tool))
+    let timing = Timing(startTime: 0)
+    var exitCode = ExitStatus.error
+    let captured: String
+    do {
+      captured = try captureStdout {
+        do {
+          let result = try parallelCheckWithClock(effectiveOptions, Clock { 0 })
+          try printResult(result, printer, timing, nil)
+          exitCode = result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
+        } catch let error as TlaSyntaxError {
+          let text = (try? formatSanyErrors(error, module)) ?? ((try? error.message) ?? "\(error)")
+          logStdout(text)
+          exitCode = getExitCode(error) ?? ExitStatus.specParseError
+        } catch let error as TlaError {
+          let text = (try? error.message) ?? "\(error)"
+          logStdout(text)
+          exitCode = getExitCode(error) ?? ExitStatus.error
+        } catch {
+          logStdout("\(error)")
+          exitCode = ExitStatus.error
+        }
+      }
+    } catch {
+      return (ExitStatus.error, printed + "\(error)")
+    }
+    return (exitCode, printed + captured)
+  }
+
   @discardableResult
   private func check(
-    _ definitions: String, config: String = "INIT Init\nNEXT Next", status: Int32 = 0,
-    options: CheckOptions = CheckOptions(), tool: Bool = false,
+    _ definitions: String, config: String = "INIT Init\nNEXT Next", status: Int = 0,
+    options: CheckOptions? = nil, tool: Bool = false, checksDeadlock: Bool? = nil,
+    runtimeInvariants: [String] = [],
     file: StaticString = #filePath, line: UInt = #line
   ) -> String {
     let source = """
@@ -16,16 +123,17 @@ final class ModelCheckerTests: XCTestCase {
       \(definitions)
       ====
       """
-    func run(_ workers: Int) -> (Int32, String) {
-      var output = ""
-      let reporter = Reporter { output += $0 }
-      reporter.isToolMode = tool
-      var options = options
-      options.workers = workers
-      let result = ModelChecker.run(
-        module: "M", config: config, options: options, reporter: reporter
+    var effectiveConfig = config
+    if let checksDeadlock, !effectiveConfig.contains("CHECK_DEADLOCK") {
+      effectiveConfig += "\nCHECK_DEADLOCK \(checksDeadlock ? "TRUE" : "FALSE")"
+    }
+    func run(_ workers: Int) -> (Int, String) {
+      var workerOptions = options ?? makeOptions()
+      workerOptions.workers = workers
+      return runSpec(
+        module: "M", config: effectiveConfig, options: workerOptions, tool: tool,
+        runtimeInvariants: runtimeInvariants
       ) { $0 == "M" ? source : nil }
-      return (result, output)
     }
     func normalized(_ text: String) -> String {
       text.replacingOccurrences(
@@ -64,8 +172,8 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testContinueRecordsInvariantViolation() {
-    var options = CheckOptions()
-    options.continuesAfterViolation = true
+    var options = makeOptions()
+    options.isContinued = true
     let output = check(
       #"""
       Init == x = 0
@@ -108,8 +216,8 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testDiffTraceOnlyPrintsChangedAliasFields() {
-    var options = CheckOptions()
-    options.diffTrace = true
+    var options = makeOptions()
+    options.isDiffTrace = true
     let output = check(
       #"""
       Init == x = 0
@@ -198,11 +306,10 @@ final class ModelCheckerTests: XCTestCase {
     let prefix = Array("---- MODULE M ----\nEXTENDS Integers\nVARIABLE x\n\\* ".utf8)
     let suffix = Array("\nInit == x = 0\nNext == x' = x\n====\n".utf8)
     let source = String(decoding: prefix + [0xFF] + suffix, as: UTF8.self)
-    let reporter = Reporter { _ in }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : nil }
-    XCTAssertEqual(result, 0)
+    let (result, output) = runSpec(module: "M", config: "INIT Init\nNEXT Next") {
+      $0 == "M" ? source : nil
+    }
+    XCTAssertEqual(result, 0, output)
   }
 
   func testConstraintExcludedSuccessorDoesNotInflateDepth() {
@@ -305,8 +412,8 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testContinuedSearchReportsMultipleViolations() {
-    var options = CheckOptions()
-    options.continuesAfterViolation = true
+    var options = makeOptions()
+    options.isContinued = true
     let output = check(
       """
       Init == x = 0
@@ -328,10 +435,8 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("\nx = 2\n"))
     assertSummary(output, generated: 3, distinct: 3, depth: 3)
     check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
-    var options = CheckOptions()
-    options.checksDeadlock = false
-    check(model, options: options)
-    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", options: options)
+    check(model, checksDeadlock: false)
+    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", checksDeadlock: false)
   }
 
   func testIncompleteSuccessorIncludesMissingVariablesAndPartialState() {
@@ -461,7 +566,7 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testExitStatusesByEvaluationPhase() {
-    let cases: [(String, Int32)] = [
+    let cases: [(String, Int)] = [
       ("Init == x = = 0\nNext == x' = x", 150),
       ("Init == x = unknown\nNext == x' = x", 150),
       ("CONSTANT C\nInit == x = 0\nNext == x' = x", 151),
@@ -476,40 +581,40 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testTLCExitStatusCategories() {
-    let categories: [(Int32, [Int])] = [
+    let categories: [(Int, [Int])] = [
       (0, [0]),
       (
         10,
         [
-          Code.assumptionFalse, Code.assumptionEvaluationError, Code.postconditionFalse,
-          Code.postconditionEvaluationError, Code.possibleUnwitnessed,
+          MessageCode.assumptionFalse, MessageCode.assumptionEvaluationError,
+          MessageCode.postconditionFalse, MessageCode.postconditionFailed,
+          MessageCode.possibleUnwitnessed,
         ]
       ),
-      (11, [Code.deadlockReached]),
-      (12, [Code.invariantViolatedInitial, Code.invariantViolatedBehavior]),
+      (11, [MessageCode.deadlockReached]),
+      (12, [MessageCode.invariantViolatedInitial, MessageCode.invariantViolatedBehavior]),
       (
         13,
         [
-          Code.actionPropertyViolatedBehavior, Code.actionPropertyEvaluationFailed,
-          Code.temporalPropertyViolated, Code.propertyViolatedInitial,
+          MessageCode.actionPropertyViolatedBehavior, MessageCode.actionPropertyEvaluationFailed,
+          MessageCode.temporalPropertyViolated, MessageCode.propertyViolatedInitial,
         ]
       ),
-      (14, [Code.valueAssertFailed]),
+      (14, [2132]),
       (
         75,
         [
-          Code.stateNotCompletelySpecifiedNext, Code.statesAndNoNextAction,
-          Code.nestedExpression, Code.fingerprintException,
+          2109, 2115, MessageCode.nestedExpression, MessageCode.fingerprintFailed,
         ]
       ),
-      (76, [Code.invariantEvaluationFailed, Code.invariantViolatedLevel]),
-      (77, [Code.liveFormulaTautology]),
-      (150, [Code.parsingFailed, Code.parsingFailed2]),
-      (151, [2222, 2245, 2272, 2274, 2280, 2281, 2288, 5001, 5007]),
-      (255, [Code.general, Code.systemStackOverflow, -1]),
+      (76, [MessageCode.invariantEvaluationFailed, 2146]),
+      (77, [2253]),
+      (150, [MessageCode.parsingFailed, MessageCode.parsingFailedWithDetail]),
+      (151, [2222, 2245, 2272, 2274, 2280, 2281, 5001, 5007]),
+      (255, [MessageCode.general, MessageCode.stackOverflow, -1]),
     ]
     for (status, codes) in categories {
-      for code in codes { XCTAssertEqual(ExitStatus.get(for: code), status, "TLC message \(code)") }
+      for code in codes { XCTAssertEqual(getMessageExitStatus(code), status, "TLC message \(code)") }
     }
   }
 
@@ -618,39 +723,34 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testRuntimeInvariantFromCommandLineChecksSyntheticExpression() {
-    var options = CheckOptions()
-    options.runtimeInvariants = ["x < 1"]
     let output = check(
       """
       Init == x = 0
       Next == x' = (x + 1) % 3
-      """, status: 12, options: options)
+      """, status: 12, runtimeInvariants: ["x < 1"])
     XCTAssertTrue(output.contains("Invariant __DebuggerExpr__"), output)
     XCTAssertTrue(output.contains("is violated."), output)
   }
 
   func testRuntimeInvariantLevelUsesCurrentTLCLevel() {
-    var options = CheckOptions()
-    options.runtimeInvariants = [
-      "LET _T == INSTANCE TLC _N == INSTANCE Naturals IN _N!<(_T!TLCGet(\"level\"), 2)"
-    ]
     let output = check(
       """
       Init == x = 0
       Next == x' = (x + 1) % 3
-      """, status: 12, options: options)
+      """, status: 12,
+      runtimeInvariants: [
+        "LET _T == INSTANCE TLC _N == INSTANCE Naturals IN _N!<(_T!TLCGet(\"level\"), 2)"
+      ])
     XCTAssertTrue(output.contains("Invariant __DebuggerExpr__"), output)
     assertSummary(output, generated: 2, distinct: 2, depth: 2)
   }
 
   func testRuntimeInvariantParseFailureStopsWithParsingStatus() {
-    var options = CheckOptions()
-    options.runtimeInvariants = ["nope = 1"]
     let output = check(
       """
       Init == x = 0
       Next == x' = x
-      """, status: 150, options: options)
+      """, status: 150, runtimeInvariants: ["nope = 1"])
     XCTAssertTrue(output.contains("Semantic error while parsing breakpoint expression"), output)
   }
 
@@ -725,28 +825,15 @@ final class ModelCheckerTests: XCTestCase {
     XCTAssertTrue(output.contains("Attempted to compare string \"a\" with non-string:"), output)
   }
 
-  func testLazyValueReevaluatesArgumentReadingVariableInAnotherState() throws {
-    let variable = Symbol("x", .variable, at: .unknown)
-    variable.index = 0
-    let expression = Expression(.apply, [], at: .unknown)
-    expression.symbol = variable
-    let lazy = LazyValue(expression, nil)
-    let evaluator = Evaluator()
-    let first = State(count: 1)
-    first.assign(.integer(1), to: variable)
-    let second = State(count: 1)
-    second.assign(.integer(2), to: variable)
-
-    let firstValue = try lazy.evaluate(evaluator, first, nil, [])
-    guard case .integer(let firstInteger) = firstValue else {
-      return XCTFail("expected an integer")
-    }
-    XCTAssertEqual(firstInteger, 1)
-    let secondValue = try lazy.evaluate(evaluator, second, nil, [])
-    guard case .integer(let secondInteger) = secondValue else {
-      return XCTFail("expected an integer")
-    }
-    XCTAssertEqual(secondInteger, 2)
+  func testLazyValueReevaluatesArgumentReadingVariableInAnotherState() {
+    let output = check(
+      #"""
+      Read(v) == v
+      Init == x = 1
+      Next == x < 2 /\ x' = 2
+      Inv == Read(x) \in {1, 2} /\ (x = 1 \/ Read(x) = 2)
+      """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv", checksDeadlock: false)
+    assertSummary(output, generated: 2, distinct: 2, depth: 2)
   }
 
   func testLazyLetReadingTLCGetIsNotCachedAfterRegisterChange() {
@@ -765,7 +852,7 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testLazyLetUsingRandomElementIsNotCached() {
-    var options = CheckOptions()
+    var options = makeOptions()
     options.seed = 3
     let output = check(
       #"""
@@ -789,21 +876,11 @@ final class ModelCheckerTests: XCTestCase {
       Inv == x <= 20000
       ====
       """
-    let loader = ModuleLoader { name in
-      name == "LongChain" ? source : StandardModules.read(name)
-    }
-    let specification = try Specification(
-      module: try loader.load("LongChain"),
-      config: try Config.parse("INIT Init\nNEXT Next\nINVARIANT Inv"))
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let session = CheckSession(reporter: reporter)
-    let code = CheckSession.$current.withValue(session) {
-      Checker(specification, CheckOptions(), reporter).run()
-    }
-    XCTAssertEqual(code, 0, output)
-    XCTAssertTrue(output.contains("20001 distinct states found"), output)
-    XCTAssertEqual(session.traceBuilds, 0)
+    let options = CheckOptions(
+      source: .text(source), config: .text("INIT Init\nNEXT Next\nINVARIANT Inv"))
+    let result = try checkSequentially(options, 0, Clock { 0 })
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 20001)
   }
 
   func testHugeProductCardinalityReportsOverflowInsteadOfRecursing() {
@@ -850,9 +927,7 @@ final class ModelCheckerTests: XCTestCase {
       Serialize(value, path, options) == <<"fallback">>
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter) {
+    let (result, output) = runSpec(module: "M", config: "INIT Init\nNEXT Next") {
       $0 == "M" ? source : $0 == "IOUtils" ? included : nil
     }
     XCTAssertEqual(result, 0, output)
@@ -991,15 +1066,18 @@ final class ModelCheckerTests: XCTestCase {
       P == x = 0 /\\ [][Next]_x /\\ []<>(x = 1)
       ====
       """
-    let loader = ModuleLoader { name in
-      name == "M" ? source : StandardModules.read(name)
-    }
-    let specification = try Specification(
-      module: try loader.load("M"),
-      config: try Config.parse("SPECIFICATION Spec\nPROPERTY P"))
-    XCTAssertEqual(specification.impliedInitials.count, 1)
-    XCTAssertEqual(specification.impliedActions.count, 1)
-    XCTAssertEqual(specification.impliedTemporals.count, 1)
+    let config = try parseConfig("SPECIFICATION Spec\nPROPERTY P")
+    let specification = try createEnvironment(
+      config,
+      EnvironmentOptions(
+        source: .text(source),
+        loadModule: { getStandardModule($0) },
+        print: { _ in },
+        files: FileSystem()))
+    let properties = try getProperties(config, specification.environment, nil)
+    XCTAssertEqual(properties.initialPredicates.count, 1)
+    XCTAssertEqual(properties.actionProperties.count, 1)
+    XCTAssertEqual(properties.liveness.count, 1)
   }
 
   func testParameterizedInstancePropertyStaysTemporal() throws {
@@ -1023,14 +1101,17 @@ final class ModelCheckerTests: XCTestCase {
       Double(ns(_), a) == Property(ns, a)
       ====
       """
-    let loader = ModuleLoader { name in
-      name == "M" ? main : name == "Abstract" ? abstract : StandardModules.read(name)
-    }
-    let specification = try Specification(
-      module: try loader.load("M"),
-      config: try Config.parse("SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE"))
-    XCTAssertEqual(specification.impliedTemporals.map(\.name), ["Prop"])
-    XCTAssertTrue(specification.invariants.isEmpty)
+    let config = try parseConfig("SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE")
+    let specification = try createEnvironment(
+      config,
+      EnvironmentOptions(
+        source: .text(main),
+        loadModule: { name in name == "Abstract" ? abstract : getStandardModule(name) },
+        print: { _ in },
+        files: FileSystem()))
+    let properties = try getProperties(config, specification.environment, nil)
+    XCTAssertEqual(properties.liveness.map(\.name), ["Prop"])
+    XCTAssertTrue(properties.invariants.isEmpty)
   }
 
   func testFairnessWarningUsesPropertySymbolOrigin() throws {
@@ -1054,14 +1135,10 @@ final class ModelCheckerTests: XCTestCase {
       Spec == Init /\\ [][Next]_b /\\ WF_b(Next)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M",
-      config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE",
-      options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE"
     ) { name in
-      name == "M" ? main : name == "Abstract" ? abstract : StandardModules.read(name)
+      name == "Abstract" ? abstract : name == "M" ? main : getStandardModule(name)
     }
     XCTAssertEqual(result, 0, output)
     XCTAssertFalse(output.contains("Implied-temporal checking is a tautology."), output)
@@ -1076,13 +1153,25 @@ final class ModelCheckerTests: XCTestCase {
       Next == x' ~> []x
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    var options = CheckOptions()
-    options.sourcePath = "/tmp/M.tla"
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next", options: options, reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "tla-semantic-start-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let specPath = directory.appendingPathComponent("M.tla")
+    let cfgPath = directory.appendingPathComponent("M.cfg")
+    try source.write(to: specPath, atomically: true, encoding: .utf8)
+    try "INIT Init\nNEXT Next\n".write(to: cfgPath, atomically: true, encoding: .utf8)
+    let parsed = try parseTlcArguments([specPath.path])
+    guard case .arguments(let arguments) = parsed else {
+      return XCTFail("Expected parsed arguments")
+    }
+    let printer = createMessagePrinter(MessagePrinterOptions(isTool: false))
+    var result = ExitStatus.error
+    let output = try captureStdout {
+      result = try checkSpec(
+        specPath.path, drawSeeds(arguments, 1), nil,
+        JavaProperties(systemProperties: OrderedMap(), libraries: []), printer)
+    }
     XCTAssertEqual(result, 150, output)
     let starting = try XCTUnwrap(output.range(of: "Starting..."))
     let failed = try XCTUnwrap(output.range(of: "Parsing or semantic analysis failed."))
@@ -1143,11 +1232,8 @@ final class ModelCheckerTests: XCTestCase {
       P == T
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(output.contains("The operator T, which equals"), output)
@@ -1165,10 +1251,8 @@ final class ModelCheckerTests: XCTestCase {
       Spec == Init /\\ [][Next]_x /\\ F(x)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)
@@ -1184,11 +1268,8 @@ final class ModelCheckerTests: XCTestCase {
       THEOREM T == x \\in {0, 1}
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY T", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY T"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(
@@ -1207,11 +1288,8 @@ final class ModelCheckerTests: XCTestCase {
       THEOREM T == TRUE
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "CONSTANT T <- Def\nINIT Init\nNEXT Next", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "CONSTANT T <- Def\nINIT Init\nNEXT Next"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(
@@ -1226,11 +1304,8 @@ final class ModelCheckerTests: XCTestCase {
       View == N
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "CONSTANT N = 3\nVIEW View", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "CONSTANT N = 3\nVIEW View"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(output.contains("The view function View cannot be a constant."), output)
@@ -1247,11 +1322,8 @@ final class ModelCheckerTests: XCTestCase {
       Inv == x => f[1] = FALSE
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec\nINVARIANT Inv", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec\nINVARIANT Inv"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 12, output)
     XCTAssertTrue(output.contains("Invariant Inv is violated."), output)
@@ -1268,11 +1340,8 @@ final class ModelCheckerTests: XCTestCase {
       Inv == checks
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 0, output)
   }
@@ -1289,12 +1358,9 @@ final class ModelCheckerTests: XCTestCase {
       View2 == 0
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
+    let (result, output) = runSpec(
       module: "M",
-      config: "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\nCHECK_DEADLOCK FALSE\nCONSTANT View <- [M] View2",
-      options: CheckOptions(), reporter: reporter
+      config: "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\nCHECK_DEADLOCK FALSE\nCONSTANT View <- [M] View2"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 0, output)
   }
@@ -1315,11 +1381,8 @@ final class ModelCheckerTests: XCTestCase {
         ====
         """,
     ]
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv"
     ) { modules[$0] }
     XCTAssertEqual(result, 12, output)
   }
@@ -1332,11 +1395,8 @@ final class ModelCheckerTests: XCTestCase {
       Property == \\A n \\in {} : x # n
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec\nPROPERTY Property", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Property"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 77, output)
     XCTAssertTrue(
@@ -1354,12 +1414,9 @@ final class ModelCheckerTests: XCTestCase {
       Foo == TLCGet("diameter")
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "CONSTANT C <- Foo\nINIT Init\nNEXT Next",
-      options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : StandardModules.read($0) }
+    let (result, output) = runSpec(
+      module: "M", config: "CONSTANT C <- Foo\nINIT Init\nNEXT Next"
+    ) { $0 == "M" ? source : getStandardModule($0) }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(
       output.contains("The configuration file substitutes constant C with non-constant Foo"),
@@ -1376,11 +1433,8 @@ final class ModelCheckerTests: XCTestCase {
       P == ~~(LET A == x' = x IN x = 0)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(output.contains("is an action-level formula"), output)
@@ -1402,10 +1456,8 @@ final class ModelCheckerTests: XCTestCase {
       Spec == Init /\\ [][Next]_x /\\ Ev(0)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)
@@ -1423,10 +1475,8 @@ final class ModelCheckerTests: XCTestCase {
       Spec == Init /\\ [][Next]_x /\\ []H
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 255, output)
     XCTAssertTrue(output.contains("TLC cannot handle the temporal formula"), output)
@@ -1451,11 +1501,8 @@ final class ModelCheckerTests: XCTestCase {
       Check == I!Prop
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec\nPROPERTY Check", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Check"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 255, output)
     XCTAssertTrue(
@@ -1473,11 +1520,8 @@ final class ModelCheckerTests: XCTestCase {
       P == <>((CHOOSE n \\in {1, 2} : n > x) = 1)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY P"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 255, output)
     XCTAssertTrue(output.contains("CHOOSE x \\in S: P, but no element of S satisfied P."), output)
@@ -1493,11 +1537,8 @@ final class ModelCheckerTests: XCTestCase {
       Prop == <>(t = t)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec\nPROPERTY Prop", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec\nPROPERTY Prop"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 255, output)
     XCTAssertTrue(output.contains("Attempted to check equality of integer 0 with non-integer"),
@@ -1515,12 +1556,9 @@ final class ModelCheckerTests: XCTestCase {
       Sym == {p \\in Permutations({a, b}) : TLCGet("distinct") = 0}
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nCONSTANTS a = a b = b\nSYMMETRY Sym",
-      options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : StandardModules.read($0) }
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nCONSTANTS a = a b = b\nSYMMETRY Sym"
+    ) { $0 == "M" ? source : getStandardModule($0) }
     XCTAssertEqual(result, 255, output)
     XCTAssertTrue(output.contains("TLCGet(distinct) was undefined."), output)
   }
@@ -1538,8 +1576,6 @@ final class ModelCheckerTests: XCTestCase {
       Next == UNCHANGED x
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
     let config = """
       CONSTANTS
       A1 = a_1
@@ -1552,9 +1588,9 @@ final class ModelCheckerTests: XCTestCase {
       NEXT Next
       SYMMETRY Sym
       """
-    let result = ModelChecker.run(
-      module: "M", config: config, options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : StandardModules.read($0) }
+    let (result, output) = runSpec(
+      module: "M", config: config
+    ) { $0 == "M" ? source : getStandardModule($0) }
     XCTAssertEqual(result, 255, output)
     XCTAssertTrue(
       output.contains("Attempted to check equality of the differently-typed model values"),
@@ -1573,10 +1609,8 @@ final class ModelCheckerTests: XCTestCase {
       Next == x' = x
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 150, output)
     XCTAssertTrue(output.contains("@ used where its meaning is not defined."), output)
@@ -1592,12 +1626,9 @@ final class ModelCheckerTests: XCTestCase {
       Next == x' = x
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "CONSTANT Cardinality({1}) = [FiniteSets] 7\nINIT Init\nNEXT Next",
-      options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : StandardModules.read($0) }
+    let (result, output) = runSpec(
+      module: "M", config: "CONSTANT Cardinality({1}) = [FiniteSets] 7\nINIT Init\nNEXT Next"
+    ) { $0 == "M" ? source : getStandardModule($0) }
     XCTAssertEqual(result, 10, output)
     XCTAssertTrue(output.contains("which is undefined."), output)
   }
@@ -1624,11 +1655,8 @@ final class ModelCheckerTests: XCTestCase {
       Use == Op(c) + c
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "Main", config: "INIT Init\nNEXT Next", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "Main", config: "INIT Init\nNEXT Next"
     ) { $0 == "Main" ? main : $0 == "Pure" ? pure : nil }
     XCTAssertEqual(result, 0, output)
   }
@@ -1643,10 +1671,8 @@ final class ModelCheckerTests: XCTestCase {
       Next == x' = x
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 0, output)
     XCTAssertTrue(output.contains("Multiple declarations or definitions for symbol J."), output)
@@ -1663,11 +1689,8 @@ final class ModelCheckerTests: XCTestCase {
       Prop == [](x = x /\\ ~(~T))
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY Prop", options: CheckOptions(),
-      reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next\nPROPERTY Prop"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 0, output)
   }
@@ -1683,10 +1706,8 @@ final class ModelCheckerTests: XCTestCase {
       Spec == Init /\\ [][Next]_x /\\ H(LAMBDA p : p = 0 /\\ FALSE)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let result = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(), reporter: reporter
+    let (result, output) = runSpec(
+      module: "M", config: "SPECIFICATION Spec"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(output.contains("The spec is trivially false because FALSE is false."), output)

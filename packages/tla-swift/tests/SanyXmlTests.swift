@@ -1,6 +1,14 @@
 import XCTest
 @testable import TLA
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 final class SanyXmlTests: XCTestCase {
   private var directory: URL!
 
@@ -17,25 +25,51 @@ final class SanyXmlTests: XCTestCase {
   private func generate(_ source: String, version: TlcVersion = .master) throws
     -> SanySpecification
   {
-    let standardVersion = version == .v174 ? "1.7.4" : "master"
     let parsed = try parseSanySpecification(source) { name in
-      getSanyStandardModuleText(name, version: standardVersion)
+      getSanyStandardModuleText(name, version)
     }
-    let specification = generateSanySpecification(
-      parsed, options: SanyGenerationOptions(version: version == .v174 ? "1.7.4" : nil))
-    let messages = Messages()
+    let specification = try generateSanySpecification(
+      parsed.map { ParsedSource(text: $0.text, module: $0.module, tokens: $0.tokens) },
+      SanyGenerationOptions(version: version == .v174 ? .v174 : nil))
+    let messages = SanyMessageList()
     for module in specification.modules {
-      var check = LevelCheck(messages: messages.items, isTlc174: version == .v174)
-      _ = checkModuleLevels(module, check)
-      messages.items = check.messages
+      let check = SanyLevelCheck(messages: messages, isTlc174: version == .v174)
+      _ = checkSanyModuleLevels(module, check)
     }
     XCTAssertFalse(
-      messages.items.contains { !$0.isWarning }, formatSanyErrors(messages.items))
+      messages.items.contains { !$0.isWarning },
+      messages.items.map(\.text).joined(separator: "\n"))
     return specification
   }
 
-  private final class Messages {
-    var items: [SanyMessage] = []
+  private func runExportXml(_ arguments: [String]) throws -> (status: Int, stdout: String, stderr: String) {
+    var stdoutPipe: [Int32] = [0, 0]
+    var stderrPipe: [Int32] = [0, 0]
+    XCTAssertEqual(pipe(&stdoutPipe), 0)
+    XCTAssertEqual(pipe(&stderrPipe), 0)
+    let savedStdout = dup(STDOUT_FILENO)
+    let savedStderr = dup(STDERR_FILENO)
+    fflush(stdout)
+    fflush(stderr)
+    dup2(stdoutPipe[1], STDOUT_FILENO)
+    dup2(stderrPipe[1], STDERR_FILENO)
+    close(stdoutPipe[1])
+    close(stderrPipe[1])
+    let status = try exportXml(
+      arguments, JavaProperties(systemProperties: OrderedMap(), libraries: []))
+    fflush(stdout)
+    fflush(stderr)
+    dup2(savedStdout, STDOUT_FILENO)
+    dup2(savedStderr, STDERR_FILENO)
+    close(savedStdout)
+    close(savedStderr)
+    let outData = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    let errData = FileHandle(fileDescriptor: stderrPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    return (
+      status,
+      String(decoding: outData, as: UTF8.self),
+      String(decoding: errData, as: UTF8.self)
+    )
   }
 
   func testExportsModulesWithReferencesAndComments() throws {
@@ -73,7 +107,7 @@ final class SanyXmlTests: XCTestCase {
       """
     let xml = try exportSanyXml(
       generate(source),
-      options: XmlExportOptions(
+      XmlExportOptions(
         version: .master, isRestricted: true, isUncommented: true, isTerse: true))
     XCTAssertTrue(xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><modules>"))
     XCTAssertTrue(xml.contains("<pre-comments><![CDATA[First line.\nSecond line.]]></pre-comments>"))
@@ -98,9 +132,9 @@ final class SanyXmlTests: XCTestCase {
       ====
       """
     XCTAssertThrowsError(try exportSanyXml(generate(source))) { error in
-      guard let error = error as? XmlExportError else { return XCTFail("\(error)") }
-      XCTAssertEqual(error.exitCode, 7)
-      XCTAssertTrue(error.message.contains("U+000C in the StringValue element"))
+      guard let error = error as? TlaUnsupportedError else { return XCTFail("\(error)") }
+      XCTAssertEqual(getExitCode(error), XmlExportExitCode.unrepresentableCharacter)
+      XCTAssertTrue(((try? error.message) ?? "").contains("U+000C in the StringValue element"))
     }
   }
 
@@ -124,16 +158,14 @@ final class SanyXmlTests: XCTestCase {
     XCTAssertTrue(xml.contains("<TheoremDefRef>"))
   }
 
-  func testCommandPrintsUsageAndRejectsUnknownArguments() {
-    let help = XmlExportCommand.launch(
-      arguments: ["tla2sany.xml.XMLExporter", "-help"])
-    XCTAssertEqual(help?.status, 0)
-    XCTAssertTrue(help?.stdout.contains("\u{1B}[1mNAME\u{1B}[0m") == true)
+  func testCommandPrintsUsageAndRejectsUnknownArguments() throws {
+    let help = try runExportXml(["-help"])
+    XCTAssertEqual(help.status, 0)
+    XCTAssertTrue(help.stdout.contains("\u{1B}[1mNAME\u{1B}[0m"), help.stdout)
 
-    let invalid = XmlExportCommand.launch(
-      arguments: ["tla2sany.xml.XMLExporter", "-x", "Probe.tla"])
-    XCTAssertEqual(invalid?.status, 1)
-    XCTAssertTrue(invalid?.stderr.hasPrefix("ERROR: Only one TLA file to check allowed!\n") == true)
+    let invalid = try runExportXml(["-x", "Probe.tla"])
+    XCTAssertEqual(invalid.status, 1)
+    XCTAssertTrue(invalid.stderr.hasPrefix("ERROR: Only one TLA file to check allowed!\n"), invalid.stderr)
   }
 
   func testCommandExportsAFileFromTheCurrentDirectory() throws {
@@ -142,11 +174,10 @@ final class SanyXmlTests: XCTestCase {
     let previous = FileManager.default.currentDirectoryPath
     FileManager.default.changeCurrentDirectoryPath(directory.path)
     defer { FileManager.default.changeCurrentDirectoryPath(previous) }
-    let output = XmlExportCommand.launch(
-      arguments: ["tla2sany.xml.XMLExporter", "-o", "-t", "Probe.tla"])
-    XCTAssertEqual(output?.status, 0)
-    XCTAssertTrue(output?.stdout.hasPrefix("<?xml version=\"1.0\"") == true)
-    XCTAssertTrue(output?.stdout.contains("<RootModule>Probe</RootModule>") == true)
+    let output = try runExportXml(["-o", "-t", "Probe.tla"])
+    XCTAssertEqual(output.status, 0)
+    XCTAssertTrue(output.stdout.hasPrefix("<?xml version=\"1.0\""), output.stdout)
+    XCTAssertTrue(output.stdout.contains("<RootModule>Probe</RootModule>"), output.stdout)
   }
 
   func testExportsOtherLeavesIn174() throws {
@@ -158,7 +189,7 @@ final class SanyXmlTests: XCTestCase {
       """
     let xml = try exportSanyXml(
       generate(source, version: .v174),
-      options: XmlExportOptions(
+      XmlExportOptions(
         version: .v174, isRestricted: false, isUncommented: false, isTerse: false))
     XCTAssertEqual(xml.components(separatedBy: "<StringNode>$Other</StringNode>").count - 1, 2)
   }

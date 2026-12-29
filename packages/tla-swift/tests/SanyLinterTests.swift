@@ -5,23 +5,44 @@ final class SanyLinterTests: XCTestCase {
   private let location = SanyLocation(
     file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 2)
 
+  private func makeModule(id: Int, name: String) -> ModuleNode {
+    ModuleNode(
+      id: id, name: name, location: location, extendees: [], context: createContext(),
+      constantDecls: nil, variableDecls: nil, opDefs: nil, thmOrAssDefs: nil, topLevel: [],
+      definitions: [], opDefsInRecursiveSection: [], isLevelChecked: false, levelCorrect: true,
+      argLevelParams: OrderedMap(), levelConstraints: OrderedMap(),
+      argLevelConstraints: OrderedMap(), records: [])
+  }
+
+  private func makeOpDef(id: Int, name: String, module: ModuleNode) -> OpDefNode {
+    OpDefNode(
+      fields: createLevelFields(id), defKind: .userDefined, name: name, arity: 0, params: [],
+      body: nil, isLocal: false, location: location, module: module, source: nil, preComments: [],
+      isDefined: true, inRecursive: false, inRecursiveSection: false, recursiveSection: -1,
+      letInLevel: 0, weights: [], isLeibnizArg: nil, isLeibniz: true, opLevelCond: nil,
+      maxLevels: [], minMaxLevel: nil, labels: OrderedMap(), step: nil)
+  }
+
   private func makeRecord(
     field: String, value: ExprNode, operatorSymbol: SymbolNode, id: Int
   ) -> OpApplNode {
-    let name = StringNode(id: id + 1, value: field, location: location)
+    let name = StringNode(fields: createLevelFields(id + 1), value: field, location: location)
     let pair = OpApplNode(
-      id: id + 2, operator: operatorSymbol,
-      operands: [.expr(.string(name)), .expr(value)],
-      location: location)
+      fields: createLevelFields(id + 2), operator: operatorSymbol,
+      operands: [ExprNode.string(name).asExprOrOpArgNode, value.asExprOrOpArgNode],
+      unbounded: nil, bounded: nil, tupleOrs: nil, ranges: [], location: location)
     return OpApplNode(
-      id: id, operator: operatorSymbol, operands: [.expr(.opAppl(pair))], location: location)
+      fields: createLevelFields(id), operator: operatorSymbol,
+      operands: [ExprNode.opAppl(pair).asExprOrOpArgNode],
+      unbounded: nil, bounded: nil, tupleOrs: nil, ranges: [], location: location)
   }
 
   func testRecordFieldClash() {
-    let module = ModuleNode(id: 1, name: "M", location: location)
-    let definition = OpDefNode(id: 2, name: "foo", location: location, module: module)
+    let module = makeModule(id: 1, name: "M")
+    let definition = makeOpDef(id: 2, name: "foo", module: module)
     addToContext(module.context, .opDef(definition))
-    let numeral = ExprNode.numeral(NumeralNode(id: 3, value: "1", location: location))
+    let numeral = ExprNode.numeral(
+      NumeralNode(fields: createLevelFields(3), value: "1", location: location))
     module.records = [
       makeRecord(field: "foo", value: numeral, operatorSymbol: .opDef(definition), id: 4)
     ]
@@ -33,17 +54,20 @@ final class SanyLinterTests: XCTestCase {
   }
 
   func testRecordBuiltFromDeclarationIsExempt() {
-    let module = ModuleNode(id: 1, name: "M", location: location)
-    let definition = OpDefNode(id: 2, name: "foo", location: location, module: module)
+    let module = makeModule(id: 1, name: "M")
+    let definition = makeOpDef(id: 2, name: "foo", module: module)
     addToContext(module.context, .opDef(definition))
     let declaration = OpDeclNode(
-      id: 3, name: "x", arity: 0, declKind: VARIABLE_DECL_KIND, location: location, module: module)
+      fields: createLevelFields(3), name: "x", arity: 0, declKind: variableDeclKind,
+      location: location, module: module)
     addToContext(module.context, .opDecl(declaration))
     let reference = ExprNode.opAppl(
-      OpApplNode(id: 4, operator: .opDecl(declaration), location: location))
+      OpApplNode(
+        fields: createLevelFields(4), operator: .opDecl(declaration), operands: [],
+        unbounded: nil, bounded: nil, tupleOrs: nil, ranges: [], location: location))
     module.records = [
       makeRecord(field: "foo", value: reference, operatorSymbol: .opDef(definition), id: 5)
     ]
-    XCTAssertEqual(lintSanyModule(module), [])
+    XCTAssertTrue(lintSanyModule(module).isEmpty)
   }
 }

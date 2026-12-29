@@ -3,7 +3,7 @@ import XCTest
 
 final class ResultsTests: XCTestCase {
   func testClassifiesDecidedAndStoredAttempts() {
-    let method = ProofMethod(prover: "z3", timeLimitMs: 5_000)
+    let method = Method(prover: "z3", timeLimitMs: 5_000)
     let proved = ProofAttempt.decided(
       method: method, verdict: .unsat, ending: .complete, timeUsedMs: 1, proof: nil,
       note: nil, errorOutput: "")
@@ -23,16 +23,17 @@ final class ResultsTests: XCTestCase {
   }
 
   func testStoresProvedAttemptsUnderFingerprintKey() {
-    let fingerprint = ProofFingerprint(key: "main")
+    let fingerprint = ProofFingerprint(key: "main", legacyResults: .all)
     let results = openObligationResults(
-      fingerprint: fingerprint, isFingerprinted: true, table: [:], cache: nil)
-    let method = ProofMethod(prover: "z3", timeLimitMs: 5_000)
+      ObligationResultsOptions(
+        fingerprint: fingerprint, isFingerprinted: true, table: ResultTable(), cache: nil))
+    let method = Method(prover: "z3", timeLimitMs: 5_000)
     results.add(
       .decided(
         method: method, verdict: .unsat, ending: .complete, timeUsedMs: 1, proof: nil,
         note: nil, errorOutput: ""),
-      failure: nil)
-    XCTAssertEqual(results.table["main"]?["z3"]?.isProved, true)
+      nil)
+    XCTAssertEqual(results.table.get("main")?.get("z3")?.isProved, true)
     XCTAssertEqual(results.find(method)?.isProved, true)
   }
 }

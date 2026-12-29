@@ -2,76 +2,100 @@ import XCTest
 @testable import TLA
 
 final class SequencesExtTests: XCTestCase {
+  private lazy var operators: [String: Builtin] = {
+    let list = createSequencesOperators { _, _, _ in
+      throw TlaEvaluationError("unexpected replacement fallback")
+    }
+    var table: [String: Builtin] = [:]
+    for builtin in list { table[builtin.name] = builtin }
+    return table
+  }()
+
+  private func callBuiltin(_ name: String, _ arguments: [Value]) throws -> Value {
+    guard let builtin = operators[name] else {
+      throw TlaEvaluationError("Missing builtin \(name)")
+    }
+    return try builtin.evaluate(ValueArray(arguments), nil)
+  }
+
+  private func runAssumption(_ body: String) -> (status: CheckStatus, message: String) {
+    let source = """
+      ---- MODULE SequencesExtProbe ----
+      EXTENDS Naturals, Sequences, SequencesExt, FiniteSets
+      \(body)
+      ====
+      """
+    var options = CheckOptions(source: .text(source), config: .text(""))
+    var printed = ""
+    options.onPrint = { printed += $0 }
+    do {
+      let result = try checkSequentially(options, 0, Clock { 0 })
+      let message = result.failure?.message ?? result.violation?.message ?? printed
+      return (result.status, message)
+    } catch let error as TlaError {
+      return (.error, (try? error.message) ?? "\(error)")
+    } catch {
+      return (.error, "\(error)")
+    }
+  }
+
+  private func assertAssume(
+    _ expression: String, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let outcome = runAssumption("ASSUME \(expression)")
+    XCTAssertEqual(outcome.status, .success, outcome.message, file: file, line: line)
+  }
+
+  private func assertAssumeError(
+    _ expression: String, contains expected: String,
+    file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let outcome = runAssumption("ASSUME \(expression)")
+    XCTAssertNotEqual(outcome.status, .success, outcome.message, file: file, line: line)
+    XCTAssertTrue(outcome.message.contains(expected), outcome.message, file: file, line: line)
+  }
+
   // MARK: - Subsequences
 
   func testSubSeqsEnumeratesContiguousSubsequencesWithoutDuplicates() throws {
-    assertValue(
-      try SequencesExt.subSeqs(seq()),
-      .set(EnumeratedSet([.emptyTuple], isNormalized: true)))
-    assertValue(
-      try SequencesExt.subSeqs(seq(int(1), int(1), int(1))),
-      .set(
-        EnumeratedSet(
-          [
-            .emptyTuple, seq(int(1)), seq(int(1), int(1)),
-            seq(int(1), int(1), int(1)),
-          ], isNormalized: true)))
-    assertValue(
-      try SequencesExt.subSeqs(seq(int(1), int(2), int(3), int(2))),
-      .set(
-        EnumeratedSet(
-          [
-            .emptyTuple, seq(int(1)), seq(int(2)), seq(int(3)),
-            seq(int(1), int(2)), seq(int(2), int(3)), seq(int(3), int(2)),
-            seq(int(1), int(2), int(3)), seq(int(2), int(3), int(2)),
-            seq(int(1), int(2), int(3), int(2)),
-          ], isNormalized: true)))
-    assertError(
-      try SequencesExt.subSeqs(int(1)),
-      contains: "The first argument of SubSeqs should be a sequence")
+    assertAssume("SubSeqs(<<>>) = {<<>>}")
+    assertAssume("SubSeqs(<<1, 1, 1>>) = {<<>>, <<1>>, <<1, 1>>, <<1, 1, 1>>}")
+    assertAssume(
+      "SubSeqs(<<1, 2, 3, 2>>) = {<<>>, <<1>>, <<2>>, <<3>>, <<1, 2>>, <<2, 3>>, <<3, 2>>, <<1, 2, 3>>, <<2, 3, 2>>, <<1, 2, 3, 2>>}"
+    )
+    assertAssumeError(
+      "SubSeqs(1) = {}", contains: "The first argument of SubSeqs should be a sequence")
   }
 
   func testAllSubSeqsEnumeratesEverySubsetInOriginalOrder() throws {
     assertValue(
-      try SequencesExt.allSubSeqs(seq()),
-      .set(EnumeratedSet([.emptyTuple], isNormalized: true)))
+      try callBuiltin("AllSubSeqs", [seq()]),
+      try set([seq()]))
     assertValue(
-      try SequencesExt.allSubSeqs(seq(int(1), int(2))),
-      .set(
-        EnumeratedSet(
-          [.emptyTuple, seq(int(1)), seq(int(2)), seq(int(1), int(2))],
-          isNormalized: true)))
+      try callBuiltin("AllSubSeqs", [seq(int(1), int(2))]),
+      try set([seq(), seq(int(1)), seq(int(2)), seq(int(1), int(2))]))
     assertValue(
-      try SequencesExt.allSubSeqs(seq(int(1), int(1))),
-      .set(
-        EnumeratedSet(
-          [.emptyTuple, seq(int(1)), seq(int(1), int(1))], isNormalized: true)))
-    let four = try SequencesExt.allSubSeqs(seq(int(1), int(2), int(3), int(4)))
-    XCTAssertEqual(try four.size(), 16)
+      try callBuiltin("AllSubSeqs", [seq(int(1), int(1))]),
+      try set([seq(), seq(int(1)), seq(int(1), int(1))]))
+    let four = try callBuiltin("AllSubSeqs", [seq(int(1), int(2), int(3), int(4))])
+    XCTAssertEqual(try getSortedFiniteElements(four).length, 16)
     assertError(
-      try SequencesExt.allSubSeqs(str("abc")),
+      try self.callBuiltin("AllSubSeqs", [str("abc")]),
       contains: "The argument of AllSubSeqs should be a sequence")
   }
 
   func testSuffixesIncludesEmptyAndAllTrailingSubsequences() throws {
     assertValue(
-      try SequencesExt.suffixes(seq()),
-      .set(EnumeratedSet([.emptyTuple], isNormalized: true)))
+      try callBuiltin("Suffixes", [seq()]),
+      try set([seq()]))
     assertValue(
-      try SequencesExt.suffixes(seq(int(1), int(2), int(3))),
-      .set(
-        EnumeratedSet(
-          [
-            .emptyTuple, seq(int(3)), seq(int(2), int(3)),
-            seq(int(1), int(2), int(3)),
-          ], isNormalized: true)))
+      try callBuiltin("Suffixes", [seq(int(1), int(2), int(3))]),
+      try set([seq(), seq(int(3)), seq(int(2), int(3)), seq(int(1), int(2), int(3))]))
     assertValue(
-      try SequencesExt.suffixes(seq(int(1), int(1))),
-      .set(
-        EnumeratedSet(
-          [.emptyTuple, seq(int(1)), seq(int(1), int(1))], isNormalized: true)))
+      try callBuiltin("Suffixes", [seq(int(1), int(1))]),
+      try set([seq(), seq(int(1)), seq(int(1), int(1))]))
     assertError(
-      try SequencesExt.suffixes(int(2)),
+      try self.callBuiltin("Suffixes", [int(2)]),
       contains: "The argument of Suffixes should be a sequence")
   }
 
@@ -79,524 +103,419 @@ final class SequencesExtTests: XCTestCase {
 
   func testSelectInSeqReturnsTheFirstMatchingIndex() throws {
     assertValue(
-      try SequencesExt.selectInSeq(seq(), predicate { _ in false }), int(0))
+      try callBuiltin("SelectInSeq", [seq(), predicate { _ in false }]), int(0))
     assertValue(
-      try SequencesExt.selectInSeq(seq(int(1), int(1), int(2)), equalsPredicate(int(1))),
+      try callBuiltin("SelectInSeq", [seq(int(1), int(1), int(2)), equalsPredicate(int(1))]),
       int(1))
     assertValue(
-      try SequencesExt.selectInSeq(
-        seq(int(1), int(1), int(2), int(2)), equalsPredicate(int(2))), int(3))
+      try callBuiltin(
+        "SelectInSeq", [seq(int(1), int(1), int(2), int(2)), equalsPredicate(int(2))]), int(3))
     assertValue(
-      try SequencesExt.selectInSeq(seq(int(1), int(2)), equalsPredicate(int(3))), int(0))
+      try callBuiltin("SelectInSeq", [seq(int(1), int(2)), equalsPredicate(int(3))]), int(0))
   }
 
   func testSelectInSeqStopsTestingAtTheFirstMatch() throws {
-    var visited: [Int32] = []
+    var visited: [Int] = []
     let test = predicate { value in
-      if case .integer(let number) = value { visited.append(number) }
+      if case .number(let number) = value { visited.append(number) }
       return true
     }
-    assertValue(try SequencesExt.selectInSeq(seq(int(1), int(2), int(3)), test), int(1))
+    assertValue(try callBuiltin("SelectInSeq", [seq(int(1), int(2), int(3)), test]), int(1))
     XCTAssertEqual(visited, [1])
   }
 
   func testSelectInSeqRejectsNonSequencesAndNonBooleanPredicates() {
     assertError(
-      try SequencesExt.selectInSeq(int(1), predicate { _ in true }),
+      try self.callBuiltin("SelectInSeq", [int(1), predicate { _ in true }]),
       contains: "The first argument of SelectInSeq should be a sequence")
     assertError(
-      try SequencesExt.selectInSeq(seq(int(1)), nonBooleanOperator()),
+      try self.callBuiltin("SelectInSeq", [seq(int(1)), nonBooleanOperator()]),
       contains: "The third argument of SelectInSeq should be a boolean-valued operator")
   }
 
   func testSelectLastInSeqReturnsTheHighestMatchingIndex() throws {
     assertValue(
-      try SequencesExt.selectLastInSeq(seq(), predicate { _ in false }), int(0))
+      try callBuiltin("SelectLastInSeq", [seq(), predicate { _ in false }]), int(0))
     assertValue(
-      try SequencesExt.selectLastInSeq(seq(int(1), int(1), int(2)), equalsPredicate(int(1))),
+      try callBuiltin("SelectLastInSeq", [seq(int(1), int(1), int(2)), equalsPredicate(int(1))]),
       int(2))
     assertValue(
-      try SequencesExt.selectLastInSeq(
-        seq(int(1), int(1), int(2), int(2)), equalsPredicate(int(2))), int(4))
+      try callBuiltin(
+        "SelectLastInSeq", [seq(int(1), int(1), int(2), int(2)), equalsPredicate(int(2))]), int(4))
     assertError(
-      try SequencesExt.selectLastInSeq(int(1), predicate { _ in true }),
+      try self.callBuiltin("SelectLastInSeq", [int(1), predicate { _ in true }]),
       contains: "The first argument of SelectLastInSeq should be a sequence")
     assertError(
-      try SequencesExt.selectLastInSeq(seq(int(1)), nonBooleanOperator()),
+      try self.callBuiltin("SelectLastInSeq", [seq(int(1)), nonBooleanOperator()]),
       contains: "The third argument of SelectLastInSeq should be a boolean-valued function")
   }
 
   func testSelectInSubSeqHonorsBoundsAndStopsAtFirstMatch() throws {
     assertValue(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2), int(3)), from: int(3), to: int(2),
-        predicate { _ in true }),
+      try callBuiltin(
+        "SelectInSubSeq", [seq(int(1), int(2), int(3)), int(3), int(2), predicate { _ in true }]),
       int(0))
     assertValue(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2), int(3), int(2)), from: int(2), to: int(3),
-        equalsPredicate(int(2))),
+      try callBuiltin(
+        "SelectInSubSeq",
+        [seq(int(1), int(2), int(3), int(2)), int(2), int(3), equalsPredicate(int(2))]),
       int(2))
     assertValue(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2), int(3), int(2)), from: int(3), to: int(3),
-        equalsPredicate(int(2))),
+      try callBuiltin(
+        "SelectInSubSeq",
+        [seq(int(1), int(2), int(3), int(2)), int(3), int(3), equalsPredicate(int(2))]),
       int(0))
     assertValue(
-      try SequencesExt.selectInSubSeq(
-        seq(), from: int(1), to: int(0), predicate { _ in true }),
+      try callBuiltin("SelectInSubSeq", [seq(), int(1), int(0), predicate { _ in true }]),
       int(0))
 
-    var visited: [Int32] = []
+    var visited: [Int] = []
     let test = predicate { value in
-      if case .integer(let number) = value { visited.append(number) }
+      if case .number(let number) = value { visited.append(number) }
       return false
     }
-    _ = try SequencesExt.selectInSubSeq(
-      seq(int(1), int(2), int(3), int(4)), from: int(2), to: int(3), test)
+    _ = try callBuiltin(
+      "SelectInSubSeq", [seq(int(1), int(2), int(3), int(4)), int(2), int(3), test])
     XCTAssertEqual(visited, [2, 3])
   }
 
   func testSelectInSubSeqRejectsOutOfDomainBoundsAndWrongArgumentKinds() {
     assertError(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2)), from: int(0), to: int(1), predicate { _ in true }),
+      try self.callBuiltin(
+        "SelectInSubSeq", [seq(int(1), int(2)), int(0), int(1), predicate { _ in true }]),
       contains: "must be in the domain")
     assertError(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2)), from: int(1), to: int(3), predicate { _ in true }),
+      try self.callBuiltin(
+        "SelectInSubSeq", [seq(int(1), int(2)), int(1), int(3), predicate { _ in true }]),
       contains: "must be in the domain")
     assertError(
-      try SequencesExt.selectInSubSeq(
-        int(2), from: int(1), to: int(1), predicate { _ in true }),
+      try self.callBuiltin("SelectInSubSeq", [int(2), int(1), int(1), predicate { _ in true }]),
       contains: "The first argument of SelectInSubSeq should be a sequence")
     assertError(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2)), from: str("a"), to: int(1), predicate { _ in true }),
+      try self.callBuiltin(
+        "SelectInSubSeq", [seq(int(1), int(2)), str("a"), int(1), predicate { _ in true }]),
       contains: "The second argument of SelectInSubSeq should be a natural")
     assertError(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2)), from: int(1), to: str("b"), predicate { _ in true }),
+      try self.callBuiltin(
+        "SelectInSubSeq", [seq(int(1), int(2)), int(1), str("b"), predicate { _ in true }]),
       contains: "The third argument of SelectInSubSeq should be a natural")
     assertError(
-      try SequencesExt.selectInSubSeq(
-        seq(int(1), int(2)), from: int(1), to: int(2), nonBooleanOperator()),
+      try self.callBuiltin(
+        "SelectInSubSeq", [seq(int(1), int(2)), int(1), int(2), nonBooleanOperator()]),
       contains: "The fourth argument of SelectInSubSeq should be a boolean-valued operator")
   }
 
   func testSelectLastInSubSeqHonorsBoundsAndScansBackward() throws {
     assertValue(
-      try SequencesExt.selectLastInSubSeq(
-        seq(int(1), int(2), int(3), int(2)), from: int(2), to: int(3),
-        equalsPredicate(int(2))),
+      try callBuiltin(
+        "SelectLastInSubSeq",
+        [seq(int(1), int(2), int(3), int(2)), int(2), int(3), equalsPredicate(int(2))]),
       int(2))
     assertValue(
-      try SequencesExt.selectLastInSubSeq(
-        seq(int(1), int(1), int(2)), from: int(1), to: int(3),
-        equalsPredicate(int(1))),
+      try callBuiltin(
+        "SelectLastInSubSeq", [seq(int(1), int(1), int(2)), int(1), int(3), equalsPredicate(int(1))]),
       int(2))
     assertValue(
-      try SequencesExt.selectLastInSubSeq(
-        seq(int(1)), from: int(5), to: int(3), predicate { _ in true }),
+      try callBuiltin(
+        "SelectLastInSubSeq", [seq(int(1)), int(5), int(3), predicate { _ in true }]),
       int(0))
     assertValue(
-      try SequencesExt.selectLastInSubSeq(
-        seq(), from: int(1), to: int(0), predicate { _ in true }),
+      try callBuiltin("SelectLastInSubSeq", [seq(), int(1), int(0), predicate { _ in true }]),
       int(0))
 
-    var visited: [Int32] = []
+    var visited: [Int] = []
     let test = predicate { value in
-      if case .integer(let number) = value { visited.append(number) }
+      if case .number(let number) = value { visited.append(number) }
       return false
     }
-    _ = try SequencesExt.selectLastInSubSeq(
-      seq(int(1), int(2), int(3), int(4)), from: int(2), to: int(3), test)
+    _ = try callBuiltin(
+      "SelectLastInSubSeq", [seq(int(1), int(2), int(3), int(4)), int(2), int(3), test])
     XCTAssertEqual(visited, [3, 2])
 
     assertError(
-      try SequencesExt.selectLastInSubSeq(
-        seq(int(1), int(2)), from: int(0), to: int(1), predicate { _ in true }),
+      try self.callBuiltin(
+        "SelectLastInSubSeq", [seq(int(1), int(2)), int(0), int(1), predicate { _ in true }]),
       contains: "must be in the domain")
     assertError(
-      try SequencesExt.selectLastInSubSeq(
-        seq(int(1), int(2)), from: int(1), to: int(3), predicate { _ in true }),
+      try self.callBuiltin(
+        "SelectLastInSubSeq", [seq(int(1), int(2)), int(1), int(3), predicate { _ in true }]),
       contains: "must be in the domain")
     assertError(
-      try SequencesExt.selectLastInSubSeq(
-        seq(int(1), int(2)), from: int(1), to: int(2), nonBooleanOperator()),
+      try self.callBuiltin(
+        "SelectLastInSubSeq", [seq(int(1), int(2)), int(1), int(2), nonBooleanOperator()]),
       contains: "The fourth argument of SelectLastInSubSeq should be a boolean-valued function")
   }
 
-  func testIndexFirstSubSeqFindsTheLeftmostContiguousOccurrence() throws {
-    assertValue(
-      try SequencesExt.indexFirstSubSeq(
-        seq(int(1)), in: seq(int(1), int(1), int(1))),
-      int(1))
-    assertValue(
-      try SequencesExt.indexFirstSubSeq(
-        seq(int(2), int(3)), in: seq(int(0), int(2), int(3), int(4))),
-      int(2))
-    assertValue(
-      try SequencesExt.indexFirstSubSeq(seq(), in: seq(int(1), int(2))),
-      int(1))
-    assertError(
-      try SequencesExt.indexFirstSubSeq(
-        seq(int(1), int(3)), in: seq(int(1), int(2), int(3))),
-      contains: "isn't a subsequence")
-    assertError(
-      try SequencesExt.indexFirstSubSeq(
-        seq(int(1), int(2), int(3)), in: seq(int(1), int(2))),
-      contains: "isn't a subsequence")
+  func testIndexFirstSubSeqFindsTheLeftmostContiguousOccurrence() {
+    assertAssume("IndexFirstSubSeq(<<1>>, <<1, 1, 1>>) = 1")
+    assertAssume("IndexFirstSubSeq(<<2, 3>>, <<0, 2, 3, 4>>) = 2")
+    assertAssume("IndexFirstSubSeq(<<>>, <<1, 2>>) = 1")
+    assertAssumeError("IndexFirstSubSeq(<<1, 3>>, <<1, 2, 3>>) = 0", contains: "isn't a subsequence")
+    assertAssumeError("IndexFirstSubSeq(<<1, 2, 3>>, <<1, 2>>) = 0", contains: "isn't a subsequence")
   }
 
   // MARK: - Subsequence Replacement
 
-  func testReplaceSubSeqAtReplacesTheRequestedSlice() throws {
-    assertValue(
-      try SequencesExt.replaceSubSeqAt(
-        int(2), seq(int(9)), seq(int(2), int(3)),
-        seq(int(1), int(2), int(3), int(4))),
-      seq(int(1), int(9), int(4)))
-    assertValue(
-      try SequencesExt.replaceSubSeqAt(
-        int(3), seq(int(9)), seq(), seq(int(1), int(2))),
-      seq(int(1), int(2), int(9)))
-    assertError(
-      try SequencesExt.replaceSubSeqAt(
-        int(5), seq(int(9)), seq(int(1)), seq(int(1), int(2))),
-      contains: "must be in the domain")
-    assertError(
-      try SequencesExt.replaceSubSeqAt(
-        str("2"), seq(int(9)), seq(int(1)), seq(int(1), int(2))),
+  func testReplaceSubSeqAtReplacesTheRequestedSlice() {
+    assertAssume("ReplaceSubSeqAt(2, <<9>>, <<2, 3>>, <<1, 2, 3, 4>>) = <<1, 9, 4>>")
+    assertAssume("ReplaceSubSeqAt(3, <<9>>, <<>>, <<1, 2>>) = <<1, 2, 9>>")
+    assertAssumeError(
+      "ReplaceSubSeqAt(5, <<9>>, <<1>>, <<1, 2>>) = <<>>", contains: "must be in the domain")
+    assertAssumeError(
+      "ReplaceSubSeqAt(\"2\", <<9>>, <<1>>, <<1, 2>>) = <<>>",
       contains: "The first argument of ReplaceSubSeqAt should be a natural")
   }
 
-  func testReplaceFirstSubSeqReplacesStringsAndSequences() throws {
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(str("x"), str("b"), str("abcb")), str("axcb"))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(str("x"), str(""), str("abc")), str("xabc"))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(str(""), str("b"), str("abcb")), str("acb"))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(str("x"), str("q"), str("abcb")), str("abcb"))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(str("$1$&"), str("b"), str("bab")),
-      str("$1$&ab"))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(
-        seq(int(4), int(4)), seq(int(4)), seq(int(3), int(2), int(3), int(4))),
-      seq(int(3), int(2), int(3), int(4), int(4)))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(
-        seq(int(4)), seq(int(1), int(2)), seq(int(1), int(2), int(1), int(2))),
-      seq(int(4), int(1), int(2)))
-    assertValue(
-      try SequencesExt.replaceFirstSubSeq(
-        seq(int(4), int(4)), seq(), seq(int(3), int(2), int(3), int(4))),
-      seq(int(4), int(4), int(3), int(2), int(3), int(4)))
-    assertError(
-      try SequencesExt.replaceFirstSubSeq(str("x"), seq(int(1)), seq(int(1))),
-      contains: "should be a sequence")
+  func testReplaceFirstSubSeqReplacesStringsAndSequences() {
+    assertAssume("ReplaceFirstSubSeq(\"x\", \"b\", \"abcb\") = \"axcb\"")
+    assertAssume("ReplaceFirstSubSeq(\"x\", \"\", \"abc\") = \"xabc\"")
+    assertAssume("ReplaceFirstSubSeq(\"\", \"b\", \"abcb\") = \"acb\"")
+    assertAssume("ReplaceFirstSubSeq(\"x\", \"q\", \"abcb\") = \"abcb\"")
+    assertAssume("ReplaceFirstSubSeq(\"$1$&\", \"b\", \"bab\") = \"$1$&ab\"")
+    assertAssume(
+      "ReplaceFirstSubSeq(<<4, 4>>, <<4>>, <<3, 2, 3, 4>>) = <<3, 2, 3, 4, 4>>")
+    assertAssume(
+      "ReplaceFirstSubSeq(<<4>>, <<1, 2>>, <<1, 2, 1, 2>>) = <<4, 1, 2>>")
+    assertAssume(
+      "ReplaceFirstSubSeq(<<4, 4>>, <<>>, <<3, 2, 3, 4>>) = <<4, 4, 3, 2, 3, 4>>")
+    assertAssumeError(
+      "ReplaceFirstSubSeq(\"x\", <<1>>, <<1>>) = <<>>", contains: "should be a sequence")
   }
 
-  func testReplaceAllSubSeqsReplacesNonOverlappingOccurrences() throws {
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("x"), str("b"), str("abcb")), str("axcx"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("x"), str(""), str("abc")), str("xaxbxc"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("x"), str(""), str("")), str("x"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str(""), str("b"), str("abcb")), str("ac"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("bb"), str("b"), str("bab")), str("bbabb"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("dd"), str("d"), str("dd")), str("dddd"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("dd"), str(""), str("abc")), str("ddaddbddc"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(str("aa"), str("aa"), str("aaaa")), str("aaaa"))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(
-        seq(int(9)), seq(int(2)), seq(int(1), int(2), int(2))),
-      seq(int(1), int(9), int(9)))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(
-        seq(int(2), int(2)), seq(int(1), int(1)), seq(int(1), int(1), int(1))),
-      seq(int(2), int(2), int(1)))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(
-        seq(int(9)), seq(), seq(int(1), int(2))),
-      seq(int(9), int(1), int(9), int(2)))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(seq(int(4)), seq(), seq()),
-      seq(int(4)))
-    assertValue(
-      try SequencesExt.replaceAllSubSeqs(
-        seq(int(2), int(2)), seq(int(1), int(1), int(1)),
-        seq(int(1), int(1), int(1), int(1))),
-      seq(int(2), int(2), int(1)))
+  func testReplaceAllSubSeqsReplacesNonOverlappingOccurrences() {
+    assertAssume("ReplaceAllSubSeqs(\"x\", \"b\", \"abcb\") = \"axcx\"")
+    assertAssume("ReplaceAllSubSeqs(\"x\", \"\", \"abc\") = \"xaxbxc\"")
+    assertAssume("ReplaceAllSubSeqs(\"x\", \"\", \"\") = \"x\"")
+    assertAssume("ReplaceAllSubSeqs(\"\", \"b\", \"abcb\") = \"ac\"")
+    assertAssume("ReplaceAllSubSeqs(\"bb\", \"b\", \"bab\") = \"bbabb\"")
+    assertAssume("ReplaceAllSubSeqs(\"dd\", \"d\", \"dd\") = \"dddd\"")
+    assertAssume("ReplaceAllSubSeqs(\"dd\", \"\", \"abc\") = \"ddaddbddc\"")
+    assertAssume("ReplaceAllSubSeqs(\"aa\", \"aa\", \"aaaa\") = \"aaaa\"")
+    assertAssume("ReplaceAllSubSeqs(<<9>>, <<2>>, <<1, 2, 2>>) = <<1, 9, 9>>")
+    assertAssume("ReplaceAllSubSeqs(<<2, 2>>, <<1, 1>>, <<1, 1, 1>>) = <<2, 2, 1>>")
+    assertAssume("ReplaceAllSubSeqs(<<9>>, <<>>, <<1, 2>>) = <<9, 1, 9, 2>>")
+    assertAssume("ReplaceAllSubSeqs(<<4>>, <<>>, <<>>) = <<4>>")
+    assertAssume(
+      "ReplaceAllSubSeqs(<<2, 2>>, <<1, 1, 1>>, <<1, 1, 1, 1>>) = <<2, 2, 1>>")
   }
 
   // MARK: - Queries and Basic Editing
 
   func testContainsMatchesTLCValueEquality() throws {
-    assertValue(try SequencesExt.contains(seq(), int(3)), .bool(false))
-    assertValue(try SequencesExt.contains(seq(int(3), int(4)), int(4)), .bool(true))
-    assertValue(try SequencesExt.contains(seq(int(1), int(2)), int(3)), .bool(false))
+    assertValue(try callBuiltin("Contains", [seq(), int(3)]), .boolean(false))
+    assertValue(try callBuiltin("Contains", [seq(int(3), int(4)), int(4)]), .boolean(true))
+    assertValue(try callBuiltin("Contains", [seq(int(1), int(2)), int(3)]), .boolean(false))
     assertValue(
-      try SequencesExt.contains(
-        seq(.set(EnumeratedSet([int(3)], isNormalized: true)), .set(EnumeratedSet([int(4)], isNormalized: true))),
-        .set(EnumeratedSet([int(4)], isNormalized: true))),
-      .bool(true))
+      try callBuiltin("Contains", [seq(try set([int(3)]), try set([int(4)])), try set([int(4)])]),
+      .boolean(true))
     assertError(
-      try SequencesExt.contains(int(1), int(1)),
+      try self.callBuiltin("Contains", [int(1), int(1)]),
       contains: "The argument of Contains should be a sequence")
   }
 
   func testIsPrefixAndIsSuffixCoverStringsAndSequences() throws {
-    assertValue(try SequencesExt.isPrefix(str("ab"), str("abc")), .bool(true))
-    assertValue(try SequencesExt.isPrefix(str("b"), str("abc")), .bool(false))
-    assertValue(try SequencesExt.isPrefix(str(""), str("")), .bool(true))
+    assertValue(try callBuiltin("IsPrefix", [str("ab"), str("abc")]), .boolean(true))
+    assertValue(try callBuiltin("IsPrefix", [str("b"), str("abc")]), .boolean(false))
+    assertValue(try callBuiltin("IsPrefix", [str(""), str("")]), .boolean(true))
+    assertValue(try callBuiltin("IsPrefix", [seq(int(1), str("a")), seq(int(2))]), .boolean(false))
+    assertValue(try callBuiltin("IsPrefix", [seq(int(1)), seq(int(1), int(2))]), .boolean(true))
     assertValue(
-      try SequencesExt.isPrefix(seq(int(1), str("a")), seq(int(2))), .bool(false))
-    assertValue(
-      try SequencesExt.isPrefix(seq(int(1)), seq(int(1), int(2))), .bool(true))
-    assertValue(
-      try SequencesExt.isPrefix(seq(int(1), int(2), int(3)), seq(int(1), int(2))),
-      .bool(false))
+      try callBuiltin("IsPrefix", [seq(int(1), int(2), int(3)), seq(int(1), int(2))]),
+      .boolean(false))
     assertError(
-      try SequencesExt.isPrefix(seq(int(1)), str("a")),
+      try self.callBuiltin("IsPrefix", [seq(int(1)), str("a")]),
       contains: "The second argument of IsPrefix should be a sequence")
     assertError(
-      try SequencesExt.isPrefix(seq(str("a")), seq(int(1))),
+      try self.callBuiltin("IsPrefix", [seq(str("a")), seq(int(1))]),
       contains: "Attempted to check equality")
-    assertValue(
-      try SequencesExt.isSuffix(seq(int(3)), seq(int(1), int(2), int(3))), .bool(true))
-    assertValue(
-      try SequencesExt.isSuffix(seq(int(2), int(3)), seq(int(1), int(2), int(3))),
-      .bool(true))
-    assertValue(
-      try SequencesExt.isSuffix(seq(int(3), int(2)), seq(int(1), int(2), int(3))),
-      .bool(false))
-    assertValue(
-      try SequencesExt.isSuffix(seq(int(1), int(2), int(3)), seq(int(1), int(2), int(3))),
-      .bool(true))
+    assertAssume("IsSuffix(<<3>>, <<1, 2, 3>>) = TRUE")
+    assertAssume("IsSuffix(<<2, 3>>, <<1, 2, 3>>) = TRUE")
+    assertAssume("IsSuffix(<<3, 2>>, <<1, 2, 3>>) = FALSE")
+    assertAssume("IsSuffix(<<1, 2, 3>>, <<1, 2, 3>>) = TRUE")
   }
 
   func testRemoveFirstAndRemoveFirstMatchRemoveOnlyOneOccurrence() throws {
-    assertValue(try SequencesExt.removeFirst(seq(), int(1)), seq())
-    assertValue(try SequencesExt.removeFirst(seq(int(1)), int(1)), seq())
+    assertValue(try callBuiltin("RemoveFirst", [seq(), int(1)]), seq())
+    assertValue(try callBuiltin("RemoveFirst", [seq(int(1)), int(1)]), seq())
     assertValue(
-      try SequencesExt.removeFirst(seq(int(1), int(2), int(1)), int(1)),
+      try callBuiltin("RemoveFirst", [seq(int(1), int(2), int(1)), int(1)]),
       seq(int(2), int(1)))
     assertValue(
-      try SequencesExt.removeFirst(seq(int(1), int(2)), int(3)),
+      try callBuiltin("RemoveFirst", [seq(int(1), int(2)), int(3)]),
       seq(int(1), int(2)))
     assertValue(
-      try SequencesExt.removeFirstMatch(
-        seq(int(1), int(2), int(1)), equalsPredicate(int(2))),
+      try callBuiltin("RemoveFirstMatch", [seq(int(1), int(2), int(1)), equalsPredicate(int(2))]),
       seq(int(1), int(1)))
     assertValue(
-      try SequencesExt.removeFirstMatch(
-        seq(int(1), int(2), int(1)), equalsPredicate(int(5))),
+      try callBuiltin("RemoveFirstMatch", [seq(int(1), int(2), int(1)), equalsPredicate(int(5))]),
       seq(int(1), int(2), int(1)))
     assertError(
-      try SequencesExt.removeFirstMatch(seq(int(1)), nonBooleanOperator()),
+      try self.callBuiltin("RemoveFirstMatch", [seq(int(1)), nonBooleanOperator()]),
       contains: "The second argument of RemoveFirstMatch should be a boolean-valued function")
 
-    var visited: [Int32] = []
+    var visited: [Int] = []
     let test = predicate { value in
-      if case .integer(let number) = value {
+      if case .number(let number) = value {
         visited.append(number)
         return number == 2
       }
       return false
     }
     assertValue(
-      try SequencesExt.removeFirstMatch(seq(int(1), int(2), int(1)), test),
+      try callBuiltin("RemoveFirstMatch", [seq(int(1), int(2), int(1)), test]),
       seq(int(1), int(1)))
     XCTAssertEqual(visited, [1, 2])
   }
 
-  func testInsertRemoveReplaceFrontLastAndReverse() throws {
-    assertValue(
-      try SequencesExt.insertAt(seq(int(1), int(2), int(3)), int(1), int(9)),
-      seq(int(9), int(1), int(2), int(3)))
-    assertValue(
-      try SequencesExt.insertAt(seq(int(1), int(2), int(3)), int(4), int(9)),
-      seq(int(1), int(2), int(3), int(9)))
-    assertError(
-      try SequencesExt.insertAt(seq(int(1)), int(3), int(9)),
-      contains: "out of bounds")
-    assertValue(
-      try SequencesExt.removeAt(seq(int(1), int(2), int(3)), int(2)),
-      seq(int(1), int(3)))
-    assertError(
-      try SequencesExt.removeAt(seq(int(1)), int(0)),
-      contains: "out of bounds")
-    assertValue(
-      try SequencesExt.replaceAt(seq(int(1), int(2), int(3)), int(2), int(9)),
-      seq(int(1), int(9), int(3)))
-    assertValue(try SequencesExt.front(seq()), seq())
-    assertValue(try SequencesExt.front(seq(int(1))), seq())
-    assertValue(
-      try SequencesExt.front(seq(int(1), int(2), int(3))),
-      seq(int(1), int(2)))
-    assertValue(try SequencesExt.last(seq(int(1), int(2), int(3))), int(3))
-    assertError(try SequencesExt.last(seq()), contains: "out of bounds")
-    assertValue(
-      try SequencesExt.reverse(seq(int(1), int(2), int(3))),
-      seq(int(3), int(2), int(1)))
-    assertValue(try SequencesExt.remove(seq(int(1), int(1), int(2)), int(1)), seq(int(2)))
-    assertValue(
-      try SequencesExt.replaceAll(seq(int(1), int(1), int(2)), int(1), int(9)),
-      seq(int(9), int(9), int(2)))
+  func testInsertRemoveReplaceFrontLastAndReverse() {
+    assertAssume("InsertAt(<<1, 2, 3>>, 1, 9) = <<9, 1, 2, 3>>")
+    assertAssume("InsertAt(<<1, 2, 3>>, 4, 9) = <<1, 2, 3, 9>>")
+    assertAssumeError("InsertAt(<<1>>, 3, 9) = <<>>", contains: "out of bounds")
+    assertAssume("RemoveAt(<<1, 2, 3>>, 2) = <<1, 3>>")
+    assertAssumeError("RemoveAt(<<1>>, 0) = <<>>", contains: "out of bounds")
+    assertAssume("ReplaceAt(<<1, 2, 3>>, 2, 9) = <<1, 9, 3>>")
+    assertAssume("Front(<<>>) = <<>>")
+    assertAssume("Front(<<1>>) = <<>>")
+    assertAssume("Front(<<1, 2, 3>>) = <<1, 2>>")
+    assertAssume("Last(<<1, 2, 3>>) = 3")
+    assertAssumeError("Last(<<>>) = 0", contains: "out of bounds")
+    assertAssume("Reverse(<<1, 2, 3>>) = <<3, 2, 1>>")
+    assertAssume("Remove(<<1, 1, 2>>, 1) = <<2>>")
+    assertAssume("ReplaceAll(<<1, 1, 2>>, 1, 9) = <<9, 9, 2>>")
   }
 
   // MARK: - Set Conversions, Prefix and Folds
 
   func testSetToSeqAndSetToSeqsMatchTLCOverrideOrder() throws {
     assertValue(
-      try SequencesExt.setToSeq(.set(EnumeratedSet([int(3), int(1), int(2)], isNormalized: false))),
+      try callBuiltin("SetToSeq", [try set([int(3), int(1), int(2)])]),
       seq(int(1), int(2), int(3)))
     assertValue(
-      try SequencesExt.setToSeq(.set(EnumeratedSet([], isNormalized: true))),
+      try callBuiltin("SetToSeq", [.object(emptySet)]),
       seq())
-    let sequences = try SequencesExt.setToSeqs(
-      .set(EnumeratedSet([int(1), int(2)], isNormalized: false)))
-    XCTAssertEqual(try sequences.size(), 2)
+    let sequences = try callBuiltin("SetToSeqs", [try set([int(1), int(2)])])
+    let elements = try getSortedFiniteElements(sequences)
+    XCTAssertEqual(elements.length, 2)
     for expected in [seq(int(1), int(2)), seq(int(2), int(1))] {
-      XCTAssertTrue(try sequences.enumerateNormalized().contains { try $0.isEqual(to: expected) })
+      XCTAssertTrue(try elements.contains { try isEqualLikeTlc($0, expected) })
     }
     assertValue(
-      try SequencesExt.setToSeqs(.set(EnumeratedSet([], isNormalized: true))),
-      .set(EnumeratedSet([seq()], isNormalized: true)))
+      try callBuiltin("SetToSeqs", [.object(emptySet)]),
+      try set([seq()]))
     assertError(
-      try SequencesExt.setToSeqs(int(1)),
+      try self.callBuiltin("SetToSeqs", [int(1)]),
       contains: "Applying SetToSeqs to the following value")
   }
 
   func testLongestCommonPrefixForSequencesAndStrings() throws {
     assertValue(
-      try SequencesExt.longestCommonPrefix(
-        .set(EnumeratedSet([seq(int(1), int(2), int(3)), seq(int(1), int(2))], isNormalized: false))),
+      try callBuiltin(
+        "LongestCommonPrefix", [try set([seq(int(1), int(2), int(3)), seq(int(1), int(2))])]),
       seq(int(1), int(2)))
     assertValue(
-      try SequencesExt.longestCommonPrefix(
-        .set(EnumeratedSet([seq(), seq(int(1))], isNormalized: false))),
+      try callBuiltin("LongestCommonPrefix", [try set([seq(), seq(int(1))])]),
       seq())
     assertValue(
-      try SequencesExt.longestCommonPrefix(
-        .set(EnumeratedSet([str("abc"), str("abd"), str("axy")], isNormalized: false))),
+      try callBuiltin("LongestCommonPrefix", [try set([str("abc"), str("abd"), str("axy")])]),
       str("a"))
     assertValue(
-      try SequencesExt.longestCommonPrefix(
-        .set(EnumeratedSet([str("abc"), str("ab")], isNormalized: false))),
+      try callBuiltin("LongestCommonPrefix", [try set([str("abc"), str("ab")])]),
       str("ab"))
     assertError(
-      try SequencesExt.longestCommonPrefix(.set(EnumeratedSet([], isNormalized: true))),
+      try self.callBuiltin("LongestCommonPrefix", [.object(emptySet)]),
       contains: "The argument of LongestCommonPrefix should be a non-empty set")
   }
 
   func testFoldOperatorsApplyInSequenceOrder() throws {
     let add = binaryOperation { [self] left, right in
       switch (left, right) {
-      case (.integer(let a), .integer(let b)): return int(a + b)
+      case (.number(let a), .number(let b)): return int(a + b)
       default: return int(0)
       }
     }
     let subtract = binaryOperation { [self] left, right in
       switch (left, right) {
-      case (.integer(let a), .integer(let b)): return int(a - b)
+      case (.number(let a), .number(let b)): return int(a - b)
       default: return int(0)
       }
     }
     let pair = binaryOperation { [self] left, right in seq(left, right) }
     assertValue(
-      try SequencesExt.foldSeq(add, int(0), seq(int(1), int(2), int(3))), int(6))
+      try callBuiltin("FoldSeq", [add, int(0), seq(int(1), int(2), int(3))]), int(6))
     assertValue(
-      try SequencesExt.foldLeft(subtract, int(10), seq(int(1), int(2), int(3))), int(4))
+      try callBuiltin("FoldLeft", [subtract, int(10), seq(int(1), int(2), int(3))]), int(4))
     assertValue(
-      try SequencesExt.foldRight(subtract, seq(int(1), int(2), int(3)), int(10)), int(-8))
+      try callBuiltin("FoldRight", [subtract, seq(int(1), int(2), int(3)), int(10)]), int(-8))
     assertValue(
-      try SequencesExt.foldLeftDomain(add, int(0), seq(int(7), int(7), int(7))), int(6))
+      try callBuiltin("FoldLeftDomain", [add, int(0), seq(int(7), int(7), int(7))]), int(6))
     assertValue(
-      try SequencesExt.foldRightDomain(add, seq(int(7), int(7), int(7)), int(0)), int(6))
+      try callBuiltin("FoldRightDomain", [add, seq(int(7), int(7), int(7)), int(0)]), int(6))
     assertValue(
-      try SequencesExt.foldLeft(pair, seq(), seq(int(1), int(2))),
+      try callBuiltin("FoldLeft", [pair, seq(), seq(int(1), int(2))]),
       seq(seq(seq(), int(1)), int(2)))
     assertValue(
-      try SequencesExt.foldRight(pair, seq(int(1), int(2)), seq()),
+      try callBuiltin("FoldRight", [pair, seq(int(1), int(2)), seq()]),
       seq(int(1), seq(int(2), seq())))
     assertValue(
-      try SequencesExt.foldLeft(add, int(5), seq()), int(5))
+      try callBuiltin("FoldLeft", [add, int(5), seq()]), int(5))
     assertValue(
-      try SequencesExt.foldLeftDomain(add, int(5), seq()), int(5))
+      try callBuiltin("FoldLeftDomain", [add, int(5), seq()]), int(5))
     assertError(
-      try SequencesExt.foldSeq(add, int(0), int(1)),
+      try self.callBuiltin("FoldSeq", [add, int(0), int(1)]),
       contains: "The third argument of FoldSeq should be a function")
     assertError(
-      try SequencesExt.foldLeft(add, int(0), int(1)),
+      try self.callBuiltin("FoldLeft", [add, int(0), int(1)]),
       contains: "The third argument of FoldLeft should be a sequence")
     assertError(
-      try SequencesExt.foldRight(add, int(1), int(0)),
+      try self.callBuiltin("FoldRight", [add, int(1), int(0)]),
       contains: "The second argument of FoldRight should be a sequence")
   }
 
   // MARK: - Helpers
 
-  private func int(_ value: Int32) -> Value { .integer(value) }
+  private func int(_ value: Int) -> Value { .number(value) }
 
-  private func str(_ text: String) -> Value { .string(text) }
+  private func str(_ text: String) -> Value { .string(rankString(TlaString.get(text))) }
 
-  private func seq(_ elements: Value...) -> Value { .tuple(TupleValue(elements)) }
+  private func seq(_ elements: Value...) -> Value {
+    .object(createTuple(ValueArray(elements)))
+  }
 
-  private func operation(_ body: @escaping (BuiltinArguments) throws -> Value) -> Value {
-    let definition = OperatorDefinition(
-      name: "Test",
-      parameters: [Symbol("x", .parameter, at: .unknown)],
-      body: Expression(.name, [], at: .unknown),
-      location: .unknown,
-      module: "Test",
-      isLocal: true)
-    definition.builtin = body
-    let closure = Closure(Evaluator(), definition.body, nil, nil, nil, [])
-    return .operation(OperatorValue(definition: definition, closure: closure))
+  private func set(_ elements: [Value]) throws -> Value {
+    .object(try createSet(ValueArray(elements)))
+  }
+
+  private func operation(_ body: @escaping (ValueArray) throws -> Value) -> Value {
+    .object(OperatorValue(name: "Test", arity: 1, javaClass: .opLambdaValue, call: body))
   }
 
   private func binaryOperation(_ body: @escaping (Value, Value) throws -> Value) -> Value {
-    let definition = OperatorDefinition(
-      name: "BinaryTest",
-      parameters: [Symbol("x", .parameter, at: .unknown), Symbol("y", .parameter, at: .unknown)],
-      body: Expression(.name, [], at: .unknown),
-      location: .unknown,
-      module: "Test",
-      isLocal: true)
-    definition.builtin = { arguments in try body(arguments[0], arguments[1]) }
-    let closure = Closure(Evaluator(), definition.body, nil, nil, nil, [])
-    return .operation(OperatorValue(definition: definition, closure: closure))
+    .object(
+      OperatorValue(name: "BinaryTest", arity: 2, javaClass: .opLambdaValue) { arguments in
+        try body(arguments[0], arguments[1])
+      })
   }
 
   private func predicate(_ body: @escaping (Value) throws -> Bool) -> Value {
-    operation { arguments in .bool(try body(arguments[0])) }
+    operation { arguments in .boolean(try body(arguments[0])) }
   }
 
   private func equalsPredicate(_ value: Value) -> Value {
-    predicate { try $0.isEqual(to: value) }
+    predicate { try isEqualLikeTlc($0, value) }
   }
 
   private func nonBooleanOperator() -> Value {
-    operation { _ in .integer(1) }
+    operation { _ in .number(1) }
   }
 
   private func assertValue(
     _ actual: Value, _ expected: Value, file: StaticString = #filePath, line: UInt = #line
   ) {
-    let equal = (try? actual.isEqual(to: expected)) ?? false
+    let equal = (try? isEqualLikeTlc(actual, expected)) ?? false
+    let actualText = (try? formatValue(actual)) ?? "\(actual)"
+    let expectedText = (try? formatValue(expected)) ?? "\(expected)"
     XCTAssertTrue(
-      equal, "\(actual.printed) is not equal to \(expected.printed)", file: file, line: line)
+      equal, "\(actualText) is not equal to \(expectedText)", file: file, line: line)
   }
 
   private func assertError(
@@ -604,12 +523,12 @@ final class SequencesExtTests: XCTestCase {
     file: StaticString = #filePath, line: UInt = #line
   ) {
     XCTAssertThrowsError(try expression(), file: file, line: line) { error in
-      guard let evaluation = error as? EvaluationError else {
-        XCTFail("Expected EvaluationError, got \(error)", file: file, line: line)
+      guard let evaluation = error as? TlaEvaluationError else {
+        XCTFail("Expected TlaEvaluationError, got \(error)", file: file, line: line)
         return
       }
-      XCTAssertTrue(
-        evaluation.message.contains(expected), evaluation.message, file: file, line: line)
+      let message = (try? evaluation.message) ?? ""
+      XCTAssertTrue(message.contains(expected), message, file: file, line: line)
     }
   }
 }

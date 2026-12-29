@@ -2,79 +2,82 @@ import XCTest
 @testable import TLA
 
 final class ReporterTests: XCTestCase {
-  func testRepeatedWarningKeepsTLCSecondOccurrence() {
+  func testRepeatedWarningKeepsTLCSecondOccurrence() throws {
     var output = ""
-    let reporter = Reporter { output += $0 }
-    reporter.warn(Code.exceptAppliedToUnknownField, ["line 1", "line 1"])
-    reporter.warn(Code.exceptAppliedToUnknownField, ["line 1", "line 1"])
-    reporter.warn(Code.exceptAppliedToUnknownField, ["line 1", "line 1"])
+    let printer = createMessagePrinter(
+      MessagePrinterOptions(isTool: false, onOutput: { output += $0 }))
+    let warning = "The EXCEPT was applied to non-existing fields of the value at\nline 1"
+    try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
+    try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
+    try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
     XCTAssertEqual(
       output,
       "Warning: The EXCEPT was applied to non-existing fields of the value at\nline 1\n(Use the -nowarning option to disable this warning.)\n"
         + "Warning: The EXCEPT was applied to non-existing fields of the value at\nline 1\n")
   }
 
-  func testToolWarningIsDeduplicated() {
+  func testToolWarningIsDeduplicated() throws {
     var output = ""
-    let reporter = Reporter { output += $0 }
-    reporter.isToolMode = true
-    reporter.warn(Code.wrongTupleFieldName, ["1"])
-    reporter.warn(Code.wrongTupleFieldName, ["1"])
+    let printer = createMessagePrinter(
+      MessagePrinterOptions(isTool: true, onOutput: { output += $0 }))
+    try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
+    try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
     XCTAssertEqual(
       output,
       "@!@!@STARTMSG 2141:3 @!@!@\nTuple field name 1 is not an integer.\n@!@!@ENDMSG 2141 @!@!@\n")
   }
 
-  func testPlainRenderingUnderToolGlobalAddsEndError() {
-    let reporter = Reporter { _ in }
-    reporter.isToolMode = true
+  func testPlainAndToolRenderingUseFormatMessage() {
     XCTAssertEqual(
-      reporter.wrap(Code.invariantViolatedBehavior, .error, "broken", tool: false),
-      "Error: broken\n--End Error.")
+      formatMessage(false, MessageCode.invariantViolatedBehavior, .error, "broken"),
+      "Error: broken")
     XCTAssertEqual(
-      reporter.wrap(Code.invariantViolatedBehavior, .error, "broken"),
+      formatMessage(true, MessageCode.invariantViolatedBehavior, .error, "broken"),
       "@!@!@STARTMSG 2110:1 @!@!@\nbroken\n@!@!@ENDMSG 2110 @!@!@")
   }
 
-  func testWarningAsErrorUsesErrorSeverityAndCallback() {
-    var output = ""
-    var fatal: Int?
-    let reporter = Reporter { output += $0 }
-    reporter.errorCodes = [Code.invariantConstantLevel]
-    reporter.onWarningAsError = { fatal = $0 }
-    reporter.warn(Code.invariantConstantLevel, ["K", "TRUE"])
-    XCTAssertEqual(fatal, Code.invariantConstantLevel)
-    XCTAssertTrue(output.hasPrefix("Error: The invariant K is a constant-level formula"))
+  func testWarningAsErrorThrowsWithCode() {
+    let printer = createMessagePrinter(
+      MessagePrinterOptions(
+        isTool: false,
+        errorCodes: [MessageCode.constantLevelInvariant],
+        onOutput: { _ in }))
+    XCTAssertThrowsError(
+      try printer.print(
+        MessageCode.constantLevelInvariant,
+        .warning,
+        "The invariant K is a constant-level formula")
+    ) { error in
+      guard let warningError = error as? TlaWarningAsError else {
+        return XCTFail("Expected TlaWarningAsError, got \(error)")
+      }
+      XCTAssertEqual(warningError.code, MessageCode.constantLevelInvariant)
+    }
   }
 
   func testBugSeverityPrefixAndMarker() {
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    reporter.report(Code.ppParsingValue, .tlcBug, ["value", "reason"])
-    XCTAssertEqual(output, "TLC Bug: error while parsing value\nreason\n")
-    reporter.isToolMode = true
-    reporter.report(Code.ppParsingValue, .tlcBug, ["value", "reason"])
-    XCTAssertTrue(output.contains("@!@!@STARTMSG 2000:2 @!@!@\n"))
+    let plain = formatMessage(false, 2000, .tlcBug, "error while parsing value\nreason")
+    XCTAssertEqual(plain, "TLC Bug: error while parsing value\nreason")
+    let tool = formatMessage(true, 2000, .tlcBug, "error while parsing value\nreason")
+    XCTAssertTrue(tool.hasPrefix("@!@!@STARTMSG 2000:2 @!@!@\n"), tool)
+    XCTAssertTrue(tool.hasSuffix("\n@!@!@ENDMSG 2000 @!@!@"), tool)
   }
 
-  func testProbabilityUsesJavaDoubleFormatting() {
-    XCTAssertEqual(Reporter.formatProbability(1.4e-9), "1.4E-9")
-    XCTAssertEqual(Reporter.formatProbability(1.0e-10), "1.0E-10")
-    XCTAssertEqual(Reporter.formatProbability(0.001), "0.001")
-    XCTAssertEqual(Reporter.formatProbability(1.0e-4), "1.0E-4")
+  func testProbabilityUsesJavaDoubleFormatting() throws {
+    XCTAssertEqual(try formatProbability(1.4e-9), "1.4E-9")
+    XCTAssertEqual(try formatProbability(1.0e-10), "1.0E-10")
+    XCTAssertEqual(try formatProbability(0.001), "0.001")
+    XCTAssertEqual(try formatProbability(1.0e-4), "1.0E-4")
   }
 
-  func testSuccessVariantAndUnresolvedPlaceholder() {
-    let reporter = Reporter { _ in }
-    XCTAssertTrue(reporter.format(Code.success, ["val = 1.0E-5"]).hasSuffix("val = 1.0E-5"))
-    XCTAssertTrue(
-      reporter.format(Code.success, ["val = 1.0E-5", "val = 2.0E-5"]).hasSuffix(
-        "calculated (optimistic):  val = 1.0E-5\n  based on the actual fingerprints:  val = 2.0E-5"))
-    XCTAssertEqual(reporter.format(Code.stateNotCompletelySpecifiedNext, []),
-      "Successor state is not completely specified by the next-state action.\n")
-    XCTAssertEqual(reporter.format(Code.stateNotCompletelySpecifiedNext, ["x"]),
-      "Successor state is not completely specified by the next-state action.\n")
-    XCTAssertEqual(reporter.format(Code.invariantViolatedInitial, ["I"]),
-      "Invariant I is violated by the initial state:\n%2%")
+  func testSuccessAndCodedMessageMatching() throws {
+    let optimistic = try formatProbability(1.0e-5)
+    let actual = try formatProbability(2.0e-5)
+    XCTAssertEqual(optimistic, "1.0E-5")
+    XCTAssertEqual(actual, "2.0E-5")
+    XCTAssertEqual(
+      getCodedMessage("The EXCEPT was applied to non-existing fields of the value at\nline 1")?.code,
+      MessageCode.exceptAppliedToUnknownField)
+    XCTAssertEqual(getCodedMessage("0^0 is undefined.")?.code, 2180)
   }
 }

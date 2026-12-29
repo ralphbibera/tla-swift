@@ -6,93 +6,113 @@ final class SanyGenerationTests: XCTestCase {
     var items: [SanyMessage] = []
   }
 
-  private func generation() -> (ModuleGeneration, Messages) {
+  private func formatMessages(_ messages: [SanyMessage]) -> String {
+    messages.map(\.text).joined(separator: "\n")
+  }
+
+  private func generateSpec(_ parsed: [ParsedSanySource]) throws -> SanySpecification {
+    try generateSanySpecification(
+      parsed.map { ParsedSource(text: $0.text, module: $0.module, tokens: $0.tokens) })
+  }
+
+  private func makeModule(id: Int = 0, name: String = "M", location: SanyLocation) -> ModuleNode {
+    ModuleNode(
+      id: id, name: name, location: location, extendees: [], context: createContext(),
+      constantDecls: nil, variableDecls: nil, opDefs: nil, thmOrAssDefs: nil, topLevel: [],
+      definitions: [], opDefsInRecursiveSection: [], isLevelChecked: false, levelCorrect: true,
+      argLevelParams: OrderedMap(), levelConstraints: OrderedMap(),
+      argLevelConstraints: OrderedMap(), records: [])
+  }
+
+  private func generation(_ source: String = "1") throws -> (ModuleGeneration, Messages) {
     let messages = Messages()
     var nextId = 0
-    let module = ModuleNode(
-      id: 0, name: "M",
-      location: SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1))
+    let location = SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1)
+    let module = makeModule(id: 0, name: "M", location: location)
     let nop = OpDefNode(
-      id: 0, name: "$Nop", arity: 1, params: [], body: nil,
-      location: SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1),
-      module: module)
+      fields: createLevelFields(0), defKind: .builtIn, name: "$Nop", arity: 1, params: [],
+      body: nil, isLocal: false, location: location, module: module, source: nil, preComments: [],
+      isDefined: true, inRecursive: false, inRecursiveSection: false, recursiveSection: -1,
+      letInLevel: 0, weights: [], isLeibnizArg: nil, isLeibniz: true, opLevelCond: nil,
+      maxLevels: [], minMaxLevel: nil, labels: OrderedMap(), step: nil)
+    let builtins = OrderedMap<String, OpDefNode>()
+    builtins.set("$Nop", nop)
+    let file = try createSourceFile(name: "M", source: source)
     let generation = ModuleGeneration(
-      builtinsByName: ["$Nop": nop], currentModule: module,
+      version: nil,
       addError: { location, text in
         messages.items.append(SanyMessage(location: location, text: text, isWarning: false))
       },
-      addWarning: { location, text in
-        messages.items.append(SanyMessage(location: location, text: text, isWarning: true))
+      addWarning: { warningLocation, text in
+        messages.items.append(
+          SanyMessage(location: .location(warningLocation ?? location), text: text, isWarning: true))
       },
-      nextId: {
+      getId: {
         nextId += 1
         return nextId
-      }, nullApplicationId: 0)
-    generation.contexts = [module.context]
+      },
+      builtinsByName: builtins,
+      externalModules: OrderedMap(),
+      nullApplicationId: 0,
+      file: file,
+      contexts: [module.context],
+      currentModule: module,
+      recursion: Recursion(),
+      assumeProveScopes: WeakMap(),
+      labelGoals: WeakMap())
     return (generation, messages)
   }
 
+  private var locationFallback: SanyLocation {
+    SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1)
+  }
+
   func testCreatesOperatorDefinitionsAndApplications() throws {
-    let (generation, messages) = generation()
+    let (generation, messages) = try generation()
     let location = SanyLocation(
       file: "M", beginLine: 2, beginColumn: 1, endLine: 2, endColumn: 5)
     let definition = createOpDef(generation, name: "Op", location: location)
-    let argument = createFormalParam(
-      generation, name: "x", arity: 0, location: location, isAdded: false)
+    let argument = createFormalParam(generation, "x", 0, location, false)
     definition.params = [argument]
     definition.arity = 1
-    let value = createString(generation, value: "hi", location: location)
+    let value = createString(generation, "hi", location)
     let application = createOpAppl(
-      generation, operator: .opDef(definition), operands: [.expr(value)], location: location)
+      generation, .opDef(definition), [value.asExprOrOpArgNode], location)
     XCTAssertEqual(application.operator.name, "Op")
     XCTAssertEqual(application.operands.count, 1)
     XCTAssertTrue(messages.items.isEmpty)
   }
 
   func testDefEntryRejectsOneHeir() throws {
-    let token = SyntaxToken(
-      kind: .number, text: "1", spelling: nil, line: 1, column: 1, endColumn: 1)
-    let file = SourceFile(
-      name: "M", source: "1", characters: Array("1"), tokens: [token], lineOffsets: [0, 0])
-    let expression = SyntaxExpression(
-      kind: .number, location: SyntaxPoint(line: 1, column: 1))
+    let file = try createSourceFile(name: "M", source: "1")
+    let module = try parseModule("---- MODULE M ----\nV == 1\n====\n")
+    let expression = module.definitions[0].body
     let errors = getDefEntryErrors(file, expression)
-    XCTAssertEqual(errors.map(\.message), ["DEF clause entry should describe a defined operator."])
+    XCTAssertEqual(errors.map { $0.message }, ["DEF clause entry should describe a defined operator."])
   }
 
   func testLetBuildsContextAndRestoresLevel() throws {
-    let (generation, _) = generation()
-    let token = SyntaxToken(
-      kind: .identifier, text: "x", spelling: nil, line: 1, column: 1, endColumn: 1)
-    generation.file = SourceFile(
-      name: "M", source: "x", characters: Array("x"), tokens: [token], lineOffsets: [0, 0])
-    let body = SyntaxExpression(kind: .number, location: SyntaxPoint(line: 1, column: 1))
-    let expression = SyntaxExpression(kind: .letIn, location: SyntaxPoint(line: 1, column: 1))
-    expression.body = body
-    let node = generateLet(generation, expression)
+    let (generation, _) = try generation("LET IN 1")
+    let module = try parseModule("---- MODULE M ----\nV == LET x == 1 IN x\n====\n")
+    let expression = module.definitions[0].body
+    expression.definitions = []
+    let node = try generateLet(generation, expression)
     XCTAssertTrue(node.opDefs.isEmpty)
     XCTAssertEqual(generation.curLevel, 0)
     XCTAssertTrue(node.context.symbols.isEmpty)
   }
 
-  func testSelectorSplitsQualifiedNames() {
-    let expression = SyntaxExpression(
-      kind: .identifier, location: SyntaxPoint(line: 1, column: 1))
-    expression.name = "A!B"
-    let items = getSelectorItems(expression)
-    XCTAssertEqual(items?.map(\.name), ["A", "B"])
+  func testSelectorSplitsQualifiedNames() throws {
+    let module = try parseModule("---- MODULE M ----\nV == A!B\n====\n")
+    let items = getSelectorItems(module.definitions[0].body)
+    XCTAssertEqual(items?.map { $0.name }, ["A", "B"])
     XCTAssertTrue(isGeneralId(items ?? []))
   }
 
   func testGenerateNumberExpression() throws {
-    let (generation, _) = generation()
-    let token = SyntaxToken(kind: .number, text: "42", spelling: nil, line: 1, column: 1, endColumn: 2)
-    generation.file = SourceFile(
-      name: "M", source: "42", characters: Array("42"), tokens: [token], lineOffsets: [0, 0])
-    let expression = SyntaxExpression(kind: .number, location: SyntaxPoint(line: 1, column: 1))
-    expression.text = "42"
-    expression.value = 42
-    let node = generateExpression(generation, expression)
+    let (generation, _) = try generation("42")
+    let module = try parseModule("---- MODULE M ----\nV == 42\n====\n")
+    let node = try generateExpression(generation, module.definitions[0].body)
     guard case .numeral(let numeral) = node else {
       return XCTFail("Expected numeral")
     }
@@ -102,15 +122,15 @@ final class SanyGenerationTests: XCTestCase {
   func testGeneratesSimpleSpecification() throws {
     let source = "---- MODULE M ----\nA == 1\n====\n"
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertEqual(specification.root.name, "M")
-    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+    XCTAssertTrue(specification.messages.isEmpty, formatMessages(specification.messages))
   }
 
   func testGeneratesSimpleProof() throws {
     let source = "---- MODULE M ----\nTHEOREM TRUE\nPROOF OBVIOUS\n====\n"
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertEqual(specification.root.name, "M")
     XCTAssertFalse(specification.root.topLevel.isEmpty)
   }
@@ -129,11 +149,11 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     let warnings = specification.messages.filter {
       $0.text.contains("Multiple declarations or definitions for symbol n")
     }
-    XCTAssertTrue(warnings.isEmpty, formatSanyErrors(specification.messages))
+    XCTAssertTrue(warnings.isEmpty, formatMessages(specification.messages))
   }
 
   func testAssumeProveLabelsStayInProofStepScope() throws {
@@ -152,9 +172,9 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     let errors = specification.messages.filter { !$0.isWarning }
-    XCTAssertTrue(errors.isEmpty, formatSanyErrors(specification.messages))
+    XCTAssertTrue(errors.isEmpty, formatMessages(specification.messages))
   }
 
   func testProofStepReferenceReportsHaveStepError() throws {
@@ -167,11 +187,11 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text == "HAVE proof step selected instead of expression."
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testTemporalEqualityOperandReportsLevelErrors() throws {
@@ -181,11 +201,11 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     let levelErrors = specification.messages.filter {
       $0.text.contains("Level error in applying operator =")
     }
-    XCTAssertEqual(levelErrors.count, 2, formatSanyErrors(specification.messages))
+    XCTAssertEqual(levelErrors.count, 2, formatMessages(specification.messages))
   }
 
   func testDuplicateNestedModuleReportsExistingModuleLocation() throws {
@@ -200,12 +220,12 @@ final class SanyGenerationTests: XCTestCase {
     let parsed = try parseSanySpecification(source) {
       getSanyStandardModuleText($0)
     }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text.contains("Multiply-defined module 'Naturals'")
           && $0.text.contains("with the one at line 1, col 1")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testMissingProofInstanceModuleThrowsFatalError() {
@@ -217,23 +237,26 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     XCTAssertThrowsError(try parseSanySpecification(source) { _ in nil }) { error in
-      guard let fatal = error as? SanyFatalError else {
-        return XCTFail("Expected SanyFatalError, got \(error)")
+      guard let fatal = error as? TlaSanyFatalError else {
+        return XCTFail("Expected TlaSanyFatalError, got \(error)")
       }
       XCTAssertEqual(fatal.location, "In module M")
       XCTAssertEqual(
-        fatal.message,
+        (try? fatal.message) ?? "",
         "Cannot find source file for module Missing imported in module M.")
     }
   }
 
-  func testWarningOnlyMessagesAreReported() {
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let warning = SanyMessage(
-      location: .unknown, text: "Warning text", isWarning: true, code: nil)
-    XCTAssertFalse(reportSanyMessages([warning], reporter))
-    XCTAssertTrue(output.contains("Warning text"))
+  func testWarningOnlyMessagesAreReported() throws {
+    let source = """
+      ---- MODULE W ----
+      foo == 1
+      R == [foo |-> 1]
+      ====
+      """
+    let report = try getSanyReport("W", { $0 == "W" ? source : nil }).analyze()
+    XCTAssertFalse(report.isFailed)
+    XCTAssertTrue(report.text.contains("The field name \"foo\""), report.text)
   }
 
   func testExtendingLaterInnerModuleConflictsWithExtractedModule() throws {
@@ -245,14 +268,14 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) {
-      Parser.extractModule(source: source, name: $0)
+      extractModule(source, $0)
     }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text.contains("Multiply-defined module 'Later'")
           && $0.text.contains("with the one at line 1, col 1")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testInstanceOfInnerModuleDoesNotExposeItsNestedModule() throws {
@@ -268,14 +291,14 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) {
-      Parser.extractModule(source: source, name: $0)
+      extractModule(source, $0)
     }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text.contains("Multiply-defined module 'J'")
           && $0.text.contains("with the one at line 1, col 1")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testInstanceOfLaterSiblingConflictsWithExtractedModule() throws {
@@ -290,14 +313,14 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) {
-      Parser.extractModule(source: source, name: $0)
+      extractModule(source, $0)
     }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text.contains("Multiply-defined module 'I'")
           && $0.text.contains("with the one at line 1, col 1")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testAssumeProveTheoremClauseSelectors() throws {
@@ -309,8 +332,8 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
-    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+    let specification = try generateSpec(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatMessages(specification.messages))
   }
 
   func testExceptUpdateOperandIsRejected() throws {
@@ -321,11 +344,11 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text == "Selecting subexpression of an EXCEPT not yet implemented."
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testLetNameSelectorThroughColon() throws {
@@ -336,8 +359,8 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
-    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+    let specification = try generateSpec(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatMessages(specification.messages))
   }
 
   func testHideFactAllowsTheoremName() throws {
@@ -349,8 +372,8 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
-    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+    let specification = try generateSpec(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatMessages(specification.messages))
   }
 
   func testHideFactRejectsExpression() throws {
@@ -361,21 +384,19 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text.contains("The only expression allowed as a fact in a HIDE")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
-  func testDuplicateSymbolReportsConflict() {
-    let (generation, messages) = generation()
+  func testDuplicateSymbolReportsConflict() throws {
+    let (generation, messages) = try generation()
     let location = SanyLocation(
       file: "M", beginLine: 2, beginColumn: 1, endLine: 2, endColumn: 5)
-    let first = createFormalParam(
-      generation, name: "x", arity: 0, location: location, isAdded: true)
-    _ = createFormalParam(
-      generation, name: "x", arity: 1, location: location, isAdded: true)
+    let first = createFormalParam(generation, "x", 0, location, true)
+    _ = createFormalParam(generation, "x", 1, location, true)
     XCTAssertEqual(first.name, "x")
     XCTAssertTrue(messages.items.contains { $0.text.contains("Multiply-defined symbol 'x'") })
   }
@@ -389,12 +410,12 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text.contains("Accessing subexpression labeled `a'")
           && $0.text.contains("from outside that declaration's scope")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testInstanceTheoremClauseSelectorScope() throws {
@@ -413,16 +434,16 @@ final class SanyGenerationTests: XCTestCase {
         """,
     ]
     let parsed = try parseSanySpecification(modules["M"]!) { modules[$0] }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     let texts = specification.messages.map(\.text)
     XCTAssertTrue(
       texts.contains {
         $0 == "Accessing ASSUME/PROVE clause within the scope of a declaration\n from outside that declaration's scope."
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
     XCTAssertTrue(
       texts.contains {
         $0.contains("Accessing subexpression labeled `lab'")
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testRecursiveSectionsStaySeparateAcrossNestedModules() throws {
@@ -439,8 +460,8 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
-    XCTAssertTrue(specification.messages.isEmpty, formatSanyErrors(specification.messages))
+    let specification = try generateSpec(parsed)
+    XCTAssertTrue(specification.messages.isEmpty, formatMessages(specification.messages))
   }
 
   func testRecursiveSectionRejectsNestedModule() throws {
@@ -453,11 +474,11 @@ final class SanyGenerationTests: XCTestCase {
       ====
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
-    let specification = generateSanySpecification(parsed)
+    let specification = try generateSpec(parsed)
     XCTAssertTrue(
       specification.messages.contains {
         $0.text == "A MODULE  may not appear within a recursive definition section."
-      }, formatSanyErrors(specification.messages))
+      }, formatMessages(specification.messages))
   }
 
   func testDependencyCycleReportsModulePath() {
@@ -466,7 +487,7 @@ final class SanyGenerationTests: XCTestCase {
       "N": "---- MODULE N ----\nEXTENDS M\n====\n",
     ]
     XCTAssertThrowsError(try parseSanySpecification(modules["M"]!) { modules[$0] }) { error in
-      XCTAssertTrue(error is SanyFatalError)
+      XCTAssertTrue(error is TlaSanyFatalError)
       XCTAssertTrue(
         "\(error)".contains("Circular dependency among .tla files; dependency cycle is:"))
       XCTAssertTrue("\(error)".contains("M.tla --> N.tla --> M.tla"))

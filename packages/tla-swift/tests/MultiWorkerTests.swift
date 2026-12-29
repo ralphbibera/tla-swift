@@ -3,10 +3,20 @@ import XCTest
 @testable import TLA
 
 final class MultiWorkerTests: XCTestCase {
+  private struct Outcome: Equatable {
+    let exitCode: Int
+    let status: CheckStatus
+    let generatedStates: Int
+    let distinctStates: Int
+    let depth: Int
+    let violationName: String?
+    let printed: String
+  }
+
   private func run(
     _ definitions: String, config: String = "INIT Init\nNEXT Next", workers: Int,
-    status: Int32
-  ) -> String {
+    status: Int
+  ) -> Outcome {
     let source = """
       ---- MODULE M ----
       EXTENDS Naturals, Sequences, FiniteSets, TLC
@@ -14,15 +24,28 @@ final class MultiWorkerTests: XCTestCase {
       \(definitions)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    var options = CheckOptions()
+    var printed = ""
+    var options = CheckOptions(source: .text(source), config: .text(config))
     options.workers = workers
-    let result = ModelChecker.run(module: "M", config: config, options: options, reporter: reporter)
-    { $0 == "M" ? source : nil }
-    XCTAssertEqual(result, status, "workers \(workers)\n\(output)")
-    return output.replacingOccurrences(
-      of: #"\(?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)?"#, with: "(time)", options: .regularExpression)
+    options.onPrint = { printed += $0 }
+    do {
+      let result = try parallelCheckWithClock(options, Clock { 0 })
+      let exitCode = result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
+      XCTAssertEqual(exitCode, status, "workers \(workers)\n\(printed)")
+      return Outcome(
+        exitCode: exitCode,
+        status: result.status,
+        generatedStates: result.generatedStates,
+        distinctStates: result.distinctStates,
+        depth: result.depth,
+        violationName: result.violation?.name,
+        printed: printed)
+    } catch {
+      XCTFail("workers \(workers) threw \(error)")
+      return Outcome(
+        exitCode: ExitStatus.error, status: .error, generatedStates: 0, distinctStates: 0,
+        depth: 0, violationName: nil, printed: printed)
+    }
   }
 
   func testGridSearchMatchesOneWorker() {
@@ -35,7 +58,7 @@ final class MultiWorkerTests: XCTestCase {
       """#
     let config = "INIT Init\nNEXT Next\nINVARIANT Inv"
     let baseline = run(definitions, config: config, workers: 1, status: 0)
-    XCTAssertTrue(baseline.contains("441 distinct states found"), baseline)
+    XCTAssertEqual(baseline.distinctStates, 441)
     for workers in [2, 4] {
       XCTAssertEqual(run(definitions, config: config, workers: workers, status: 0), baseline)
     }

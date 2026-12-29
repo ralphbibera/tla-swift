@@ -72,13 +72,21 @@ final class SanyParseErrorTests: XCTestCase {
 }
 
 extension SanyParseErrorTests {
-  private func runSource(_ source: String) -> (Int32, String) {
+  private func runSource(_ source: String) -> (Int, String) {
     var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next", options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : nil }
-    return (code, output)
+    var options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next"))
+    options.onPrint = { output += $0 }
+    do {
+      let result = try checkSequentially(options, 0, Clock { 0 })
+      let code = result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
+      if let message = result.failure?.message { output += message }
+      return (code, output)
+    } catch let error as TlaError {
+      let code = getExitCode(error) ?? (error is TlaSyntaxError ? ExitStatus.specParseError : ExitStatus.error)
+      return (code, output + ((try? error.message) ?? "\(error)"))
+    } catch {
+      return (ExitStatus.error, output + "\(error)")
+    }
   }
 
   func testAcceptedSanyExtensionsParse() {

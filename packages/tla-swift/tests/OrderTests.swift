@@ -9,18 +9,20 @@ final class OrderTests: XCTestCase {
 
   func testParsedTextsSkipModuleKeywordAndEscapeStrings() throws {
     let source = "---- MODULE M ----\nVARIABLE x\nA == x = \"b\\n\"\n====\n"
-    let texts = getParsedTexts(try scanOrderTokens(source))
-    XCTAssertTrue(texts.contains("---- MODULE"), texts.debugDescription)
+    let texts = getTokenTexts(TokenList(try tokenize(source)))
+    XCTAssertTrue(texts.contains("----"), texts.debugDescription)
     XCTAssertFalse(texts.contains("MODULE"), texts.debugDescription)
     XCTAssertTrue(texts.contains("\"b\\n\""), texts.debugDescription)
   }
 
   func testUnitTextsAreDistinctInFirstSeenOrder() throws {
     let source = "---- MODULE M ----\nA == \"b\" /\\ \"a\" /\\ \"b\"\n====\n"
-    let texts = getUnitTexts(try scanOrderTokens(source))
-    XCTAssertEqual(texts.strings, ["b", "a"])
-    let firstB = try XCTUnwrap(texts.parsed.firstIndex(of: "\"b\""))
-    let firstA = try XCTUnwrap(texts.parsed.firstIndex(of: "\"a\""))
+    let tokens = TokenList(try tokenize(source))
+    let strings = OrderedSet(getStrings(tokens)).items
+    let parsed = getTokenTexts(tokens)
+    XCTAssertEqual(strings, ["b", "a"])
+    let firstB = try XCTUnwrap(parsed.firstIndex(of: "\"b\""))
+    let firstA = try XCTUnwrap(parsed.firstIndex(of: "\"a\""))
     XCTAssertLessThan(firstB, firstA)
   }
 
@@ -32,9 +34,9 @@ final class OrderTests: XCTestCase {
       Test == PrintT({"b", "a", mv})
       ====
       """
-    let config = try Config.parse("CONSTANT mv = mv")
-    let order = createTlcOrder(source: source)
-    let strings = order.getStringOrder(config: config)
+    let config = try parseConfig("CONSTANT mv = mv")
+    let order = try createTlcOrder(.text(source), nil)
+    let strings = try order.getStringOrder(config, [], [])
     XCTAssertEqual(strings.first, "mv")
     XCTAssertLessThan(
       try XCTUnwrap(strings.firstIndex(of: "STRING")),
@@ -59,8 +61,8 @@ final class OrderTests: XCTestCase {
       A == "root"
       ====
       """
-    let order = createTlcOrder(source: root) { $0 == "Base" ? base : nil }
-    let strings = order.getStringOrder(config: try Config.parse(""))
+    let order = try createTlcOrder(.text(root), { $0 == "Base" ? base : nil })
+    let strings = try order.getStringOrder(try parseConfig(""), [], [])
     XCTAssertLessThan(
       try XCTUnwrap(strings.firstIndex(of: "base")),
       try XCTUnwrap(strings.firstIndex(of: "root")))
@@ -72,8 +74,8 @@ final class OrderTests: XCTestCase {
       VARIABLE b, a
       ====
       """
-    let order = createTlcOrder(source: source)
-    XCTAssertEqual(order.getDeclarationOrder("variable"), ["a", "b"])
+    let order = try createTlcOrder(.text(source), nil)
+    XCTAssertEqual(try order.getDeclarationOrder(.variable), ["a", "b"])
   }
 
   func testDeclarationOrderIncludesExtendedModuleVariables() throws {
@@ -88,7 +90,7 @@ final class OrderTests: XCTestCase {
       VARIABLE a
       ====
       """
-    let order = createTlcOrder(source: root) { $0 == "Base" ? base : nil }
-    XCTAssertEqual(order.getDeclarationOrder("variable"), ["a", "b"])
+    let order = try createTlcOrder(.text(root), { $0 == "Base" ? base : nil })
+    XCTAssertEqual(try order.getDeclarationOrder(.variable), ["a", "b"])
   }
 }

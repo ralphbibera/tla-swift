@@ -4,9 +4,12 @@ import XCTest
 final class SanyLintCleanTests: XCTestCase {
   private func source(
     _ text: String, extendees: [String] = [], instancees: [String] = []
-  ) throws -> SanyLintSource {
-    SanyLintSource(
-      module: try parseModule(text), extendees: extendees, instancees: instancees)
+  ) throws -> ParsedSanySource {
+    ParsedSanySource(
+      text: text,
+      module: try parseModule(text),
+      tokens: try tokenize(text),
+      dependencies: SanyDependencies(extendees: extendees, instancees: instancees))
   }
 
   func testCleanWithoutClashingField() throws {

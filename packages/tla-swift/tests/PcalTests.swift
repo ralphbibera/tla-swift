@@ -51,7 +51,7 @@ final class PcalTests: XCTestCase {
   func testValidatesCounterChecksums() throws {
     let (session, logged) = logSession()
     let results = try validatePcalModule(session, counterSpec.components(separatedBy: "\n"))
-    XCTAssertEqual(results, [.noDivergence], logged())
+    XCTAssertEqual(results.items, [.noDivergence], logged())
     XCTAssertEqual(logged(), "Labels added.")
   }
 
@@ -59,7 +59,7 @@ final class PcalTests: XCTestCase {
     let spec = counterSpec.replacingOccurrences(of: "x := x + 1", with: "x := x + 2")
     let (session, logged) = logSession()
     let results = try validatePcalModule(session, spec.components(separatedBy: "\n"))
-    XCTAssertEqual(results, [.pcalDivergenceExists], logged())
+    XCTAssertEqual(results.items, [.pcalDivergenceExists], logged())
   }
 
   func testFairAlgorithmChecksum() throws {
@@ -104,8 +104,8 @@ final class PcalTests: XCTestCase {
       ====
       """#
     let (session, logged) = logSession()
-    let results = try validatePcalModule(session, spec.components(separatedBy: "\n"), "1.7.4")
-    XCTAssertEqual(results, [.noDivergence], logged())
+    let results = try validatePcalModule(session, spec.components(separatedBy: "\n"), .v174)
+    XCTAssertEqual(results.items, [.noDivergence], logged())
   }
 
   func testMacroExpansionChecksum() throws {
@@ -124,7 +124,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     let results = try validatePcalModule(session, spec.components(separatedBy: "\n"))
-    XCTAssertEqual(results, [.noDivergence], logged())
+    XCTAssertEqual(results.items, [.noDivergence], logged())
   }
 
   func testReportsUndeclaredAssignment() throws {
@@ -142,7 +142,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     let results = try validatePcalModule(session, spec.components(separatedBy: "\n"))
-    XCTAssertEqual(results, [.pcalDivergenceExists, .tlaDivergenceExists])
+    XCTAssertEqual(results.items, [.pcalDivergenceExists, .tlaDivergenceExists])
     XCTAssertTrue(
       logged().hasPrefix(
         "\nUnrecoverable error:\n -- Assignment to undeclared variable y\n    at line 5, column 6.\n"),
@@ -177,7 +177,7 @@ final class PcalTests: XCTestCase {
       of: "(* --algorithm", with: "(* PlusCal options (-bogus) *)\n(* --algorithm")
     let (session, logged) = logSession()
     let results = try validatePcalModule(session, optionError.components(separatedBy: "\n"))
-    XCTAssertEqual(results, [.noDivergence], logged())
+    XCTAssertEqual(results.items, [.noDivergence], logged())
     XCTAssertTrue(logged().contains("Unknown or illegal option in options statement: -bogus.."))
 
     let unicodeOption = counterSpec.replacingOccurrences(
@@ -185,7 +185,7 @@ final class PcalTests: XCTestCase {
     let (unicodeSession, unicodeLogged) = logSession()
     let unicodeResults = try validatePcalModule(
       unicodeSession, unicodeOption.components(separatedBy: "\n"))
-    XCTAssertEqual(unicodeResults, [.noDivergence], unicodeLogged())
+    XCTAssertEqual(unicodeResults.items, [.noDivergence], unicodeLogged())
   }
 
   func testUnterminatedString() throws {
@@ -201,7 +201,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     let results = try validatePcalModule(session, spec.components(separatedBy: "\n"))
-    XCTAssertEqual(results, [.errorEncountered])
+    XCTAssertEqual(results.items, [.errorEncountered])
     XCTAssertTrue(logged().contains("Unterminated string in line 4."), logged())
   }
 
@@ -209,7 +209,7 @@ final class PcalTests: XCTestCase {
     let plain = "---- MODULE Plain ----\nVARIABLE x\n====\n"
     let (plainSession, _) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(plainSession, plain.components(separatedBy: "\n")),
+      try validatePcalModule(plainSession, plain.components(separatedBy: "\n")).items,
       [.noPluscalExists])
 
     let noTranslation = #"""
@@ -223,7 +223,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(session, noTranslation.components(separatedBy: "\n")),
+      try validatePcalModule(session, noTranslation.components(separatedBy: "\n")).items,
       [.noTranslationExists])
     XCTAssertEqual(logged(), "")
   }
@@ -250,7 +250,7 @@ final class PcalTests: XCTestCase {
     let column = lines[beginLine].range(of: "--algorithm")!.upperBound.utf16Offset(
       in: lines[beginLine])
     let reader = PcalCharReader(
-      lines: lines, firstLine: beginLine, firstColumn: column)
+      lines, Array(lines[beginLine].unicodeScalars), beginLine, column, column)
     let parsed = try parsePcalAlgorithm(session, reader, false)
     XCTAssertTrue(parsed.ast is PcalMultiprocess)
     let formatted = formatPcalNode(parsed.ast, session.params.inputVersionNumber)
@@ -284,7 +284,9 @@ final class PcalTests: XCTestCase {
     let column = lines[beginLine].range(of: "--algorithm")!.upperBound.utf16Offset(
       in: lines[beginLine])
     let parsed = try parsePcalAlgorithm(
-      session, PcalCharReader(lines: lines, firstLine: beginLine, firstColumn: column), false)
+      session,
+      PcalCharReader(lines, Array(lines[beginLine].unicodeScalars), beginLine, column, column),
+      false)
     try translatePcalAlgorithm(parsed, session.log)
     XCTAssertTrue(logged().contains("Warning: symbols were renamed."), logged())
   }
@@ -312,7 +314,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(session, spec.components(separatedBy: "\n")),
+      try validatePcalModule(session, spec.components(separatedBy: "\n")).items,
       [.noDivergence], logged())
   }
 
@@ -342,7 +344,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(session, spec.components(separatedBy: "\n")),
+      try validatePcalModule(session, spec.components(separatedBy: "\n")).items,
       [.noDivergence], logged())
     XCTAssertEqual(logged(), "Warning: symbols were renamed.")
   }
@@ -382,7 +384,7 @@ final class PcalTests: XCTestCase {
       """#
     let (session, logged) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(session, spec.components(separatedBy: "\n")),
+      try validatePcalModule(session, spec.components(separatedBy: "\n")).items,
       [.noDivergence], logged())
     XCTAssertEqual(logged(), "Warning: symbols were renamed.")
   }
@@ -410,7 +412,7 @@ final class PcalTests: XCTestCase {
       """#
     let (fairSession, fairLog) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(fairSession, fair.components(separatedBy: "\n")),
+      try validatePcalModule(fairSession, fair.components(separatedBy: "\n")).items,
       [.noDivergence], fairLog())
 
     let macro = #"""
@@ -431,7 +433,7 @@ final class PcalTests: XCTestCase {
       """#
     let (macroSession, macroLog) = logSession()
     XCTAssertEqual(
-      try validatePcalModule(macroSession, macro.components(separatedBy: "\n")),
+      try validatePcalModule(macroSession, macro.components(separatedBy: "\n")).items,
       [.noDivergence], macroLog())
   }
 
@@ -478,10 +480,7 @@ final class PcalTests: XCTestCase {
     XCTAssertEqual(getPcalVersionNumber("abc"), -1)
   }
 
-  func testModuleValidatorReportsBothChecksumWarnings() {
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let validator = PcalModuleValidator(reporter: reporter, rootName: "W")
+  func testModuleValidatorReportsBothChecksumWarnings() throws {
     let source = #"""
       ---- MODULE W ----
       (* --algorithm W
@@ -494,8 +493,8 @@ final class PcalTests: XCTestCase {
       \* END TRANSLATION
       ====
       """#
-    validator.validate(moduleName: "W", source: source)
-    validator.report()
+    let report = try getSanyReport("W", { $0 == "W" ? source : nil }).analyze()
+    let output = report.text
     XCTAssertTrue(
       output.contains("Warnings (1) during syntax parsing of W:"), output)
     XCTAssertTrue(output.contains("In module W"), output)
