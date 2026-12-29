@@ -3,25 +3,32 @@
 func hasTypedModelValues() -> Bool { isTypedModelValueCreated }
 
 func createModelValue(_ name: String) throws -> ModelValue {
-  if let known = modelValues[name] { return known }
-  if modelValues.count == maximumModelValues {
+  valuesRegistryLock.lock()
+  defer { valuesRegistryLock.unlock() }
+  if let known = modelValuesStorage[name] { return known }
+  if modelValuesStorage.count == maximumModelValues {
     throw TlaFeatureUnsupportedError(
       "TLC supports at most \(maximumModelValues) model values, but model value \(name) exceeds this limit."
     )
   }
+  // TlaString.knownLock is a strict leaf lock.
   let text = TlaString.get(name)
   let type = text.length > 2 && text.units[1] == 0x5f ? text.units[0] : nil
-  if type != nil { isTypedModelValueCreated = true }
+  if type != nil { isTypedModelValueCreatedStorage = true }
   let value = ModelValue(
-    name: text, type: type, rank: getStringRank(text),
+    name: text, type: type, rank: getStringRankUnlocked(text),
     hash: finalizeHash(combineHash(hashString(text), 0x6d)),
     fingerprint: finalizeFingerprint(fingerprintString(text) ^ 0x3c))
-  modelValues[name] = value
-  modelValueOrder.append(value)
+  modelValuesStorage[name] = value
+  modelValueOrderStorage.append(value)
   return value
 }
 
-func getModelValues() -> [ModelValue] { modelValueOrder }
+func getModelValues() -> [ModelValue] {
+  valuesRegistryLock.lock()
+  defer { valuesRegistryLock.unlock() }
+  return modelValueOrderStorage
+}
 
 func createSortedSet(_ elements: ValueArray) -> SetValue { SetValue(elements) }
 
@@ -42,15 +49,91 @@ private final class ShapeTrieNode {
   var next: [TlaString: ShapeTrieNode] = [:]
 }
 
-nonisolated(unsafe) var shapeNames: [[TlaString]] = [[]]
-nonisolated(unsafe) var shapeKeyHashes: [[Int32]] = [[]]
-nonisolated(unsafe) var shapeKeyHashMuls: [[Int32]] = [[]]
-nonisolated(unsafe) var shapeKeyFingerprints: [[Int32]] = [[]]
-nonisolated(unsafe) var shapeKeyFingerprintMuls: [[Int32]] = [[]]
+// All shape*Storage arrays, shapeTrieRoot, and fieldSlotsStorage are synchronized by shapeLock.
+nonisolated(unsafe) private var shapeNamesStorage: [[TlaString]] = [[]]
+nonisolated(unsafe) private var shapeKeyHashesStorage: [[Int32]] = [[]]
+nonisolated(unsafe) private var shapeKeyHashMulsStorage: [[Int32]] = [[]]
+nonisolated(unsafe) private var shapeKeyFingerprintsStorage: [[Int32]] = [[]]
+nonisolated(unsafe) private var shapeKeyFingerprintMulsStorage: [[Int32]] = [[]]
 nonisolated(unsafe) private let shapeTrieRoot = ShapeTrieNode()
-nonisolated(unsafe) private var fieldSlots: [TlaString: [Int]] = [:]
+nonisolated(unsafe) private var fieldSlotsStorage: [TlaString: [Int]] = [:]
 
-func getRecordShape(_ names: ValueArray) -> Int {
+var shapeNames: [[TlaString]] {
+  _read {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield shapeNamesStorage
+  }
+  _modify {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield &shapeNamesStorage
+  }
+}
+
+var shapeKeyHashes: [[Int32]] {
+  _read {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield shapeKeyHashesStorage
+  }
+  _modify {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield &shapeKeyHashesStorage
+  }
+}
+
+var shapeKeyHashMuls: [[Int32]] {
+  _read {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield shapeKeyHashMulsStorage
+  }
+  _modify {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield &shapeKeyHashMulsStorage
+  }
+}
+
+var shapeKeyFingerprints: [[Int32]] {
+  _read {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield shapeKeyFingerprintsStorage
+  }
+  _modify {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield &shapeKeyFingerprintsStorage
+  }
+}
+
+var shapeKeyFingerprintMuls: [[Int32]] {
+  _read {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield shapeKeyFingerprintMulsStorage
+  }
+  _modify {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { shapeLock.lock() }
+    defer { if shouldLock { shapeLock.unlock() } }
+    yield &shapeKeyFingerprintMulsStorage
+  }
+}
+
+private func getRecordShapeUnlocked(_ names: ValueArray) -> Int {
   let length = names.length
   var node = shapeTrieRoot
   var index = 0
@@ -85,17 +168,24 @@ func getRecordShape(_ names: ValueArray) -> Int {
   }
   let hashes = fields.map(hashString)
   let fingerprints = fields.map(fingerprintString)
-  let shape = shapeNames.count
-  shapeNames.append(fields)
-  shapeKeyHashes.append(hashes)
-  shapeKeyHashMuls.append(hashes.map { imul($0, hex(0x27d4_eb2d)) })
-  shapeKeyFingerprints.append(fingerprints)
-  shapeKeyFingerprintMuls.append(fingerprints.map { imul($0, hex(0x1656_67b1)) })
+  let shape = shapeNamesStorage.count
+  shapeNamesStorage.append(fields)
+  shapeKeyHashesStorage.append(hashes)
+  shapeKeyHashMulsStorage.append(hashes.map { imul($0, hex(0x27d4_eb2d)) })
+  shapeKeyFingerprintsStorage.append(fingerprints)
+  shapeKeyFingerprintMulsStorage.append(fingerprints.map { imul($0, hex(0x1656_67b1)) })
   node.shape = shape
-  for field in fieldSlots.keys {
-    fieldSlots[field]!.append(fields.firstIndex { $0 === field } ?? -1)
+  for field in fieldSlotsStorage.keys {
+    fieldSlotsStorage[field]!.append(fields.firstIndex { $0 === field } ?? -1)
   }
   return shape
+}
+
+func getRecordShape(_ names: ValueArray) -> Int {
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { shapeLock.lock() }
+  defer { if shouldLock { shapeLock.unlock() } }
+  return getRecordShapeUnlocked(names)
 }
 
 func getShape(_ value: FunctionValue) -> Int {
@@ -104,12 +194,19 @@ func getShape(_ value: FunctionValue) -> Int {
   return value.shape
 }
 
+private func getFieldSlotsUnlocked(_ field: TlaString) -> [Int] {
+  if let known = fieldSlotsStorage[field] { return known }
+  let slots = shapeNamesStorage.map { fields in fields.firstIndex { $0 === field } ?? -1 }
+  fieldSlotsStorage[field] = slots
+  return slots
+}
+
 /// The slot of the field in each shape, or -1. tla-ts returns an array that grows with later shapes; read it again instead of keeping it.
 func getFieldSlots(_ field: TlaString) -> [Int] {
-  if let known = fieldSlots[field] { return known }
-  let slots = shapeNames.map { fields in fields.firstIndex { $0 === field } ?? -1 }
-  fieldSlots[field] = slots
-  return slots
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { shapeLock.lock() }
+  defer { if shouldLock { shapeLock.unlock() } }
+  return getFieldSlotsUnlocked(field)
 }
 
 @discardableResult
@@ -143,19 +240,33 @@ func isTupleAgainstConvertedLambda(_ left: FunctionValue, _ right: Value) -> Boo
 func isCachedSet(_ value: ObjectValue) -> Bool { isLazySet(value) && value.asLazySet.isCached }
 
 func getValueFlags() -> Int {
-  (hasStreamedSet ? streamedSetMade : 0)
-    | (isTypedModelValueCreated ? typedModelValueMade : 0)
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { valuesRegistryLock.lock() }
+  defer { if shouldLock { valuesRegistryLock.unlock() } }
+  return (hasStreamedSetStorage ? streamedSetMade : 0)
+    | (isTypedModelValueCreatedStorage ? typedModelValueMade : 0)
 }
 
 func raiseValueFlags(_ flags: Int) {
-  hasStreamedSet = hasStreamedSet || (flags & streamedSetMade) != 0
-  isTypedModelValueCreated = isTypedModelValueCreated || (flags & typedModelValueMade) != 0
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { valuesRegistryLock.lock() }
+  defer { if shouldLock { valuesRegistryLock.unlock() } }
+  hasStreamedSetStorage = hasStreamedSetStorage || (flags & streamedSetMade) != 0
+  isTypedModelValueCreatedStorage =
+    isTypedModelValueCreatedStorage || (flags & typedModelValueMade) != 0
 }
 
-func getModelValueCount() -> Int { modelValues.count }
+func getModelValueCount() -> Int {
+  valuesRegistryLock.lock()
+  defer { valuesRegistryLock.unlock() }
+  return modelValuesStorage.count
+}
 
 func markStreamedSet<Streamed: ConvertibleSetValue>(_ value: Streamed) -> Streamed {
-  hasStreamedSet = true
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { valuesRegistryLock.lock() }
+  hasStreamedSetStorage = true
+  if shouldLock { valuesRegistryLock.unlock() }
   return value
 }
 

@@ -1,4 +1,24 @@
 /// The constants and module variables of tla-ts src/values.ts.
+import Foundation
+
+// Set before worker threads start (pthread_create happens-before) and cleared after all workers join.
+nonisolated(unsafe) private var engineMultiThreaded = false
+
+func setEngineMultiThreaded(_ enabled: Bool) {
+  engineMultiThreaded = enabled
+}
+
+@inline(__always)
+func isEngineMultiThreaded() -> Bool {
+  engineMultiThreaded
+}
+
+// Guards stringOrder, modelValues, value flags, and value options; only TlaString.knownLock may be acquired inside.
+let valuesRegistryLock = NSLock()
+// Leaf lock guarding shapeTrieRoot, fieldSlotsStorage, and shape*Storage arrays.
+let shapeLock = NSLock()
+// Leaf lock guarding intervalDomainsStorage.
+private let intervalDomainsLock = NSLock()
 
 let maximumInteger = 2_147_483_647
 let minimumInteger = -2_147_483_648
@@ -22,7 +42,22 @@ let scalarTupleFlags =
 
 let defaultSetBound = 1_000_000
 let valueVecCapacity = 10
-nonisolated(unsafe) var setBound = defaultSetBound
+// Synchronized by valuesRegistryLock when engineMultiThreaded is true.
+nonisolated(unsafe) var setBoundStorage = defaultSetBound
+var setBound: Int {
+  _read {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield setBoundStorage
+  }
+  _modify {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield &setBoundStorage
+  }
+}
 
 let maximumEnumeratedSubsetBase = 30
 let maximumBuiltSubsetBase = 20
@@ -30,31 +65,127 @@ let maximumBuiltSubsetBase = 20
 let maximumArrayLength = 134_217_728
 let maximumJavaArrayLength = 2_147_483_645
 
-nonisolated(unsafe) var isVersion174 = false
+// Synchronized by valuesRegistryLock when engineMultiThreaded is true.
+nonisolated(unsafe) var isVersion174Storage = false
+var isVersion174: Bool {
+  _read {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield isVersion174Storage
+  }
+  _modify {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield &isVersion174Storage
+  }
+}
 
 struct Printing {
   var isExpanded = true
   var isViewPrinted = false
 }
-nonisolated(unsafe) var printing = Printing()
+// Synchronized by valuesRegistryLock when engineMultiThreaded is true.
+nonisolated(unsafe) var printingStorage = Printing()
+var printing: Printing {
+  _read {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield printingStorage
+  }
+  _modify {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield &printingStorage
+  }
+}
 
 let aliasEvalError = "_ALIASEvalError"
 
 // TLC formats a message as it throws, which can run a spec's Print, so a first attempt that may be retried defers it.
 enum Attempt { case none, deferring, stopping }
-nonisolated(unsafe) var attempt = Attempt.none
-nonisolated(unsafe) var attemptSortedSets: [SetValue?] = []
-nonisolated(unsafe) var attemptSortedCount = 0
 
+private let attemptKey = ThreadLocalUInt()
+
+var attempt: Attempt {
+  get {
+    switch attemptKey.get() {
+    case 1: return .deferring
+    case 2: return .stopping
+    default: return .none
+    }
+  }
+  set {
+    switch newValue {
+    case .none: attemptKey.set(0)
+    case .deferring: attemptKey.set(1)
+    case .stopping: attemptKey.set(2)
+    }
+  }
+}
+
+private final class ValuesThreadState {
+  var attemptSortedSets: [SetValue?] = []
+  var attemptSortedCount = 0
+  let setTrace = SetTrace()
+}
+
+private let valuesThreadStateKey = ThreadLocalObject { ValuesThreadState() }
+
+var attemptSortedSets: [SetValue?] {
+  _read { yield valuesThreadStateKey.get().attemptSortedSets }
+  _modify { yield &valuesThreadStateKey.get().attemptSortedSets }
+}
+
+var attemptSortedCount: Int {
+  _read { yield valuesThreadStateKey.get().attemptSortedCount }
+  _modify { yield &valuesThreadStateKey.get().attemptSortedCount }
+}
+
+// Immutable singleton identity; ObjectValue.flags is not mutated for InfiniteSetValue.
 nonisolated(unsafe) let anySet = InfiniteSetValue(.any)
 
-nonisolated(unsafe) var modelValues: [String: ModelValue] = [:]
-/// The insertion order of `modelValues`.
-nonisolated(unsafe) var modelValueOrder: [ModelValue] = []
-nonisolated(unsafe) var isTypedModelValueCreated = false
+// Synchronized by valuesRegistryLock.
+nonisolated(unsafe) var modelValuesStorage: [String: ModelValue] = [:]
+/// The insertion order of `modelValuesStorage`.
+nonisolated(unsafe) var modelValueOrderStorage: [ModelValue] = []
+// Synchronized by valuesRegistryLock when engineMultiThreaded is true.
+nonisolated(unsafe) var isTypedModelValueCreatedStorage = false
+var isTypedModelValueCreated: Bool {
+  _read {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield isTypedModelValueCreatedStorage
+  }
+  _modify {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield &isTypedModelValueCreatedStorage
+  }
+}
 let maximumModelValues = 32_768
 
-nonisolated(unsafe) var hasStreamedSet = false
+// Synchronized by valuesRegistryLock when engineMultiThreaded is true.
+nonisolated(unsafe) var hasStreamedSetStorage = false
+var hasStreamedSet: Bool {
+  _read {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield hasStreamedSetStorage
+  }
+  _modify {
+    let shouldLock = engineMultiThreaded
+    if shouldLock { valuesRegistryLock.lock() }
+    defer { if shouldLock { valuesRegistryLock.unlock() } }
+    yield &hasStreamedSetStorage
+  }
+}
 let streamedSetMade = 2
 let typedModelValueMade = 4
 
@@ -62,17 +193,49 @@ let maximumMarkDepth = 1000
 let maximumInsertionSortLength = 32
 
 enum LiteralSort { case none, building, converting }
-nonisolated(unsafe) var literalSort = LiteralSort.none
 
+private let literalSortKey = ThreadLocalUInt()
+
+var literalSort: LiteralSort {
+  get {
+    switch literalSortKey.get() {
+    case 1: return .building
+    case 2: return .converting
+    default: return .none
+    }
+  }
+  set {
+    switch newValue {
+    case .none: literalSortKey.set(0)
+    case .building: literalSortKey.set(1)
+    case .converting: literalSortKey.set(2)
+    }
+  }
+}
+
+// Shared empty SetValue singleton (mutable cache fields on SetValue are documented in the concurrency notes).
 nonisolated(unsafe) let emptySet = createSortedSet(ValueArray())
 
 let maxSharedIntervalLength = 1024
-nonisolated(unsafe) var intervalDomains = [ValueArray?](
+// Synchronized by intervalDomainsLock.
+nonisolated(unsafe) private var intervalDomainsStorage = [ValueArray?](
   repeating: nil, count: maxSharedIntervalLength + 1)
+var intervalDomains: [ValueArray?] {
+  _read {
+    intervalDomainsLock.lock()
+    defer { intervalDomainsLock.unlock() }
+    yield intervalDomainsStorage
+  }
+  _modify {
+    intervalDomainsLock.lock()
+    defer { intervalDomainsLock.unlock() }
+    yield &intervalDomainsStorage
+  }
+}
 
 let maximumLong = Int.max
 
-nonisolated(unsafe) let setTrace = SetTrace()
+var setTrace: SetTrace { valuesThreadStateKey.get().setTrace }
 
 let linearSearchLimit = 32
 
