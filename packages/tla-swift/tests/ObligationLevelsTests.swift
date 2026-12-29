@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class ObligationLevelsTests: XCTestCase {
@@ -19,13 +20,13 @@ final class ObligationLevelsTests: XCTestCase {
 
   func testOperatorDefinitionLevelComesFromBody() throws {
     let state = adjoin(nil, obFresh("s", .state))
-    let definition = Defn(kind: .operator("F", obIx(1), false), location: nil)
+    let definition = Defn(.operator(name: "F", body: obIx(1), shouldBindSelf: false))
     let scope = adjoin(
       state,
       Hyp(
-        kind: .defn(
-          definition: definition, whereDefined: .user, visibility: .visible, isLocal: false,
-          isConstnessUnset: nil)))
+        .defn(
+          DefnHyp(
+            definition: definition, whereDefined: .user, visibility: .visible, isLocal: false))))
     XCTAssertEqual(try getExprLevel(scope, obIx(1)), 1)
   }
 
@@ -35,7 +36,7 @@ final class ObligationLevelsTests: XCTestCase {
       XCTFail("expected arity error")
     } catch let error as TlaProofError {
       XCTAssertEqual(error.failure, "Expr.Levels: ARITY")
-      XCTAssertEqual(error.message, "Invalid number of arguments")
+      XCTAssertEqual(try error.message, "Invalid number of arguments")
     }
   }
 
@@ -47,12 +48,13 @@ final class ObligationLevelsTests: XCTestCase {
     resetLevelScanFlags()
     XCTAssertEqual(try getExprLevel(state, obApply(obInternal(.prime), [obIx(1)])), 2)
     XCTAssertEqual(
-      levelScanFlags & (LEVEL_FLAG_COMMUTE | LEVEL_FLAG_COALESCE),
-      LEVEL_FLAG_COMMUTE | LEVEL_FLAG_COALESCE)
+      levelScanFlags & (levelFlagCommute | levelFlagCoalesce),
+      levelFlagCommute | levelFlagCoalesce)
     XCTAssertEqual(try getExprLevel(state, obApply(obInternal(.unchanged), [obIx(1)])), 2)
     XCTAssertEqual(try getExprLevel(action, obApply(obInternal(.enabled), [obIx(1)])), 1)
     XCTAssertEqual(try getExprLevel(state, obApply(obInternal(.cdot), [obIx(1)])), 2)
-    XCTAssertEqual(try getExprLevel(temporal, obApply(obInternal(.leadsto), [obIx(1), obIx(1)])), 3)
+    XCTAssertEqual(
+      try getExprLevel(temporal, obApply(obInternal(.leadsto), [obIx(1), obIx(1)])), 3)
 
     XCTAssertThrowsError(try getExprLevel(action, obApply(obInternal(.prime), [obIx(1)])))
     XCTAssertThrowsError(try getExprLevel(temporal, obApply(obInternal(.enabled), [obIx(1)])))
@@ -96,14 +98,15 @@ final class ObligationLevelsTests: XCTestCase {
     let hyps = [
       obFresh("x", .state, shape: 0),
       Hyp(
-        kind: .fresh(
-          name: "y", shape: 0, level: .constant, domain: obIx(1), domainVisibility: .visible)),
+        .fresh(
+          FreshHyp(
+            name: "y", shape: 0, level: .constant, domain: obIx(1), domainVisibility: .visible))),
     ]
     let context = try getContextLevel(nil, hyps)
     XCTAssertEqual(context.level, 1)
     XCTAssertEqual(context.scope?.size, 2)
-    XCTAssertNotEqual(levelScanFlags & LEVEL_FLAG_SUB, 0)
-    XCTAssertNotEqual(levelScanFlags & LEVEL_FLAG_COALESCE, 0)
+    XCTAssertNotEqual(levelScanFlags & levelFlagSub, 0)
+    XCTAssertNotEqual(levelScanFlags & levelFlagCoalesce, 0)
   }
 
   func testFlatLevelsMatchScopedLevels() throws {
@@ -115,7 +118,7 @@ final class ObligationLevelsTests: XCTestCase {
     XCTAssertEqual(try getExprLevelFlat(hyps, infos, 2, obIx(1)), 2)
     XCTAssertEqual(try getExprLevelFlat(hyps, infos, 2, obIx(2)), 1)
 
-    let fact = Hyp(kind: .fact(expression: obIx(1), visibility: .visible, time: .now, useLocation: nil))
+    let fact = Hyp(.fact(FactHyp(expression: obIx(1), visibility: .visible, time: .now)))
     let info = try getHypLevelInfoFlat(hyps, infos, 2, fact)
     XCTAssertEqual(info.level, 2)
     let freshInfo = try getHypLevelInfoFlat(hyps, infos, 2, obFresh("z", .constant, shape: 2))

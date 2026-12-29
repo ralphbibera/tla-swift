@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class OcamlMarshalTests: XCTestCase {
@@ -7,7 +8,7 @@ final class OcamlMarshalTests: XCTestCase {
     line: UInt = #line
   ) {
     switch (actual, expected) {
-    case (.integer(let left), .integer(let right)):
+    case (.number(let left), .number(let right)):
       XCTAssertEqual(left, right, file: file, line: line)
     case (.string(let left), .string(let right)):
       XCTAssertEqual(left, right, file: file, line: line)
@@ -26,7 +27,7 @@ final class OcamlMarshalTests: XCTestCase {
 
   func testSmallIntegerAndStringEncoding() throws {
     XCTAssertEqual(
-      writeMarshaled(.integer(5)),
+      writeMarshaled(.number(5)),
       [
         0x84, 0x95, 0xa6, 0xbe, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x45,
       ])
@@ -43,8 +44,11 @@ final class OcamlMarshalTests: XCTestCase {
   func testNestedBlockAndFloatRoundTrip() throws {
     let value = OcamlValue.block(
       createBlock(
-        0, .integer(1), .string("abc"), .float(1.5),
-        .block(createBlock(17, .integer(300), .string(String(repeating: "x", count: 300))))))
+        0,
+        [
+          .number(1), .string("abc"), .float(1.5),
+          .block(createBlock(17, [.number(300), .string(String(repeating: "x", count: 300))])),
+        ]))
     let encoded = writeMarshaled(value)
     let decoded = try readMarshaled(encoded, 0)
     assertSame(decoded.value, value)
@@ -53,12 +57,12 @@ final class OcamlMarshalTests: XCTestCase {
 
   func testCorruptedFingerprintFile() {
     XCTAssertThrowsError(try readMarshaled([], 0)) { error in
-      XCTAssertEqual(String(describing: error), "corrupted fingerprint file")
+      XCTAssertEqual(try? (error as? TlaProofError)?.message, "corrupted fingerprint file")
     }
-    var bytes = writeMarshaled(.integer(1))
+    var bytes = writeMarshaled(.number(1))
     bytes[0] = 0
     XCTAssertThrowsError(try readMarshaled(bytes, 0))
-    bytes = writeMarshaled(.integer(1))
+    bytes = writeMarshaled(.number(1))
     bytes.removeLast()
     XCTAssertThrowsError(try readMarshaled(bytes, 0))
   }

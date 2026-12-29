@@ -1,15 +1,16 @@
 import XCTest
+
 @testable import TLA
 
 final class PrepActionTests: XCTestCase {
-  private func num(_ integer: String) -> Expr { Expr(.num(integer, "")) }
+  private func num(_ integer: String) -> Expr { Expr(.num(integer: integer, fraction: "")) }
 
   func testProcessObligationMatchesReferenceHashes() throws {
     let s1 = Sequent(context: [getFresh("x", .state)], active: obIx(1))
     let s2 = Sequent(
       context: [getFresh("x", .state)],
       active: obApply(obInternal(.prime), [obIx(1)]))
-    let bound = ObligationBound(
+    let bound = ProofBound(
       name: "i", level: .constant, domain: .domain(obInternal(.nat)), location: nil)
     let s4 = Sequent(
       context: [getBoundedFresh("n", obInternal(.nat))],

@@ -1,13 +1,15 @@
 import XCTest
+
 @testable import TLA
 
 final class OcamlTests: XCTestCase {
   func testNumbersAndBigInts() {
-    XCTAssertLessThan(compareValues(.number(1), .number(2)), 0)
-    XCTAssertEqual(compareValues(.number(3), .number(3)), 0)
-    XCTAssertGreaterThan(compareValues(.number(4), .number(2)), 0)
-    XCTAssertLessThan(compareValues(.bigint(1), .bigint(2_000_000_000_000)), 0)
-    XCTAssertEqual(compareValues(.number(1), .bigint(1)), 0)
+    XCTAssertLessThan(compareValues(OcamlCompareValue.number(1), .number(2)), 0)
+    XCTAssertEqual(compareValues(OcamlCompareValue.number(3), .number(3)), 0)
+    XCTAssertGreaterThan(compareValues(OcamlCompareValue.number(4), .number(2)), 0)
+    XCTAssertLessThan(
+      compareValues(.bigint(SmtBigInteger("1")), .bigint(SmtBigInteger("2000000000000"))), 0)
+    XCTAssertEqual(compareValues(OcamlCompareValue.number(1), .bigint(SmtBigInteger("1"))), 0)
   }
 
   func testNamesUseUTF16Order() {

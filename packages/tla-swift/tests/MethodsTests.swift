@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class MethodsTests: XCTestCase {
@@ -18,7 +19,7 @@ final class MethodsTests: XCTestCase {
     XCTAssertEqual(parseOcamlInt("0u42"), 42)
     XCTAssertEqual(parseOcamlInt("-42"), -42)
     XCTAssertNil(parseOcamlInt("4611686018427387904"))
-    XCTAssertEqual(parseOcamlInt("4611686018427387903"), 4611686018427387903)
+    XCTAssertEqual(parseOcamlInt("4611686018427387903"), 4_611_686_018_427_387_903)
   }
 
   func testDefaultMethodsAndBudgets() throws {
@@ -27,15 +28,15 @@ final class MethodsTests: XCTestCase {
     XCTAssertEqual(methods[0].timeLimitMs, 2000)
     XCTAssertEqual(methods[1].tactic, "auto")
     XCTAssertEqual(methods[1].timeLimitMs, 5000)
-    XCTAssertEqual(getBudget(ProofMethod(prover: "z3", timeLimitMs: 1000, rlimit: 7)), 7)
+    XCTAssertEqual(getBudget(Method(prover: "z3", timeLimitMs: 1000, rlimit: 7)), 7)
     XCTAssertThrowsError(try parseDefaultMethods("unknown"))
   }
 
   func testBackendLimitMethod() throws {
     let exact = try getBackendMethod(
-      BackendLimit(name: .zenon, timeLimitMs: 2500))
+      BackendLimit(name: "zenon", timeLimitMs: 2500))
     XCTAssertEqual(exact.timeLimitMs, 2500)
     XCTAssertEqual(exact.isLimitExact, true)
-    XCTAssertThrowsError(try getBackendMethod(BackendLimit(name: .zenon, timeLimitMs: 0)))
+    XCTAssertThrowsError(try getBackendMethod(BackendLimit(name: "zenon", timeLimitMs: 0)))
   }
 }

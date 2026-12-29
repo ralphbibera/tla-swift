@@ -1,12 +1,35 @@
 import XCTest
+
 @testable import TLA
 
 final class LevelTests: XCTestCase {
-  private func resolve(_ body: String) throws -> TLA.Module {
-    try ModuleLoader { name in
-      if name == "M" { return "---- MODULE M ----\nVARIABLE x\n\(body)\n====" }
-      return StandardModules.read(name)
-    }.load("M")
+  private func load(_ name: String, _ source: String) throws -> ModuleNode {
+    let parsed = try parseSanySpecification(
+      source, { moduleName in getSanyStandardModuleText(moduleName) },
+      SanyParseOptions(rootFileName: name))
+    let sources = parsed.map {
+      ParsedSource(text: $0.text, module: $0.module, tokens: $0.tokens)
+    }
+    let spec = try generateSanySpecification(
+      sources,
+      SanyGenerationOptions(onModule: { module, messages in
+        if messages.items.allSatisfy(\.isWarning) {
+          checkSanyModuleLevels(module, SanyLevelCheck(messages: messages, isTlc174: false))
+        }
+      }))
+    let errors = spec.messages.filter { !$0.isWarning }
+    if !errors.isEmpty {
+      throw createSanyError(
+        errors.map {
+          SanyError(
+            location: formatSanyLocation($0.location), message: $0.text, code: $0.code)
+        })
+    }
+    return spec.root
+  }
+
+  private func resolve(_ body: String) throws -> ModuleNode {
+    try load("M", "---- MODULE M ----\nVARIABLE x\n\(body)\n====")
   }
   func testErrors() {
     for (body, text) in [
@@ -29,31 +52,49 @@ final class LevelTests: XCTestCase {
       ("ASSUME x = 1", "assumptions must be level 0"),
       ("RECURSIVE R(_)\nR(a) == a'", "recursive operator R is primed"),
       ("F == LET Bad == (x')' IN TRUE", "applying operator '"),
-      ("---- MODULE Inner ----\nCONSTANT k\nVARIABLE z\nK == k\n====\nI == INSTANCE Inner WITH k <- x, z <- x", "instantiating module 'Inner'"),
-      ("---- MODULE Inner ----\nCONSTANT G(_)\n====\nPr(a) == a'\nINSTANCE Inner WITH G <- Pr", "non-Leibniz operator"),
-      ("---- MODULE Inner ----\nCONSTANT k\nK == k\n====\nI == INSTANCE Inner WITH k <- x'\nF == [](I!K)", "[] followed"),
+      (
+        "---- MODULE Inner ----\nCONSTANT k\nVARIABLE z\nK == k\n====\nI == INSTANCE Inner WITH k <- x, z <- x",
+        "instantiating module 'Inner'"
+      ),
+      (
+        "---- MODULE Inner ----\nCONSTANT G(_)\n====\nPr(a) == a'\nINSTANCE Inner WITH G <- Pr",
+        "non-Leibniz operator"
+      ),
+      (
+        "---- MODULE Inner ----\nCONSTANT k\nK == k\n====\nI == INSTANCE Inner WITH k <- x'\nF == [](I!K)",
+        "[] followed"
+      ),
     ] {
       XCTAssertThrowsError(try resolve(body), body) { error in
-        XCTAssertTrue((error as? SemanticError)?.message.contains(text) == true, "\(body): \(error)")
+        let message = try? (error as? TlaSyntaxError)?.message
+        XCTAssertTrue(message?.contains(text) == true, "\(body): \(error)")
       }
     }
   }
   func testLevels() throws {
-    let module = try resolve("""
-    Ignore(a) == TRUE
-    A == Ignore(x')
-    B == ENABLED TRUE
-    C == 1'
-    D == [x EXCEPT ![1] = @', ![2] = x']
-    E == [][x' = x]_x
-    F == <><<x' = x>>_x
-    """)
-    XCTAssertEqual(module.definitions.compactMap { $0.definition?.body.level },
-      [.constant, .constant, .state, .action, .action, .temporal, .temporal])
+    let module = try resolve(
+      """
+      Ignore(a) == TRUE
+      A == Ignore(x')
+      B == ENABLED TRUE
+      C == 1'
+      D == [x EXCEPT ![1] = @', ![2] = x']
+      E == [][x' = x]_x
+      F == <><<x' = x>>_x
+      """)
+    XCTAssertEqual(
+      getOpDefs(module).compactMap { $0.body?.fields.level },
+      [
+        constantLevel, constantLevel, variableLevel, actionLevel, actionLevel, temporalLevel,
+        temporalLevel,
+      ])
   }
   func testStandard() throws {
     for name in ["Naturals", "TLC", "Sequences", "FiniteSets", "Integers"] {
-      _ = try ModuleLoader(readModule: StandardModules.read).load(name)
+      guard let source = getSanyStandardModuleText(name) else {
+        return XCTFail("missing standard module \(name)")
+      }
+      _ = try load(name, source)
     }
   }
 }

@@ -1,20 +1,22 @@
 import XCTest
+
 @testable import TLA
 
 final class ZenonEncodeTests: XCTestCase {
-  private func internalBuiltin(_ builtin: ObligationBuiltin) -> Expr {
+  private func internalBuiltin(_ builtin: ProofBuiltin) -> Expr {
     Expr(.internal(builtin))
   }
 
   private func freshSequence() -> Sequent {
     let fresh = Hyp(
-      kind: .fresh(
-        name: "x", shape: 0, level: .constant, domain: internalBuiltin(.nat),
-        domainVisibility: .visible), location: nil)
+      .fresh(
+        FreshHyp(
+          name: "x", shape: 0, level: .constant, domain: internalBuiltin(.nat),
+          domainVisibility: .visible)))
     let equality = Expr(
       .apply(
-        internalBuiltin(.eq),
-        [Expr(.ix(1)), internalBuiltin(.nat)]))
+        operator: internalBuiltin(.eq),
+        args: [Expr(.ix(1)), internalBuiltin(.nat)]))
     return Sequent(context: [fresh], active: equality)
   }
 

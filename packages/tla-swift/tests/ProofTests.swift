@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import TLA
 
 final class ProofTests: XCTestCase {
@@ -20,7 +21,9 @@ final class ProofTests: XCTestCase {
     return url.path
   }
 
-  private func run(_ arguments: [String], in directory: URL) -> (status: Int, stdout: String, stderr: String) {
+  private func run(_ arguments: [String], in directory: URL) async throws -> (
+    status: Int, stdout: String, stderr: String
+  ) {
     let previous = FileManager.default.currentDirectoryPath
     FileManager.default.changeCurrentDirectoryPath(directory.path)
     defer { FileManager.default.changeCurrentDirectoryPath(previous) }
@@ -30,7 +33,20 @@ final class ProofTests: XCTestCase {
     let errFD = dup(STDERR_FILENO)
     dup2(outPipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
     dup2(errPipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
-    let status = runTlapm(arguments)
+    let status: Int
+    do {
+      status = try await runTlapm(arguments)
+    } catch {
+      fflush(stdout)
+      fflush(stderr)
+      dup2(outFD, STDOUT_FILENO)
+      dup2(errFD, STDERR_FILENO)
+      close(outFD)
+      close(errFD)
+      try? outPipe.fileHandleForWriting.close()
+      try? errPipe.fileHandleForWriting.close()
+      throw error
+    }
     fflush(stdout)
     fflush(stderr)
     dup2(outFD, STDOUT_FILENO)
@@ -44,11 +60,12 @@ final class ProofTests: XCTestCase {
     return (status, stdout, stderr)
   }
 
-  func testObligationAndToolboxOutput() throws {
+  func testObligationAndToolboxOutput() async throws {
     try write(
       "Basic.tla",
       "---- MODULE Basic ----\nCONSTANT N\nTHEOREM N = N\n  OBVIOUS\n====\n")
-    let result = run(["-N", "--toolbox", "0", "0", "--printallobs", "Basic.tla"], in: directory)
+    let result = try await run(
+      ["-N", "--toolbox", "0", "0", "--printallobs", "Basic.tla"], in: directory)
     XCTAssertEqual(result.status, 0)
     let expected = """
       @!!BEGIN
@@ -71,25 +88,25 @@ final class ProofTests: XCTestCase {
       expected.trimmingCharacters(in: .newlines))
   }
 
-  func testSummaryAndStrictIncompleteStatus() throws {
+  func testSummaryAndStrictIncompleteStatus() async throws {
     try write(
       "Incomplete.tla",
       "---- MODULE Incomplete ----\nCONSTANT N\nTHEOREM N = N\n<1>1. QED\n  OMITTED\n"
         + "THEOREM N = N\n  OBVIOUS\n====\n")
-    let summary = run(["--summary", "Incomplete.tla"], in: directory)
+    let summary = try await run(["--summary", "Incomplete.tla"], in: directory)
     XCTAssertEqual(summary.status, 0)
     XCTAssertTrue(summary.stdout.contains("obligations_count = 2"))
     XCTAssertTrue(summary.stdout.contains("omitted_proofs_count = 1"))
-    let strict = run(["-N", "--strict", "Incomplete.tla"], in: directory)
+    let strict = try await run(["-N", "--strict", "Incomplete.tla"], in: directory)
     XCTAssertEqual(strict.status, 11)
     XCTAssertTrue(strict.stderr.contains("Proof incomplete in module \"Incomplete\""))
   }
 
-  func testDeclarationInDefinitionClauseWarnsAndKeepsObligation() throws {
+  func testDeclarationInDefinitionClauseWarnsAndKeepsObligation() async throws {
     try write(
       "Warn.tla",
       "---- MODULE Warn ----\nCONSTANT N\nTHEOREM N = N\n  BY DEF N\n====\n")
-    let result = run(["-N", "--toolbox", "0", "0", "Warn.tla"], in: directory)
+    let result = try await run(["-N", "--toolbox", "0", "0", "Warn.tla"], in: directory)
     XCTAssertEqual(result.status, 0)
     XCTAssertTrue(
       result.stderr.contains(
@@ -99,8 +116,8 @@ final class ProofTests: XCTestCase {
     XCTAssertTrue(result.stderr.contains("@!!loc:4:3:4:5"))
   }
 
-  func testMissingFileIsAbnormalFailure() throws {
-    let result = run(["-N", "Missing.tla"], in: directory)
+  func testMissingFileIsAbnormalFailure() async throws {
+    let result = try await run(["-N", "Missing.tla"], in: directory)
     XCTAssertEqual(result.status, 3)
     XCTAssertEqual(
       result.stderr,

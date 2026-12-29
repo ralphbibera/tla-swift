@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class FirstOrderTests: XCTestCase {
@@ -11,24 +12,24 @@ final class FirstOrderTests: XCTestCase {
     XCTAssertEqual(try pickle(""), "a_a")
   }
 
-  func testUnprintableErrors() {
+  func testUnprintableErrors() throws {
     XCTAssertTrue(getUnprintableError(.prime, 1, "where") is TlapmBugError)
     let temporal = getUnprintableError(.leadsto, 2, "where") as? TlaProverError
-    XCTAssertEqual(temporal?.message, "Unsupported operator `Leadsto`.\n")
+    XCTAssertEqual(try temporal?.message, "Unsupported operator `Leadsto`.\n")
     let wrongArity = getUnprintableError(.diamond, 2, "where") as? TlaProverError
-    XCTAssertEqual(wrongArity?.message, "where")
+    XCTAssertEqual(try wrongArity?.message, "where")
   }
 
   func testSplitFirstBoundMovesDittoDomainToInnerQuantifier() throws {
     let domain = Expr(.opaque("D"))
-    let first = ObligationBound(
+    let first = ProofBound(
       name: "x", level: .constant, domain: .domain(domain), location: nil)
-    let second = ObligationBound(
+    let second = ProofBound(
       name: "y", level: .constant, domain: .ditto, location: nil)
     let body = Expr(.ix(1))
-    let split = try splitFirstBound("Forall", [first, second], body)
+    let split = try splitFirstBound(.forall, [first, second], body)
     XCTAssertEqual(split.first.name, "x")
-    guard case .quant(let quantifier, let bounds, let innerBody) = split.inner.kind else {
+    guard case .quant(let quantifier, let bounds, let innerBody) = split.inner.core else {
       return XCTFail("expected quantifier")
     }
     if case .forall = quantifier {} else { XCTFail("expected forall") }

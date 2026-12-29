@@ -1,8 +1,9 @@
 import XCTest
+
 @testable import TLA
 
 final class PrepFingerprintTests: XCTestCase {
-  private func num(_ integer: String) -> Expr { Expr(.num(integer, "")) }
+  private func num(_ integer: String) -> Expr { Expr(.num(integer: integer, fraction: "")) }
 
   func testFingerprintsMatchReferenceHashes() throws {
     let freshX = getFresh("x", .state)
@@ -20,11 +21,11 @@ final class PrepFingerprintTests: XCTestCase {
       ])
     let s3 = Sequent(
       context: [getFact(conjunction, .visible, .now, nil)], active: obInternal(.true))
-    let definition = Defn(kind: .operator("A", obInternal(.true), false), location: nil)
+    let definition = Defn(.operator(name: "A", body: obInternal(.true), shouldBindSelf: false))
     let hiddenDefn = Hyp(
-      kind: .defn(
-        definition: definition, whereDefined: .user, visibility: .hidden, isLocal: false,
-        isConstnessUnset: nil))
+      .defn(
+        DefnHyp(
+          definition: definition, whereDefined: .user, visibility: .hidden, isLocal: false)))
     let s4 = Sequent(
       context: [hiddenDefn], active: obApply(obInternal(.eq), [obIx(1), num("1")]))
 
@@ -36,9 +37,10 @@ final class PrepFingerprintTests: XCTestCase {
     ]
     for (sequent, expected) in cases {
       XCTAssertEqual(try getIsabelleFingerprint(sequent), expected)
-      XCTAssertEqual(
-        try getFingerprint(SelectedObligation(sequent: sequent, location: nil, kind: .main)).key,
-        expected)
+      let printed = PrintedObligation(
+        id: 1, locus: nil, initialText: nil, kind: .main, printing: nil,
+        readSequent: { sequent }, method: nil, isEnabledAxiomsSound: nil)
+      XCTAssertEqual(try getFingerprint(printed).key, expected)
     }
   }
 }
