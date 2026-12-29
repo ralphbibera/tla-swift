@@ -254,7 +254,7 @@ func resolveSubstitutions(
 ) throws -> OrderedMap<String, Expression> {
   let imported: SymbolLookup = { name in symbols.get(name) ?? coreSymbols.get(name) }
   let report = ModuleReport(location: instance.location)
-  unit.reports.append(report)
+  unit.reports.items.append(report)
   var parent: LocalName?
   for param in instance.params {
     if symbols.has(param.name) || coreSymbols.has(param.name)

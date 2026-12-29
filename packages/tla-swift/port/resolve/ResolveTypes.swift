@@ -328,7 +328,7 @@ final class ModuleResolution {
   let getKey: (String) -> String
   let isModuleKnown: (String, SourceLocation) -> Bool
   let instanced: WeakMap<Instance, any Symbols>
-  var reports: [ModuleReport]
+  let reports: SharedList<ModuleReport>
   let warnings: ErrorList
   let goalOperands: WeakMap<Expression, [Expression]>
   let goalSelections: WeakMap<Expression, Expression>
@@ -340,7 +340,8 @@ final class ModuleResolution {
     getInstance: @escaping (Instance) throws -> InstancedModule, bound: any Symbols,
     definitions: OrderedMap<String, Definition>, getKey: @escaping (String) -> String,
     isModuleKnown: @escaping (String, SourceLocation) -> Bool,
-    instanced: WeakMap<Instance, any Symbols>, reports: [ModuleReport], warnings: ErrorList,
+    instanced: WeakMap<Instance, any Symbols>, reports: SharedList<ModuleReport>,
+    warnings: ErrorList,
     goalOperands: WeakMap<Expression, [Expression]>,
     goalSelections: WeakMap<Expression, Expression>, recursiveCount: RecursiveCount,
     nestedRecursion: [NestedRecursion]

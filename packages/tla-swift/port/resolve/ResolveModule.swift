@@ -171,7 +171,7 @@ func resolveModule(
         _ = bindParams(nil, instance.params, inner)
       })
   }
-  for report in unit.reports {
+  for report in unit.reports.items {
     units.append(
       SemanticUnit(location: report.location) { errors, warnings in
         errors.push(contentsOf: report.errors.items)
