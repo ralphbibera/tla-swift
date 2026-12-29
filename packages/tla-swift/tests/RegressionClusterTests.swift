@@ -127,4 +127,27 @@ final class RegressionClusterTests: XCTestCase {
       XCTAssertEqual(parallel.depth, baseline.depth, "workers=\(workers)")
     }
   }
+
+  func testProveDeepLetOnCooperativeThreadPool() async throws {
+    let definitions = (0..<70).map { index in
+      index == 0 ? "d0 == 1" : "d\(index) == d\(index - 1)"
+    }.joined(separator: "\n    ")
+    let source = """
+      ---- MODULE DeepLetProve ----
+      EXTENDS TLAPS
+      THEOREM DeepLet ==
+        LET
+          \(definitions)
+        IN d69 = 1
+      OBVIOUS
+      ====
+      """
+    let results = try getObligations(
+      [ObligationSource(file: "DeepLetProve.tla", source: source)],
+      { name in tlapmLibrary[name].map { ObligationSource(file: "\(name).tla", source: $0) } },
+      ObligationOptions())
+    let obligations = results.flatMap(\.obligations)
+    let reports = try await proveObligations(obligations, ObligationsOptions(isProving: false))
+    XCTAssertEqual(reports.count, 1)
+  }
 }

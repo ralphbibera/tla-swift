@@ -192,19 +192,31 @@ final class PrepNormalizeScanner {
   }
 
   private func scanLet(_ expression: Expr, _ definitions: [Defn], _ body: Expr) throws -> Expr {
-    guard let definition = definitions.first else { return try scanAndNormalizeLet(body) }
-    let definitionBody: Expr
-    switch definition.core {
-    case .operator(_, let inner, _), .bpragma(_, let inner, _): definitionBody = inner
-    case .instance:
-      throw TlaProofError(
-        "Found INSTANCE in Expr.Elab.let_normalize, all INSTANCE statements have been replaced with definitions in Module.Elab "
-      )
-    default: throw TlaProofError("Expr.Elab.let_normalize")
+    var current = expression
+    var currentDefinitions = definitions
+    var currentBody = body
+    while let definition = currentDefinitions.first {
+      let definitionBody: Expr
+      switch definition.core {
+      case .operator(_, let inner, _), .bpragma(_, let inner, _): definitionBody = inner
+      case .instance:
+        throw TlaProofError(
+          "Found INSTANCE in Expr.Elab.let_normalize, all INSTANCE statements have been replaced with definitions in Module.Elab "
+        )
+      default: throw TlaProofError("Expr.Elab.let_normalize")
+      }
+      let op = try scanAndNormalizeLet(definitionBody)
+      let rest = current.with(
+        .letIn(definitions: Array(currentDefinitions.dropFirst()), body: currentBody))
+      let substituted = try substituteExpr(consSubstitution(op, shift(0)), rest)
+      guard case .letIn(let nextDefinitions, let nextBody) = substituted.core else {
+        return try scanAndNormalizeLet(substituted)
+      }
+      current = substituted
+      currentDefinitions = nextDefinitions
+      currentBody = nextBody
     }
-    let op = try scanAndNormalizeLet(definitionBody)
-    let rest = expression.with(.letIn(definitions: Array(definitions.dropFirst()), body: body))
-    return try scanAndNormalizeLet(substituteExpr(consSubstitution(op, shift(0)), rest))
+    return try scanAndNormalizeLet(currentBody)
   }
 
   private func scanSequent(_ expression: Expr, _ sequent: Sequent) throws -> Expr {

@@ -154,6 +154,22 @@ private struct CascadeMethod: Hashable, Sendable {
   }
 }
 
+private func runOnProverStack<Result>(
+  _ body: @escaping () throws -> Result
+) async throws -> Result {
+  try await withCheckedThrowingContinuation { continuation in
+    let thread = Thread {
+      do {
+        continuation.resume(returning: try body())
+      } catch {
+        continuation.resume(throwing: error)
+      }
+    }
+    thread.stackSize = checkStackMb * 1024 * 1024
+    thread.start()
+  }
+}
+
 private func attemptMethod(
   _ input: BackendInput, _ solving: SolvingSession, _ signal: CascadeSignal,
   _ run: ProofRun
@@ -166,10 +182,11 @@ private func attemptMethod(
   }
   if method.prover == "cooper" {
     let warning = "Cooper's method is not available any more.\n"
+    let shipped = try await runOnProverStack { "\(try formatObligation(try input.getShipped()))\n" }
     return Attempted(
       attempt: .unavailable(
         method: method, warning: warning,
-        shipped: "\(try formatObligation(try input.getShipped()))\n"),
+        shipped: shipped),
       failure: MethodFailure(
         reason: warning.trimmingCharacters(in: .whitespacesAndNewlines), isDecided: true))
   }
@@ -217,8 +234,10 @@ private func attemptMethod(
     isHeaderOmitted: input.settings.onInput == nil && isInstalled,
     write: { chunks.append($0) })
   do {
-    try run.withEncodeLock {
-      try encoder.encode(encodeInput)
+    try await runOnProverStack {
+      try run.withEncodeLock {
+        try encoder.encode(encodeInput)
+      }
     }
   } catch let error as TlaUnsupportedError {
     _ = saveInput()
@@ -278,18 +297,21 @@ private func proveWithBackends(
   if case .error(let message) = obligation.kind {
     return try getUnprovedReport(obligation, .failed, message)
   }
-  let found = try findMethods(
-    try getMethodObligation(obligation),
-    run.settings.defaultMethods ?? defaultMethods)
-  let methods = FindMethods(
-    frontends: found.frontends,
-    provers: found.provers.map { method in
-      var adjusted = method
-      adjusted.timeLimitMs *= run.settings.stretch
-      return adjusted
-    },
-    isEnabledAxiomsSound: found.isEnabledAxiomsSound)
-  let fingerprint = try getFingerprint(obligation, methods)
+  let (methods, fingerprint) = try await runOnProverStack {
+    let found = try findMethods(
+      try getMethodObligation(obligation),
+      run.settings.defaultMethods ?? defaultMethods)
+    let methods = FindMethods(
+      frontends: found.frontends,
+      provers: found.provers.map { method in
+        var adjusted = method
+        adjusted.timeLimitMs *= run.settings.stretch
+        return adjusted
+      },
+      isEnabledAxiomsSound: found.isEnabledAxiomsSound)
+    let fingerprint = try getFingerprint(obligation, methods)
+    return (methods, fingerprint)
+  }
   let earlier = run.registerFingerprint(fingerprint.key, index)
   if let earlier { await earlier.value }
   let results = openObligationResults(
@@ -323,8 +345,19 @@ private func proveWithBackends(
     return try provedReport(firstPrior.method.prover)
   }
   let expanded: Sequent
+  let isExpandedTrivial: Bool
   do {
-    expanded = try normalizeExpand(try getExpandedObligation(obligation), methods, onWarning)
+    (expanded, isExpandedTrivial) = try await runOnProverStack {
+      let expanded = try normalizeExpand(
+        try getExpandedObligation(obligation), methods, onWarning)
+      let trivial: Bool
+      if case .support = obligation.kind {
+        trivial = try isTrivial(expanded)
+      } else {
+        trivial = false
+      }
+      return (expanded, trivial)
+    }
   } catch let error as TlaProverError {
     guard let prover = failingFrontends.first(where: { methods.frontends.has($0) }) else {
       throw error
@@ -335,9 +368,18 @@ private func proveWithBackends(
         attempt: .refused(method: Method(prover: prover, timeLimitMs: .infinity), reason: message),
         failure: nil))
     // tlapm's Prep.ship goes on with the obligation normalize_expand left, whose goal is FALSE.
-    let normalized = try normalizeSequent(try expandDefs(try obligation.sequent))
-    let falsified = Sequent(context: normalized.context, active: Expr(.internal(.false)))
-    if case .support = obligation.kind, try isTrivial(falsified) {
+    let (falsified, isFalsifiedTrivial) = try await runOnProverStack {
+      let normalized = try normalizeSequent(try expandDefs(try obligation.sequent))
+      let falsified = Sequent(context: normalized.context, active: Expr(.internal(.false)))
+      let trivial: Bool
+      if case .support = obligation.kind {
+        trivial = try isTrivial(falsified)
+      } else {
+        trivial = false
+      }
+      return (falsified, trivial)
+    }
+    if isFalsifiedTrivial {
       return (try makeProofObligation(obligation, .trivial), attempts)
     }
     for (methodIndex, method) in methods.provers.enumerated() {
@@ -348,15 +390,17 @@ private func proveWithBackends(
         return try provedReport(method.prover)
       }
       if let prior, getBudget(prior.method) >= getBudget(method) {
-        reuse(
-          prior,
-          methods.frontends.has("expandenabled") ? "\(try formatObligation(falsified))\n" : nil)
+        let shipped =
+          methods.frontends.has("expandenabled")
+          ? try await runOnProverStack { "\(try formatObligation(falsified))\n" }
+          : nil
+        reuse(prior, shipped)
       }
     }
     return try getUnprovedReport(obligation, .failed, "\(prover) failed: \(message)", attempts)
   }
   let sequent = expanded
-  if case .support = obligation.kind, try isTrivial(sequent) {
+  if isExpandedTrivial {
     run.withResultsLock { results.addTrivial() }
     return (try makeProofObligation(obligation, .trivial), attempts)
   }
@@ -488,7 +532,10 @@ func proveObligations(
       try options.signal?.throwIfAborted()
       let report = try await tasks[reports.count].value
       reports.append(report)
-      options.onReport?(report, obligations[reports.count - 1])
+      if let onReport = options.onReport {
+        let obligation = obligations[reports.count - 1]
+        try await runOnProverStack { onReport(report, obligation) }
+      }
     }
   }
   do {
@@ -503,7 +550,7 @@ func proveObligations(
         do {
           result = try await proveWithBackends(obligation, index, run, onWarning)
         } catch {
-          result = try getErrorReport(obligation, error, onWarning)
+          result = try await runOnProverStack { try getErrorReport(obligation, error, onWarning) }
         }
         return ObligationProofReport(
           obligation: result.obligation, attempts: result.attempts, warnings: warningBox.snapshot())
