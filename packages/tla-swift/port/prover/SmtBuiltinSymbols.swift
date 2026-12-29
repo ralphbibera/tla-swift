@@ -1,0 +1,26 @@
+/// tla-ts src/prover/smt/format.ts, BUILTIN_SYMBOLS
+
+let builtinSymbols: [ProofBuiltin: String] = [
+  .cup: cup,
+  .cap: cap,
+  .setminus: setMinus,
+  .subset: subset,
+  .union: union,
+  .domain: funDom,
+  .plus: intPlus,
+  .minus: intMinus,
+  .times: tla("IntTimes"),
+  .exp: tla("IntExp"),
+  .quotient: tla("IntQuotient"),
+  .remainder: tla("IntRemainder"),
+  .uminus: tla("IntUminus"),
+  .range: intRange,
+  .seq: seq,
+  .len: len,
+  .bSeq: tla("BSeq"),
+  .cat: cat,
+  .append: append,
+  .head: head,
+  .tail: tail,
+  .subSeq: subSeq,
+]
