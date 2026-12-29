@@ -114,9 +114,15 @@ func runCommand(
   process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   process.arguments = arguments
   if let directory { process.currentDirectoryURL = directory }
-  process.standardInput = try FileHandle(forReadingFrom: inputFile)
-  process.standardOutput = try FileHandle(forWritingTo: output)
-  process.standardError = try FileHandle(forWritingTo: errorOutput)
+  let inputHandle = try FileHandle(forReadingFrom: inputFile)
+  defer { try? inputHandle.close() }
+  let outputHandle = try FileHandle(forWritingTo: output)
+  defer { try? outputHandle.close() }
+  let errorHandle = try FileHandle(forWritingTo: errorOutput)
+  defer { try? errorHandle.close() }
+  process.standardInput = inputHandle
+  process.standardOutput = outputHandle
+  process.standardError = errorHandle
   let finished = DispatchSemaphore(value: 0)
   process.terminationHandler = { _ in finished.signal() }
   let start = Date()
