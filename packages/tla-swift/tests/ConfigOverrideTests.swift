@@ -30,7 +30,7 @@ final class ConfigOverrideTests: XCTestCase {
     let result = try runAssumption("CONSTANT F(_)\nASSUME F(9) = 2", "F(1) = 2")
     XCTAssertEqual(result.status, .assumptionViolation)
     XCTAssertEqual(
-      result.failure?.message,
+      result.violation?.message,
       "Attempted to apply operator:\n{ <1, 2>}\nto arguments (9), which is undefined.")
   }
 

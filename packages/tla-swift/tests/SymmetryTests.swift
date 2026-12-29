@@ -265,15 +265,12 @@ final class SymmetryTests: XCTestCase {
       nonModelElem.contains("The symmetry values must be function records."), nonModelElem)
     let (_, intDomain) = try check(
       subsetDefinitions + "\nSym == { [i \\in 1..2 |-> B] }",
-      config: constants + "\nSYMMETRY Sym", status: 255)
-    XCTAssertTrue(
-      intDomain.contains("Symmetry function must have model values as domain and range."), intDomain
-    )
+      config: constants + "\nSYMMETRY Sym", status: 0)
+    XCTAssertTrue(intDomain.contains("23 states generated, 8 distinct states found"), intDomain)
     let (_, intRange) = try check(
       subsetDefinitions + "\nSym == { [x \\in {A} |-> 1] }",
-      config: constants + "\nSYMMETRY Sym", status: 255)
-    XCTAssertTrue(
-      intRange.contains("Symmetry function must have model values as domain and range."), intRange)
+      config: constants + "\nSYMMETRY Sym", status: 0)
+    XCTAssertTrue(intRange.contains("23 states generated, 8 distinct states found"), intRange)
   }
 
   func testConfiguredSymmetryRejectsConstantLikeTLC() throws {

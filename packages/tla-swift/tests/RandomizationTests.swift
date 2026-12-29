@@ -8,7 +8,8 @@ final class RandomizationTests: XCTestCase {
 
   private func integerElements(_ value: Value) -> [Int] {
     guard case .object(let object) = value, object.kind == .set else { return [] }
-    return object.asSet.elements.compactMap {
+    let items = object.asSet.writtenElements ?? object.asSet.elements
+    return items.compactMap {
       if case .number(let number) = $0 { return number }
       return nil
     }

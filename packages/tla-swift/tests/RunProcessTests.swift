@@ -67,7 +67,8 @@ final class RunProcessTests: XCTestCase {
       _ = try await task.value
       XCTFail("Expected abort")
     } catch {
-      XCTAssertTrue(String(describing: error).contains("aborted"), "\(error)")
+      let message = (error as? TlaProverError).map { try? $0.message } ?? nil
+      XCTAssertTrue((message ?? String(describing: error)).contains("aborted"), "\(error)")
     }
   }
 

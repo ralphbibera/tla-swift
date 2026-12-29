@@ -77,5 +77,8 @@ final class CascadeTests: XCTestCase {
 }
 
 private func signalDescription(_ error: Error) -> String {
-  String(describing: error)
+  if let prover = error as? TlaProverError {
+    return (try? prover.message) ?? String(describing: error)
+  }
+  return String(describing: error)
 }

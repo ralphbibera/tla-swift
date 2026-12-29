@@ -207,11 +207,12 @@ final class SwiftAsyncTests: XCTestCase {
 
   func testAwaitedLetsIntersectedInSwitch() throws {
     let allCasesAwaitSource = """
+      enum Choice { case zero, one }
       func work() async -> Int { return 1 }
-      func go(x: Int) async -> Int {
+      func go(x: Choice) async -> Int {
         async let a = work()
         switch x {
-        case 0:
+        case .zero:
           let _ = await a
         default:
           let _ = await a
@@ -225,11 +226,12 @@ final class SwiftAsyncTests: XCTestCase {
     XCTAssertEqual(countAsyncLetAwaitBinds(allCasesGo.body, name: "a"), 2)
 
     let partialCasesSource = """
+      enum Choice { case zero, one }
       func work() async -> Int { return 1 }
-      func go(x: Int) async -> Int {
+      func go(x: Choice) async -> Int {
         async let a = work()
         switch x {
-        case 0:
+        case .zero:
           let _ = await a
         default:
           let _ = 0
@@ -243,13 +245,14 @@ final class SwiftAsyncTests: XCTestCase {
     XCTAssertEqual(countAsyncLetAwaitBinds(partialGo.body, name: "a"), 2)
 
     let noDefaultSource = """
+      enum Choice { case zero, one }
       func work() async -> Int { return 1 }
-      func go(x: Int) async -> Int {
+      func go(x: Choice) async -> Int {
         async let a = work()
         switch x {
-        case 0:
+        case .zero:
           let _ = await a
-        case 1:
+        case .one:
           let _ = await a
         }
         return a

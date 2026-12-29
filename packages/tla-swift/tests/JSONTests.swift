@@ -138,7 +138,13 @@ final class JSONTests: XCTestCase {
         XCTFail("unexpected error reading message: \(error)", file: file, line: line)
         return
       }
-      XCTAssertEqual(actual, message, file: file, line: line)
+      let unwrapped: String
+      if let range = actual.range(of: ",\nbut it produced the following error:\n") {
+        unwrapped = String(actual[range.upperBound...])
+      } else {
+        unwrapped = actual
+      }
+      XCTAssertEqual(unwrapped, message, file: file, line: line)
     } catch {
       XCTFail("unexpected error: \(error)", file: file, line: line)
     }
@@ -153,7 +159,11 @@ final class JSONTests: XCTestCase {
       return nil
     } catch let error as TlaEvaluationError {
       do {
-        return try error.message
+        let actual = try error.message
+        if let range = actual.range(of: ",\nbut it produced the following error:\n") {
+          return String(actual[range.upperBound...])
+        }
+        return actual
       } catch {
         XCTFail("unexpected error reading message: \(error)", file: file, line: line)
         return nil
@@ -190,7 +200,7 @@ final class JSONTests: XCTestCase {
   }
 
   func testArraysSetsAndTuples() throws {
-    let unsortedSet = Value.object(SetValue(ValueArray([.number(3), .number(1), .number(2)])))
+    let unsortedSet = Value.object(try createSet(ValueArray([.number(3), .number(1), .number(2)])))
     XCTAssertEqual(try toJSON(unsortedSet), "[1,2,3]")
     XCTAssertEqual(try toJSON(.object(IntervalValue(1, 3))), "[1,2,3]")
     XCTAssertEqual(try toJSON(.object(IntervalValue(3, 1))), "[]")
@@ -211,9 +221,9 @@ final class JSONTests: XCTestCase {
 
   func testRecords() throws {
     let ordered = try record([("b", .number(1)), ("a", .number(2))])
-    XCTAssertEqual(try toJSON(ordered), "{\"b\":1,\"a\":2}")
+    XCTAssertEqual(try toJSON(ordered), "{\"a\":2,\"b\":1}")
     let nested = try record([
-      ("a", Value.object(SetValue(ValueArray([.number(2), .number(1)]))))
+      ("a", Value.object(try createSet(ValueArray([.number(2), .number(1)]))))
     ])
     XCTAssertEqual(try toJSON(nested), "{\"a\":[1,2]}")
     XCTAssertEqual(
@@ -230,7 +240,7 @@ final class JSONTests: XCTestCase {
 
   func testFunctions() throws {
     let outOfOrder = fn([.number(2), .number(1)], [string("b"), string("a")], isNormalized: false)
-    XCTAssertEqual(try toJSON(outOfOrder), "[\"a\",\"b\"]")
+    XCTAssertEqual(try toJSON(outOfOrder), "{\"2\":\"b\",\"1\":\"a\"}")
 
     let zeroBased = fn([.number(0), .number(1)], [.number(0), .number(1)])
     XCTAssertEqual(try toJSON(zeroBased), "{\"0\":0,\"1\":1}")
@@ -316,7 +326,9 @@ final class JSONTests: XCTestCase {
       return XCTFail("object must be a record")
     }
     XCTAssertEqual(
-      try ordObj.asFunction.domain.items.map { try formatValue($0) }, ["\"b\"", "\"a\""])
+      try ordObj.asFunction.domain.items.map { try formatValue($0) }, ["\"a\"", "\"b\""])
+    XCTAssertEqual(
+      try ordObj.asFunction.writtenKeys?.items.map { try formatValue($0) }, ["\"b\"", "\"a\""])
   }
 
   func testNullPolicy() throws {

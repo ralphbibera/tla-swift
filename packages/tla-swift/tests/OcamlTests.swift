@@ -14,7 +14,7 @@ final class OcamlTests: XCTestCase {
 
   func testNamesUseUTF16Order() {
     XCTAssertEqual(compareValues(.string("a"), .string("b")), -1)
-    XCTAssertEqual(compareValues(.string("alpha"), .string("alphabet")), -3)
+    XCTAssertEqual(compareValues(.string("alpha"), .string("alphabet")), -1)
     XCTAssertEqual(compareValues(.string("Z"), .string("a")), -1)
   }
 

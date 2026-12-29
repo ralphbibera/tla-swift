@@ -97,7 +97,9 @@ final class GzipTests: XCTestCase {
       _ = try deserialize.evaluate(ValueArray([.string(TlaString.get("x")), .boolean(true)]), nil)
       XCTFail("expected TlaEvaluationError")
     } catch let error as TlaEvaluationError {
-      XCTAssertEqual(try error.message, "Not in GZIP format")
+      let message = try error.message
+      XCTAssertTrue(message.contains("tlc2.overrides.IOUtils.ioDeserialize"), message)
+      XCTAssertTrue(message.hasSuffix("\nNot in GZIP format"), message)
     }
     let compressed = try nodeZlib.gzipSync(Array("some compressed data".utf8))
     store["x"] = Array(compressed.dropLast())

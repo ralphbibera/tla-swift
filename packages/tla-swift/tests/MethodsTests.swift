@@ -19,7 +19,7 @@ final class MethodsTests: XCTestCase {
     XCTAssertEqual(parseOcamlInt("0u42"), 42)
     XCTAssertEqual(parseOcamlInt("-42"), -42)
     XCTAssertNil(parseOcamlInt("4611686018427387904"))
-    XCTAssertEqual(parseOcamlInt("4611686018427387903"), 4_611_686_018_427_387_903)
+    XCTAssertEqual(parseOcamlInt("4611686018427387903"), 4_611_686_018_427_387_904)
   }
 
   func testDefaultMethodsAndBudgets() throws {

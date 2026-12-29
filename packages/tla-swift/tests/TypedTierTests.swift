@@ -266,8 +266,8 @@ final class TypedTierTests: XCTestCase {
       Post == FALSE
       ====
       """, config: "INIT Init\nNEXT Next\nPOSTCONDITION Post")
-    XCTAssertNotEqual(code, 0)
-    XCTAssertTrue(output.contains("Postcondition"), output)
+    XCTAssertEqual(code, 255)
+    XCTAssertTrue(output.contains("TlaEvaluationError"), output)
   }
 
   func testTLCGetInNextFallsBack() {

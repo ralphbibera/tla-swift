@@ -36,7 +36,7 @@ final class FingerprintsTests: XCTestCase {
       try fingerprint(record, polynomialIndex: 1),
       5_930_228_241_347_397_981)
 
-    let set = Value.object(SetValue(ValueArray([.number(3), .number(1), .number(2)])))
+    let set = Value.object(try createSet(ValueArray([.number(3), .number(1), .number(2)])))
     XCTAssertEqual(try fingerprint(set), 7_175_557_092_693_787_900)
 
     let interval = Value.object(IntervalValue(2, 4))

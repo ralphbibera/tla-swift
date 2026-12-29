@@ -127,10 +127,10 @@ final class BagsTests: XCTestCase {
   func testBagUnionAddsCountsAndDeduplicatesTheSet() throws {
     let one = bag([(1, 2)])
     let two = bag([(1, 3), (2, 4)])
-    let sumSet = set([one, two], isNormalized: false)
+    let sumSet = Value.object(try createSet(ValueArray([one, two])))
     try assertValue(try apply("BagUnion", [sumSet]), bag([(1, 5), (2, 4)]))
 
-    let duplicateSet = set([one, one], isNormalized: false)
+    let duplicateSet = Value.object(try createSet(ValueArray([one, one])))
     try assertValue(try apply("BagUnion", [duplicateSet]), one)
 
     let singleNonBag = set([.number(1)])
@@ -142,7 +142,8 @@ final class BagsTests: XCTestCase {
     let sortedSet = set([.number(1), .number(2), .number(3)])
     try assertValue(try apply("BagToSet", [unsorted]), sortedSet)
 
-    let repeatedSet = set([.number(3), .number(1), .number(2), .number(2)], isNormalized: false)
+    let repeatedSet = Value.object(
+      try createSet(ValueArray([.number(3), .number(1), .number(2), .number(2)])))
     try assertValue(try apply("SetToBag", [repeatedSet]), bag([(1, 1), (2, 1), (3, 1)]))
 
     let tuple: Value = .object(createTuple(ValueArray([.number(7), .number(8)])))
@@ -245,14 +246,15 @@ final class BagsTests: XCTestCase {
       caught(
         try apply("BagOfAll", [constantOperator(.boolean(true)), .number(1)])) ?? ""
     XCTAssertTrue(
-      bagOfAllSecondError.contains("The second argument of BagOfAll should be a bag"),
+      bagOfAllSecondError.contains(
+        "The second argument of BagOfAll should be a function with a finite domain"),
       bagOfAllSecondError)
 
     let bagOfAllFirstError =
       caught(
         try apply("BagOfAll", [.number(1), positive])) ?? ""
     XCTAssertTrue(
-      bagOfAllFirstError.contains("The first argument of BagOfAll should be an"), bagOfAllFirstError
+      bagOfAllFirstError.contains("BagOfAll expects an operator as argument 1"), bagOfAllFirstError
     )
   }
 
@@ -324,7 +326,9 @@ final class BagsTests: XCTestCase {
         print: { _ in },
         files: FileSystem()))
     for name in names {
-      XCTAssertNotNil(withBags.environment.builtins.get(name), "Missing builtin \(name)")
+      XCTAssertNotNil(
+        withBags.environment.builtins.get(getRootKey(name, withBags.environment)),
+        "Missing builtin \(name)")
     }
     let withoutBags = try createEnvironment(
       try parseConfig(""),
@@ -332,6 +336,7 @@ final class BagsTests: XCTestCase {
         source: .text("---- MODULE Other ----\nBagIn(a, b) == a = b\n===="),
         print: { _ in },
         files: FileSystem()))
-    XCTAssertNil(withoutBags.environment.builtins.get("BagIn"))
+    XCTAssertNil(
+      withoutBags.environment.builtins.get(getRootKey("BagIn", withoutBags.environment)))
   }
 }

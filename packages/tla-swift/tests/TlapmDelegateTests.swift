@@ -12,8 +12,9 @@ final class TlapmDelegateTests: XCTestCase {
         TlapmRequest(obligations: [], modules: OrderedMap(), rootName: "M"))
     ) { error in
       XCTAssertTrue(error is TlaMissingBackendError)
-      XCTAssertTrue("\(error)".contains("tlapm is not installed"))
-      XCTAssertTrue("\(error)".contains(tlapsWebsite))
+      let message = (error as? TlaError).map { try? $0.message } ?? nil
+      XCTAssertTrue((message ?? "\(error)").contains("tlapm is not installed"), message ?? "")
+      XCTAssertTrue((message ?? "\(error)").contains(tlapsWebsite), message ?? "")
     }
   }
 }

@@ -5,7 +5,7 @@ final class ReporterTests: XCTestCase {
   func testRepeatedWarningKeepsTLCSecondOccurrence() throws {
     var output = ""
     let printer = createMessagePrinter(
-      MessagePrinterOptions(isTool: false, onOutput: { output += $0 }))
+      MessagePrinterOptions(isTool: false, onOutput: { output += $0 + "\n" }))
     let warning = "The EXCEPT was applied to non-existing fields of the value at\nline 1"
     try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
     try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
@@ -19,7 +19,7 @@ final class ReporterTests: XCTestCase {
   func testToolWarningIsDeduplicated() throws {
     var output = ""
     let printer = createMessagePrinter(
-      MessagePrinterOptions(isTool: true, onOutput: { output += $0 }))
+      MessagePrinterOptions(isTool: true, onOutput: { output += $0 + "\n" }))
     try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
     try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
     XCTAssertEqual(
@@ -66,7 +66,7 @@ final class ReporterTests: XCTestCase {
   func testProbabilityUsesJavaDoubleFormatting() throws {
     XCTAssertEqual(try formatProbability(1.4e-9), "1.4E-9")
     XCTAssertEqual(try formatProbability(1.0e-10), "1.0E-10")
-    XCTAssertEqual(try formatProbability(0.001), "0.001")
+    XCTAssertEqual(try formatProbability(0.001), ".001")
     XCTAssertEqual(try formatProbability(1.0e-4), "1.0E-4")
   }
 

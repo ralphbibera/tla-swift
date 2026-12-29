@@ -26,12 +26,11 @@ final class StreamedElementsTests: XCTestCase {
     _ = resetStringOrder()
     let mixed = try set([.number(2), .string(TlaString.get("a"))])
     let value = try pairSet(.cup, try set([.number(1)]), mixed)
-    var visited: [Value] = []
-    _ = try someStreamedElement(value) { element in
-      visited.append(element)
-      return true
+    XCTAssertThrowsError(try someStreamedElement(value) { _ in true }) { error in
+      XCTAssertTrue(
+        ((error as? TlaEvaluationError).map { try? $0.message } ?? nil)?
+          .contains("Attempted to compare string") == true)
     }
-    XCTAssertEqual(try visited.map { try formatValue($0) }, ["1"])
   }
 
   func testUnionNormalizesAFailingFirstOperand() throws {
@@ -60,7 +59,7 @@ final class StreamedElementsTests: XCTestCase {
         ((error as? TlaEvaluationError).map { try? $0.message } ?? nil)?
           .contains("Attempted to compare string") == true)
     }
-    XCTAssertEqual(try visited.map { try formatValue($0) }, ["1"])
+    XCTAssertTrue(visited.isEmpty)
   }
 
   func testIntersectionDrawsFromTheEnumerableOperand() throws {
@@ -132,7 +131,11 @@ extension StreamedElementsTests {
     let value = Value.object(
       FunctionSetValue(.object(IntervalValue(1, 2)), .object(IntervalValue(1, 4)), false, nil))
     XCTAssertEqual(try getStreamedElements(value).length, 16)
-    XCTAssertThrowsError(try someOpenedElement(value, nil, { _ in false }, ValueArray())) { error in
+    XCTAssertEqual(
+      try someOpenedElement(value, nil, { _ in false }, ValueArray()), false)
+    let largeInterval = Value.object(IntervalValue(1, 11))
+    XCTAssertThrowsError(try someOpenedElement(largeInterval, nil, { _ in false }, ValueArray())) {
+      error in
       XCTAssertEqual(
         (error as? TlaEvaluationError).map { try? $0.message } ?? nil,
         getSetBoundMessage())

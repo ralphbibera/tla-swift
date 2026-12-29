@@ -104,8 +104,9 @@ final class ValueStreamTests: XCTestCase {
     }
     ops.setBytes("seven", try bytes("01 00000007"))
     XCTAssertThrowsError(try ops.deserialize("seven", true)) { error in
-      XCTAssertEqual(
-        (error as? TlaEvaluationError).map { try? $0.message } ?? nil, "Not in GZIP format")
+      let message = (error as? TlaEvaluationError).map { try? $0.message } ?? nil
+      XCTAssertTrue(message?.contains("tlc2.overrides.IOUtils.ioDeserialize") == true, message ?? "")
+      XCTAssertTrue(message?.hasSuffix("\nNot in GZIP format") == true, message ?? "")
     }
     let gz = try zlib.gzipSync(try bytes("01 00000007"))
     ops.setBytes("trailing", gz + [1, 2, 3])

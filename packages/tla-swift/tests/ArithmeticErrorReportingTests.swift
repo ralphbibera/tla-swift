@@ -267,7 +267,7 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       trueFactor.contains("Attempted to compute the number of elements in the boolean TRUE."),
       trueFactor)
     let emptyFirst = check(extends, #"ASSUME PrintT({} \X 5)"#, config: "", status: 0)
-    XCTAssertTrue(emptyFirst.hasPrefix("{}"), emptyFirst)
+    XCTAssertTrue(emptyFirst.contains("\n{}\n"), emptyFirst)
     let mixed = check(extends, #"ASSUME PrintT(Nat \X {1, "a"})"#, config: "", status: 10)
     XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:\n1"), mixed)
     let bag = check(extends, "ASSUME PrintT(SetToBag({1}) \\X FALSE)", config: "", status: 10)
@@ -284,10 +284,10 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       overflowFactor)
     let largeUnexpanded = check(
       extends, "ASSUME PrintT((1..2000) \\X <<1, 2>>)", config: "", status: 0)
-    XCTAssertTrue(largeUnexpanded.hasPrefix("(1..2000 \\X <<1, 2>>)"), largeUnexpanded)
+    XCTAssertTrue(largeUnexpanded.contains("\n(1..2000 \\X <<1, 2>>)\n"), largeUnexpanded)
     let emptyThenNested = check(
       extends, "ASSUME PrintT({} \\X [a: 2, b: {}])", config: "", status: 0)
-    XCTAssertTrue(emptyThenNested.hasPrefix("{}"), emptyThenNested)
+    XCTAssertTrue(emptyThenNested.contains("\n{}\n"), emptyThenNested)
     let mixedSubset = check(
       extends, #"ASSUME PrintT({} \X SUBSET {1, "a"})"#, config: "", status: 10)
     XCTAssertTrue(
@@ -298,13 +298,13 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       mixedSeq.contains("Attempted to compare string \"a\" with non-string:\n1"), mixedSeq)
     let emptyDiffRecord = check(
       extends, #"ASSUME PrintT(ToString([n1: {}, n2: Nat \ {0}]))"#, config: "", status: 0)
-    XCTAssertTrue(emptyDiffRecord.hasPrefix("\"{}\""), emptyDiffRecord)
+    XCTAssertTrue(emptyDiffRecord.contains("\n\"{}\"\n"), emptyDiffRecord)
   }
 
   func testRecordSetFormattingMatchesReferenceValidationOrder() {
     let extends = "Integers, Sequences, FiniteSets, Bags, TLC"
     let emptyFirst = check(extends, "ASSUME PrintT([a: {}, b: 5])", config: "", status: 0)
-    XCTAssertTrue(emptyFirst.hasPrefix("{}"), emptyFirst)
+    XCTAssertTrue(emptyFirst.contains("\n{}\n"), emptyFirst)
     let scalarFirst = check(extends, "ASSUME PrintT([a: 5, b: {}])", config: "", status: 10)
     XCTAssertTrue(
       scalarFirst.contains("Attempted to compute the number of elements in the integer 5."),
