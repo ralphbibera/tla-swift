@@ -1,9 +1,33 @@
 /// tla-ts src/obligations/levels.ts
 
-nonisolated(unsafe) private var flatInfoStack: [LevelInfo?] = []
-nonisolated(unsafe) private var flatFreshNameStack: [String?] = []
-nonisolated(unsafe) private var flatCoalesceStack: [Int] = []
-nonisolated(unsafe) private var flatDefnStack: [Defn?] = []
+private final class FlatLevelState {
+  var infos: [LevelInfo?] = []
+  var freshNames: [String?] = []
+  var coalesce: [Int] = []
+  var defns: [Defn?] = []
+}
+
+private let flatLevelStateKey = ThreadLocalObject { FlatLevelState() }
+
+private var flatInfoStack: [LevelInfo?] {
+  get { flatLevelStateKey.get().infos }
+  _modify { yield &flatLevelStateKey.get().infos }
+}
+
+private var flatFreshNameStack: [String?] {
+  get { flatLevelStateKey.get().freshNames }
+  _modify { yield &flatLevelStateKey.get().freshNames }
+}
+
+private var flatCoalesceStack: [Int] {
+  get { flatLevelStateKey.get().coalesce }
+  _modify { yield &flatLevelStateKey.get().coalesce }
+}
+
+private var flatDefnStack: [Defn?] {
+  get { flatLevelStateKey.get().defns }
+  _modify { yield &flatLevelStateKey.get().defns }
+}
 
 private func restoreFlatLevels(_ target: Int) {
   if flatInfoStack.count > target {

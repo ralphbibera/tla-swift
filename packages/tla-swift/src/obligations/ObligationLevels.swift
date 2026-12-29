@@ -49,10 +49,20 @@ let levelNumbers: [ProofLevel: Int] = [
   .constant: 0, .state: 1, .action: 2, .temporal: 3, .unknown: 0,
 ]
 
-nonisolated(unsafe) var levelScanFlags = 0
+private final class ObligationLevelState {
+  var scanFlags = 0
+  var localLevelStack: [Int] = []
+}
+
+private let obligationLevelStateKey = ThreadLocalObject { ObligationLevelState() }
+
+var levelScanFlags: Int {
+  get { obligationLevelStateKey.get().scanFlags }
+  set { obligationLevelStateKey.get().scanFlags = newValue }
+}
 
 func resetLevelScanFlags() {
-  levelScanFlags = 0
+  obligationLevelStateKey.get().scanFlags = 0
 }
 
 private func getHypLevel(_ scope: ProofScope) throws -> LevelInfo {
@@ -101,7 +111,10 @@ nonisolated(unsafe) private let anonFreshByLevel: [Hyp] = [
   getFresh("", .temporal),
 ]
 
-nonisolated(unsafe) private var localLevelStack: [Int] = []
+private var localLevelStack: [Int] {
+  get { obligationLevelStateKey.get().localLevelStack }
+  _modify { yield &obligationLevelStateKey.get().localLevelStack }
+}
 
 private func flushLocalLevels(_ scope: ProofScope?, _ baseDepth: Int) -> ProofScope? {
   var current = scope

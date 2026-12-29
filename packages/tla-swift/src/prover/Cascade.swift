@@ -8,7 +8,8 @@ enum SlotUse {
   case spare
 }
 
-final class CascadeSlots {
+// Mutable free count and waiter queues are guarded by lock.
+final class CascadeSlots: @unchecked Sendable {
   private let lock = NSLock()
   private var free: Int
   private var waitingObligation: [CheckedContinuation<Void, Never>] = []
@@ -109,14 +110,14 @@ final class CascadeSignal: @unchecked Sendable {
   }
 }
 
-struct CascadeOptions<Step: Hashable, Value> {
+struct CascadeOptions<Step: Hashable & Sendable, Value: Sendable> {
   let slots: CascadeSlots
   let steps: [Step]
   let shouldStart: (Step) -> Bool
   let start: (Step, CascadeSignal) async throws -> Value
 }
 
-private final class StartedStep<Value> {
+private final class StartedStep<Value: Sendable> {
   let result: Task<Value, Error>
   var isHoldingSlot: Bool
 
@@ -126,7 +127,7 @@ private final class StartedStep<Value> {
   }
 }
 
-final class Cascade<Step: Hashable, Value> {
+final class Cascade<Step: Hashable & Sendable, Value: Sendable> {
   private let options: CascadeOptions<Step, Value>
   private let signal = CascadeSignal()
   private let lock = NSLock()
@@ -174,6 +175,12 @@ final class Cascade<Step: Hashable, Value> {
     if shouldRelease { options.slots.release() }
   }
 
+  private func isStepStarted(_ step: Step) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return started[step] != nil
+  }
+
   private func startSpares() async {
     for step in options.steps.dropFirst() {
       await options.slots.take(.spare)
@@ -181,10 +188,7 @@ final class Cascade<Step: Hashable, Value> {
         options.slots.release()
         return
       }
-      lock.lock()
-      let isStarted = started[step] != nil
-      lock.unlock()
-      if isStarted || !options.shouldStart(step) {
+      if isStepStarted(step) || !options.shouldStart(step) {
         options.slots.release()
       } else {
         let spare = start(step, isHoldingSlot: true)
@@ -208,7 +212,7 @@ final class Cascade<Step: Hashable, Value> {
   }
 }
 
-func openCascade<Step: Hashable, Value>(
+func openCascade<Step: Hashable & Sendable, Value: Sendable>(
   _ options: CascadeOptions<Step, Value>
 ) -> Cascade<Step, Value> {
   Cascade(options)

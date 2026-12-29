@@ -328,7 +328,25 @@ private enum CompiledPart {
   case sizedArgument(size: Int)
 }
 
-nonisolated(unsafe) private var compiledPatterns: [String: [CompiledPart]] = [:]
+// Guarded by lock for concurrent formatting across prover tasks.
+private final class CompiledPatternCache: @unchecked Sendable {
+  private let lock = NSLock()
+  private var entries: [String: [CompiledPart]] = [:]
+
+  func get(_ pattern: String) -> [CompiledPart]? {
+    lock.lock()
+    defer { lock.unlock() }
+    return entries[pattern]
+  }
+
+  func set(_ pattern: String, _ parts: [CompiledPart]) {
+    lock.lock()
+    defer { lock.unlock() }
+    if entries.count < 512 { entries[pattern] = parts }
+  }
+}
+
+private let compiledPatterns = CompiledPatternCache()
 
 private func compilePattern(_ pattern: String) -> [CompiledPart] {
   let units = Array(pattern.utf8)
@@ -406,11 +424,11 @@ private func compilePattern(_ pattern: String) -> [CompiledPart] {
 
 func format(_ pattern: String, _ args: any FormatArgument...) -> Doc {
   let parts: [CompiledPart]
-  if let cached = compiledPatterns[pattern] {
+  if let cached = compiledPatterns.get(pattern) {
     parts = cached
   } else {
     let compiled = compilePattern(pattern)
-    if compiledPatterns.count < 512 { compiledPatterns[pattern] = compiled }
+    compiledPatterns.set(pattern, compiled)
     parts = compiled
   }
   if args.isEmpty {

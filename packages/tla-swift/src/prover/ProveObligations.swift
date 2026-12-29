@@ -22,17 +22,18 @@ private func getLaunch(
       : (solvers["z3"] ?? .missing(MissingSolver(solver: "z3", executable: "z3", searchPath: ""))))
 }
 
-private struct MethodFailure {
+private struct MethodFailure: Sendable {
   let reason: String
   let isDecided: Bool
 }
 
-private struct Attempted {
+private struct Attempted: Sendable {
   let attempt: ProofAttempt
   let failure: MethodFailure?
 }
 
-private final class LazyShipped {
+// Lazy value is computed and cached under lock.
+private final class LazyShipped: @unchecked Sendable {
   private let lock = NSLock()
   private let compute: () throws -> Sequent
   private var value: Sequent?
@@ -51,7 +52,8 @@ private final class LazyShipped {
   }
 }
 
-private final class ProofRun {
+// Mutable tracking dictionaries and results table access are guarded by lock; encoding uses encodeLock.
+private final class ProofRun: @unchecked Sendable {
   private let lock = NSLock()
   private let encodeLock = NSLock()
   private var running: [Int: Task<Void, Never>] = [:]
@@ -105,11 +107,15 @@ private final class ProofRun {
     return running[index] != nil
   }
 
+  private func snapshotRunning() -> [Task<Void, Never>] {
+    lock.lock()
+    defer { lock.unlock() }
+    return Array(running.values)
+  }
+
   func waitAllRunning() async {
     while true {
-      lock.lock()
-      let pending = Array(running.values)
-      lock.unlock()
+      let pending = snapshotRunning()
       if pending.isEmpty { return }
       for task in pending { await task.value }
     }
@@ -128,7 +134,7 @@ private final class ProofRun {
   }
 }
 
-private struct CascadeMethod: Hashable {
+private struct CascadeMethod: Hashable, Sendable {
   let method: Method
 
   static func == (left: CascadeMethod, right: CascadeMethod) -> Bool {
@@ -429,7 +435,8 @@ private func getErrorReport(
   throw error
 }
 
-private final class WarningBox {
+// Mutable items array is guarded by lock.
+private final class WarningBox: @unchecked Sendable {
   private let lock = NSLock()
   private var items: [ObligationWarning] = []
 

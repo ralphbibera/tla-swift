@@ -228,12 +228,19 @@ enum ExprCore {
 
 /// tla-ts compares expressions with ===, so an expression is a class.
 final class Expr {
-  let core: ExprCore
+  var core: ExprCore
   let props: ExprProps
 
   init(_ core: ExprCore, _ props: ExprProps = ExprProps()) {
     self.core = core
     self.props = props
+  }
+
+  deinit {
+    guard hasExprChildren(core) else { return }
+    let old = core
+    core = .at(isExcept: false)
+    drainObligationAst(exprCore: old)
   }
 
   var location: Locus? { props.location }
@@ -265,12 +272,19 @@ enum DefnCore {
 }
 
 final class Defn {
-  let core: DefnCore
+  var core: DefnCore
   let location: Locus?
 
   init(_ core: DefnCore, _ location: Locus? = nil) {
     self.core = core
     self.location = location
+  }
+
+  deinit {
+    guard hasDefnChildren(core) else { return }
+    let old = core
+    core = .recursive(name: "", shape: 0)
+    drainObligationAst(defnCore: old)
   }
 
   var name: String {
@@ -331,7 +345,7 @@ enum HypCore {
 }
 
 final class Hyp {
-  let core: HypCore
+  var core: HypCore
   let location: Locus?
 
   init(_ core: HypCore, _ location: Locus? = nil) {
@@ -339,16 +353,199 @@ final class Hyp {
     self.location = location
   }
 
+  deinit {
+    guard hasHypChildren(core) else { return }
+    let old = core
+    core = .flex(name: "")
+    drainObligationAst(hypCore: old)
+  }
+
   func with(_ core: HypCore) -> Hyp { Hyp(core, location) }
 }
 
 final class Sequent {
-  let context: [Hyp]
-  let active: Expr
+  var context: [Hyp]
+  var active: Expr
 
   init(context: [Hyp], active: Expr) {
     self.context = context
     self.active = active
+  }
+
+  deinit {
+    let oldContext = context
+    let oldActive = active
+    context = []
+    active = Expr(.at(isExcept: false))
+    if !oldContext.isEmpty || hasExprChildren(oldActive.core) {
+      drainObligationAst(expr: oldActive, context: oldContext)
+    }
+  }
+}
+
+private func hasExprChildren(_ core: ExprCore) -> Bool {
+  switch core {
+  case .ix, .opaque, .internal, .string, .num, .at:
+    return false
+  default:
+    return true
+  }
+}
+
+private func hasDefnChildren(_ core: DefnCore) -> Bool {
+  switch core {
+  case .recursive:
+    return false
+  default:
+    return true
+  }
+}
+
+private func hasHypChildren(_ core: HypCore) -> Bool {
+  switch core {
+  case .flex:
+    return false
+  case .fresh(let fresh):
+    return fresh.domain != nil
+  case .defn, .fact:
+    return true
+  }
+}
+
+private func appendBoundChildren(_ bounds: [ProofBound], _ exprs: inout [Expr]) {
+  for bound in bounds {
+    if case .domain(let domain) = bound.domain { exprs.append(domain) }
+  }
+}
+
+private func appendExprChildren(
+  _ core: ExprCore, _ exprs: inout [Expr], _ defns: inout [Defn], _ sequents: inout [Sequent]
+) {
+  switch core {
+  case .ix, .opaque, .internal, .string, .num, .at:
+    break
+  case .lambda(_, let body), .with(let body, _), .tquant(_, _, let body), .dot(let body, _),
+    .parens(let body, _):
+    exprs.append(body)
+  case .sequent(let sequent):
+    sequents.append(sequent)
+  case .bang(let inner, let selectors):
+    exprs.append(inner)
+    for selector in selectors {
+      switch selector {
+      case .instance(let args), .label(_, let args):
+        exprs.append(contentsOf: args)
+      case .down, .number, .left, .right, .at:
+        break
+      }
+    }
+  case .apply(let op, let args), .fcnApp(let op, let args):
+    exprs.append(op)
+    exprs.append(contentsOf: args)
+  case .ifThenElse(let cond, let cons, let alt):
+    exprs.append(cond)
+    exprs.append(cons)
+    exprs.append(alt)
+  case .list(_, let items), .setEnum(let items), .product(let items), .tuple(let items):
+    exprs.append(contentsOf: items)
+  case .letIn(let definitions, let body):
+    defns.append(contentsOf: definitions)
+    exprs.append(body)
+  case .quant(_, let bounds, let body), .fcn(let bounds, let body):
+    appendBoundChildren(bounds, &exprs)
+    exprs.append(body)
+  case .choose(_, let domain, let body):
+    if let domain { exprs.append(domain) }
+    exprs.append(body)
+  case .setSt(_, let domain, let body), .arrow(let domain, let body),
+    .sub(_, let domain, let body), .tsub(_, let domain, let body),
+    .fair(_, let domain, let body):
+    exprs.append(domain)
+    exprs.append(body)
+  case .setOf(let element, let bounds):
+    exprs.append(element)
+    appendBoundChildren(bounds, &exprs)
+  case .rect(let fields), .record(let fields):
+    for field in fields { exprs.append(field.value) }
+  case .except(let fn, let specs):
+    exprs.append(fn)
+    for spec in specs {
+      for point in spec.trail {
+        if case .apply(let index) = point { exprs.append(index) }
+      }
+      exprs.append(spec.value)
+    }
+  case .caseOf(let arms, let other):
+    for arm in arms {
+      exprs.append(arm.condition)
+      exprs.append(arm.body)
+    }
+    if let other { exprs.append(other) }
+  }
+}
+
+private func appendDefnChildren(_ core: DefnCore, _ exprs: inout [Expr]) {
+  switch core {
+  case .recursive:
+    break
+  case .operator(_, let body, _), .bpragma(_, let body, _):
+    exprs.append(body)
+  case .instance(_, let instance):
+    for sub in instance.substitutions { exprs.append(sub.expression) }
+  }
+}
+
+private func appendHypChildren(_ core: HypCore, _ exprs: inout [Expr], _ defns: inout [Defn]) {
+  switch core {
+  case .flex:
+    break
+  case .fresh(let fresh):
+    if let domain = fresh.domain { exprs.append(domain) }
+  case .defn(let defn):
+    defns.append(defn.definition)
+  case .fact(let fact):
+    exprs.append(fact.expression)
+  }
+}
+
+private func drainObligationAst(
+  exprCore: ExprCore? = nil, defnCore: DefnCore? = nil, hypCore: HypCore? = nil,
+  expr: Expr? = nil, context: [Hyp]? = nil
+) {
+  var exprs: [Expr] = []
+  var defns: [Defn] = []
+  var hyps: [Hyp] = []
+  var sequents: [Sequent] = []
+  if let exprCore { appendExprChildren(exprCore, &exprs, &defns, &sequents) }
+  if let defnCore { appendDefnChildren(defnCore, &exprs) }
+  if let hypCore { appendHypChildren(hypCore, &exprs, &defns) }
+  if let expr { exprs.append(expr) }
+  if let context { hyps.append(contentsOf: context) }
+  while !exprs.isEmpty || !defns.isEmpty || !hyps.isEmpty || !sequents.isEmpty {
+    if var current = exprs.popLast() {
+      guard isKnownUniquelyReferenced(&current) else { continue }
+      let old = current.core
+      current.core = .at(isExcept: false)
+      appendExprChildren(old, &exprs, &defns, &sequents)
+    } else if var current = defns.popLast() {
+      guard isKnownUniquelyReferenced(&current) else { continue }
+      let old = current.core
+      current.core = .recursive(name: "", shape: 0)
+      appendDefnChildren(old, &exprs)
+    } else if var current = hyps.popLast() {
+      guard isKnownUniquelyReferenced(&current) else { continue }
+      let old = current.core
+      current.core = .flex(name: "")
+      appendHypChildren(old, &exprs, &defns)
+    } else if var current = sequents.popLast() {
+      guard isKnownUniquelyReferenced(&current) else { continue }
+      let oldContext = current.context
+      let oldActive = current.active
+      current.context = []
+      current.active = Expr(.at(isExcept: false))
+      hyps.append(contentsOf: oldContext)
+      exprs.append(oldActive)
+    }
   }
 }
 

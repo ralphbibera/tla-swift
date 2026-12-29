@@ -12,6 +12,7 @@ final class PrintedObligation {
   let kind: ObligationKind
   let method: OldMethod?
   let isEnabledAxiomsSound: Bool?
+  private let lock = NSLock()
   private var cachedText: String?
   private let printing: PrinterOptions?
   private let readSequent: () throws -> Sequent
@@ -38,9 +39,16 @@ final class PrintedObligation {
 
   var text: String {
     get throws {
-      if let cachedText { return cachedText }
+      lock.lock()
+      if let cachedText {
+        lock.unlock()
+        return cachedText
+      }
+      lock.unlock()
       let formatted = "\(try formatObligation(readSequent(), printing ?? PrinterOptions()))\n"
+      lock.lock()
       cachedText = formatted
+      lock.unlock()
       return formatted
     }
   }
@@ -408,7 +416,9 @@ private func getStepLines(_ module: Mule, _ lines: LineRange) -> [Int] {
   return starts
 }
 
-private let dropped = Sequent(context: [], active: atNowhere)
+private func makeDroppedSequent() -> Sequent {
+  Sequent(context: [], active: atNowhere)
+}
 
 private func isUnstated(_ sequent: Sequent, _ kind: ObligationKind) throws -> Bool {
   if case .support = kind { return try !isStated(sequent) }
@@ -499,7 +509,7 @@ func getObligations(
       lines,
       { sequent, kind in
         if sliceReader == nil { return sequent }
-        return try isUnstated(sequent, kind) ? dropped : nil
+        return try isUnstated(sequent, kind) ? makeDroppedSequent() : nil
       },
       options.onWarning ?? { _ in }
     )

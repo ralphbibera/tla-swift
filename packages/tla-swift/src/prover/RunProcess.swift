@@ -61,7 +61,8 @@ func quoteShellArgument(_ argument: String) -> String {
   return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-final class StreamReader {
+// Mutable state is guarded by lock; handle and callbacks are set once in init.
+final class StreamReader: @unchecked Sendable {
   private let handle: FileHandle
   private let onOverflow: () -> Void
   private let onChunk: ((Data) -> Void)?
@@ -215,7 +216,8 @@ enum ProcessStdin {
   case handle(FileHandle)
 }
 
-final class RunningProcess {
+// Mutable state is guarded by lock; process and pipes are immutable after init.
+final class RunningProcess: @unchecked Sendable {
   let process: Process
   let stdin: FileHandle?
   let stdout: FileHandle
@@ -433,7 +435,8 @@ func getExitFailure(_ child: RunningProcess) -> String? {
     ? nil : "exited with code \(child.process.terminationStatus)"
 }
 
-final class ProcessGroup {
+// Mutable children array is guarded by lock.
+final class ProcessGroup: @unchecked Sendable {
   private let lock = NSLock()
   private var children: [RunningProcess] = []
 
@@ -456,46 +459,46 @@ struct Supervision {
   let timeUsedMs: Double
 }
 
-private final class SupervisionState {
+// Mutable flags are guarded by lock.
+private final class SupervisionState: @unchecked Sendable {
   let lock = NSLock()
   var isTimedOut = false
   var isOverflowing = false
   var isDone = false
+
+  func withStateLock<Result>(_ body: () -> Result) -> Result {
+    lock.lock()
+    defer { lock.unlock() }
+    return body()
+  }
 }
 
 func supervise(
   _ group: ProcessGroup, _ options: ProcessOptions,
-  _ work: @escaping (@escaping () -> Void) async throws -> Void
+  _ work: @escaping (@escaping @Sendable () -> Void) async throws -> Void
 ) async throws -> Supervision {
   let start = DispatchTime.now().uptimeNanoseconds
   let state = SupervisionState()
-  func stop() {
+  @Sendable func stop() {
     for child in group.snapshot() { stopChild(child) }
   }
-  func stopLate() {
-    state.lock.lock()
-    if state.isDone || !group.snapshot().contains(where: isRunning) {
-      state.lock.unlock()
-      return
+  @Sendable func stopLate() {
+    let shouldStop = state.withStateLock { () -> Bool in
+      if state.isDone || !group.snapshot().contains(where: isRunning) { return false }
+      state.isTimedOut = true
+      return true
     }
-    state.isTimedOut = true
-    state.lock.unlock()
-    stop()
+    if shouldStop { stop() }
   }
-  let stopOverflow: () -> Void = {
-    state.lock.lock()
-    state.isOverflowing = true
-    state.lock.unlock()
+  let stopOverflow: @Sendable () -> Void = {
+    state.withStateLock { state.isOverflowing = true }
     stop()
   }
   if let timeLimitMs = options.timeLimitMs, timeLimitMs <= maximumTimerMs {
     let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeLimitMs) * 1_000_000
     let thread = Thread {
       while true {
-        state.lock.lock()
-        let isDone = state.isDone
-        state.lock.unlock()
-        if isDone { return }
+        if state.withStateLock({ state.isDone }) { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if now >= deadline {
           stopLate()
@@ -515,16 +518,13 @@ func supervise(
   } catch {
     stop()
     if let observer { options.signal?.removeObserver(observer) }
-    state.lock.lock()
-    state.isDone = true
-    state.lock.unlock()
+    state.withStateLock { state.isDone = true }
     throw error
   }
-  state.lock.lock()
-  state.isDone = true
-  let isTimedOut = state.isTimedOut
-  let isOverflowing = state.isOverflowing
-  state.lock.unlock()
+  let (isTimedOut, isOverflowing) = state.withStateLock {
+    state.isDone = true
+    return (state.isTimedOut, state.isOverflowing)
+  }
   if let observer { options.signal?.removeObserver(observer) }
   let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
   return Supervision(
@@ -533,9 +533,35 @@ func supervise(
     timeUsedMs: elapsed)
 }
 
-private final class PipelineCollectors {
-  var stderrReaders: [StreamReader] = []
-  var stdoutReader: StreamReader?
+// Accessed only from the owning pipeline task sequentially; guarded by lock for Sendable safety.
+private final class PipelineCollectors: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _stderrReaders: [StreamReader] = []
+  private var _stdoutReader: StreamReader?
+
+  var stderrReaders: [StreamReader] {
+    lock.lock()
+    defer { lock.unlock() }
+    return _stderrReaders
+  }
+
+  var stdoutReader: StreamReader? {
+    lock.lock()
+    defer { lock.unlock() }
+    return _stdoutReader
+  }
+
+  func appendStderr(_ reader: StreamReader) {
+    lock.lock()
+    _stderrReaders.append(reader)
+    lock.unlock()
+  }
+
+  func setStdout(_ reader: StreamReader) {
+    lock.lock()
+    _stdoutReader = reader
+    lock.unlock()
+  }
 }
 
 func runPipeline(
@@ -558,14 +584,14 @@ func runPipeline(
       let child = try startCommand(command, stdin: stdinMode)
       group.add(child)
       let errorReader = readStream(child.stderr, onOverflow: stopOverflow)
-      collectors.stderrReaders.append(errorReader)
+      collectors.appendStderr(errorReader)
       if index < commands.count - 1 {
         child.setReaders(stderr: errorReader)
         previousStdout = child.stdout
       } else {
         let outputReader = readStream(child.stdout, onOverflow: stopOverflow)
         child.setReaders(stdout: outputReader, stderr: errorReader)
-        collectors.stdoutReader = outputReader
+        collectors.setStdout(outputReader)
       }
     }
     let children = group.snapshot()
@@ -599,7 +625,8 @@ func runPipeline(
     timeUsedMs: supervision.timeUsedMs)
 }
 
-final class ProverWorkspace {
+// Mutable isClosed flag is guarded by lock.
+final class ProverWorkspace: @unchecked Sendable {
   let directory: String
   let signal: CascadeSignal
   private let lock = NSLock()

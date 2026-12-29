@@ -1,4 +1,5 @@
 /// tla-ts src/prover/prep/normalize.ts
+import Foundation
 
 private final class DefinitionExpander {
   let isPragmaExpanded: Bool
@@ -380,8 +381,25 @@ struct DeferredHiddenTable {
   var isAllNonTemporal: Bool
 }
 
-// WeakMap keyed by Sequent object identity; shared across prover prep passes as in tla-ts.
-nonisolated(unsafe) let deferredHiddenMap = WeakMap<Sequent, DeferredHiddenTable>()
+// WeakMap keyed by Sequent object identity; guarded by lock for concurrent prover tasks.
+final class DeferredHiddenMap: @unchecked Sendable {
+  private let lock = NSLock()
+  private let map = WeakMap<Sequent, DeferredHiddenTable>()
+
+  func get(_ key: Sequent) -> DeferredHiddenTable? {
+    lock.lock()
+    defer { lock.unlock() }
+    return map.get(key)
+  }
+
+  func set(_ key: Sequent, _ value: DeferredHiddenTable) {
+    lock.lock()
+    defer { lock.unlock() }
+    map.set(key, value)
+  }
+}
+
+let deferredHiddenMap = DeferredHiddenMap()
 
 func getOrigLevelInfos(_ origContext: [Hyp]) throws -> (infos: [LevelInfo], hasExcept: [UInt8]) {
   var infos: [LevelInfo] = []

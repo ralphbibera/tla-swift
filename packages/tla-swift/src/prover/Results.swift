@@ -1,7 +1,7 @@
 /// tla-ts src/prover/results.ts
 import Foundation
 
-enum ProofAttempt {
+enum ProofAttempt: Sendable {
   case decided(
     method: Method, verdict: Verdict, ending: ProcessEnding, timeUsedMs: Double, proof: String?,
     note: String?, errorOutput: String)

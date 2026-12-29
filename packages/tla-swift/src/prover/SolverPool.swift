@@ -1,7 +1,8 @@
 /// tla-ts src/prover/solver-pool.ts
 import Foundation
 
-private final class MarkerWaiter {
+// Mutable tail, resolution flag, and continuation are guarded by lock.
+private final class MarkerWaiter: @unchecked Sendable {
   private let markerBytes: [UInt8]
   private let lock = NSLock()
   private var tail: [UInt8] = []
@@ -65,9 +66,24 @@ private final class MarkerWaiter {
   }
 }
 
-private final class SessionStreams {
-  var stdout: StreamReader?
-  var stderr: StreamReader?
+// Mutable stream handles are guarded by lock.
+private final class SessionStreams: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _stdout: StreamReader?
+  private var _stderr: StreamReader?
+
+  func set(stdout: StreamReader, stderr: StreamReader) {
+    lock.lock()
+    _stdout = stdout
+    _stderr = stderr
+    lock.unlock()
+  }
+
+  func snapshot() -> (stdout: StreamReader?, stderr: StreamReader?) {
+    lock.lock()
+    defer { lock.unlock() }
+    return (_stdout, _stderr)
+  }
 }
 
 private func hasReportedError(_ text: String) -> Bool {
@@ -108,8 +124,7 @@ private func askSession(
       child.stdout, onOverflow: stopOverflow, onChunk: { waiter.append($0) })
     let stderr = readStream(child.stderr, onOverflow: stopOverflow)
     child.setReaders(stdout: stdout, stderr: stderr)
-    streams.stdout = stdout
-    streams.stderr = stderr
+    streams.set(stdout: stdout, stderr: stderr)
     Task {
       await child.waitUntilExit()
       waiter.resolve()
@@ -119,11 +134,12 @@ private func askSession(
     }
     await waiter.wait()
   }
-  for stream in [streams.stdout, streams.stderr] {
+  let (stdoutStream, stderrStream) = streams.snapshot()
+  for stream in [stdoutStream, stderrStream] {
     stream?.stop()
   }
-  let output = streams.stdout?.text ?? ""
-  let errorOutput = streams.stderr?.text ?? ""
+  let output = stdoutStream?.text ?? ""
+  let errorOutput = stderrStream?.text ?? ""
   let markerRange = output.range(of: marker)
   let answer: String
   if let markerRange {
@@ -151,7 +167,8 @@ private func askSession(
     timeUsedMs: supervision.timeUsedMs)
 }
 
-final class SolverPool {
+// Mutable idle process pool is guarded by lock.
+final class SolverPool: @unchecked Sendable {
   private let lock = NSLock()
   private var idle: [String: [RunningProcess]] = [:]
   private var observerToken: Int?
@@ -172,6 +189,21 @@ final class SolverPool {
     for child in children { stopChild(child) }
   }
 
+  private func pushIdle(_ child: RunningProcess, for key: String) {
+    lock.lock()
+    idle[key, default: []].append(child)
+    lock.unlock()
+  }
+
+  private func popIdle(for key: String) -> RunningProcess? {
+    lock.lock()
+    defer { lock.unlock() }
+    var waiting = (idle[key] ?? []).filter(isRunning)
+    let waitingChild = waiting.popLast()
+    idle[key] = waiting
+    return waitingChild
+  }
+
   private func askChild(
     _ child: RunningProcess, _ key: String, _ script: String, _ options: ProcessOptions
   ) async throws -> ProcessResult {
@@ -179,9 +211,7 @@ final class SolverPool {
     if result.ending != .complete {
       stopChild(child)
     } else if isRunning(child) {
-      lock.lock()
-      idle[key, default: []].append(child)
-      lock.unlock()
+      pushIdle(child, for: key)
     }
     return result
   }
@@ -191,13 +221,7 @@ final class SolverPool {
   ) async throws -> ProcessResult {
     // Z3 keeps an rlimit across (reset), so a session serves one budget.
     let key = "\(rlimit.map(String.init) ?? "undefined") \(command.path)"
-    lock.lock()
-    var waiting = (idle[key] ?? []).filter(isRunning)
-    idle[key] = waiting
-    let waitingChild = waiting.popLast()
-    idle[key] = waiting
-    lock.unlock()
-    if let waitingChild {
+    if let waitingChild = popIdle(for: key) {
       let result = try await askChild(waitingChild, key, script, options)
       if result.ending != .cutOff { return result }
     }

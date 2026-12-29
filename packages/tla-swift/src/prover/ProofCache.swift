@@ -182,7 +182,8 @@ private func readProofCacheResults(_ path: String) throws -> [String: CachedResu
   return results
 }
 
-final class ProofCache {
+// Mutable state is guarded by lock; identities and results are immutable after init.
+final class ProofCache: @unchecked Sendable {
   let directory: String
   let path: String
   private let lock = NSLock()
