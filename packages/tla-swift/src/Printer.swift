@@ -398,7 +398,8 @@ private func print(_ expression: Expression) throws -> [String] {
   default:
     let kind = String(describing: expression.kind)
     throw TlaUnsupportedError(
-      "tla-swift can't print a \(kind.prefix(1).uppercased())\(kind.dropFirst()) expression")
+      "tla-swift can't print a \(String(kind.prefix(1)).uppercased())\(kind.dropFirst()) expression"
+    )
   }
 }
 

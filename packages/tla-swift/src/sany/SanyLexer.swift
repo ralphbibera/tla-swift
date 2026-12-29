@@ -1098,10 +1098,7 @@ enum SanyLexerTables {
 }
 
 func getKind(_ name: String) -> Int {
-  guard let kind = SanyLexerTables.kindIndexes[name] else {
-    fatalError("Unknown SANY token kind \(name)")
-  }
-  return kind
+  SanyLexerTables.kindIndexes[name] ?? -1
 }
 
 private func getMatchLength(_ pattern: NSRegularExpression, _ text: String, _ offset: Int) -> Int {

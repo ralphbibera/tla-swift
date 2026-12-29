@@ -423,6 +423,164 @@ final class Expression {
     self.location = location
   }
 
+  deinit {
+    guard hasChildren else { return }
+    var queue = AstDrainQueue()
+    detachChildren(into: &queue)
+    queue.drain(location)
+  }
+
+  fileprivate var hasChildren: Bool {
+    !args.isEmpty || body != nil || !operands.isEmpty || expression != nil
+      || condition != nil || consequent != nil || alternative != nil
+      || !arms.isEmpty || other != nil || !definitions.isEmpty
+      || !(instances?.isEmpty ?? true) || !bounds.isEmpty || set != nil
+      || bound != nil || predicate != nil || definition != nil
+      || !elements.isEmpty || !factors.isEmpty || domain != nil || range != nil
+      || !fields.isEmpty || function != nil || !updates.isEmpty
+      || substitution != nil || record != nil || action != nil
+      || `subscript` != nil || isEnabled != nil || !selectors.isEmpty
+  }
+
+  fileprivate func detachChildren(into queue: inout AstDrainQueue) {
+    if !args.isEmpty {
+      let items = args
+      args = []
+      for item in items { queue.pushExpression(item) }
+    }
+    if let item = body {
+      body = nil
+      queue.pushExpression(item)
+    }
+    if !operands.isEmpty {
+      let items = operands
+      operands = []
+      for item in items { queue.pushExpression(item) }
+    }
+    if let item = expression {
+      expression = nil
+      queue.pushExpression(item)
+    }
+    if let item = condition {
+      condition = nil
+      queue.pushExpression(item)
+    }
+    if let item = consequent {
+      consequent = nil
+      queue.pushExpression(item)
+    }
+    if let item = alternative {
+      alternative = nil
+      queue.pushExpression(item)
+    }
+    if !arms.isEmpty {
+      let items = arms
+      arms = []
+      for arm in items {
+        queue.pushExpression(arm.condition)
+        queue.pushExpression(arm.body)
+      }
+    }
+    if let item = other {
+      other = nil
+      queue.pushExpression(item)
+    }
+    if !definitions.isEmpty {
+      let items = definitions
+      definitions = []
+      queue.definitions.append(contentsOf: items)
+    }
+    if let items = instances {
+      instances = nil
+      if !items.isEmpty { queue.instances.append(contentsOf: items) }
+    }
+    if !bounds.isEmpty {
+      let items = bounds
+      bounds = []
+      for item in items { queue.pushExpression(item.set) }
+    }
+    if let item = set {
+      set = nil
+      queue.pushExpression(item)
+    }
+    if let item = bound {
+      bound = nil
+      queue.pushExpression(item.set)
+    }
+    if let item = predicate {
+      predicate = nil
+      queue.pushExpression(item)
+    }
+    if let item = definition {
+      definition = nil
+      queue.definitions.append(item)
+    }
+    if !elements.isEmpty {
+      let items = elements
+      elements = []
+      for item in items { queue.pushExpression(item) }
+    }
+    if !factors.isEmpty {
+      let items = factors
+      factors = []
+      for item in items { queue.pushExpression(item) }
+    }
+    if let item = domain {
+      domain = nil
+      queue.pushExpression(item)
+    }
+    if let item = range {
+      range = nil
+      queue.pushExpression(item)
+    }
+    if !fields.isEmpty {
+      let items = fields
+      fields = []
+      for item in items { queue.pushExpression(item.value) }
+    }
+    if let item = function {
+      function = nil
+      queue.pushExpression(item)
+    }
+    if !updates.isEmpty {
+      let items = updates
+      updates = []
+      for update in items {
+        for step in update.path {
+          for arg in step.args { queue.pushExpression(arg) }
+        }
+        queue.pushExpression(update.value)
+      }
+    }
+    if let item = substitution {
+      substitution = nil
+      queue.pushExpression(item)
+    }
+    if let item = record {
+      record = nil
+      queue.pushExpression(item)
+    }
+    if let item = action {
+      action = nil
+      queue.pushExpression(item)
+    }
+    if let item = `subscript` {
+      `subscript` = nil
+      queue.pushExpression(item)
+    }
+    if let item = isEnabled {
+      isEnabled = nil
+      queue.pushExpression(item)
+    }
+    if !selectors.isEmpty {
+      let items = selectors
+      selectors = []
+      for selector in items {
+        for arg in selector.args { queue.pushExpression(arg) }
+      }
+    }
+  }
+
   /// `{ ...expression }`
   func copy(location: SourceLocation? = nil) -> Expression {
     let copy = Expression(kind: kind, location: location ?? self.location)
@@ -526,6 +684,36 @@ final class Definition {
     self.isRecursive = isRecursive
     self.location = location
   }
+
+  deinit {
+    guard hasChildren else { return }
+    var queue = AstDrainQueue()
+    detachChildren(into: &queue, placeholder: queue.getPlaceholder(location))
+    queue.drain(location)
+  }
+
+  fileprivate var hasChildren: Bool {
+    body.hasChildren || !bounds.isEmpty || statement != nil || standardDefinition != nil
+  }
+
+  fileprivate func detachChildren(into queue: inout AstDrainQueue, placeholder: Expression) {
+    let oldBody = body
+    body = placeholder
+    queue.pushExpression(oldBody)
+    if !bounds.isEmpty {
+      let items = bounds
+      bounds = []
+      for item in items { queue.pushExpression(item.set) }
+    }
+    if let item = statement {
+      statement = nil
+      queue.assumeProves.append(item)
+    }
+    if let item = standardDefinition {
+      standardDefinition = nil
+      queue.definitions.append(item)
+    }
+  }
 }
 
 final class Instance {
@@ -605,6 +793,88 @@ final class AssumeProve {
     self.assumptions = assumptions
     self.conclusion = conclusion
     self.location = location
+  }
+
+  deinit {
+    guard hasChildren else { return }
+    var queue = AstDrainQueue()
+    detachChildren(into: &queue, placeholder: queue.getPlaceholder(location))
+    queue.drain(location)
+  }
+
+  fileprivate var hasChildren: Bool {
+    !assumptions.isEmpty || conclusion.hasChildren
+  }
+
+  fileprivate func detachChildren(into queue: inout AstDrainQueue, placeholder: Expression) {
+    let oldConclusion = conclusion
+    conclusion = placeholder
+    queue.pushExpression(oldConclusion)
+    if !assumptions.isEmpty {
+      let items = assumptions
+      assumptions = []
+      for item in items {
+        switch item {
+        case .expression(let expression):
+          queue.pushExpression(expression)
+        case .newSymbol(let symbol):
+          queue.symbols.append(symbol)
+        case .assumeProve(let inner):
+          queue.assumeProves.append(inner)
+        }
+      }
+    }
+  }
+}
+
+private struct AstDrainQueue {
+  var expressions: [Expression] = []
+  var definitions: [Definition] = []
+  var assumeProves: [AssumeProve] = []
+  var instances: [Instance] = []
+  var symbols: [NewSymbol] = []
+  var placeholder: Expression? = nil
+
+  @inline(__always)
+  mutating func pushExpression(_ expression: Expression) {
+    if expression.hasChildren { expressions.append(expression) }
+  }
+
+  mutating func getPlaceholder(_ location: SourceLocation) -> Expression {
+    if let placeholder { return placeholder }
+    let leaf = Expression(kind: .number, location: location)
+    placeholder = leaf
+    return leaf
+  }
+
+  mutating func drain(_ fallbackLocation: SourceLocation) {
+    while !expressions.isEmpty || !definitions.isEmpty || !assumeProves.isEmpty
+      || !instances.isEmpty || !symbols.isEmpty
+    {
+      if var current = expressions.popLast() {
+        guard isKnownUniquelyReferenced(&current) else { continue }
+        current.detachChildren(into: &self)
+      } else if var current = definitions.popLast() {
+        guard isKnownUniquelyReferenced(&current) else { continue }
+        current.detachChildren(into: &self, placeholder: getPlaceholder(fallbackLocation))
+      } else if var current = assumeProves.popLast() {
+        guard isKnownUniquelyReferenced(&current) else { continue }
+        current.detachChildren(into: &self, placeholder: getPlaceholder(fallbackLocation))
+      } else if var current = instances.popLast() {
+        guard isKnownUniquelyReferenced(&current) else { continue }
+        let substitutions = current.substitutions
+        current.substitutions = []
+        for substitution in substitutions {
+          pushExpression(substitution.expression)
+        }
+      } else if var current = symbols.popLast() {
+        guard isKnownUniquelyReferenced(&current) else { continue }
+        if let set = current.set {
+          current.set = nil
+          pushExpression(set)
+        }
+      }
+    }
   }
 }
 

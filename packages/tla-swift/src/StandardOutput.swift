@@ -2,11 +2,19 @@
 import Foundation
 
 func writeStdout(_ text: String) {
-  FileHandle.standardOutput.write(Data(text.utf8))
+  guard !text.isEmpty else { return }
+  do {
+    try FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
+  } catch {
+  }
 }
 
 func writeStderr(_ text: String) {
-  FileHandle.standardError.write(Data(text.utf8))
+  guard !text.isEmpty else { return }
+  do {
+    try FileHandle.standardError.write(contentsOf: Data(text.utf8))
+  } catch {
+  }
 }
 
 func logStdout(_ text: String) {
