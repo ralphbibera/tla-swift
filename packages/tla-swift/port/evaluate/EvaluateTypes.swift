@@ -63,6 +63,28 @@ enum ThunkSite {
   case node(Int)
 }
 
+/// JavaScript collects a chain of a million thunks without recursion; Swift releases each scope inside the release of the thunk that holds it, which would run out of stack.
+enum ScopeRelease {
+  private static let maximumDepth = 64
+  private nonisolated(unsafe) static var depth = 0
+  private nonisolated(unsafe) static var pending: [Scope] = []
+
+  static func release(_ scope: inout Scope?) {
+    if depth >= maximumDepth, isKnownUniquelyReferenced(&scope), let held = scope {
+      pending.append(held)
+      scope = nil
+      return
+    }
+    depth += 1
+    scope = nil
+    while depth == 1, !pending.isEmpty {
+      var next = pending.popLast()
+      if next != nil { next = nil }
+    }
+    depth -= 1
+  }
+}
+
 final class Thunk {
   let expression: Expression
   var site: ThunkSite?
@@ -97,6 +119,10 @@ final class Thunk {
     self.isReleased = isReleased
     self.isNamed = isNamed
     self.code = code
+  }
+
+  deinit {
+    if scope != nil { ScopeRelease.release(&scope) }
   }
 }
 
