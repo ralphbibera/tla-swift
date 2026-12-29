@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SmtFormatTests: XCTestCase {
@@ -23,19 +24,25 @@ final class SmtFormatTests: XCTestCase {
         "smt__TLA____StrLit__abc", "smt__TLA____StrLit__aspace__b",
         "smt__TLA____StrLit__x~,9", "smt__TLA____!StrLit.5f..3c0.",
       ])
-    XCTAssertEqual(MEM, "smt__TLA____Mem")
-    XCTAssertEqual(TRIG_EQ, "smt__TLA____TrigEq__Setdollarsign__Idvdollarsign__")
-    XCTAssertEqual(Array(TUPLE_SYMS.prefix(3)), [
-      "smt__TLA____Tuple__0", "smt__TLA____Tuple__1", "smt__TLA____Tuple__2",
-    ])
-    XCTAssertEqual(Array(SET_ENUM_SYMS.prefix(3)), [
-      "smt__TLA____SetEnum__0", "smt__TLA____SetEnum__1", "smt__TLA____SetEnum__2",
-    ])
-    XCTAssertEqual(Array(PRODUCT_SYMS.prefix(3)), [
-      "smt__TLA____Product__0", "smt__TLA____Product__1", "smt__TLA____Product__2",
-    ])
-    XCTAssertEqual(BUILTIN_SYMBOLS[.subset], SUBSET)
-    XCTAssertEqual(BUILTIN_SYMBOLS[.range], INT_RANGE)
+    XCTAssertEqual(mem, "smt__TLA____Mem")
+    XCTAssertEqual(trigEq, "smt__TLA____TrigEq__Setdollarsign__Idvdollarsign__")
+    XCTAssertEqual(
+      Array(tupleSyms.prefix(3)),
+      [
+        "smt__TLA____Tuple__0", "smt__TLA____Tuple__1", "smt__TLA____Tuple__2",
+      ])
+    XCTAssertEqual(
+      Array(setEnumSyms.prefix(3)),
+      [
+        "smt__TLA____SetEnum__0", "smt__TLA____SetEnum__1", "smt__TLA____SetEnum__2",
+      ])
+    XCTAssertEqual(
+      Array(productSyms.prefix(3)),
+      [
+        "smt__TLA____Product__0", "smt__TLA____Product__1", "smt__TLA____Product__2",
+      ])
+    XCTAssertEqual(builtinSymbols[.subset], subset)
+    XCTAssertEqual(builtinSymbols[.range], intRange)
   }
 
   func testTermsAndTokens() {
@@ -61,10 +68,10 @@ final class SmtFormatTests: XCTestCase {
     XCTAssertEqual(declare("f", 5), "(declare-fun f (Idv Idv Idv Idv Idv) Idv)")
     XCTAssertEqual(getClosing("(a (b) c) d", 0), 8)
     XCTAssertEqual(
-      replaceTokens("(f x y) fz", ["f": "g", "x": "q"]),
+      replaceTokens("(f x y) fz", OrderedMap([(key: "f", value: "g"), (key: "x", value: "q")])),
       "(g q y) fz")
     XCTAssertEqual(
-      replaceTokens("(f x fz) f", ["f": "g"], onlyPrefix: "f"),
+      replaceTokens("(f x fz) f", OrderedMap([(key: "f", value: "g")]), "f"),
       "(g x fz) g")
     XCTAssertEqual(replaceToken("(a b)", "b", "c"), "(a c)")
   }

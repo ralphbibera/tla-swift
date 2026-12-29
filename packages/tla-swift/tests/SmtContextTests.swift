@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SmtContextTests: XCTestCase {
@@ -10,7 +11,8 @@ final class SmtContextTests: XCTestCase {
       "(exists ((x Idv) (y:Int#2 Int)) (and (= x y) (forall ((z Int)) (= z x))))")
     XCTAssertEqual(
       second.resolved,
-      "(exists ((smt__x Idv) (smt__y Int)) (and (= smt__x y) (forall ((smt__z Int)) (= smt__z smt__x))))")
+      "(exists ((smt__x Idv) (smt__y Int)) (and (= smt__x y) (forall ((smt__z Int)) (= smt__z smt__x))))"
+    )
     XCTAssertEqual(second.boundNames, ["smt__z", "smt__x", "smt__y"])
     let third = preResolveStaticFormula("(=> (smt__TLA____Mem x y) (smt__TLA____TIntPlus x y))")
     XCTAssertEqual(third.resolved, "(=> (smt__TLA____Mem x y) (+ x y))")
@@ -21,7 +23,7 @@ final class SmtContextTests: XCTestCase {
   }
 
   func testIdentifiers() {
-    let context = createSmtContext()
+    let context = smtCreateContext()
     let id1 = context.adjoin("x")
     let id2 = context.adjoin("x")
     let id3 = context.adjoin("x#2")
@@ -41,28 +43,33 @@ final class SmtContextTests: XCTestCase {
   }
 
   func testPrinter() {
-    let printer = createSmtPrinter([:])
+    let printer = createPrinter(OrderedMap())
     XCTAssertEqual(
-      printer("(assert (forall ((x Idv)) (Mem x y)))"),
+      printer.callAsFunction("(assert (forall ((x Idv)) (Mem x y)))"),
       "(assert (forall ((smt__x Idv)) (Mem smt__x y)))")
     XCTAssertEqual(
-      printer("(assert (forall ((x Idv)) (! (smt__TLA____Mem x y) :pattern ((smt__TLA____Mem x y)))))"),
-      "(assert (forall ((smt__x Idv)) (! (smt__TLA____Mem smt__x y) :pattern ((smt__TLA____Mem smt__x y)))))")
+      printer.callAsFunction(
+        "(assert (forall ((x Idv)) (! (smt__TLA____Mem x y) :pattern ((smt__TLA____Mem x y)))))"),
+      "(assert (forall ((smt__x Idv)) (! (smt__TLA____Mem smt__x y) :pattern ((smt__TLA____Mem smt__x y)))))"
+    )
     XCTAssertEqual(
-      printer("(declare-fun smt__TLA____Mem (Idv Idv) Bool)"),
+      printer.callAsFunction("(declare-fun smt__TLA____Mem (Idv Idv) Bool)"),
       "(declare-fun smt__TLA____Mem (Idv Idv) Bool)")
     XCTAssertEqual(
-      printer("(declare-fun TLA__Foo (Idv) Idv)"),
+      printer.callAsFunction("(declare-fun TLA__Foo (Idv) Idv)"),
       "(declare-fun TLA__Foo (Idv) Idv)")
     XCTAssertEqual(
-      printer("(assert (let ((a (+ 1 2))) (= a 3)))"),
+      printer.callAsFunction("(assert (let ((a (+ 1 2))) (= a 3)))"),
       "(assert (let ((smt__a (+ 1 2))) (= smt__a 3)))")
     XCTAssertTrue(printer.canUsePreResolved(["smt__x"]))
     XCTAssertTrue(printer.canUsePreResolved(["other"]))
-    let declaredPrinter = createSmtPrinter([
-      "foo": SmtIdentifier(base: "smt__foo", salt: 0, name: "smt__foo")
-    ])
-    XCTAssertEqual(declaredPrinter("(declare-fun foo (Idv) Idv)"), "(declare-fun smt__foo (Idv) Idv)")
-    XCTAssertEqual(declaredPrinter("(assert (foo x))"), "(assert (smt__foo x))")
+    let declaredPrinter = createPrinter(
+      OrderedMap([
+        ("foo", Identifier(base: "smt__foo", salt: 0, name: "smt__foo"))
+      ]))
+    XCTAssertEqual(
+      declaredPrinter.callAsFunction("(declare-fun foo (Idv) Idv)"),
+      "(declare-fun smt__foo (Idv) Idv)")
+    XCTAssertEqual(declaredPrinter.callAsFunction("(assert (foo x))"), "(assert (smt__foo x))")
   }
 }

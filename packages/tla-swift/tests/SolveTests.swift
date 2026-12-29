@@ -1,9 +1,10 @@
 import XCTest
+
 @testable import TLA
 
 final class SolveTests: XCTestCase {
   private func request(
-    backend: Backend = .z3, launch: SolverLaunch, text: String = "(check-sat)\n",
+    backend: Backend = "z3", launch: SolverLaunch, text: String = "(check-sat)\n",
     timeLimitMs: Int = 1000, rlimit: Int? = nil
   ) -> SolveRequest {
     SolveRequest(
@@ -17,7 +18,7 @@ final class SolveTests: XCTestCase {
     XCTAssertEqual(session.workers, 2)
     let decision = try await session.solve(
       request(
-        backend: .smt, launch: .shell(command: "test -s \"$file\" && printf 'unsat\\n'")))
+        backend: "smt", launch: .shell(command: "test -s \"$file\" && printf 'unsat\\n'")))
     XCTAssertEqual(decision.verdict, .unsat)
     XCTAssertEqual(decision.ending, .complete)
     XCTAssertNil(decision.failure)
@@ -28,7 +29,7 @@ final class SolveTests: XCTestCase {
     let session = try startSolving()
     defer { session.close() }
     let decision = try await session.solve(
-      request(backend: .smt, launch: .shell(command: "sleep 2"), timeLimitMs: 100))
+      request(backend: "smt", launch: .shell(command: "sleep 2"), timeLimitMs: 100))
     XCTAssertEqual(decision.verdict, .unknown)
     XCTAssertEqual(decision.ending, .timedOut)
     XCTAssertEqual(decision.failure, "timed out after 0.1 s")
@@ -41,7 +42,7 @@ final class SolveTests: XCTestCase {
     let z3 = (root as NSString).appendingPathComponent("z3")
     try "#!/bin/sh\necho unsat\n".write(toFile: z3, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: z3)
-    let launch = SolverLaunch.installed(InstalledSolver(solver: .z3, paths: [z3]))
+    let launch = SolverLaunch.installed(InstalledSolver(solver: "z3", paths: [z3]))
     let commands = getCommands(launch, path: "/tmp/problem.smt2")
     XCTAssertEqual(commands.count, 1)
     XCTAssertEqual(commands[0].path, z3)
@@ -50,7 +51,7 @@ final class SolveTests: XCTestCase {
 
     let session = try startSolving()
     defer { session.close() }
-    let decision = try await session.solve(request(backend: .z3, launch: launch))
+    let decision = try await session.solve(request(backend: "z3", launch: launch))
     XCTAssertEqual(decision.verdict, .unsat)
     XCTAssertNil(decision.failure)
   }
