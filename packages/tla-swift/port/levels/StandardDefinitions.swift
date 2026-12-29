@@ -338,7 +338,6 @@ private let ranges: [(module: String, names: [String: [Int]])] = [
   ),
 ]
 
-private let tlcGetAllLineCount = 6
 
 func getStandardModule(_ name: String) -> String? {
   ranges.first { $0.names[name] != nil }?.module

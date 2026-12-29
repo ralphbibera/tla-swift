@@ -12,10 +12,12 @@ final class Closure {
   let scope: Scope?
   let site: CodeSite?
   let definition: Definition?
+  /// An operator of a LET whose scope lookupScope gives, see Scope.frame.
+  let isScopedAtLookup: Bool
 
   init(
     name: String, params: [OperatorParam], body: Expression, scope: Scope?, site: CodeSite?,
-    definition: Definition? = nil
+    definition: Definition? = nil, isScopedAtLookup: Bool = false
   ) {
     self.name = name
     self.params = params
@@ -23,6 +25,7 @@ final class Closure {
     self.scope = scope
     self.site = site
     self.definition = definition
+    self.isScopedAtLookup = isScopedAtLookup
   }
 }
 
@@ -129,49 +132,21 @@ enum ArgumentBinding {
   }
 }
 
-struct OperatorHead {
-  let reads: [HeadRead]
-  let isTotal: Bool
-}
-
-struct HeadRead {
-  let index: Int
-  let isKeptLazy: Bool
-}
-
-enum StrictArgument {
-  case value(Value)
-  case binding(ArgumentBinding)
-}
-
-final class OperatorCode {
-  let call: (_ context: Context, _ bindings: [ArgumentBinding]) throws -> Value
-  let strict: (_ context: Context, _ args: [StrictArgument]) throws -> Value
-  let head: OperatorHead?
-  let isInterpreted: Bool
-
-  init(
-    call: @escaping (Context, [ArgumentBinding]) throws -> Value,
-    strict: @escaping (Context, [StrictArgument]) throws -> Value, head: OperatorHead?,
-    isInterpreted: Bool
-  ) {
-    self.call = call
-    self.strict = strict
-    self.head = head
-    self.isInterpreted = isInterpreted
-  }
-}
-
 /// A name bound for evaluation. levels.ts has another Scope, LevelScope here.
 final class Scope {
   let name: String
   var binding: ScopeBinding
   var parent: Scope?
+  /// Not 0 for a definition of a LET: the number that all definitions of one evaluation of that LET share.
+  /// Swift counts references, so a LET operator does not hold the scope that holds it: its closure has no
+  /// scope here, and lookupScope gives it the scope where the walk entered this frame.
+  let frame: Int
 
-  init(name: String, binding: ScopeBinding, parent: Scope?) {
+  init(name: String, binding: ScopeBinding, parent: Scope?, frame: Int = 0) {
     self.name = name
     self.binding = binding
     self.parent = parent
+    self.frame = frame
   }
 }
 
@@ -239,7 +214,7 @@ final class CallStack {
   var expressions: [Expression] = []
   var isFrozen = false
   var isSourcing = false
-  let sources = WeakMap<ObjectValue, Expression>()
+  var sources = WeakMap<ObjectValue, Expression>()
   var childExpressions: [Expression] = []
   var childValues: [Value] = []
   var childStart = 0
@@ -247,9 +222,14 @@ final class CallStack {
   var fingerprint: FingerprintFailure?
 }
 
-struct FingerprintFailure {
+final class FingerprintFailure {
   let sources: [Expression]
   let reason: String
+
+  init(sources: [Expression], reason: String) {
+    self.sources = sources
+    self.reason = reason
+  }
 }
 
 typealias Evaluator = (_ context: Context) throws -> Value

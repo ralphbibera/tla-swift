@@ -48,10 +48,18 @@ struct UnchangedVariable {
   let expression: Expression
 }
 
+/// `Value[] | IntervalValue | LazySubsets`
 enum BoundElements {
-  case interval(IntervalValue)
   case values(ValueArray)
   case subsets(LazySubsets)
+  case interval(IntervalValue)
+
+  init(_ list: ElementList) {
+    switch list {
+    case .values(let values): self = .values(values)
+    case .subsets(let subsets): self = .subsets(subsets)
+    }
+  }
 }
 
 struct BoundScopes {
@@ -64,15 +72,40 @@ struct LazyFunction {
   unowned let value: LazyFunctionValue
   let bounds: [Bound]
   let body: Expression
-  let scope: Scope?
+  /// The scope without the function's own name, which would make the function hold itself.
+  let outerScope: Scope?
+  let selfName: String?
   let construction: Expression?
   let context: Context
+
+  var scope: Scope? {
+    guard let selfName else { return outerScope }
+    return bindSelf(outerScope, selfName, .object(value))
+  }
 }
 
 /// The interfaces KeptLazyFunctionValue and RebindableLazyFunction.
 final class KeptLazyFunctionValue: LazyFunctionValue {
+  /// (argument, self, isKeepLazy). It gets the value itself, because a closure that held it would never be freed.
+  let applySelf: (Value, LazyFunctionValue, Bool?) throws -> Value
   var lambda: LazyFunction?
   var rebind: ((_ environment: Environment) throws -> Value)?
+
+  private final class SelfReference {
+    unowned var value: KeptLazyFunctionValue!
+  }
+
+  init(
+    _ domain: Value, isApplicationObserved: Bool,
+    applySelf: @escaping (Value, LazyFunctionValue, Bool?) throws -> Value
+  ) {
+    self.applySelf = applySelf
+    let reference = SelfReference()
+    super.init(domain, isApplicationObserved: isApplicationObserved) { argument, isKeepLazy in
+      try applySelf(argument, reference.value, isKeepLazy)
+    }
+    reference.value = self
+  }
 }
 
 struct LazyFunctionTemplate {
@@ -162,10 +195,6 @@ final class TailCallStep {
 nonisolated(unsafe) let emptyTailOperators = OrderedMap<String, Definition>()
 nonisolated(unsafe) let emptyTailEntries = OrderedMap<ObjectIdentifier, TailStep?>()
 
-struct TailCallOverflow: Error {
-  let message = "Maximum call stack size exceeded"
-}
-
 struct ReevaluatedDefinitions {
   let impure: OrderedSet<ObjectIdentifier>
   let streamed: OrderedSet<ObjectIdentifier>
@@ -179,15 +208,10 @@ nonisolated(unsafe) let nullState: State = .unassignedState(1)
 /// An Environment whose callStack is set.
 typealias TracingEnvironment = Environment
 
-enum BuiltFunction {
-  case function(FunctionValue)
-  case lazyFunction(LazyFunctionValue)
-}
-
 struct FunctionBuilder {
-  let build: (Value, Context) throws -> BuiltFunction
+  let build: (Value, Context) throws -> Value
   let createLazy: (Value, Context) throws -> LazyFunctionValue
-  let buildCharged: (Value, Context, (Int?) throws -> Void) throws -> BuiltFunction
+  let buildCharged: (Value, Context, @escaping (Int?) throws -> Void) throws -> Value
   let shouldStreamDomain: (Value) -> Bool
 }
 

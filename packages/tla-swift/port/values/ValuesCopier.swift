@@ -17,6 +17,17 @@ func copyLazyValue(_ value: LazyFunctionValue) -> LazyFunctionValue {
       original: original.original, path: original.path, depth: original.depth,
       newValue: original.newValue, applyBody: original.applyBody,
       apply: { key, isKeepLazy in try original.apply(key, isKeepLazy) })
+  } else if let original = value as? KeptLazyFunctionValue {
+    let kept = KeptLazyFunctionValue(
+      original.domain, isApplicationObserved: original.isApplicationObserved,
+      applySelf: original.applySelf)
+    if let lambda = original.lambda {
+      kept.lambda = LazyFunction(
+        value: kept, bounds: lambda.bounds, body: lambda.body, outerScope: lambda.outerScope,
+        selfName: lambda.selfName, construction: lambda.construction, context: lambda.context)
+    }
+    kept.rebind = original.rebind
+    copy = kept
   } else {
     copy = LazyFunctionValue(
       value.domain, isApplicationObserved: value.isApplicationObserved, apply: value.apply)

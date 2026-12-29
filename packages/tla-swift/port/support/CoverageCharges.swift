@@ -6,7 +6,7 @@ enum BoundKind { case normalized, streamed, drained }
 struct ChargedBound {
   let kind: BoundKind
   let value: Value
-  let elements: ElementList
+  let elements: BoundElements
 }
 
 func createIntersectionEnumerator(_ coverage: ChargeTable, _ set: SetOperationValue) throws
@@ -384,7 +384,7 @@ func chargeSize(_ coverage: ChargeTable, _ set: Value) throws -> Int {
 }
 
 func createChargedEnumerator(
-  _ coverage: ChargeTable, _ set: Value, _ list: ElementList,
+  _ coverage: ChargeTable, _ set: Value, _ list: BoundElements,
   _ isNormalized: Bool
 ) throws -> ChargedEnumerator {
   let size: Int
@@ -393,6 +393,8 @@ func createChargedEnumerator(
     size = values.length
   case .subsets(let subsets):
     size = getLazySubsetCount(subsets)
+  case .interval(let interval):
+    size = interval.high - interval.low + 1
   }
   return try createEnumerator(coverage, set, size, isNormalized)
 }
@@ -457,7 +459,7 @@ func getChargedElements<Elements>(
 
 func getChargedBound(
   _ coverage: ChargeTable, _ value: Value, _ kind: BoundKind,
-  _ getElements: (Value) throws -> ElementList
+  _ getElements: (Value) throws -> BoundElements
 ) throws -> ChargedBound {
   if kind == .normalized, let drained = try drainChargedSet(coverage, value, false) {
     return ChargedBound(kind: .drained, value: value, elements: .values(drained))

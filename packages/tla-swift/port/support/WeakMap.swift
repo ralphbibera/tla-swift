@@ -14,6 +14,10 @@ final class WeakMap<Key: AnyObject, Item> {
 
   func has(_ key: Key) -> Bool { get(key) != nil }
 
+  func delete(_ key: Key) {
+    if has(key) { entries[ObjectIdentifier(key)] = nil }
+  }
+
   func set(_ key: Key, _ item: Item) {
     entries[ObjectIdentifier(key)] = Entry(key: key, item: item)
     guard entries.count > limit else { return }
@@ -29,4 +33,6 @@ final class WeakSet<Item: AnyObject> {
   func has(_ item: Item) -> Bool { items.has(item) }
 
   func add(_ item: Item) { items.set(item, true) }
+
+  func delete(_ item: Item) { items.delete(item) }
 }

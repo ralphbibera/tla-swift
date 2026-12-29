@@ -841,23 +841,16 @@ final class ChargedUnionedStream: ChargedStream {
   }
 }
 
-final class TracedCallStack {
-  var expressions: [AnyObject] = []
-  var isFrozen = false
-  let sources = WeakMap<ObjectValue, AnyObject>()
-  var fingerprint: AnyObject?
-}
-
 final class SetTrace {
   @exclusivity(unchecked) var sets: ValueArray?
-  @exclusivity(unchecked) var callStack: TracedCallStack?
+  @exclusivity(unchecked) var callStack: CallStack?
 }
 
 struct TraceMark {
   let depth: Int
   let length: Int
   let isFrozen: Bool
-  let fingerprint: AnyObject?
+  let fingerprint: FingerprintFailure?
 }
 
 /// Record<string, Value>: a state with its variables in order.

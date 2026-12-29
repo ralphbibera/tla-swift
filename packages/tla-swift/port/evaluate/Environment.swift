@@ -4,6 +4,8 @@
 final class Environment {
   let runtime: CheckerRuntime
   var definitions = OrderedMap<String, Definition>()
+  /// The names of the parameters that parameterized instances add, which end in "#" and a number of their own.
+  var instanceParams = OrderedSet<String>()
   var theorems = OrderedMap<String, SourceRange>()
   var rootKeys = OrderedMap<String, String>()
   var builtins = OrderedMap<String, Builtin>()
@@ -27,7 +29,7 @@ final class Environment {
   var deferredStartup = DeferredStartupTable(OrderedMap())
   var initRunners = WeakMap<Expression, Runner>()
   var nextRunners = WeakMap<Expression, Runner>()
-  var getOperatorLevels: (_ name: String) -> OperatorLevels? = { _ in nil }
+  var getOperatorLevels: (_ name: String) throws -> OperatorLevels? = { _ in nil }
   var getPreparedLevels: (_ name: String) -> OperatorLevels? = { _ in nil }
   var sanyLevels: LevelAnalyzer!
   var instances: InstanceLevels!
@@ -39,7 +41,6 @@ final class Environment {
   var boundSubstitutions = BoundSubstitutions()
   var evaluators = WeakMap<Expression, Evaluator>()
   var entryEvaluators = WeakMap<Expression, Evaluator>()
-  var operatorCodes = WeakMap<Expression, OperatorCode>()
   var definitionEvaluators = WeakMap<Definition, Evaluator>()
   var levelBounds = WeakMap<Definition, Int>()
   var recursiveSections = WeakMap<Definition, SectionMembers>()
@@ -101,7 +102,6 @@ final class Environment {
     copy.boundSubstitutions = boundSubstitutions
     copy.evaluators = evaluators
     copy.entryEvaluators = entryEvaluators
-    copy.operatorCodes = operatorCodes
     copy.definitionEvaluators = definitionEvaluators
     copy.levelBounds = levelBounds
     copy.recursiveSections = recursiveSections

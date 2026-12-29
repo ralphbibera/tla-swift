@@ -189,7 +189,7 @@ func withHeadline(_ error: any Error, _ code: Int, _ headline: String) throws ->
     try TlaHeadedError(code, headline, evaluationError), getErrorExitCode(evaluationError))
 }
 
-private func getUnexpectedPrefix(_ error: TlaEvaluationError) -> String {
+private func messagesGetUnexpectedPrefix(_ error: TlaEvaluationError) -> String {
   error is TlaSetBoundError ? wrongInvocationException : unexpectedException
 }
 
@@ -211,7 +211,7 @@ func withUnexpectedException<Result>(_ compute: () throws -> Result) throws -> R
       throw TlaEvaluationError("\(unexpectedEvalException)\(try error.message)")
     }
     if getCodedMessage(try error.message) != nil { throw error }
-    throw TlaEvaluationError("\(getUnexpectedPrefix(error))\(try error.message)")
+    throw TlaEvaluationError("\(messagesGetUnexpectedPrefix(error))\(try error.message)")
   }
 }
 
@@ -272,7 +272,7 @@ func getFailureMessage(_ error: TlaEvaluationError, _ isNextState: Bool) throws 
   }
   let isUnexpected =
     isNextState && !message.hasPrefix(unexpectedHeadline) && !(error is TlaUncodedError)
-  let prefix = isUnexpected ? getUnexpectedPrefix(error) : ""
+  let prefix = isUnexpected ? messagesGetUnexpectedPrefix(error) : ""
   return FailureMessage(
     code: MessageCode.general, message: "\(prefix)\(message)",
     toolMessage: "\(prefix)\(try formatErrorMessage(error))")

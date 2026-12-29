@@ -20,7 +20,7 @@ final class SuccessorRun {
   let environment: Environment
   let isInit: Bool
   let isEnabled: Bool
-  let current: State?
+  var current: State?
   var isStopped: Bool
   let generator: SuccessorGenerator?
   var successors: Int
@@ -53,3 +53,46 @@ typealias Runner = (
   _ run: SuccessorRun, _ scope: Scope?, _ partial: State, _ action: String?, _ isFixed: Bool,
   _ onComplete: @escaping Continuation
 ) throws -> Void
+
+extension SuccessorRun {
+  /// The run as the messages of replay.ts take it.
+  var kind: RunKind {
+    RunKind(isInit: isInit, isEnabled: isEnabled, initPredicates: initPredicates)
+  }
+}
+
+enum Conjunct {
+  case `guard`(expression: Expression, isAction: Bool)
+  case assign(expression: Expression, index: Int, value: Expression, isAction: Bool)
+  case unchanged(
+    expression: Expression, variables: [UnchangedVariable], enabledVariables: [UnchangedVariable])
+  case branch(expression: Expression, runner: Runner)
+
+  var expression: Expression {
+    switch self {
+    case .guard(let expression, _): return expression
+    case .assign(let expression, _, _, _): return expression
+    case .unchanged(let expression, _, _): return expression
+    case .branch(let expression, _): return expression
+    }
+  }
+}
+
+struct LabelGuard {
+  let variable: Int
+  let argument: String
+  let labels: Set<String>
+  let before: ((_ run: SuccessorRun, _ scope: Scope?, _ partial: State) throws -> Void)?
+}
+
+/// `boolean | TlaUnassignedError`
+enum HeldUnchanged {
+  case held(Bool)
+  case unassigned(TlaUnassignedError)
+}
+
+/// `Successor | TlaIncompleteSuccessorError`
+enum GeneratedSuccessor {
+  case successor(Successor)
+  case incomplete(TlaIncompleteSuccessorError)
+}
