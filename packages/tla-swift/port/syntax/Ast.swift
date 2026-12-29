@@ -208,11 +208,18 @@ struct Declaration {
   var location: SourceLocation
 }
 
-struct Assumption {
+final class Assumption {
   var name: String?
   var expression: Expression
   var isAxiom: Bool
   var location: SourceLocation
+
+  init(name: String?, expression: Expression, isAxiom: Bool, location: SourceLocation) {
+    self.name = name
+    self.expression = expression
+    self.isAxiom = isAxiom
+    self.location = location
+  }
 }
 
 struct InstanceSubstitution {
