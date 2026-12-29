@@ -35,7 +35,9 @@ private func combineReducible(
   let union = ValueArray()
   try visitElements { element in try addBoundedElement(union, element) }
   try markSortedSet(other)
-  guard case .object(let otherSet) = other else { fatalError("unreachable") }
+  guard case .object(let otherSet) = other else {
+    throw TlaEvaluationError("Expected object set in combineReducible")
+  }
   func visit(_ element: Value) throws {
     onDraw?()
     if try !isElementOf(element, .object(set)) {
@@ -99,7 +101,9 @@ func combineSets(
         }
         if merged === leftSet && isNormalizedSet(leftSet) { return .object(merged) }
         let kept = merged === leftSet ? createSortedSet(merged.elements) : merged
-        guard case .object(let leftObject) = finiteLeft else { fatalError("unreachable") }
+        guard case .object(let leftObject) = finiteLeft else {
+          throw TlaEvaluationError("Expected object set in combineSets")
+        }
         setNormalized(kept, isNormalizedReducible(leftObject))
         return .object(kept)
       },

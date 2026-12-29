@@ -193,7 +193,7 @@ final class CheckerRuntime: WorkerRegisters {
     guard let runAtStartup else { return try runWithStartupRandom(evaluate) }
     var result: Result?
     try runAtStartup({ result = try evaluate() }, name)
-    guard let result else { fatalError("runAtStartup did not run \(name)") }
+    guard let result else { throw TlaEvaluationError("runAtStartup did not run \(name)") }
     return result
   }
 }

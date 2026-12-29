@@ -803,7 +803,11 @@ private func getStepLevel(_ token: SanyToken) -> Int {
   var value = 0
   var found = false
   while index < units.count && units[index] >= 0x30 && units[index] <= 0x39 {
-    value = value * 10 + Int(units[index] - 0x30)
+    let digit = Int(units[index] - 0x30)
+    let (product, isProductOverflow) = value.multipliedReportingOverflow(by: 10)
+    let (sum, isSumOverflow) = product.addingReportingOverflow(digit)
+    if isProductOverflow || isSumOverflow { return Int.max }
+    value = sum
     found = true
     index += 1
   }
@@ -834,7 +838,9 @@ private func isCorrectLevel(_ state: SanyParserState, _ token: SanyToken) -> Boo
   let depth = state.proofLevels.count - 1
   let outerLevel = depth - 1 >= 0 ? state.proofLevels[depth - 1] : -1
   let isFirstStep = state.proofLevels[depth] < 0
-  if isFirstStep { state.proofLevels[depth] = level < 0 ? outerLevel + 1 : level }
+  if isFirstStep {
+    state.proofLevels[depth] = level < 0 ? (outerLevel < Int.max ? outerLevel + 1 : Int.max) : level
+  }
   if level == -1 { return true }
   if level == -2 { return isFirstStep }
   return isFirstStep ? level > outerLevel : state.proofLevels[depth] == level
@@ -2660,13 +2666,13 @@ func getSanyParseError(_ source: String) -> String? {
   let state = SanyParserState(
     readToken: { start }, lexicalError: nil, token: start, scanPosition: start,
     lastPosition: start)
-  state.readToken = { [unowned state] in
+  state.readToken = { [weak state] in
     let result = readToken()
     switch result {
     case .token(let token):
       return token
     case .error(let error):
-      if state.lexicalError == nil {
+      if let state, state.lexicalError == nil {
         state.lexicalError =
           error.message.contains("EOF") && error.beginLine != error.endLine
           ? "Lexical {error: EOF reached, possibly open comment starting around line \(error.beginLine)"

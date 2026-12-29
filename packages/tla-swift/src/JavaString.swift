@@ -21,8 +21,9 @@ func parseJavaInt(_ text: [UInt16]) -> Int? {
   var result = 0
   for index in start..<text.count {
     if !isDecimalDigit(text[index]) { return nil }
-    result = result * 10 + getDigitValue(text[index])
-    if result > limit { return nil }
+    let digit = getDigitValue(text[index])
+    if result > (limit - digit) / 10 { return nil }
+    result = result * 10 + digit
   }
   return isNegative && result > 0 ? -result : result
 }

@@ -92,34 +92,34 @@ func generateSanySpecification(
       recursion: recursion,
       assumeProveScopes: assumeProveScopes,
       labelGoals: labelGoals)
-    generation.generateLet = { [unowned generation] expression in
+    generation.generateLet = { expression in
       try generateLet(generation, expression)
     }
     generation.selectorToNode = createSelectorResolver(
       SelectorGenerator(
         version: options.version,
-        resolveSymbol: { [unowned generation] name in
+        resolveSymbol: { name in
           resolveSymbol(generation.contexts, name)
         },
         resolveSynonym: { resolveSynonym($0) },
-        generateExpression: { [unowned generation] expression in
+        generateExpression: { expression in
           try generateExpression(generation, expression)
         },
-        generateArgument: { [unowned generation] `operator`, index, argument, location in
+        generateArgument: { `operator`, index, argument, location in
           try generateArgument(generation, `operator`, index, argument, location)
         },
-        createOpAppl: { [unowned generation] `operator`, operands, location in
+        createOpAppl: { `operator`, operands, location in
           let node = createOpAppl(generation, `operator`, operands, location)
           matchArguments(generation, `operator`, operands, location)
           return node
         },
-        createOpArg: { [unowned generation] `operator`, location in
+        createOpArg: { `operator`, location in
           createOpArg(generation, `operator`, location)
         },
-        createFormalParam: { [unowned generation] name, arity, location in
+        createFormalParam: { name, arity, location in
           createFormalParam(generation, name, arity, location, false)
         },
-        createLambda: { [unowned generation] params, body, location in
+        createLambda: { params, body, location in
           createOpDef(
             generation,
             name: "LAMBDA",
@@ -131,7 +131,7 @@ func generateSanySpecification(
               getTokenIndex(
                 file, Point(line: location.beginLine, column: location.beginColumn))))
         },
-        copySubstIn: { [unowned generation] prefix, body in
+        copySubstIn: { prefix, body in
           createSubstIn(
             generation,
             .substIn,
@@ -141,23 +141,27 @@ func generateSanySpecification(
             prefix.location,
             prefix.instantiatingModule)
         },
-        getBuiltin: { [unowned generation] name in
+        getBuiltin: { name in
           try getBuiltin(generation, name)
         },
-        addError: { [unowned generation] location, text in
+        addError: { location, text in
           addError(.location(location), text)
           return try createNullNode(generation)
         },
-        isOutOfLabelScope: { [unowned generation] label in
+        isOutOfLabelScope: { label in
           guard let goal = generation.labelGoals.get(label) else { return false }
           return (getItem(goal.scope.isDeclaredBefore, goal.clause) ?? false)
             && goal.scope.isSuffices == goal.scope.isInProof
         },
-        isOutOfClauseScope: { [unowned generation] assumeProve, position in
+        isOutOfClauseScope: { assumeProve, position in
           guard let scope = generation.assumeProveScopes.get(assumeProve) else { return false }
           return (getItem(scope.isDeclaredBefore, position - 1) ?? false)
             && (!scope.hasGoal || scope.isSuffices == scope.isInProof)
         }))
+    defer {
+      generation.generateLet = nil
+      generation.selectorToNode = nil
+    }
 
     for name in ast.extends {
       let extendee = try getModule(generation, name)
