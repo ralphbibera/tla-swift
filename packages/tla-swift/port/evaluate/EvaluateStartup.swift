@@ -89,6 +89,10 @@ func keepStartupError(
     isStartupErrorRethrown(environment),
     !isImpureDefinition(definition, environment, .rethrown)
   {
+    let missing = definitionId + 1 - environment.startupErrors.items.count
+    if missing > 0 {
+      environment.startupErrors.items.append(contentsOf: repeatElement(nil, count: missing))
+    }
     environment.startupErrors.items[definitionId] = assertion
   }
 }
@@ -99,7 +103,8 @@ func getDeferredValue(_ definition: Definition, _ definitionId: Int, _ environme
   let value =
     environment.deferredStartup.states[definitionId] == deferredNone
     ? nil : try getStartupValue(definition, environment)
-  let failure = environment.startupErrors.items[definitionId]
+  let errors = environment.startupErrors.items
+  let failure = definitionId < errors.count ? errors[definitionId] : nil
   if value == nil, let failure, isStartupErrorRethrown(environment) {
     throw failure
   }
