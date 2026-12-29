@@ -198,7 +198,7 @@ func checkSharedGroups(_ argv: [String], _ paths: [String]) throws -> Int {
     let checked = try checkGroup(argv, SharedGroup(first: first, count: size), &exitCodes)
     if checked == 0 && size == 1 {
       let stop = TlaError("Heap limit reached while checking \(paths[first])")
-      logStderr("TlaHeapLimitError: \(stop.message)")
+      logStderr("TlaHeapLimitError: \(try stop.message)")
       exitCodes.append(getErrorExitCode(stop))
       first += 1
       count = paths.count
