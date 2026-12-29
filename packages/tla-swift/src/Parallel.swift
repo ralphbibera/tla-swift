@@ -254,15 +254,74 @@ func parallelCheckWithClock(_ options: CheckOptions, _ clock: Clock) throws -> C
   return try checkWithWorkers(config, options, startedAt, clock)
 }
 
+private func getProgressKey(_ progress: CheckProgress) -> String {
+  switch progress {
+  case .parsed: return "parsed"
+  case .constantLevelInvariant(let name): return "constant-level-invariant \(name)"
+  case .stateLevelProperty(let name): return "state-level-property \(name)"
+  case .livenessInitializing: return "liveness-initializing"
+  case .livenessPrepared: return "liveness-prepared"
+  case .initialStatesStarted: return "initial-states-started"
+  case .initialStatesProgress(let progress): return "initial-states-progress \(progress.count)"
+  case .initialStatesComputed: return "initial-states-computed"
+  case .progress: return ""
+  case .livenessStarted: return "liveness-started"
+  case .livenessFinished: return "liveness-finished"
+  case .livenessSkipped: return "liveness-skipped"
+  case .endlessCounter(let counter): return "endless-counter \(counter.name)"
+  case .warning(let warning): return "warning \(warning.text)"
+  case .violation: return "violation"
+  case .failure: return "failure"
+  case .javaOverride: return "java-override"
+  }
+}
+
 private func checkWithWorkers(
   _ config: ModelConfig, _ options: CheckOptions, _ startedAt: Double, _ clock: Clock
 ) throws -> CheckResult {
+  var printedCount = 0
+  var reported: [String: Int] = [:]
+  var reportedStatistics: SearchStatistics?
+  let rawPrint = options.onPrint ?? logStdout
+  func applyAttempt(to base: CheckOptions) -> CheckOptions {
+    var printCount = 0
+    var counts: [String: Int] = [:]
+    var copy = base
+    copy.onPrint = { text in
+      printCount += 1
+      if printCount <= printedCount { return }
+      printedCount = printCount
+      rawPrint(text)
+    }
+    if let onProgress = options.onProgress {
+      copy.onProgress = { progress in
+        if case .progress(let statistics) = progress {
+          if let previous = reportedStatistics,
+            statistics.generatedStates < previous.generatedStates
+              || statistics.distinctStates < previous.distinctStates
+          {
+            return
+          }
+          reportedStatistics = statistics
+        } else {
+          let key = getProgressKey(progress)
+          let count = (counts[key] ?? 0) + 1
+          counts[key] = count
+          if count <= (reported[key] ?? 0) { return }
+          reported[key] = count
+        }
+        try onProgress(progress)
+      }
+    }
+    return copy
+  }
+  let attemptOptions = applyAttempt(to: options)
   let fallBack: (String?) throws -> CheckResult = { _ in
-    try checkSequentially(options, startedAt, clock)
+    try checkSequentially(applyAttempt(to: options), startedAt, clock)
   }
   let workerCount = options.workers ?? 1
-  let printFn = options.onPrint ?? logStdout
-  let report = options.onProgress
+  let printFn = attemptOptions.onPrint ?? logStdout
+  let report = attemptOptions.onProgress
   let modules = OrderedMap<String, String?>()
   let classes = OrderedMap<String, [UInt8]?>()
   var envOptions = options
