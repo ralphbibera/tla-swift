@@ -1,3 +1,5 @@
+import Foundation
+
 /// A symbolic expression. Comparisons construct formulas rather than evaluating Swift values.
 public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral,
   ExpressibleByStringLiteral
@@ -28,7 +30,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
   }
 
   public init(booleanLiteral value: Bool) { self.init(value ? "TRUE" : "FALSE") }
-  public init(stringLiteral value: String) { self.init("\"\(Value.escape(value))\"") }
+  public init(stringLiteral value: String) { self.init(formatString(TlaString.get(value))) }
 
   public static func variable(_ name: String) -> Self { Self(name, references: [name]) }
 
@@ -36,7 +38,8 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public static func record(_ fields: [(name: String, value: Self)]) -> Self {
     let text = "[" + fields.map { "\($0.name) |-> \($0.value.text)" }.joined(separator: ", ") + "]"
-    return Self(text, references: fields.reduce(into: Set<String>()) { $0.formUnion($1.value.references) })
+    return Self(
+      text, references: fields.reduce(into: Set<String>()) { $0.formUnion($1.value.references) })
   }
 
   public static func swiftDivide(_ lhs: Self, _ rhs: Self) -> Self {
@@ -290,7 +293,8 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     for pair in pairs.dropFirst().reversed() {
       body = "IF dictionaryKey = \(pair.key.text) THEN \(pair.value.text) ELSE \(body)"
     }
-    let text = "[dictionaryKey \\in \(keySet) |-> IF dictionaryKey = \(first.key.text) THEN \(first.value.text) ELSE \(body)]"
+    let text =
+      "[dictionaryKey \\in \(keySet) |-> IF dictionaryKey = \(first.key.text) THEN \(first.value.text) ELSE \(body)]"
     let references = pairs.reduce(into: Set<String>()) {
       $0.formUnion($1.key.references)
       $0.formUnion($1.value.references)
@@ -411,9 +415,11 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       case .filter:
         text = "SelectSeq(\(baseText), LAMBDA \(p): \(bodyText))"
       case .contains:
-        text = "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
+        text =
+          "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
       case .allSatisfy:
-        text = "(\\A \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
+        text =
+          "(\\A \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
       case .first:
         let exists =
           "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
@@ -802,9 +808,10 @@ public struct Contract {
     func render(_ expression: ContractExpression, allowing parameters: Set<String> = [])
       throws -> String
     {
-      let references = Set(expression.references.map { reference in
-        reference.hasSuffix("'") ? String(reference.dropLast()) : reference
-      })
+      let references = Set(
+        expression.references.map { reference in
+          reference.hasSuffix("'") ? String(reference.dropLast()) : reference
+        })
       let allowed = Set(variables).union(modelValues)
       if let unknown = references.subtracting(allowed).subtracting(parameters).min() {
         throw ContractError.unknownVariable(unknown)
@@ -853,7 +860,8 @@ public struct Contract {
         ELSE TlaSwiftArgA \\div TlaSwiftArgB
       """)
     sections.append(
-      "TlaSwiftMod(TlaSwiftArgA, TlaSwiftArgB) == TlaSwiftArgA - TlaSwiftDiv(TlaSwiftArgA, TlaSwiftArgB) * TlaSwiftArgB")
+      "TlaSwiftMod(TlaSwiftArgA, TlaSwiftArgB) == TlaSwiftArgA - TlaSwiftDiv(TlaSwiftArgA, TlaSwiftArgB) * TlaSwiftArgB"
+    )
     sections.append(
       """
       RECURSIVE TlaSwiftBitAnd(_, _)
@@ -918,7 +926,9 @@ public struct Contract {
       var parameterNames = Set<String>()
       for parameter in action.parameters {
         guard parameter.name.first?.isLetter == true,
-          parameter.name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }),
+          parameter.name.allSatisfy({
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")
+          }),
           !Self.reserved.contains(parameter.name)
         else { throw ContractError.invalidName(parameter.name) }
         guard parameterNames.insert(parameter.name).inserted,
@@ -1040,7 +1050,8 @@ public struct Contract {
             arguments.append(candidate)
           }
           specTerms.append(
-            "\\A \(bounds.joined(separator: ", ")) : \(operatorName)_\(actionVars)(\(action.name)(\(arguments.joined(separator: ", "))))")
+            "\\A \(bounds.joined(separator: ", ")) : \(operatorName)_\(actionVars)(\(action.name)(\(arguments.joined(separator: ", "))))"
+          )
         } else {
           specTerms.append(
             "\(operatorName)_\(actionVars)(\(stepNames[fairness.action] ?? fairness.action))")
@@ -1073,7 +1084,9 @@ public struct Contract {
       var parameterNames = Set<String>()
       for parameter in check.parameters {
         guard parameter.name.first?.isLetter == true,
-          parameter.name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$") }),
+          parameter.name.allSatisfy({
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")
+          }),
           !Self.reserved.contains(parameter.name)
         else { throw ContractError.invalidName(parameter.name) }
         guard parameterNames.insert(parameter.name).inserted,
@@ -1117,11 +1130,13 @@ public struct Contract {
       if let spec = refinement.spec {
         sections.append("\(refinement.name) == \(refinement.instanceName)!\(spec)")
       } else {
-        let abstractVars = "<<"
+        let abstractVars =
+          "<<"
           + refinement.variables.map { "\(refinement.mapName).\($0)" }.joined(separator: ", ")
           + ">>"
         sections.append(
-          "\(refinement.name) == \(refinement.instanceName)!\(refinement.initName) /\\ [][\(refinement.instanceName)!\(refinement.nextName)]_\(abstractVars)")
+          "\(refinement.name) == \(refinement.instanceName)!\(refinement.initName) /\\ [][\(refinement.instanceName)!\(refinement.nextName)]_\(abstractVars)"
+        )
       }
       config.append("PROPERTY \(refinement.name)")
     }
@@ -1142,39 +1157,22 @@ public struct Contract {
     return (sections.joined(separator: "\n\n") + "\n", config.joined(separator: "\n") + "\n")
   }
 
-  /// Checks the generated model in memory and returns the TLC exit status.
-  public func check(reporter: Reporter, options: CheckOptions = CheckOptions()) throws -> Int32 {
+  /// Checks the generated model in memory and returns the model-check result.
+  func check(
+    options: CheckOptions? = nil,
+    clock: Clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
+  ) throws -> CheckResult {
     let output = try translate()
-    var options = options
-    options.referenceTrace = referenceTrace
-    options.swiftAsyncTrace = swiftAsyncTrace
-    if classLimitNames.isEmpty {
-      return ModelChecker.run(module: name, config: output.config, options: options, reporter: reporter) {
-        $0 == name ? output.module : externalModules[$0]
-      }
+    let moduleName = name
+    let modules = externalModules
+    var checkOptions =
+      options ?? CheckOptions(source: .text(output.module), config: .text(output.config))
+    if checkOptions.loadModule == nil {
+      checkOptions.loadModule = { $0 == moduleName ? output.module : modules[$0] }
     }
-    var transcript = ""
-    let captured = Reporter { transcript += $0 }
-    let status = ModelChecker.run(
-      module: name, config: output.config, options: options, reporter: captured
-    ) {
-      $0 == name ? output.module : externalModules[$0]
-    }
-    let exceeded =
-      transcript.contains("1,000 distinct states found")
-      || transcript.contains("1000 distinct states found")
-      || transcript.range(of: #"[0-9,]{4,} distinct states found"#, options: .regularExpression) != nil
-    reporter.append(transcript)
-    if exceeded {
-      reporter.line(
-        "Error: tla-ts can't check every state of \(classLimitNames.joined(separator: " or ")): the check stopped once it had more than 1,000 states, and there may be more")
-      reporter.line("tla-ts leaves the class out and checks the other exports: exit 75")
-      return 75
-    }
-    return status
+    return try checkSequentially(checkOptions, clock.now(), clock)
   }
 }
-
 
 private func hoistLoopCalls(
   in terms: [String], declared: Set<String>

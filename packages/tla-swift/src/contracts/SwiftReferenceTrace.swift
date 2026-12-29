@@ -196,11 +196,11 @@ struct SwiftReferenceTrace {
     return false
   }
 
-  func format(_ fields: [(String, Value)]) -> String? {
+  func format(_ fields: [(String, Value)]) throws -> String? {
     guard !variables.isEmpty else { return nil }
     var values: [String: Printed] = [:]
     for field in fields {
-      var parser = PrintedParser(field.1.printed)
+      var parser = PrintedParser(try formatValue(field.1))
       if let parsed = parser.parse() { values[field.0] = parsed }
     }
     var heaps: [String: [Int: Printed]] = [:]

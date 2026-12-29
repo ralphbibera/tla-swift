@@ -1,6 +1,11 @@
 /// tla-ts src/tlc/action-graph.ts
 import Foundation
 
+enum ActionStatistics: String {
+  case basic
+  case full
+}
+
 struct ActionFlow {
   var statistics: ActionStatistics
   var actions: [SpecAction]

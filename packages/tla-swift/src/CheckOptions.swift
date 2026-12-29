@@ -16,6 +16,25 @@ struct CliSettings {
   var overriddenModules: OrderedSet<String>?
 }
 
+struct ModuleOperator {
+  var kind: ModuleOperatorKind
+  var module: String
+  var `operator`: String
+  var constants: OrderedMap<String, String>?
+}
+
+enum ModuleOperatorKind: String {
+  case postcondition
+  case constraint
+  case view
+}
+
+enum TlcScheduler: String {
+  case random
+  case rl
+  case rlaction
+}
+
 struct TraceSpecOptions {
   var module: String
   var traceFile: String?

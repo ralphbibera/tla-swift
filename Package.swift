@@ -11,7 +11,7 @@ let package = Package(
   targets: [
     .target(
       name: "TLA", path: "packages/tla-swift",
-      exclude: ["src/cli", "tests", "modules"], sources: ["src"],
+      exclude: ["src/Cli.swift", "src/cli/main.swift", "tests", "modules"], sources: ["src"],
       swiftSettings: [
         .swiftLanguageMode(.v5),
         .unsafeFlags(
@@ -19,6 +19,13 @@ let package = Package(
       ]),
     .executableTarget(
       name: "tla", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
+      exclude: [
+        "Cli.swift", "JavaLaunch.swift", "Options.swift", "Run.swift", "RuntimeInvariants.swift",
+        "Shared.swift", "Tlapm.swift", "TlapmConfig.swift", "Tlc.swift", "TlcArguments.swift",
+        "TlcOutput.swift", "TlcOutputProgress.swift", "TlcRun.swift", "TlcUsage.swift",
+        "XmlExporter.swift",
+      ],
+      sources: ["main.swift"],
       swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(name: "conformance", path: "packages/conformance/scripts"),
     .executableTarget(name: "scripts", path: "scripts/src"),

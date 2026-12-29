@@ -25,8 +25,8 @@ struct SameSolver {
     }
     defer { session.close() }
 
-    guard case .installed(let installed) = session.solvers[.z3] else {
-      return .unavailable(getMissingMessage(.z3))
+    guard case .installed(let installed) = session.solvers["z3"] else {
+      return .unavailable(getMissingMessage("z3"))
     }
 
     var script: [String] = []
@@ -77,7 +77,7 @@ struct SameSolver {
 
     do {
       let request = SolveRequest(
-        backend: .z3,
+        backend: "z3",
         launch: .installed(installed),
         file: "same.smt2",
         text: text,

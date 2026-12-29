@@ -1,6 +1,14 @@
 /// tla-ts src/cli/tlc.ts
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 let tlcExitCodes: [CheckStatus: Int] = [
   .success: ExitStatus.success,
   .assumptionViolation: ExitStatus.assumptionViolation,

@@ -1,6 +1,14 @@
 /// tla-ts src/cli/tlc-arguments.ts, lines 1-901
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 struct DumpArgument {
   var path: String
   var dotFormat: String?
@@ -127,12 +135,6 @@ enum TlcMode: String {
   case modelCheck = "model-check"
   case simulate
   case generate
-}
-
-enum TlcScheduler: String {
-  case random
-  case rl
-  case rlaction
 }
 
 struct SeededArguments {
@@ -1199,24 +1201,6 @@ func getSpecArguments(_ args: [String]) throws -> [String] {
   case .usage, .error: return []
   case .arguments(let arguments): return arguments.specs
   }
-}
-
-struct ModuleOperator {
-  var kind: ModuleOperatorKind
-  var module: String
-  var `operator`: String
-  var constants: OrderedMap<String, String>?
-}
-
-enum ModuleOperatorKind: String {
-  case postcondition
-  case constraint
-  case view
-}
-
-enum ActionStatistics: String {
-  case basic
-  case full
 }
 
 enum LivenessCheck: String {

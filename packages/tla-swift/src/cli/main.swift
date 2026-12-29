@@ -1,0 +1,3 @@
+import TLA
+
+TLA.runMain()
