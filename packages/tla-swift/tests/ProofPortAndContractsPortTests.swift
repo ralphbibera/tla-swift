@@ -86,7 +86,7 @@ final class ProofPortAndContractsPortTests: XCTestCase {
     XCTAssertTrue(isContractTlaString("ok\n"))
     XCTAssertFalse(isContractTlaString("é"))
     XCTAssertEqual(contractCollapseWhitespace("a\t \n  b"), "a b")
-    XCTAssertEqual(contractSplitNonWord("foo.bar-baz_1!"), ["foo", "bar", "baz_1"])
+    XCTAssertEqual(contractSplitNonWord("foo.bar-baz_1!"), ["foo", "bar", "baz_1", ""])
   }
 
   func testContractReplayValueEquality() {

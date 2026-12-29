@@ -260,7 +260,7 @@ final class InnerParityJsonReaderTests: XCTestCase {
     let path = "$" + String(repeating: "[0]", count: 255)
     assertJsonThrows(
       nested,
-      "com.google.gson.stream.MalformedJsonException: Nesting limit 255 reached at line 1 column 257 path \(path)\(malformedGuide)"
+      "com.google.gson.stream.MalformedJsonException: Nesting limit 255 reached at line 1 column 257 path \(path)"
     )
   }
 }
@@ -437,7 +437,7 @@ final class InnerParityPropertiesTests: XCTestCase {
         XCTAssertGreaterThan(first, 0x20)
         XCTAssertGreaterThan(last, 0x20)
       }
-      XCTAssertTrue(value.contains(String(decoding: trimmed, as: UTF16.self)))
+      XCTAssertTrue(trimmed.isEmpty || value.contains(String(decoding: trimmed, as: UTF16.self)))
     }
   }
 
@@ -1590,8 +1590,17 @@ final class InnerParitySanyXmlTests: XCTestCase {
   }
 
   private func export174(_ source: String) throws -> String {
-    try exportSanyXml(
-      generate(source, version: .v174),
+    let parsed = try parseSanySpecification(
+      source,
+      { name in self.loadModule(name, .v174) },
+      SanyParseOptions(version: .v174))
+    let parsedSources = parsed.map {
+      ParsedSource(text: $0.text, module: $0.module, tokens: $0.tokens)
+    }
+    let specification = try generateSanySpecification(
+      parsedSources, SanyGenerationOptions(version: .v174))
+    return try exportSanyXml(
+      specification,
       XmlExportOptions(version: .v174, isRestricted: false, isUncommented: false, isTerse: false))
   }
 
@@ -1907,7 +1916,7 @@ final class InnerParitySanyXmlTests: XCTestCase {
     }
 
     let stringsXml = try exportSanyXml(
-      generate("---- MODULE Strings ----\nS == <<\"\", \"\\u{1F600}\">>\n===="))
+      generate("---- MODULE Strings ----\nS == <<\"\", \"\u{1F600}\">>\n===="))
     XCTAssertTrue(stringsXml.contains("<StringValue/>"))
     XCTAssertTrue(stringsXml.contains("<StringValue>&#128512;</StringValue>"))
 

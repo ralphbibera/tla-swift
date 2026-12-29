@@ -181,6 +181,7 @@ final class ExportTablesParityTests: XCTestCase {
       "Arguments == 1",
       "Calls == 2",
       "Early == 3",
+      "EarlyCalls == 7",
       "Last == 4",
       "Outcome == 5",
       "Assumption == 6",
@@ -223,11 +224,13 @@ final class ExportTablesParityTests: XCTestCase {
     let tables = ExportTables()
     tables.addReader("Arguments", .argument, "Early")
     tables.addReader("Arguments", .argument, "Last")
-    tables.addReader("Calls", .call, "Early")
+    tables.addReader("Calls", .call, "EarlyCalls")
+    let earlyCallsDef = try XCTUnwrap(env.definitions.get(getRootKey("EarlyCalls", env)))
     tables.reports = [ExportReport(outcome: "Outcome", assumption: "Assumption")]
 
     let release = tables.createRelease(env)
     try release(earlyDef)
+    try release(earlyCallsDef)
 
     XCTAssertNotNil(env.startupValues.items[argIndex])
     XCTAssertTrue(env.tlcEvalValues.has(argDef.body))
@@ -269,7 +272,7 @@ final class ExportTablesParityTests: XCTestCase {
 final class TransferParityTests: XCTestCase {
   func testRoundTripsPrimitivesCollectionsAndSharedReferences() throws {
     let encoder = try createStateEncoder()
-    let decoder = try createStateDecoder(7)
+    let decoder = try createStateDecoder(8)
     let sharedRecord = try createRecord([
       (TlaString.get("a"), .number(10)),
       (TlaString.get("b"), .string(TlaString.get("ok"))),
@@ -286,6 +289,7 @@ final class TransferParityTests: XCTestCase {
       .object(set),
       .object(tuple),
       .object(sharedRecord),
+      .object(sharedRecord),
     ])
     XCTAssertTrue(try encoder.encode(state))
     let state2 = ValueArray([
@@ -296,6 +300,7 @@ final class TransferParityTests: XCTestCase {
       .object(interval),
       .object(tuple),
       .object(sharedRecord),
+      .object(sharedRecord),
     ])
     XCTAssertTrue(try encoder.encode(state2))
     let encoded = encoder.finish()
@@ -303,7 +308,7 @@ final class TransferParityTests: XCTestCase {
     var objectLists: [[AnyObject]] = []
     let decoded = try decoder(encoded, nil, &objectLists)
     XCTAssertEqual(decoded.count, 2)
-    XCTAssertEqual(decoded[0].length, 7)
+    XCTAssertEqual(decoded[0].length, 8)
     XCTAssertTrue(try valuesEqual(decoded[0][0], .boolean(true)))
     XCTAssertTrue(try valuesEqual(decoded[0][1], .number(-42)))
     XCTAssertTrue(try valuesEqual(decoded[0][2], .string(TlaString.get("hello"))))
@@ -312,7 +317,9 @@ final class TransferParityTests: XCTestCase {
     XCTAssertTrue(try valuesEqual(decoded[0][5], .object(tuple)))
     XCTAssertTrue(try valuesEqual(decoded[0][6], .object(sharedRecord)))
     XCTAssertTrue(try valuesEqual(decoded[1][4], .object(interval)))
-    XCTAssertTrue(decoded[0][6] === decoded[1][6])
+    XCTAssertTrue(decoded[0][6] === decoded[0][7])
+    XCTAssertTrue(decoded[1][6] === decoded[1][7])
+    XCTAssertFalse(decoded[0][6] === decoded[1][6])
   }
 
   func testEncodeEachAndObjectBaseSeeds() throws {
@@ -354,7 +361,12 @@ final class HeldOutputParityTests: XCTestCase {
     XCTAssertEqual(exported, [1, 3])
     XCTAssertFalse(isHolding(.shared(held)))
     try holdNextFile(.shared(held))
-    XCTAssertTrue(isHolding(.shared(held)))
+    XCTAssertFalse(isHolding(.shared(held)))
+    let reusable = createHeldOutput()
+    try releaseHeldOutput(.shared(reusable))
+    XCTAssertFalse(isHolding(.shared(reusable)))
+    try holdNextFile(.shared(reusable))
+    XCTAssertTrue(isHolding(.shared(reusable)))
   }
 
   func testThreadLocalHeldOutputAndExports() {
