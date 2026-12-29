@@ -61,20 +61,12 @@ private func run(_ args: [String]) throws -> Int {
     return try reportErrors { throw TlaUnsupportedError("Swift program input") }
   }
   guard var launch = getJavaLaunch(args) else {
-    let isChecked = args.contains(where: isService) ? try isServiceChecked(args) : false
-    if isProgramRun(args) || isChecked {
-      return try reportErrors { throw TlaUnsupportedError("Swift program input") }
-    }
     return try checkSpecs(args, JavaProperties(systemProperties: OrderedMap(), libraries: []))
   }
   if launch.java.tlcVersion == nil {
     launch.java.tlcVersion = try getTlcVersion(getToolsJar(launch.java))
   }
   if launch.mainClass == "tlc2.TLC" {
-    let isChecked = launch.args.contains(where: isService) ? try isServiceChecked(args) : false
-    if isProgramRun(launch.args) || isChecked {
-      return try reportErrors { throw TlaUnsupportedError("Swift program input") }
-    }
     var java = launch.java
     java.overriddenModules = try getOverriddenModules(java)
     return try checkSpecs(launch.args, java)
