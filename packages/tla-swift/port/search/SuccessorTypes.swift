@@ -81,7 +81,7 @@ enum Conjunct {
 struct LabelGuard {
   let variable: Int
   let argument: String
-  let labels: Set<String>
+  let labels: OrderedSet<[UInt16]>
   let before: ((_ run: SuccessorRun, _ scope: Scope?, _ partial: State) throws -> Void)?
 }
 
@@ -95,4 +95,18 @@ enum HeldUnchanged {
 enum GeneratedSuccessor {
   case successor(Successor)
   case incomplete(TlaIncompleteSuccessorError)
+}
+
+final class EvaluatorCache {
+  var items: [Evaluator?] = []
+
+  func get(_ index: Int, _ expression: Expression, _ environment: Environment) throws -> Evaluator {
+    if index >= items.count {
+      items.append(contentsOf: repeatElement(nil, count: index - items.count + 1))
+    }
+    if let evaluator = items[index] { return evaluator }
+    let evaluator = try getEntryEvaluator(expression, environment)
+    items[index] = evaluator
+    return evaluator
+  }
 }
