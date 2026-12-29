@@ -73,7 +73,7 @@ func normalizedOutput(_ text: String) throws -> [String] {
     (try Pattern(#"\(<time>\)"#), "<time>"),
     (try Pattern(#"Finished in \d+s at"#), "Finished in 00s at"),
     (
-      try Pattern(#"Finished checking temporal properties in \d+ms at"#),
+      try Pattern(#"Finished checking temporal properties in \d+(?:ms|s) at"#),
       "Finished checking temporal properties in 0ms at"
     ),
     (try Pattern(#"Parsing file /.*/([\w.+-]+\.(?:swift|tla|cfg))"#), "Parsing file /$1"),
