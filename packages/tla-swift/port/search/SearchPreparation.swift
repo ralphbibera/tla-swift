@@ -147,11 +147,13 @@ func createCheckEnvironment(
     config,
     EnvironmentOptions(
       source: options.source, loadModule: options.loadModule, order: order,
-      loadClass: options.loadClass, print: print, files: options.files,
+      loadClass: options.loadClass, overriddenModules: options.settings.overriddenModules,
+      print: print, files: options.files,
       seed: options.seed.map { Int(truncatingIfNeeded: $0) },
-      workers: 1, isTool: options.isTool, hasUserFile: options.settings.hasUserFile,
+      workers: options.workers, isTool: options.isTool, hasUserFile: options.settings.hasUserFile,
       traceFile: options.traceSpec?.traceFile, isSanyReported: options.isSanyReported,
-      isSanyAccepted: options.settings.isSanyAccepted, isWarningEnabled: options.isWarningEnabled,
+      isSanyAccepted: options.settings.isSanyAccepted, onFrontEnd: options.settings.onFrontEnd,
+      isWarningEnabled: options.isWarningEnabled,
       version: options.version, moduleOperators: options.moduleOperators,
       readLine: options.settings.readLine, printPrompt: options.settings.printPrompt,
       maxHeapObjects: options.maxHeapObjects, systemProperties: options.settings.systemProperties,
@@ -302,7 +304,7 @@ private final class SearchDescription {
 
 func prepareSearch(_ options: CheckOptions, _ configStrings: [String]) throws -> PreparedSearch {
   let config = try getModelConfig(options)
-  let created = try createCheckEnvironment(config, options, options.onPrint ?? { Swift.print($0) })
+  let created = try createCheckEnvironment(config, options, options.onPrint ?? logStdout)
   let specification = created.specification
   try reportStartup(specification, config, options.onProgress)
   let environment = getCoverageEnvironment(

@@ -27,14 +27,6 @@ func tlcOutputNowMs() -> Int {
   Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
 }
 
-func tlcOutputWriteStdout(_ text: String) {
-  try? FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
-}
-
-func tlcOutputWriteStderr(_ text: String) {
-  try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
-}
-
 func tlcOutputJoinPath(_ first: String, _ second: String) -> String {
   if first.isEmpty { return second }
   if second.isEmpty { return first }

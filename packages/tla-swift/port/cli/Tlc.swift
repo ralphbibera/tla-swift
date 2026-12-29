@@ -118,24 +118,26 @@ private func tlcErrnoCode(_ code: Int32) -> String {
   }
 }
 
-private func toPosixFileError(_ path: String, _ error: any Error) -> any Error {
-  let nsError = error as NSError
-  let code: String
-  if nsError.domain == NSPOSIXErrorDomain {
-    code = tlcErrnoCode(Int32(nsError.code))
-  } else if nsError.domain == NSCocoaErrorDomain {
-    switch nsError.code {
-    case NSFileReadNoSuchFileError, NSFileNoSuchFileError:
-      code = "ENOENT"
-    case NSFileReadNoPermissionError, NSFileWriteNoPermissionError:
-      code = "EACCES"
-    default:
-      return error
-    }
-  } else {
-    return error
+/// `getErrorCode` of a file error: Foundation wraps the POSIX error it got.
+private func getPosixCode(_ error: any Error) -> Int32? {
+  var current: NSError? = error as NSError
+  while let nsError = current {
+    if nsError.domain == NSPOSIXErrorDomain { return Int32(nsError.code) }
+    current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
   }
-  let reason = javaFileErrors[code] ?? nsError.localizedDescription
+  let nsError = error as NSError
+  guard nsError.domain == NSCocoaErrorDomain else { return nil }
+  switch nsError.code {
+  case NSFileReadNoSuchFileError, NSFileNoSuchFileError: return ENOENT
+  case NSFileReadNoPermissionError, NSFileWriteNoPermissionError: return EACCES
+  default: return nil
+  }
+}
+
+private func toPosixFileError(_ path: String, _ error: any Error) -> any Error {
+  guard let number = getPosixCode(error) else { return error }
+  let code = tlcErrnoCode(number)
+  guard let reason = javaFileErrors[code] else { return error }
   return TlaFileError(path, code, reason)
 }
 
@@ -442,7 +444,7 @@ func makeJavaDirectory(_ path: String) throws {
     try FileManager.default.createDirectory(
       atPath: path, withIntermediateDirectories: true, attributes: nil)
   } catch {
-    if !(toPosixFileError(path, error) is TlaFileError) { throw error }
+    if getPosixCode(error) == nil { throw error }
   }
 }
 
@@ -519,11 +521,11 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
   let parsed: TlcArguments
   switch parsedResult {
   case .usage:
-    tlcOutputWriteStdout("\(try getTlcUsage())\n")
+    writeStdout("\(try getTlcUsage())\n")
     return 1
   case .error(let error):
     if error.kind == .uncaught {
-      tlcOutputWriteStderr("Exception in thread \"main\" \(error.error)\n")
+      writeStderr("Exception in thread \"main\" \(error.error)\n")
       return 1
     }
     return try printCommandLineError(error.isTool, version, error.error)
@@ -540,8 +542,8 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
       let header = dump.map { $0.dot == true ? getDotHeader($0, version) : "" } ?? ""
       try Data(header.utf8).write(to: URL(fileURLWithPath: dumpPath))
     } catch {
-      if !(toPosixFileError(dumpPath, error) is TlaFileError) { throw error }
-      tlcOutputWriteStdout("Error: Unable to write to file \(dumpPath)\n")
+      if getPosixCode(error) == nil { throw error }
+      writeStdout("Error: Unable to write to file \(dumpPath)\n")
       return try printCommandLineError(
         parsed.isTool,
         version,
@@ -581,7 +583,7 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
       parsed.isTool, version, "Error: Missing input TLA+ module.")
   }
   if isConfigured && specPaths.count > 1 {
-    tlcOutputWriteStderr("Error: -config applies to one specification, but several were given.\n")
+    writeStderr("Error: -config applies to one specification, but several were given.\n")
     return 1
   }
   func findSpec(_ path: String) -> String {
@@ -596,7 +598,7 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
   var exitCodes: [Int] = []
   let userFile = parsed.userFile
   for (index, path) in paths.enumerated() {
-    if index > 0 { tlcOutputWriteStdout("\n") }
+    if index > 0 { writeStdout("\n") }
     let printer = createMessagePrinter(
       MessagePrinterOptions(
         isTool: parsed.isTool,
@@ -609,7 +611,7 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
           if let userFile {
             try? appendJavaFile(userFile, "\(text)\n")
           } else {
-            tlcOutputWriteStdout("\(text)\n")
+            writeStdout("\(text)\n")
           }
         }
       )
@@ -618,7 +620,7 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
       {
         let isTypeScript = try isProgram(path)
         if paths.count > 1 {
-          tlcOutputWriteStdout(
+          writeStdout(
             isTypeScript
               ? "Checking \(tlcBasename(path))\n"
               : "Checking \(tlcBasename(path)) with \(tlcBasename(path, ".tla")).cfg\n"

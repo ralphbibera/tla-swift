@@ -2,7 +2,8 @@
 import Foundation
 
 private let checkStackSize = 512 * 1024 * 1024
-private let stackGuardMargin: UInt = 4 * 1024 * 1024
+// Freeing a deep chain of scopes recurses too, so half of the stack stays free for it.
+private let stackGuardMargin: UInt = 256 * 1024 * 1024
 
 func runMain() -> Never {
   let thread = Thread {

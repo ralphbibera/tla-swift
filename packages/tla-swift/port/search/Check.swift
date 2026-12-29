@@ -171,7 +171,7 @@ final class StateSearch {
     self.clock = clock
     let config = try getModelConfig(options)
     self.config = config
-    let output = try createOutputCapture(options.onPrint ?? { print($0) })
+    let output = try createOutputCapture(options.onPrint ?? logStdout)
     self.output = output
     let created = try createCheckEnvironment(config, options, output.print)
     let specification = created.specification

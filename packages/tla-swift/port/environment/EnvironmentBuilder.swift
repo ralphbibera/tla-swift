@@ -17,7 +17,7 @@ struct EnvironmentOptions {
   var isSanyReported: Bool? = nil
   // Whether SANY's checks accepted the spec, whose levels a check then doesn't check again.
   var isSanyAccepted: Bool? = nil
-  var onFrontEnd: ((_ hasWarnings: Bool) -> Void)? = nil
+  var onFrontEnd: ((_ hasWarnings: Bool) throws -> Void)? = nil
   var isWarningEnabled: Bool? = nil
   var version: TlcVersion? = nil
   var moduleOperators: [ModuleOperator]? = nil

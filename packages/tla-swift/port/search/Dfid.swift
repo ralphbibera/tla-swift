@@ -756,7 +756,7 @@ private final class DepthFirstChecker {
     if checker.errorEntry == nil {
       do {
         if let postcondition = try reportPostconditionViolation(
-          search, options.check.onPrint ?? { print($0) }, { try self.message($0, $1, $2) })
+          search, options.check.onPrint ?? logStdout, { try self.message($0, $1, $2) })
         {
           return try finish(postcondition.code)
         }

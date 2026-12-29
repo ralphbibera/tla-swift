@@ -55,7 +55,7 @@ final class SpecCheckSession {
   func run() throws -> Int {
     // Deviation from TLC: FilenameToStream.java:185 prints this and returns null, so TLC fails with an NPE at the first standard module, where tla-swift reads its own copy and checks the spec.
     if version != .v174 && !FileManager.default.fileExists(atPath: temporary) {
-      tlcOutputWriteStderr(
+      writeStderr(
         "java.nio.file.NoSuchFileException: \(getJavaPath("\(temporary)/\(try getLibraryDirectoryName(specPath))"))\n"
       )
     }
@@ -156,8 +156,8 @@ final class SpecCheckSession {
         rootExtendees: rootExtendees,
         suppressedCodes: args.suppressedCodes,
         errorCodes: args.errorCodes,
-        onPrint: { text in tlcOutputWriteStdout(text) },
-        onPrintError: { text in tlcOutputWriteStderr(text) }
+        onPrint: { text in writeStdout(text) },
+        onPrintError: { text in writeStderr(text) }
       )
     )
     return try checkParsedSpec(sany?.isAcceptable == true && args.invariants.isEmpty ? sany : nil)
@@ -310,6 +310,15 @@ final class SpecCheckSession {
       options.coverage = args.coverage
       options.isSanyReported = true
       options.settings.isSanyAccepted = report != nil
+      options.settings.overriddenModules = java.overriddenModules
+      if let deferredSany {
+        options.settings.onFrontEnd = { [self] hasWarnings in
+          if hasWarnings { throw TlaSyntaxError("SANY's checks report the spec's warnings.") }
+          if isSanyPrinted { return }
+          isSanyPrinted = true
+          deferredSany.accept()
+        }
+      }
       options.isWarningEnabled = args.isWarningEnabled
       options.version = version
       options.onProgress = { progress in
@@ -324,7 +333,7 @@ final class SpecCheckSession {
         if let code {
           try? self.printer.print(code, .none, text)
         } else {
-          tlcOutputWriteStdout("\(text)\n")
+          writeStdout("\(text)\n")
         }
       }
       options.settings.hasUserFile = args.userFile != nil
@@ -402,7 +411,7 @@ final class SpecCheckSession {
       }
       guard let tlaError = normalized as? TlaError else { throw normalized }
       if let syntaxError = tlaError as? TlaSyntaxError {
-        tlcOutputWriteStdout("\(try formatSanyErrors(syntaxError, fileName))\n")
+        writeStdout("\(try formatSanyErrors(syntaxError, fileName))\n")
       }
       if !timing.isParsed {
         try printCheckProgress(printer, .parsed, timing, directory)

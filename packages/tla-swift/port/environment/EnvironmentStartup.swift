@@ -218,7 +218,7 @@ extension EnvironmentBuilder {
     if !warnings.items.isEmpty && options.isSanyReported != true {
       options.print(formatSanyWarnings(warnings.items))
     }
-    options.onFrontEnd?(!warnings.items.isEmpty)
+    try options.onFrontEnd?(!warnings.items.isEmpty)
     let rootKeys = try createRootKeys(linkedRoot, moduleOperators)
     var assumptions: [Assumption] = []
     var visited: Set<ObjectIdentifier> = []

@@ -40,7 +40,7 @@ final class MessagePrinter {
     isTool = options.isTool
     isDiffTrace = options.isDiffTrace ?? false
     version = options.version ?? .master
-    printOutput = options.onOutput ?? { Swift.print($0) }
+    printOutput = options.onOutput ?? logStdout
   }
 
   func print(_ code: Int, _ level: MessageLevel, _ text: String) throws {
@@ -57,7 +57,7 @@ final class MessagePrinter {
     let message = formatMessage(options.isTool, code, level, "\(text)\(hint)")
     if isWarning && warnings.contains(message) { return }
     if isWarning { warnings.insert(message) }
-    Swift.print(message)
+    logStdout(message)
   }
 }
 

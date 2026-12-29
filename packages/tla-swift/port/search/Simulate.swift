@@ -309,7 +309,7 @@ final class Simulation {
     self.options = options
     output = options.onSimulation
     clock = options.clock?.now ?? { floor(Date().timeIntervalSince1970 * 1000) }
-    onPrint = options.check.onPrint ?? { print($0) }
+    onPrint = options.check.onPrint ?? logStdout
     capture = try createOutputCapture(onPrint)
     var check = options.check
     check.onPrint = capture.print

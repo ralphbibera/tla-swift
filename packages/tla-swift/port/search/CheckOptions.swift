@@ -10,6 +10,10 @@ struct CliSettings {
   var environmentVariables: OrderedMap<String, String>?
   // Whether SANY's checks accepted the spec, whose levels the check then doesn't check again.
   var isSanyAccepted: Bool?
+  /// Receives whether the spec has warnings once the front end is done.
+  var onFrontEnd: ((_ hasWarnings: Bool) throws -> Void)?
+  /// The modules whose operators TLC overrides in Java, as the class path's override classes name them.
+  var overriddenModules: OrderedSet<String>?
 }
 
 struct TraceSpecOptions {

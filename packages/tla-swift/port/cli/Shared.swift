@@ -3,22 +3,6 @@ import Foundation
 
 let javaClassPathDelimiter = ":"
 
-func writeStdout(_ text: String) {
-  FileHandle.standardOutput.write(Data(text.utf8))
-}
-
-func writeStderr(_ text: String) {
-  FileHandle.standardError.write(Data(text.utf8))
-}
-
-func logStdout(_ text: String) {
-  writeStdout("\(text)\n")
-}
-
-func logStderr(_ text: String) {
-  writeStderr("\(text)\n")
-}
-
 private let programExtensions = [
   ".js", ".ts", ".cjs", ".cts", ".mjs", ".mts", ".jsx", ".tsx",
 ]

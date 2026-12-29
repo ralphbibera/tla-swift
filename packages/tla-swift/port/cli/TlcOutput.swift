@@ -289,7 +289,7 @@ func printViolation(
     } else if printer.isTool {
       try printer.print(MessageCode.backToState, .state, "\(loopStart + 1): Back to state\(suffix)")
     } else {
-      tlcOutputWriteStdout("Back to state \(loopStart + 1)\(suffix)\n")
+      writeStdout("Back to state \(loopStart + 1)\(suffix)\n")
     }
   }
   if let warning = violation.warning, printer.version != .v174 {
