@@ -1,8 +1,9 @@
 import XCTest
 @testable import TLA
+import class TLA.Expression
 
 final class ParserPrecedenceTests: XCTestCase {
-  private func parseBody(_ expression: String) throws -> TLA.Expression {
+  private func parseBody(_ expression: String) throws -> Expression {
     let source = "---- MODULE Probe ----\nV == \(expression)\n====\n"
     let module = try parse(source, .sany)
     guard let definition = module.definitions.first else {

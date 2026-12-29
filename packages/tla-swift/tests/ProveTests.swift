@@ -1,9 +1,10 @@
 import XCTest
 @testable import TLA
+import struct TLA.Method
 
 final class ProveTests: XCTestCase {
   private func obligation(prover: String, timeLimitMs: Double, isLimitExact: Bool = true)
-    throws -> (PrintedObligation, TLA.Method)
+    throws -> (PrintedObligation, Method)
   {
     let source = """
       ---- MODULE Probe ----
@@ -17,7 +18,7 @@ final class ProveTests: XCTestCase {
     let printed = try XCTUnwrap(results.first?.obligations.first)
     return (
       printed,
-      TLA.Method(
+      Method(
         prover: prover, timeLimitMs: timeLimitMs, isLimitExact: isLimitExact, rlimit: nil,
         tactic: nil)
     )

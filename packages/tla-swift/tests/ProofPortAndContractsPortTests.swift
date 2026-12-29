@@ -62,7 +62,7 @@ final class ProofPortAndContractsPortTests: XCTestCase {
     XCTAssertEqual(try getFreshName("a-b", 0), "a_b")
     XCTAssertEqual(try getFreshName("123", 2), "v123_2")
     let names = try createNames(OrderedSet(["x"]))
-    XCTAssertNotEqual(names.get("x"), "x")
+    XCTAssertNotEqual(names.getFresh("x"), "x")
   }
 
   func testProofValuesSimplificationAndFormatting() {

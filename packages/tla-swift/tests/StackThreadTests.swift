@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 
 @testable import TLA
+import class TLA.Port
 
 final class StackThreadTests: XCTestCase {
   func testConfigureCheckAndResetEngineStackLimit() throws {
@@ -78,7 +79,7 @@ final class StackThreadTests: XCTestCase {
       } catch {
         checkSucceeded = false
       }
-      let parentPort: TLA.Port<Int>? = getParentPort()
+      let parentPort: Port<Int>? = getParentPort()
       context.outgoing.postMessage(
         Report(
           stackSize: Thread.current.stackSize,

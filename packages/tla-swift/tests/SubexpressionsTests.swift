@@ -1,6 +1,11 @@
 import XCTest
 
 @testable import TLA
+import class TLA.Expression
+
+private func evaluateModuleExpression(_ expression: Expression, _ context: Context) throws -> Value {
+  try evaluate(expression, context)
+}
 
 final class SubexpressionsTests: XCTestCase {
   func testTrailingOperandSelectorSplitsQualifiedName() {
@@ -58,7 +63,7 @@ final class SubexpressionResolutionTests: XCTestCase {
       XCTFail("Missing definition \(name)")
       return .boolean(false)
     }
-    return try TLA.evaluate(
+    return try evaluateModuleExpression(
       definition.body,
       Context(environment: spec.environment, scope: nil, state: emptyState, next: nil))
   }
