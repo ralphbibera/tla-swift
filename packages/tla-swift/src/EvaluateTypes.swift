@@ -1,5 +1,11 @@
 /// tla-ts src/evaluate.ts, the types of lines 146-535 and 575-585.
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 struct KeptEvaluation {
   let accepts: (_ first: Value) throws -> Bool
   let evaluate: (_ first: Value, _ second: Value, _ context: Context) throws -> Value
@@ -65,15 +71,42 @@ enum ThunkSite {
 
 /// JavaScript collects a chain of a million thunks without recursion; Swift releases each scope inside the release of the thunk that holds it, which would run out of stack.
 private enum ScopeRelease {
-  nonisolated(unsafe) static var pending: [Unmanaged<Scope>] = []
-  nonisolated(unsafe) static var isReleasing = false
+  private final class Buffer {
+    var pending: [Unmanaged<Scope>] = []
+    var isReleasing = false
+  }
+
+  private static let key: pthread_key_t = {
+    var value = pthread_key_t()
+    #if canImport(Darwin)
+      let status = pthread_key_create(&value) { pointer in
+        Unmanaged<Buffer>.fromOpaque(pointer).release()
+      }
+    #elseif canImport(Glibc)
+      let status = pthread_key_create(&value) { pointer in
+        guard let pointer else { return }
+        Unmanaged<Buffer>.fromOpaque(pointer).release()
+      }
+    #endif
+    precondition(status == 0, "pthread_key_create failed with status \(status)")
+    return value
+  }()
 
   @inline(never) static func release(_ scope: Unmanaged<Scope>) {
-    pending.append(scope)
-    if isReleasing { return }
-    isReleasing = true
-    while let next = pending.popLast() { next.release() }
-    isReleasing = false
+    let buffer: Buffer
+    if let pointer = pthread_getspecific(key) {
+      buffer = Unmanaged<Buffer>.fromOpaque(pointer).takeUnretainedValue()
+    } else {
+      let created = Buffer()
+      let retained = Unmanaged.passRetained(created)
+      if pthread_setspecific(key, retained.toOpaque()) != 0 { retained.release() }
+      buffer = created
+    }
+    buffer.pending.append(scope)
+    if buffer.isReleasing { return }
+    buffer.isReleasing = true
+    defer { buffer.isReleasing = false }
+    while let next = buffer.pending.popLast() { next.release() }
   }
 }
 
