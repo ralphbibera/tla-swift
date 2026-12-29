@@ -44,7 +44,18 @@ final class CommunityOperatorsTests: XCTestCase {
       let cfgPath = dir.appendingPathComponent("M.cfg").path
       try source.write(toFile: specPath, atomically: true, encoding: .utf8)
       try "".write(toFile: cfgPath, atomically: true, encoding: .utf8)
-      let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path])
+      let modulesDir = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("modules").path
+      let overrides = OrderedSet([
+        "Bitwise", "BagsExt", "CBOR", "CSV", "Combinatorics", "DyadicRationals",
+        "FiniteSetsExt", "Functions", "Graphs", "GraphViz", "IOUtils", "Json",
+        "SequencesExt", "Statistics", "SVG", "UndirectedGraphs", "VectorClocks",
+      ])
+      let java = JavaProperties(
+        systemProperties: OrderedMap(), libraries: [dir.path, modulesDir],
+        overriddenModules: overrides)
       return try captureStdout {
         try checkSpecs(["-config", cfgPath, specPath], java)
       }
@@ -144,14 +155,25 @@ final class CommunityOperatorsTests: XCTestCase {
       extends: "IOUtils")
     XCTAssertEqual(status, 0, output)
     XCTAssertTrue(output.contains("<<-17, 42, TRUE>>"), output)
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules")
     let spec = try? createEnvironment(
       try parseConfig(""),
       EnvironmentOptions(
         source: .text("---- MODULE M ----\nEXTENDS IOUtils\n===="),
+        loadModule: { name in
+          let path = modulesDir.appendingPathComponent("\(name).tla").path
+          return FileManager.default.fileExists(atPath: path)
+            ? try? String(contentsOfFile: path, encoding: .utf8) : nil
+        },
+        overriddenModules: OrderedSet(["IOUtils"]),
         print: { _ in },
         files: FileSystem()))
-    XCTAssertNotNil(spec?.environment.builtins.get("atoi"))
-    XCTAssertNil(spec?.environment.builtins.get("IOExec"))
+    let env = spec?.environment
+    XCTAssertNotNil(env.flatMap { $0.builtins.get(getRootKey("atoi", $0)) })
+    XCTAssertNil(env.flatMap { $0.builtins.get(getRootKey("IOExec", $0)) })
   }
 
   func testMixedSetLiteralErrorsInsideBuiltinOverrides() {

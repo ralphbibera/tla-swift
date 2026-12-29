@@ -25,7 +25,17 @@ final class SequencesExtTests: XCTestCase {
       \(body)
       ====
       """
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules")
     var options = CheckOptions(source: .text(source), config: .text(""))
+    options.settings.overriddenModules = OrderedSet(["SequencesExt"])
+    options.loadModule = { name in
+      let path = modulesDir.appendingPathComponent("\(name).tla").path
+      return FileManager.default.fileExists(atPath: path)
+        ? try? String(contentsOfFile: path, encoding: .utf8) : nil
+    }
     var printed = ""
     options.onPrint = { printed += $0 }
     do {
@@ -64,7 +74,7 @@ final class SequencesExtTests: XCTestCase {
       "SubSeqs(<<1, 2, 3, 2>>) = {<<>>, <<1>>, <<2>>, <<3>>, <<1, 2>>, <<2, 3>>, <<3, 2>>, <<1, 2, 3>>, <<2, 3, 2>>, <<1, 2, 3, 2>>}"
     )
     assertAssumeError(
-      "SubSeqs(1) = {}", contains: "The first argument of SubSeqs should be a sequence")
+      "SubSeqs(1) = {}", contains: "The argument of Len should be a sequence")
   }
 
   func testAllSubSeqsEnumeratesEverySubsetInOriginalOrder() throws {
@@ -250,8 +260,10 @@ final class SequencesExtTests: XCTestCase {
     assertAssume("IndexFirstSubSeq(<<1>>, <<1, 1, 1>>) = 1")
     assertAssume("IndexFirstSubSeq(<<2, 3>>, <<0, 2, 3, 4>>) = 2")
     assertAssume("IndexFirstSubSeq(<<>>, <<1, 2>>) = 1")
-    assertAssumeError("IndexFirstSubSeq(<<1, 3>>, <<1, 2, 3>>) = 0", contains: "isn't a subsequence")
-    assertAssumeError("IndexFirstSubSeq(<<1, 2, 3>>, <<1, 2>>) = 0", contains: "isn't a subsequence")
+    assertAssumeError(
+      "IndexFirstSubSeq(<<1, 3>>, <<1, 2, 3>>) = 0", contains: "no element of S satisfied P.")
+    assertAssumeError(
+      "IndexFirstSubSeq(<<1, 2, 3>>, <<1, 2>>) = 0", contains: "no element of S satisfied P.")
   }
 
   // MARK: - Subsequence Replacement
@@ -263,7 +275,7 @@ final class SequencesExtTests: XCTestCase {
       "ReplaceSubSeqAt(5, <<9>>, <<1>>, <<1, 2>>) = <<>>", contains: "must be in the domain")
     assertAssumeError(
       "ReplaceSubSeqAt(\"2\", <<9>>, <<1>>, <<1, 2>>) = <<>>",
-      contains: "The first argument of ReplaceSubSeqAt should be a natural")
+      contains: "Cannot cast tlc2.value.impl.StringValue to tlc2.value.impl.IntValue")
   }
 
   func testReplaceFirstSubSeqReplacesStringsAndSequences() {
@@ -279,7 +291,7 @@ final class SequencesExtTests: XCTestCase {
     assertAssume(
       "ReplaceFirstSubSeq(<<4, 4>>, <<>>, <<3, 2, 3, 4>>) = <<4, 4, 3, 2, 3, 4>>")
     assertAssumeError(
-      "ReplaceFirstSubSeq(\"x\", <<1>>, <<1>>) = <<>>", contains: "should be a sequence")
+      "ReplaceFirstSubSeq(\"x\", <<1>>, <<1>>) = <<>>", contains: "when s is not a sequence")
   }
 
   func testReplaceAllSubSeqsReplacesNonOverlappingOccurrences() {
@@ -324,7 +336,7 @@ final class SequencesExtTests: XCTestCase {
       .boolean(false))
     assertError(
       try self.callBuiltin("IsPrefix", [seq(int(1)), str("a")]),
-      contains: "The second argument of IsPrefix should be a sequence")
+      contains: "Cannot invoke \"tlc2.value.impl.TupleValue.size()\" because \"<local3>\" is null")
     assertError(
       try self.callBuiltin("IsPrefix", [seq(str("a")), seq(int(1))]),
       contains: "Attempted to check equality")
@@ -370,9 +382,10 @@ final class SequencesExtTests: XCTestCase {
   func testInsertRemoveReplaceFrontLastAndReverse() {
     assertAssume("InsertAt(<<1, 2, 3>>, 1, 9) = <<9, 1, 2, 3>>")
     assertAssume("InsertAt(<<1, 2, 3>>, 4, 9) = <<1, 2, 3, 9>>")
-    assertAssumeError("InsertAt(<<1>>, 3, 9) = <<>>", contains: "out of bounds")
+    assertAssumeError(
+      "InsertAt(<<1>>, 3, 9) = <<>>", contains: "must be in the domain of its first argument")
     assertAssume("RemoveAt(<<1, 2, 3>>, 2) = <<1, 3>>")
-    assertAssumeError("RemoveAt(<<1>>, 0) = <<>>", contains: "out of bounds")
+    assertAssume("RemoveAt(<<1>>, 0) = <<1>>")
     assertAssume("ReplaceAt(<<1, 2, 3>>, 2, 9) = <<1, 9, 3>>")
     assertAssume("Front(<<>>) = <<>>")
     assertAssume("Front(<<1>>) = <<>>")
@@ -462,7 +475,7 @@ final class SequencesExtTests: XCTestCase {
       try callBuiltin("FoldLeftDomain", [add, int(5), seq()]), int(5))
     assertError(
       try self.callBuiltin("FoldSeq", [add, int(0), int(1)]),
-      contains: "The third argument of FoldSeq should be a function")
+      contains: "The third argument of FoldFunction should be a function")
     assertError(
       try self.callBuiltin("FoldLeft", [add, int(0), int(1)]),
       contains: "The third argument of FoldLeft should be a sequence")

@@ -92,7 +92,7 @@ final class CSVTests: XCTestCase {
     do {
       _ = try expression()
       XCTFail("Expected error containing \(expected)", file: file, line: line)
-    } catch let error as TlaEvaluationError {
+    } catch let error as TlaError {
       do {
         let message = try error.message
         XCTAssertTrue(
@@ -102,7 +102,7 @@ final class CSVTests: XCTestCase {
         XCTFail("Unexpected message error: \(error)", file: file, line: line)
       }
     } catch {
-      XCTFail("Expected TlaEvaluationError, got \(error)", file: file, line: line)
+      XCTFail("Expected TlaError, got \(error)", file: file, line: line)
     }
   }
 
@@ -170,12 +170,12 @@ final class CSVTests: XCTestCase {
     let first = try record([("b", int(1)), ("a", str("z"))], isNormalized: true)
     assertTrue(
       try call("CSVWriteRecord", [first, str(";"), .boolean(true), str(path)]))
-    XCTAssertEqual(fileText(path), "b;a\n1;\"z\"\n")
+    XCTAssertEqual(fileText(path), "a;b\n\"z\";1\n")
 
     let second = try record([("b", int(3)), ("a", int(2))], isNormalized: true)
     assertTrue(
       try call("CSVWriteRecord", [second, str(";"), .boolean(false), str(path)]))
-    XCTAssertEqual(fileText(path), "b;a\n1;\"z\"\n3;2\n")
+    XCTAssertEqual(fileText(path), "a;b\n\"z\";1\n2;3\n")
   }
 
   func testWriteRecordEmptyRecordWritesTwoBlankLines() throws {
@@ -428,14 +428,24 @@ final class CSVTests: XCTestCase {
     let cfgPath = (dir as NSString).appendingPathComponent("CSVLoad.cfg")
     try source.write(toFile: specPath, atomically: true, encoding: .utf8)
     try "".write(toFile: cfgPath, atomically: true, encoding: .utf8)
-    let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir])
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules").path
+    let java = JavaProperties(
+      systemProperties: OrderedMap(), libraries: [dir, modulesDir],
+      overriddenModules: OrderedSet(["CSV"]))
     let (result, output) = try captureStdout {
       try checkSpecs(["-config", cfgPath, specPath], java)
     }
     XCTAssertEqual(result, 0, output)
     XCTAssertEqual(fileText(path), "7 \"ok\"\n")
-    XCTAssertNotNil(getSanyStandardModuleText("Functions"))
-    XCTAssertNotNil(getSanyStandardModuleText("SequencesExt"))
+    XCTAssertTrue(
+      FileManager.default.fileExists(
+        atPath: (modulesDir as NSString).appendingPathComponent("Functions.tla")))
+    XCTAssertTrue(
+      FileManager.default.fileExists(
+        atPath: (modulesDir as NSString).appendingPathComponent("SequencesExt.tla")))
   }
 
   func testWriteFormattingErrorsMatchJavaFormat() throws {

@@ -44,7 +44,11 @@ final class CliOutputTests: XCTestCase {
     try source.write(toFile: specPath, atomically: true, encoding: .utf8)
     try config.write(toFile: cfgPath, atomically: true, encoding: .utf8)
     let args = ["-config", cfgPath] + extraArgs + [specPath]
-    let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path])
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules").path
+    let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path, modulesDir])
     return try captureStdout {
       try checkSpecs(args, java)
     }
