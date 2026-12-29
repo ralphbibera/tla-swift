@@ -2,10 +2,10 @@
 import Foundation
 
 private func findGitTag(_ manifest: String) -> String? {
-  let lines = manifest.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" }
+  let lines = manifest.utf8.split(omittingEmptySubsequences: false) { $0 == 0x0a || $0 == 0x0d }
   let prefix = Array("X-Git-Tag:".utf8)
   for line in lines {
-    let bytes = Array(String(line).utf8)
+    let bytes = Array(line)
     guard bytes.count >= prefix.count && bytes[..<prefix.count].elementsEqual(prefix) else {
       continue
     }
