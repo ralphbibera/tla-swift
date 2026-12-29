@@ -476,6 +476,105 @@ private func getAttemptMethod(_ attempt: ProofAttempt) -> Method {
   }
 }
 
+private func normalizePrefixNewlines(_ input: String) -> String {
+  let units = Array(input.utf16)
+  var out: [UInt16] = []
+  out.reserveCapacity(units.count)
+  var index = 0
+  while index < units.count {
+    let unit = units[index]
+    if unit == 13 {
+      out.append(10)
+      if index &+ 1 < units.count && units[index &+ 1] == 10 { index &+= 1 }
+    } else {
+      out.append(unit)
+    }
+    index &+= 1
+  }
+  return String(utf16CodeUnits: out, count: out.count)
+}
+
+private func parsePrefixInputs(_ inputs: [ObligationSource], _ onWarning: Warn) throws {
+  let counter = Counter(value: 0)
+  for input in inputs {
+    if moduleHeader.firstMatch(
+      in: input.source, range: NSRange(location: 0, length: (input.source as NSString).length)
+    ) == nil {
+      throw TlaProofError("No tokens in file")
+    }
+    let source = normalizePrefixNewlines(input.source)
+    let failures: [SyntaxFailure]
+    do {
+      let tokens = try tokenize(source, isTlapm: true)
+      let pragmas = createPragmas(input.file)
+      do {
+        let module = try parse(source, .tlapm, sourceTokens: tokens, pragmas: pragmas)
+        let mule = try createModuleConverter(pragmas, source, counter, true)(module)
+        let fileName: String
+        if let slash = input.file.lastIndex(of: "/") {
+          fileName = String(input.file[input.file.index(after: slash)...])
+        } else {
+          fileName = input.file
+        }
+        let name = fileName.hasSuffix(".tla") ? String(fileName.dropLast(4)) : fileName
+        if mule.name != name {
+          onWarning(
+            ObligationWarning(
+              text:
+                "\(getLocusPrefix(mule.location))Warning: module name \(toJsonText(mule.name)) does not match file name \(toJsonText(fileName)).",
+              channel: .toolbox, locus: nil
+            )
+          )
+        }
+        continue
+      } catch let error as TlaSyntaxError {
+        guard let failure = error.failure else { throw error }
+        if let end = tokens.last, failure.isEnd, end.spelling == "\t" {
+          failures = [
+            SyntaxFailure(
+              reason:
+                "Unexpected TAB character. TLAPS does not handle TAB characters in source files.",
+              line: end.line,
+              column: end.column,
+              isEnd: false
+            ),
+            failure,
+          ]
+        } else {
+          failures = [failure]
+        }
+      }
+    } catch let error as TlaSyntaxError {
+      guard let failure = error.failure else { throw error }
+      failures = [failure]
+    }
+    for failure in failures {
+      let proof = failure.proof
+      let locus = Locus(
+        file: input.file,
+        startLine: failure.line,
+        startColumn: failure.column,
+        endLine: proof?.stop.line ?? failure.line,
+        endColumn: proof?.stop.column ?? (failure.column &+ 1)
+      )
+      if let proof {
+        onWarning(getErrorNote(locus, proof.printed))
+        onWarning(getErrorSetting(locus, failure.reason))
+        throw TlaProofError(failure.reason, failure: proof.exception)
+      }
+      let text = "\(getLocusText(locus))\n\(failure.reason)"
+      onWarning(ObligationWarning(text: text, channel: .stderr, locus: nil))
+      onWarning(ObligationWarning(text: "\(text)\n", channel: .toolboxOnly, locus: nil))
+      onWarning(getErrorSetting(locus, "\(failure.reason)\n"))
+    }
+    let message = "Could not parse \(toJsonText(input.file)) successfully."
+    onWarning(
+      ObligationWarning(
+        text: "File \"<unknown>\":\nError: \(message)", channel: .stderr, locus: nil))
+    throw TlaProofError(message, failure: "Module.Parser.parse_file")
+  }
+}
+
 private func printAttempt(
   _ obligation: PrintedObligation,
   _ attempt: ProofAttempt,
@@ -483,18 +582,22 @@ private func printAttempt(
 ) throws {
   let attemptMethod = getAttemptMethod(attempt)
   let timeLimitMs = attemptMethod.timeLimitMs
-  let used: String
-  if case .decided(_, _, _, let timeUsedMs, _, _, _) = attempt {
-    let seconds = String(format: "%.1f", timeUsedMs / 1000)
-    let percent = Int(floor(100 * timeUsedMs / timeLimitMs + 0.5))
-    used = "; time-used: \(seconds) (\(percent)%)"
+  let times: String
+  if timeLimitMs == 0 {
+    times = ""
   } else {
-    used = ""
+    let used: String
+    if case .decided(_, _, _, let timeUsedMs, _, _, _) = attempt {
+      let seconds = String(format: "%.1f", timeUsedMs / 1000)
+      let ratio = floor(100 * timeUsedMs / timeLimitMs + 0.5)
+      let percent = ratio.isFinite ? String(Int(ratio)) : (ratio.isNaN ? "NaN" : "Infinity")
+      used = "; time-used: \(seconds) (\(percent)%)"
+    } else {
+      used = ""
+    }
+    let limit = timeLimitMs == .infinity ? "inf" : formatPrecision6(timeLimitMs / 1000)
+    times = "time-limit: \(limit)\(used)"
   }
-  let times =
-    timeLimitMs == 0
-    ? ""
-    : "time-limit: \(timeLimitMs == .infinity ? "inf" : formatPrecision6(timeLimitMs / 1000))\(used)"
   var methodParts: [String] = []
   if let tactic = attemptMethod.tactic, !tactic.isEmpty { methodParts.append(tactic) }
   if !times.isEmpty { methodParts.append(times) }
@@ -796,17 +899,30 @@ func runTlapm(_ args: [String]) async throws -> Int {
   let inputPaths = OrderedMap<String, String>()
   let sourceFiles = OrderedSet<String>()
   var errorSettings: [ObligationWarning] = []
+  let onWarning: Warn = { warning in
+    if warning.channel == .error {
+      errorSettings.append(warning)
+    } else {
+      printWarning(warning, isToolbox)
+    }
+  }
   let generation = try generateObligations {
     var inputs: [ObligationSource] = []
+    var missingFile: String?
     for file in files {
       guard let input = try readModule(file) else {
-        printStderr("File \"<unknown>\":\nError: File \(toJsonText(file)) not found")
-        let message = "File \(file) not found"
-        errorSettings.append(getErrorSetting(nil, "File \"<unknown>\"\n\n\(message)"))
-        throw TlaProofError(message, failure: "Module.Parser.parse_file")
+        missingFile = file
+        break
       }
       if let path = input.path { inputPaths.set(input.file, path) }
       inputs.append(ObligationSource(file: input.file, source: input.source))
+    }
+    if let missingFile {
+      try parsePrefixInputs(inputs, onWarning)
+      printStderr("File \"<unknown>\":\nError: File \(toJsonText(missingFile)) not found")
+      let message = "File \(missingFile) not found"
+      errorSettings.append(getErrorSetting(nil, "File \"<unknown>\"\n\n\(message)"))
+      throw TlaProofError(message, failure: "Module.Parser.parse_file")
     }
     var loadError: (any Error)?
     let modules = try getObligations(
@@ -824,13 +940,7 @@ func runTlapm(_ args: [String]) async throws -> Int {
       ObligationOptions(
         isRecursionOpaque: compiled.isCompiled,
         lines: lines,
-        onWarning: { warning in
-          if warning.channel == .error {
-            errorSettings.append(warning)
-          } else {
-            printWarning(warning, isToolbox)
-          }
-        },
+        onWarning: onWarning,
         printing: printing,
         isContextPruned: compiled.isCompiled))
     if let loadError { throw loadError }
