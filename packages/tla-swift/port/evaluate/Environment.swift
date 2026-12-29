@@ -22,6 +22,15 @@ final class Environment {
   var variableIndex = OrderedMap<String, Int>()
   var originalNames = OrderedMap<String, String>()
   var variableLocations: [SourceLocation] = []
+  var compiler: ExpressionCompiler!
+  var facts: DefinitionFacts!
+  var deferredStartup = DeferredStartupTable(OrderedMap())
+  var initRunners = WeakMap<Expression, Runner>()
+  var nextRunners = WeakMap<Expression, Runner>()
+  var getOperatorLevels: (_ name: String) -> OperatorLevels? = { _ in nil }
+  var getPreparedLevels: (_ name: String) -> OperatorLevels? = { _ in nil }
+  var sanyLevels: LevelAnalyzer!
+  var instances: InstanceLevels!
   var startupValues = SharedList<Value?>()
   var startupErrors = SharedList<TlaAssertionError?>()
   var tlcEvalValues = WeakMap<Expression, Value>()
@@ -75,6 +84,15 @@ final class Environment {
     copy.variableIndex = variableIndex
     copy.originalNames = originalNames
     copy.variableLocations = variableLocations
+    copy.compiler = compiler
+    copy.facts = facts
+    copy.deferredStartup = deferredStartup
+    copy.initRunners = initRunners
+    copy.nextRunners = nextRunners
+    copy.getOperatorLevels = getOperatorLevels
+    copy.getPreparedLevels = getPreparedLevels
+    copy.sanyLevels = sanyLevels
+    copy.instances = instances
     copy.startupValues = startupValues
     copy.startupErrors = startupErrors
     copy.tlcEvalValues = tlcEvalValues

@@ -405,6 +405,8 @@ final class FilteredSetValue: ConvertibleSetValue {
   @exclusivity(unchecked) var charges: ChargeTable?
   @exclusivity(unchecked) var source: FilteredSetSource?
   @exclusivity(unchecked) var enumerateCompiled: (() throws -> SetValue?)?
+  /// The field of RebindableFilteredSet: (environment, input)
+  @exclusivity(unchecked) var rebind: ((Environment, Value) throws -> Value)?
 
   init(_ base: Value, _ test: @escaping (Value, Bool) throws -> Bool) {
     self.base = base

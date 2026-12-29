@@ -36,7 +36,7 @@ enum Operator {
 enum CodeTail {
   case undecided
   case none
-  case step(AnyObject)
+  case step(TailStep)
 }
 
 final class CodeSite {
@@ -119,6 +119,14 @@ enum ScopeBinding {
 enum ArgumentBinding {
   case value(ValueBinding)
   case thunk(Thunk)
+
+  /// The same binding as a Binding.
+  var scopeBinding: ScopeBinding {
+    switch self {
+    case .value(let value): .value(value)
+    case .thunk(let thunk): .thunk(thunk)
+    }
+  }
 }
 
 struct OperatorHead {
@@ -157,8 +165,8 @@ final class OperatorCode {
 /// A name bound for evaluation. levels.ts has another Scope, LevelScope here.
 final class Scope {
   let name: String
-  let binding: ScopeBinding
-  let parent: Scope?
+  var binding: ScopeBinding
+  var parent: Scope?
 
   init(name: String, binding: ScopeBinding, parent: Scope?) {
     self.name = name
@@ -172,9 +180,9 @@ let deferredPending: UInt8 = 1
 let deferredWithheld: UInt8 = 2
 
 final class DeferredStartupTable {
-  private(set) var states: [UInt8]
+  var states: [UInt8]
   let ids: OrderedMap<ObjectIdentifier, Int>
-  private(set) var count = 0
+  var count = 0
   private var fallback: [ObjectIdentifier: StartupDeferral]?
 
   init(_ ids: OrderedMap<ObjectIdentifier, Int>) {
