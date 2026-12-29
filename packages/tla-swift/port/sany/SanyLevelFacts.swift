@@ -278,15 +278,15 @@ func isClosed(_ node: LevelNode) -> Bool {
 }
 
 func setSectionAppliedParams(_ members: [OpDefNode]) {
-  let allParams: [SymbolNode] = members.flatMap { definition in
-    Array(definition.fields.allParams)
-  }
+  // One entry per parameter: the sets below drop repeats, and a long recursive section has millions of them.
+  let allParams = OrderedSet<SymbolNode>()
+  for definition in members { addAll(allParams, definition.fields.allParams) }
   for definition in members {
     guard let body = definition.body else { continue }
     let applied =
       isClosed(body.asLevelNode)
       ? body.fields.appliedParams ?? body.fields.levelParams
-      : OrderedSet((definition.params ?? []).map { .formalParam($0) } + allParams)
+      : OrderedSet((definition.params ?? []).map { .formalParam($0) } + allParams.items)
     definition.fields.appliedParams = OrderedSet(applied)
   }
 }

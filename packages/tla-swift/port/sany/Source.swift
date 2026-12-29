@@ -8,10 +8,14 @@ extension SanyLocation {
 struct SourceFile {
   let name: String
   let source: String
-  let characters: [Character]
+  let characters: [UInt16]
   let tokens: [Token]
   let lineOffsets: [Int]
 }
+
+private let lineFeed: UInt16 = 0x0a
+private let carriageReturn: UInt16 = 0x0d
+private let tab: UInt16 = 0x09
 
 private let sourceOpeners: [String: String] = [
   "(": ")", "[": "]", "{": "}", "<<": ">>",
@@ -22,12 +26,12 @@ func createSourceFile(
 ) throws -> SourceFile {
   let sourceTokens = try sourceTokens ?? tokenize(source, isTlapm: false)
   let tokens = sourceTokens.filter { $0.kind != .end }.map(readAtAsIdentifier)
-  let characters = Array(source)
+  let characters = Array(source.utf16)
   var lineOffsets = [0, 0]
   for index in 0..<characters.count {
-    if characters[index] == "\n"
-      || (characters[index] == "\r"
-        && (index + 1 >= characters.count || characters[index + 1] != "\n"))
+    if characters[index] == lineFeed
+      || (characters[index] == carriageReturn
+        && (index + 1 >= characters.count || characters[index + 1] != lineFeed))
     {
       lineOffsets.append(index + 1)
     }
@@ -146,7 +150,7 @@ private func getOffset(_ file: SourceFile, _ line: Int, _ column: Int) -> Int {
   var width = 0
   var offset = file.lineOffsets[min(line, file.lineOffsets.count - 1)]
   while offset < characters.count {
-    width = characters[offset] == "\t" ? sourceTabStop(width) : width + 1
+    width = characters[offset] == tab ? sourceTabStop(width) : width + 1
     if width >= column { return offset }
     offset += 1
   }
@@ -158,7 +162,7 @@ func getTokenSource(_ file: SourceFile, _ index: Int) -> String {
   let characters = file.characters
   let start = getOffset(file, token.line, token.column)
   let end = min(getOffset(file, token.line, token.endColumn) + 1, characters.count)
-  return String(characters[start..<max(start, end)])
+  return String(decoding: characters[start..<max(start, end)], as: UTF16.self)
 }
 
 func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
@@ -171,10 +175,10 @@ func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
   let gap = Array(characters[min(start, end)..<end])
   var comments: [String] = []
   var offset = 0
-  let lineComment: [Character] = ["\\", "*"]
-  let blockOpen: [Character] = ["(", "*"]
-  let blockClose: [Character] = ["*", ")"]
-  func matches(_ prefix: [Character], at position: Int) -> Bool {
+  let lineComment = Array("\\*".utf16)
+  let blockOpen = Array("(*".utf16)
+  let blockClose = Array("*)".utf16)
+  func matches(_ prefix: [UInt16], at position: Int) -> Bool {
     guard position + prefix.count <= gap.count else { return false }
     for (index, character) in prefix.enumerated()
     where gap[position + index] != character {
@@ -185,9 +189,9 @@ func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
   while offset < gap.count {
     if matches(lineComment, at: offset) {
       var lineEnd = offset
-      while lineEnd < gap.count, gap[lineEnd] != "\n" { lineEnd += 1 }
+      while lineEnd < gap.count, gap[lineEnd] != lineFeed { lineEnd += 1 }
       let end = lineEnd == gap.count ? gap.count : lineEnd + 1
-      comments.append(String(gap[offset..<end]))
+      comments.append(String(decoding: gap[offset..<end], as: UTF16.self))
       offset = end
     } else if matches(blockOpen, at: offset) {
       var depth = 1
@@ -199,14 +203,16 @@ func getPreComments(_ file: SourceFile, _ index: Int) -> [String] {
         if isOpen || isClose {
           depth += isOpen ? 1 : -1
           end += 2
-          comments.append(String(gap[segmentStart..<end]))
+          comments.append(String(decoding: gap[segmentStart..<end], as: UTF16.self))
           segmentStart = end
         } else {
           end += 1
         }
         offset = end
       }
-      if segmentStart < end { comments.append(String(gap[segmentStart..<end])) }
+      if segmentStart < end {
+        comments.append(String(decoding: gap[segmentStart..<end], as: UTF16.self))
+      }
       offset = end
     } else {
       offset += 1

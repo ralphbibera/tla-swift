@@ -1108,7 +1108,9 @@ private func getMatchLength(_ pattern: NSRegularExpression, _ text: String, _ of
   let length = text.utf16.count
   guard offset >= 0, offset <= length else { return 0 }
   let range = NSRange(location: offset, length: length - offset)
-  guard let match = pattern.firstMatch(in: text, options: [], range: range) else { return 0 }
+  guard let match = pattern.firstMatch(in: text, options: [.anchored], range: range) else {
+    return 0
+  }
   guard match.range.location == offset else { return 0 }
   return match.range.length
 }
