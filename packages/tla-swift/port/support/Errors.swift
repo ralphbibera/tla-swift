@@ -383,3 +383,55 @@ final class TlaWithheldValueError: TlaError, @unchecked Sendable {
     )
   }
 }
+
+final class PcalError: TlaError, @unchecked Sendable {
+  let node: PcalNode?
+
+  init(_ message: String, _ node: PcalNode? = nil) {
+    self.node = node
+    super.init(message)
+  }
+}
+
+final class PcalRuntimeError: TlaError, @unchecked Sendable {}
+
+final class PcalBugError: TlaError, @unchecked Sendable {
+  init(_ message: String) {
+    super.init(
+      "You have discovered a bug in pcal.trans.\nSend the following information and the\ninput file to the current maintainer(s).\n\n -- \(message)."
+    )
+  }
+}
+
+class TlaProofError: TlaError, @unchecked Sendable {
+  final let failure: String?
+  final let exception: String
+  final let locus: Locus?
+
+  init(
+    _ message: String, failure: String? = nil, exception: String? = nil, locus: Locus? = nil
+  ) {
+    let kept = exception == nil ? failure ?? message : nil
+    self.locus = locus
+    self.failure = kept
+    self.exception = exception ?? "Failure(\(toJsonText(kept ?? message)))"
+    super.init(message)
+  }
+}
+
+final class TlapmBugError: TlaProofError, @unchecked Sendable {
+  init(_ exception: String = "Assert_failure") {
+    super.init("Oops, this seems to be a bug in TLAPM.", exception: exception)
+  }
+}
+
+class TlaProverError: TlaError, @unchecked Sendable {}
+
+final class TlaMethodError: TlaProverError, @unchecked Sendable {
+  let locus: Locus?
+
+  init(_ message: String, _ locus: Locus?) {
+    self.locus = locus
+    super.init(message)
+  }
+}
