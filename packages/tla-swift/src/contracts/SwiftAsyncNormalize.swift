@@ -154,6 +154,8 @@ private final class Rewriter {
       return .string
     case .variable(let name):
       return localTypes[name] ?? program.variables.first(where: { $0.name == name })?.declaredType
+    case .awaitExpression(let inner):
+      return typeOf(inner)
     case .not, .binary:
       if case .binary(let op, _, _) = expression,
         !["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"].contains(op)
@@ -708,10 +710,13 @@ private final class Rewriter {
         ]
         var prefix: [SwiftSourceStatement] = []
         let simple = lower(condition, line: line, column: column, prefix: &prefix)
+        let savedAwaited = awaitedLets
+        let normalizedBody = normalizeStatements(body)
+        awaitedLets = savedAwaited
         var bodyStatements = prefix
         bodyStatements.append(
           .branch(
-            condition: simple, then: normalizeStatements(body),
+            condition: simple, then: normalizedBody,
             otherwise: [
               .assign(
                 name: loopVar, operator: "=", value: .boolean(false), line: line,
@@ -722,20 +727,27 @@ private final class Rewriter {
             condition: .variable(loopVar), body: bodyStatements, line: line, column: column))
         return result
       }
+      let savedAwaited = awaitedLets
+      let normalizedBody = normalizeStatements(body)
+      awaitedLets = savedAwaited
       return [
         .whileLoop(
-          condition: condition, body: normalizeStatements(body), line: line, column: column)
+          condition: condition, body: normalizedBody, line: line, column: column)
       ]
     case .repeatWhile(let condition, let body, let line, let column):
+      let savedAwaited = awaitedLets
+      let normalizedBody = normalizeStatements(body)
+      awaitedLets = savedAwaited
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(condition, line: line, column: column, prefix: &prefix)
+      awaitedLets = savedAwaited
       if prefix.isEmpty {
         return [
           .repeatWhile(
-            condition: simple, body: normalizeStatements(body), line: line, column: column)
+            condition: simple, body: normalizedBody, line: line, column: column)
         ]
       }
-      var bodyStatements = normalizeStatements(body)
+      var bodyStatements = normalizedBody
       bodyStatements.append(
         .whileLoop(
           condition: .boolean(true),
@@ -752,10 +764,13 @@ private final class Rewriter {
       var prefix: [SwiftSourceStatement] = []
       let simpleLower = lower(lowerBound, line: line, column: column, prefix: &prefix)
       let simpleUpper = lower(upper, line: line, column: column, prefix: &prefix)
+      let savedAwaited = awaitedLets
+      let normalizedBody = normalizeStatements(body)
+      awaitedLets = savedAwaited
       return prefix + [
         .forLoop(
           variable: variable, lower: simpleLower, upper: simpleUpper, inclusive: inclusive,
-          body: normalizeStatements(body), line: line, column: column)
+          body: normalizedBody, line: line, column: column)
       ]
     case .forEachLoop(let variable, let collection, let body, let line, let column):
       var prefix: [SwiftSourceStatement] = []
@@ -825,10 +840,17 @@ private final class Rewriter {
     case .switchStatement(let value, let cases, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(value, line: line, column: column, prefix: &prefix)
+      let savedAwaited = awaitedLets
+      var commonAwaited: Set<String>? = nil
       let normalizedCases = cases.map { item in
-        SwiftSourceSwitchCase(
-          patterns: item.patterns, body: normalizeStatements(item.body))
+        awaitedLets = savedAwaited
+        let normalizedBody = normalizeStatements(item.body)
+        commonAwaited = commonAwaited.map { $0.intersection(awaitedLets) } ?? awaitedLets
+        return SwiftSourceSwitchCase(patterns: item.patterns, body: normalizedBody)
       }
+      awaitedLets =
+        cases.contains(where: { $0.patterns.isEmpty })
+        ? (commonAwaited ?? savedAwaited) : savedAwaited
       return prefix + [
         .switchStatement(value: simple, cases: normalizedCases, line: line, column: column)
       ]
@@ -1135,19 +1157,31 @@ private final class Rewriter {
     case .choose(let condition, let then, let otherwise):
       let test = lower(condition, line: line, column: column, prefix: &prefix)
       let result = temp()
+      let resultType = typeOf(then) ?? typeOf(otherwise)
+      if let resultType { localTypes[result] = resultType }
+      let savedAwaited = awaitedLets
+      var thenStatements: [SwiftSourceStatement] = []
+      let thenValue = lower(then, line: line, column: column, prefix: &thenStatements)
+      let thenAwaited = awaitedLets
+      awaitedLets = savedAwaited
+      var otherwiseStatements: [SwiftSourceStatement] = []
+      let otherwiseValue = lower(
+        otherwise, line: line, column: column, prefix: &otherwiseStatements)
+      awaitedLets = thenAwaited.intersection(awaitedLets)
+      let initial =
+        resultType.map {
+          SwiftSourceAsync.defaultValue(for: $0, program: program)
+        } ?? .integer(0)
       prefix.append(
-        .bind(name: result, declaredType: nil, value: then, line: line, column: column))
-      let thenPrefix = lower(then, line: line, column: column, prefix: &prefix)
-      let otherwisePrefix = lower(otherwise, line: line, column: column, prefix: &prefix)
-      _ = thenPrefix
-      _ = otherwisePrefix
+        .bind(name: result, declaredType: resultType, value: initial, line: line, column: column))
+      thenStatements.append(
+        .assign(name: result, operator: "=", value: thenValue, line: line, column: column))
+      otherwiseStatements.append(
+        .assign(name: result, operator: "=", value: otherwiseValue, line: line, column: column))
       prefix.append(
         .branch(
-          condition: test,
-          then: [.assign(name: result, operator: "=", value: then, line: line, column: column)],
-          otherwise: [
-            .assign(name: result, operator: "=", value: otherwise, line: line, column: column)
-          ], line: line, column: column))
+          condition: test, then: thenStatements, otherwise: otherwiseStatements,
+          line: line, column: column))
       return .variable(result)
     case .call(let name, let arguments):
       var args: [SwiftSourceCallArgument] = []

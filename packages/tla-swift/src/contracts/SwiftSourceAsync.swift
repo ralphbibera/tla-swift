@@ -13,9 +13,10 @@ private final class AsyncCFGBuilder {
     case suspend(Int)
     case suspendResume(Int)
     case step(Int)
-    case asyncLetStart(AwaitCall, Int, Int)
+    case asyncLetStart(AwaitCall, Int, String, Int)
     case taskStart(AwaitCall, Int, Int)
     case asyncLetWait(AwaitCall, Int, String, String?, Int)
+    case storeReturn(SwiftSourceExpr, Int)
     case finish
     case returnValue(SwiftSourceExpr?)
     case throwValue(SwiftSourceExpr)
@@ -36,6 +37,7 @@ private final class AsyncCFGBuilder {
   let maxCalls: Int
   var asyncLetBindings: [String: (call: AwaitCall, slot: Int)] = [:]
   var asyncLetOrder: [String] = []
+  var activeAsyncLets: [String] = []
   var awaitedAsyncLets: Set<String> = []
   var asyncLetCounts: [String: Int] = [:]
   var controlStack: [(breakTarget: Int, continueTarget: Int, label: String?)] = []
@@ -248,9 +250,25 @@ private final class AsyncCFGBuilder {
     return false
   }
 
+  private func pendingAsyncLets() -> [String] {
+    activeAsyncLets.filter { !awaitedAsyncLets.contains($0) }
+  }
+
+  private func emitDrainChain(from start: Int, names: [String]) -> Int {
+    var cursor = start
+    for name in names {
+      guard let binding = asyncLetBindings[name] else { continue }
+      let next = newBlock()
+      blocks[cursor].terminator = .asyncLetWait(binding.call, binding.slot, name, nil, next)
+      cursor = next
+    }
+    return cursor
+  }
+
+  @discardableResult
   func compileSequence(
     _ statements: [SwiftSourceStatement], entry: Int, exit: Int, currentFunction: String
-  ) throws {
+  ) throws -> Bool {
     var current = entry
     for statement in flattened(statements) {
       if case .call(let name, let arguments, _, _) = statement,
@@ -376,12 +394,31 @@ private final class AsyncCFGBuilder {
         let join = newBlock()
         let thenEntry = newBlock()
         let elseEntry = newBlock()
-        try compileSequence(
+        let savedActive = activeAsyncLets
+        let savedAwaited = awaitedAsyncLets
+        let thenFallsThrough = try compileSequence(
           then, entry: thenEntry, exit: join, currentFunction: currentFunction)
-        try compileSequence(
+        let thenAwaited = awaitedAsyncLets
+        activeAsyncLets = savedActive
+        awaitedAsyncLets = savedAwaited
+        let elseFallsThrough = try compileSequence(
           otherwise, entry: elseEntry, exit: join, currentFunction: currentFunction)
+        let elseAwaited = awaitedAsyncLets
+        activeAsyncLets = savedActive
+        if thenFallsThrough && elseFallsThrough {
+          awaitedAsyncLets = thenAwaited.intersection(elseAwaited)
+        } else if thenFallsThrough {
+          awaitedAsyncLets = thenAwaited
+        } else if elseFallsThrough {
+          awaitedAsyncLets = elseAwaited
+        } else {
+          awaitedAsyncLets = savedAwaited
+        }
         blocks[current].terminator = .branch(condition, thenEntry, elseEntry)
         current = join
+        if !thenFallsThrough && !elseFallsThrough {
+          return false
+        }
       case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
         if containsAwait(value) {
           throw SwiftSourceError(
@@ -396,13 +433,32 @@ private final class AsyncCFGBuilder {
             name: name, declaredType: nil, value: .forceUnwrap(value), line: line,
             column: column)
         ]
-        try compileSequence(
+        let savedActive = activeAsyncLets
+        let savedAwaited = awaitedAsyncLets
+        let thenFallsThrough = try compileSequence(
           bound + then, entry: thenEntry, exit: join, currentFunction: currentFunction)
-        try compileSequence(
+        let thenAwaited = awaitedAsyncLets
+        activeAsyncLets = savedActive
+        awaitedAsyncLets = savedAwaited
+        let elseFallsThrough = try compileSequence(
           otherwise, entry: elseEntry, exit: join, currentFunction: currentFunction)
+        let elseAwaited = awaitedAsyncLets
+        activeAsyncLets = savedActive
+        if thenFallsThrough && elseFallsThrough {
+          awaitedAsyncLets = thenAwaited.intersection(elseAwaited)
+        } else if thenFallsThrough {
+          awaitedAsyncLets = thenAwaited
+        } else if elseFallsThrough {
+          awaitedAsyncLets = elseAwaited
+        } else {
+          awaitedAsyncLets = savedAwaited
+        }
         blocks[current].terminator = .branch(
           .binary("!=", value, .nilLiteral), thenEntry, elseEntry)
         current = join
+        if !thenFallsThrough && !elseFallsThrough {
+          return false
+        }
       case .guardCondition(let condition, let line, let column):
         if containsAwait(condition) {
           throw SwiftSourceError(
@@ -411,7 +467,9 @@ private final class AsyncCFGBuilder {
         }
         let success = newBlock()
         let failure = newBlock()
-        blocks[failure].terminator = .finish
+        let pending = pendingAsyncLets()
+        let failureEnd = pending.isEmpty ? failure : emitDrainChain(from: failure, names: pending)
+        blocks[failureEnd].terminator = .finish
         blocks[current].terminator = .branch(condition, success, failure)
         current = success
       case .guardOptionalBind(let name, let value, let line, let column):
@@ -422,7 +480,9 @@ private final class AsyncCFGBuilder {
         }
         let success = newBlock()
         let failure = newBlock()
-        blocks[failure].terminator = .finish
+        let pending = pendingAsyncLets()
+        let failureEnd = pending.isEmpty ? failure : emitDrainChain(from: failure, names: pending)
+        blocks[failureEnd].terminator = .finish
         blocks[current].terminator = .branch(
           .binary("!=", value, .nilLiteral), success, failure)
         blocks[success].statements.append(
@@ -443,8 +503,12 @@ private final class AsyncCFGBuilder {
         blocks[current].terminator = .goto(conditionBlock)
         blocks[conditionBlock].terminator = .branch(condition, bodyEntry, after)
         controlStack.append((after, conditionBlock, loopLabel))
+        let savedActive = activeAsyncLets
+        let savedAwaited = awaitedAsyncLets
         try compileSequence(
           body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        activeAsyncLets = savedActive
+        awaitedAsyncLets = savedAwaited
         controlStack.removeLast()
         current = after
       case .repeatWhile(let condition, let body, let line, let column):
@@ -462,14 +526,20 @@ private final class AsyncCFGBuilder {
         let conditionBlock = newBlock()
         let after = newBlock()
         blocks[current].terminator = .goto(bodyEntry)
+        let savedActive = activeAsyncLets
+        let savedAwaited = awaitedAsyncLets
         try compileSequence(
           body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        activeAsyncLets = savedActive
+        awaitedAsyncLets = savedAwaited
         blocks[conditionBlock].terminator = .branch(condition, bodyEntry, after)
         let loopLabel = pendingLoopLabel
         pendingLoopLabel = nil
         controlStack.append((after, conditionBlock, loopLabel))
         try compileSequence(
           body, entry: bodyEntry, exit: conditionBlock, currentFunction: currentFunction)
+        activeAsyncLets = savedActive
+        awaitedAsyncLets = savedAwaited
         controlStack.removeLast()
         current = after
       case .forLoop(
@@ -503,8 +573,12 @@ private final class AsyncCFGBuilder {
         let loopLabel = pendingLoopLabel
         pendingLoopLabel = nil
         controlStack.append((after, incrementBlock, loopLabel))
+        let savedActive = activeAsyncLets
+        let savedAwaited = awaitedAsyncLets
         try compileSequence(
           body, entry: bodyEntry, exit: incrementBlock, currentFunction: currentFunction)
+        activeAsyncLets = savedActive
+        awaitedAsyncLets = savedAwaited
         controlStack.removeLast()
         current = after
       case .asyncLet(let name, let declaredType, let value, let line, let column):
@@ -528,29 +602,51 @@ private final class AsyncCFGBuilder {
           blocks[current].terminator = .taskStart(call, slot, next)
         } else {
           asyncLetBindings[name] = (call, slot)
-          asyncLetOrder.append(name)
-          blocks[current].terminator = .asyncLetStart(call, slot, next)
+          if !asyncLetOrder.contains(name) { asyncLetOrder.append(name) }
+          if !activeAsyncLets.contains(name) { activeAsyncLets.append(name) }
+          awaitedAsyncLets.remove(name)
+          blocks[current].terminator = .asyncLetStart(call, slot, name, next)
         }
         current = next
       case .returnVoid:
-        blocks[current].terminator = .finish
-        return
+        let pending = pendingAsyncLets()
+        if pending.isEmpty {
+          blocks[current].terminator = .finish
+        } else {
+          let end = emitDrainChain(from: current, names: pending)
+          blocks[end].terminator = .finish
+        }
+        return false
       case .returnExpression(let value, let line, let column):
         if containsAwait(value) {
           throw SwiftSourceError(
             "await in a return expression is not supported; bind it to a local first", line: line,
             column: column)
         }
-        blocks[current].terminator = .returnValue(value)
-        return
+        let pending = pendingAsyncLets()
+        if pending.isEmpty {
+          blocks[current].terminator = .returnValue(value)
+        } else {
+          let drainStart = newBlock()
+          blocks[current].terminator = .storeReturn(value, drainStart)
+          let end = emitDrainChain(from: drainStart, names: pending)
+          blocks[end].terminator = .finish
+        }
+        return false
       case .throwStatement(let value, let line, let column):
         if containsAwait(value) {
           throw SwiftSourceError(
             "await in a throw expression is not supported; bind it to a local first", line: line,
             column: column)
         }
-        blocks[current].terminator = .throwValue(value)
-        return
+        let pending = pendingAsyncLets()
+        if pending.isEmpty {
+          blocks[current].terminator = .throwValue(value)
+        } else {
+          let end = emitDrainChain(from: current, names: pending)
+          blocks[end].terminator = .throwValue(value)
+        }
+        return false
       case .tryCatch(_, _, let line, let column):
         throw SwiftSourceError(
           "do/catch around an await is not supported; keep the throwing call in its own async function",
@@ -578,21 +674,20 @@ private final class AsyncCFGBuilder {
             "break does not name an enclosing loop", line: line, column: column)
         }
         blocks[current].terminator = .goto(loop.breakTarget)
-        return
+        return false
       case .continueStatement(let label, let line, let column):
         guard let loop = controlStack.last(where: { label == nil || $0.label == label }) else {
           throw SwiftSourceError(
             "continue does not name an enclosing loop", line: line, column: column)
         }
         blocks[current].terminator = .goto(loop.continueTarget)
-        return
+        return false
       case .labeledStatement(let label, let statement, let line, let column):
         switch statement {
         case .whileLoop, .repeatWhile, .forLoop:
           pendingLoopLabel = label
-          try compileSequence(
+          return try compileSequence(
             [statement], entry: current, exit: exit, currentFunction: currentFunction)
-          return
         default:
           throw SwiftSourceError(
             "a label in an async function must name a loop", line: line, column: column)
@@ -602,6 +697,7 @@ private final class AsyncCFGBuilder {
       }
     }
     blocks[current].terminator = .goto(exit)
+    return true
   }
 
   private func containsAwaitExceptTopLevel(_ expression: SwiftSourceExpr) -> Bool {
@@ -785,6 +881,14 @@ enum SwiftSourceAsync {
               name: fieldName, type: storedType, line: function.line, column: function.column,
               initial: nil))
         }
+        for name in builder.asyncLetOrder.sorted() {
+          let flagName = "awaited_\(name)"
+          fields.append(SwiftSourceRecordField(name: flagName, value: .boolean(false)))
+          structFields.append(
+            SwiftSourceField(
+              name: flagName, type: .bool, line: function.line, column: function.column,
+              initial: nil))
+        }
         generatedStructs.append(
           SwiftSourceStruct(
             name: frameTypeName, genericParameters: [], genericConstraints: [:],
@@ -810,24 +914,51 @@ enum SwiftSourceAsync {
               return ("v_\(name)", name, printed)
             }))
       }
+      let mustAwaitedAtBlock = computeMustAwaited(builder: builder, entry: entryBlock)
+      func resetAsyncLetFlags(
+        _ targetFrame: String, for calleeName: String
+      ) -> [SwiftSourceStatement] {
+        guard let calleeBuilder = builders[calleeName] else { return [] }
+        return calleeBuilder.asyncLetOrder.sorted().map { name in
+          assignField(targetFrame, "awaited_\(name)", .boolean(false), function)
+        }
+      }
       for slot in 0..<maxCalls {
         let frame = frameVariables[slot]
         let parentToken = index * maxCalls + slot + 1
         var actionGuards: [SwiftSourceExpr] = []
         var clearedFrameName: String? = nil
         var loopContinuationBlocks: Set<Int> = []
-        func drainUnawaitedLets() -> (
+        func drainUnawaitedLets(at blockIndex: Int) -> (
           guards: [SwiftSourceExpr], statements: [SwiftSourceStatement]
         ) {
+          let mustAwaited = mustAwaitedAtBlock[blockIndex]
           var guards: [SwiftSourceExpr] = []
           var statements: [SwiftSourceStatement] = []
-          for name in builder.asyncLetOrder where !builder.awaitedAsyncLets.contains(name) {
+          for name in builder.asyncLetOrder where !mustAwaited.contains(name) {
             guard let binding = builder.asyncLetBindings[name] else { continue }
             let safeCallee = sanitize(binding.call.callee)
             let calleeFrame = "asyncFrame_\(safeCallee)_\(binding.slot)"
-            guards.append(.binary("==", field(calleeFrame, "state"), .integer(2)))
-            statements.append(assignField(calleeFrame, "state", .integer(0), function))
-            statements.append(assignField(calleeFrame, "parent", .integer(0), function))
+            let awaitedFlag = field(frame, "awaited_\(name)")
+            guards.append(
+              .binary(
+                "||",
+                .binary(
+                  "||", awaitedFlag,
+                  .binary("!=", field(calleeFrame, "parent"), asyncInt(parentToken))),
+                .binary("==", field(calleeFrame, "state"), .integer(2))))
+            statements.append(
+              .branch(
+                condition: .binary(
+                  "&&", .not(awaitedFlag),
+                  .binary("==", field(calleeFrame, "parent"), asyncInt(parentToken))),
+                then: [
+                  assignField(calleeFrame, "state", .integer(0), function),
+                  assignField(calleeFrame, "parent", .integer(0), function),
+                  assignField(frame, "awaited_\(name)", .boolean(true), function),
+                ],
+                otherwise: [],
+                line: function.line, column: function.column))
           }
           return (guards, statements)
         }
@@ -886,8 +1017,19 @@ enum SwiftSourceAsync {
           case .suspendResume(let nextBlock):
             statements.append(contentsOf: try emitPath(nextBlock, seen))
             return statements
+          case .storeReturn(let value, let nextBlock):
+            if function.returnType != nil {
+              statements.append(
+                assignField(
+                  frame, "ret",
+                  rewriteExpression(
+                    value, locals: localNames, frameVar: frame, classLocals: classLocalNames),
+                  function))
+            }
+            statements.append(contentsOf: try emitPath(nextBlock, seen))
+            return statements
           case .finish:
-            let drain = drainUnawaitedLets()
+            let drain = drainUnawaitedLets(at: blockIndex)
             actionGuards.append(contentsOf: drain.guards)
             statements.append(contentsOf: drain.statements)
             statements.append(
@@ -902,20 +1044,20 @@ enum SwiftSourceAsync {
                     value, locals: localNames, frameVar: frame, classLocals: classLocalNames),
                   function))
             }
-            let drain = drainUnawaitedLets()
+            let drain = drainUnawaitedLets(at: blockIndex)
             actionGuards.append(contentsOf: drain.guards)
             statements.append(contentsOf: drain.statements)
             statements.append(
               contentsOf: finishStatements(frame: frame, threw: false, function: function))
             return statements
           case .throwValue:
-            let drain = drainUnawaitedLets()
+            let drain = drainUnawaitedLets(at: blockIndex)
             actionGuards.append(contentsOf: drain.guards)
             statements.append(contentsOf: drain.statements)
             statements.append(
               contentsOf: finishStatements(frame: frame, threw: true, function: function))
             return statements
-          case .asyncLetStart(let call, let letSlot, let nextBlock):
+          case .asyncLetStart(let call, let letSlot, let declaredName, let nextBlock):
             guard let calleeEntry = machineEntry[call.callee] else {
               throw SwiftSourceError(
                 "async let call '\(call.callee)' could not be resolved", line: function.line,
@@ -928,11 +1070,14 @@ enum SwiftSourceAsync {
             } else {
               actionGuards.append(.binary("==", field(calleeFrame, "state"), .integer(0)))
             }
+            statements.append(
+              assignField(frame, "awaited_\(declaredName)", .boolean(false), function))
             statements.append(assignField(calleeFrame, "state", .integer(1), function))
             statements.append(assignField(calleeFrame, "pc", asyncInt(calleeEntry), function))
             statements.append(assignField(calleeFrame, "parent", asyncInt(parentToken), function))
             statements.append(assignField(calleeFrame, "calleeSlot", .integer(0), function))
             statements.append(assignField(calleeFrame, "threw", .boolean(false), function))
+            statements.append(contentsOf: resetAsyncLetFlags(calleeFrame, for: call.callee))
             if let calleeFunction = functionsByName[call.callee] {
               for (parameter, argument) in zip(calleeFunction.parameters, call.arguments) {
                 statements.append(
@@ -964,6 +1109,7 @@ enum SwiftSourceAsync {
             statements.append(assignField(calleeFrame, "parent", .integer(0), function))
             statements.append(assignField(calleeFrame, "calleeSlot", .integer(0), function))
             statements.append(assignField(calleeFrame, "threw", .boolean(false), function))
+            statements.append(contentsOf: resetAsyncLetFlags(calleeFrame, for: call.callee))
             if let calleeFunction = functionsByName[call.callee] {
               for (parameter, argument) in zip(calleeFunction.parameters, call.arguments) {
                 statements.append(
@@ -1004,6 +1150,7 @@ enum SwiftSourceAsync {
               assignField(calleeFrame, "parent", asyncInt(parentToken), function))
             statements.append(assignField(calleeFrame, "calleeSlot", .integer(0), function))
             statements.append(assignField(calleeFrame, "threw", .boolean(false), function))
+            statements.append(contentsOf: resetAsyncLetFlags(calleeFrame, for: call.callee))
             if let calleeFunction = functionsByName[call.callee] {
               for (parameter, argument) in zip(calleeFunction.parameters, call.arguments) {
                 statements.append(
@@ -1054,9 +1201,12 @@ enum SwiftSourceAsync {
         let globalsForParameters = classParameters.allSatisfy {
           !globalVariables(ofClass: $0.className).isEmpty
         }
+        var visited = Set<String>()
         let environmentCanStart =
           !function.isPrivate && globalsForParameters
-          && (hasContract || functionReferencesGlobal(function, globals: globalNames))
+          && (hasContract
+            || functionReferencesGlobal(
+              function, globals: globalNames, functions: functionsByName, visited: &visited))
         if environmentCanStart {
           let startName = "async_\(safeName)_start_\(slot)"
           var setup: [SwiftSourceStatement] = []
@@ -1065,6 +1215,7 @@ enum SwiftSourceAsync {
           setup.append(assignField(frame, "parent", .integer(0), function))
           setup.append(assignField(frame, "calleeSlot", .integer(0), function))
           setup.append(assignField(frame, "threw", .boolean(false), function))
+          setup.append(contentsOf: resetAsyncLetFlags(frame, for: function.name))
           setup.append(
             .assign(
               name: "TlaSwiftLoopTurns", operator: "=", value: .integer(0),
@@ -1173,6 +1324,7 @@ enum SwiftSourceAsync {
           else { continue }
           let safeCallee = sanitize(call.callee)
           let calleeFrame = "asyncFrame_\(safeCallee)_\(letSlot)"
+          let awaitedFlag = field(frame, "awaited_\(declared)")
           actionGuards = []
           var waitBody: [SwiftSourceStatement] = [
             assignField(frame, "v_\(declared)", field(calleeFrame, "ret"), function)
@@ -1181,6 +1333,7 @@ enum SwiftSourceAsync {
             waitBody.append(
               assignField(frame, "v_\(resultLocal)", field(calleeFrame, "ret"), function))
           }
+          waitBody.append(assignField(frame, "awaited_\(declared)", .boolean(true), function))
           waitBody.append(assignField(calleeFrame, "state", .integer(0), function))
           waitBody.append(assignField(calleeFrame, "parent", .integer(0), function))
           waitBody.append(resetRunningStatement(function))
@@ -1189,7 +1342,9 @@ enum SwiftSourceAsync {
           clearedFrameName = nil
           let guards: [SwiftSourceExpr] =
             [
-              .binary("==", field(calleeFrame, "state"), .integer(2))
+              .not(awaitedFlag),
+              .binary("==", field(calleeFrame, "parent"), asyncInt(parentToken)),
+              .binary("==", field(calleeFrame, "state"), .integer(2)),
             ] + actionGuards
           let waitName = "async_\(safeName)_\(slot)_letwait_\(blockIndex)"
           generatedFunctions.append(
@@ -1197,6 +1352,29 @@ enum SwiftSourceAsync {
               name: waitName, frame: frame, blockIndex: blockIndex, extraGuards: guards,
               body: waitBody, function: function, runningToken: parentToken))
           actionLabels[waitName] =
+            "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues after awaiting \(declared) in line \(call.line)"
+
+          actionGuards = []
+          var cachedBody: [SwiftSourceStatement] = []
+          if let resultLocal, resultLocal != declared {
+            cachedBody.append(
+              assignField(frame, "v_\(resultLocal)", field(frame, "v_\(declared)"), function))
+          }
+          cachedBody.append(resetRunningStatement(function))
+          cachedBody.append(contentsOf: try emitPath(nextBlock, []))
+          let cachedGuards: [SwiftSourceExpr] =
+            [
+              .binary(
+                "||", awaitedFlag,
+                .binary("!=", field(calleeFrame, "parent"), asyncInt(parentToken)))
+            ] + actionGuards
+          let cachedWaitName = "async_\(safeName)_\(slot)_letwait_\(blockIndex)_cached"
+          generatedFunctions.append(
+            makeAction(
+              name: cachedWaitName, frame: frame, blockIndex: blockIndex,
+              extraGuards: cachedGuards, body: cachedBody, function: function,
+              runningToken: parentToken))
+          actionLabels[cachedWaitName] =
             "\(displayNames[function.name] ?? function.name) (call \(slot + 1)) continues after awaiting \(declared) in line \(call.line)"
         }
         var emittedLoopBlocks = Set<Int>()
@@ -1231,18 +1409,92 @@ enum SwiftSourceAsync {
       classes: program.classes, protocols: program.protocols, extensions: program.extensions)
   }
 
+  private static func computeMustAwaited(
+    builder: AsyncCFGBuilder, entry: Int
+  ) -> [Set<String>] {
+    let count = builder.blocks.count
+    var mustIn: [Set<String>?] = Array(repeating: nil, count: count)
+    if entry < count { mustIn[entry] = [] }
+    var changed = true
+    while changed {
+      changed = false
+      for index in 0..<count {
+        guard let currentIn = mustIn[index] else { continue }
+        var out = currentIn
+        var targets: [Int] = []
+        switch builder.blocks[index].terminator {
+        case .goto(let target), .suspend(let target), .suspendResume(let target),
+          .step(let target), .awaitStart(_, let target), .awaitResume(_, let target),
+          .taskStart(_, _, let target), .storeReturn(_, let target):
+          targets = [target]
+        case .asyncLetStart(_, _, let declared, let target):
+          out.remove(declared)
+          targets = [target]
+        case .asyncLetWait(_, _, let declared, _, let target):
+          out.insert(declared)
+          targets = [target]
+        case .branch(_, let thenTarget, let elseTarget):
+          targets = [thenTarget, elseTarget]
+        case .unreachable, .finish, .returnValue, .throwValue:
+          targets = []
+        }
+        for target in targets where target < count {
+          if let existing = mustIn[target] {
+            let narrowed = existing.intersection(out)
+            if narrowed != existing {
+              mustIn[target] = narrowed
+              changed = true
+            }
+          } else {
+            mustIn[target] = out
+            changed = true
+          }
+        }
+      }
+    }
+    return mustIn.map { $0 ?? [] }
+  }
+
   private static func functionReferencesGlobal(
-    _ function: SwiftSourceFunction, globals: Set<String>
+    _ function: SwiftSourceFunction, globals: Set<String>,
+    functions: [String: SwiftSourceFunction], visited: inout Set<String>
   ) -> Bool {
+    if !visited.insert(function.name).inserted { return false }
+    let ownerPrefix: String? = {
+      guard let separator = function.name.firstIndex(of: "_") else { return nil }
+      return String(function.name[..<separator])
+    }()
+    func referencesCallee(_ name: String) -> Bool {
+      if let callee = functions[name] {
+        return functionReferencesGlobal(
+          callee, globals: globals, functions: functions, visited: &visited)
+      }
+      if let ownerPrefix, let callee = functions["\(ownerPrefix)_\(name)"] {
+        return functionReferencesGlobal(
+          callee, globals: globals, functions: functions, visited: &visited)
+      }
+      return false
+    }
     func expression(_ value: SwiftSourceExpr) -> Bool {
       if !value.references.isDisjoint(with: globals) { return true }
       switch value {
-      case .methodCall(let base, _, let args):
+      case .awaitExpression(let inner):
+        return expression(inner)
+      case .methodCall(let base, let method, let args):
+        if case .variable("self") = base, referencesCallee(method) { return true }
         return expression(base) || args.contains { expression($0.value) }
-      case .call(_, let args):
-        return args.contains { expression($0.value) }
+      case .call(let name, let args):
+        if args.contains(where: { expression($0.value) }) { return true }
+        return referencesCallee(name)
       case .binary(_, let lhs, let rhs):
         return expression(lhs) || expression(rhs)
+      case .choose(let condition, let then, let otherwise):
+        return expression(condition) || expression(then) || expression(otherwise)
+      case .not(let inner), .negate(let inner), .forceUnwrap(let inner):
+        return expression(inner)
+      case .tuple(let elements), .arrayLiteral(let elements), .collectionLiteral(let elements),
+        .setLiteral(let elements):
+        return elements.contains(where: expression)
       default:
         return false
       }
@@ -1257,7 +1509,16 @@ enum SwiftSourceAsync {
           if expression(value) { return true }
         case .assign(let name, _, let value, _, _), .assignPath(let name, _, _, let value, _, _):
           if globals.contains(name) || expression(value) { return true }
-        case .methodStatement(let base, _, let args, _, _):
+        case .call(let name, let args, _, _):
+          if args.contains(where: { expression($0.value) }) || referencesCallee(name) {
+            return true
+          }
+        case .methodStatement(let base, let method, let args, _, _):
+          if globals.contains(base) || args.contains(where: { expression($0.value) }) {
+            return true
+          }
+          if base == "self" && referencesCallee(method) { return true }
+        case .fieldMethodStatement(let base, _, _, let args, _, _):
           if globals.contains(base) || args.contains(where: { expression($0.value) }) {
             return true
           }
@@ -1271,10 +1532,14 @@ enum SwiftSourceAsync {
           if expression(l) || expression(u) || statements(body) { return true }
         case .forEachLoop(_, let c, let body, _, _), .tupleForEachLoop(_, let c, let body, _, _):
           if expression(c) || statements(body) { return true }
-        case .block(let body), .tryCatch(let body, _, _, _):
+        case .block(let body):
           if statements(body) { return true }
+        case .tryCatch(let tryBody, let catchBody, _, _):
+          if statements(tryBody) || statements(catchBody) { return true }
         case .switchStatement(let v, let cases, _, _):
           if expression(v) || cases.contains(where: { statements($0.body) }) { return true }
+        case .labeledStatement(_, let inner, _, _):
+          if statements([inner]) { return true }
         default:
           break
         }
@@ -1767,55 +2032,160 @@ enum SwiftSourceAsync {
     _ statements: [SwiftSourceStatement], function: SwiftSourceFunction
   ) -> [SwiftSourceStatement] {
     var declared: [String] = []
-    var awaited: Set<String> = []
+    var mustAwaited: Set<String> = []
     func expr(_ value: SwiftSourceExpr) {
       switch value {
       case .awaitExpression(.variable(let name)):
-        awaited.insert(name)
-      case .binary(_, let lhs, let rhs):
+        mustAwaited.insert(name)
+      case .awaitExpression(let inner), .not(let inner), .negate(let inner),
+        .forceUnwrap(let inner), .enumTag(let inner), .enumPayload(let inner, _, _),
+        .member(let inner, _), .collectionCount(let inner, _), .collectionIsEmpty(let inner, _),
+        .arrayHead(let inner), .arrayTail(let inner), .arrayLast(let inner),
+        .arrayDropLast(let inner), .dictionaryKeys(let inner), .dictionaryValues(let inner),
+        .setConversion(let inner, _), .stringLength(let inner):
+        expr(inner)
+      case .binary(_, let lhs, let rhs), .arrayAppend(let lhs, let rhs),
+        .arrayConcat(let lhs, let rhs), .setInsert(let lhs, let rhs), .setRemove(let lhs, let rhs),
+        .arrayContains(let lhs, let rhs), .setContains(let lhs, let rhs),
+        .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+        .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
+        .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
+        .stringConcat(let lhs, let rhs), .subscriptAccess(let lhs, let rhs),
+        .dictionaryRead(let lhs, let rhs), .arrayPrefix(let lhs, let rhs),
+        .arraySuffix(let lhs, let rhs):
         expr(lhs)
         expr(rhs)
-      case .not(let v), .negate(let v), .forceUnwrap(let v), .enumTag(let v),
-        .enumPayload(let v, _, _):
-        expr(v)
-      case .call(_, let arguments):
+      case .call(_, let arguments), .enumCaseValue(_, _, let arguments):
         for argument in arguments { expr(argument.value) }
       case .methodCall(let base, _, let arguments):
         expr(base)
         for argument in arguments { expr(argument.value) }
-      case .choose(let c, let a, let b):
-        expr(c)
-        expr(a)
-        expr(b)
+      case .choose(let condition, let then, let otherwise):
+        expr(condition)
+        let saved = mustAwaited
+        expr(then)
+        let thenAwaited = mustAwaited
+        mustAwaited = saved
+        expr(otherwise)
+        mustAwaited = thenAwaited.intersection(mustAwaited)
+      case .tuple(let elements), .arrayLiteral(let elements), .collectionLiteral(let elements),
+        .setLiteral(let elements):
+        for element in elements { expr(element) }
+      case .record(let fields):
+        for field in fields { expr(field.value) }
+      case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+        for entry in entries {
+          expr(entry.key)
+          expr(entry.value)
+        }
+      case .update(let base, _, let value), .dictionaryUpdate(let base, _, let value):
+        expr(base)
+        expr(value)
+      case .mapUpdate(let base, let key, _, let value), .mapAdd(let base, let key, let value),
+        .arrayUpdate(let base, let key, let value), .arrayInsertAt(let base, let key, let value),
+        .arraySlice(let base, let key, let value, _):
+        expr(base)
+        expr(key)
+        expr(value)
+      case .arrayRemoveAt(let base, let index):
+        expr(base)
+        expr(index)
       default:
         break
       }
     }
-    func walk(_ list: [SwiftSourceStatement]) {
+    @discardableResult
+    func walk(_ list: [SwiftSourceStatement], isTopLevel: Bool) -> Bool {
       for statement in list {
         switch statement {
-        case .asyncLet(let name, _, _, _, _):
-          if !name.isEmpty { declared.append(name) }
-        case .bind(_, _, let value, _, _):
+        case .asyncLet(let name, _, let value, _, _):
           expr(value)
-        case .branch(_, let then, let otherwise, _, _),
-          .optionalBranch(_, _, let then, let otherwise, _, _),
-          .caseBranch(_, _, let then, let otherwise, _, _):
-          walk(then)
-          walk(otherwise)
+          if isTopLevel && !name.isEmpty {
+            if !declared.contains(name) { declared.append(name) }
+            mustAwaited.remove(name)
+          }
+        case .bind(_, _, let value, _, _), .assign(_, _, let value, _, _),
+          .assignPath(_, _, _, let value, _, _), .guardCondition(let value, _, _):
+          expr(value)
+        case .guardOptionalBind(_, let value, _, _):
+          expr(value)
+        case .call(_, let arguments, _, _):
+          for argument in arguments { expr(argument.value) }
+        case .methodStatement(_, _, let arguments, _, _),
+          .fieldMethodStatement(_, _, _, let arguments, _, _):
+          for argument in arguments { expr(argument.value) }
+        case .returnVoid, .returnExpression, .throwStatement:
+          return false
+        case .branch(let condition, let then, let otherwise, _, _),
+          .optionalBranch(_, let condition, let then, let otherwise, _, _),
+          .caseBranch(_, let condition, let then, let otherwise, _, _):
+          expr(condition)
+          let saved = mustAwaited
+          let thenFallsThrough = walk(then, isTopLevel: false)
+          let thenAwaited = mustAwaited
+          mustAwaited = saved
+          let elseFallsThrough = walk(otherwise, isTopLevel: false)
+          let elseAwaited = mustAwaited
+          if thenFallsThrough && elseFallsThrough {
+            mustAwaited = thenAwaited.intersection(elseAwaited)
+          } else if thenFallsThrough {
+            mustAwaited = thenAwaited
+          } else if elseFallsThrough {
+            mustAwaited = elseAwaited
+          } else {
+            mustAwaited = saved
+            return false
+          }
         case .block(let body):
-          walk(body)
-        case .whileLoop(_, let body, _, _), .repeatWhile(_, let body, _, _),
-          .forLoop(_, _, _, _, let body, _, _), .forEachLoop(_, _, let body, _, _),
-          .tupleForEachLoop(_, _, let body, _, _), .forEachCollection(_, _, let body, _, _):
-          walk(body)
+          if !walk(body, isTopLevel: isTopLevel) { return false }
+        case .whileLoop(let condition, let body, _, _),
+          .repeatWhile(let condition, let body, _, _):
+          expr(condition)
+          let saved = mustAwaited
+          _ = walk(body, isTopLevel: false)
+          mustAwaited = saved
+        case .forLoop(_, let lower, let upper, _, let body, _, _):
+          expr(lower)
+          expr(upper)
+          let saved = mustAwaited
+          _ = walk(body, isTopLevel: false)
+          mustAwaited = saved
+        case .forEachLoop(_, let collection, let body, _, _),
+          .tupleForEachLoop(_, let collection, let body, _, _):
+          expr(collection)
+          let saved = mustAwaited
+          _ = walk(body, isTopLevel: false)
+          mustAwaited = saved
+        case .forEachCollection(_, _, let body, _, _):
+          let saved = mustAwaited
+          _ = walk(body, isTopLevel: false)
+          mustAwaited = saved
+        case .switchStatement(let value, let cases, _, _):
+          expr(value)
+          let saved = mustAwaited
+          var common: Set<String>? = nil
+          var anyFallsThrough = false
+          for item in cases {
+            mustAwaited = saved
+            if walk(item.body, isTopLevel: false) {
+              anyFallsThrough = true
+              common = common.map { $0.intersection(mustAwaited) } ?? mustAwaited
+            }
+          }
+          let hasDefault = cases.contains { $0.patterns.isEmpty }
+          if hasDefault && !anyFallsThrough {
+            mustAwaited = saved
+            return false
+          }
+          mustAwaited = hasDefault ? (common ?? saved) : saved
         default:
           break
         }
       }
+      return true
     }
-    walk(statements)
-    return declared.filter { !awaited.contains($0) }.map { name in
+    guard walk(statements, isTopLevel: true) else { return [] }
+    return declared.filter { !mustAwaited.contains($0) }.map { name in
       .bind(
         name: "_", declaredType: nil, value: .awaitExpression(.variable(name)),
         line: function.line, column: function.column)
@@ -2164,7 +2534,7 @@ enum SwiftSourceAsync {
     }
   }
 
-  private static func defaultValue(
+  static func defaultValue(
     for type: SwiftSourceType, program: SwiftSourceProgram
   ) -> SwiftSourceExpr {
     switch type {
