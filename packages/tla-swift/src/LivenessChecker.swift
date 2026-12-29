@@ -542,7 +542,7 @@ private final class ReplayedSuccessorSet {
       do {
         if try !isEqualLikeTlc(state[index], stored[index]) { return false }
       } catch {
-        let sources = getValueSources(callStack, receivers.items)
+        let sources = getValueSources(callStack, receivers.items.map(Optional.some))
         if !sources.isEmpty && isFingerprintedError(error), let error = error as? TlaError {
           callStack.expressions.removeAll()
           callStack.isFrozen = true
