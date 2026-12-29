@@ -619,7 +619,7 @@ extension StateSearch {
           index, successor, TraceOptions(isPrintedOnly: true, isRebuildFailureKept: true))
         let replay = try replayFailedSuccessor(index, liveSuccessors.items)
         var failureOptions = replay.result
-        failureOptions.phase = .next
+        if failureOptions.phase == nil { failureOptions.phase = .next }
         let failure = try createFailureResult(
           error, withTrailingOutput(behavior, replay.lines), failureOptions)
         outcome = replay.isOverflowed ? try reportFailureThenOverflow(failure, index) : failure

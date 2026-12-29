@@ -359,7 +359,7 @@ extension StateSearch {
     let checked = try getNextFailureTrace(index, counterExample)
     let replay = try replayFailedNext(index, liveSuccessors)
     var failureOptions = replay.result
-    failureOptions.phase = .next
+    if failureOptions.phase == nil { failureOptions.phase = .next }
     let failure = try createFailureResult(
       withNextStateExitCode(error),
       withTrailingOutput(checked.behavior, replay.lines),
