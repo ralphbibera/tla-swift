@@ -97,8 +97,8 @@ struct ParallelStartMessage {
   let modules: OrderedMap<String, String?>
   let classes: OrderedMap<String, [UInt8]?>
   let index: Int
-  let ports: [Port<[ValueArray]>?]
-  let frontier: [ValueArray]
+  let ports: [Port<EncodedStates>?]
+  let frontier: EncodedStates
   let fingerprints: SharedFingerprintBuffers
   let slots: [ParallelWorkerSlot]
 }
@@ -298,7 +298,7 @@ private func checkWithWorkers(
 
   var sharedFingerprints = createSharedFingerprints()
   let fingerprint = FingerprintArray(2)
-  var frontiers = [[ValueArray]](repeating: [], count: workerCount)
+  let frontiers = try (0..<workerCount).map { _ in try createStateEncoder() }
   var statistics = LevelStatistics()
   var tlcFingerprints: [[Int64]] = []
 
@@ -359,10 +359,13 @@ private func checkWithWorkers(
           }
         }
         let violatedInvariant = try search.findViolatedInvariant(state) != nil
-        let failedInit = try search.findFailedInitialPredicate(state) != nil
-        isSeeded = !violatedInvariant && !failedInit
+        let failedInit =
+          try !violatedInvariant && search.findFailedInitialPredicate(state) != nil
+        let isEncoded =
+          try violatedInvariant || failedInit || !isInModel
+          || frontiers[seeded.count % workerCount].encode(state)
+        isSeeded = !violatedInvariant && !failedInit && isEncoded
         if !isSeeded || !isInModel { return !isSeeded }
-        frontiers[seeded.count % workerCount].append(state)
         seeded.append(state)
         statistics.distinctStates += 1
         return false
@@ -397,7 +400,7 @@ private func checkWithWorkers(
       { message in barrier.record(message) }
     }
     var workers: [WorkerHandle] = []
-    var peerChannels: [MessageChannel<[ValueArray]>] = []
+    var peerChannels: [MessageChannel<EncodedStates>] = []
     emptySet.flags |= valueNormalized | valueSelfCompared
     emptySet.hash = setHashSeed
     emptySet.fingerprint = setFingerprintSeed
@@ -418,12 +421,12 @@ private func checkWithWorkers(
       runParallelWorker(context)
     }
 
-    var workerPorts = [[Port<[ValueArray]>?]](
-      repeating: [Port<[ValueArray]>?](repeating: nil, count: workerCount),
+    var workerPorts = [[Port<EncodedStates>?]](
+      repeating: [Port<EncodedStates>?](repeating: nil, count: workerCount),
       count: workerCount)
     for index in 0..<workerCount {
       for peer in (index + 1)..<workerCount {
-        let channel = MessageChannel<[ValueArray]>()
+        let channel = MessageChannel<EncodedStates>()
         peerChannels.append(channel)
         workerPorts[index][peer] = channel.port1
         workerPorts[peer][index] = channel.port2
@@ -463,7 +466,7 @@ private func checkWithWorkers(
         classes: classes,
         index: index,
         ports: workerPorts[index],
-        frontier: frontiers[index],
+        frontier: frontiers[index].finish(),
         fingerprints: getSharedFingerprintBuffers(sharedFingerprints),
         slots: slots)
       workers[index].postMessage(ParallelCoordinatorMessage.start(start))

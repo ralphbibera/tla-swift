@@ -227,6 +227,11 @@ final class StateEncoder {
         return try encodeValues(value.range) && encodeKeys(value.writtenKeys)
       }
     }
+    if let interval {
+      guard Int32(exactly: interval.low) != nil, Int32(exactly: interval.high) != nil else {
+        return false
+      }
+    }
     pushWord(interval == nil ? transferFunctionTag : transferIntervalFunctionTag)
     pushWord(functionClassIndex(value.functionClass))
     pushHeader(value.flags, value.hash, value.fingerprint)

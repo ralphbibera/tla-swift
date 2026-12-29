@@ -115,8 +115,35 @@ private func collectOrder(
   }
   let rootReferences = try getUnitReferences(nil)
   rootReferences.extends.append(contentsOf: rootExtendees)
-  // tla-ts adds them to the array that the module itself holds.
-  if case .module(let module) = source { module.extends.append(contentsOf: rootExtendees) }
+  if case .module(let module) = source, !rootExtendees.isEmpty {
+    let shadowed = Module(name: module.name, location: module.location)
+    shadowed.modules = module.modules
+    shadowed.extends = module.extends + rootExtendees
+    shadowed.extendsRanges = module.extendsRanges
+    shadowed.constants = module.constants
+    shadowed.variables = module.variables
+    shadowed.definitions = module.definitions
+    shadowed.instances = module.instances
+    shadowed.assumptions = module.assumptions
+    shadowed.theorems = module.theorems
+    shadowed.uses = module.uses
+    shadowed.units = module.units
+    shadowed.hasRecursiveLet = module.hasRecursiveLet
+    shadowed.recordFields = module.recordFields
+    modules.files.set(
+      "",
+      ParsedModule(
+        tokens: TokenList([]),
+        start: 0,
+        end: 0,
+        isNested: false,
+        isTreeOnly: true,
+        isStandard: false,
+        getModule: { shadowed },
+        text: nil,
+        loaded: nil
+      ))
+  }
   for name in rootExtendees { rootReferences.allExtends.add(name) }
   while true {
     let found =

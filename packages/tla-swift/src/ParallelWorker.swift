@@ -86,8 +86,12 @@ private func executeParallelWorker(
   let generatedStates = search.isSymmetric ? createFingerprintTable() : nil
   let isCanonicalizedFirst = search.isSymmetric && !search.isFingerprintedFirst
   let fingerprint = FingerprintArray(2)
+  let decode = try createStateDecoder(environment.variables.count)
   let initCanonicalizer = createCanonicalizer()
-  var frontier = try start.frontier.map { try initCanonicalizer($0.slice()) }
+  var initialObjects: [[AnyObject]] = []
+  var frontier = try decode(start.frontier, nil, &initialObjects).map {
+    try initCanonicalizer($0)
+  }
   var isDrawnAfterNext = false
   var isWarned = false
   environment.runtime.warn = { _, _ in
@@ -95,28 +99,34 @@ private func executeParallelWorker(
   }
   let takeBreak = try createBreak()
 
-  func answerRequest(_ expansion: ParallelExpansion, _ nextRequest: Int32) {
+  func answerRequest(_ expansion: ParallelExpansion, _ nextRequest: Int32) throws {
     let request = mySlot.loadRequest()
     let thief = Int(request) - 1
     let given = max(0, (expansion.end - expansion.origin - 1) / 2)
-    let loot: [ValueArray]
-    if given > 0 && thief >= 0 && thief < start.ports.count && start.ports[thief] != nil {
+    let encoder = try createStateEncoder()
+    var isEncoded =
+      given > 0 && thief >= 0 && thief < start.ports.count && start.ports[thief] != nil
+    if isEncoded {
       let split = expansion.end - given
-      loot = Array(expansion.states[split..<expansion.end])
-      expansion.end = split
-    } else {
-      loot = []
+      for index in split..<expansion.end {
+        if try !encoder.encode(expansion.states[index]) {
+          isEncoded = false
+          break
+        }
+      }
+      if isEncoded { expansion.end = split }
     }
+    let loot = isEncoded ? encoder.finish() : EncodedStates(words: [], strings: [], count: 0)
     if thief >= 0 && thief < start.ports.count {
       start.ports[thief]?.postMessage(loot)
     }
     mySlot.storeRequest(nextRequest)
   }
 
-  func lockRequests(_ expansion: ParallelExpansion) {
+  func lockRequests(_ expansion: ParallelExpansion) throws {
     mySlot.storeRemaining(0)
     if mySlot.compareExchangeRequest(expected: 0, desired: lockedRequest) == 0 { return }
-    answerRequest(expansion, lockedRequest)
+    try answerRequest(expansion, lockedRequest)
   }
 
   func unlockRequests(_ expansion: ParallelExpansion) {
@@ -159,7 +169,7 @@ private func executeParallelWorker(
     while expansion.origin < expansion.end {
       if context.isTerminated() { return .failed }
       if nowMs() >= expansion.breakAt { return .yielded }
-      if mySlot.loadRequest() > 0 { answerRequest(expansion, 0) }
+      if mySlot.loadRequest() > 0 { try answerRequest(expansion, 0) }
       mySlot.storeRemaining(Int32(max(0, expansion.end - expansion.origin - 1)))
       let state = expansion.states[expansion.origin]
       var position = 0
@@ -231,11 +241,14 @@ private func executeParallelWorker(
       guard let port = start.ports[target], let loot = port.receive() else {
         return false
       }
-      if loot.isEmpty {
+      if loot.count == 0 {
         skipped[target] = true
         continue
       }
-      expansion.states = try loot.map { try expansion.canonicalize($0.slice()) }
+      var lootObjects: [[AnyObject]] = []
+      expansion.states = try decode(loot, nil, &lootObjects).map {
+        try expansion.canonicalize($0)
+      }
       expansion.origin = 0
       expansion.end = expansion.states.count
       unlockRequests(expansion)
@@ -271,7 +284,7 @@ private func executeParallelWorker(
         expansion.breakAt = nowMs() + breakIntervalMs
         continue
       }
-      lockRequests(expansion)
+      try lockRequests(expansion)
       if status == .paused {
         flushSharedFingerprints(sharedFingerprints, usedBatch)
         parent.postMessage(.paused)

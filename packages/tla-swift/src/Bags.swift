@@ -2,8 +2,13 @@
 
 private let finiteFunction = "a function with a finite domain"
 
+// Single-threaded cache; getEmptyBag() returns a fresh FunctionValue when isEngineMultiThreaded() is true.
 nonisolated(unsafe) private let emptyBag: Value = .object(
   createSortedFunction(ValueArray(), ValueArray()))
+
+private func getEmptyBag() -> Value {
+  isEngineMultiThreaded() ? .object(createSortedFunction(ValueArray(), ValueArray())) : emptyBag
+}
 
 private func toFunction(_ value: Value) throws -> FunctionValue? {
   guard isFunctionValue(value), case .object(let object) = value else { return nil }
@@ -196,7 +201,7 @@ private func bagUnion(_ args: ValueArray) throws -> Value {
   let set = try getValue(args, 0, "BagUnion")
   let elements = try getSetArgumentElements(set, "BagUnion", "a finite enumerable set")
   if elements.length < 2 {
-    return elements.length == 0 ? emptyBag : elements[0]
+    return elements.length == 0 ? getEmptyBag() : elements[0]
   }
   let createUnionError: () throws -> TlaModuleError = {
     TlaModuleError(
@@ -282,8 +287,9 @@ private func setToBag(_ args: ValueArray) throws -> Value {
     createSortedFunction(ValueArray(elements.items), elements.map { _ in .number(1) }))
 }
 
+// Read-only operator table; EmptyBag calls getEmptyBag() per evaluation.
 nonisolated(unsafe) let bagsOperators: [Builtin] = [
-  defineConstant("EmptyBag", emptyBag),
+  defineOperator("EmptyBag", 0) { _ in getEmptyBag() },
   defineOperator("IsABag", 1, isABag),
   defineOperator("BagCardinality", 1, bagCardinality),
   defineOperator("BagIn", 2, bagIn),

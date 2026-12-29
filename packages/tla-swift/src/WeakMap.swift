@@ -1,13 +1,19 @@
+import Foundation
+
 /// A JavaScript WeakMap: an entry ends with its key.
 final class WeakMap<Key: AnyObject, Item> {
   private struct Entry {
     weak var key: Key?
     var item: Item
   }
+  private let lock = NSLock()
   private var entries: [ObjectIdentifier: Entry] = [:]
   private var limit = 1024
 
   func get(_ key: Key) -> Item? {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { lock.lock() }
+    defer { if shouldLock { lock.unlock() } }
     guard let entry = entries[ObjectIdentifier(key)], entry.key === key else { return nil }
     return entry.item
   }
@@ -15,10 +21,19 @@ final class WeakMap<Key: AnyObject, Item> {
   func has(_ key: Key) -> Bool { get(key) != nil }
 
   func delete(_ key: Key) {
-    if has(key) { entries[ObjectIdentifier(key)] = nil }
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { lock.lock() }
+    defer { if shouldLock { lock.unlock() } }
+    let identifier = ObjectIdentifier(key)
+    if let entry = entries[identifier], entry.key === key {
+      entries[identifier] = nil
+    }
   }
 
   func set(_ key: Key, _ item: Item) {
+    let shouldLock = isEngineMultiThreaded()
+    if shouldLock { lock.lock() }
+    defer { if shouldLock { lock.unlock() } }
     entries[ObjectIdentifier(key)] = Entry(key: key, item: item)
     guard entries.count > limit else { return }
     entries = entries.filter { $0.value.key != nil }
