@@ -523,6 +523,172 @@ func createMissingFilePrinter174(_ specPath: String, _ java: JavaProperties) -> 
   }
 }
 
+private func githubEscapeData(_ text: String) -> String {
+  text.replacingOccurrences(of: "%", with: "%25")
+    .replacingOccurrences(of: "\r", with: "%0D")
+    .replacingOccurrences(of: "\n", with: "%0A")
+}
+
+private func githubEscapeProperty(_ text: String) -> String {
+  githubEscapeData(text)
+    .replacingOccurrences(of: ":", with: "%3A")
+    .replacingOccurrences(of: ",", with: "%2C")
+}
+
+private func githubRelativePath(_ path: String) -> String {
+  let current = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+  let target = URL(fileURLWithPath: path).standardizedFileURL
+  let prefix = current.path.hasSuffix("/") ? current.path : current.path + "/"
+  if target.path.hasPrefix(prefix) {
+    return String(target.path.dropFirst(prefix.count))
+  }
+  return target.path
+}
+
+private func githubFailureAnnotation(_ path: String, _ status: Int) -> String {
+  let file = githubEscapeProperty(githubRelativePath(path))
+  return
+    "::error file=\(file),title=tla-swift::\(githubEscapeData("tla-swift stops with exit status \(status). The job log has its output."))"
+}
+
+private func runSwiftContract(
+  _ contract: inout Contract,
+  _ directory: String,
+  _ args: SeededArguments,
+  _ dump: StateDump?,
+  _ printer: MessagePrinter
+) throws -> Int {
+  if args.isModuleDeadlockChecked {
+    contract.checksDeadlock = true
+  }
+  let output = try contract.translate()
+  if args.isFramePrinted {
+    writeStdout(output.module)
+    if !output.module.hasSuffix("\n") { writeStdout("\n") }
+    writeStdout(output.config)
+  }
+  for note in contract.notes {
+    writeStdout("\(note)\n")
+  }
+  let timing = Timing(startTime: tlcOutputNowMs())
+  let version = printer.version
+  let liveness =
+    version == .v174 && args.livenessCheck == .off ? LivenessCheck.default : args.livenessCheck
+  var options = CheckOptions(source: .text(output.module), config: .text(output.config))
+  let moduleName = contract.name
+  let modules = contract.externalModules
+  options.loadModule = { $0 == moduleName ? output.module : modules[$0] }
+  options.onPrint = printer.printOutput
+  options.files.readFile = readJavaFile
+  options.files.writeFile = writeJavaFile
+  options.files.appendFile = appendJavaFile
+  options.files.makeDirectory = makeJavaDirectory
+  options.seed = Int64(args.seed)
+  options.workers = args.workers
+  options.livenessCheck = CheckOptions.LivenessCheck(rawValue: liveness.rawValue)
+  options.fingerprintPolynomial = args.fingerprintIndex
+  options.maxSetSize = args.maxSetSize
+  options.isLazyValueExpanded = args.isLazyValueExpanded
+  options.isViewPrinted = args.isViewPrinted
+  options.isDiffTrace = args.isDiffTrace
+  options.dump = dump
+  options.isTool = printer.isTool
+  options.isContinued = args.isContinued
+  options.coverage = args.coverage
+  options.isWarningEnabled = args.isWarningEnabled
+  options.version = version
+  options.onProgress = { progress in
+    try printCheckProgress(printer, progress, timing, directory)
+  }
+  let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
+  let result = try contract.check(options: options, clock: clock)
+  try printResult(result, printer, timing)
+  let runtime = tlcOutputNowMs() - timing.startTime
+  try printer.print(
+    MessageCode.finished,
+    .none,
+    "Finished in \(printer.isTool ? "\(runtime)ms" : formatTlcDuration(runtime)) at (\(formatTlcDate(Date())))"
+  )
+  return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
+}
+
+private func checkSwiftSpec(
+  _ path: String,
+  _ args: SeededArguments,
+  _ dump: StateDump?,
+  _ printer: MessagePrinter
+) throws -> Int {
+  if args.configPath != nil {
+    throw TlaError(
+      "A Swift source file is checked with its generated configuration; -config is not supported.")
+  }
+  var contract: Contract
+  do {
+    contract = try SwiftSourceCompiler.compile(
+      file: URL(fileURLWithPath: path), calls: args.calls ?? 2)
+  } catch let error as SwiftSourceError {
+    logStderr("Error: \(path):\(error.line):\(error.column): \(error.message)")
+    return ExitStatus.error
+  } catch let error as ContractError {
+    logStderr("Error: \(path):1:1: \(describeContractError(error))")
+    return ExitStatus.error
+  }
+  if !contract.skippedFunctions.isEmpty {
+    for skipped in contract.skippedFunctions {
+      writeStdout("TLA-swift calls no \(skipped.name): \(skipped.reason)\n")
+    }
+    let checked = contract.exportedFunctionCount - contract.skippedFunctions.count
+    let file = tlcBasename(path)
+    if checked == 0 {
+      writeStdout(
+        "TLA-swift can't check any function that \(file) exports: the lines above say why it calls none of them\n"
+      )
+      return ExitStatus.specEvaluationFailure
+    }
+    writeStdout(
+      "TLA-swift checks \(checked) of the \(contract.exportedFunctionCount) functions that \(file) exports: the lines above say why it calls none of the others\n"
+    )
+  }
+  try printWelcome(printer)
+  try printStartupBanner(printer, args)
+  do {
+    return try runSwiftContract(&contract, tlcDirname(path), args, dump, printer)
+  } catch let error as ContractError {
+    logStderr("Error: \(path):1:1: \(describeContractError(error))")
+    return ExitStatus.error
+  }
+}
+
+private func checkSwiftFiles(
+  _ paths: [String],
+  _ args: SeededArguments,
+  _ dump: StateDump?,
+  _ printer: MessagePrinter
+) throws -> Int {
+  if args.configPath != nil {
+    throw TlaError(
+      "A Swift source file is checked with its generated configuration; -config is not supported.")
+  }
+  var contract: Contract
+  do {
+    contract = try SwiftMultiFileCompiler.compile(paths: paths, calls: args.calls ?? 2)
+  } catch let error as SwiftSourceFileError {
+    logStderr("Error: \(error.description)")
+    return ExitStatus.error
+  } catch let error as SwiftSourceError {
+    logStderr("Error: \(paths[0]):\(error.line):\(error.column): \(error.message)")
+    return ExitStatus.error
+  }
+  try printWelcome(printer)
+  try printStartupBanner(printer, args)
+  do {
+    return try runSwiftContract(&contract, tlcDirname(paths[0]), args, dump, printer)
+  } catch let error as ContractError {
+    logStderr("Error: \(paths[0]):1:1: \(describeContractError(error))")
+    return ExitStatus.error
+  }
+}
+
 func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
   let version = java.tlcVersion ?? .master
   let parsedResult = try parseTlcArguments(args)
@@ -568,17 +734,18 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
     )
   }
   let inputs = try getInputPaths(parsed.specs)
-  let specPaths = try inputs.compactMap { input -> String? in
+  let specPaths = inputs.compactMap { input -> String? in
     let hasTlaOrCfg = input.path.hasSuffix(".tla") || input.path.hasSuffix(".cfg")
+    let isSwift = isSwiftSourcePath(input.path)
     let path: String
-    if input.isGlobbed || hasTlaOrCfg || (try isProgram(input.path)) {
+    if input.isGlobbed || hasTlaOrCfg || isSwift || isProgram(input.path) {
       path =
         input.path.hasSuffix(".cfg")
         ? "\(input.path.dropLast(4)).tla" : input.path
     } else {
       path = "\(input.path).tla"
     }
-    if try isProgram(path) { return path }
+    if isSwiftSourcePath(path) || isProgram(path) { return path }
     guard path.hasSuffix(".tla") else { return nil }
     if input.isGlobbed && !isConfigured {
       let cfgPath = tlcReplaceTlaExtension(path, ".cfg")
@@ -603,11 +770,9 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
       .first { FileManager.default.fileExists(atPath: $0) } ?? path
   }
   let paths = OrderedSet(specPaths.map(findSpec)).items
-  var exitCodes: [Int] = []
   let userFile = parsed.userFile
-  for (index, path) in paths.enumerated() {
-    if index > 0 { writeStdout("\n") }
-    let printer = createMessagePrinter(
+  func makePrinter() -> MessagePrinter {
+    createMessagePrinter(
       MessagePrinterOptions(
         isTool: parsed.isTool,
         isWarningEnabled: parsed.isWarningEnabled,
@@ -624,25 +789,49 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
         }
       )
     )
+  }
+  if paths.count > 1 && paths.allSatisfy(isSwiftSourcePath) {
+    let printer = makePrinter()
     let exitCode = try reportErrors(
       {
-        let isTypeScript = try isProgram(path)
+        try checkSwiftFiles(paths, drawSeeds(parsed, 1), dump, printer)
+      },
+      printer
+    )
+    if parsed.isGithub && exitCode != ExitStatus.success {
+      writeStdout("\(githubFailureAnnotation(paths[0], exitCode))\n")
+    }
+    return exitCode
+  }
+  var exitCodes: [Int] = []
+  for (index, path) in paths.enumerated() {
+    if index > 0 { writeStdout("\n") }
+    let printer = makePrinter()
+    let isSwift = isSwiftSourcePath(path)
+    let exitCode = try reportErrors(
+      {
+        let isTypeScript = isProgram(path)
         if paths.count > 1 {
           writeStdout(
-            isTypeScript
+            (isSwift || isTypeScript)
               ? "Checking \(tlcBasename(path))\n"
               : "Checking \(tlcBasename(path)) with \(tlcBasename(path, ".tla")).cfg\n"
           )
         }
-        if try isService(path),
+        if isService(path),
           parsed.mode != .modelCheck || parsed.dfidDepth != nil
         {
           throw TlaUnsupportedError(
             "tla-swift can't check a service's calls in simulation or depth-first search: it compares them with the whole state graph"
           )
         }
+        if isSwift {
+          return try checkSwiftSpec(path, drawSeeds(parsed, 1), dump, printer)
+        }
         if isTypeScript {
-          throw TlaUnsupportedError("Swift program input")
+          throw TlaUnsupportedError(
+            "tla-swift can't check TypeScript or JavaScript sources: \(path); use a .swift file"
+          )
         }
         try printWelcome(printer)
         do {
@@ -654,6 +843,9 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
       },
       printer
     )
+    if isSwift && parsed.isGithub && exitCode != ExitStatus.success {
+      writeStdout("\(githubFailureAnnotation(path, exitCode))\n")
+    }
     exitCodes.append(exitCode)
   }
   return exitCodes.first { $0 != ExitStatus.success } ?? ExitStatus.success

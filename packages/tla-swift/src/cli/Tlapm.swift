@@ -272,18 +272,39 @@ private func readSource(_ path: String, _ file: String? = nil) throws -> TlapmMo
 }
 
 private func compilePrograms(_ files: [String]) throws -> (
-  programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool
+  programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool, swiftFiles: [String]
 ) {
   let programs = OrderedMap<String, TlapmModuleSource>()
-  var hasProgram = false
+  var swiftFiles: [String] = []
   for file in files {
-    if try isProgramPath(file) && FileManager.default.fileExists(atPath: file) {
-      hasProgram = true
-      break
+    guard FileManager.default.fileExists(atPath: file) else { continue }
+    if isSwiftSourcePath(file) {
+      swiftFiles.append(file)
+      continue
+    }
+    if isProgramPath(file) {
+      throw TlaUnsupportedError(
+        "tla-swift can't prove TypeScript or JavaScript sources: \(file); use a .swift or .tla file"
+      )
     }
   }
-  if !hasProgram { return (programs, false) }
-  throw TlaUnsupportedError("Swift program input")
+  if swiftFiles.isEmpty { return (programs, false, []) }
+  for file in swiftFiles {
+    let url = URL(fileURLWithPath: file)
+    let base = url.deletingPathExtension().lastPathComponent
+    let module: String
+    do {
+      module = try SwiftProofModule.module(file: url)
+    } catch let error as SwiftSourceError {
+      throw TlaError("\(file):\(error.line):\(error.column): \(error.message)")
+    }
+    let directory = url.deletingLastPathComponent().path
+    let virtualPath =
+      directory.isEmpty || directory == "."
+      ? "\(base).tla" : tlcOutputJoinPath(directory, "\(base).tla")
+    programs.set(file, TlapmModuleSource(file: virtualPath, path: file, source: module))
+  }
+  return (programs, true, swiftFiles)
 }
 
 private func createModuleReader(
@@ -753,7 +774,7 @@ func runTlapm(_ args: [String]) async throws -> Int {
   }
   let isToolbox = parsed.has("--toolbox") || parsed.has("--line")
   if isToolbox {
-    let quotedCommand = try (["tla", "tlapm"] + args).map(quoteShellArgument).joined(separator: " ")
+    let quotedCommand = (["tla", "tlapm"] + args).map(quoteShellArgument).joined(separator: " ")
     printStdout(
       "\n\\* TLAPM version \(tlapmVersion)\n\\* launched at \(formatTlcDate(Date())) with command line:\n\\* \(quotedCommand)\n"
     )
@@ -928,5 +949,15 @@ func runTlapm(_ args: [String]) async throws -> Int {
       }
     }
   }
-  return StrictExitStatus.all.first { statuses.contains($0) } ?? ExitStatus.success
+  let finalStatus = StrictExitStatus.all.first { statuses.contains($0) } ?? ExitStatus.success
+  if isProcessing && finalStatus == ExitStatus.success {
+    for swiftFile in compiled.swiftFiles {
+      if let source = try? String(contentsOfFile: swiftFile, encoding: .utf8),
+        SwiftProofModule.usesIntArithmetic(source: source)
+      {
+        printStdout(SwiftProofModule.intOverflowNote)
+      }
+    }
+  }
+  return finalStatus
 }

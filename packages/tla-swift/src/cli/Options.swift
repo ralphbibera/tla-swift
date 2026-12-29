@@ -111,10 +111,26 @@ let sameCommand = defineCommand("tla \(sameName) <file>:<function> <file>:<funct
 
 let translateName = "translate"
 
-let translateCommand = defineCommand("tla \(translateName) <Spec.tla.ts>...", [])
+let translateCommand = defineCommand("tla \(translateName) <Spec.swift>...", [])
+
+func isSwiftSourcePath(_ path: String) -> Bool {
+  hasUtf8Suffix(path, ".swift")
+}
+
+func describeContractError(_ error: ContractError) -> String {
+  switch error {
+  case .missingVariables: return "the Swift source declares no state variables"
+  case .missingActions: return "the Swift source declares no action functions"
+  case .invalidName(let name): return "invalid TLA+ name '\(name)'"
+  case .duplicateName(let name): return "duplicate TLA+ name '\(name)'"
+  case .unknownVariable(let name): return "unknown variable '\(name)'"
+  case .unknownAction(let name): return "unknown action '\(name)'"
+  case .nonconstantInitialValue(let name): return "initial value of '\(name)' is not constant"
+  }
+}
 
 let usage = [
-  "Usage: tla <Spec.tla|Spec.cfg|spec.ts|spec.js|glob>... [-config <Spec.cfg>] [-calls <num>] [-checkDeadlock] [-checkTypes] [-continue] [-deadlock] [-dump [<format>] <file>] [-fp <num>] [-frame] [-github] [-lncheck <final|default|off>] [-maxSetSize <num>] [-metadir <directory>] [-nowarning] [-seed <num>] [-strictThrows] [-terse] [-tool] [-view] [-workers <count|auto>]",
+  "Usage: tla <Spec.tla|Spec.cfg|spec.swift|spec.ts|spec.js|glob>... [-config <Spec.cfg>] [-calls <num>] [-checkDeadlock] [-checkTypes] [-continue] [-deadlock] [-dump [<format>] <file>] [-fp <num>] [-frame] [-github] [-lncheck <final|default|off>] [-maxSetSize <num>] [-metadir <directory>] [-nowarning] [-seed <num>] [-strictThrows] [-terse] [-tool] [-view] [-workers <count|auto>]",
   "       \(tlapmCommand.usage)",
   "       \(sameCommand.usage)",
   "       \(translateCommand.usage)",
