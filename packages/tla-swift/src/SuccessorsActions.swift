@@ -59,19 +59,7 @@ private final class SuccessorsConjunction {
       }
       let conjunct = conjuncts[index]
       switch conjunct {
-      case .guard, .assign:
-        let isAction: Bool
-        let expression: Expression
-        switch conjunct {
-        case .guard(let guardExpression, let action):
-          isAction = action
-          expression = guardExpression
-        case .assign(_, _, let value, let action):
-          isAction = action
-          expression = value
-        case .unchanged, .branch:
-          continue
-        }
+      case .guard(let expression, let isAction), .assign(_, _, let expression, let isAction):
         let evaluationContext: Context
         if isAction {
           if context == nil { context = getContext(run, scope, current) }
@@ -137,9 +125,19 @@ private final class SuccessorsConjunction {
 
 func compileGuard(_ expression: Expression) -> Runner {
   let enabledFailure = getEnabledFailure(expression)
+  var cachedEvaluator: Evaluator?
   return { run, scope, partial, action, _, onComplete in
     if run.isEnabled, let enabledFailure { throw createRunError(run.kind, enabledFailure) }
-    if try holds(run, expression, getContext(run, scope, partial)) {
+    let context = getContext(run, scope, partial)
+    let value: Value
+    if run.environment.callStack == nil && run.environment.coverage == nil {
+      let evaluator = try getCachedEntryEvaluator(&cachedEvaluator, expression, run.environment)
+      try checkEngineStack()
+      value = try evaluator(context)
+    } else {
+      value = try evaluate(expression, context)
+    }
+    if try holdsValue(run.kind, expression, value) {
       try onComplete(partial, action)
     }
   }
@@ -149,9 +147,18 @@ func compileMembership(
   _ expression: Expression, _ getIndex: @escaping (SuccessorRun, Scope?, State) throws -> Int
 ) -> Runner {
   let set = expression.args[1]
+  var cachedSetEvaluator: Evaluator?
   return { run, scope, partial, action, _, onComplete in
     let index = try getIndex(run, scope, partial)
-    let evaluated = try evaluate(set, getContext(run, scope, partial))
+    let context = getContext(run, scope, partial)
+    let evaluated: Value
+    if run.environment.callStack == nil && run.environment.coverage == nil {
+      let evaluator = try getCachedEntryEvaluator(&cachedSetEvaluator, set, run.environment)
+      try checkEngineStack()
+      evaluated = try evaluator(context)
+    } else {
+      evaluated = try evaluate(set, context)
+    }
     let value: Value =
       expression.operatorName == "\\subseteq" ? .object(SubsetValue(evaluated, nil)) : evaluated
     if let assigned = partial.getAssigned(index) {
@@ -234,6 +241,8 @@ func compileDynamicAssignment(_ expression: Expression, _ isInit: Bool) -> Runne
     try getRuntimeVariableIndex(target, scope, partial, run, !isInit) ?? -1
   }
   let membership = compileMembership(expression, getIndex)
+  var cachedValueEvaluator: Evaluator?
+  let valueExpression = expression.args[1]
   return { run, scope, partial, action, isFixed, onComplete in
     let index = try getIndex(run, scope, partial)
     if index != -1 && expression.operatorName != "=" {
@@ -244,7 +253,16 @@ func compileDynamicAssignment(_ expression: Expression, _ isInit: Bool) -> Runne
       try guardRunner(run, scope, partial, action, isFixed, onComplete)
       return
     }
-    let value = try evaluate(expression.args[1], getContext(run, scope, partial))
+    let context = getContext(run, scope, partial)
+    let value: Value
+    if run.environment.callStack == nil && run.environment.coverage == nil {
+      let evaluator = try getCachedEntryEvaluator(
+        &cachedValueEvaluator, valueExpression, run.environment)
+      try checkEngineStack()
+      value = try evaluator(context)
+    } else {
+      value = try evaluate(valueExpression, context)
+    }
     try onComplete(assign(partial, index, value), action)
   }
 }
@@ -253,16 +271,36 @@ func compileFunctionAction(_ expression: Expression, _ environment: Environment,
   -> Runner
 {
   let describeMissing = getMissingArgumentDescriber(environment.runtime.version)
+  let functionExpression = expression.function!
+  var cachedFunctionEvaluator: Evaluator?
+  var cachedArgEvaluator: Evaluator?
   return { run, scope, partial, action, isFixed, onComplete in
     let context = getContext(run, scope, partial)
-    let value = try evaluate(expression.function!, isInit ? context : toKeepLazyContext(context))
+    let functionContext = isInit ? context : toKeepLazyContext(context)
+    let value: Value
+    if run.environment.callStack == nil && run.environment.coverage == nil {
+      let evaluator = try getCachedEntryEvaluator(
+        &cachedFunctionEvaluator, functionExpression, run.environment)
+      try checkEngineStack()
+      value = try evaluator(functionContext)
+    } else {
+      value = try evaluate(functionExpression, functionContext)
+    }
     let lambda = getLazyFunction(value)
     if lambda == nil && !isFunctionValue(value) {
       throw createRunError(run.kind, getNonFunctionMessage(run.kind, value, expression))
     }
     let argument: Value
     if expression.args.count == 1 {
-      argument = try evaluate(expression.args[0], context)
+      let argExpression = expression.args[0]
+      if run.environment.callStack == nil && run.environment.coverage == nil {
+        let evaluator = try getCachedEntryEvaluator(
+          &cachedArgEvaluator, argExpression, run.environment)
+        try checkEngineStack()
+        argument = try evaluator(context)
+      } else {
+        argument = try evaluate(argExpression, context)
+      }
     } else {
       argument = .object(
         createTuple(ValueArray(try expression.args.map { try evaluate($0, context) })))

@@ -153,7 +153,14 @@ func getNormalizedElements(
 func someElement(_ elements: BoundElements, _ visit: (Value) throws -> Bool) throws -> Bool {
   switch elements {
   case .values(let values):
-    return try values.some(visit)
+    let items = values.items
+    let count = items.count
+    var index = 0
+    while index < count {
+      if try visit(items[index]) { return true }
+      index += 1
+    }
+    return false
   case .subsets(let subsets):
     return try someSubset(
       subsets.base, subsets.smallest, subsets.largest, { try visit(.object($0)) },
@@ -219,9 +226,34 @@ func forEachBoundElement(
 ) throws -> Bool {
   func visitBound(_ index: Int, _ bound: Scope?) throws -> Bool {
     if index < 0 { return try visit(bound) }
-    return try someElement(sets[index]) { element in
-      let next = try bindPattern(bound, bounds[index].pattern, element)
-      return try visitBound(index - 1, next)
+    let pattern = bounds[index].pattern
+    switch sets[index] {
+    case .values(let values):
+      let items = values.items
+      let count = items.count
+      var position = 0
+      while position < count {
+        let next = try bindPattern(bound, pattern, items[position])
+        if try visitBound(index - 1, next) { return true }
+        position += 1
+      }
+      return false
+    case .interval(let interval):
+      var element = interval.low
+      while element <= interval.high {
+        let next = try bindPattern(bound, pattern, .number(element))
+        if try visitBound(index - 1, next) { return true }
+        element += 1
+      }
+      return false
+    case .subsets(let subsets):
+      return try someSubset(
+        subsets.base, subsets.smallest, subsets.largest,
+        { element in
+          let next = try bindPattern(bound, pattern, .object(element))
+          return try visitBound(index - 1, next)
+        },
+        subsets.costNode)
     }
   }
   return try visitBound(bounds.count - 1, scope)
@@ -330,7 +362,37 @@ func getBoundScopes(
 func forEachBinding(
   _ bounds: [Bound], _ context: Context, _ visit: (Scope?) throws -> Bool
 ) throws -> Bool {
-  try forEachBoundElement(bounds, try getBoundElements(bounds, context), context.scope, visit)
+  if bounds.count == 1 {
+    let bound = bounds[0]
+    let elements = try getQuantifierElements(
+      try evaluate(bound.set, context), bound.set, context.environment.runtime.version)
+    let pattern = bound.pattern
+    switch elements {
+    case .values(let values):
+      let items = values.items
+      let count = items.count
+      var index = 0
+      while index < count {
+        if try visit(try bindPattern(context.scope, pattern, items[index])) { return true }
+        index += 1
+      }
+      return false
+    case .interval(let interval):
+      var element = interval.low
+      while element <= interval.high {
+        if try visit(try bindPattern(context.scope, pattern, .number(element))) { return true }
+        element += 1
+      }
+      return false
+    case .subsets(let subsets):
+      return try someSubset(
+        subsets.base, subsets.smallest, subsets.largest,
+        { element in try visit(try bindPattern(context.scope, pattern, .object(element))) },
+        subsets.costNode)
+    }
+  }
+  return try forEachBoundElement(
+    bounds, try getBoundElements(bounds, context), context.scope, visit)
 }
 
 func getChargedBounds(_ bounds: [Bound], _ context: Context, _ coverage: Coverage) throws

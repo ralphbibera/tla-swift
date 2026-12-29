@@ -411,7 +411,7 @@ struct CheckedReference {
 }
 
 /// `items?.[index]`
-func getItem<Item>(_ items: [Item]?, _ index: Int) -> Item? {
+@inline(__always) func getItem<Item>(_ items: [Item]?, _ index: Int) -> Item? {
   guard let items, items.indices.contains(index) else { return nil }
   return items[index]
 }

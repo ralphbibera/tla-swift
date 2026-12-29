@@ -42,8 +42,18 @@ func evaluateCoveredThunk(_ thunk: Thunk, _ context: Context, _ coverage: Covera
 }
 
 func evaluateThunkAfresh(_ thunk: Thunk, _ context: Context) throws -> Value {
-  if thunk.code != nil {
-    return try thunk.code!(context)
+  if let code = thunk.code {
+    return try code(context)
+  }
+  if case .code(let codeSite) = thunk.site,
+    context.environment.coverage == nil,
+    context.environment.callStack == nil
+  {
+    if codeSite.evaluator == nil {
+      codeSite.evaluator = try getEntryEvaluator(codeSite.expression, context.environment)
+    }
+    try checkEngineStack()
+    return try codeSite.evaluator!(withScope(context, thunk.scope))
   }
   return try evaluate(thunk.expression, withScope(context, thunk.scope))
 }

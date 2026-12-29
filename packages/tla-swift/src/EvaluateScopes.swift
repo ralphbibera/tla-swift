@@ -85,11 +85,11 @@ func bindDefinitions(
     && definitions.contains { !($0.kind == .operatorDef && $0.params.count > 0) }
   lastScopeFrame += 1
   let frame = lastScopeFrame
-  let nodes = definitions.map { definition in
-    Scope(
-      name: definition.name,
-      binding: .value(ValueBinding(value: .boolean(false), argument: nil, isSelf: false)),
-      parent: nil, frame: frame)
+  var nodes: [Scope] = []
+  nodes.reserveCapacity(definitions.count)
+  for index in 0..<definitions.count {
+    nodes.append(
+      Scope(name: definitions[index].name, binding: callerScope.binding, parent: nil, frame: frame))
   }
   var scope = context.scope
   for index in 0..<nodes.count {
@@ -126,10 +126,7 @@ func bindDefinitions(
         ownScope = scope
       } else {
         // A function finds itself by its own binding, so the scope before it is enough. The node without a name keeps the context from being empty.
-        ownScope = Scope(
-          name: "",
-          binding: .value(ValueBinding(value: .boolean(false), argument: nil, isSelf: false)),
-          parent: nodes[index].parent)
+        ownScope = Scope(name: "", binding: callerScope.binding, parent: nodes[index].parent)
       }
       nodes[index].binding = .thunk(
         Thunk(

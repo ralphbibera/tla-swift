@@ -90,19 +90,21 @@ func compileArgumentBinder(_ argument: Expression, _ environment: Environment) t
         ValueBinding(
           value: value, argument: environment.callStack != nil ? argument : nil, isSelf: false))
       if environment.callStack != nil { return { _ in binding } }
+      let site: ThunkSite = .code(createCodeSite(argument))
       return { context in
         runtime.evalControl == .enabled
-          ? .thunk(createThunk(argument, context, nil)) : binding
+          ? .thunk(createThunk(argument, context, site)) : binding
       }
     }
     if global == nil && environment.callStack == nil {
+      let site: ThunkSite = .code(createCodeSite(argument))
       return { context in
         let binding = lookupScope(context.scope, argument.name!)
         if let binding {
           if case .thunk = binding { return binding }
           if case .value = binding, runtime.evalControl != .enabled { return binding }
         }
-        return .thunk(createThunk(argument, context, nil))
+        return .thunk(createThunk(argument, context, site))
       }
     }
   }

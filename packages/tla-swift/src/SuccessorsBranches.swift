@@ -253,10 +253,20 @@ private final class SuccessorsActionCompiler {
       bound.pattern.kind == .name
     {
       let name = bound.pattern.name!
+      var cachedSetEvaluator: Evaluator?
       return { [environment] run, scope, partial, action, isFixed, onComplete in
+        let context = getContext(run, scope, partial)
+        let setValue: Value
+        if run.environment.callStack == nil && run.environment.coverage == nil {
+          let evaluator = try getCachedEntryEvaluator(
+            &cachedSetEvaluator, bound.set, run.environment)
+          try checkEngineStack()
+          setValue = try evaluator(context)
+        } else {
+          setValue = try evaluate(bound.set, context)
+        }
         let elements = try getQuantifierElements(
-          try evaluate(bound.set, getContext(run, scope, partial)), bound.set,
-          environment.runtime.version)
+          setValue, bound.set, environment.runtime.version)
         let count = try getElementCount(elements)
         var index = 0
         while index < count && !run.isStopped {
@@ -290,12 +300,26 @@ private final class SuccessorsActionCompiler {
     let source = expression.body!
     let body = try getChildRunner(source)
     let isBodyGuard = isGuard(source, environment, isInit)
+    var cachedSourceEvaluator: Evaluator?
+    var cachedSetEvaluator: Evaluator?
     func holdsElement(
       _ run: SuccessorRun, _ boundScope: Scope?, _ partial: State, _ action: String?
     )
       throws -> Bool
     {
-      if isBodyGuard { return try holds(run, source, getContext(run, boundScope, partial)) }
+      if isBodyGuard {
+        let context = getContext(run, boundScope, partial)
+        let value: Value
+        if run.environment.callStack == nil && run.environment.coverage == nil {
+          let evaluator = try getCachedEntryEvaluator(
+            &cachedSourceEvaluator, source, run.environment)
+          try checkEngineStack()
+          value = try evaluator(context)
+        } else {
+          value = try evaluate(source, context)
+        }
+        return try holdsValue(run.kind, source, value)
+      }
       var isHeld = false
       try body(run, boundScope, partial, action, true) { _, _ in isHeld = true }
       return isHeld
@@ -315,9 +339,18 @@ private final class SuccessorsActionCompiler {
           return false
         } == true
       if isBoundToValues, let boundName, let bound {
+        let context = getContext(run, scope, partial)
+        let setValue: Value
+        if run.environment.callStack == nil && run.environment.coverage == nil {
+          let evaluator = try getCachedEntryEvaluator(
+            &cachedSetEvaluator, bound.set, run.environment)
+          try checkEngineStack()
+          setValue = try evaluator(context)
+        } else {
+          setValue = try evaluate(bound.set, context)
+        }
         let elements = try getQuantifierElements(
-          try evaluate(bound.set, getContext(run, scope, partial)), bound.set,
-          environment.runtime.version)
+          setValue, bound.set, environment.runtime.version)
         let count = try getElementCount(elements)
         // Deviation from TLC: Tool#getNextStates recurses once per element of an action's \A, so TLC overflows its stack on \A i \in 1 .. 20000 : i > 0.
         var index = 0
@@ -350,8 +383,19 @@ private final class SuccessorsActionCompiler {
   func compileIf() throws -> Runner {
     let consequent = try getChildRunner(expression.consequent!)
     let alternative = try getChildRunner(expression.alternative!)
+    let conditionExpression = expression.condition!
+    var cachedConditionEvaluator: Evaluator?
     return { [expression] run, scope, partial, action, isFixed, onComplete in
-      let condition = try evaluate(expression.condition!, getContext(run, scope, partial))
+      let context = getContext(run, scope, partial)
+      let condition: Value
+      if run.environment.callStack == nil && run.environment.coverage == nil {
+        let evaluator = try getCachedEntryEvaluator(
+          &cachedConditionEvaluator, conditionExpression, run.environment)
+        try checkEngineStack()
+        condition = try evaluator(context)
+      } else {
+        condition = try evaluate(conditionExpression, context)
+      }
       guard case .boolean(let truth) = condition else {
         throw createRunError(run.kind, getIfConditionMessage(run.kind, condition, expression))
       }
@@ -365,14 +409,38 @@ private final class SuccessorsActionCompiler {
       (condition: arm.condition, source: arm.body, body: try getChildRunner(arm.body))
     }
     let other = try expression.other.map(getChildRunner)
+    var cachedConditionEvaluators: [Evaluator?] = Array(repeating: nil, count: arms.count)
     return { [expression] run, scope, partial, action, isFixed, onComplete in
       let context = getContext(run, scope, partial)
-      let arm = try arms.first { candidate in
-        let value = try evaluate(candidate.condition, context)
-        if case .boolean(let truth) = value { return truth }
+      let isCacheable = run.environment.callStack == nil && run.environment.coverage == nil
+      var matchedBody: Runner?
+      for index in 0..<arms.count {
+        let candidate = arms[index]
+        let value: Value
+        if isCacheable {
+          let evaluator: Evaluator
+          if let existing = cachedConditionEvaluators[index] {
+            evaluator = existing
+          } else {
+            let compiled = try getEntryEvaluator(candidate.condition, run.environment)
+            cachedConditionEvaluators[index] = compiled
+            evaluator = compiled
+          }
+          try checkEngineStack()
+          value = try evaluator(context)
+        } else {
+          value = try evaluate(candidate.condition, context)
+        }
+        if case .boolean(let truth) = value {
+          if truth {
+            matchedBody = candidate.body
+            break
+          }
+          continue
+        }
         throw createRunError(run.kind, getCaseGuardMessage(run.kind, value, candidate.source))
       }
-      guard let body = arm?.body ?? other else {
+      guard let body = matchedBody ?? other else {
         throw createRunError(run.kind, getCaseOtherMessage(run.kind, expression))
       }
       try body(run, scope, partial, action, isFixed, onComplete)
@@ -469,8 +537,19 @@ private final class SuccessorsActionCompiler {
     }
     if op == "=>", let rightExpression = getItem(args, 1) {
       let right = try getChildRunner(rightExpression)
+      let leftExpression = args[0]
+      var cachedLeftEvaluator: Evaluator?
       return { [expression] run, scope, partial, action, isFixed, onComplete in
-        let condition = try evaluate(args[0], getContext(run, scope, partial))
+        let context = getContext(run, scope, partial)
+        let condition: Value
+        if run.environment.callStack == nil && run.environment.coverage == nil {
+          let evaluator = try getCachedEntryEvaluator(
+            &cachedLeftEvaluator, leftExpression, run.environment)
+          try checkEngineStack()
+          condition = try evaluator(context)
+        } else {
+          condition = try evaluate(leftExpression, context)
+        }
         guard case .boolean(let truth) = condition else {
           throw createRunError(
             run.kind, getImpliesConditionMessage(run.kind, condition, expression))

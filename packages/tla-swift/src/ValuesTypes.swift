@@ -605,8 +605,12 @@ enum ElementList {
   case subsets(LazySubsets)
 }
 
-enum StreamKind {
+enum StreamKind: UInt8 {
   case list, interval, subsets, filter, product, concatenated, selected, unioned, cup
+
+  @inline(__always) static func == (_ lhs: StreamKind, _ rhs: StreamKind) -> Bool {
+    lhs.rawValue == rhs.rawValue
+  }
 }
 
 /// OpenedStream: ElementStream | CupStream. Only a CupStream has the kind `.cup`.

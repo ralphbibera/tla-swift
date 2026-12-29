@@ -42,11 +42,35 @@ final class ValueArray {
   func concat(_ other: ValueArray) -> ValueArray { ValueArray(items + other.items) }
   func insert(_ value: Value, at index: Int) { items.insert(value, at: index) }
   func remove(at index: Int) { items.remove(at: index) }
-  func map(_ transform: (Value) throws -> Value) rethrows -> ValueArray {
-    ValueArray(ContiguousArray(try items.map(transform)))
+  @inline(__always) func map(_ transform: (Value) throws -> Value) rethrows -> ValueArray {
+    let count = items.count
+    var mapped = ContiguousArray<Value>()
+    mapped.reserveCapacity(count)
+    var index = 0
+    while index < count {
+      mapped.append(try transform(items[index]))
+      index += 1
+    }
+    return ValueArray(mapped)
   }
-  func every(_ test: (Value) throws -> Bool) rethrows -> Bool { try items.allSatisfy(test) }
-  func some(_ test: (Value) throws -> Bool) rethrows -> Bool { try items.contains(where: test) }
+  @inline(__always) func every(_ test: (Value) throws -> Bool) rethrows -> Bool {
+    let count = items.count
+    var index = 0
+    while index < count {
+      if !(try test(items[index])) { return false }
+      index += 1
+    }
+    return true
+  }
+  @inline(__always) func some(_ test: (Value) throws -> Bool) rethrows -> Bool {
+    let count = items.count
+    var index = 0
+    while index < count {
+      if try test(items[index]) { return true }
+      index += 1
+    }
+    return false
+  }
 }
 
 extension ValueArray: Sequence, ExpressibleByArrayLiteral {

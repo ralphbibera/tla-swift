@@ -22,36 +22,108 @@ func compileQuantifier(_ expression: Expression, _ environment: Environment) thr
     let name = bound.pattern.name!
     let set = try getEvaluator(bound.set, environment)
     return { context in
-      let isFound = try someElement(
-        try getQuantifierElements(set(context), bound.set, environment.runtime.version),
-        { element in
-          try expectBooleanBody(
-            body(withScope(context, bindValue(context.scope, name, element))),
+      let elements = try getQuantifierElements(
+        set(context), bound.set, environment.runtime.version)
+      let isFound: Bool
+      switch elements {
+      case .values(let values):
+        let items = values.items
+        let count = items.count
+        var index = 0
+        var matched = false
+        while index < count {
+          if try expectBooleanBody(
+            body(withScope(context, bindValue(context.scope, name, items[index]))),
             expression,
             context.environment) != isForall
-        })
+          {
+            matched = true
+            break
+          }
+          index += 1
+        }
+        isFound = matched
+      case .interval(let interval):
+        var element = interval.low
+        var matched = false
+        while element <= interval.high {
+          if try expectBooleanBody(
+            body(withScope(context, bindValue(context.scope, name, .number(element)))),
+            expression,
+            context.environment) != isForall
+          {
+            matched = true
+            break
+          }
+          element += 1
+        }
+        isFound = matched
+      case .subsets(let subsets):
+        isFound = try someSubset(
+          subsets.base, subsets.smallest, subsets.largest,
+          { element in
+            try expectBooleanBody(
+              body(withScope(context, bindValue(context.scope, name, .object(element)))),
+              expression,
+              context.environment) != isForall
+          },
+          subsets.costNode)
+      }
       return .boolean(isFound ? !isForall : isForall)
     }
   }
   let bounds = expression.bounds
   if bounds.allSatisfy({ $0.pattern.kind == .name }) {
     let names = bounds.map { item in item.pattern.kind == .name ? item.pattern.name! : "" }
+    var setEvaluators: [Evaluator?] = Array(repeating: nil, count: bounds.count)
     return { context in
-      let lists = try mapBoundValues(
-        bounds,
-        { set in try getEvaluator(set, environment)(context) },
-        { value, set in try getQuantifierElements(value, set, environment.runtime.version) }
-      )
+      var lists: [BoundElements] = []
+      lists.reserveCapacity(bounds.count)
+      var value: Value = .boolean(false)
+      for index in 0..<bounds.count {
+        let boundSet = bounds[index].set
+        if !hasSameSetAsPrevious(bounds, index) {
+          let evaluator: Evaluator
+          if let cached = setEvaluators[index] {
+            evaluator = cached
+          } else {
+            let compiled = try getEvaluator(boundSet, environment)
+            setEvaluators[index] = compiled
+            evaluator = compiled
+          }
+          value = try evaluator(context)
+        }
+        lists.append(try getQuantifierElements(value, boundSet, environment.runtime.version))
+      }
       func visit(_ index: Int, _ scope: Scope?) throws -> Bool {
         if index < 0 {
           return try expectBooleanBody(
             body(withScope(context, scope)), expression, context.environment) != isForall
         }
-        return try someElement(
-          lists[index],
-          { element in
-            try visit(index - 1, bindValue(scope, names[index], element))
-          })
+        let name = names[index]
+        switch lists[index] {
+        case .values(let values):
+          let items = values.items
+          let count = items.count
+          var position = 0
+          while position < count {
+            if try visit(index - 1, bindValue(scope, name, items[position])) { return true }
+            position += 1
+          }
+          return false
+        case .interval(let interval):
+          var element = interval.low
+          while element <= interval.high {
+            if try visit(index - 1, bindValue(scope, name, .number(element))) { return true }
+            element += 1
+          }
+          return false
+        case .subsets(let subsets):
+          return try someSubset(
+            subsets.base, subsets.smallest, subsets.largest,
+            { element in try visit(index - 1, bindValue(scope, name, .object(element))) },
+            subsets.costNode)
+        }
       }
       return .boolean(try visit(bounds.count - 1, context.scope) ? !isForall : isForall)
     }
@@ -104,10 +176,7 @@ func getScopeNames(_ expression: Expression) -> [String]? {
 
 func trimScope(_ scope: Scope?, _ names: [String]?) -> Scope? {
   if names == nil || scope == nil { return scope }
-  var trimmed = Scope(
-    name: "",
-    binding: .value(ValueBinding(value: .boolean(false), argument: nil, isSelf: false)),
-    parent: nil)
+  var trimmed = Scope(name: "", binding: callerScope.binding, parent: nil)
   for name in names! {
     if let binding = lookupScope(scope, name) {
       trimmed = Scope(name: name, binding: binding, parent: trimmed)

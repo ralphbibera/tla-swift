@@ -51,11 +51,20 @@ func holdsEnabledUnchanged(_ expression: Expression, _ context: Context) throws 
 func evaluateCached(
   _ evaluators: EvaluatorCache, _ index: Int, _ expression: Expression, _ context: Context
 ) throws -> Value {
-  if context.environment.callStack != nil {
+  if context.environment.callStack != nil || context.environment.coverage != nil {
     return try evaluate(expression, context)
   }
   let evaluator = try evaluators.get(index, expression, context.environment)
   return try evaluator(context)
+}
+
+@inline(__always) func getCachedEntryEvaluator(
+  _ cached: inout Evaluator?, _ expression: Expression, _ environment: Environment
+) throws -> Evaluator {
+  if let existing = cached { return existing }
+  let compiled = try getEntryEvaluator(expression, environment)
+  cached = compiled
+  return compiled
 }
 
 func isAssignmentOperator(_ op: String) -> Bool {
