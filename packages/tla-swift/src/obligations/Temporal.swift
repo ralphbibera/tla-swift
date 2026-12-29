@@ -1,234 +1,191 @@
-import Foundation
+/// tla-ts src/obligations/temporal.ts
 
-private func isApplied(_ expression: Expr, _ builtins: [ObligationBuiltin]) -> Bool {
-  if case .apply(let op, _) = expression.kind,
-    case .internal(let builtin) = op.kind, builtins.contains(builtin)
-  {
-    return true
+private func isApplied(_ expression: Expr, _ builtins: [ProofBuiltin]) -> Bool {
+  guard case .apply(let op, _) = expression.core, case .internal(let builtin) = op.core else {
+    return false
   }
-  return false
+  return builtins.contains(builtin)
 }
 
 private func applyUnchanged(_ expression: Expr) -> Expr {
-  applyBuiltin(.unchanged, [expression], from: expression)
+  applyBuiltin(.unchanged, [expression], expression.props)
 }
 
 private func getEquality(_ expression: Expr) -> Expr {
-  applyBuiltin(
-    .eq,
-    [applyBuiltin(.prime, [expression], from: expression), expression],
-    from: expression)
+  let prime = applyBuiltin(.prime, [expression], expression.props)
+  return applyBuiltin(.eq, [prime, expression], expression.props)
 }
 
 func rewriteUnchanged(_ expression: Expr) -> Expr {
   func flatten(_ inner: Expr) -> [Expr] {
-    if case .tuple(let elements) = inner.kind { return elements.flatMap(flatten) }
+    if case .tuple(let elements) = inner.core { return elements.flatMap(flatten) }
     return [inner]
   }
   let items = flatten(expression)
-  if items.isEmpty { return getTrue(expression) }
+  if items.isEmpty { return getTrue(expression.props) }
   if items.count == 1 { return getEquality(items[0]) }
-  return placeAt(.list(.and, items.map(getEquality)), from: expression)
+  return placeAt(.list(.and, items: items.map(getEquality)), expression.props)
 }
 
-private func rewrite(_ match: @escaping (Expr, @escaping (Expr) -> Expr) -> Expr?) -> (Expr) -> Expr {
-  func recurse(_ expression: Expr) -> Expr {
-    if let result = match(expression, recurse) { return result }
-    return mapChildren(expression, recurse)
+private func rewrite(_ match: @escaping (Expr, (Expr) -> Expr) -> Expr?) -> (Expr) -> Expr {
+  TemporalRewriter(match).recurse
+}
+
+private final class TemporalRewriter {
+  private let match: (Expr, (Expr) -> Expr) -> Expr?
+
+  init(_ match: @escaping (Expr, (Expr) -> Expr) -> Expr?) {
+    self.match = match
   }
-  return recurse
+
+  func recurse(_ expression: Expr) -> Expr {
+    match(expression, recurse) ?? mapChildren(expression, recurse)
+  }
 }
 
-let expandLeadsto: (Expr) -> Expr = rewrite { expression, recurse in
-  guard isBuiltinApply(expression, .leadsto), case .apply(_, let args) = expression.kind,
-    args.count >= 2
+let expandLeadsto = rewrite { expression, recurse in
+  guard isBuiltinApply(expression, .leadsto), case .apply(_, let args) = expression.core,
+    let left = args.first, args.indices.contains(1)
   else { return nil }
-  return applyBuiltin(
-    .boxTrue,
-    [
-      applyBuiltin(
-        .implies,
-        [
-          recurse(args[0]),
-          applyBuiltin(.diamond, [recurse(args[1])], from: expression),
-        ], from: expression)
-    ], from: expression)
+  let antecedent = recurse(left)
+  let consequent = applyBuiltin(.diamond, [recurse(args[1])], expression.props)
+  let implication = applyBuiltin(.implies, [antecedent, consequent], expression.props)
+  return applyBuiltin(.boxTrue, [implication], expression.props)
 }
 
-let expandFairness: (Expr) -> Expr = rewrite { expression, _ in
-  guard case .fair(let fairness, let subscriptExpr, let action) = expression.kind else {
+let expandFairness = rewrite { expression, _ in
+  guard case .fair(let fairness, let subscriptExpr, let action) = expression.core else {
     return nil
   }
-  let enabled = applyBuiltin(
-    .enabled,
-    [placeAt(.sub(.dia, action, subscriptExpr), from: action)],
-    from: action)
-  let outer: ObligationBuiltin = fairness == .weak ? .diamond : .boxTrue
-  let inner: ObligationBuiltin = fairness == .weak ? .boxTrue : .diamond
-  return applyBuiltin(
-    .implies,
-    [
-      applyBuiltin(outer, [applyBuiltin(inner, [enabled], from: action)], from: action),
-      applyBuiltin(
-        .boxTrue,
-        [placeAt(.tsub(.dia, action, subscriptExpr), from: action)],
-        from: action),
-    ], from: action)
+  let sub = placeAt(.sub(.dia, action: action, subscript: subscriptExpr), action.props)
+  let enabled = applyBuiltin(.enabled, [sub], action.props)
+  let outer: ProofBuiltin = fairness == .weak ? .diamond : .boxTrue
+  let inner: ProofBuiltin = fairness == .weak ? .boxTrue : .diamond
+  let antecedent = applyBuiltin(outer, [applyBuiltin(inner, [enabled], action.props)], action.props)
+  let tsub = placeAt(.tsub(.dia, action: action, subscript: subscriptExpr), action.props)
+  let consequent = applyBuiltin(.boxTrue, [tsub], action.props)
+  return applyBuiltin(.implies, [antecedent, consequent], action.props)
 }
 
-let expandAction: (Expr) -> Expr = rewrite { expression, recurse in
-  switch expression.kind {
-  case .sub(let modal, let action, let subscriptExpr):
-    let mappedAction = recurse(action)
-    let mappedSubscript = recurse(subscriptExpr)
-    let unchanged = applyUnchanged(mappedSubscript)
-    if modal == .box {
-      return applyBuiltin(.disj, [mappedAction, unchanged], from: expression)
-    }
-    return applyBuiltin(
-      .conj,
-      [mappedAction, applyBuiltin(.neg, [unchanged], from: expression)],
-      from: expression)
-  case .tsub(let modal, let action, let subscriptExpr):
-    let mappedAction = recurse(action)
-    let mappedSubscript = recurse(subscriptExpr)
-    let unchanged = applyUnchanged(mappedSubscript)
-    let step: Expr
-    if modal == .box {
-      step = applyBuiltin(.disj, [mappedAction, unchanged], from: expression)
-    } else {
-      step = applyBuiltin(
-        .conj,
-        [mappedAction, applyBuiltin(.neg, [unchanged], from: expression)],
-        from: expression)
-    }
-    return applyBuiltin(modal == .box ? .boxTrue : .diamond, [step], from: expression)
+let expandAction = rewrite { expression, recurse in
+  let modal: Modal
+  let oldAction: Expr
+  let oldSubscript: Expr
+  switch expression.core {
+  case .sub(let kind, let action, let subscriptExpr),
+    .tsub(let kind, let action, let subscriptExpr):
+    (modal, oldAction, oldSubscript) = (kind, action, subscriptExpr)
   default:
     return nil
   }
+  let action = recurse(oldAction)
+  let subscriptExpr = recurse(oldSubscript)
+  let step: Expr
+  if modal == .box {
+    step = applyBuiltin(.disj, [action, applyUnchanged(subscriptExpr)], expression.props)
+  } else {
+    let negation = applyBuiltin(.neg, [applyUnchanged(subscriptExpr)], expression.props)
+    step = applyBuiltin(.conj, [action, negation], expression.props)
+  }
+  if case .sub = expression.core { return step }
+  return applyBuiltin(modal == .box ? .boxTrue : .diamond, [step], expression.props)
 }
 
-private let expandUnchanged: (Expr) -> Expr = rewrite { expression, _ in
-  guard isBuiltinApply(expression, .unchanged), case .apply(_, let args) = expression.kind,
-    let argument = args.first
+private let expandUnchanged = rewrite { expression, _ in
+  guard isBuiltinApply(expression, .unchanged), case .apply(_, let args) = expression.core,
+    let arg = args.first
   else { return nil }
-  return rewriteUnchanged(argument)
+  return rewriteUnchanged(arg)
 }
 
-private let TEMPORAL_BUILTINS: Set<ObligationBuiltin> = [
+private let temporalBuiltins: Set<ProofBuiltin> = [
   .prime, .strongPrime, .leadsto, .enabled, .unchanged, .cdot, .actplus, .boxTrue, .boxFalse,
   .diamond,
 ]
 
-private let DUMMY_CONST_FRESH = getFresh("", .constant)
+func isConstantDefinition(_ body: Expr, _ getScope: () -> ProofScope?) -> Bool {
+  isConstant(getScope(), body)
+}
 
-private func isConstantHypAt(
-  _ scope: ObligationScope?, _ hyp: Hyp, _ boundDepth: Int
-) -> Bool {
-  switch hyp.kind {
-  case .fresh(_, _, let level, let domain, _):
-    return level == .constant && (domain == nil || isConstantAt(scope, domain!, boundDepth))
-  case .defn(let definition, _, _, _, _):
-    if case .operator(_, let body, _) = definition.kind {
-      return isConstantAt(scope, body, boundDepth)
-    }
-    return false
-  case .fact(let expression, _, _, _):
-    return isConstantAt(scope, expression, boundDepth)
+private func isConstantHypAt(_ scope: ProofScope?, _ hyp: Hyp, _ boundDepth: Int) -> Bool {
+  switch hyp.core {
+  case .fresh(let fresh):
+    return fresh.level == .constant
+      && (fresh.domain.map { isConstantAt(scope, $0, boundDepth) } ?? true)
+  case .defn(let defn):
+    guard case .operator(_, let body, _) = defn.definition.core else { return false }
+    return isConstantAt(scope, body, boundDepth)
+  case .fact(let fact):
+    return isConstantAt(scope, fact.expression, boundDepth)
   case .flex:
     return false
   }
 }
 
-private func isConstantListAt(
-  _ scope: ObligationScope?, _ items: [Expr], _ boundDepth: Int
-) -> Bool {
-  for item in items where !isConstantAt(scope, item, boundDepth) { return false }
+private func isConstantListAt(_ scope: ProofScope?, _ items: [Expr], _ boundDepth: Int) -> Bool {
+  for item in items {
+    if !isConstantAt(scope, item, boundDepth) { return false }
+  }
   return true
 }
 
-private func isConstantAt(
-  _ scope: ObligationScope?, _ expression: Expr, _ boundDepth: Int
-) -> Bool {
-  switch expression.kind {
+private func isConstantAt(_ scope: ProofScope?, _ expression: Expr, _ boundDepth: Int) -> Bool {
+  switch expression.core {
   case .ix(let index):
     if index <= boundDepth { return true }
-    guard let found = getScopeAt(scope, index - boundDepth - 1) else { return false }
-    let hyp = found.hyp
-    if case .fresh(_, _, let level, _, _) = hyp.kind { return level == .constant }
-    guard case .defn(let definition, _, _, _, let isConstnessUnset) = hyp.kind,
-      case .operator(_, let body, _) = definition.kind
+    guard let found = getScopeAt(scope, index &- boundDepth &- 1) else { return false }
+    if case .fresh(let fresh) = found.hyp.core { return fresh.level == .constant }
+    guard case .defn(let defn) = found.hyp.core,
+      case .operator(_, let body, _) = defn.definition.core, !defn.isConstnessUnset
     else { return false }
-    if isConstnessUnset == true { return false }
     return isConstantAt(found.rest, body, 0)
   case .opaque, .string, .num, .at:
     return true
   case .internal(let builtin):
-    return !TEMPORAL_BUILTINS.contains(builtin)
+    return !temporalBuiltins.contains(builtin)
   case .tquant, .sub, .tsub, .fair:
     return false
   case .lambda(let params, let body):
     return isConstantAt(scope, body, boundDepth + params.count)
   case .sequent(let sequent):
-    var currentScope = scope
+    var curScope = scope
     if boundDepth > 0 {
-      for _ in 0..<boundDepth { currentScope = adjoin(currentScope, DUMMY_CONST_FRESH) }
+      for _ in 0..<boundDepth { curScope = adjoin(curScope, dummyConstFresh) }
     }
     for hyp in sequent.context {
-      if !isConstantHypAt(currentScope, hyp, 0) { return false }
-      currentScope = adjoin(currentScope, hyp)
+      if !isConstantHypAt(curScope, hyp, 0) { return false }
+      curScope = adjoin(curScope, hyp)
     }
-    return isConstantAt(currentScope, sequent.active, 0)
+    return isConstantAt(curScope, sequent.active, 0)
   case .bang(let inner, _), .with(let inner, _), .dot(let inner, _), .parens(let inner, _):
     return isConstantAt(scope, inner, boundDepth)
   case .apply(let op, let args):
     return isConstantAt(scope, op, boundDepth) && isConstantListAt(scope, args, boundDepth)
-  case .letExpr(let definitions, let body):
-    var currentScope = scope
+  case .letIn(let definitions, let body):
+    var curScope = scope
     if boundDepth > 0 {
-      for _ in 0..<boundDepth { currentScope = adjoin(currentScope, DUMMY_CONST_FRESH) }
+      for _ in 0..<boundDepth { curScope = adjoin(curScope, dummyConstFresh) }
     }
     for definition in definitions {
-      guard case .operator(_, let definitionBody, _) = definition.kind,
-        isConstantAt(currentScope, definitionBody, 0)
+      guard case .operator(_, let inner, _) = definition.core,
+        isConstantAt(curScope, inner, 0)
       else { return false }
-      currentScope = adjoin(currentScope, getLocalDefn(definition))
+      curScope = adjoin(curScope, getLocalDefn(definition))
     }
-    return isConstantAt(currentScope, body, 0)
-  case .quant(_, let bounds, let body):
+    return isConstantAt(curScope, body, 0)
+  case .quant(_, let bounds, let body), .fcn(let bounds, let body), .setOf(let body, let bounds):
     for bound in bounds {
-      if case .domain(let domain) = bound.domain,
-        !isConstantAt(scope, domain, boundDepth)
-      {
-        return false
-      }
-    }
-    return isConstantAt(scope, body, boundDepth + bounds.count)
-  case .setOf(let element, let bounds):
-    for bound in bounds {
-      if case .domain(let domain) = bound.domain,
-        !isConstantAt(scope, domain, boundDepth)
-      {
-        return false
-      }
-    }
-    return isConstantAt(scope, element, boundDepth + bounds.count)
-  case .fcn(let bounds, let body):
-    for bound in bounds {
-      if case .domain(let domain) = bound.domain,
-        !isConstantAt(scope, domain, boundDepth)
-      {
+      if case .domain(let domain) = bound.domain, !isConstantAt(scope, domain, boundDepth) {
         return false
       }
     }
     return isConstantAt(scope, body, boundDepth + bounds.count)
   case .choose(_, let domain, let body):
-    return (domain == nil || isConstantAt(scope, domain!, boundDepth))
+    return (domain.map { isConstantAt(scope, $0, boundDepth) } ?? true)
       && isConstantAt(scope, body, boundDepth + 1)
   case .setSt(_, let domain, let body):
-    return isConstantAt(scope, domain, boundDepth)
-      && isConstantAt(scope, body, boundDepth + 1)
-  case .ifExpr(let condition, let consequent, let alternative):
+    return isConstantAt(scope, domain, boundDepth) && isConstantAt(scope, body, boundDepth + 1)
+  case .ifThenElse(let condition, let consequent, let alternative):
     return isConstantAt(scope, condition, boundDepth)
       && isConstantAt(scope, consequent, boundDepth)
       && isConstantAt(scope, alternative, boundDepth)
@@ -239,10 +196,11 @@ private func isConstantAt(
   case .product(let factors):
     return isConstantListAt(scope, factors, boundDepth)
   case .fcnApp(let function, let args):
-    return isConstantAt(scope, function, boundDepth)
-      && isConstantListAt(scope, args, boundDepth)
+    return isConstantAt(scope, function, boundDepth) && isConstantListAt(scope, args, boundDepth)
   case .rect(let fields), .record(let fields):
-    for field in fields where !isConstantAt(scope, field.value, boundDepth) { return false }
+    for field in fields {
+      if !isConstantAt(scope, field.value, boundDepth) { return false }
+    }
     return true
   case .arrow(let domain, let range):
     return isConstantAt(scope, domain, boundDepth) && isConstantAt(scope, range, boundDepth)
@@ -250,14 +208,12 @@ private func isConstantAt(
     if !isConstantAt(scope, function, boundDepth) { return false }
     for spec in specs {
       for point in spec.trail {
-        if case .apply(let pointExpr) = point, !isConstantAt(scope, pointExpr, boundDepth) {
-          return false
-        }
+        if case .apply(let inner) = point, !isConstantAt(scope, inner, boundDepth) { return false }
       }
       if !isConstantAt(scope, spec.value, boundDepth) { return false }
     }
     return true
-  case .caseExpr(let arms, let other):
+  case .caseOf(let arms, let other):
     for arm in arms {
       if !isConstantAt(scope, arm.condition, boundDepth)
         || !isConstantAt(scope, arm.body, boundDepth)
@@ -269,78 +225,73 @@ private func isConstantAt(
   }
 }
 
-func isConstantDefinition(
-  _ body: Expr, _ getScope: () -> ObligationScope?
-) -> Bool {
-  isConstant(getScope(), body)
-}
+private let dummyConstFresh = getFresh("", .constant)
 
-func isConstant(_ scope: ObligationScope?, _ expression: Expr) -> Bool {
+func isConstant(_ scope: ProofScope?, _ expression: Expr) -> Bool {
   isConstantAt(scope, expression, 0)
 }
 
-private func isClosed(_ scope: ObligationScope?, _ expression: Expr, _ isBox: Bool) -> Bool {
+private func isClosed(_ scope: ProofScope?, _ expression: Expr, _ isBox: Bool) -> Bool {
   if isConstant(scope, expression) { return true }
-  switch expression.kind {
-  case .internal(let builtin):
-    return [.eq, .neq, .unchanged, .true, .false].contains(builtin)
-  case .list(_, let items):
+  if case .internal(let builtin) = expression.core {
+    return [ProofBuiltin.eq, .neq, .unchanged, .true, .false].contains(builtin)
+  }
+  if case .list(_, let items) = expression.core {
     return items.allSatisfy { isClosed(scope, $0, isBox) }
-  case .sequent(let sequent):
-    if sequent.context.contains(where: { hyp in
-      if case .fact = hyp.kind { return true }
-      if case .fresh(_, _, _, let domain, _) = hyp.kind { return domain != nil }
-      return false
+  }
+  if case .sequent(let sequent) = expression.core {
+    let context = sequent.context
+    // Deviation from tlapm: b91fb6c looks only at what a sequent proves, so PTL turns a fact that holds under an assumption about one state into an invariant. tlapm fixed it in d7d7247.
+    if context.contains(where: { hyp in
+      switch hyp.core {
+      case .fact: return true
+      case .fresh(let fresh): return fresh.domain != nil
+      default: return false
+      }
     }) {
       return false
     }
-    return isClosed(adjoinAll(scope, sequent.context), sequent.active, isBox)
-  case .apply(_, let args):
-    if isApplied(expression, [.boxTrue, .boxFalse]) && isBox { return true }
-    if isApplied(expression, [.diamond]) && !isBox { return true }
-    if args.count == 1
-      && isApplied(expression, [.boxTrue, .boxFalse, .diamond, .prime])
-    {
-      return isClosed(scope, args[0], isBox)
-    }
-    if args.count == 1 && isApplied(expression, [.neg]) {
-      return isClosed(scope, args[0], !isBox)
-    }
-    if args.count == 2 && isApplied(expression, [.conj, .disj]) {
-      return isClosed(scope, args[0], isBox) && isClosed(scope, args[1], isBox)
-    }
-    if args.count == 2 && isApplied(expression, [.implies]) {
-      return isClosed(scope, args[0], !isBox) && isClosed(scope, args[1], isBox)
-    }
-    if args.count == 2 && isApplied(expression, [.equiv]) {
-      return isClosed(scope, args[0], !isBox) && isClosed(scope, args[1], isBox)
-        && isClosed(scope, args[0], isBox) && isClosed(scope, args[1], !isBox)
-    }
-    return false
-  default:
-    return false
+    return isClosed(adjoinAll(scope, context), sequent.active, isBox)
   }
+  guard case .apply(_, let args) = expression.core else { return false }
+  if isApplied(expression, [.boxTrue, .boxFalse]) && isBox { return true }
+  if isApplied(expression, [.diamond]) && !isBox { return true }
+  if args.count == 1 && isApplied(expression, [.boxTrue, .boxFalse, .diamond, .prime]) {
+    return isClosed(scope, args[0], isBox)
+  }
+  if args.count == 1 && isApplied(expression, [.neg]) { return isClosed(scope, args[0], !isBox) }
+  if args.count == 2 && isApplied(expression, [.conj, .disj]) {
+    return isClosed(scope, args[0], isBox) && isClosed(scope, args[1], isBox)
+  }
+  if args.count == 2 && isApplied(expression, [.implies]) {
+    return isClosed(scope, args[0], !isBox) && isClosed(scope, args[1], isBox)
+  }
+  if args.count == 2 && isApplied(expression, [.equiv]) {
+    return [true, false].allSatisfy { isFlipped in
+      isClosed(scope, args[0], isBox != isFlipped) && isClosed(scope, args[1], isBox == isFlipped)
+    }
+  }
+  // Deviation from tlapm: b91fb6c takes any operator of closed arguments as closed, also one that negates them. tlapm fixed it in d7d7247.
+  return false
 }
 
-func getTime(_ scope: ObligationScope?, _ expression: Expr) -> ObligationTime {
+func getTime(_ scope: ProofScope?, _ expression: Expr) -> Time {
   if isConstantAt(scope, expression, 0) { return .always }
-  let expanded = expandLeadsto(
-    expandFairness(expandAction(expandUnchanged(expression))))
-  return isClosed(scope, expanded, true) ? .always : .now
+  return isClosed(
+    scope, expandLeadsto(expandFairness(expandAction(expandUnchanged(expression)))), true)
+    ? .always : .now
 }
 
-func getScopeTime(
-  _ outer: [Hyp], _ context: [Hyp], _ time: ObligationTime
-) -> ObligationTime {
+func getScopeTime(_ outer: [Hyp], _ context: [Hyp], _ time: Time) -> Time {
   if time == .now { return time }
-  for hyp in context {
-    if case .fact(_, _, let hypTime, _) = hyp.kind, hypTime == .now { return .now }
+  var scope: ProofScope?
+  for index in context.indices {
+    let hyp = context[index]
+    if case .fact(let fact) = hyp.core, fact.time == .now { return .now }
+    guard case .fresh(let fresh) = hyp.core, let domain = fresh.domain else { continue }
+    if scope == nil { scope = adjoinAll(nil, outer) }
+    // Deviation from tlapm: b91fb6c ignores the bound of NEW, so PTL takes f \in {x} as true in every state. tlapm fixed it in f8e0a45, which also rejects constant bounds.
+    if !isConstant(adjoinAll(scope, Array(context.prefix(index))), domain) { return .now }
   }
   return time
-}
-
-func getScopeTime(
-  outer: [Hyp], context: [Hyp]
-) -> ObligationTime {
-  getScopeTime(outer, context, .always)
 }

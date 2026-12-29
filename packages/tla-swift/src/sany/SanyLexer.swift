@@ -595,7 +595,6 @@ enum SanyLexerTables {
     return indexes
   }()
 
-
   static let literalKinds: [String: Int] = [
     "ACTION": 8,
     "ACTIONS": 8,
@@ -999,30 +998,32 @@ enum SanyLexerTables {
     "≀": [1],
   ]
 
-  static let specPatterns: [String: [SanyTokenPattern]] = createPatterns([
-    SanyPatternSource("_BM0", "-", beginModule),
-    SanyPatternSource("SEPARATOR", "-", "---+"),
-    SanyPatternSource("END_MODULE", "=", "===+"),
-    SanyPatternSource("NUMBER_LITERAL", digits, "[0-9]*"),
-    SanyPatternSource("NUMBER_LITERAL", "\\", "[oO][0-7]+"),
-    SanyPatternSource("NUMBER_LITERAL", "\\", "[bB][01]+"),
-    SanyPatternSource("NUMBER_LITERAL", "\\", "[hH][0-9a-fA-F]+"),
-    SanyPatternSource("STRING_LITERAL", "\"", "(?:[^\"\\n\\r\\\\]|\\\\[ntrf\\\\\"])*\\\""),
-  ] + bandPatterns + borPatterns + identifierPatterns + [
-    SanyPatternSource("ProofStepLexeme", "<", "[0-9]+>\\w+"),
-    SanyPatternSource("ProofImplicitStepLexeme", "<", "[+*]>[A-Za-z0-9]+"),
-    SanyPatternSource("ProofStepDotLexeme", "<", step + "\\w+\\.+"),
-    SanyPatternSource("BareLevelLexeme", "<", step),
-    SanyPatternSource("UnnumberedStepLexeme", "<", step + "(?:\\*\\.*|-\\.*|\\.+)"),
-  ])
+  static let specPatterns: [String: [SanyTokenPattern]] = createPatterns(
+    [
+      SanyPatternSource("_BM0", "-", beginModule),
+      SanyPatternSource("SEPARATOR", "-", "---+"),
+      SanyPatternSource("END_MODULE", "=", "===+"),
+      SanyPatternSource("NUMBER_LITERAL", digits, "[0-9]*"),
+      SanyPatternSource("NUMBER_LITERAL", "\\", "[oO][0-7]+"),
+      SanyPatternSource("NUMBER_LITERAL", "\\", "[bB][01]+"),
+      SanyPatternSource("NUMBER_LITERAL", "\\", "[hH][0-9a-fA-F]+"),
+      SanyPatternSource("STRING_LITERAL", "\"", "(?:[^\"\\n\\r\\\\]|\\\\[ntrf\\\\\"])*\\\""),
+    ] + bandPatterns + borPatterns + identifierPatterns + [
+      SanyPatternSource("ProofStepLexeme", "<", "[0-9]+>\\w+"),
+      SanyPatternSource("ProofImplicitStepLexeme", "<", "[+*]>[A-Za-z0-9]+"),
+      SanyPatternSource("ProofStepDotLexeme", "<", step + "\\w+\\.+"),
+      SanyPatternSource("BareLevelLexeme", "<", step),
+      SanyPatternSource("UnnumberedStepLexeme", "<", step + "(?:\\*\\.*|-\\.*|\\.+)"),
+    ])
   static let defaultPatterns: [String: [SanyTokenPattern]] = createPatterns([
     SanyPatternSource("BEGIN_PRAGMA", "-", "-->"),
     SanyPatternSource("_BM1", "-", beginModule),
   ])
-  static let pragmaPatterns: [String: [SanyTokenPattern]] = createPatterns([
-    SanyPatternSource("NUMBER", digits, "[0-9]*"),
-    SanyPatternSource("_BM2", "-", beginModule),
-  ] + bandPatterns + borPatterns + identifierPatterns)
+  static let pragmaPatterns: [String: [SanyTokenPattern]] = createPatterns(
+    [
+      SanyPatternSource("NUMBER", digits, "[0-9]*"),
+      SanyPatternSource("_BM2", "-", beginModule),
+    ] + bandPatterns + borPatterns + identifierPatterns)
 
   static let digits = "0123456789"
   static let uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -1050,8 +1051,7 @@ enum SanyLexerTables {
   static let borPatterns = junctionPatterns("BOR", "\\.\\\\\\/")
   static let step = "(?:[0-9]+|\\+|\\*)>"
 
-  static let stringPrefix = try! NSRegularExpression(
-    pattern: "\"(?:[^\"\\n\\r\\\\]|\\\\[ntrf\\\\\"])*\\\\?")
+  static let stringPrefix = createPattern("\"(?:[^\"\\n\\r\\\\]|\\\\[ntrf\\\\\"])*\\\\?")
   static let literalPrefixes: Set<String> = {
     var prefixes: Set<String> = []
     for image in literalKinds.keys {
@@ -1075,14 +1075,16 @@ enum SanyLexerTables {
     return out
   }
 
-  private static func createPatterns(_ patterns: [SanyPatternSource]) -> [String: [SanyTokenPattern]] {
+  private static func createPatterns(_ patterns: [SanyPatternSource]) -> [String:
+    [SanyTokenPattern]]
+  {
     let tokenPatterns = patterns.map { pattern -> SanyTokenPattern in
       let body = pattern.rest.replacingOccurrences(of: "\\w", with: "[A-Za-z0-9_]")
       let source = "[\(escapeFirsts(pattern.firsts))]\(body)"
       return SanyTokenPattern(
         firsts: pattern.firsts,
         kind: getKind(pattern.kind),
-        regex: try! NSRegularExpression(pattern: source))
+        regex: createPattern(source))
     }
     var result: [String: [SanyTokenPattern]] = [:]
     var seen: Set<String> = []
@@ -1106,7 +1108,9 @@ private func getMatchLength(_ pattern: NSRegularExpression, _ text: String, _ of
   let length = text.utf16.count
   guard offset >= 0, offset <= length else { return 0 }
   let range = NSRange(location: offset, length: length - offset)
-  guard let match = pattern.firstMatch(in: text, options: [], range: range) else { return 0 }
+  guard let match = pattern.firstMatch(in: text, options: [.anchored], range: range) else {
+    return 0
+  }
   guard match.range.location == offset else { return 0 }
   return match.range.length
 }
@@ -1225,7 +1229,7 @@ private func getTokenPrefix(_ ns: NSString, _ text: String, _ offset: Int) -> St
   return ns.substring(with: NSRange(location: offset, length: total))
 }
 
-private let LEXEME_ESCAPES: [UInt16: String] = [
+private let lexemeEscapes: [UInt16: String] = [
   0x08: "\\b", 0x09: "\\t", 0x0a: "\\n", 0x0c: "\\f", 0x0d: "\\r",
   0x22: "\\\"", 0x27: "\\'", 0x5c: "\\\\",
 ]
@@ -1233,13 +1237,14 @@ private let LEXEME_ESCAPES: [UInt16: String] = [
 func escapeLexeme(_ text: String) -> String {
   var out = ""
   for unit in text.utf16 {
-    let needsEscape = unit <= 0x1f || unit == 0x22 || unit == 0x27 || unit == 0x5c
+    let needsEscape =
+      unit <= 0x1f || unit == 0x22 || unit == 0x27 || unit == 0x5c
       || (unit >= 0x7f && unit <= 0xffff)
     if !needsEscape {
       out.unicodeScalars.append(UnicodeScalar(unit)!)
       continue
     }
-    if let escape = LEXEME_ESCAPES[unit] {
+    if let escape = lexemeEscapes[unit] {
       out += escape
     } else if unit == 0 {
       continue
@@ -1261,7 +1266,8 @@ private func formatLexicalError(
   } else {
     encountered = "<EOF> "
   }
-  return "Lexical error at line \(line), column \(column).  Encountered: \(encountered)after : \"\(escapeLexeme(after))\""
+  return
+    "Lexical error at line \(line), column \(column).  Encountered: \(encountered)after : \"\(escapeLexeme(after))\""
 }
 
 private final class SanyLexerState {
@@ -1299,7 +1305,8 @@ private final class SanyLexerState {
     let index = end - 1
     let line = index >= 0 && index < positions.lines.count ? positions.lines[index] : 0
     let column = index >= 0 && index < positions.columns.count ? positions.columns[index] : 0
-    let character = index >= 0 && index < ns.length
+    let character =
+      index >= 0 && index < ns.length
       ? ns.substring(with: NSRange(location: index, length: 1)) : ""
     let message: String
     if end < ns.length {

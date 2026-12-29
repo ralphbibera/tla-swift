@@ -1,355 +1,298 @@
-/// The Bags operators that TLC computes in Java instead of from their Bags.tla definitions.
-enum Bags {
-  struct Entry {
-    let member: String
-    let result: String
-    let parameters: [String]
-    let run: Builtin
+/// tla-ts src/bags.ts
+
+private let finiteFunction = "a function with a finite domain"
+
+nonisolated(unsafe) private let emptyBag: Value = .object(
+  createSortedFunction(ValueArray(), ValueArray()))
+
+private func toFunction(_ value: Value) throws -> FunctionValue? {
+  guard isFunctionValue(value), case .object(let object) = value else { return nil }
+  return try toFunctionRecord(object)
+}
+
+private func getFunction(_ args: ValueArray, _ index: Int, _ name: String) throws -> FunctionValue {
+  let value = try getValue(args, index, name)
+  guard let functionValue = try toFunction(value) else {
+    throw try createWrongValueError(name, finiteFunction, value)
   }
+  return functionValue
+}
 
-  static let moduleName = "Bags"
-  static let emptyBag = Value.function(FunctionValue(domain: [], values: [], isNormalized: true))
-
-  private static let finiteFunction = "a function with a finite domain"
-
-  private static let entries: [String: Entry] = [
-    "EmptyBag": Entry(member: "EmptyBag", result: "impl.Value", parameters: [], run: emptyBagOperator),
-    "IsABag": Entry(
-      member: "IsABag", result: "IBoolValue", parameters: ["Value"], run: isABag),
-    "BagCardinality": Entry(
-      member: "BagCardinality", result: "impl.IntValue", parameters: ["Value"], run: bagCardinality),
-    "BagIn": Entry(member: "BagIn", result: "IBoolValue", parameters: ["Value", "Value"], run: bagIn),
-    "CopiesIn": Entry(
-      member: "CopiesIn", result: "impl.IntValue", parameters: ["Value", "Value"], run: copiesIn),
-    "\\oplus": Entry(
-      member: "BagCup", result: "impl.Value", parameters: ["Value", "Value"], run: bagCup),
-    "\\ominus": Entry(
-      member: "BagDiff", result: "impl.Value", parameters: ["Value", "Value"], run: bagDiff),
-    "BagUnion": Entry(
-      member: "BagUnion", result: "impl.Value", parameters: ["Value"], run: bagUnion),
-    "\\sqsubseteq": Entry(
-      member: "SqSubseteq", result: "IBoolValue", parameters: ["Value", "Value"], run: sqSubseteq),
-    "BagOfAll": Entry(
-      member: "BagOfAll", result: "impl.Value", parameters: ["Value", "Value"], run: bagOfAll),
-    "BagToSet": Entry(
-      member: "BagToSet", result: "impl.Value", parameters: ["Value"], run: bagToSet),
-    "SetToBag": Entry(
-      member: "SetToBag", result: "impl.Value", parameters: ["Value"], run: setToBag),
-  ]
-
-  static func builtin(named name: String) -> Builtin? {
-    entries[name].map(wrap)
+// Deviation from TLC: Bags#BagIn and Bags#CopiesIn read the null that toFcnRcd gives for a value that isn't a function and leak a NullPointerException, where tla-ts reports the argument as not a bag.
+private func getCount(_ args: ValueArray, _ name: String) throws -> Int? {
+  let bag = try getValue(args, 1, name)
+  let functionValue = try toFunction(bag)
+  var count: Value?
+  if let functionValue {
+    count = try findCount(getWrittenPairs(functionValue), try getValue(args, 0, name))
   }
-
-  static func addBuiltins(to module: Module) {
-    guard module.name == moduleName else { return }
-    for symbol in module.definitions {
-      guard let definition = symbol.definition, definition.module == module.name,
-        let entry = entries[symbol.name]
-      else { continue }
-      definition.builtin = wrap(entry)
-    }
+  if functionValue == nil {
+    throw try createModuleArgumentError("second", name, "bag", bag)
   }
-
-  private static func wrap(_ entry: Entry) -> Builtin {
-    let types = entry.parameters.map { "tlc2.value.impl.\($0)" }
-    let method =
-      "public static tlc2.value.\(entry.result) tlc2.module.\(moduleName).\(entry.member)(\(types.joined(separator: ",")))"
-    let run = entry.run
-    return { arguments in
-      do {
-        for (type, argument) in zip(types, arguments)
-        where type != "tlc2.value.impl.Value" && argument.javaClassName != type {
-          throw EvaluationError("Cannot cast \(argument.javaClassName) to \(type)")
-        }
-        return try run(arguments)
-      } catch let error as EvaluationError where !error.isFromModule {
-        throw EvaluationError(Code.moduleValueJavaMethodOverride, [method, error.message])
-      }
-    }
+  guard let count else { return nil }
+  guard case .number(let number) = count else {
+    throw try createModuleArgumentError("second", name, "bag", bag)
   }
+  return number
+}
 
-  private static func argument(_ arguments: BuiltinArguments, _ index: Int, _ name: String) throws -> Value {
-    guard arguments.indices.contains(index) else {
-      throw EvaluationError("\(name) expects a value as argument \(index + 1)")
-    }
-    return arguments[index]
+// Deviation from TLC: Bags#BagCup passes the null that toFcnRcd gives for a value that isn't a function to IsABag and leaks a NullPointerException, where tla-ts reports the argument as not a bag.
+private func getAddedBag(
+  _ args: ValueArray, _ functions: [FunctionValue?], _ index: Int
+) throws -> FunctionValue {
+  guard let functionValue = functions[index], isBag(functionValue) else {
+    throw try createModuleArgumentError(
+      index == 0 ? "first" : "second", "(+)", "bag", try getValue(args, index, "(+)"))
   }
+  return functionValue
+}
 
-  private static func pairs(of function: FunctionValue) -> [(Value, Value)] {
-    Array(zip(function.domainElements, function.values))
-  }
-
-  private static func isBag(_ function: FunctionValue) -> Bool {
-    function.values.allSatisfy { value in
-      guard case .integer(let count) = value else { return false }
-      return count > 0
-    }
-  }
-
-  private static func count(_ value: Value, _ error: () -> EvaluationError) throws -> Int {
-    guard case .integer(let number) = value else { throw error() }
-    return Int(number)
-  }
-
-  private static func addCounts(
-    _ left: Value, _ right: Value, _ error: () -> EvaluationError
-  ) throws -> Value {
-    let first = try count(left, error)
-    let second = try count(right, error)
-    guard let total = Int32(exactly: first + second) else {
-      throw EvaluationError.module(Code.moduleOverflow, "\(first)+\(second)")
-    }
-    return .integer(total)
-  }
-
-  private static func addToBag(
-    keys: inout [Value], counts: inout [Value], key: Value, count: Value, end: Int? = nil,
-    error: () -> EvaluationError
-  ) throws {
-    let limit = min(end ?? keys.count, keys.count)
-    var index = 0
-    while index < limit {
-      if try key.isEqual(to: keys[index]) {
-        counts[index] = try addCounts(counts[index], count, error)
-        return
-      }
-      index += 1
-    }
-    keys.append(key)
-    counts.append(count)
-  }
-
-  private static func findCount(
-    _ pairs: [(Value, Value)], _ element: Value
-  ) throws -> Value? {
-    for (key, count) in pairs where try element.isEqual(to: key) { return count }
-    return nil
-  }
-
-  private static func getCount(_ arguments: BuiltinArguments, _ name: String) throws -> Int32? {
-    let element = try argument(arguments, 0, name)
-    let bag = try argument(arguments, 1, name)
-    guard let function = try bag.toFunction() else {
-      throw EvaluationError.module(Code.moduleArgumentError, "second", name, "bag", bag.printed)
-    }
-    for (key, value) in pairs(of: function) where try element.isEqual(to: key) {
-      guard case .integer(let count) = value else {
-        throw EvaluationError.module(Code.moduleArgumentError, "second", name, "bag", bag.printed)
-      }
-      return count
-    }
-    return nil
-  }
-
-  private static func emptyBagOperator(_ arguments: BuiltinArguments) throws -> Value {
-    emptyBag
-  }
-
-  private static func isABag(_ arguments: BuiltinArguments) throws -> Value {
-    let value = try argument(arguments, 0, "IsABag")
-    if case .set = value { return .bool(false) }
-    guard let function = try value.toFunction() else { return .bool(false) }
-    return .bool(isBag(function))
-  }
-
-  private static func bagCardinality(_ arguments: BuiltinArguments) throws -> Value {
-    let value = try argument(arguments, 0, "BagCardinality")
-    guard let function = try value.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "BagCardinality", finiteFunction, value.printed)
-    }
-    var total = 0
-    for countValue in function.values {
-      guard case .integer(let count) = countValue, count > 0 else {
-        throw EvaluationError.module(
-          Code.moduleApplyingToWrongValue, "BagCardinality", "a bag", value.printed)
-      }
-      guard let sum = Int32(exactly: total + Int(count)) else {
-        throw EvaluationError.module(Code.moduleOverflow, "\(total)+\(count)")
-      }
-      total = Int(sum)
-    }
-    return .integer(Int32(total))
-  }
-
-  private static func bagIn(_ arguments: BuiltinArguments) throws -> Value {
-    let count = try getCount(arguments, "BagIn")
-    return .bool(count.map { $0 > 0 } ?? false)
-  }
-
-  private static func copiesIn(_ arguments: BuiltinArguments) throws -> Value {
-    .integer(try getCount(arguments, "CopiesIn") ?? 0)
-  }
-
-  private static func bagCup(_ arguments: BuiltinArguments) throws -> Value {
-    let leftValue = try argument(arguments, 0, "(+)")
-    let rightValue = try argument(arguments, 1, "(+)")
-    let leftFunction = try leftValue.toFunction()
-    let rightFunction = try rightValue.toFunction()
-    guard let left = leftFunction, isBag(left) else {
-      throw EvaluationError.module(
-        Code.moduleArgumentError, "first", "(+)", "bag", leftValue.printed)
-    }
-    guard let right = rightFunction, isBag(right) else {
-      throw EvaluationError.module(
-        Code.moduleArgumentError, "second", "(+)", "bag", rightValue.printed)
-    }
-    let leftPairs = pairs(of: left)
-    var keys = leftPairs.map { $0.0 }
-    var counts = leftPairs.map { $0.1 }
-    let leftCount = keys.count
-    let createError: () -> EvaluationError = {
-      EvaluationError.module(Code.moduleArgumentError, "second", "(+)", "bag", rightValue.printed)
-    }
-    for (key, count) in pairs(of: right) {
-      try addToBag(
-        keys: &keys, counts: &counts, key: key, count: count, end: leftCount, error: createError)
-    }
-    return .function(FunctionValue(domain: keys, values: counts, isNormalized: false))
-  }
-
-  private static func bagDiff(_ arguments: BuiltinArguments) throws -> Value {
-    let leftValue = try argument(arguments, 0, "(-)")
-    let rightValue = try argument(arguments, 1, "(-)")
-    guard let left = try leftValue.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleArgumentError, "first", "(-)", "bag", leftValue.printed)
-    }
-    guard let right = try rightValue.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleArgumentError, "second", "(-)", "bag", rightValue.printed)
-    }
-    let leftError: () -> EvaluationError = {
-      EvaluationError.module(Code.moduleArgumentError, "first", "(-)", "bag", leftValue.printed)
-    }
-    let rightError: () -> EvaluationError = {
-      EvaluationError.module(Code.moduleArgumentError, "second", "(-)", "bag", rightValue.printed)
-    }
-    let rightPairs = pairs(of: right)
-    var keys: [Value] = []
-    var counts: [Value] = []
-    for (key, leftCountValue) in pairs(of: left) {
-      let leftCount = try count(leftCountValue, leftError)
-      if let removedValue = try findCount(rightPairs, key) {
-        let removedCount = try count(removedValue, rightError)
-        let difference = leftCount - removedCount
-        guard let checked = Int32(exactly: difference) else {
-          throw EvaluationError.module(Code.moduleOverflow, "\(leftCount)-\(removedCount)")
-        }
-        if checked > 0 {
-          keys.append(key)
-          counts.append(.integer(checked))
-        }
-      } else if leftCount > 0 {
-        keys.append(key)
-        counts.append(leftCountValue)
-      }
-    }
-    return .function(
-      FunctionValue(domain: keys, values: counts, isNormalized: left.isNormalized))
-  }
-
-  private static func bagUnion(_ arguments: BuiltinArguments) throws -> Value {
-    let set = try argument(arguments, 0, "BagUnion")
-    guard set.isEnumerable else {
-      throw EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "BagUnion", "a finite enumerable set", set.printed)
-    }
-    let elements = try set.enumerateNormalized()
-    if elements.count < 2 { return elements.first ?? emptyBag }
-    let createError: () -> EvaluationError = {
-      EvaluationError.module(Code.moduleBagUnion1, set.printed)
-    }
-    guard let first = try elements[0].toFunction() else { throw createError() }
-    let firstPairs = pairs(of: first)
-    var keys = firstPairs.map { $0.0 }
-    var counts = firstPairs.map { $0.1 }
-    for element in elements.dropFirst() {
-      guard let function = try element.toFunction() else { throw createError() }
-      for (key, count) in pairs(of: function) {
-        try addToBag(
-          keys: &keys, counts: &counts, key: key, count: count, error: createError)
-      }
-    }
-    return .function(FunctionValue(domain: keys, values: counts, isNormalized: false))
-  }
-
-  private static func sqSubseteq(_ arguments: BuiltinArguments) throws -> Value {
-    let leftValue = try argument(arguments, 0, "\\sqsubseteq")
-    let rightValue = try argument(arguments, 1, "\\sqsubseteq")
-    guard let left = try leftValue.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "\\sqsubseteq", finiteFunction, leftValue.printed)
-    }
-    guard let right = try rightValue.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "\\sqsubseteq", finiteFunction, rightValue.printed)
-    }
-    let leftError: () -> EvaluationError = {
-      EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "\\sqsubseteq", "a bag", leftValue.printed)
-    }
-    let rightError: () -> EvaluationError = {
-      EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "\\sqsubseteq", "a bag", rightValue.printed)
-    }
-    let rightPairs = pairs(of: right)
-    for (key, leftCountValue) in pairs(of: left) {
-      let leftCount = try count(leftCountValue, leftError)
-      var rightCount = 0
-      if let found = try findCount(rightPairs, key) {
-        rightCount = try count(found, rightError)
-      }
-      if leftCount > rightCount { return .bool(false) }
-    }
-    return .bool(true)
-  }
-
-  private static func bagOfAll(_ arguments: BuiltinArguments) throws -> Value {
-    guard arguments.indices.contains(0), case .operation(let operation) = arguments[0] else {
-      throw EvaluationError.module(
-        Code.moduleArgumentErrorAn, "first", "BagOfAll", "operator",
-        arguments.first?.printed ?? "")
-    }
-    let value = try argument(arguments, 1, "BagOfAll")
-    guard let function = try value.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleArgumentError, "second", "BagOfAll", "function with a finite domain",
-        value.printed)
-    }
-    let createError: () -> EvaluationError = {
-      EvaluationError.module(Code.moduleArgumentError, "second", "BagOfAll", "bag", value.printed)
-    }
-    var keys: [Value] = []
-    var counts: [Value] = []
-    for (key, count) in pairs(of: function) {
-      let mapped = try operation.apply([key], control: [])
-      try addToBag(
-        keys: &keys, counts: &counts, key: mapped, count: count, error: createError)
-    }
-    return .function(FunctionValue(domain: keys, values: counts, isNormalized: false))
-  }
-
-  private static func bagToSet(_ arguments: BuiltinArguments) throws -> Value {
-    let value = try argument(arguments, 0, "BagToSet")
-    guard let function = try value.toFunction() else {
-      throw EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "BagToSet", finiteFunction, value.printed)
-    }
-    try function.normalize()
-    return function.domainValue
-  }
-
-  private static func setToBag(_ arguments: BuiltinArguments) throws -> Value {
-    let value = try argument(arguments, 0, "SetToBag")
-    guard value.isEnumerable else {
-      throw EvaluationError.module(
-        Code.moduleApplyingToWrongValue, "BagToSet", finiteFunction, value.printed)
-    }
-    let elements = try value.enumerateNormalized()
-    return .function(
-      FunctionValue(
-        domain: elements, values: elements.map { _ in .integer(1) }, isNormalized: true))
+private func isBag(_ functionValue: FunctionValue) -> Bool {
+  functionValue.range.every { count in
+    guard case .number(let number) = count else { return false }
+    return number > 0
   }
 }
+
+private func findCount(_ pairs: [ValuePair], _ element: Value) throws -> Value? {
+  for pair in pairs {
+    if try isEqualLikeTlc(element, pair.0) { return pair.1 }
+  }
+  return nil
+}
+
+// Deviation from TLC: Bags.java casts a count to IntValue and leaks the ClassCastException, where tla-ts reports the argument as not a bag.
+private func toCount(_ value: Value, _ createError: () throws -> TlaModuleError) throws -> Int {
+  if case .number(let number) = value { return number }
+  throw try createError()
+}
+
+private func addCounts(
+  _ left: Value, _ right: Value, _ createError: () throws -> TlaModuleError
+) throws -> Value {
+  let leftCount = try toCount(left, createError)
+  let rightCount = try toCount(right, createError)
+  let sum = leftCount + rightCount
+  if isOutOfRange(sum) { throw createOverflowError("\(leftCount)+\(rightCount)") }
+  return .number(sum)
+}
+
+// Deviation from TLC: Bags#BagDiff subtracts counts as Java ints that wrap, where tla-ts reports the overflow as - does.
+private func subtractCounts(
+  _ pair: ValuePair, _ otherPairs: [ValuePair],
+  _ createLeftError: () throws -> TlaModuleError,
+  _ createRightError: () throws -> TlaModuleError
+) throws -> Int {
+  let count = try toCount(pair.1, createLeftError)
+  guard let removed = try findCount(otherPairs, pair.0) else { return count }
+  let removedCount = try toCount(removed, createRightError)
+  let difference = count - removedCount
+  if isOutOfRange(difference) { throw createOverflowError("\(count)-\(removedCount)") }
+  return difference
+}
+
+// TLC's BagCup looks up a key of its second bag only among the keys of its first.
+private func addToBag(
+  _ pairs: inout [ValuePair], _ key: Value, _ count: Value,
+  _ createError: () throws -> TlaModuleError, _ end: Int? = nil
+) throws {
+  let end = end ?? pairs.count
+  var existing: Int? = nil
+  for index in 0..<end {
+    if try isEqualLikeTlc(key, pairs[index].0) {
+      existing = index
+      break
+    }
+  }
+  if let existing {
+    pairs[existing].1 = try addCounts(pairs[existing].1, count, createError)
+  } else {
+    pairs.append((key, count))
+  }
+}
+
+private func isABag(_ args: ValueArray) throws -> Value {
+  let functionValue = try toFunction(try getValue(args, 0, "IsABag"))
+  return .boolean(functionValue != nil && isBag(functionValue!))
+}
+
+private func bagCardinality(_ args: ValueArray) throws -> Value {
+  let bag = try getValue(args, 0, "BagCardinality")
+  let functionValue = try getFunction(args, 0, "BagCardinality")
+  let createError: () throws -> TlaModuleError = {
+    try createWrongValueError("BagCardinality", "a bag", bag)
+  }
+  var total: Value = .number(0)
+  for count in functionValue.range {
+    guard case .number(let number) = count, number > 0 else {
+      throw try createError()
+    }
+    total = try addCounts(total, count, createError)
+  }
+  return total
+}
+
+private func bagIn(_ args: ValueArray) throws -> Value {
+  let count = try getCount(args, "BagIn")
+  return .boolean(count != nil && count! > 0)
+}
+
+private func copiesIn(_ args: ValueArray) throws -> Value {
+  return .number(try getCount(args, "CopiesIn") ?? 0)
+}
+
+private func bagCup(_ args: ValueArray) throws -> Value {
+  let functions: [FunctionValue?] = try [0, 1].map { index in
+    try toFunction(try getValue(args, index, "(+)"))
+  }
+  let left = try getAddedBag(args, functions, 0)
+  let right = try getAddedBag(args, functions, 1)
+  var pairs = getWrittenPairs(left)
+  let rightPairs = getWrittenPairs(right)
+  let createError: () throws -> TlaModuleError = {
+    try createModuleArgumentError("second", "(+)", "bag", try getValue(args, 1, "(+)"))
+  }
+  for index in 0..<rightPairs.count {
+    try addToBag(
+      &pairs, rightPairs[index].0, rightPairs[index].1, createError, left.domain.length)
+  }
+  return .object(try createWrittenFunction(pairs))
+}
+
+private func bagDiff(_ args: ValueArray) throws -> Value {
+  let leftValue = try getValue(args, 0, "(-)")
+  let rightValue = try getValue(args, 1, "(-)")
+  let left = try toFunction(leftValue)
+  let right = try toFunction(rightValue)
+  if left == nil {
+    throw try createModuleArgumentError("first", "(-)", "bag", leftValue)
+  }
+  if right == nil {
+    throw try createModuleArgumentError("second", "(-)", "bag", rightValue)
+  }
+  let createLeftError: () throws -> TlaModuleError = {
+    try createModuleArgumentError("first", "(-)", "bag", leftValue)
+  }
+  let createRightError: () throws -> TlaModuleError = {
+    try createModuleArgumentError("second", "(-)", "bag", rightValue)
+  }
+  let leftPairs = getWrittenPairs(left!)
+  let rightPairs = getWrittenPairs(right!)
+  var pairs: [ValuePair] = []
+  for index in 0..<leftPairs.count {
+    let pair = leftPairs[index]
+    let count = try subtractCounts(pair, rightPairs, createLeftError, createRightError)
+    if count > 0 {
+      pairs.append((pair.0, .number(count)))
+    }
+  }
+  if left!.writtenKeys == nil {
+    return .object(createSortedPairsFunction(pairs))
+  }
+  return .object(try createWrittenFunction(pairs))
+}
+
+private func bagUnion(_ args: ValueArray) throws -> Value {
+  let set = try getValue(args, 0, "BagUnion")
+  let elements = try getSetArgumentElements(set, "BagUnion", "a finite enumerable set")
+  if elements.length < 2 {
+    return elements.length == 0 ? emptyBag : elements[0]
+  }
+  let createUnionError: () throws -> TlaModuleError = {
+    TlaModuleError(
+      "Attempted to apply BagUnion to the following set, whose\nelement is not a bag:\n\(prettyPrint(try formatValue(set)))"
+    )
+  }
+  func getBag(_ element: Value) throws -> FunctionValue {
+    guard let functionValue = try toFunction(element) else { throw try createUnionError() }
+    return functionValue
+  }
+  var pairs = getWrittenPairs(try getBag(elements[0]))
+  for index in 1..<elements.length {
+    let bagPairs = getWrittenPairs(try getBag(elements[index]))
+    for pairIndex in 0..<bagPairs.count {
+      try addToBag(
+        &pairs, bagPairs[pairIndex].0, bagPairs[pairIndex].1, createUnionError)
+    }
+  }
+  return .object(try createWrittenFunction(pairs))
+}
+
+private func sqsubseteq(_ args: ValueArray) throws -> Value {
+  let leftValue = try getValue(args, 0, "\\sqsubseteq")
+  let rightValue = try getValue(args, 1, "\\sqsubseteq")
+  let left = try toFunction(leftValue)
+  let right = try toFunction(rightValue)
+  if left == nil {
+    throw try createWrongValueError("\\sqsubseteq", finiteFunction, leftValue)
+  }
+  if right == nil {
+    throw try createWrongValueError("\\sqsubseteq", finiteFunction, rightValue)
+  }
+  let createLeftError: () throws -> TlaModuleError = {
+    try createWrongValueError("\\sqsubseteq", "a bag", leftValue)
+  }
+  let createRightError: () throws -> TlaModuleError = {
+    try createWrongValueError("\\sqsubseteq", "a bag", rightValue)
+  }
+  let rightPairs = getWrittenPairs(right!)
+  let isSubset = try getWrittenPairs(left!).allSatisfy { pair in
+    let leftCount = try toCount(pair.1, createLeftError)
+    let count = try findCount(rightPairs, pair.0)
+    if count == nil { return leftCount <= 0 }
+    return leftCount <= (try toCount(count!, createRightError))
+  }
+  return .boolean(isSubset)
+}
+
+private func bagOfAll(_ args: ValueArray) throws -> Value {
+  let `operator` = try getOperator(args, 0, "BagOfAll")
+  let value = try getValue(args, 1, "BagOfAll")
+  guard let functionValue = try toFunction(value) else {
+    throw try createModuleArgumentError(
+      "second", "BagOfAll", "function with a finite domain", value)
+  }
+  var pairs: [ValuePair] = []
+  let createError: () throws -> TlaModuleError = {
+    try createModuleArgumentError("second", "BagOfAll", "bag", value)
+  }
+  let writtenPairs = getWrittenPairs(functionValue)
+  for index in 0..<writtenPairs.count {
+    let key = try `operator`.call(ValueArray([writtenPairs[index].0]))
+    try addToBag(&pairs, key, writtenPairs[index].1, createError)
+  }
+  return .object(try createWrittenFunction(pairs))
+}
+
+private func bagToSet(_ args: ValueArray) throws -> Value {
+  let functionValue = try getFunction(args, 0, "BagToSet")
+  // TLC's Bags#BagToSet sorts a snapshot of an unsorted bag to take its domain.
+  try normalizeUnsortedFunction(functionValue)
+  let domain = try getDomain(.object(functionValue))
+  // TLC's Bags#BagToSet reads the domain of the function RecordValue#toFcnRcd builds, which is normalized, unlike a record's DOMAIN.
+  if case .object(let set) = domain, set.kind == .set { setNormalized(set.asSet, true) }
+  return domain
+}
+
+private func setToBag(_ args: ValueArray) throws -> Value {
+  let set = try getValue(args, 0, "SetToBag")
+  // TLC's Bags#SetToBag reports a wrong argument under the name BagToSet.
+  let elements = try getSetArgumentElements(set, "BagToSet", finiteFunction)
+  return .object(
+    createSortedFunction(ValueArray(elements.items), elements.map { _ in .number(1) }))
+}
+
+nonisolated(unsafe) let bagsOperators: [Builtin] = [
+  defineConstant("EmptyBag", emptyBag),
+  defineOperator("IsABag", 1, isABag),
+  defineOperator("BagCardinality", 1, bagCardinality),
+  defineOperator("BagIn", 2, bagIn),
+  defineOperator("CopiesIn", 2, copiesIn),
+  defineOperator("\\oplus", 2, bagCup),
+  defineOperator("\\ominus", 2, bagDiff),
+  defineOperator("BagUnion", 1, bagUnion),
+  defineOperator("\\sqsubseteq", 2, sqsubseteq),
+  defineHigherOrderOperator("BagOfAll", 2) { args, _ in try bagOfAll(args) },
+  defineOperator("BagToSet", 1, bagToSet),
+  defineOperator("SetToBag", 1, setToBag),
+]

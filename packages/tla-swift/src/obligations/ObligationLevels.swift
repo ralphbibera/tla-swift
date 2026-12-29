@@ -1,30 +1,33 @@
-import Foundation
+/// tla-ts src/obligations/levels.ts
 
-private let EMPTY_PARAMS: Set<String> = []
-private let EMPTY_WEIGHTS: [Bool] = []
+let obligationEmptyParams: Set<String> = []
+private let emptyWeights: [Bool] = []
 
 private func makeStaticInfo(_ level: Int, _ arity: Int) -> LevelInfo {
   LevelInfo(
     level: level,
-    weights: arity == 0 ? EMPTY_WEIGHTS : Array(repeating: true, count: arity),
-    params: EMPTY_PARAMS)
+    weights: arity == 0 ? emptyWeights : Array(repeating: true, count: arity),
+    params: obligationEmptyParams)
 }
 
-private let STATIC_INFOS: [[LevelInfo]] = (0...3).map { level in
-  (0...3).map { arity in makeStaticInfo(level, arity) }
-}
+nonisolated(unsafe) let staticInfos: [[LevelInfo]] = [
+  [makeStaticInfo(0, 0), makeStaticInfo(0, 1), makeStaticInfo(0, 2), makeStaticInfo(0, 3)],
+  [makeStaticInfo(1, 0), makeStaticInfo(1, 1), makeStaticInfo(1, 2), makeStaticInfo(1, 3)],
+  [makeStaticInfo(2, 0), makeStaticInfo(2, 1), makeStaticInfo(2, 2), makeStaticInfo(2, 3)],
+  [makeStaticInfo(3, 0), makeStaticInfo(3, 1), makeStaticInfo(3, 2), makeStaticInfo(3, 3)],
+]
 
-private func getInfo(_ level: Int, _ arity: Int = 0) -> LevelInfo {
+func getInfo(_ level: Int, _ arity: Int = 0) -> LevelInfo {
   if level >= 0 && level <= 3 && arity >= 0 && arity <= 3 {
-    return STATIC_INFOS[level][arity]
+    return staticInfos[level][arity]
   }
   return LevelInfo(
     level: level,
-    weights: arity == 0 ? EMPTY_WEIGHTS : Array(repeating: true, count: arity),
-    params: EMPTY_PARAMS)
+    weights: arity == 0 ? emptyWeights : Array(repeating: true, count: max(0, arity)),
+    params: obligationEmptyParams)
 }
 
-private let BUILTIN_LEVELS: [ObligationBuiltin: (Int, Int)] = [
+let builtinLevels: [ProofBuiltin: (Int, Int)] = [
   .true: (0, 0), .false: (0, 0), .implies: (0, 2), .equiv: (0, 2), .conj: (0, 2),
   .disj: (0, 2), .neg: (0, 1), .eq: (0, 2), .neq: (0, 2), .string: (0, 0),
   .boolean: (0, 0), .subset: (0, 1), .union: (0, 1), .domain: (0, 1), .subseteq: (0, 2),
@@ -35,103 +38,99 @@ private let BUILTIN_LEVELS: [ObligationBuiltin: (Int, Int)] = [
   .plus: (0, 2), .minus: (0, 2), .times: (0, 2), .ratio: (0, 2), .quotient: (0, 2),
   .remainder: (0, 2), .exp: (0, 2), .divides: (0, 2), .lteq: (0, 2), .lt: (0, 2),
   .gteq: (0, 2), .gt: (0, 2), .range: (0, 2), .uminus: (0, 1), .seq: (0, 1),
-  .len: (0, 1), .bseq: (0, 2), .cat: (0, 2), .append: (0, 2), .head: (0, 1),
-  .tail: (0, 1), .subseq: (0, 3), .selectSeq: (0, 2), .oneArg: (0, 2), .extend: (0, 2),
+  .len: (0, 1), .bSeq: (0, 2), .cat: (0, 2), .append: (0, 2), .head: (0, 1),
+  .tail: (0, 1), .subSeq: (0, 3), .selectSeq: (0, 2), .oneArg: (0, 2), .extend: (0, 2),
   .print: (0, 2), .printT: (0, 1), .assert: (0, 2), .javaTime: (0, 0), .tlcGet: (0, 1),
   .tlcSet: (0, 2), .permutations: (0, 1), .sortSeq: (0, 2), .randomElement: (0, 1),
   .any: (0, 0), .toString: (0, 1), .unprimable: (0, 1),
 ]
 
-func levelNumber(_ level: ObligationLevel) -> Int {
-  switch level {
-  case .constant: return 0
-  case .state: return 1
-  case .action: return 2
-  case .temporal: return 3
-  case .unknown: return 0
-  }
-}
+let levelNumbers: [ProofLevel: Int] = [
+  .constant: 0, .state: 1, .action: 2, .temporal: 3, .unknown: 0,
+]
 
-private final class LevelParamSet {
-  var names: Set<String> = []
-  func add(_ name: String) { names.insert(name) }
-}
-
-var levelScanFlags = 0
+nonisolated(unsafe) var levelScanFlags = 0
 
 func resetLevelScanFlags() {
   levelScanFlags = 0
 }
 
-let LEVEL_STATIC_ZERO = STATIC_INFOS[0][0]
+private func getHypLevel(_ scope: ProofScope) throws -> LevelInfo {
+  if let existing = scope.hypLevel { return existing }
+  let hyp = scope.hyp
+  let info: LevelInfo
+  switch hyp.core {
+  case .flex:
+    info = getInfo(1)
+  case .fresh(let fresh):
+    info = getInfo(levelNumbers[fresh.level, default: 0], fresh.shape)
+  case .defn(let defn):
+    let definition = defn.definition
+    if case .recursive(_, let shape) = definition.core {
+      info = getInfo(levelNumbers[.constant, default: 0], shape)
+    } else {
+      switch definition.core {
+      case .operator(_, let body, _), .bpragma(_, let body, _):
+        info = try getLevelInfo(scope.rest, body)
+      default:
+        throw TlapmBugError()
+      }
+    }
+  case .fact(let fact):
+    info = getInfo(try getLevelOnly(scope.rest, fact.expression, nil))
+  }
+  scope.hypLevel = info
+  return info
+}
 
-let LEVEL_FLAG_SUB = 1
-let LEVEL_FLAG_UNCHANGED = 2
-let LEVEL_FLAG_COMMUTE = 4
-let LEVEL_FLAG_BINDER = 8
-let LEVEL_FLAG_COALESCE = 16
-let LEVEL_FLAG_LET_OR_SEQ = 32
-let LEVEL_FLAG_EXCEPT = 64
-let LEVEL_FLAG_LET = 128
+nonisolated(unsafe) let levelStaticZero = staticInfos[0][0]
 
-private let ANON_FRESH_BY_LEVEL: [Hyp] = [
+let levelFlagSub = 1
+let levelFlagUnchanged = 2
+let levelFlagCommute = 4
+let levelFlagBinder = 8
+let levelFlagCoalesce = 16
+let levelFlagLetOrSeq = 32
+let levelFlagExcept = 64
+let levelFlagLet = 128
+
+nonisolated(unsafe) private let anonFreshByLevel: [Hyp] = [
   getFresh("", .constant),
   getFresh("", .state),
   getFresh("", .action),
   getFresh("", .temporal),
 ]
 
-private var localLevelStack: [Int] = []
+nonisolated(unsafe) private var localLevelStack: [Int] = []
 
-private func flushLocalLevels(_ scope: ObligationScope?, _ baseDepth: Int) -> ObligationScope? {
+private func flushLocalLevels(_ scope: ProofScope?, _ baseDepth: Int) -> ProofScope? {
   var current = scope
   if baseDepth < localLevelStack.count {
     for index in baseDepth..<localLevelStack.count {
-      current = adjoin(current, ANON_FRESH_BY_LEVEL[localLevelStack[index]])
+      current = adjoin(current, anonFreshByLevel[localLevelStack[index]])
     }
   }
   return current
 }
 
-private func getHypLevel(_ scope: ObligationScope) throws -> LevelInfo {
-  if let existing = scope.hypLevel { return existing }
-  let hyp = scope.hyp
-  let info: LevelInfo
-  switch hyp.kind {
-  case .flex:
-    info = getInfo(1)
-  case .fresh(_, let shape, let level, _, _):
-    info = getInfo(levelNumber(level), shape)
-  case .defn(let definition, _, _, _, _):
-    if case .recursive(_, let shape) = definition.kind {
-      info = getInfo(levelNumber(.constant), shape)
-    } else {
-      guard let body = definition.body else { throw TlapmBugError() }
-      info = try getLevelInfo(scope.rest, body)
-    }
-  case .fact(let expression, _, _, _):
-    info = getInfo(try getLevelOnly(scope.rest, expression, nil))
-  }
-  scope.hypLevel = info
-  return info
-}
-
 private func getLevelOnly(
-  _ scope: ObligationScope?, _ expression: Expr, _ paramsOut: LevelParamSet?,
+  _ scope: ProofScope?, _ expression: Expr, _ paramsOut: OrderedSet<String>?,
   _ localBase: Int? = nil
 ) throws -> Int {
   let base = localBase ?? localLevelStack.count
-  switch expression.kind {
+  switch expression.core {
   case .ix(let index):
     let localCount = localLevelStack.count - base
     if index <= localCount {
-      return localLevelStack[localLevelStack.count - index]
+      let slot = localLevelStack.count - index
+      guard localLevelStack.indices.contains(slot) else { throw TlapmBugError() }
+      return localLevelStack[slot]
     }
     guard let hypScope = getScopeAt(scope, index - 1 - localCount) else {
       throw TlapmBugError()
     }
-    if let paramsOut, case .fresh(let name, _, _, _, _) = hypScope.hyp.kind {
-      paramsOut.add(name)
+    if let paramsOut, case .fresh(let fresh) = hypScope.hyp.core {
+      paramsOut.add(fresh.name)
     }
     let info = try getHypLevel(hypScope)
     if let paramsOut {
@@ -139,12 +138,12 @@ private func getLevelOnly(
     }
     return info.level
   case .internal(let builtin):
-    guard let entry = BUILTIN_LEVELS[builtin] else { throw TlapmBugError() }
+    guard let entry = builtinLevels[builtin] else { throw TlapmBugError() }
     return entry.0
   case .opaque, .string, .num:
     return 0
   case .lambda:
-    levelScanFlags |= LEVEL_FLAG_BINDER
+    levelScanFlags |= levelFlagBinder
     let fullScope = localLevelStack.count > base ? flushLocalLevels(scope, base) : scope
     let info = try getLevelInfo(fullScope, expression)
     if let paramsOut {
@@ -155,43 +154,40 @@ private func getLevelOnly(
     return try getLevelOnlyApply(
       scope, expression, operatorExpr, args, paramsOut, base)
   case .sequent(let sequent):
-    levelScanFlags |= LEVEL_FLAG_BINDER | LEVEL_FLAG_LET_OR_SEQ
+    levelScanFlags |= levelFlagBinder | levelFlagLetOrSeq
     let fullScope = localLevelStack.count > base ? flushLocalLevels(scope, base) : scope
     let context = try getContextLevel(fullScope, sequent.context)
     let activeLevel = try getLevelOnly(context.scope, sequent.active, nil)
     return activeLevel > context.level ? activeLevel : context.level
   case .with(let inner, _), .dot(let inner, _), .parens(let inner, _):
     return try getLevelOnly(scope, inner, paramsOut, base)
-  case .letExpr(let definitions, let body):
+  case .letIn(let definitions, let body):
     levelScanFlags |=
-      LEVEL_FLAG_SUB | LEVEL_FLAG_UNCHANGED | LEVEL_FLAG_COMMUTE | LEVEL_FLAG_BINDER
-      | LEVEL_FLAG_COALESCE | LEVEL_FLAG_LET_OR_SEQ | LEVEL_FLAG_LET
+      levelFlagSub | levelFlagUnchanged | levelFlagCommute | levelFlagBinder
+      | levelFlagCoalesce | levelFlagLetOrSeq | levelFlagLet
     let fullScope = localLevelStack.count > base ? flushLocalLevels(scope, base) : scope
     return try getLevelOnly(
       adjoinAll(fullScope, definitions.map(getLocalDefn)), body, paramsOut)
-  case .ifExpr(let condition, let consequent, let alternative):
+  case .ifThenElse(let condition, let consequent, let alternative):
     let c = try getLevelOnly(scope, condition, paramsOut, base)
     let t = try getLevelOnly(scope, consequent, paramsOut, base)
     let e = try getLevelOnly(scope, alternative, paramsOut, base)
     return c > t ? (c > e ? c : e) : t > e ? t : e
-  case .list(let bullet, let items):
-    _ = bullet
+  case .list(_, let items):
     var level = 0
     for item in items {
       let itemLevel = try getLevelOnly(scope, item, paramsOut, base)
       if itemLevel > level { level = itemLevel }
     }
     return level
-  case .quant(let quantifier, let bounds, let body):
-    _ = quantifier
+  case .quant(_, let bounds, let body):
     return try getLevelOnlyBounds(scope, bounds, body, paramsOut, base)
   case .fcn(let bounds, let body):
     return try getLevelOnlyBounds(scope, bounds, body, paramsOut, base)
   case .setOf(let element, let bounds):
     return try getLevelOnlySetOf(scope, element, bounds, paramsOut, base)
-  case .tquant(let quantifier, let names, let body):
-    _ = quantifier
-    levelScanFlags |= LEVEL_FLAG_BINDER
+  case .tquant(_, let names, let body):
+    levelScanFlags |= levelFlagBinder
     let savedLen = localLevelStack.count
     defer { restoreLocalLevels(savedLen) }
     for _ in names { localLevelStack.append(1) }
@@ -241,7 +237,7 @@ private func getLevelOnly(
     }
     return level
   case .except(let function, let specs):
-    levelScanFlags |= LEVEL_FLAG_EXCEPT
+    levelScanFlags |= levelFlagExcept
     var level = try getLevelOnly(scope, function, paramsOut, base)
     for spec in specs {
       for point in spec.trail {
@@ -254,24 +250,21 @@ private func getLevelOnly(
       if vl > level { level = vl }
     }
     return level
-  case .sub(let modal, let action, let subscriptExpr):
-    _ = modal
-    levelScanFlags |= LEVEL_FLAG_SUB | LEVEL_FLAG_COALESCE
+  case .sub(_, let action, let subscriptExpr):
+    levelScanFlags |= levelFlagSub | levelFlagCoalesce
     _ = try getLevelOnly(scope, action, paramsOut, base)
     _ = try getLevelOnly(scope, subscriptExpr, paramsOut, base)
     return 2
-  case .tsub(let modal, let action, let subscriptExpr):
-    _ = modal
-    levelScanFlags |= LEVEL_FLAG_SUB | LEVEL_FLAG_COALESCE
+  case .tsub(_, let action, let subscriptExpr):
+    levelScanFlags |= levelFlagSub | levelFlagCoalesce
     _ = try getLevelOnly(scope, action, nil, base)
     _ = try getLevelOnly(scope, subscriptExpr, nil, base)
     return 3
-  case .fair(let fairness, let subscriptExpr, let action):
-    _ = fairness
+  case .fair(_, let subscriptExpr, let action):
     _ = try getLevelOnly(scope, action, nil, base)
     _ = try getLevelOnly(scope, subscriptExpr, nil, base)
     return 3
-  case .caseExpr(let arms, let other):
+  case .caseOf(let arms, let other):
     var level = 0
     for arm in arms {
       let cl = try getLevelOnly(scope, arm.condition, paramsOut, base)
@@ -296,10 +289,10 @@ private func restoreLocalLevels(_ target: Int) {
 }
 
 private func getLevelOnlyBounds(
-  _ scope: ObligationScope?, _ bounds: [ObligationBound], _ body: Expr,
-  _ paramsOut: LevelParamSet?, _ base: Int
+  _ scope: ProofScope?, _ bounds: [ProofBound], _ body: Expr,
+  _ paramsOut: OrderedSet<String>?, _ base: Int
 ) throws -> Int {
-  levelScanFlags |= LEVEL_FLAG_BINDER
+  levelScanFlags |= levelFlagBinder
   var level = 0
   if paramsOut == nil {
     let savedLen = localLevelStack.count
@@ -310,7 +303,7 @@ private func getLevelOnlyBounds(
         if d > level { level = d }
       }
     }
-    for bound in bounds { localLevelStack.append(levelNumber(bound.level)) }
+    for bound in bounds { localLevelStack.append(levelNumbers[bound.level, default: 0]) }
     let b = try getLevelOnly(scope, body, nil, base)
     return b > level ? b : level
   }
@@ -327,10 +320,10 @@ private func getLevelOnlyBounds(
 }
 
 private func getLevelOnlySetOf(
-  _ scope: ObligationScope?, _ element: Expr, _ bounds: [ObligationBound],
-  _ paramsOut: LevelParamSet?, _ base: Int
+  _ scope: ProofScope?, _ element: Expr, _ bounds: [ProofBound],
+  _ paramsOut: OrderedSet<String>?, _ base: Int
 ) throws -> Int {
-  levelScanFlags |= LEVEL_FLAG_BINDER
+  levelScanFlags |= levelFlagBinder
   var level = 0
   if paramsOut == nil {
     let savedLen = localLevelStack.count
@@ -341,7 +334,7 @@ private func getLevelOnlySetOf(
         if d > level { level = d }
       }
     }
-    for bound in bounds { localLevelStack.append(levelNumber(bound.level)) }
+    for bound in bounds { localLevelStack.append(levelNumbers[bound.level, default: 0]) }
     let e = try getLevelOnly(scope, element, nil, base)
     return e > level ? e : level
   }
@@ -358,10 +351,10 @@ private func getLevelOnlySetOf(
 }
 
 private func getLevelOnlyBounded(
-  _ scope: ObligationScope?, _ name: String, _ domain: Expr?, _ body: Expr,
-  _ paramsOut: LevelParamSet?, _ base: Int
+  _ scope: ProofScope?, _ name: String, _ domain: Expr?, _ body: Expr,
+  _ paramsOut: OrderedSet<String>?, _ base: Int
 ) throws -> Int {
-  levelScanFlags |= LEVEL_FLAG_BINDER
+  levelScanFlags |= levelFlagBinder
   let d: Int
   if let domain {
     d = try getLevelOnly(scope, domain, paramsOut, base)
@@ -387,18 +380,17 @@ private func getLevelOnlyBounded(
 }
 
 private func getLevelOnlyApply(
-  _ scope: ObligationScope?, _ expression: Expr, _ operatorExpr: Expr, _ args: [Expr],
-  _ paramsOut: LevelParamSet?, _ base: Int
+  _ scope: ProofScope?, _ expression: Expr, _ operatorExpr: Expr, _ args: [Expr],
+  _ paramsOut: OrderedSet<String>?, _ base: Int
 ) throws -> Int {
   if isBuiltinApply(operatorExpr, .prime),
-    case .apply(_, let primeArgs) = operatorExpr.kind, primeArgs.count == 1
+    case .apply(_, let primeArgs) = operatorExpr.core, primeArgs.count == 1
   {
-    levelScanFlags |= LEVEL_FLAG_COMMUTE | LEVEL_FLAG_COALESCE
-    let rewritten = Expr(
-      .apply(primeArgs[0], args), location: expression.location, isAtomic: expression.isAtomic)
+    levelScanFlags |= levelFlagCommute | levelFlagCoalesce
+    let rewritten = expression.with(.apply(operator: primeArgs[0], args: args))
     return try getLevelOnly(scope, rewritten, paramsOut, base)
   }
-  if case .opaque = operatorExpr.kind {
+  if case .opaque = operatorExpr.core {
     var level = 0
     for argument in args {
       let argLevel = try getLevelOnly(scope, argument, paramsOut, base)
@@ -406,46 +398,47 @@ private func getLevelOnlyApply(
     }
     return level
   }
-  if case .internal(let builtin) = operatorExpr.kind {
+  if case .internal(let builtin) = operatorExpr.core {
     if args.count == 1 {
       let argument = args[0]
       if builtin == .prime || builtin == .strongPrime {
         levelScanFlags |=
-          builtin == .prime ? LEVEL_FLAG_COMMUTE | LEVEL_FLAG_COALESCE : LEVEL_FLAG_COALESCE
+          builtin == .prime ? levelFlagCommute | levelFlagCoalesce : levelFlagCoalesce
         if try getLevelOnly(scope, argument, nil, base) > 1 { throw TlapmBugError() }
         return 2
       }
       if builtin == .enabled {
-        levelScanFlags |= LEVEL_FLAG_COALESCE
+        levelScanFlags |= levelFlagCoalesce
+        // Deviation from tlapm: SANY gives ENABLED's argument weight zero, even through user-defined operators.
         if try getLevelOnly(scope, argument, nil, base) > 2 { throw TlapmBugError() }
         return 1
       }
       if builtin == .unchanged {
-        levelScanFlags |= LEVEL_FLAG_UNCHANGED | LEVEL_FLAG_COALESCE
+        levelScanFlags |= levelFlagUnchanged | levelFlagCoalesce
         if try getLevelOnly(scope, argument, paramsOut, base) > 1 { throw TlapmBugError() }
         return 2
       }
       if builtin == .boxTrue || builtin == .diamond {
-        levelScanFlags |= LEVEL_FLAG_COMMUTE | LEVEL_FLAG_COALESCE
+        levelScanFlags |= levelFlagCommute | levelFlagCoalesce
       } else if builtin == .boxFalse {
-        levelScanFlags |= LEVEL_FLAG_COALESCE
+        levelScanFlags |= levelFlagCoalesce
       }
     }
     if builtin == .cdot {
-      levelScanFlags |= LEVEL_FLAG_COALESCE
+      levelScanFlags |= levelFlagCoalesce
       for argument in args {
         _ = try getLevelOnly(scope, argument, nil, base)
       }
       return 2
     }
     if builtin == .leadsto {
-      levelScanFlags |= LEVEL_FLAG_COALESCE
+      levelScanFlags |= levelFlagCoalesce
       for argument in args {
         _ = try getLevelOnly(scope, argument, nil, base)
       }
       return 3
     }
-    guard let entry = BUILTIN_LEVELS[builtin] else { throw TlapmBugError() }
+    guard let entry = builtinLevels[builtin] else { throw TlapmBugError() }
     if entry.1 != args.count {
       throw TlaProofError(
         "Invalid number of arguments", failure: "Expr.Levels: ARITY",
@@ -458,28 +451,30 @@ private func getLevelOnlyApply(
     }
     return level
   }
-  var opInfo: LevelInfo
-  if case .ix(let operatorIndex) = operatorExpr.kind {
+  let opInfo: LevelInfo
+  if case .ix(let operatorIndex) = operatorExpr.core {
     let localCount = localLevelStack.count - base
     if operatorIndex <= localCount {
-      let lv = localLevelStack[localLevelStack.count - operatorIndex]
-      if lv != 0 { levelScanFlags |= LEVEL_FLAG_COALESCE }
+      let slot = localLevelStack.count - operatorIndex
+      guard localLevelStack.indices.contains(slot) else { throw TlapmBugError() }
+      let lv = localLevelStack[slot]
+      if lv != 0 { levelScanFlags |= levelFlagCoalesce }
       opInfo = getInfo(lv, 0)
     } else {
       guard let hypScope = getScopeAt(scope, operatorIndex - 1 - localCount) else {
         throw TlapmBugError()
       }
       let hyp = hypScope.hyp
-      switch hyp.kind {
+      switch hyp.core {
       case .flex:
         break
-      case .fresh(_, _, let level, _, _):
-        if level != .constant { levelScanFlags |= LEVEL_FLAG_COALESCE }
+      case .fresh(let fresh):
+        if fresh.level != .constant { levelScanFlags |= levelFlagCoalesce }
       default:
-        levelScanFlags |= LEVEL_FLAG_COALESCE
+        levelScanFlags |= levelFlagCoalesce
       }
-      if let paramsOut, case .fresh(let name, _, _, _, _) = hyp.kind {
-        paramsOut.add(name)
+      if let paramsOut, case .fresh(let fresh) = hyp.core {
+        paramsOut.add(fresh.name)
       }
       opInfo = try getHypLevel(hypScope)
     }
@@ -504,96 +499,59 @@ private func getLevelOnlyApply(
   return level
 }
 
-func checkHypLevel(_ scope: ObligationScope) throws -> Int {
+func checkHypLevel(_ scope: ProofScope) throws -> Int {
   try getHypLevel(scope).level
 }
 
-func getExprLevel(_ scope: ObligationScope?, _ expression: Expr) throws -> Int {
+func getExprLevel(_ scope: ProofScope?, _ expression: Expr) throws -> Int {
   try getLevelOnly(scope, expression, nil)
 }
 
-func getContextLevel(_ scope: ObligationScope?, _ hyps: [Hyp]) throws
-  -> (scope: ObligationScope?, level: Int)
+func getContextLevel(_ scope: ProofScope?, _ hyps: [Hyp]) throws
+  -> (scope: ProofScope?, level: Int)
 {
   var current = scope
   var maxLevel = 0
   for hyp in hyps {
-    if case .fresh(_, _, _, let domain, _) = hyp.kind, domain != nil {
+    if case .fresh(let fresh) = hyp.core, fresh.domain != nil {
       levelScanFlags |=
-        LEVEL_FLAG_SUB | LEVEL_FLAG_UNCHANGED | LEVEL_FLAG_COMMUTE | LEVEL_FLAG_COALESCE
+        levelFlagSub | levelFlagUnchanged | levelFlagCommute | levelFlagCoalesce
     }
-    current = adjoin(current, hyp)
-    guard let currentScope = current else { continue }
+    let currentScope = adjoin(current, hyp)
+    current = currentScope
     let level = try getHypLevel(currentScope).level
     if level > maxLevel { maxLevel = level }
   }
   return (current, maxLevel)
 }
 
-func getLevelInfo(_ scope: ObligationScope?, _ expression: Expr) throws -> LevelInfo {
-  if case .lambda(let params, let body) = expression.kind {
-    levelScanFlags |= LEVEL_FLAG_BINDER
-    let bodyParams = LevelParamSet()
+func getLevelInfo(_ scope: ProofScope?, _ expression: Expr) throws -> LevelInfo {
+  if case .lambda(let params, let body) = expression.core {
+    levelScanFlags |= levelFlagBinder
+    let bodyParams = OrderedSet<String>()
     let level = try getLevelOnly(
       adjoinAll(scope, params.map(getParamFresh)), body, bodyParams)
-    if bodyParams.names.isEmpty {
+    if bodyParams.size == 0 {
       return LevelInfo(
-        level: level, weights: Array(repeating: false, count: params.count), params: EMPTY_PARAMS)
+        level: level, weights: Array(repeating: false, count: params.count),
+        params: obligationEmptyParams)
     }
     var weights: [Bool] = []
-    var remaining = bodyParams.names
     for param in params {
-      weights.append(remaining.contains(param.name))
-      remaining.remove(param.name)
+      weights.append(bodyParams.has(param.name))
+      bodyParams.delete(param.name)
     }
     return LevelInfo(
-      level: level, weights: weights, params: remaining.isEmpty ? EMPTY_PARAMS : remaining)
+      level: level, weights: weights,
+      params: bodyParams.size == 0 ? obligationEmptyParams : Set(bodyParams))
   }
-  if case .ix(let index) = expression.kind {
+  if case .ix(let index) = expression.core {
     guard let hypScope = getScopeAt(scope, index - 1) else { throw TlapmBugError() }
     return try getHypLevel(hypScope)
   }
-  if case .internal(let builtin) = expression.kind {
-    guard let entry = BUILTIN_LEVELS[builtin] else { throw TlapmBugError() }
+  if case .internal(let builtin) = expression.core {
+    guard let entry = builtinLevels[builtin] else { throw TlapmBugError() }
     return getInfo(entry.0, entry.1)
   }
   return getInfo(try getLevelOnly(scope, expression, nil))
-}
-
-private func makeFlatScope(
-  _ hyps: [Hyp], _ infos: [LevelInfo], _ hypCount: Int
-) -> ObligationScope? {
-  var scope: ObligationScope?
-  for index in 0..<hypCount {
-    let node = adjoin(scope, hyps[index])
-    if index < infos.count { node.hypLevel = infos[index] }
-    scope = node
-  }
-  return scope
-}
-
-func getHypLevelInfoFlat(
-  _ hyps: [Hyp], _ infos: [LevelInfo], _ hypCount: Int, _ hyp: Hyp
-) throws -> LevelInfo {
-  let scope = makeFlatScope(hyps, infos, hypCount)
-  switch hyp.kind {
-  case .flex:
-    return STATIC_INFOS[1][0]
-  case .fresh(_, let shape, let level, _, _):
-    return getInfo(levelNumber(level), shape)
-  case .defn(let definition, _, _, _, _):
-    if case .recursive(_, let shape) = definition.kind {
-      return getInfo(levelNumber(.constant), shape)
-    }
-    guard let body = definition.body else { throw TlapmBugError() }
-    return try getLevelInfo(scope, body)
-  case .fact(let expression, _, _, _):
-    return getInfo(try getLevelOnly(scope, expression, nil))
-  }
-}
-
-func getExprLevelFlat(
-  _ hyps: [Hyp], _ infos: [LevelInfo], _ hypCount: Int, _ expression: Expr
-) throws -> Int {
-  try getLevelOnly(makeFlatScope(hyps, infos, hypCount), expression, nil)
 }

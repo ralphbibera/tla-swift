@@ -1,18 +1,18 @@
-import Foundation
+/// tla-ts src/prover/smt/data.ts
 
-private let SET_OF_IDV = SmtType.set(.idv)
+private let setOfIdv = Type.set(.idv)
 
-struct SmtSymbolSpec {
+struct SymbolSpec {
   var declaration: String?
   var deps: [String]
-  var axioms: [SmtAxiom]
+  var axioms: [Axiom]
 }
 
-struct SmtCollectState {
+final class CollectState {
   var encoding: SmtEncoding
   var isCompact: Bool
-  var recordFields: [String: SmtRecordFields]
-  var setTypes: [String: SmtType]
+  let recordFields: OrderedMap<String, RecordFields>
+  let setTypes: OrderedMap<String, Type>
   var strings: [String]
   var stringSymbols: [String]
   var integers: [String]
@@ -21,8 +21,25 @@ struct SmtCollectState {
   var isFunSet: Bool
   var isExcept: Bool
   var tuples: [Int]
-  var records: [SmtRecordFields]
-  var anonymous: [String: Int]
+  var records: [RecordFields]
+  let anonymous: OrderedMap<String, Int>
+
+  init(_ encoding: SmtEncoding, _ isCompact: Bool, _ encoder: SmtEncoder) {
+    self.encoding = encoding
+    self.isCompact = isCompact
+    recordFields = encoder.recordFields
+    setTypes = encoder.setTypes
+    strings = []
+    stringSymbols = []
+    integers = []
+    integerSymbols = []
+    isFunConstr = false
+    isFunSet = false
+    isExcept = false
+    tuples = []
+    records = []
+    anonymous = encoder.anonymous
+  }
 }
 
 private func getOmittedDeclaration(_ name: String) -> String {
@@ -33,30 +50,30 @@ private func getLiteralNames(_ count: Int) -> [String] {
   (0..<count).map { "IntLit_\($0 + 1)" }
 }
 
-private let SEQUENCE_DEPS = ["Mem", "Seq", "Len", "FunApp", "NatSet", "Cast_Int", "Proj_Int"]
-private let INT_EXP = tla("IntExp")
-private let SUB_SEQ_RANGE = "(\(SUB_SEQ) s (\(CAST_INT) x) (\(CAST_INT) y))"
+private let sequenceDeps = ["Mem", "Seq", "Len", "FunApp", "NatSet", "Cast_Int", "Proj_Int"]
+private let intExp = tla("IntExp")
+private let subSeqRange = "(\(subSeq) s (\(castInt) x) (\(castInt) y))"
 
-private func createSpec(_ declaration: String?, _ deps: [String], _ axioms: [SmtAxiom]) -> SmtSymbolSpec {
-  SmtSymbolSpec(declaration: declaration, deps: deps, axioms: axioms)
+private func createSpec(_ declaration: String?, _ deps: [String], _ axioms: [Axiom]) -> SymbolSpec {
+  SymbolSpec(declaration: declaration, deps: deps, axioms: axioms)
 }
 
 private func declareSpec(
-  _ name: String, _ arity: Int, _ deps: [String], _ axioms: [SmtAxiom], _ sort: String = "Idv"
-) -> SmtSymbolSpec {
+  _ name: String, _ arity: Int, _ deps: [String], _ axioms: [Axiom], _ sort: String = "Idv"
+) -> SymbolSpec {
   createSpec(declare(tla(name), arity, sort), deps, axioms)
 }
 
-private func getSetOperationDef(_ name: String, _ condition: String) -> SmtAxiom {
+private func getSetOperationDef(_ name: String, _ condition: String) -> Axiom {
   axiom(
     "\(name)Def", [],
-    "(forall ((a Idv) (b Idv) (x Idv)) (! (= (\(MEM) x (\(tla(name)) a b)) \(condition)) :pattern ((\(MEM) x (\(tla(name)) a b))) :pattern ((\(MEM) x a) (\(tla(name)) a b)) :pattern ((\(MEM) x b) (\(tla(name)) a b))))")
+    "(forall ((a Idv) (b Idv) (x Idv)) (! (= (\(mem) x (\(tla(name)) a b)) \(condition)) :pattern ((\(mem) x (\(tla(name)) a b))) :pattern ((\(mem) x a) (\(tla(name)) a b)) :pattern ((\(mem) x b) (\(tla(name)) a b))))"
+  )
 }
 
-@_optimize(none)
-private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
-  var specs: [String: SmtSymbolSpec] = [:]
-  func add(_ name: String, _ spec: SmtSymbolSpec) { specs[name] = spec }
+private func buildStaticSpecs() -> [String: SymbolSpec] {
+  var specs: [String: SymbolSpec] = [:]
+  func add(_ name: String, _ spec: SymbolSpec) { specs[name] = spec }
   add(
     "IntExp",
     declareSpec(
@@ -65,7 +82,8 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "IntExpTyping", [],
-          "(forall ((x Idv) (y Idv)) (! (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(INT_LTEQ) (\(CAST_INT) 0) y) (or (distinct x (\(CAST_INT) 0)) (\(INT_LTEQ) (\(CAST_INT) 1) y))) (\(MEM) (\(INT_EXP) x y) \(INT_SET))) :pattern ((\(INT_EXP) x y))))")
+          "(forall ((x Idv) (y Idv)) (! (=> (and (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(intLteq) (\(castInt) 0) y) (or (distinct x (\(castInt) 0)) (\(intLteq) (\(castInt) 1) y))) (\(mem) (\(intExp) x y) \(intSet))) :pattern ((\(intExp) x y))))"
+        )
       ]))
   add("Choose", createSpec(getOmittedDeclaration("Choose"), [], [axiom("ChooseDef", [], nil)]))
   add(
@@ -75,10 +93,12 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "SubsetEqIntro", [],
-          "(forall ((x Idv) (y Idv)) (! (=> (forall ((z Idv)) (=> (\(MEM) z x) (\(MEM) z y))) (\(SUBSET_EQ) x y)) :pattern ((\(SUBSET_EQ) x y))))"),
+          "(forall ((x Idv) (y Idv)) (! (=> (forall ((z Idv)) (=> (\(mem) z x) (\(mem) z y))) (\(subsetEq) x y)) :pattern ((\(subsetEq) x y))))"
+        ),
         axiom(
           "SubsetEqElim", [],
-          "(forall ((x Idv) (y Idv) (z Idv)) (! (=> (and (\(SUBSET_EQ) x y) (\(MEM) z x)) (\(MEM) z y)) :pattern ((\(SUBSET_EQ) x y) (\(MEM) z x))))"),
+          "(forall ((x Idv) (y Idv) (z Idv)) (! (=> (and (\(subsetEq) x y) (\(mem) z x)) (\(mem) z y)) :pattern ((\(subsetEq) x y) (\(mem) z x))))"
+        ),
       ], "Bool"))
   add(
     "Union",
@@ -87,10 +107,12 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "UnionIntro", [],
-          "(forall ((a Idv) (x Idv) (y Idv)) (! (=> (and (\(MEM) y a) (\(MEM) x y)) (\(MEM) x (\(UNION) a))) :pattern ((\(MEM) y a) (\(MEM) x (\(UNION) a))) :pattern ((\(MEM) x y) (\(MEM) x (\(UNION) a))) :pattern ((\(MEM) y a) (\(MEM) x y) (\(UNION) a))))"),
+          "(forall ((a Idv) (x Idv) (y Idv)) (! (=> (and (\(mem) y a) (\(mem) x y)) (\(mem) x (\(union) a))) :pattern ((\(mem) y a) (\(mem) x (\(union) a))) :pattern ((\(mem) x y) (\(mem) x (\(union) a))) :pattern ((\(mem) y a) (\(mem) x y) (\(union) a))))"
+        ),
         axiom(
           "UnionElim", [],
-          "(forall ((a Idv) (x Idv)) (! (=> (\(MEM) x (\(UNION) a)) (exists ((y Idv)) (and (\(MEM) y a) (\(MEM) x y)))) :pattern ((\(MEM) x (\(UNION) a)))))"),
+          "(forall ((a Idv) (x Idv)) (! (=> (\(mem) x (\(union) a)) (exists ((y Idv)) (and (\(mem) y a) (\(mem) x y)))) :pattern ((\(mem) x (\(union) a)))))"
+        ),
       ]))
   add(
     "Subset",
@@ -99,14 +121,17 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "SubsetDefAlt", [],
-          "(forall ((a Idv) (x Idv)) (! (= (\(MEM) x (\(SUBSET) a)) (\(SUBSET_EQ) x a)) :pattern ((\(MEM) x (\(SUBSET) a))) :pattern ((\(SUBSET_EQ) x a) (\(SUBSET) a))))")
+          "(forall ((a Idv) (x Idv)) (! (= (\(mem) x (\(subset) a)) (\(subsetEq) x a)) :pattern ((\(mem) x (\(subset) a))) :pattern ((\(subsetEq) x a) (\(subset) a))))"
+        )
       ]))
-  add("Cup", declareSpec("Cup", 2, ["Mem"], [getSetOperationDef("Cup", "(or (\(MEM) x a) (\(MEM) x b))")]))
+  add(
+    "Cup",
+    declareSpec("Cup", 2, ["Mem"], [getSetOperationDef("Cup", "(or (\(mem) x a) (\(mem) x b))")]))
   add(
     "SetMinus",
     declareSpec(
       "SetMinus", 2, ["Mem"],
-      [getSetOperationDef("SetMinus", "(and (\(MEM) x a) (not (\(MEM) x b)))")]))
+      [getSetOperationDef("SetMinus", "(and (\(mem) x a) (not (\(mem) x b)))")]))
   add(
     "NatSet",
     declareSpec(
@@ -114,7 +139,8 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "NatSetDef", [],
-          "(forall ((x Idv)) (! (= (\(MEM) x \(NAT_SET)) (and (\(MEM) x \(INT_SET)) (\(INT_LTEQ) (\(CAST_INT) 0) x))) :pattern ((\(MEM) x \(NAT_SET)))))")
+          "(forall ((x Idv)) (! (= (\(mem) x \(natSet)) (and (\(mem) x \(intSet)) (\(intLteq) (\(castInt) 0) x))) :pattern ((\(mem) x \(natSet)))))"
+        )
       ]))
   add(
     "IntRange",
@@ -123,7 +149,8 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "IntRangeDef", [],
-          "(forall ((a Idv) (b Idv) (x Idv)) (! (= (\(MEM) x (\(INT_RANGE) a b)) (and (\(MEM) x \(INT_SET)) (\(INT_LTEQ) a x) (\(INT_LTEQ) x b))) :pattern ((\(MEM) x (\(INT_RANGE) a b)))))")
+          "(forall ((a Idv) (b Idv) (x Idv)) (! (= (\(mem) x (\(intRange) a b)) (and (\(mem) x \(intSet)) (\(intLteq) a x) (\(intLteq) x b))) :pattern ((\(mem) x (\(intRange) a b)))))"
+        )
       ]))
   add(
     "FunIsafcn",
@@ -132,26 +159,32 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "FunExt", [],
-          "(forall ((f Idv) (g Idv)) (! (=> (and (\(FUN_ISAFCN) f) (\(FUN_ISAFCN) g) (= (\(FUN_DOM) f) (\(FUN_DOM) g)) (forall ((x Idv)) (=> (\(MEM) x (\(FUN_DOM) f)) (= (\(FUN_APP) f x) (\(FUN_APP) g x))))) (= f g)) :pattern ((\(FUN_ISAFCN) f) (\(FUN_ISAFCN) g))))")
+          "(forall ((f Idv) (g Idv)) (! (=> (and (\(funIsafcn) f) (\(funIsafcn) g) (= (\(funDom) f) (\(funDom) g)) (forall ((x Idv)) (=> (\(mem) x (\(funDom) f)) (= (\(funApp) f x) (\(funApp) g x))))) (= f g)) :pattern ((\(funIsafcn) f) (\(funIsafcn) g))))"
+        )
       ], "Bool"))
   add("FunDom", declareSpec("FunDom", 1, ["FunFcn"], [axiom("FunDomDef", [], nil)]))
   add("FunApp", declareSpec("FunApp", 2, ["Mem", "FunFcn"], [axiom("FunAppDef", [], nil)]))
+  // tlapm labels SeqSetElim1 and SeqSetElim2 SetSetElim1 and SetSetElim2.
   add(
     "Seq",
     declareSpec(
       "Seq", 1,
-      ["Mem", "Len", "FunIsafcn", "FunDom", "FunApp", "IntSet", "NatSet", "IntRange", "Cast_Int", "Proj_Int"],
+      [
+        "Mem", "Len", "FunIsafcn", "FunDom", "FunApp", "IntSet", "NatSet", "IntRange", "Cast_Int",
+        "Proj_Int",
+      ],
       [
         axiom(
           "SeqSetIntro", [],
-          "(forall ((a Idv) (s Idv)) (! (=> (and (\(FUN_ISAFCN) s) (>= (\(PROJ_INT) (\(LEN) s)) 0) (forall ((i Idv)) (= (\(MEM) i (\(FUN_DOM) s)) (and (\(MEM) i \(INT_SET)) (<= 1 (\(PROJ_INT) i)) (<= (\(PROJ_INT) i) (\(PROJ_INT) (\(LEN) s)))))) (forall ((i Int)) (=> (and (<= 1 i) (<= i (\(PROJ_INT) (\(LEN) s)))) (\(MEM) (\(FUN_APP) s (\(CAST_INT) i)) a)))) (\(MEM) s (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)))))"),
+          "(forall ((a Idv) (s Idv)) (! (=> (and (\(funIsafcn) s) (>= (\(projInt) (\(len) s)) 0) (forall ((i Idv)) (= (\(mem) i (\(funDom) s)) (and (\(mem) i \(intSet)) (<= 1 (\(projInt) i)) (<= (\(projInt) i) (\(projInt) (\(len) s)))))) (forall ((i Int)) (=> (and (<= 1 i) (<= i (\(projInt) (\(len) s)))) (\(mem) (\(funApp) s (\(castInt) i)) a)))) (\(mem) s (\(seq) a))) :pattern ((\(mem) s (\(seq) a)))))"
+        ),
         axiom(
           "SeqSetElim1", [],
-          "(forall ((a Idv) (s Idv)) (! (=> (\(MEM) s (\(SEQ) a)) (and (\(FUN_ISAFCN) s) (\(MEM) (\(LEN) s) \(NAT_SET)) (= (\(FUN_DOM) s) (\(INT_RANGE) (\(CAST_INT) 1) (\(LEN) s))))) :pattern ((\(MEM) s (\(SEQ) a)))))",
+          "(forall ((a Idv) (s Idv)) (! (=> (\(mem) s (\(seq) a)) (and (\(funIsafcn) s) (\(mem) (\(len) s) \(natSet)) (= (\(funDom) s) (\(intRange) (\(castInt) 1) (\(len) s))))) :pattern ((\(mem) s (\(seq) a)))))",
           "SetSetElim1"),
         axiom(
           "SeqSetElim2", [],
-          "(forall ((a Idv) (s Idv) (i Int)) (! (=> (and (\(MEM) s (\(SEQ) a)) (<= 1 i) (<= i (\(PROJ_INT) (\(LEN) s)))) (\(MEM) (\(FUN_APP) s (\(CAST_INT) i)) a)) :pattern ((\(MEM) s (\(SEQ) a)) (\(FUN_APP) s (\(CAST_INT) i)))))",
+          "(forall ((a Idv) (s Idv) (i Int)) (! (=> (and (\(mem) s (\(seq) a)) (<= 1 i) (<= i (\(projInt) (\(len) s)))) (\(mem) (\(funApp) s (\(castInt) i)) a)) :pattern ((\(mem) s (\(seq) a)) (\(funApp) s (\(castInt) i)))))",
           "SetSetElim2"),
       ]))
   add(
@@ -161,44 +194,53 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "SeqLenDef", [],
-          "(forall ((s Idv) (z Int)) (=> (and (>= z 0) (= (\(FUN_DOM) s) (\(INT_RANGE) (\(CAST_INT) 1) (\(CAST_INT) z)))) (= (\(LEN) s) (\(CAST_INT) z))))")
+          "(forall ((s Idv) (z Int)) (=> (and (>= z 0) (= (\(funDom) s) (\(intRange) (\(castInt) 1) (\(castInt) z)))) (= (\(len) s) (\(castInt) z))))"
+        )
       ]))
   add("BSeq", declareSpec("BSeq", 1, [], []))
   add(
     "Cat",
     declareSpec(
-      "Cat", 2, SEQUENCE_DEPS,
+      "Cat", 2, sequenceDeps,
       [
         axiom(
           "SeqCatTyping", [],
-          "(forall ((a Idv) (s Idv) (t Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (\(MEM) t (\(SEQ) a))) (\(MEM) (\(CAT) s t) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(CAT) s t)) :pattern ((\(MEM) t (\(SEQ) a)) (\(CAT) s t))))"),
+          "(forall ((a Idv) (s Idv) (t Idv)) (! (=> (and (\(mem) s (\(seq) a)) (\(mem) t (\(seq) a))) (\(mem) (\(cat) s t) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(cat) s t)) :pattern ((\(mem) t (\(seq) a)) (\(cat) s t))))"
+        ),
         axiom(
           "SeqCatLen", [],
-          "(forall ((s Idv) (t Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) (\(LEN) t) \(NAT_SET))) (= (\(LEN) (\(CAT) s t)) (\(CAST_INT) (+ (\(PROJ_INT) (\(LEN) s)) (\(PROJ_INT) (\(LEN) t)))))) :pattern ((\(CAT) s t))))"),
+          "(forall ((s Idv) (t Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) (\(len) t) \(natSet))) (= (\(len) (\(cat) s t)) (\(castInt) (+ (\(projInt) (\(len) s)) (\(projInt) (\(len) t)))))) :pattern ((\(cat) s t))))"
+        ),
         axiom(
           "SeqCatApp1", [],
-          "(forall ((s Idv) (t Idv) (i Int)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) (\(LEN) t) \(NAT_SET)) (<= 1 i) (<= i (\(PROJ_INT) (\(LEN) s)))) (= (\(FUN_APP) (\(CAT) s t) (\(CAST_INT) i)) (\(FUN_APP) s (\(CAST_INT) i)))) :pattern ((\(FUN_APP) (\(CAT) s t) (\(CAST_INT) i))) :pattern ((\(CAT) s t) (\(FUN_APP) s (\(CAST_INT) i)))))"),
+          "(forall ((s Idv) (t Idv) (i Int)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) (\(len) t) \(natSet)) (<= 1 i) (<= i (\(projInt) (\(len) s)))) (= (\(funApp) (\(cat) s t) (\(castInt) i)) (\(funApp) s (\(castInt) i)))) :pattern ((\(funApp) (\(cat) s t) (\(castInt) i))) :pattern ((\(cat) s t) (\(funApp) s (\(castInt) i)))))"
+        ),
         axiom(
           "SeqCatApp2", [],
-          "(forall ((s Idv) (t Idv) (i Int)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) (\(LEN) t) \(NAT_SET)) (<= i (+ (\(PROJ_INT) (\(LEN) s)) (\(PROJ_INT) (\(LEN) t)))) (< (\(PROJ_INT) (\(LEN) s)) i)) (= (\(FUN_APP) (\(CAT) s t) (\(CAST_INT) i)) (\(FUN_APP) t (\(CAST_INT) (- i (\(PROJ_INT) (\(LEN) s))))))) :pattern ((\(FUN_APP) (\(CAT) s t) (\(CAST_INT) i)))))"),
+          "(forall ((s Idv) (t Idv) (i Int)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) (\(len) t) \(natSet)) (<= i (+ (\(projInt) (\(len) s)) (\(projInt) (\(len) t)))) (< (\(projInt) (\(len) s)) i)) (= (\(funApp) (\(cat) s t) (\(castInt) i)) (\(funApp) t (\(castInt) (- i (\(projInt) (\(len) s))))))) :pattern ((\(funApp) (\(cat) s t) (\(castInt) i)))))"
+        ),
       ]))
   add(
     "Append",
     declareSpec(
-      "Append", 2, SEQUENCE_DEPS,
+      "Append", 2, sequenceDeps,
       [
         axiom(
           "SeqAppendTyping", [],
-          "(forall ((a Idv) (s Idv) (x Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (\(MEM) x a)) (\(MEM) (\(APPEND) s x) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(APPEND) s x))))"),
+          "(forall ((a Idv) (s Idv) (x Idv)) (! (=> (and (\(mem) s (\(seq) a)) (\(mem) x a)) (\(mem) (\(append) s x) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(append) s x))))"
+        ),
         axiom(
           "SeqAppendLen", [],
-          "(forall ((s Idv) (x Idv)) (! (=> (\(MEM) (\(LEN) s) \(NAT_SET)) (= (\(LEN) (\(APPEND) s x)) (\(CAST_INT) (+ (\(PROJ_INT) (\(LEN) s)) 1)))) :pattern ((\(APPEND) s x))))"),
+          "(forall ((s Idv) (x Idv)) (! (=> (\(mem) (\(len) s) \(natSet)) (= (\(len) (\(append) s x)) (\(castInt) (+ (\(projInt) (\(len) s)) 1)))) :pattern ((\(append) s x))))"
+        ),
         axiom(
           "SeqAppendApp1", [],
-          "(forall ((s Idv) (x Idv) (i Int)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (<= 1 i) (<= i (\(PROJ_INT) (\(LEN) s)))) (= (\(FUN_APP) (\(APPEND) s x) (\(CAST_INT) i)) (\(FUN_APP) s (\(CAST_INT) i)))) :pattern ((\(FUN_APP) (\(APPEND) s x) (\(CAST_INT) i))) :pattern ((\(APPEND) s x) (\(FUN_APP) s (\(CAST_INT) i)))))"),
+          "(forall ((s Idv) (x Idv) (i Int)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (<= 1 i) (<= i (\(projInt) (\(len) s)))) (= (\(funApp) (\(append) s x) (\(castInt) i)) (\(funApp) s (\(castInt) i)))) :pattern ((\(funApp) (\(append) s x) (\(castInt) i))) :pattern ((\(append) s x) (\(funApp) s (\(castInt) i)))))"
+        ),
         axiom(
           "SeqAppendApp2", [],
-          "(forall ((s Idv) (x Idv)) (! (=> (\(MEM) (\(LEN) s) \(NAT_SET)) (= (\(FUN_APP) (\(APPEND) s x) (\(CAST_INT) (+ (\(PROJ_INT) (\(LEN) s)) 1))) x)) :pattern ((\(APPEND) s x))))"),
+          "(forall ((s Idv) (x Idv)) (! (=> (\(mem) (\(len) s) \(natSet)) (= (\(funApp) (\(append) s x) (\(castInt) (+ (\(projInt) (\(len) s)) 1))) x)) :pattern ((\(append) s x))))"
+        ),
       ]))
   add(
     "Head",
@@ -207,22 +249,26 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "SeqHeadDef", [],
-          "(forall ((s Idv)) (! (= (\(HEAD) s) (\(FUN_APP) s (\(CAST_INT) 1))) :pattern ((\(HEAD) s))))")
+          "(forall ((s Idv)) (! (= (\(head) s) (\(funApp) s (\(castInt) 1))) :pattern ((\(head) s))))"
+        )
       ]))
   add(
     "Tail",
     declareSpec(
-      "Tail", 1, SEQUENCE_DEPS,
+      "Tail", 1, sequenceDeps,
       [
         axiom(
           "SeqTailTyping", [],
-          "(forall ((a Idv) (s Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (distinct (\(PROJ_INT) (\(LEN) s)) 0)) (\(MEM) (\(TAIL) s) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(TAIL) s))))"),
+          "(forall ((a Idv) (s Idv)) (! (=> (and (\(mem) s (\(seq) a)) (distinct (\(projInt) (\(len) s)) 0)) (\(mem) (\(tail) s) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(tail) s))))"
+        ),
         axiom(
           "SeqTailLen", [],
-          "(forall ((s Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (distinct (\(PROJ_INT) (\(LEN) s)) 0)) (= (\(LEN) (\(TAIL) s)) (\(CAST_INT) (- (\(PROJ_INT) (\(LEN) s)) 1)))) :pattern ((\(TAIL) s))))"),
+          "(forall ((s Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (distinct (\(projInt) (\(len) s)) 0)) (= (\(len) (\(tail) s)) (\(castInt) (- (\(projInt) (\(len) s)) 1)))) :pattern ((\(tail) s))))"
+        ),
         axiom(
           "SeqTailApp", [],
-          "(forall ((s Idv) (i Int)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (distinct (\(PROJ_INT) (\(LEN) s)) 0) (<= 1 i) (<= i (- (\(PROJ_INT) (\(LEN) s)) 1))) (= (\(FUN_APP) (\(TAIL) s) (\(CAST_INT) i)) (\(FUN_APP) s (\(CAST_INT) (+ i 1))))) :pattern ((\(FUN_APP) (\(TAIL) s) (\(CAST_INT) i)))))"),
+          "(forall ((s Idv) (i Int)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (distinct (\(projInt) (\(len) s)) 0) (<= 1 i) (<= i (- (\(projInt) (\(len) s)) 1))) (= (\(funApp) (\(tail) s) (\(castInt) i)) (\(funApp) s (\(castInt) (+ i 1))))) :pattern ((\(funApp) (\(tail) s) (\(castInt) i)))))"
+        ),
       ]))
   add(
     "SubSeq",
@@ -231,13 +277,16 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "SeqSubseqTyping", [],
-          "(forall ((a Idv) (s Idv) (x Int) (y Int)) (! (=> (or (< y x) (and (\(MEM) s (\(SEQ) a)) (<= 1 x) (<= y (\(PROJ_INT) (\(LEN) s))))) (\(MEM) \(SUB_SEQ_RANGE) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) \(SUB_SEQ_RANGE))))"),
+          "(forall ((a Idv) (s Idv) (x Int) (y Int)) (! (=> (or (< y x) (and (\(mem) s (\(seq) a)) (<= 1 x) (<= y (\(projInt) (\(len) s))))) (\(mem) \(subSeqRange) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) \(subSeqRange))))"
+        ),
         axiom(
           "SeqSubseqLen", [],
-          "(forall ((s Idv) (x Int) (y Int)) (! (and (=> (<= x (+ y 1)) (= (\(LEN) \(SUB_SEQ_RANGE)) (\(CAST_INT) (- (+ y 1) x)))) (=> (> x (+ y 1)) (= (\(LEN) \(SUB_SEQ_RANGE)) (\(CAST_INT) 0)))) :pattern (\(SUB_SEQ_RANGE))))"),
+          "(forall ((s Idv) (x Int) (y Int)) (! (and (=> (<= x (+ y 1)) (= (\(len) \(subSeqRange)) (\(castInt) (- (+ y 1) x)))) (=> (> x (+ y 1)) (= (\(len) \(subSeqRange)) (\(castInt) 0)))) :pattern (\(subSeqRange))))"
+        ),
         axiom(
           "SeqSubseqApp", [],
-          "(forall ((s Idv) (x Int) (y Int) (z Int)) (! (=> (and (<= 1 x) (<= 1 z) (<= z (- (+ y 1) x))) (= (\(FUN_APP) \(SUB_SEQ_RANGE) (\(CAST_INT) z)) (\(FUN_APP) s (\(CAST_INT) (- (+ z x) 1))))) :pattern ((\(FUN_APP) \(SUB_SEQ_RANGE) (\(CAST_INT) z)))))"),
+          "(forall ((s Idv) (x Int) (y Int) (z Int)) (! (=> (and (<= 1 x) (<= 1 z) (<= z (- (+ y 1) x))) (= (\(funApp) \(subSeqRange) (\(castInt) z)) (\(funApp) s (\(castInt) (- (+ z x) 1))))) :pattern ((\(funApp) \(subSeqRange) (\(castInt) z)))))"
+        ),
       ]))
   add(
     "Cast_Int",
@@ -246,13 +295,14 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "CastInjAlt", [.string("Int")],
-          "(forall ((x Int)) (! (= x (\(PROJ_INT) (\(CAST_INT) x))) :pattern ((\(CAST_INT) x))))"),
+          "(forall ((x Int)) (! (= x (\(projInt) (\(castInt) x))) :pattern ((\(castInt) x))))"),
         axiom(
           "TypeGuardIntro", [.string("Int")],
-          "(forall ((z Int)) (! (\(MEM) (\(CAST_INT) z) \(INT_SET)) :pattern ((\(CAST_INT) z))))"),
+          "(forall ((z Int)) (! (\(mem) (\(castInt) z) \(intSet)) :pattern ((\(castInt) z))))"),
         axiom(
           "TypeGuardElim", [.string("Int")],
-          "(forall ((x Idv)) (! (=> (\(MEM) x \(INT_SET)) (= x (\(CAST_INT) (\(PROJ_INT) x)))) :pattern ((\(MEM) x \(INT_SET)))))"),
+          "(forall ((x Idv)) (! (=> (\(mem) x \(intSet)) (= x (\(castInt) (\(projInt) x)))) :pattern ((\(mem) x \(intSet)))))"
+        ),
       ]))
   add(
     "Cast_Bool",
@@ -261,13 +311,14 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
       [
         axiom(
           "CastInjAlt", [.string("Bool")],
-          "(and (= (\(CAST_BOOL) true) \(TT_IDV)) (distinct (\(CAST_BOOL) false) \(TT_IDV)))"),
+          "(and (= (\(castBool) true) \(ttIdv)) (distinct (\(castBool) false) \(ttIdv)))"),
         axiom(
           "TypeGuardIntro", [.string("Bool")],
-          "(forall ((z Bool)) (! (\(MEM) (\(CAST_BOOL) z) \(BOOL_SET)) :pattern ((\(CAST_BOOL) z))))"),
+          "(forall ((z Bool)) (! (\(mem) (\(castBool) z) \(boolSet)) :pattern ((\(castBool) z))))"),
         axiom(
           "TypeGuardElim", [.string("Bool")],
-          "(forall ((x Idv)) (! (=> (\(MEM) x \(BOOL_SET)) (or (= x (\(CAST_BOOL) true)) (= x (\(CAST_BOOL) false)))) :pattern ((\(MEM) x \(BOOL_SET)))))"),
+          "(forall ((x Idv)) (! (=> (\(mem) x \(boolSet)) (or (= x (\(castBool) true)) (= x (\(castBool) false)))) :pattern ((\(mem) x \(boolSet)))))"
+        ),
       ]))
   add("Proj_Int", createSpec(declare(tla("Proj_Int"), 1, "Int"), [], []))
   add("SetExtTrigger", declareSpec("SetExtTrigger", 2, [], [], "Bool"))
@@ -287,20 +338,20 @@ private func buildStaticSpecs() -> [String: SmtSymbolSpec] {
   return specs
 }
 
-private let STATIC_SPECS = buildStaticSpecs()
+private let staticSpecs = buildStaticSpecs()
 
-private let TYPED_OPERATOR_SPECS: [String: SmtSymbolSpec] = {
-  var specs: [String: SmtSymbolSpec] = [:]
-  for (name, typed) in TYPED_OPERATORS {
+private let typedOperatorSpecs: [String: SymbolSpec] = {
+  var specs: [String: SymbolSpec] = [:]
+  for (name, typed) in typedOperators {
     specs[name] = declareSpec(
       name, typed.1, ["Cast_Int"], [getTyping(name)], name == "IntLteq" ? "Bool" : "Idv")
   }
   return specs
 }()
 
-private let TINT_LIT_SPEC = createSpec(nil, [], [])
+private let tintLitSpec = createSpec(nil, [], [])
 
-private let SELECT_SEQ_ARITH = createSpec(
+private let selectSeqArith = createSpec(
   getOmittedDeclaration("SelectSeq"),
   ["Mem", "Seq", "Len", "Append", "FunApp", "FunDom", "IntSet", "NatSet", "Tuple_0", "Proj_Int"],
   [
@@ -311,81 +362,90 @@ private let SELECT_SEQ_ARITH = createSpec(
     axiom("SeqSelectseqAppend", [], nil),
   ])
 
-private let SELECT_SEQ_NO_ARITH = createSpec(
+private let selectSeqNoArith = createSpec(
   getOmittedDeclaration("SelectSeq"),
   ["Mem", "Seq", "Len", "Append", "FunApp", "FunDom", "IntSet", "NatSet", "Tuple_0", "IntLteq"],
-  SELECT_SEQ_ARITH.axioms)
+  selectSeqArith.axioms)
 
-private let MEM_SPEC_EXT = declareSpec(
+private let memSpecExt = declareSpec(
   "Mem", 2, ["SetExtTrigger"],
   [
     axiom(
       "SetExt", [],
-      "(forall ((x Idv) (y Idv)) (! (=> (forall ((z Idv)) (= (\(MEM) z x) (\(MEM) z y))) (= x y)) :pattern ((\(SET_EXT_TRIGGER) x y))))")
+      "(forall ((x Idv) (y Idv)) (! (=> (forall ((z Idv)) (= (\(mem) z x) (\(mem) z y))) (= x y)) :pattern ((\(setExtTrigger) x y))))"
+    )
   ], "Bool")
 
-private let MEM_SPEC_NO_EXT = declareSpec("Mem", 2, [], [], "Bool")
+private let memSpecNoExt = declareSpec("Mem", 2, [], [], "Bool")
 
-private let CAP_DEF_AXIOM = getSetOperationDef("Cap", "(and (\(MEM) x a) (\(MEM) x b))")
-private let CAP_SPEC_EXT = declareSpec(
+private let capDefAxiom = getSetOperationDef("Cap", "(and (\(mem) x a) (\(mem) x b))")
+private let capSpecExt = declareSpec(
   "Cap", 2, ["Mem", "SetEnum_0", "SetExtTrigger"],
   [
-    CAP_DEF_AXIOM,
+    capDefAxiom,
     axiom(
       "DisjointTrigger", [],
-      "(forall ((x Idv) (y Idv)) (! (\(SET_EXT_TRIGGER) (\(CAP) x y) \(tla("SetEnum_0"))) :pattern ((\(CAP) x y))))"),
+      "(forall ((x Idv) (y Idv)) (! (\(setExtTrigger) (\(cap) x y) \(tla("SetEnum_0"))) :pattern ((\(cap) x y))))"
+    ),
   ])
-private let CAP_SPEC_NO_EXT = declareSpec("Cap", 2, ["Mem"], [CAP_DEF_AXIOM])
+private let capSpecNoExt = declareSpec("Cap", 2, ["Mem"], [capDefAxiom])
 
-private let SET_ST_DEF_AXIOM = axiom("SetStDef", [], nil)
-private let SET_ST_SPEC_EXT = createSpec(
+private let setStDefAxiom = axiom("SetStDef", [], nil)
+private let setStSpecExt = createSpec(
   getOmittedDeclaration("SetSt"), ["Mem", "SetEnum_0", "SetExtTrigger"],
-  [SET_ST_DEF_AXIOM, axiom("EmptyComprehensionTrigger", [], nil)])
-private let SET_ST_SPEC_NO_EXT = createSpec(
-  getOmittedDeclaration("SetSt"), ["Mem"], [SET_ST_DEF_AXIOM])
+  [setStDefAxiom, axiom("EmptyComprehensionTrigger", [], nil)])
+private let setStSpecNoExt = createSpec(
+  getOmittedDeclaration("SetSt"), ["Mem"], [setStDefAxiom])
 
-private let FUN_TYPING_AXIOM = axiom("FunTyping", [], nil)
-private let FUN_SET_BASE_AXIOMS = [
+private let funTypingAxiom = axiom("FunTyping", [], nil)
+private let funSetBaseAxioms = [
   axiom(
     "FunSetIntro", [],
-    "(forall ((a Idv) (b Idv) (f Idv)) (! (=> (and (\(FUN_ISAFCN) f) (= (\(FUN_DOM) f) a) (forall ((x Idv)) (=> (\(MEM) x a) (\(MEM) (\(FUN_APP) f x) b)))) (\(MEM) f (\(FUN_SET) a b))) :pattern ((\(MEM) f (\(FUN_SET) a b)))))"),
+    "(forall ((a Idv) (b Idv) (f Idv)) (! (=> (and (\(funIsafcn) f) (= (\(funDom) f) a) (forall ((x Idv)) (=> (\(mem) x a) (\(mem) (\(funApp) f x) b)))) (\(mem) f (\(funSet) a b))) :pattern ((\(mem) f (\(funSet) a b)))))"
+  ),
   axiom(
     "FunSetElim1", [],
-    "(forall ((a Idv) (b Idv) (f Idv)) (! (=> (\(MEM) f (\(FUN_SET) a b)) (and (\(FUN_ISAFCN) f) (= (\(FUN_DOM) f) a))) :pattern ((\(MEM) f (\(FUN_SET) a b)))))"),
+    "(forall ((a Idv) (b Idv) (f Idv)) (! (=> (\(mem) f (\(funSet) a b)) (and (\(funIsafcn) f) (= (\(funDom) f) a))) :pattern ((\(mem) f (\(funSet) a b)))))"
+  ),
   axiom(
     "FunSetElim2", [],
-    "(forall ((a Idv) (b Idv) (f Idv) (x Idv)) (! (=> (and (\(MEM) f (\(FUN_SET) a b)) (\(MEM) x a)) (\(MEM) (\(FUN_APP) f x) b)) :pattern ((\(MEM) f (\(FUN_SET) a b)) (\(MEM) x a)) :pattern ((\(MEM) f (\(FUN_SET) a b)) (\(FUN_APP) f x))))"),
+    "(forall ((a Idv) (b Idv) (f Idv) (x Idv)) (! (=> (and (\(mem) f (\(funSet) a b)) (\(mem) x a)) (\(mem) (\(funApp) f x) b)) :pattern ((\(mem) f (\(funSet) a b)) (\(mem) x a)) :pattern ((\(mem) f (\(funSet) a b)) (\(funApp) f x))))"
+  ),
 ]
-private let FUN_SET_BASE = declareSpec(
-  "FunSet", 2, ["Mem", "FunIsafcn", "FunDom", "FunApp"], FUN_SET_BASE_AXIOMS)
-private let FUN_SET_WITH_TYPING = declareSpec(
-  "FunSet", 2, FUN_SET_BASE.deps, FUN_SET_BASE_AXIOMS + [FUN_TYPING_AXIOM])
+private let funSetBase = declareSpec(
+  "FunSet", 2, ["Mem", "FunIsafcn", "FunDom", "FunApp"], funSetBaseAxioms)
+private let funSetWithTyping = declareSpec(
+  "FunSet", 2, funSetBase.deps, funSetBaseAxioms + [funTypingAxiom])
 
-private let FUN_CONSTR_ISAFCN = axiom("FunConstrIsafcn", [], nil)
-private let FUN_FCN_BASE = createSpec(
-  getOmittedDeclaration("FunFcn"), ["FunIsafcn"], [FUN_CONSTR_ISAFCN])
-private let FUN_FCN_WITH_TYPING = createSpec(
-  FUN_FCN_BASE.declaration, FUN_FCN_BASE.deps, [FUN_CONSTR_ISAFCN, FUN_TYPING_AXIOM])
+private let funConstrIsafcn = axiom("FunConstrIsafcn", [], nil)
+private let funFcnBase = createSpec(
+  getOmittedDeclaration("FunFcn"), ["FunIsafcn"], [funConstrIsafcn])
+private let funFcnWithTyping = createSpec(
+  funFcnBase.declaration, funFcnBase.deps, [funConstrIsafcn, funTypingAxiom])
 
-private let FUN_EXCEPT_UPDATED = "(\(FUN_EXCEPT) f x y)"
-private let FUN_EXCEPT_BASE_AXIOMS = [
+private let funExceptUpdated = "(\(funExcept) f x y)"
+private let funExceptBaseAxioms = [
   axiom(
     "FunExceptIsafcn", [],
-    "(forall ((f Idv) (x Idv) (y Idv)) (! (\(FUN_ISAFCN) \(FUN_EXCEPT_UPDATED)) :pattern (\(FUN_EXCEPT_UPDATED))))"),
+    "(forall ((f Idv) (x Idv) (y Idv)) (! (\(funIsafcn) \(funExceptUpdated)) :pattern (\(funExceptUpdated))))"
+  ),
   axiom(
     "FunExceptDomDef", [],
-    "(forall ((f Idv) (x Idv) (y Idv)) (! (= (\(FUN_DOM) \(FUN_EXCEPT_UPDATED)) (\(FUN_DOM) f)) :pattern (\(FUN_EXCEPT_UPDATED))))"),
+    "(forall ((f Idv) (x Idv) (y Idv)) (! (= (\(funDom) \(funExceptUpdated)) (\(funDom) f)) :pattern (\(funExceptUpdated))))"
+  ),
   axiom(
     "FunExceptAppDef1", [],
-    "(forall ((f Idv) (x Idv) (y Idv)) (! (=> (\(MEM) x (\(FUN_DOM) f)) (= (\(FUN_APP) \(FUN_EXCEPT_UPDATED) x) y)) :pattern (\(FUN_EXCEPT_UPDATED))))"),
+    "(forall ((f Idv) (x Idv) (y Idv)) (! (=> (\(mem) x (\(funDom) f)) (= (\(funApp) \(funExceptUpdated) x) y)) :pattern (\(funExceptUpdated))))"
+  ),
   axiom(
     "FunExceptAppDef2", [],
-    "(forall ((f Idv) (x Idv) (y Idv) (z Idv)) (! (=> (\(MEM) z (\(FUN_DOM) f)) (and (=> (= z x) (= (\(FUN_APP) \(FUN_EXCEPT_UPDATED) z) y)) (=> (distinct z x) (= (\(FUN_APP) \(FUN_EXCEPT_UPDATED) z) (\(FUN_APP) f z))))) :pattern ((\(FUN_APP) \(FUN_EXCEPT_UPDATED) z)) :pattern (\(FUN_EXCEPT_UPDATED) (\(FUN_APP) f z))))"),
+    "(forall ((f Idv) (x Idv) (y Idv) (z Idv)) (! (=> (\(mem) z (\(funDom) f)) (and (=> (= z x) (= (\(funApp) \(funExceptUpdated) z) y)) (=> (distinct z x) (= (\(funApp) \(funExceptUpdated) z) (\(funApp) f z))))) :pattern ((\(funApp) \(funExceptUpdated) z)) :pattern (\(funExceptUpdated) (\(funApp) f z))))"
+  ),
 ]
-private let FUN_EXCEPT_BASE = declareSpec(
-  "FunExcept", 3, ["Mem", "FunIsafcn", "FunDom", "FunApp"], FUN_EXCEPT_BASE_AXIOMS)
+private let funExceptBase = declareSpec(
+  "FunExcept", 3, ["Mem", "FunIsafcn", "FunDom", "FunApp"], funExceptBaseAxioms)
 
-private func preResolveAxioms(_ axioms: [SmtAxiom]) -> [SmtAxiom] {
+private func preResolveAxioms(_ axioms: [Axiom]) -> [Axiom] {
   axioms.map { entry in
     if let formula = entry.formula, entry.resolvedFormula == nil {
       return axiom(entry.name, entry.args, formula, entry.label, true)
@@ -394,11 +454,11 @@ private func preResolveAxioms(_ axioms: [SmtAxiom]) -> [SmtAxiom] {
   }
 }
 
-private let SET_ENUM_SPECS: [SmtSymbolSpec] = (0..<9).map { n in
+private let setEnumSpecs: [SymbolSpec] = (0..<9).map { n in
   declareSpec("SetEnum_\(n)", n, ["Mem"], preResolveAxioms(getEnumeration(n)))
 }
 
-private let TUPLE_SPECS_ARITH: [SmtSymbolSpec] = (0..<9).map { count in
+private let tupleSpecsArith: [SymbolSpec] = (0..<9).map { count in
   declareSpec(
     "Tuple_\(count)", count,
     count == 0
@@ -407,7 +467,7 @@ private let TUPLE_SPECS_ARITH: [SmtSymbolSpec] = (0..<9).map { count in
     preResolveAxioms(getTupleAxioms(count, false, true)))
 }
 
-private let PRODUCT_SPECS_ARITH: [SmtSymbolSpec] = (0..<9).map { count in
+private let productSpecsArith: [SymbolSpec] = (0..<9).map { count in
   declareSpec(
     "Product_\(count)", count,
     ["Mem", "Tuple_\(count)", "FunApp", "Cast_Int", "Proj_Int"],
@@ -417,12 +477,13 @@ private let PRODUCT_SPECS_ARITH: [SmtSymbolSpec] = (0..<9).map { count in
         getIntegers(count, true), "t")))
 }
 
-private let INT_LIT_0_SYM = tla("IntLit_0")
-private let INT_LIT_1_SYM = tla("IntLit_1")
-private let STR_LIT_DEPS = ["Mem", "StrSet"]
-private let NON_NEG_IS_POS_AXIOM = axiom(
+private let intLit0Sym = tla("IntLit_0")
+private let intLit1Sym = tla("IntLit_1")
+private let strLitDeps = ["Mem", "StrSet"]
+private let nonNegIsPosAxiom = axiom(
   "NonNegIsPos", [],
-  "(forall ((x Idv)) (! (=> (and (\(INT_LTEQ) \(INT_LIT_0_SYM) x) (distinct \(INT_LIT_0_SYM) x)) (\(INT_LTEQ) \(INT_LIT_1_SYM) x)) :pattern ((\(INT_LTEQ) \(INT_LIT_0_SYM) x))))")
+  "(forall ((x Idv)) (! (=> (and (\(intLteq) \(intLit0Sym) x) (distinct \(intLit0Sym) x)) (\(intLteq) \(intLit1Sym) x)) :pattern ((\(intLteq) \(intLit0Sym) x))))"
+)
 
 private func parseTrailingNonNegInt(_ name: String, _ prefixLen: Int) -> Int {
   let units = Array(name.utf16)
@@ -431,66 +492,67 @@ private func parseTrailingNonNegInt(_ name: String, _ prefixLen: Int) -> Int {
   for i in prefixLen..<units.count {
     let c = units[i]
     if c < 48 || c > 57 { return -1 }
-    value = value * 10 + Int(c - 48)
+    let (base, multiplyOverflow) = value.multipliedReportingOverflow(by: 10)
+    let (next, addOverflow) = base.addingReportingOverflow(Int(c - 48))
+    if multiplyOverflow || addOverflow { return -1 }
+    value = next
   }
   return value
 }
 
-private let TRIG_EQ_SET_IDV_SPEC = declareSpec(
+private let trigEqSetIdvSpec = declareSpec(
   "TrigEq_Set$Idv$", 2, ["SetExtTrigger"],
   [
     axiom(
-      "ExtTrigEqDef", [getTypeKey(SET_OF_IDV)],
+      "ExtTrigEqDef", [getTypeKey(setOfIdv)],
       "(forall ((x Idv) (y Idv)) (! (= (\(tla("TrigEq_Set$Idv$")) x y) (= x y)) :pattern ((\(tla("TrigEq_Set$Idv$")) x y))))",
-      "ExtTrigEqDef \(getTypeName(SET_OF_IDV))", true),
+      "ExtTrigEqDef \(getTypeName(setOfIdv))", true),
     axiom(
-      "ExtTrigEqTrigger", [getTypeKey(IDV)],
-      "(forall ((x Idv) (y Idv)) (! (\(SET_EXT_TRIGGER) x y) :pattern ((\(tla("TrigEq_Set$Idv$")) x y))))",
-      "ExtTrigEqTrigger \(getTypeName(IDV))", true),
+      "ExtTrigEqTrigger", [getTypeKey(idv)],
+      "(forall ((x Idv) (y Idv)) (! (\(setExtTrigger) x y) :pattern ((\(tla("TrigEq_Set$Idv$")) x y))))",
+      "ExtTrigEqTrigger \(getTypeName(idv))", true),
   ], "Bool")
 
-private let intLitNameRegex = try! NSRegularExpression(pattern: "^IntLit_(\\d+)$")
-
-func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> SmtSymbolSpec {
-  if !state.anonymous.isEmpty, let anonymous = state.anonymous[name] {
+func getSymbolSpec(_ name: String, _ state: CollectState) throws -> SymbolSpec {
+  if state.anonymous.size > 0, let anonymous = state.anonymous.get(name) {
     return declareSpec(name, anonymous, [], [])
   }
   let isArithmetic = state.encoding.isArithmetic
-  if !isArithmetic, let untyped = getUntypedSpec(name) { return untyped }
-  if let known = STATIC_SPECS[name] { return known }
-  if let typed = TYPED_OPERATOR_SPECS[name] { return typed }
+  if !isArithmetic, let untyped = try getUntypedSpec(name) { return untyped }
+  if let known = staticSpecs[name] { return known }
+  if let typed = typedOperatorSpecs[name] { return typed }
   switch name {
   case "Mem":
-    return state.encoding.isSetExtensional ? MEM_SPEC_EXT : MEM_SPEC_NO_EXT
+    return state.encoding.isSetExtensional ? memSpecExt : memSpecNoExt
   case "Cap":
-    return state.encoding.isSetExtensional ? CAP_SPEC_EXT : CAP_SPEC_NO_EXT
+    return state.encoding.isSetExtensional ? capSpecExt : capSpecNoExt
   case "SetSt":
-    return state.encoding.isSetExtensional ? SET_ST_SPEC_EXT : SET_ST_SPEC_NO_EXT
+    return state.encoding.isSetExtensional ? setStSpecExt : setStSpecNoExt
   case "SelectSeq":
-    return isArithmetic ? SELECT_SEQ_ARITH : SELECT_SEQ_NO_ARITH
+    return isArithmetic ? selectSeqArith : selectSeqNoArith
   case "FunSet":
     state.isFunSet = true
-    return state.isFunConstr ? FUN_SET_WITH_TYPING : FUN_SET_BASE
+    return state.isFunConstr ? funSetWithTyping : funSetBase
   case "FunFcn":
     state.isFunConstr = true
-    return state.isFunSet ? FUN_FCN_WITH_TYPING : FUN_FCN_BASE
+    return state.isFunSet ? funFcnWithTyping : funFcnBase
   case "FunExcept":
     state.isExcept = true
-    if state.tuples.isEmpty && state.records.isEmpty { return FUN_EXCEPT_BASE }
+    if state.tuples.isEmpty && state.records.isEmpty { return funExceptBase }
     return createSpec(
-      FUN_EXCEPT_BASE.declaration, FUN_EXCEPT_BASE.deps,
-      FUN_EXCEPT_BASE_AXIOMS
+      funExceptBase.declaration, funExceptBase.deps,
+      funExceptBaseAxioms
         + state.tuples.flatMap { getTupleExcepts($0, isArithmetic) }
         + state.records.flatMap { getRecordExcepts($0) })
   default:
     break
   }
   if name.hasPrefix("StrLit_") {
-    let value = String(name.dropFirst(7))
+    let value = String(decoding: name.utf16.dropFirst(7), as: UTF16.self)
     let symbol = tlaStrLit(value)
     var axioms = [
       groundAxiom(
-        "StrLitIsstr", [.string(value)], "(\(MEM) \(symbol) \(STR_SET))")
+        "StrLitIsstr", [.string(value)], "(\(mem) \(symbol) \(strSet))")
     ]
     if !state.isCompact {
       for (index, string) in state.strings.enumerated() {
@@ -502,13 +564,13 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
       state.strings.append(value)
     }
     state.stringSymbols.append(symbol)
-    return createSpec(declare(symbol, 0), STR_LIT_DEPS, axioms)
+    return createSpec(declare(symbol, 0), strLitDeps, axioms)
   }
-  if name.hasPrefix("TIntLit_") { return TINT_LIT_SPEC }
+  if name.hasPrefix("TIntLit_") { return tintLitSpec }
   if name.hasPrefix("SetEnum_") {
     let count = parseTrailingNonNegInt(name, 8)
     if count >= 0 {
-      if count < SET_ENUM_SPECS.count { return SET_ENUM_SPECS[count] }
+      if count < setEnumSpecs.count { return setEnumSpecs[count] }
       return declareSpec(name, count, ["Mem"], getEnumeration(count))
     }
   }
@@ -516,8 +578,8 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
     let count = parseTrailingNonNegInt(name, 6)
     if count >= 0 {
       state.tuples.append(count)
-      if isArithmetic && !state.isExcept && count < TUPLE_SPECS_ARITH.count {
-        return TUPLE_SPECS_ARITH[count]
+      if isArithmetic && !state.isExcept && count < tupleSpecsArith.count {
+        return tupleSpecsArith[count]
       }
       let indexes: [String]
       if isArithmetic {
@@ -531,7 +593,8 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
       if count == 0 {
         deps = ["FunIsafcn"] + indexes + ["Seq", "Len"]
       } else {
-        deps = ["FunIsafcn", "FunDom", "FunApp", "SetEnum_\(count)"] + indexes
+        deps =
+          ["FunIsafcn", "FunDom", "FunApp", "SetEnum_\(count)"] + indexes
           + ["Mem", "Seq", "Len"]
       }
       return declareSpec(
@@ -541,8 +604,8 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
   if name.hasPrefix("Product_") {
     let count = parseTrailingNonNegInt(name, 8)
     if count >= 0 {
-      if isArithmetic && count < PRODUCT_SPECS_ARITH.count {
-        return PRODUCT_SPECS_ARITH[count]
+      if isArithmetic && count < productSpecsArith.count {
+        return productSpecsArith[count]
       }
       let extra = isArithmetic ? ["Cast_Int", "Proj_Int"] : getLiteralNames(count)
       return declareSpec(
@@ -568,37 +631,37 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
           axiom("AssertIsSetOf", [.number(count)], nil),
           axiom(
             "CompareSetOfTrigger", [],
-            forall(["a", "b"], "(\(SET_EXT_TRIGGER) a b)", [
-              ["(\(IS_SET_OF) a)", "(\(IS_SET_OF) b)"]
-            ])),
+            forall(
+              ["a", "b"], "(\(setExtTrigger) a b)",
+              [
+                ["(\(isSetOf) a)", "(\(isSetOf) b)"]
+              ])),
         ])
     }
   }
   let symbol = tla(name)
   if name.hasPrefix("IntLit_") {
-    let ns = name as NSString
-    if let match = intLitNameRegex.firstMatch(
-      in: name, range: NSRange(location: 0, length: ns.length))
-    {
-      let value = ns.substring(with: match.range(at: 1))
-      let bigVal = Int64(value) ?? 0
+    let digits = name.utf16.dropFirst(7)
+    if !digits.isEmpty && digits.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
+      let value = String(decoding: digits, as: UTF16.self)
+      let bigVal = SmtBigInteger(value)
       let isPositivityNeeded = value == "0" && !isArithmetic
       var axioms = [
-        groundAxiom("IntLitIsint", [.bigint(bigVal)], "(\(MEM) \(symbol) \(INT_SET))"),
+        groundAxiom("IntLitIsint", [.bigint(bigVal)], "(\(mem) \(symbol) \(intSet))"),
         groundAxiom(
           "IntLitZeroCmp", [.bigint(bigVal)],
           value == "0"
-            ? "(\(INT_LTEQ) \(symbol) \(INT_LIT_0_SYM))"
-            : "(\(INT_LTEQ) \(INT_LIT_0_SYM) \(symbol))"),
+            ? "(\(intLteq) \(symbol) \(intLit0Sym))"
+            : "(\(intLteq) \(intLit0Sym) \(symbol))"),
       ]
       for index in 0..<state.integers.count {
         axioms.append(
           groundAxiom(
             "IntLitDistinct",
-            [.bigint(Int64(state.integers[index]) ?? 0), .bigint(bigVal)],
+            [.bigint(SmtBigInteger(state.integers[index])), .bigint(bigVal)],
             "(distinct \(state.integerSymbols[index]) \(symbol))"))
       }
-      if isPositivityNeeded { axioms.append(NON_NEG_IS_POS_AXIOM) }
+      if isPositivityNeeded { axioms.append(nonNegIsPosAxiom) }
       state.integers.append(value)
       state.integerSymbols.append(symbol)
       return createSpec(
@@ -608,11 +671,11 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
     }
   }
   if name.hasPrefix("TrigEq_") {
-    let customType = state.setTypes[name]
-    if customType == nil && name == "TrigEq_Set$Idv$" { return TRIG_EQ_SET_IDV_SPEC }
-    let type = customType ?? SET_OF_IDV
-    let element: SmtType
-    if case .set(let inner) = type { element = inner } else { element = IDV }
+    let customType = state.setTypes.get(name)
+    if customType == nil && name == "TrigEq_Set$Idv$" { return trigEqSetIdvSpec }
+    let type = customType ?? setOfIdv
+    let element: Type
+    if case .set(let inner) = type { element = inner } else { element = idv }
     return declareSpec(
       name, 2, ["SetExtTrigger"],
       [
@@ -622,12 +685,14 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
           "ExtTrigEqDef \(getTypeName(type))"),
         axiom(
           "ExtTrigEqTrigger", [getTypeKey(element)],
-          "(forall ((x Idv) (y Idv)) (! (\(SET_EXT_TRIGGER) x y) :pattern ((\(symbol) x y))))",
+          "(forall ((x Idv) (y Idv)) (! (\(setExtTrigger) x y) :pattern ((\(symbol) x y))))",
           "ExtTrigEqTrigger \(getTypeName(element))"),
       ], "Bool")
   }
   if name.hasPrefix("Record_") {
-    if let record = state.recordFields[String(name.dropFirst(7))] {
+    if let record = state.recordFields.get(
+      String(decoding: name.utf16.dropFirst(7), as: UTF16.self))
+    {
       let fields = record.fields
       state.records.append(record)
       return declareSpec(
@@ -639,7 +704,9 @@ func getSymbolSpec(_ name: String, _ state: inout SmtCollectState) throws -> Smt
     }
   }
   if name.hasPrefix("RecordSet_") {
-    if let record = state.recordFields[String(name.dropFirst(10))] {
+    if let record = state.recordFields.get(
+      String(decoding: name.utf16.dropFirst(10), as: UTF16.self))
+    {
       let fields = record.fields
       let constructor = "Record_\(record.suffix)"
       return declareSpec(

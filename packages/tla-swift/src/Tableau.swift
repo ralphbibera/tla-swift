@@ -1,349 +1,531 @@
-import Foundation
+/// tla-ts src/tableau.ts, lines 6-721
 
-final class LiveExpr {
-  enum Kind {
-    case boolean(Bool)
-    case state(Expression, Context?)
-    case enabled(Expression, Context?)
-    case action(Expression, Expression?, [Int]?, Context?, LiveExpr?)
-    case not(LiveExpr)
-    case always(LiveExpr)
-    case eventually(LiveExpr)
-    case next(LiveExpr)
-    case and([LiveExpr])
-    case or([LiveExpr])
+final class LiveBoolean: Sendable {
+  let kind = "Boolean"
+  let value: Bool
+
+  init(_ value: Bool) {
+    self.value = value
+  }
+}
+
+final class LiveState {
+  let kind = "State"
+  let expression: Expression
+  let scope: Scope?
+
+  init(_ expression: Expression, _ scope: Scope?) {
+    self.expression = expression
+    self.scope = scope
+  }
+}
+
+final class LiveEnabled {
+  let kind = "Enabled"
+  let step: Expression
+  let scope: Scope?
+
+  init(_ step: Expression, _ scope: Scope?) {
+    self.step = step
+    self.scope = scope
+  }
+}
+
+final class LiveAction {
+  let kind = "Action"
+  let expression: Expression
+  let `subscript`: Expression?
+  let subscriptVariables: [Int]?
+  let scope: Scope?
+  var enabled: LiveEnabled?
+
+  init(
+    _ expression: Expression, _ `subscript`: Expression?, _ subscriptVariables: [Int]?,
+    _ scope: Scope?, _ enabled: LiveEnabled? = nil
+  ) {
+    self.expression = expression
+    self.`subscript` = `subscript`
+    self.subscriptVariables = subscriptVariables
+    self.scope = scope
+    self.enabled = enabled
+  }
+}
+
+final class LiveUnary {
+  enum Kind: String {
+    case not = "Not"
+    case always = "Always"
+    case eventually = "Eventually"
+    case next = "Next"
   }
 
-  var kind: Kind
+  let kind: Kind
+  let body: LiveExpression
 
-  init(_ kind: Kind) {
+  init(_ kind: Kind, _ body: LiveExpression) {
     self.kind = kind
+    self.body = body
   }
 }
 
-private let liveTrue = LiveExpr(.boolean(true))
-private let liveFalse = LiveExpr(.boolean(false))
+final class LiveJunction {
+  enum Kind: String {
+    case and = "And"
+    case or = "Or"
+  }
 
-func createLiveBoolean(_ value: Bool) -> LiveExpr { value ? liveTrue : liveFalse }
-func createLiveUnary(_ kind: Int, _ body: LiveExpr) -> LiveExpr {
-  switch kind {
-  case 0: return LiveExpr(.not(body))
-  case 1: return LiveExpr(.always(body))
-  case 2: return LiveExpr(.eventually(body))
-  default: return LiveExpr(.next(body))
+  let kind: Kind
+  let operands: [LiveExpression]
+
+  init(_ kind: Kind, _ operands: [LiveExpression]) {
+    self.kind = kind
+    self.operands = operands
   }
 }
-func createLiveNot(_ body: LiveExpr) -> LiveExpr { LiveExpr(.not(body)) }
-func createLiveAlways(_ body: LiveExpr) -> LiveExpr { LiveExpr(.always(body)) }
-func createLiveEventually(_ body: LiveExpr) -> LiveExpr { LiveExpr(.eventually(body)) }
-func createLiveNext(_ body: LiveExpr) -> LiveExpr { LiveExpr(.next(body)) }
-func createLivePair(_ kind: Int, _ left: LiveExpr, _ right: LiveExpr) -> LiveExpr {
-  kind == 0 ? LiveExpr(.and([left, right])) : LiveExpr(.or([left, right]))
-}
-func createLiveJunction(_ kind: Int, _ operands: [LiveExpr]) -> LiveExpr {
-  var flat: [LiveExpr] = []
-  for operand in operands {
-    switch (kind, operand.kind) {
-    case (0, .and(let inner)): flat.append(contentsOf: inner)
-    case (1, .or(let inner)): flat.append(contentsOf: inner)
-    default: flat.append(operand)
+
+enum LiveExpression {
+  case boolean(LiveBoolean)
+  case state(LiveState)
+  case enabled(LiveEnabled)
+  case action(LiveAction)
+  case unary(LiveUnary)
+  case junction(LiveJunction)
+
+  fileprivate var reference: AnyObject {
+    switch self {
+    case .boolean(let boolean): return boolean
+    case .state(let state): return state
+    case .enabled(let enabled): return enabled
+    case .action(let action): return action
+    case .unary(let unary): return unary
+    case .junction(let junction): return junction
     }
   }
-  return kind == 0 ? LiveExpr(.and(flat)) : LiveExpr(.or(flat))
 }
 
-func liveLevel(_ expression: LiveExpr) -> Level {
-  switch expression.kind {
-  case .boolean: return .constant
-  case .state, .enabled: return .state
-  case .action, .next: return .action
-  case .not(let body): return liveLevel(body)
-  case .always, .eventually: return .temporal
-  case .and(let operands), .or(let operands):
-    return operands.reduce(.constant) { max($0, liveLevel($1)) }
+struct TableauNode {
+  let particle: [LiveExpression]
+  var successors: [Int]
+  let statePredicates: [LiveExpression]
+}
+
+struct Tableau {
+  let nodes: [TableauNode]
+  let initialCount: Int
+}
+
+struct ErrorModel {
+  let eventuallyAlways: [Int]
+  let infinitelyOftenStates: [Int]
+  let infinitelyOftenActions: [Int]
+}
+
+struct Solution {
+  let tableau: Tableau?
+  let promises: [LiveUnary]
+  let stateChecks: [LiveExpression]
+  let actionChecks: [LiveExpression]
+  let actionKeys: [String]
+  let models: [ErrorModel]
+  let isFulfilling: ([LiveExpression], LiveUnary) -> Bool
+}
+
+private typealias GetTermKey = (LiveExpression) -> String
+
+private final class Classification {
+  var eventuallyAlways: [LiveExpression]
+  var infinitelyOftenStates: [LiveExpression]
+  var infinitelyOftenActions: [LiveExpression]
+  var formulas: [LiveExpression]
+
+  init(
+    _ eventuallyAlways: [LiveExpression], _ infinitelyOftenStates: [LiveExpression],
+    _ infinitelyOftenActions: [LiveExpression], _ formulas: [LiveExpression]
+  ) {
+    self.eventuallyAlways = eventuallyAlways
+    self.infinitelyOftenStates = infinitelyOftenStates
+    self.infinitelyOftenActions = infinitelyOftenActions
+    self.formulas = formulas
   }
 }
 
-private func isLiveAtom(_ expression: LiveExpr) -> Bool {
-  switch expression.kind {
+private final class SolutionGroup {
+  let formula: LiveExpression?
+  var classifications: [Classification]
+
+  init(_ formula: LiveExpression?, _ classifications: [Classification]) {
+    self.formula = formula
+    self.classifications = classifications
+  }
+}
+
+private struct Triple {
+  let whole: LiveExpression
+  let first: LiveExpression
+  let second: LiveExpression
+}
+
+private let maximumDisjuncts = 2_147_483_647
+
+private let `true` = LiveBoolean(true)
+private let `false` = LiveBoolean(false)
+
+func createBoolean(_ isTrue: Bool) -> LiveBoolean {
+  isTrue ? `true` : `false`
+}
+
+private func isAtom(_ expression: LiveExpression) -> Bool {
+  switch expression {
   case .state, .enabled, .action: return true
   default: return false
   }
 }
 
-private func isStateAtom(_ expression: LiveExpr) -> Bool {
-  switch expression.kind {
+private func isStateAtom(_ expression: LiveExpression) -> Bool {
+  switch expression {
   case .state, .enabled, .boolean: return true
   default: return false
   }
 }
 
-private func containsLiveAction(_ expression: LiveExpr) -> Bool {
-  switch expression.kind {
-  case .action: return true
-  case .boolean, .state, .enabled: return false
-  case .not(let body), .always(let body), .eventually(let body), .next(let body):
-    return containsLiveAction(body)
-  case .and(let operands), .or(let operands):
-    return operands.contains(where: containsLiveAction)
-  }
+func createUnary(_ kind: LiveUnary.Kind, _ body: LiveExpression) -> LiveUnary {
+  LiveUnary(kind, body)
 }
 
-final class LiveTermKeys {
-  private var keys: [ObjectIdentifier: (expression: LiveExpr, value: String)] = [:]
-  private var atomCount = 0
+func createPair(
+  _ kind: LiveJunction.Kind, _ left: LiveExpression, _ right: LiveExpression
+) -> LiveJunction {
+  LiveJunction(kind, [left, right])
+}
 
-  func key(_ expression: LiveExpr) -> String {
-    let id = ObjectIdentifier(expression)
-    if let cached = keys[id] { return cached.value }
-    let value: String
-    switch expression.kind {
-    case .boolean(let b): value = String(b)
-    case .state, .enabled, .action:
-      value = "#\(atomCount)"
-      atomCount += 1
-    case .and(let operands): value = "And(\(operands.map { key($0) }.joined(separator: ",")))"
-    case .or(let operands): value = "Or(\(operands.map { key($0) }.joined(separator: ",")))"
-    case .not(let body): value = "Not(\(key(body)))"
-    case .always(let body): value = "Always(\(key(body)))"
-    case .eventually(let body): value = "Eventually(\(key(body)))"
-    case .next(let body): value = "Next(\(key(body)))"
+func createJunction(_ kind: LiveJunction.Kind, _ operands: [LiveExpression]) -> LiveJunction {
+  LiveJunction(
+    kind,
+    operands.flatMap { operand in
+      if case .junction(let junction) = operand, junction.kind == kind {
+        return createJunction(kind, junction.operands).operands
+      }
+      return [operand]
+    })
+}
+
+func getLiveLevel(_ expression: LiveExpression) -> Int {
+  switch expression {
+  case .boolean:
+    return constantLevel
+  case .state, .enabled:
+    return variableLevel
+  case .action:
+    return actionLevel
+  case .unary(let unary):
+    switch unary.kind {
+    case .next:
+      return actionLevel
+    case .not:
+      return getLiveLevel(unary.body)
+    case .always, .eventually:
+      return temporalLevel
     }
-    keys[id] = (expression, value)
-    return value
+  case .junction(let junction):
+    var level = constantLevel
+    for operand in junction.operands {
+      level = max(level, getLiveLevel(operand))
+    }
+    return level
   }
 }
 
-final class TermKeyBox {
-  var keys = LiveTermKeys()
-}
-
-private func isLiveEqual(_ left: LiveExpr, _ right: LiveExpr, _ keys: TermKeyBox) -> Bool {
-  left === right || keys.keys.key(left) == keys.keys.key(right)
-}
-
-private func isLiveMember(_ items: [LiveExpr], _ expression: LiveExpr, _ keys: TermKeyBox) -> Bool {
-  let key = keys.keys.key(expression)
-  return items.contains { $0 === expression || keys.keys.key($0) == key }
-}
-
-private func pushLiveNegation(_ expression: LiveExpr, _ isNegated: Bool) -> LiveExpr {
-  switch expression.kind {
-  case .boolean(let value):
-    return createLiveBoolean(isNegated ? !value : value)
-  case .state, .enabled, .action, .next:
-    return isNegated ? createLiveNot(expression) : expression
-  case .not(let body):
-    return pushLiveNegation(body, !isNegated)
-  case .and(let operands):
-    let kind = isNegated ? 1 : 0
-    return createLiveJunction(kind, operands.map { pushLiveNegation($0, isNegated) })
-  case .or(let operands):
-    let kind = isNegated ? 0 : 1
-    return createLiveJunction(kind, operands.map { pushLiveNegation($0, isNegated) })
-  case .always(let body), .eventually(let body):
-    let isAlways: Bool
-    if case .always = expression.kind { isAlways = true } else { isAlways = false }
-    let kind = isNegated == isAlways ? 1 : 2
-    return kind == 1
-      ? createLiveEventually(pushLiveNegation(body, isNegated))
-      : createLiveAlways(pushLiveNegation(body, isNegated))
+private func containsAction(_ expression: LiveExpression) -> Bool {
+  switch expression {
+  case .action:
+    return true
+  case .boolean, .state, .enabled:
+    return false
+  case .unary(let unary):
+    return containsAction(unary.body)
+  case .junction(let junction):
+    return junction.operands.contains(where: containsAction)
   }
 }
 
-private func negateLive(_ expression: LiveExpr) -> LiveExpr {
-  switch expression.kind {
-  case .boolean(let value): return createLiveBoolean(!value)
-  case .not(let body): return body
-  case .and(let operands): return createLiveJunction(1, operands.map(negateLive))
-  case .or(let operands): return createLiveJunction(0, operands.map(negateLive))
-  case .always(let body): return createLiveEventually(negateLive(body))
-  case .eventually(let body): return createLiveAlways(negateLive(body))
-  default: return createLiveNot(expression)
+private func createTermKeys() -> GetTermKey {
+  let termKeys = WeakMap<AnyObject, String>()
+  var atomCount = 0
+  func getTermKey(_ expression: LiveExpression) -> String {
+    let cached = termKeys.get(expression.reference)
+    if let cached { return cached }
+    let key: String = {
+      switch expression {
+      case .boolean(let boolean):
+        return String(boolean.value)
+      case .state, .enabled, .action:
+        defer { atomCount += 1 }
+        return "#\(atomCount)"
+      case .junction(let junction):
+        return
+          "\(junction.kind.rawValue)(\(junction.operands.map(getTermKey).joined(separator: ",")))"
+      case .unary(let unary):
+        return "\(unary.kind.rawValue)(\(getTermKey(unary.body)))"
+      }
+    }()
+    termKeys.set(expression.reference, key)
+    return key
+  }
+  return getTermKey
+}
+
+private func isEqual(
+  _ left: LiveExpression, _ right: LiveExpression, _ getTermKey: GetTermKey
+) -> Bool {
+  left.reference === right.reference || getTermKey(left) == getTermKey(right)
+}
+
+private func isMember(
+  _ items: [LiveExpression], _ expression: LiveExpression, _ getTermKey: GetTermKey
+) -> Bool {
+  let key = getTermKey(expression)
+  return items.contains(where: { item in
+    item.reference === expression.reference || getTermKey(item) == key
+  })
+}
+
+private func getDual(_ kind: LiveJunction.Kind) -> LiveJunction.Kind {
+  kind == .and ? .or : .and
+}
+
+private func pushNegation(_ expression: LiveExpression, _ isNegated: Bool) -> LiveExpression {
+  switch expression {
+  case .boolean(let boolean):
+    return isNegated ? .boolean(createBoolean(!boolean.value)) : expression
+  case .state, .enabled, .action:
+    return isNegated ? .unary(createUnary(.not, expression)) : expression
+  case .unary(let unary) where unary.kind == .next:
+    return isNegated ? .unary(createUnary(.not, expression)) : expression
+  case .unary(let unary) where unary.kind == .not:
+    return pushNegation(unary.body, !isNegated)
+  case .junction(let junction):
+    return .junction(
+      createJunction(
+        isNegated ? getDual(junction.kind) : junction.kind,
+        junction.operands.map { operand in pushNegation(operand, isNegated) }
+      ))
+  case .unary(let unary):
+    let kind: LiveUnary.Kind = isNegated == (unary.kind == .always) ? .eventually : .always
+    return .unary(createUnary(kind, pushNegation(unary.body, isNegated)))
   }
 }
 
-private func simplifyLive(_ expression: LiveExpr) -> LiveExpr {
-  switch expression.kind {
-  case .and(let operands), .or(let operands):
-    let isOr: Bool
-    if case .or = expression.kind { isOr = true } else { isOr = false }
-    var result: [LiveExpr] = []
-    for operand in operands {
-      let simplified = simplifyLive(operand)
-      if case .boolean(let value) = simplified.kind {
-        if value == isOr { return createLiveBoolean(isOr) }
+private func negate(_ expression: LiveExpression) -> LiveExpression {
+  switch expression {
+  case .boolean(let boolean):
+    return .boolean(createBoolean(!boolean.value))
+  case .unary(let unary) where unary.kind == .not:
+    return unary.body
+  case .junction(let junction):
+    return .junction(createJunction(getDual(junction.kind), junction.operands.map(negate)))
+  case .unary(let unary) where unary.kind == .always:
+    return .unary(createUnary(.eventually, negate(unary.body)))
+  case .unary(let unary) where unary.kind == .eventually:
+    return .unary(createUnary(.always, negate(unary.body)))
+  default:
+    return .unary(createUnary(.not, expression))
+  }
+}
+
+private func simplify(_ expression: LiveExpression) -> LiveExpression {
+  switch expression {
+  case .junction(let junction):
+    let isAbsorbing = junction.kind == .or
+    var operands: [LiveExpression] = []
+    for operand in junction.operands {
+      let simplified = simplify(operand)
+      if case .boolean(let boolean) = simplified {
+        if boolean.value == isAbsorbing { return .boolean(createBoolean(isAbsorbing)) }
       } else {
-        result.append(simplified)
+        operands.append(simplified)
       }
     }
-    if result.isEmpty { return createLiveBoolean(!isOr) }
-    return result.count == 1 ? result[0] : createLiveJunction(isOr ? 1 : 0, result)
-  case .not(let body):
-    let simplified = simplifyLive(body)
-    if case .boolean(let value) = simplified.kind { return createLiveBoolean(!value) }
-    return createLiveNot(simplified)
-  case .always(let body):
-    let simplified = simplifyLive(body)
-    if case .always(let inner) = simplified.kind { return createLiveAlways(inner) }
-    return createLiveAlways(simplified)
-  case .eventually(let body):
-    let simplified = simplifyLive(body)
-    if case .eventually(let inner) = simplified.kind { return createLiveEventually(inner) }
-    return createLiveEventually(simplified)
+    if operands.count == 0 { return .boolean(createBoolean(!isAbsorbing)) }
+    return operands.count == 1 ? operands[0] : .junction(createJunction(junction.kind, operands))
+  case .unary(let unary) where unary.kind == .not:
+    let body = simplify(unary.body)
+    if case .boolean(let boolean) = body { return .boolean(createBoolean(!boolean.value)) }
+    return .unary(createUnary(.not, body))
+  case .unary(let unary) where unary.kind == .always || unary.kind == .eventually:
+    let body = simplify(unary.body)
+    if case .unary(let inner) = body, inner.kind == unary.kind {
+      return .unary(createUnary(unary.kind, inner.body))
+    }
+    return .unary(createUnary(unary.kind, body))
   default:
     return expression
   }
 }
 
-private func infinitelyOftenBody(_ expression: LiveExpr) -> LiveExpr? {
-  if case .always(let body) = expression.kind, case .eventually(let inner) = body.kind {
-    return inner
+private func getInfinitelyOftenBody(_ expression: LiveExpression) -> LiveExpression? {
+  if case .unary(let always) = expression, always.kind == .always,
+    case .unary(let eventually) = always.body, eventually.kind == .eventually
+  {
+    return eventually.body
   }
   return nil
 }
 
-private let maximumDisjuncts = 2_147_483_647
-
-private func toLiveDNF(_ expression: LiveExpr) throws -> LiveExpr {
-  switch expression.kind {
-  case .and(let operands):
-    var items: [LiveExpr] = []
+private func toDisjunctiveNormalForm(_ expression: LiveExpression) throws -> LiveExpression {
+  switch expression {
+  case .junction(let junction) where junction.kind == .and:
+    var items: [LiveExpression] = []
     var total = 1
-    for operand in operands {
-      let normal = try toLiveDNF(operand)
-      if case .and(let inner) = normal.kind {
-        items.append(contentsOf: inner)
+    for operand in junction.operands {
+      let normal = try toDisjunctiveNormalForm(operand)
+      if case .junction(let conjunction) = normal, conjunction.kind == .and {
+        items.append(contentsOf: conjunction.operands)
         continue
       }
-      if case .or(let inner) = normal.kind {
-        total *= inner.count
+      if case .junction(let disjunction) = normal, disjunction.kind == .or {
+        total *= disjunction.operands.count
         if total > maximumDisjuncts {
-          throw EvaluationError(Code.liveCannotHandleFormula, ["because it exceeds the maximum supported size in disjunctive normal form."])
+          throw TlaEvaluationError(deferred: {
+            "TLC cannot handle the temporal formula because it exceeds the maximum supported size in disjunctive normal form."
+          })
         }
       }
       items.append(normal)
     }
-    if total == 1 { return LiveExpr(.and(items)) }
-    var conjunctions = [[LiveExpr]](repeating: [], count: total)
+    if total == 1 { return .junction(LiveJunction(.and, items)) }
+    var conjunctions = Array(repeating: [LiveExpression](), count: total)
     var groups = 1
-    var repeatCount = total
+    var `repeat` = Double(total)
     for item in items {
-      if case .or(let operands) = item.kind {
-        repeatCount /= operands.count
-        var position = 0
-        for _ in 0..<groups {
-          for operand in operands {
-            for _ in 0..<repeatCount {
-              conjunctions[position].append(operand)
-              position += 1
-            }
+      guard case .junction(let disjunction) = item, disjunction.kind == .or else {
+        for index in conjunctions.indices { conjunctions[index].append(item) }
+        continue
+      }
+      `repeat` /= Double(disjunction.operands.count)
+      var position = 0
+      for _ in 0..<groups {
+        for operand in disjunction.operands {
+          var copy = 0
+          while Double(copy) < `repeat` {
+            conjunctions[position].append(operand)
+            position += 1
+            copy += 1
           }
         }
-        groups *= operands.count
+      }
+      groups *= disjunction.operands.count
+    }
+    return .junction(
+      LiveJunction(
+        .or,
+        conjunctions.map { conjunction in
+          .junction(createJunction(.and, conjunction))
+        }))
+  case .junction(let junction):
+    var infinitelyOften: [LiveExpression] = []
+    var disjuncts: [LiveExpression] = []
+    for operand in junction.operands {
+      let normal = try toDisjunctiveNormalForm(operand)
+      let disjunction: [LiveExpression]
+      if case .junction(let candidate) = normal, candidate.kind == .or {
+        disjunction = candidate.operands
       } else {
-        for index in conjunctions.indices { conjunctions[index].append(item) }
+        disjunction = [normal]
+      }
+      for item in disjunction {
+        let body = getInfinitelyOftenBody(item)
+        if let body { infinitelyOften.append(body) } else { disjuncts.append(item) }
       }
     }
-    return LiveExpr(.or(conjunctions.map { createLiveJunction(0, $0) }))
-  case .or(let operands):
-    var infinitelyOften: [LiveExpr] = []
-    var disjuncts: [LiveExpr] = []
-    for operand in operands {
-      let normal = try toLiveDNF(operand)
-      let parts: [LiveExpr]
-      if case .or(let inner) = normal.kind { parts = inner } else { parts = [normal] }
-      for item in parts {
-        if let body = infinitelyOftenBody(item) { infinitelyOften.append(body) } else { disjuncts.append(item) }
-      }
+    if infinitelyOften.count > 0 {
+      let body =
+        infinitelyOften.count == 1
+        ? infinitelyOften[0]
+        : .junction(createJunction(.or, infinitelyOften))
+      disjuncts.append(.unary(createUnary(.always, .unary(createUnary(.eventually, body)))))
     }
-    if !infinitelyOften.isEmpty {
-      let body = infinitelyOften.count == 1
-        ? infinitelyOften[0] : createLiveJunction(1, infinitelyOften)
-      disjuncts.append(createLiveAlways(createLiveEventually(body)))
-    }
-    return createLiveJunction(1, disjuncts)
-  case .not(let body):
-    return isLiveAtom(body) ? expression : try toLiveDNF(negateLive(body))
+    return .junction(createJunction(.or, disjuncts))
+  case .unary(let unary) where unary.kind == .not:
+    return isAtom(unary.body) ? expression : try toDisjunctiveNormalForm(negate(unary.body))
   default:
     return expression
   }
 }
 
-private func flattenLiveJunctions(_ expression: LiveExpr) -> LiveExpr {
-  switch expression.kind {
-  case .and(let operands), .or(let operands):
-    let kind: Int
-    if case .and = expression.kind { kind = 0 } else { kind = 1 }
-    if operands.count == 1 { return flattenLiveJunctions(operands[0]) }
-    return createLiveJunction(kind, operands.map(flattenLiveJunctions))
-  case .not(let body):
-    if case .not(let inner) = body.kind { return flattenLiveJunctions(inner) }
-    return createLiveNot(flattenLiveJunctions(body))
-  case .always(let body): return createLiveAlways(flattenLiveJunctions(body))
-  case .eventually(let body): return createLiveEventually(flattenLiveJunctions(body))
-  case .next(let body): return createLiveNext(flattenLiveJunctions(body))
-  default: return expression
+private func flattenSingleJunctions(_ expression: LiveExpression) -> LiveExpression {
+  switch expression {
+  case .junction(let junction):
+    return junction.operands.count == 1
+      ? flattenSingleJunctions(junction.operands[0])
+      : .junction(createJunction(junction.kind, junction.operands.map(flattenSingleJunctions)))
+  case .unary(let unary) where unary.kind == .not:
+    if case .unary(let body) = unary.body, body.kind == .not {
+      return flattenSingleJunctions(body.body)
+    }
+    return .unary(createUnary(.not, flattenSingleJunctions(unary.body)))
+  case .unary(let unary):
+    return .unary(createUnary(unary.kind, flattenSingleJunctions(unary.body)))
+  default:
+    return expression
   }
 }
 
-private func makeLiveBinary(_ expression: LiveExpr) -> LiveExpr {
-  switch expression.kind {
-  case .and(let operands), .or(let operands):
-    let kind: Int
-    if case .and = expression.kind { kind = 0 } else { kind = 1 }
-    if operands.count == 1 { return makeLiveBinary(operands[0]) }
-    let middle = operands.count / 2
-    return createLivePair(kind,
-      makeLiveBinary(createLiveJunction(kind, Array(operands[..<middle]))),
-      makeLiveBinary(createLiveJunction(kind, Array(operands[middle...]))))
-  case .not(let body): return createLiveNot(makeLiveBinary(body))
-  case .always(let body): return createLiveAlways(makeLiveBinary(body))
-  case .eventually(let body): return createLiveEventually(makeLiveBinary(body))
-  case .next(let body): return createLiveNext(makeLiveBinary(body))
-  default: return expression
+private func makeBinary(_ expression: LiveExpression) -> LiveExpression {
+  switch expression {
+  case .junction(let junction):
+    if junction.operands.count == 1 { return makeBinary(junction.operands[0]) }
+    let middle = junction.operands.count / 2
+    return .junction(
+      createPair(
+        junction.kind,
+        makeBinary(
+          .junction(createJunction(junction.kind, Array(junction.operands.prefix(middle))))),
+        makeBinary(
+          .junction(createJunction(junction.kind, Array(junction.operands.dropFirst(middle)))))
+      ))
+  case .unary(let unary):
+    return .unary(createUnary(unary.kind, makeBinary(unary.body)))
+  default:
+    return expression
   }
 }
 
-private func extractLivePromises(
-  _ expression: LiveExpr, _ promises: inout [LiveExpr], _ keys: TermKeyBox
+private func extractPromises(
+  _ expression: LiveExpression, _ promises: inout [LiveUnary], _ getTermKey: GetTermKey
 ) {
-  if case .eventually = expression.kind, !isLiveMember(promises, expression, keys) {
-    promises.append(expression)
+  if case .unary(let unary) = expression, unary.kind == .eventually,
+    !isMember(promises.map(LiveExpression.unary), expression, getTermKey)
+  {
+    promises.append(unary)
   }
-  switch expression.kind {
-  case .not(let body), .always(let body), .eventually(let body), .next(let body):
-    extractLivePromises(body, &promises, keys)
-  case .and(let operands), .or(let operands):
-    for operand in operands { extractLivePromises(operand, &promises, keys) }
-  default: break
+  if case .unary(let unary) = expression { extractPromises(unary.body, &promises, getTermKey) }
+  if case .junction(let junction) = expression {
+    for operand in junction.operands { extractPromises(operand, &promises, getTermKey) }
   }
 }
 
-private func getLivePositiveClosure(_ terms: [LiveExpr]) throws -> [LiveExpr] {
+private func getPositiveClosure(_ terms: [LiveExpression]) throws -> [LiveExpression] {
   var pending = terms
-  var closure: [LiveExpr] = []
-  while !pending.isEmpty {
-    let term = pending.removeLast()
-    switch term.kind {
-    case .not(let body):
-      pending.append(body)
-    case .next(let body):
+  var closure: [LiveExpression] = []
+  while pending.count > 0 {
+    let term = pending.popLast()
+    guard let term else { break }
+    switch term {
+    case .unary(let unary) where unary.kind == .not:
+      pending.append(unary.body)
+    case .unary(let unary) where unary.kind == .next:
       closure.append(term)
-      pending.append(body)
-    case .always(let body):
-      closure.append(term)
-      closure.append(createLiveNext(term))
-      pending.append(body)
-    case .eventually(let body):
-      closure.append(term)
-      closure.append(createLiveNext(term))
-      pending.append(body)
-    case .and(let operands), .or(let operands):
-      pending.append(contentsOf: operands)
+      pending.append(unary.body)
+    case .unary(let unary):
+      closure.append(contentsOf: [term, .unary(createUnary(.next, term))])
+      pending.append(unary.body)
+    case .junction(let junction):
+      pending.append(contentsOf: junction.operands)
       closure.append(term)
     case .action:
-      throw EvaluationError(Code.liveEncounteredActions, [])
+      throw TlaEvaluationError(deferred: {
+        "TLC encountered actions while constructing the tableau"
+      })
     default:
       closure.append(term)
     }
@@ -351,347 +533,326 @@ private func getLivePositiveClosure(_ terms: [LiveExpr]) throws -> [LiveExpr] {
   return closure
 }
 
-private struct LiveTriple {
-  let whole: LiveExpr
-  let first: LiveExpr
-  let second: LiveExpr
+private enum RepeatedKind: String {
+  case always = "Always"
+  case eventually = "Eventually"
 }
 
-private func liveExpansion(
-  _ term: LiveExpr, _ repeated: Int, _ junction: Int
-) -> (LiveExpr, LiveExpr)? {
-  switch (repeated, junction, term.kind) {
-  case (1, _, .always(let body)): return (body, createLiveNext(term))
-  case (2, _, .eventually(let body)): return (body, createLiveNext(term))
-  case (_, 0, .and(let operands)) where operands.count >= 2:
-    return (operands[0], operands[1])
-  case (_, 1, .or(let operands)) where operands.count >= 2:
-    return (operands[0], operands[1])
-  default: return nil
+private func getExpansion(
+  _ term: LiveExpression, _ repeated: RepeatedKind, _ junction: LiveJunction.Kind
+) -> (first: LiveExpression, second: LiveExpression)? {
+  if case .unary(let unary) = term, unary.kind.rawValue == repeated.rawValue {
+    return (first: unary.body, second: .unary(createUnary(.next, term)))
+  }
+  if case .junction(let pair) = term, pair.kind == junction {
+    return (first: pair.operands[0], second: pair.operands[1])
+  }
+  return nil
+}
+
+private func getTriples(
+  _ closure: [LiveExpression], _ repeated: RepeatedKind, _ junction: LiveJunction.Kind
+) -> [Triple] {
+  closure.flatMap { term -> [Triple] in
+    let parts = getExpansion(term, repeated, junction)
+    if let parts { return [Triple(whole: term, first: parts.first, second: parts.second)] }
+    return []
   }
 }
 
-private func liveTriples(
-  _ closure: [LiveExpr], _ repeated: Int, _ junction: Int
-) -> [LiveTriple] {
-  closure.compactMap { term in
-    guard let parts = liveExpansion(term, repeated, junction) else { return nil }
-    return LiveTriple(whole: term, first: parts.0, second: parts.1)
-  }
+private struct Particle {
+  var terms: [LiveExpression]
+  var bits: [Int]
 }
 
-private final class LiveParticle {
-  var terms: [LiveExpr]
-  var bits: [UInt32]
-
-  init(_ terms: [LiveExpr], _ bits: [UInt32]) {
-    self.terms = terms
-    self.bits = bits
-  }
-}
-
-private func liveTermId(_ keys: TermKeyBox) -> (LiveExpr) -> Int {
-  var ids: [String: Int] = [:]
+private func createTermIds(_ getTermKey: @escaping GetTermKey) -> (LiveExpression) -> Int {
+  let ids = OrderedMap<String, Int>()
   return { term in
-    let key = keys.keys.key(term)
-    if let existing = ids[key] { return existing }
-    let id = ids.count
-    ids[key] = id
+    let key = getTermKey(term)
+    let id = ids.get(key) ?? ids.size
+    if id == ids.size { ids.set(key, id) }
     return id
   }
 }
 
-private func hasLiveBit(_ bits: [UInt32], _ id: Int) -> Bool {
-  let word = id >> 5
-  guard word < bits.count else { return false }
-  return ((bits[word] >> UInt32(id & 31)) & 1) == 1
+private func hasBit(_ bits: [Int], _ id: Int) -> Bool {
+  ((UInt32(truncatingIfNeeded: getItem(bits, Int(UInt32(truncatingIfNeeded: id) >> 5)) ?? 0)
+    >> (id & 31)) & 1) == 1
 }
 
-private func setLiveBit(_ bits: inout [UInt32], _ id: Int) {
-  while bits.count <= id >> 5 { bits.append(0) }
-  bits[id >> 5] |= 1 << UInt32(id & 31)
+private func setBit(_ bits: inout [Int], _ id: Int) {
+  while bits.count <= Int(UInt32(truncatingIfNeeded: id) >> 5) { bits.append(0) }
+  bits[Int(UInt32(truncatingIfNeeded: id) >> 5)] |= Int(Int32(1) << (id & 31))
 }
 
-private func liveParticleKey(_ particle: LiveParticle) -> String {
+private func getParticleKey(_ particle: Particle) -> String {
   var end = particle.bits.count
   while end > 0 && particle.bits[end - 1] == 0 { end -= 1 }
-  return particle.bits[..<end].map(String.init).joined(separator: ",")
+  return Array(particle.bits.prefix(end)).map { String($0) }.joined(separator: ",")
 }
 
-private func unionLiveParticles(_ left: [LiveParticle], _ right: [LiveParticle]) -> [LiveParticle] {
-  let rightKeys = Set(right.map(liveParticleKey))
-  return left.filter { !rightKeys.contains(liveParticleKey($0)) } + right
+private func unionParticles(_ left: [Particle], _ right: [Particle]) -> [Particle] {
+  let rightKeys = OrderedSet(right.map(getParticleKey))
+  return left.filter { particle in !rightKeys.has(getParticleKey(particle)) } + right
 }
 
-private func getLiveParticleClosure(
-  _ terms: [LiveExpr], _ getId: (LiveExpr) -> Int
-) throws -> [LiveParticle] {
-  let closure = try getLivePositiveClosure(terms)
-  func ids(_ triples: [LiveTriple]) -> [(LiveTriple, Int, Int, Int)] {
-    triples.map { ($0, getId($0.whole), getId($0.first), getId($0.second)) }
+private func getParticleClosure(
+  _ terms: [LiveExpression], _ getId: (LiveExpression) -> Int
+) throws -> [Particle] {
+  let closure = try getPositiveClosure(terms)
+  typealias IdentifiedTriple = (
+    whole: LiveExpression, first: LiveExpression, second: LiveExpression,
+    wholeId: Int, firstId: Int, secondId: Int
+  )
+  func getIds(_ triples: [Triple]) -> [IdentifiedTriple] {
+    triples.map { triple in
+      (
+        whole: triple.whole, first: triple.first, second: triple.second,
+        wholeId: getId(triple.whole), firstId: getId(triple.first), secondId: getId(triple.second)
+      )
+    }
   }
-  let alphas = ids(liveTriples(closure, 1, 0))
-  let betas = ids(liveTriples(closure, 2, 1))
-  var alphaOf: [Int: (LiveTriple, Int, Int, Int)] = [:]
-  for triple in alphas { alphaOf[triple.1] = triple }
-  var betaOf: [Int: (LiveTriple, Int, Int, Int)] = [:]
-  for triple in betas { betaOf[triple.1] = triple }
-
-  func isInnerMember(_ particle: LiveParticle, _ term: LiveExpr) -> Bool {
-    hasLiveBit(particle.bits, getId(term))
+  let alphas = getIds(getTriples(closure, .always, .and))
+  let betas = getIds(getTriples(closure, .eventually, .or))
+  var alphaOf: [IdentifiedTriple?] = []
+  for triple in alphas {
+    while alphaOf.count <= triple.wholeId { alphaOf.append(nil) }
+    alphaOf[triple.wholeId] = triple
   }
-  func extend(_ particle: LiveParticle, _ term: LiveExpr) -> LiveParticle {
+  var betaOf: [IdentifiedTriple?] = []
+  for triple in betas {
+    while betaOf.count <= triple.wholeId { betaOf.append(nil) }
+    betaOf[triple.wholeId] = triple
+  }
+  func isInnerMember(_ particle: Particle, _ term: LiveExpression) -> Bool {
+    hasBit(particle.bits, getId(term))
+  }
+  func extend(_ particle: Particle, _ term: LiveExpression) -> Particle {
     var bits = particle.bits
-    setLiveBit(&bits, getId(term))
-    return LiveParticle(particle.terms + [term], bits)
+    setBit(&bits, getId(term))
+    return Particle(terms: particle.terms + [term], bits: bits)
   }
-  func isLocallyConsistent(_ particle: LiveParticle) -> Bool {
-    !particle.terms.contains { term in
-      if case .not(let body) = term.kind, isStateAtom(body), isInnerMember(particle, body) {
-        return true
+  func isLocallyConsistent(_ particle: Particle) -> Bool {
+    !particle.terms.contains(where: { term in
+      if case .unary(let unary) = term, unary.kind == .not {
+        return isStateAtom(unary.body) && isInnerMember(particle, unary.body)
       }
       return false
-    }
+    })
   }
-  func expandBeta(_ particle: LiveParticle) throws -> [LiveParticle] {
+
+  func expandBeta(_ particle: Particle) -> [Particle] {
     for term in particle.terms {
-      guard let parts = betaOf[getId(term)] else { continue }
-      if hasLiveBit(particle.bits, parts.2) || hasLiveBit(particle.bits, parts.3) { continue }
-      return unionLiveParticles(
-        try expand(extend(particle, parts.0.first)),
-        try expand(extend(particle, parts.0.second)))
+      let parts = getItem(betaOf, getId(term)) ?? nil
+      guard let parts else { continue }
+      if hasBit(particle.bits, parts.firstId) || hasBit(particle.bits, parts.secondId) { continue }
+      return unionParticles(
+        expand(extend(particle, parts.first)),
+        expand(extend(particle, parts.second))
+      )
     }
-    if let beta = betas.first(where: {
-      (hasLiveBit(particle.bits, $0.2) || hasLiveBit(particle.bits, $0.3))
-        && !hasLiveBit(particle.bits, $0.1)
-    }) {
-      return try expand(extend(particle, beta.0.whole))
-    }
+    let beta = betas.first(where: { triple in
+      (hasBit(particle.bits, triple.firstId) || hasBit(particle.bits, triple.secondId))
+        && !hasBit(particle.bits, triple.wholeId)
+    })
+    if let beta { return expand(extend(particle, beta.whole)) }
     return [particle]
   }
-  func expand(_ particle: LiveParticle) throws -> [LiveParticle] {
+
+  func expand(_ particle: Particle) -> [Particle] {
     if !isLocallyConsistent(particle) { return [] }
-    let expanded = LiveParticle(particle.terms, particle.bits)
-    func push(_ term: LiveExpr) {
+    var expanded = Particle(terms: particle.terms, bits: particle.bits)
+    func push(_ term: LiveExpression) {
       expanded.terms.append(term)
-      setLiveBit(&expanded.bits, getId(term))
+      setBit(&expanded.bits, getId(term))
     }
     var index = 0
     while index < expanded.terms.count {
-      if let parts = alphaOf[getId(expanded.terms[index])] {
-        if !hasLiveBit(expanded.bits, parts.2) { push(parts.0.first) }
-        if !hasLiveBit(expanded.bits, parts.3) { push(parts.0.second) }
-      }
-      index += 1
+      defer { index += 1 }
+      let parts = getItem(alphaOf, getId(expanded.terms[index])) ?? nil
+      guard let parts else { continue }
+      if !hasBit(expanded.bits, parts.firstId) { push(parts.first) }
+      if !hasBit(expanded.bits, parts.secondId) { push(parts.second) }
     }
-    var changed = true
-    while changed {
-      changed = false
+    var isChanged = true
+    while isChanged {
+      isChanged = false
       for alpha in alphas {
-        if hasLiveBit(expanded.bits, alpha.2) && hasLiveBit(expanded.bits, alpha.3)
-          && !hasLiveBit(expanded.bits, alpha.1)
-        {
-          push(alpha.0.whole)
-          changed = true
+        let isImplied =
+          hasBit(expanded.bits, alpha.firstId)
+          && hasBit(expanded.bits, alpha.secondId)
+          && !hasBit(expanded.bits, alpha.wholeId)
+        if isImplied {
+          push(alpha.whole)
+          isChanged = true
         }
       }
     }
     if expanded.terms.count > particle.terms.count && !isLocallyConsistent(expanded) { return [] }
-    return try expandBeta(expanded)
-  }
-  let initial = LiveParticle(terms, [])
-  for term in terms { setLiveBit(&initial.bits, getId(term)) }
-  return try expand(initial)
-}
-
-final class LiveTableauNode {
-  var particle: [LiveExpr]
-  var successors: [Int] = []
-  var statePredicates: [LiveExpr]
-
-  init(_ particle: [LiveExpr]) {
-    self.particle = particle
-    self.statePredicates = particle.filter { liveLevel($0) <= .state }
-  }
-}
-
-final class LiveTableau {
-  var nodes: [LiveTableauNode]
-  var initialCount: Int
-
-  init(_ nodes: [LiveTableauNode], _ initialCount: Int) {
-    self.nodes = nodes
-    self.initialCount = initialCount
-  }
-}
-
-struct LiveErrorModel {
-  var eventuallyAlways: [Int]
-  var infinitelyOftenStates: [Int]
-  var infinitelyOftenActions: [Int]
-}
-
-final class LiveSolution {
-  var tableau: LiveTableau?
-  var promises: [LiveExpr]
-  var stateChecks: [LiveExpr]
-  var actionChecks: [LiveExpr]
-  var actionKeys: [String]
-  var models: [LiveErrorModel]
-  private let keys: TermKeyBox
-
-  init(
-    tableau: LiveTableau?, promises: [LiveExpr], stateChecks: [LiveExpr],
-    actionChecks: [LiveExpr], actionKeys: [String], models: [LiveErrorModel],
-    keys: TermKeyBox
-  ) {
-    self.tableau = tableau
-    self.promises = promises
-    self.stateChecks = stateChecks
-    self.actionChecks = actionChecks
-    self.actionKeys = actionKeys
-    self.models = models
-    self.keys = keys
+    return expandBeta(expanded)
   }
 
-  func isFulfilling(_ particle: [LiveExpr], _ promise: LiveExpr) -> Bool {
-    !isLiveMember(particle, promise, keys)
-      || isLiveMember(particle, promise.kind.body!, keys)
-  }
+  var initial = Particle(terms: terms, bits: [])
+  for term in terms { setBit(&initial.bits, getId(term)) }
+  return expand(initial)
 }
 
-private extension LiveExpr.Kind {
-  var body: LiveExpr? {
-    switch self {
-    case .not(let body), .always(let body), .eventually(let body), .next(let body):
-      return body
-    default:
-      return nil
-    }
-  }
+private func createTableauNode(_ particle: [LiveExpression]) -> TableauNode {
+  TableauNode(
+    particle: particle,
+    successors: [],
+    // Constant terms count even for TLC 1.7.4, whose FALSE terms yield a bogus counterexample (tlaplus#604).
+    statePredicates: particle.filter { term in getLiveLevel(term) <= variableLevel }
+  )
 }
 
-private func createLiveTableau(
-  _ formula: LiveExpr, _ keys: TermKeyBox
-) throws -> LiveTableau {
-  let getId = liveTermId(keys)
-  let particles = try getLiveParticleClosure([formula], getId)
-  var nodes = particles.map { LiveTableauNode($0.terms) }
+private func createTableau(
+  _ formula: LiveExpression, _ getTermKey: @escaping GetTermKey
+) throws -> (nodes: [TableauNode], initialCount: Int) {
+  let getId = createTermIds(getTermKey)
+  let particles = try getParticleClosure([formula], getId)
+  var nodes = particles.map { particle in createTableauNode(particle.terms) }
   let initialCount = nodes.count
-  var indices: [String: Int] = [:]
-  for (index, particle) in particles.enumerated() {
-    let key = liveParticleKey(particle)
-    if indices[key] == nil { indices[key] = index }
+  let indices = OrderedMap<String, Int>()
+  for index in 0..<particles.count {
+    let particle = particles[index]
+
+    let key = getParticleKey(particle)
+    if !indices.has(key) { indices.set(key, index) }
   }
   var index = 0
   while index < nodes.count {
-    var implied: [LiveExpr] = []
-    for term in nodes[index].particle {
-      if case .next(let body) = term.kind { implied.append(body) }
+    let implied = nodes[index].particle.flatMap { term -> [LiveExpression] in
+      if case .unary(let unary) = term, unary.kind == .next { return [unary.body] }
+      return []
     }
-    for particle in try getLiveParticleClosure(implied, getId) {
-      let key = liveParticleKey(particle)
-      let existing = indices[key]
+    for particle in try getParticleClosure(implied, getId) {
+      let key = getParticleKey(particle)
+      let existing = indices.get(key)
       if existing == nil {
-        indices[key] = nodes.count
-        nodes.append(LiveTableauNode(particle.terms))
+        indices.set(key, nodes.count)
+        nodes.append(createTableauNode(particle.terms))
       }
       nodes[index].successors.append(existing ?? nodes.count - 1)
     }
     index += 1
   }
-  return LiveTableau(nodes, initialCount)
+  return (nodes: nodes, initialCount: initialCount)
 }
 
-private struct LiveClassification {
-  var eventuallyAlways: [LiveExpr] = []
-  var infinitelyOftenStates: [LiveExpr] = []
-  var infinitelyOftenActions: [LiveExpr] = []
-  var formulas: [LiveExpr] = []
-}
-
-private func classifyLive(_ expression: LiveExpr, _ classification: inout LiveClassification) throws {
-  if case .eventually(let body) = expression.kind,
-    case .always(let inner) = body.kind, liveLevel(inner) < .temporal
+private func classify(_ expression: LiveExpression, _ classification: Classification) throws {
+  if case .unary(let eventually) = expression, eventually.kind == .eventually,
+    case .unary(let always) = eventually.body, always.kind == .always,
+    getLiveLevel(always.body) < temporalLevel
   {
-    classification.eventuallyAlways.append(inner)
+    classification.eventuallyAlways.append(always.body)
     return
   }
-  if let infinitelyOften = infinitelyOftenBody(expression) {
-    let level = liveLevel(infinitelyOften)
-    if level <= .state {
+  let infinitelyOften = getInfinitelyOftenBody(expression)
+  if let infinitelyOften {
+    let level = getLiveLevel(infinitelyOften)
+    if level <= variableLevel {
       classification.infinitelyOftenStates.append(infinitelyOften)
       return
     }
-    if level == .action {
+    if level == actionLevel {
       classification.infinitelyOftenActions.append(infinitelyOften)
       return
     }
   }
-  if containsLiveAction(expression) {
-    throw EvaluationError(Code.liveWrongFormulaFormat, [])
+  if containsAction(expression) {
+    throw TlaEvaluationError(deferred: {
+      "Temporal formulas containing actions must be of forms <>[]A or []<>A."
+    })
   }
   classification.formulas.append(expression)
 }
 
-private func addLiveToBin(
-  _ bin: inout [LiveExpr], _ expression: LiveExpr, _ keys: TermKeyBox
+private func addToBin(
+  _ bin: inout [LiveExpression], _ expression: LiveExpression, _ getTermKey: GetTermKey
 ) -> Int {
-  if let index = bin.firstIndex(where: { isLiveEqual($0, expression, keys) }) { return index }
+  let index = bin.firstIndex(where: { item in isEqual(item, expression, getTermKey) }) ?? -1
+  if index != -1 { return index }
   bin.append(expression)
   return bin.count - 1
 }
 
-func getLiveSolutions(_ formula: LiveExpr) throws -> [LiveSolution] {
-  let normal = try toLiveDNF(simplifyLive(pushLiveNegation(formula, false)))
-  if case .boolean(let value) = normal.kind, !value { return [] }
-  let keys = TermKeyBox()
-  var groups: [(formula: LiveExpr?, classifications: [LiveClassification])] = []
-  let disjuncts: [LiveExpr]
-  if case .or(let operands) = normal.kind { disjuncts = operands } else { disjuncts = [normal] }
+func getSolutions(_ formula: LiveExpression) throws -> [Solution] {
+  let normal = try toDisjunctiveNormalForm(simplify(pushNegation(formula, false)))
+  if case .boolean(let boolean) = normal, !boolean.value { return [] }
+  let getTermKey = createTermKeys()
+  var groups: [SolutionGroup] = []
+  let disjuncts: [LiveExpression]
+  if case .junction(let junction) = normal, junction.kind == .or {
+    disjuncts = junction.operands
+  } else {
+    disjuncts = [normal]
+  }
   for disjunct in disjuncts {
-    let flattened = flattenLiveJunctions(disjunct)
-    var classification = LiveClassification()
-    let conjuncts: [LiveExpr]
-    if case .and(let operands) = flattened.kind { conjuncts = operands } else { conjuncts = [flattened] }
-    for conjunct in conjuncts { try classifyLive(conjunct, &classification) }
-    let formulas = classification.formulas
-    let temporal: LiveExpr?
-    if formulas.isEmpty { temporal = nil }
-    else if formulas.count == 1 { temporal = formulas[0] }
-    else { temporal = createLiveJunction(0, formulas) }
-    let groupIndex = groups.firstIndex { candidate in
-      if candidate.formula == nil || temporal == nil { return candidate.formula == nil && temporal == nil }
-      return isLiveEqual(candidate.formula!, temporal!, keys)
+    let flattened = flattenSingleJunctions(disjunct)
+    let classification = Classification([], [], [], [])
+    let conjuncts: [LiveExpression]
+    if case .junction(let junction) = flattened, junction.kind == .and {
+      conjuncts = junction.operands
+    } else {
+      conjuncts = [flattened]
     }
-    if let index = groupIndex { groups[index].classifications.append(classification) }
-    else { groups.append((temporal, [classification])) }
+    for conjunct in conjuncts { try classify(conjunct, classification) }
+    let formulas = classification.formulas
+    let temporal: LiveExpression? =
+      formulas.count == 0
+      ? nil
+      : formulas.count == 1
+        ? formulas[0]
+        : .junction(createJunction(.and, formulas))
+    let group = groups.first(where: { candidate in
+      if let candidateFormula = candidate.formula, let temporal {
+        return isEqual(candidateFormula, temporal, getTermKey)
+      }
+      return candidate.formula?.reference === temporal?.reference
+    })
+    if let group {
+      group.classifications.append(classification)
+    } else {
+      groups.append(SolutionGroup(temporal, [classification]))
+    }
   }
   return try groups.map { group in
-    let binary = group.formula.map(makeLiveBinary)
-    var promises: [LiveExpr] = []
-    if let binary { extractLivePromises(binary, &promises, keys) }
-    var stateChecks: [LiveExpr] = []
-    var actionChecks: [LiveExpr] = []
+    let binary = group.formula.map(makeBinary)
+    var promises: [LiveUnary] = []
+    if let binary { extractPromises(binary, &promises, getTermKey) }
+    var stateChecks: [LiveExpression] = []
+    var actionChecks: [LiveExpression] = []
     let models = group.classifications.map { classification in
-      LiveErrorModel(
-        eventuallyAlways: classification.eventuallyAlways.map {
-          addLiveToBin(&actionChecks, $0, keys)
-        },
-        infinitelyOftenStates: classification.infinitelyOftenStates.map {
-          addLiveToBin(&stateChecks, $0, keys)
-        },
-        infinitelyOftenActions: classification.infinitelyOftenActions.map {
-          addLiveToBin(&actionChecks, $0, keys)
-        })
+      let infinitelyOftenActions = classification.infinitelyOftenActions.map { check in
+        addToBin(&actionChecks, check, getTermKey)
+      }
+      let infinitelyOftenStates = classification.infinitelyOftenStates.map { check in
+        addToBin(&stateChecks, check, getTermKey)
+      }
+      let eventuallyAlways = classification.eventuallyAlways.map { check in
+        addToBin(&actionChecks, check, getTermKey)
+      }
+      return ErrorModel(
+        eventuallyAlways: eventuallyAlways,
+        infinitelyOftenStates: infinitelyOftenStates,
+        infinitelyOftenActions: infinitelyOftenActions
+      )
     }
-    return LiveSolution(
-      tableau: try binary.map { try createLiveTableau($0, keys) },
+    return Solution(
+      tableau: try binary.map { formula in
+        let tableau = try createTableau(formula, getTermKey)
+        return Tableau(nodes: tableau.nodes, initialCount: tableau.initialCount)
+      },
       promises: promises,
       stateChecks: stateChecks,
       actionChecks: actionChecks,
-      actionKeys: actionChecks.map { keys.keys.key($0) },
+      actionKeys: actionChecks.map(getTermKey),
       models: models,
-      keys: keys)
+      isFulfilling: { particle, promise in
+        !isMember(particle, .unary(promise), getTermKey)
+          || isMember(particle, promise.body, getTermKey)
+      }
+    )
   }
 }

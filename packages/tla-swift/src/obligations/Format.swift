@@ -1,257 +1,265 @@
-enum FormatBoxKind: String { case h, v, hv, hov, b, fits }
+/// tla-ts src/obligations/format.ts
 
-private enum FormatToken {
+import Foundation
+
+enum BoxKind { case h, v, hv, hov, b, fits }
+
+private enum FormatterToken {
   case text(String)
-  case lineBreak(width: Int, offset: Int)
-  case begin(indent: Int, box: FormatBoxKind)
+  case breakAt(width: Int, offset: Int)
+  case begin(indent: Int, box: BoxKind)
   case end
   case newline
 }
 
-private final class FormatQueueElement {
+private final class QueueElement {
   var size: Int
-  let token: FormatToken
+  let token: FormatterToken
   let length: Int
 
-  init(size: Int, token: FormatToken, length: Int) {
+  init(size: Int, token: FormatterToken, length: Int) {
     self.size = size
     self.token = token
     self.length = length
   }
 }
 
-private struct FormatScanElement {
+private struct ScanElement {
   let leftTotal: Int
-  var element: FormatQueueElement
+  let element: QueueElement
 }
 
 private struct FormatElement {
-  let box: FormatBoxKind
+  let box: BoxKind
   let width: Int
 }
 
-private struct Formatter {
-  var queue: [FormatQueueElement]
+private final class Formatter {
+  var queue: [QueueElement]
   var queueStart: Int
-  var scanStack: [FormatScanElement]
+  var scanStack: [ScanElement]
   var formatStack: [FormatElement]
-  let margin: Int
-  let maxIndent: Int
+  var margin: Int
+  var maxIndent: Int
   var spaceLeft: Int
   var currentIndent: Int
   var isNewLine: Bool
   var leftTotal: Int
   var rightTotal: Int
   var depth: Int
-  var output: [String]
-}
+  var output: String
 
-let formatInfinity = 1000000010
-private let formatUnknown = -1
-
-private func formatLength(_ text: String) -> Int {
-  for scalar in text.unicodeScalars where scalar.value > 0x7f {
-    return text.utf8.count
+  init(systemBox: QueueElement, maxIndent: Int) {
+    self.queue = [systemBox]
+    self.queueStart = 0
+    self.scanStack = [getSentinel(), ScanElement(leftTotal: 1, element: systemBox)]
+    self.formatStack = []
+    self.margin = 78
+    self.maxIndent = maxIndent
+    self.spaceLeft = 78
+    self.currentIndent = 0
+    self.isNewLine = true
+    self.leftTotal = 1
+    self.rightTotal = 1
+    self.depth = 1
+    self.output = ""
   }
-  return text.count
 }
 
-private func formatSentinel() -> FormatScanElement {
-  FormatScanElement(
-    leftTotal: -1,
-    element: FormatQueueElement(size: formatUnknown, token: .text(""), length: 0))
+private let infinity = 1_000_000_010
+
+private let unknown = -1
+
+private func getLength(_ text: String) -> Int {
+  text.utf8.count
+}
+
+private func getSentinel() -> ScanElement {
+  ScanElement(leftTotal: -1, element: QueueElement(size: unknown, token: .text(""), length: 0))
 }
 
 private func createFormatter(_ maxIndent: Int) -> Formatter {
-  let systemBox = FormatQueueElement(
-    size: formatUnknown, token: .begin(indent: 0, box: .hov), length: 0)
-  return Formatter(
-    queue: [systemBox], queueStart: 0,
-    scanStack: [formatSentinel(), FormatScanElement(leftTotal: 1, element: systemBox)],
-    formatStack: [], margin: 78, maxIndent: maxIndent, spaceLeft: 78, currentIndent: 0,
-    isNewLine: true, leftTotal: 1, rightTotal: 1, depth: 1, output: [])
+  let systemBox = QueueElement(size: unknown, token: .begin(indent: 0, box: .hov), length: 0)
+  return Formatter(systemBox: systemBox, maxIndent: maxIndent)
 }
 
-private func formatSpaces(_ count: Int) -> String {
-  count <= 0 ? "" : String(repeating: " ", count: count)
+private func enqueue(_ formatter: Formatter, _ element: QueueElement) {
+  formatter.rightTotal += element.length
+  formatter.queue.append(element)
 }
 
-private func breakNewLine(_ formatter: inout Formatter, _ offset: Int, _ width: Int) {
-  formatter.output.append("\n")
+private func getSpaces(_ n: Int) -> String {
+  n <= 0 ? "" : String(repeating: " ", count: n)
+}
+
+private func breakNewLine(_ formatter: Formatter, _ offset: Int, _ width: Int) {
+  formatter.output += "\n"
   formatter.isNewLine = true
   formatter.currentIndent = min(formatter.maxIndent, formatter.margin - width + offset)
   formatter.spaceLeft = formatter.margin - formatter.currentIndent
-  if formatter.currentIndent > 0 {
-    formatter.output.append(formatSpaces(formatter.currentIndent))
-  }
+  if formatter.currentIndent > 0 { formatter.output += getSpaces(formatter.currentIndent) }
 }
 
-private func breakSameLine(_ formatter: inout Formatter, _ width: Int) {
+private func breakSameLine(_ formatter: Formatter, _ width: Int) {
   formatter.spaceLeft -= width
-  if width > 0 { formatter.output.append(formatSpaces(width)) }
+  if width > 0 { formatter.output += getSpaces(width) }
 }
 
-private func forceBreakLine(_ formatter: inout Formatter) {
+private func forceBreakLine(_ formatter: Formatter) {
   guard let top = formatter.formatStack.last else {
-    formatter.output.append("\n")
+    formatter.output += "\n"
     return
   }
   if top.width > formatter.spaceLeft && top.box != .fits && top.box != .h {
-    breakNewLine(&formatter, 0, top.width)
+    breakNewLine(formatter, 0, top.width)
   }
 }
 
-private func formatToken(_ formatter: inout Formatter, _ size: Int, _ token: FormatToken) {
+private func formatToken(_ formatter: Formatter, _ size: Int, _ token: FormatterToken) {
   switch token {
   case .text(let text):
     formatter.spaceLeft -= size
-    formatter.output.append(text)
+    formatter.output += text
     formatter.isNewLine = false
-  case .begin(let indent, let boxKind):
-    if formatter.margin - formatter.spaceLeft > formatter.maxIndent { forceBreakLine(&formatter) }
+    return
+  case .begin(let indent, let box):
+    if formatter.margin - formatter.spaceLeft > formatter.maxIndent { forceBreakLine(formatter) }
     let width = formatter.spaceLeft - indent
-    let box: FormatBoxKind = boxKind == .v || size > formatter.spaceLeft ? boxKind : .fits
-    formatter.formatStack.append(FormatElement(box: box, width: width))
+    let kept = (box == .v || size > formatter.spaceLeft) ? box : .fits
+    formatter.formatStack.append(FormatElement(box: kept, width: width))
+    return
   case .end:
     _ = formatter.formatStack.popLast()
+    return
   case .newline:
     if let top = formatter.formatStack.last {
-      breakNewLine(&formatter, 0, top.width)
+      breakNewLine(formatter, 0, top.width)
     } else {
-      formatter.output.append("\n")
+      formatter.output += "\n"
     }
-  case .lineBreak(let width, let offset):
+    return
+  case .breakAt(width: let tokenWidth, offset: let tokenOffset):
     guard let top = formatter.formatStack.last else { return }
-    let boxWidth = top.width
+    let width = top.width
     switch top.box {
     case .hov:
       if size > formatter.spaceLeft {
-        breakNewLine(&formatter, offset, boxWidth)
+        breakNewLine(formatter, tokenOffset, width)
       } else {
-        breakSameLine(&formatter, width)
+        breakSameLine(formatter, tokenWidth)
       }
+      return
     case .b:
       if formatter.isNewLine {
-        breakSameLine(&formatter, width)
+        breakSameLine(formatter, tokenWidth)
       } else if size > formatter.spaceLeft {
-        breakNewLine(&formatter, offset, boxWidth)
-      } else if formatter.currentIndent > formatter.margin - boxWidth + offset {
-        breakNewLine(&formatter, offset, boxWidth)
+        breakNewLine(formatter, tokenOffset, width)
+      } else if formatter.currentIndent > formatter.margin - width + tokenOffset {
+        breakNewLine(formatter, tokenOffset, width)
       } else {
-        breakSameLine(&formatter, width)
+        breakSameLine(formatter, tokenWidth)
       }
+      return
     case .hv, .v:
-      breakNewLine(&formatter, offset, boxWidth)
+      breakNewLine(formatter, tokenOffset, width)
+      return
     case .fits, .h:
-      breakSameLine(&formatter, width)
+      breakSameLine(formatter, tokenWidth)
+      return
     }
   }
 }
 
-private func advanceLeft(_ formatter: inout Formatter) {
+private func advanceLeft(_ formatter: Formatter) {
   while formatter.queueStart < formatter.queue.count {
     let element = formatter.queue[formatter.queueStart]
     let isKnown = element.size >= 0
     if !isKnown && formatter.rightTotal - formatter.leftTotal < formatter.spaceLeft { return }
     formatter.queueStart += 1
-    formatToken(&formatter, isKnown ? element.size : formatInfinity, element.token)
+    formatToken(formatter, isKnown ? element.size : infinity, element.token)
     formatter.leftTotal += element.length
   }
-  formatter.queue.removeAll()
+  formatter.queue.removeAll(keepingCapacity: true)
   formatter.queueStart = 0
 }
 
-private func enqueue(_ formatter: inout Formatter, _ element: FormatQueueElement) {
-  formatter.rightTotal += element.length
-  formatter.queue.append(element)
+private func enqueueAdvance(_ formatter: Formatter, _ element: QueueElement) {
+  enqueue(formatter, element)
+  advanceLeft(formatter)
 }
 
-private func enqueueAdvance(_ formatter: inout Formatter, _ element: FormatQueueElement) {
-  enqueue(&formatter, element)
-  advanceLeft(&formatter)
-}
-
-private func setSize(_ formatter: inout Formatter, isBreak: Bool) {
-  guard let index = formatter.scanStack.indices.last else { return }
-  var top = formatter.scanStack[index]
+private func setSize(_ formatter: Formatter, _ isBreak: Bool) {
+  guard let top = formatter.scanStack.last else { return }
   if top.leftTotal < formatter.leftTotal {
-    formatter.scanStack = [formatSentinel()]
+    formatter.scanStack = [getSentinel()]
     return
   }
   let matches: Bool
-  if case .lineBreak = top.element.token {
+  switch top.element.token {
+  case .breakAt:
     matches = isBreak
-  } else if case .begin = top.element.token {
+  case .begin:
     matches = !isBreak
-  } else {
+  default:
     matches = false
   }
   if matches {
     top.element.size = formatter.rightTotal + top.element.size
-    formatter.scanStack[index] = top
     _ = formatter.scanStack.popLast()
   }
 }
 
-private func scanPush(_ formatter: inout Formatter, isBreak: Bool, _ element: FormatQueueElement) {
-  enqueue(&formatter, element)
-  if isBreak { setSize(&formatter, isBreak: true) }
-  formatter.scanStack.append(
-    FormatScanElement(leftTotal: formatter.rightTotal, element: element))
+private func scanPush(_ formatter: Formatter, _ isBreak: Bool, _ element: QueueElement) {
+  enqueue(formatter, element)
+  if isBreak { setSize(formatter, true) }
+  formatter.scanStack.append(ScanElement(leftTotal: formatter.rightTotal, element: element))
 }
 
-private func openBox(_ formatter: inout Formatter, _ box: FormatBoxKind, _ indent: Int) {
+private func openBox(_ formatter: Formatter, _ box: BoxKind, _ indent: Int) {
   formatter.depth += 1
-  scanPush(
-    &formatter, isBreak: false,
-    FormatQueueElement(
-      size: -formatter.rightTotal, token: .begin(indent: indent, box: box), length: 0))
+  let element = QueueElement(
+    size: -formatter.rightTotal, token: .begin(indent: indent, box: box), length: 0)
+  scanPush(formatter, false, element)
 }
 
-private func closeBox(_ formatter: inout Formatter) {
+private func closeBox(_ formatter: Formatter) {
   if formatter.depth <= 1 { return }
-  enqueue(&formatter, FormatQueueElement(size: 0, token: .end, length: 0))
-  setSize(&formatter, isBreak: true)
-  setSize(&formatter, isBreak: false)
+  enqueue(formatter, QueueElement(size: 0, token: .end, length: 0))
+  setSize(formatter, true)
+  setSize(formatter, false)
   formatter.depth -= 1
 }
 
-private func printAs(_ formatter: inout Formatter, _ size: Int, _ text: String) {
-  enqueueAdvance(
-    &formatter, FormatQueueElement(size: size, token: .text(text), length: size))
+private func printAs(_ formatter: Formatter, _ size: Int, _ text: String) {
+  enqueueAdvance(formatter, QueueElement(size: size, token: .text(text), length: size))
 }
 
-private func printBreak(_ formatter: inout Formatter, _ width: Int, _ offset: Int) {
-  scanPush(
-    &formatter, isBreak: true,
-    FormatQueueElement(
-      size: -formatter.rightTotal, token: .lineBreak(width: width, offset: offset),
-      length: width))
+private func printBreak(_ formatter: Formatter, _ width: Int, _ offset: Int) {
+  let element = QueueElement(
+    size: -formatter.rightTotal, token: .breakAt(width: width, offset: offset), length: width)
+  scanPush(formatter, true, element)
 }
 
-private func forceNewline(_ formatter: inout Formatter) {
-  enqueueAdvance(&formatter, FormatQueueElement(size: 0, token: .newline, length: 0))
+private func forceNewline(_ formatter: Formatter) {
+  enqueueAdvance(formatter, QueueElement(size: 0, token: .newline, length: 0))
 }
 
-private func flushFormatter(_ formatter: inout Formatter) -> String {
-  while formatter.depth > 1 { closeBox(&formatter) }
-  formatter.rightTotal = formatInfinity
-  advanceLeft(&formatter)
-  return formatter.output.joined()
+private func flush(_ formatter: Formatter) -> String {
+  while formatter.depth > 1 { closeBox(formatter) }
+  formatter.rightTotal = infinity
+  advanceLeft(formatter)
+  return formatter.output
 }
 
-private func flushNewline(_ formatter: inout Formatter) {
-  while formatter.depth > 1 { closeBox(&formatter) }
-  formatter.rightTotal = formatInfinity
-  advanceLeft(&formatter)
-  formatter.output.append("\n")
-  let systemBox = FormatQueueElement(
-    size: formatUnknown, token: .begin(indent: 0, box: .hov), length: 0)
+private func flushNewline(_ formatter: Formatter) {
+  while formatter.depth > 1 { closeBox(formatter) }
+  formatter.rightTotal = infinity
+  advanceLeft(formatter)
+  formatter.output += "\n"
+  let systemBox = QueueElement(size: unknown, token: .begin(indent: 0, box: .hov), length: 0)
   formatter.queue = [systemBox]
   formatter.queueStart = 0
-  formatter.scanStack = [
-    formatSentinel(), FormatScanElement(leftTotal: 1, element: systemBox),
-  ]
+  formatter.scanStack = [getSentinel(), ScanElement(leftTotal: 1, element: systemBox)]
   formatter.formatStack = []
   formatter.spaceLeft = 78
   formatter.currentIndent = 0
@@ -262,216 +270,218 @@ private func flushNewline(_ formatter: inout Formatter) {
 }
 
 enum FormatCommand {
-  case open(FormatBoxKind, Int)
+  case open(box: BoxKind, indent: Int)
   case close
-  case text(String, Int)
-  case lineBreak(Int, Int)
-  case newline
-  case flush
+  case text(String, size: Int)
+  case breakAt(width: Int, offset: Int)
+  case newline, flush
 }
 
-indirect enum Doc {
+enum DocEntry {
   case command(FormatCommand)
-  case group([Doc])
+  case doc([DocEntry])
 }
 
-protocol FormatValue {
-  var formatDoc: Doc { get }
-}
+typealias Doc = [DocEntry]
 
-extension String: FormatValue {
-  var formatDoc: Doc { text(self) }
-}
+protocol FormatArgument {}
 
-extension Doc: FormatValue {
-  var formatDoc: Doc { self }
+extension String: FormatArgument {}
+
+extension Array: FormatArgument where Element == DocEntry {}
+
+private let boxKinds: [String: BoxKind] = ["h": .h, "v": .v, "hv": .hv, "hov": .hov, "b": .b]
+
+private func getText(_ value: String) -> FormatCommand {
+  .text(value, size: getLength(value))
 }
 
 func text(_ value: String) -> Doc {
-  value.isEmpty ? .group([]) : getTextDoc(value)
+  value.isEmpty ? [] : [.command(getText(value))]
 }
 
-private func getTextDoc(_ value: String) -> Doc {
-  .command(.text(value, formatLength(value)))
-}
+private let space: FormatCommand = .breakAt(width: 1, offset: 0)
 
-let formatSpace = FormatCommand.lineBreak(1, 0)
-let formatCut = FormatCommand.lineBreak(0, 0)
-let formatCommaSpace: Doc = .group([getTextDoc(","), .command(formatSpace)])
-private let openB0 = FormatCommand.open(.b, 0)
+private let cut: FormatCommand = .breakAt(width: 0, offset: 0)
+
+private let close: FormatCommand = .close
+
+private let newline: FormatCommand = .newline
+
+private let flushCommand: FormatCommand = .flush
+
+private let openB0: FormatCommand = .open(box: .b, indent: 0)
+
+let commaSpace: Doc = [.command(getText(",")), .command(space)]
 
 private func parseOpen(_ directive: String) -> FormatCommand {
-  let characters = Array(directive)
-  var split = 0
-  while split < characters.count && !characters[split].isNumber { split += 1 }
-  let boxName = String(characters[..<split])
-  let box = FormatBoxKind(rawValue: boxName) ?? .b
-  let number = split < characters.count ? Int(String(characters[split...])) ?? 0 : 0
-  return .open(box, number)
+  let units = Array(directive.utf8)
+  let split = units.firstIndex(where: { $0 >= 48 && $0 <= 57 }) ?? units.count
+  let name = String(decoding: units[..<split], as: UTF8.self)
+  let number = Int(String(decoding: units[split...], as: UTF8.self)) ?? 0
+  return .open(box: boxKinds[name] ?? .h, indent: number)
 }
 
 private enum CompiledPart {
   case command(FormatCommand)
   case argument
-  case sizedArgument(Int)
+  case sizedArgument(size: Int)
 }
 
-private var compiledPatterns: [String: [CompiledPart]] = [:]
+nonisolated(unsafe) private var compiledPatterns: [String: [CompiledPart]] = [:]
 
 private func compilePattern(_ pattern: String) -> [CompiledPart] {
+  let units = Array(pattern.utf8)
   var parts: [CompiledPart] = []
-  let characters = Array(pattern)
   var textStart = -1
   func flushText(_ end: Int) {
     if textStart == -1 { return }
     if end > textStart {
-      parts.append(.command(.text(String(characters[textStart..<end]), 0)))
-      if case .command(.text(let value, _)) = parts[parts.count - 1] {
-        parts[parts.count - 1] = .command(.text(value, formatLength(value)))
-      }
+      parts.append(.command(getText(String(decoding: units[textStart..<end], as: UTF8.self))))
     }
     textStart = -1
   }
   var index = 0
-  while index < characters.count {
-    let character = characters[index]
-    if character == "%" {
+  while index < units.count {
+    let code = units[index]
+    if code == 37 {
       flushText(index)
       parts.append(.argument)
-      index += 2
+      index += 1
+      index += 1
       continue
     }
-    if character != "@" {
+    if code != 64 {
       if textStart == -1 { textStart = index }
       index += 1
       continue
     }
     flushText(index)
-    let next = index + 1 < characters.count ? characters[index + 1] : "\0"
+    let next = index + 1 < units.count ? units[index + 1] : 0
     switch next {
-    case "[":
-      if index + 2 >= characters.count || characters[index + 2] != "<" {
+    case 91:
+      let next2 = index + 2 < units.count ? units[index + 2] : 0
+      if next2 != 60 {
         parts.append(.command(openB0))
-        index += 2
+        index += 1
       } else {
-        var end = index
-        while end < characters.count && characters[end] != ">" { end += 1 }
-        let directive = String(characters[(index + 3)..<min(end, characters.count)])
-        parts.append(.command(parseOpen(directive)))
-        index = end + 1
+        let end = units[index...].firstIndex(of: 62) ?? -1
+        parts.append(.command(parseOpen(String(decoding: units[(index + 3)..<end], as: UTF8.self))))
+        index = end
       }
-    case "]":
-      parts.append(.command(.close))
-      index += 2
-    case " ":
-      parts.append(.command(formatSpace))
-      index += 2
-    case ",":
-      parts.append(.command(formatCut))
-      index += 2
-    case "\n":
-      parts.append(.command(.newline))
-      index += 2
-    case ".":
-      parts.append(.command(.flush))
-      index += 2
-    case ";":
-      var end = index
-      while end < characters.count && characters[end] != ">" { end += 1 }
-      let values = String(characters[(index + 3)..<min(end, characters.count)])
-        .split(separator: " ").map { Int($0) ?? 0 }
-      parts.append(.command(.lineBreak(values.first ?? 0, values.count > 1 ? values[1] : 0)))
-      index = end + 1
-    case "<":
-      var end = index
-      while end < characters.count && characters[end] != ">" { end += 1 }
-      let size = Int(String(characters[(index + 2)..<min(end, characters.count)])) ?? 0
-      parts.append(.sizedArgument(size))
-      index = end + 1
-    default:
+    case 93:
+      parts.append(.command(close))
       index += 1
+    case 32:
+      parts.append(.command(space))
+      index += 1
+    case 44:
+      parts.append(.command(cut))
+      index += 1
+    case 10:
+      parts.append(.command(newline))
+      index += 1
+    case 46:
+      parts.append(.command(flushCommand))
+      index += 1
+    case 59:
+      let end = units[index...].firstIndex(of: 62) ?? -1
+      let values = String(decoding: units[(index + 3)..<end], as: UTF8.self).split(
+        separator: " ", omittingEmptySubsequences: false)
+      parts.append(.command(.breakAt(width: Int(values[0]) ?? 0, offset: Int(values[1]) ?? 0)))
+      index = end
+    case 60:
+      let end = units[index...].firstIndex(of: 62) ?? -1
+      parts.append(
+        .sizedArgument(size: Int(String(decoding: units[(index + 2)..<end], as: UTF8.self)) ?? 0))
+      index = end + 2
+    default:
+      break
     }
+    index += 1
   }
-  flushText(characters.count)
+  flushText(units.count)
   return parts
 }
 
-func format(_ pattern: String, _ arguments: FormatValue...) -> Doc {
-  format(pattern, arguments.map { $0.formatDoc })
-}
-
-func format(_ pattern: String, _ arguments: [Doc]) -> Doc {
+func format(_ pattern: String, _ args: any FormatArgument...) -> Doc {
   let parts: [CompiledPart]
   if let cached = compiledPatterns[pattern] {
     parts = cached
   } else {
-    parts = compilePattern(pattern)
-    if compiledPatterns.count < 512 { compiledPatterns[pattern] = parts }
+    let compiled = compilePattern(pattern)
+    if compiledPatterns.count < 512 { compiledPatterns[pattern] = compiled }
+    parts = compiled
   }
-  if arguments.isEmpty {
-    return .group(parts.map { part -> Doc in
+  if args.isEmpty {
+    return parts.compactMap { part -> DocEntry? in
       if case .command(let command) = part { return .command(command) }
-      return .group([])
-    })
-  }
-  var index = 0
-  var result: [Doc] = []
-  for part in parts {
-    switch part {
-    case .argument:
-      if index < arguments.count {
-        let argument = arguments[index]
-        index += 1
-        switch argument {
-        case .group(let items) where items.count == 1:
-          result.append(contentsOf: items)
-        default:
-          result.append(argument)
-        }
-      }
-    case .sizedArgument(let size):
-      if index < arguments.count {
-        result.append(.command(.text("", size)))
-        index += 1
-      }
-    case .command(let command):
-      result.append(.command(command))
+      return nil
     }
   }
-  return .group(result)
+  var doc: Doc = []
+  var argumentIndex = 0
+  for part in parts {
+    if case .argument = part {
+      let argument = args[argumentIndex]
+      argumentIndex += 1
+      if let string = argument as? String {
+        if string != "" { doc.append(.command(getText(string))) }
+      } else if let inner = argument as? Doc {
+        doc.append(.doc(inner))
+      }
+    } else if case .sizedArgument(size: let size) = part {
+      let argument = args[argumentIndex]
+      argumentIndex += 1
+      let string = argument as? String ?? ""
+      doc.append(.command(.text(string, size: size)))
+    } else if case .command(let command) = part {
+      doc.append(.command(command))
+    }
+  }
+  return doc
 }
 
 func formatDelimited<Item>(
-  _ items: [Item], _ formatItem: (Item) -> Doc, separator: Doc = formatCommaSpace
-) -> Doc {
-  if items.isEmpty { return .group([]) }
-  if items.count == 1 { return formatItem(items[0]) }
-  var output: [Doc] = [formatItem(items[0])]
-  for index in 1..<items.count {
-    output.append(separator)
-    output.append(formatItem(items[index]))
+  _ items: [Item], _ formatItem: (Item) throws -> Doc, _ separator: Doc = commaSpace
+) rethrows -> Doc {
+  let len = items.count
+  if len == 0 { return [] }
+  if len == 1 { return [.doc(try formatItem(items[0]))] }
+  var out: Doc = [.doc(try formatItem(items[0]))]
+  for index in 1..<len {
+    out.append(.doc(separator))
+    out.append(.doc(try formatItem(items[index])))
   }
-  return .group(output)
+  return out
 }
 
-private func renderInto(_ formatter: inout Formatter, _ doc: Doc) {
-  switch doc {
-  case .group(let items):
-    for item in items { renderInto(&formatter, item) }
-  case .command(let command):
-    switch command {
-    case .open(let box, let indent): openBox(&formatter, box, indent)
-    case .close: closeBox(&formatter)
-    case .text(let value, let size): printAs(&formatter, size, value)
-    case .lineBreak(let width, let offset): printBreak(&formatter, width, offset)
-    case .newline: forceNewline(&formatter)
-    case .flush: flushNewline(&formatter)
+private func renderInto(_ formatter: Formatter, _ doc: Doc) {
+  for entry in doc {
+    switch entry {
+    case .doc(let inner):
+      renderInto(formatter, inner)
+    case .command(let command):
+      switch command {
+      case .open(let box, let indent):
+        openBox(formatter, box, indent)
+      case .close:
+        closeBox(formatter)
+      case .text(let text, let size):
+        printAs(formatter, size, text)
+      case .breakAt(let width, let offset):
+        printBreak(formatter, width, offset)
+      case .newline:
+        forceNewline(formatter)
+      case .flush:
+        flushNewline(formatter)
+      }
     }
   }
 }
 
-func renderDoc(_ doc: Doc, maxIndent: Int = 68) -> String {
-  var formatter = createFormatter(maxIndent)
-  renderInto(&formatter, doc)
-  return flushFormatter(&formatter)
+func renderDoc(_ doc: Doc, _ maxIndent: Int = 68) -> String {
+  let formatter = createFormatter(maxIndent)
+  renderInto(formatter, doc)
+  return flush(formatter)
 }

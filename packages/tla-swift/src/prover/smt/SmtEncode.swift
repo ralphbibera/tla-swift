@@ -1,4 +1,4 @@
-import Foundation
+/// tla-ts src/prover/smt/encode.ts
 
 struct SmtHeader {
   var version: String
@@ -7,41 +7,33 @@ struct SmtHeader {
   var logic: String
 }
 
-private func compareNames(_ left: String, _ right: String) -> Int {
-  let leftUnits = Array(left.utf16)
-  let rightUnits = Array(right.utf16)
-  for (first, second) in zip(leftUnits, rightUnits) where first != second {
-    return first < second ? -1 : 1
-  }
-  return leftUnits.count - rightUnits.count
-}
-
-private func isSameFieldSet(_ left: [ObligationField], _ right: [ObligationField]) -> Bool {
+private func isSameFieldSet(_ left: [ProofField], _ right: [ProofField]) -> Bool {
   left.count == right.count
-    && left.allSatisfy { field in right.contains { $0.name == field.name } }
-    && right.allSatisfy { field in left.contains { $0.name == field.name } }
+    && left.allSatisfy { field in right.contains { $0.name.utf16.elementsEqual(field.name.utf16) } }
+    && right.allSatisfy { field in left.contains { $0.name.utf16.elementsEqual(field.name.utf16) } }
 }
 
 private func conjoinRight(_ items: [Expr]) -> Expr {
   if items.count == 1 { return items[0] }
-  return applyBuiltin(.conj, [items[0], conjoinRight(Array(items.dropFirst()))], from: items[0])
+  return applyBuiltin(.conj, [items[0], conjoinRight(Array(items.dropFirst()))], items[0].props)
 }
 
 private func decompose(_ left: Expr, _ right: Expr, _ from: Expr) -> Expr {
-  guard case .record(let leftFields) = left.kind,
-    case .record(let rightFields) = right.kind,
+  guard case .record(let leftFields) = left.core,
+    case .record(let rightFields) = right.core,
     isSameFieldSet(leftFields, rightFields)
   else {
-    return applyBuiltin(.eq, [left, right], from: from)
+    return applyBuiltin(.eq, [left, right], from.props)
   }
   return conjoinRight(
     leftFields.map { field in
-      let otherValue = rightFields.first { $0.name == field.name }?.value ?? field.value
+      let otherValue =
+        rightFields.first { $0.name.utf16.elementsEqual(field.name.utf16) }?.value ?? field.value
       return decompose(field.value, otherValue, from)
     })
 }
 
-private func isFieldsSorted(_ fields: [ObligationField]) -> Bool {
+private func isFieldsSorted(_ fields: [ProofField]) -> Bool {
   if fields.count < 2 { return true }
   for i in 1..<fields.count where compareNames(fields[i - 1].name, fields[i].name) > 0 {
     return false
@@ -49,150 +41,150 @@ private func isFieldsSorted(_ fields: [ObligationField]) -> Bool {
   return true
 }
 
-private func simplifyRecordEqualities(_ expression: Expr) -> Expr {
-  let inner = mapChildren(expression, simplifyRecordEqualities)
-  if case .apply(let op, let args) = inner.kind,
-    case .internal(.eq) = op.kind, args.count == 2,
-    case .record = args[0].kind, case .record = args[1].kind
+private func simplifyRecordEqualities(_ expression: Expr) throws -> Expr {
+  let inner = try mapChildren(expression, simplifyRecordEqualities)
+  if case .apply(let op, let args) = inner.core,
+    case .internal(.eq) = op.core, args.count == 2,
+    case .record = args[0].core, case .record = args[1].core
   {
-    return placeAt(decompose(args[0], args[1], inner).kind, from: inner)
+    return placeAt(decompose(args[0], args[1], inner).core, inner.props)
   }
   return inner
 }
 
-private func sortRecordFields(_ expression: Expr) -> Expr {
-  switch expression.kind {
+// tlapm doesn't visit the field values, so a record inside a record keeps its written order.
+private func sortRecordFields(_ expression: Expr) throws -> Expr {
+  switch expression.core {
   case .record(let fields):
     if isFieldsSorted(fields) { return expression }
-    let sorted = fields.sorted { compareNames($0.name, $1.name) < 0 }
-    return Expr(
-      .record(sorted), location: expression.location, isAtomic: expression.isAtomic)
+    return expression.with(.record(try ArraySort.sort(fields) { compareNames($0.name, $1.name) }))
   case .rect(let fields):
     if isFieldsSorted(fields) { return expression }
-    let sorted = fields.sorted { compareNames($0.name, $1.name) < 0 }
-    return Expr(.rect(sorted), location: expression.location, isAtomic: expression.isAtomic)
+    return expression.with(.rect(try ArraySort.sort(fields) { compareNames($0.name, $1.name) }))
   default:
-    return mapChildren(expression, sortRecordFields)
+    return try mapChildren(expression, sortRecordFields)
   }
 }
 
-private func simplifyAndSortList(_ items: [Expr]) -> [Expr] {
-  items.map(simplifyAndSortRecords)
-}
-
-private func simplifyAndSortBounds(_ bounds: [ObligationBound]) -> [ObligationBound] {
-  bounds.map { bound in
-    if case .domain(let expression) = bound.domain {
-      let mapped = simplifyAndSortRecords(expression)
-      var copy = bound
-      copy.domain = .domain(mapped)
-      return copy
+private func simplifyAndSortList(_ items: [Expr]) throws -> [Expr]? {
+  var out: [Expr]?
+  for (index, item) in items.enumerated() {
+    let mapped = try simplifyAndSortRecords(item)
+    if mapped !== item {
+      if out == nil { out = items }
+      out?[index] = mapped
     }
-    return bound
   }
+  return out
 }
 
-private func simplifyAndSortRecords(_ expression: Expr) -> Expr {
-  switch expression.kind {
+private func simplifyAndSortBounds(_ bounds: [ProofBound]) throws -> [ProofBound]? {
+  var out: [ProofBound]?
+  for (index, bound) in bounds.enumerated() {
+    guard case .domain(let domain) = bound.domain else { continue }
+    let mapped = try simplifyAndSortRecords(domain)
+    if mapped !== domain {
+      if out == nil { out = bounds }
+      out?[index].domain = .domain(mapped)
+    }
+  }
+  return out
+}
+
+private func simplifyAndSortRecords(_ expression: Expr) throws -> Expr {
+  switch expression.core {
   case .ix, .internal, .opaque, .string, .num, .at:
     return expression
   case .apply(let op, let args):
-    if case .internal(.eq) = op.kind, args.count == 2,
-      case .record = args[0].kind, case .record = args[1].kind
-    {
-      return sortRecordFields(simplifyRecordEqualities(expression))
+    if case .internal(let builtin) = op.core {
+      if builtin == .eq, args.count == 2, case .record = args[0].core, case .record = args[1].core {
+        return try sortRecordFields(try simplifyRecordEqualities(expression))
+      }
+      guard let mapped = try simplifyAndSortList(args) else { return expression }
+      return expression.with(.apply(operator: op, args: mapped))
     }
-    if case .internal = op.kind {
-      return Expr(
-        .apply(op, simplifyAndSortList(args)), location: expression.location,
-        isAtomic: expression.isAtomic)
-    }
-    let mappedOp = simplifyAndSortRecords(op)
-    let mappedArgs = simplifyAndSortList(args)
-    return Expr(
-      .apply(mappedOp, mappedArgs), location: expression.location, isAtomic: expression.isAtomic)
+    let mappedOp = try simplifyAndSortRecords(op)
+    let mappedArgs = try simplifyAndSortList(args)
+    return mappedOp === op && mappedArgs == nil
+      ? expression : expression.with(.apply(operator: mappedOp, args: mappedArgs ?? args))
   case .fcnApp(let function, let args):
-    let mappedFunction = simplifyAndSortRecords(function)
-    let mappedArgs = simplifyAndSortList(args)
-    return Expr(
-      .fcnApp(mappedFunction, mappedArgs), location: expression.location,
-      isAtomic: expression.isAtomic)
+    let mappedFunction = try simplifyAndSortRecords(function)
+    let mappedArgs = try simplifyAndSortList(args)
+    return mappedFunction === function && mappedArgs == nil
+      ? expression : expression.with(.fcnApp(function: mappedFunction, args: mappedArgs ?? args))
   case .list(let bullet, let items):
-    return Expr(
-      .list(bullet, simplifyAndSortList(items)), location: expression.location,
-      isAtomic: expression.isAtomic)
+    guard let mapped = try simplifyAndSortList(items) else { return expression }
+    return expression.with(.list(bullet, items: mapped))
   case .setEnum(let elements):
-    return Expr(
-      .setEnum(simplifyAndSortList(elements)), location: expression.location,
-      isAtomic: expression.isAtomic)
+    guard let mapped = try simplifyAndSortList(elements) else { return expression }
+    return expression.with(.setEnum(mapped))
   case .tuple(let elements):
-    return Expr(
-      .tuple(simplifyAndSortList(elements)), location: expression.location,
-      isAtomic: expression.isAtomic)
+    guard let mapped = try simplifyAndSortList(elements) else { return expression }
+    return expression.with(.tuple(mapped))
   case .dot(let inner, let field):
-    return Expr(
-      .dot(simplifyAndSortRecords(inner), field), location: expression.location,
-      isAtomic: expression.isAtomic)
+    let mapped = try simplifyAndSortRecords(inner)
+    return mapped === inner ? expression : expression.with(.dot(mapped, field: field))
   case .parens(let inner, let form):
-    return Expr(
-      .parens(simplifyAndSortRecords(inner), form), location: expression.location,
-      isAtomic: expression.isAtomic)
+    let mapped = try simplifyAndSortRecords(inner)
+    return mapped === inner ? expression : expression.with(.parens(mapped, form: form))
   case .with(let inner, let method):
-    return Expr(
-      .with(simplifyAndSortRecords(inner), method), location: expression.location,
-      isAtomic: expression.isAtomic)
+    let mapped = try simplifyAndSortRecords(inner)
+    return mapped === inner ? expression : expression.with(.with(mapped, method: method))
   case .arrow(let domain, let range):
-    return Expr(
-      .arrow(simplifyAndSortRecords(domain), simplifyAndSortRecords(range)),
-      location: expression.location, isAtomic: expression.isAtomic)
-  case .ifExpr(let condition, let consequent, let alternative):
-    return Expr(
-      .ifExpr(
-        simplifyAndSortRecords(condition), simplifyAndSortRecords(consequent),
-        simplifyAndSortRecords(alternative)),
-      location: expression.location, isAtomic: expression.isAtomic)
+    let mappedDomain = try simplifyAndSortRecords(domain)
+    let mappedRange = try simplifyAndSortRecords(range)
+    return mappedDomain === domain && mappedRange === range
+      ? expression : expression.with(.arrow(domain: mappedDomain, range: mappedRange))
+  case .ifThenElse(let condition, let consequent, let alternative):
+    let mappedCondition = try simplifyAndSortRecords(condition)
+    let mappedConsequent = try simplifyAndSortRecords(consequent)
+    let mappedAlternative = try simplifyAndSortRecords(alternative)
+    if mappedCondition === condition && mappedConsequent === consequent
+      && mappedAlternative === alternative
+    {
+      return expression
+    }
+    return expression.with(
+      .ifThenElse(
+        condition: mappedCondition, consequent: mappedConsequent, alternative: mappedAlternative))
   case .quant(let quantifier, let bounds, let body):
-    return Expr(
-      .quant(quantifier, simplifyAndSortBounds(bounds), simplifyAndSortRecords(body)),
-      location: expression.location, isAtomic: expression.isAtomic)
+    let mappedBounds = try simplifyAndSortBounds(bounds)
+    let mappedBody = try simplifyAndSortRecords(body)
+    return mappedBounds == nil && mappedBody === body
+      ? expression
+      : expression.with(.quant(quantifier, bounds: mappedBounds ?? bounds, body: mappedBody))
   case .fcn(let bounds, let body):
-    return Expr(
-      .fcn(simplifyAndSortBounds(bounds), simplifyAndSortRecords(body)),
-      location: expression.location, isAtomic: expression.isAtomic)
+    let mappedBounds = try simplifyAndSortBounds(bounds)
+    let mappedBody = try simplifyAndSortRecords(body)
+    return mappedBounds == nil && mappedBody === body
+      ? expression : expression.with(.fcn(bounds: mappedBounds ?? bounds, body: mappedBody))
   case .setSt(let name, let domain, let body):
-    return Expr(
-      .setSt(name, simplifyAndSortRecords(domain), simplifyAndSortRecords(body)),
-      location: expression.location, isAtomic: expression.isAtomic)
+    let mappedDomain = try simplifyAndSortRecords(domain)
+    let mappedBody = try simplifyAndSortRecords(body)
+    return mappedDomain === domain && mappedBody === body
+      ? expression : expression.with(.setSt(name: name, domain: mappedDomain, body: mappedBody))
   case .setOf(let element, let bounds):
-    return Expr(
-      .setOf(simplifyAndSortRecords(element), simplifyAndSortBounds(bounds)),
-      location: expression.location, isAtomic: expression.isAtomic)
+    let mappedBounds = try simplifyAndSortBounds(bounds)
+    let mappedElement = try simplifyAndSortRecords(element)
+    return mappedBounds == nil && mappedElement === element
+      ? expression : expression.with(.setOf(element: mappedElement, bounds: mappedBounds ?? bounds))
   case .lambda(let params, let body):
-    return Expr(
-      .lambda(params, simplifyAndSortRecords(body)), location: expression.location,
-      isAtomic: expression.isAtomic)
+    let mapped = try simplifyAndSortRecords(body)
+    return mapped === body ? expression : expression.with(.lambda(params: params, body: mapped))
   case .tquant(let quantifier, let names, let body):
-    return Expr(
-      .tquant(quantifier, names, simplifyAndSortRecords(body)), location: expression.location,
-      isAtomic: expression.isAtomic)
-  case .record(let fields):
-    let inner = mapChildren(expression, simplifyRecordEqualities)
-    if case .record(let innerFields) = inner.kind, isFieldsSorted(innerFields) { return inner }
-    if case .record(let innerFields) = inner.kind {
-      let sorted = innerFields.sorted { compareNames($0.name, $1.name) < 0 }
-      return Expr(.record(sorted), location: inner.location, isAtomic: inner.isAtomic)
-    }
-    return inner
-  case .rect(let fields):
-    let inner = mapChildren(expression, simplifyRecordEqualities)
-    if case .rect(let innerFields) = inner.kind, isFieldsSorted(innerFields) { return inner }
-    if case .rect(let innerFields) = inner.kind {
-      let sorted = innerFields.sorted { compareNames($0.name, $1.name) < 0 }
-      return Expr(.rect(sorted), location: inner.location, isAtomic: inner.isAtomic)
-    }
-    return inner
+    let mapped = try simplifyAndSortRecords(body)
+    return mapped === body
+      ? expression : expression.with(.tquant(quantifier, names: names, body: mapped))
+  case .record:
+    let inner = try mapChildren(expression, simplifyRecordEqualities)
+    guard case .record(let fields) = inner.core, !isFieldsSorted(fields) else { return inner }
+    return inner.with(.record(try ArraySort.sort(fields) { compareNames($0.name, $1.name) }))
+  case .rect:
+    let inner = try mapChildren(expression, simplifyRecordEqualities)
+    guard case .rect(let fields) = inner.core, !isFieldsSorted(fields) else { return inner }
+    return inner.with(.rect(try ArraySort.sort(fields) { compareNames($0.name, $1.name) }))
   default:
-    return mapChildren(expression, simplifyAndSortRecords)
+    return try mapChildren(expression, simplifyAndSortRecords)
   }
 }
 
@@ -213,7 +205,7 @@ private func encodeSlice(_ units: [UInt16], _ start: Int, _ end: Int) -> String 
   return String(decoding: units[start..<min(end, units.count)], as: UTF16.self)
 }
 
-private func encodeIndexOf(_ units: [UInt16], _ text: String, from start: Int) -> Int {
+private func encodeIndexOf(_ units: [UInt16], _ text: String, _ start: Int) -> Int {
   let target = Array(text.utf16)
   if target.isEmpty { return start }
   if start < 0 || start >= units.count { return -1 }
@@ -225,35 +217,21 @@ private func encodeIndexOf(_ units: [UInt16], _ text: String, from start: Int) -
   return -1
 }
 
-private func encodeStartsWith(_ units: [UInt16], _ text: String, at start: Int) -> Bool {
+private func encodeStartsWith(_ units: [UInt16], _ text: String, _ start: Int) -> Bool {
   let target = Array(text.utf16)
   if start < 0 || start + target.count > units.count { return false }
   return Array(units[start..<(start + target.count)]) == target
 }
 
 private func collectSymbols(
-  _ entries: [SmtEntry], _ encoder: SmtEncoder, _ isCompact: Bool
-) throws -> (symbols: [String: SmtSymbolSpec], axioms: [String: SmtAxiom]) {
-  var state = SmtCollectState(
-    encoding: encoder.encoding,
-    isCompact: isCompact,
-    recordFields: encoder.recordFields,
-    setTypes: encoder.setTypes,
-    strings: [],
-    stringSymbols: [],
-    integers: [],
-    integerSymbols: [],
-    isFunConstr: false,
-    isFunSet: false,
-    isExcept: false,
-    tuples: [],
-    records: [],
-    anonymous: encoder.anonymous)
-  var symbols: [String: SmtSymbolSpec] = [:]
-  var axioms: [String: SmtAxiom] = [:]
+  _ entries: [Entry], _ encoder: SmtEncoder, _ isCompact: Bool
+) throws -> (symbols: OrderedMap<String, SymbolSpec>, axioms: OrderedMap<String, Axiom>) {
+  let state = CollectState(encoder.encoding, isCompact, encoder)
+  let symbols = OrderedMap<String, SymbolSpec>()
+  let axioms = OrderedMap<String, Axiom>()
   var work: [String] = []
   func add(_ name: String) throws {
-    if symbols[name] != nil { return }
+    if symbols.has(name) { return }
     work = [name]
     while !work.isEmpty {
       var minIdx = 0
@@ -267,19 +245,19 @@ private func collectSymbols(
       }
       let last = work.removeLast()
       if minIdx < work.count { work[minIdx] = last }
-      if symbols[next] != nil { continue }
-      let spec = try getSymbolSpec(next, &state)
-      symbols[next] = spec
-      for dep in spec.deps where symbols[dep] == nil {
+      if symbols.has(next) { continue }
+      let spec = try getSymbolSpec(next, state)
+      symbols.set(next, spec)
+      for dep in spec.deps where !symbols.has(dep) {
         work.append(dep)
       }
       for entry in spec.axioms {
-        axioms[getAxiomKey(entry)] = entry
+        axioms.set(getAxiomKey(entry), entry)
       }
     }
   }
   let flattened = encoder.flattener.flattened
-  let hasFlattened = !flattened.isEmpty
+  let hasFlattened = flattened.size > 0
   var seenBuiltins = Set<String>()
   func visitToken(_ token: String) throws {
     if seenBuiltins.contains(token) { return }
@@ -288,8 +266,8 @@ private func collectSymbols(
   }
   func visitFast(_ text: String) throws {
     let units = encodeUnits(text)
-    let prefixLen = TLA_PREFIX.utf16.count
-    var pos = encodeIndexOf(units, TLA_PREFIX, from: 0)
+    let prefixLen = tlaPrefix.utf16.count
+    var pos = encodeIndexOf(units, tlaPrefix, 0)
     if pos == -1 { return }
     while pos != -1 {
       let previous = pos > 0 ? units[pos - 1] : 0
@@ -301,9 +279,9 @@ private func collectSymbols(
           end += 1
         }
         if end > pos + prefixLen { try visitToken(encodeSlice(units, pos, end)) }
-        pos = encodeIndexOf(units, TLA_PREFIX, from: end)
+        pos = encodeIndexOf(units, tlaPrefix, end)
       } else {
-        pos = encodeIndexOf(units, TLA_PREFIX, from: pos + prefixLen)
+        pos = encodeIndexOf(units, tlaPrefix, pos + prefixLen)
       }
     }
   }
@@ -356,7 +334,7 @@ private func collectSymbols(
           prevWasOpen = false
           continue
         }
-        if let flat = flattened[token] {
+        if let flat = flattened.get(token) {
           if flat.kind != "" { try add(flat.kind) }
           if prevWasOpen {
             pending.append((depth, flat.visit))
@@ -391,85 +369,81 @@ private func collectSymbols(
     let distinct = groundAxiom(
       "StrLitDistinct", [],
       "(distinct \(state.stringSymbols.joined(separator: " ")))")
-    axioms[getAxiomKey(distinct)] = distinct
+    axioms.set(getAxiomKey(distinct), distinct)
   }
   return (symbols, axioms)
 }
 
-private let HYPOTHESIS = SmtMode(isOmitted: false, polarity: .negative, at: nil, depth: 0)
-private let HYPOTHESIS_OMITTED = SmtMode(isOmitted: true, polarity: .negative, at: nil, depth: 0)
-private let GOAL_MODE = SmtMode(isOmitted: false, polarity: .positive, at: nil, depth: 0)
+private let hypothesis = SmtMode(isOmitted: false, polarity: .negative, at: nil, depth: 0)
+private let hypothesisOmitted = SmtMode(isOmitted: true, polarity: .negative, at: nil, depth: 0)
+private let goalMode = SmtMode(isOmitted: false, polarity: .positive, at: nil, depth: 0)
 
-private let UNSUPPORTED_EXPANDED: SmtBinding = .unsupported(reason: "an expanded definition")
-private let UNSUPPORTED_INSTANCE: SmtBinding = .unsupported(reason: "an instance")
-private let UNSUPPORTED_DEFN: SmtBinding = .unsupported(reason: "a definition")
-private let UNSUPPORTED_FACT: SmtBinding = .unsupported(reason: "a reference to a fact")
+private let unsupportedExpanded: SmtBinding = .unsupported(reason: "an expanded definition")
+private let unsupportedInstance: SmtBinding = .unsupported(reason: "an instance")
+private let unsupportedDefn: SmtBinding = .unsupported(reason: "a definition")
+private let unsupportedFact: SmtBinding = .unsupported(reason: "a reference to a fact")
 
-private func isExpanded(_ hyp: Hyp) -> Bool {
-  guard case .defn(let definition, _, let visibility, _, _) = hyp.kind else { return false }
-  switch definition.kind {
+private func isExpanded(_ hyp: DefnHyp) -> Bool {
+  switch hyp.definition.core {
   case .bpragma:
     return true
   case .operator:
-    return visibility == .visible
+    return hyp.visibility == .visible
   default:
     return false
   }
 }
 
 private func isSecondOrder(_ expression: Expr) -> Bool {
-  guard case .sequent(let sequent) = expression.kind else { return false }
+  guard case .sequent(let sequent) = expression.core else { return false }
   return sequent.context.contains { hyp in
-    if case .fresh(_, let shape, _, _, _) = hyp.kind { return shape > 0 }
+    if case .fresh(let fresh) = hyp.core { return fresh.shape > 0 }
     return false
   }
 }
 
-private struct SmtEncodedContext {
-  var env: SmtEnv?
-  var entries: [SmtEntry]
+private struct EncodedContext {
+  var env: Env?
+  var entries: [Entry]
 }
 
-private func prepareSmtHyps(_ hyps: [Hyp], _ isAll: Bool) -> [Hyp] {
-  var result = hyps
+private func prepareSmtHyps(_ hyps: [Hyp], _ isAll: Bool) throws -> [Hyp] {
+  var out: [Hyp]?
   for (index, hyp) in hyps.enumerated() {
+    let mapped: Hyp
     if isAll {
-      result[index] = mapHyp(hyp, simplifyAndSortRecords, "all")
-      continue
+      mapped = try mapHyp(hyp, simplifyAndSortRecords, "all")
+    } else {
+      switch hyp.core {
+      case .fact(var fact):
+        if fact.visibility == .hidden { continue }
+        let expression = try simplifyAndSortRecords(fact.expression)
+        if expression === fact.expression { continue }
+        fact.expression = expression
+        mapped = hyp.with(.fact(fact))
+      case .fresh(var fresh):
+        guard let domain = fresh.domain, fresh.domainVisibility != .hidden else { continue }
+        let next = try simplifyAndSortRecords(domain)
+        if next === domain { continue }
+        fresh.domain = next
+        mapped = hyp.with(.fresh(fresh))
+      default:
+        continue
+      }
     }
-    switch hyp.kind {
-    case .fact(let expression, let visibility, let time, let useLocation):
-      if visibility == .hidden { continue }
-      let mapped = simplifyAndSortRecords(expression)
-      if mapped !== expression {
-        result[index] = Hyp(
-          kind: .fact(
-            expression: mapped, visibility: visibility, time: time,
-            useLocation: useLocation),
-          location: hyp.location)
-      }
-    case .fresh(let name, let shape, let level, let domain, let domainVisibility):
-      guard let domain, domainVisibility != .hidden else { continue }
-      let mapped = simplifyAndSortRecords(domain)
-      if mapped !== domain {
-        result[index] = Hyp(
-          kind: .fresh(
-            name: name, shape: shape, level: level, domain: mapped,
-            domainVisibility: domainVisibility),
-          location: hyp.location)
-      }
-    default:
-      continue
+    if mapped !== hyp {
+      if out == nil { out = hyps }
+      out?[index] = mapped
     }
   }
-  return result
+  return out ?? hyps
 }
 
-private let EMPTY_REST_SEQUENT = Sequent(context: [], active: Expr(.internal(.true)))
+private let emptyRestSequent = Sequent(context: [], active: Expr(.internal(.true)))
 
 private func encodeContext(
   _ sequent: Sequent, _ encoder: SmtEncoder, _ isCompact: Bool
-) throws -> SmtEncodedContext {
+) throws -> EncodedContext {
   let context = sequent.context
   let isTyped = encoder.encoding.isTyped
   var base: [SmtBinding] = []
@@ -478,14 +452,16 @@ private func encodeContext(
     base.append(binding)
     env = createBaseEnv(base)
   }
-  var entries: [SmtEntry] = []
-  func pushEntries(_ items: [SmtEntry]) {
+  var entries: [Entry] = []
+  func pushEntries(_ items: [Entry]) {
     entries.append(contentsOf: items)
   }
   for (index, hyp) in context.enumerated() {
-    switch hyp.kind {
-    case .fresh(let name, let shape, let level, let domain, let domainVisibility):
-      _ = level
+    switch hyp.core {
+    case .fresh(let fresh):
+      let (name, shape, domain, domainVisibility) = (
+        fresh.name, fresh.shape, fresh.domain, fresh.domainVisibility
+      )
       let symbol = getUniqueName(encoder, name)
       if shape > 0 {
         pushBase(.operator(symbol: symbol, arity: shape))
@@ -493,10 +469,11 @@ private func encodeContext(
         continue
       }
       let suffix = index + 1 < context.count ? Array(context[(index + 1)...]) : []
-      let restSequent = isTyped
-        ? Sequent(context: suffix, active: sequent.active) : EMPTY_REST_SEQUENT
+      let restSequent =
+        isTyped
+        ? Sequent(context: suffix, active: sequent.active) : emptyRestSequent
       let declared = try declareConstant(
-        encoder, hyp, domainVisibility == .visible ? domain : nil, restSequent, env, HYPOTHESIS)
+        encoder, fresh, domainVisibility == .visible ? domain : nil, restSequent, env, hypothesis)
       let binding: SmtBinding = .constant(symbol: symbol, type: declared.type)
       let declaration = declare(symbol, 0, getSort(declared.type))
       let guardText = declared.getGuard(symbol)
@@ -508,38 +485,39 @@ private func encodeContext(
     case .flex(let name):
       let symbol = getUniqueName(encoder, name)
       let primed = getUniqueName(encoder, "\(name)_prime")
-      var type: SmtType?
-      var primedType: SmtType?
+      var type: Type?
+      var primedType: Type?
       if isTyped {
         let suffix = index + 1 < context.count ? Array(context[(index + 1)...]) : []
         let rest = Expr(.sequent(Sequent(context: suffix, active: sequent.active)))
-        type = searchDeclarationType(encoder, rest, true, env, HYPOTHESIS)
+        type = try searchDeclarationType(encoder, rest, true, env, hypothesis)
         let variable: SmtBinding = .variable(
           name: name, symbol: symbol, primed: primed, type: type, primedType: nil)
-        primedType = searchDeclarationType(
-          encoder, rest, true, push(env, variable), HYPOTHESIS, "\(name)#prime")
+        primedType = try searchDeclarationType(
+          encoder, rest, true, push(env, variable), hypothesis, "\(name)#prime")
       }
       pushBase(
         .variable(
           name: name, symbol: symbol, primed: primed, type: type, primedType: primedType))
       entries.append(.string(declare(symbol, 0, getSort(type))))
       entries.append(.string(declare(primed, 0, getSort(primedType))))
-    case .defn(let definition, _, let visibility, _, _):
-      if isExpanded(hyp) {
-        pushBase(UNSUPPORTED_EXPANDED)
+    case .defn(let item):
+      let (definition, visibility) = (item.definition, item.visibility)
+      if isExpanded(item) {
+        pushBase(unsupportedExpanded)
         continue
       }
-      switch definition.kind {
+      switch definition.core {
       case .instance(let name, _):
-        pushBase(UNSUPPORTED_INSTANCE)
+        pushBase(unsupportedInstance)
         entries.append(.string("; omitted declaration of '\(name)' (missing type)"))
       case .recursive(let name, let shape):
         let symbol = getUniqueName(encoder, "CONSTANT_\(name)_")
         pushBase(.operator(symbol: symbol, arity: shape))
         entries.append(.string(declare(symbol, shape)))
       case .operator(let name, let body, _):
-        let params: [ObligationParam]
-        if case .lambda(let lambdaParams, _) = body.kind {
+        let params: [ProofParam]
+        if case .lambda(let lambdaParams, _) = body.core {
           params = lambdaParams
         } else {
           params = []
@@ -552,12 +530,12 @@ private func encodeContext(
         }
         let symbol = getUniqueName(encoder, name)
         var bodyIsLambda = false
-        if case .lambda = body.kind { bodyIsLambda = true }
-        var type: SmtType?
+        if case .lambda = body.core { bodyIsLambda = true }
+        var type: Type?
         if isTyped && visibility == .hidden && !bodyIsLambda {
           let suffix = index + 1 < context.count ? Array(context[(index + 1)...]) : []
           let rest = Expr(.sequent(Sequent(context: suffix, active: sequent.active)))
-          type = searchDeclarationType(encoder, rest, true, env, HYPOTHESIS)
+          type = try searchDeclarationType(encoder, rest, true, env, hypothesis)
         }
         if let type {
           pushBase(.constant(symbol: symbol, type: type))
@@ -567,23 +545,25 @@ private func encodeContext(
           entries.append(.string(declare(symbol, params.count)))
         }
       default:
-        pushBase(UNSUPPORTED_DEFN)
+        pushBase(unsupportedDefn)
       }
-    case .fact(let expression, let visibility, _, _):
-      if visibility == .hidden {
-        pushBase(UNSUPPORTED_FACT)
+    case .fact(let fact):
+      let expression = fact.expression
+      if fact.visibility == .hidden {
+        pushBase(unsupportedFact)
         if !isCompact { entries.append(.string("; hidden fact")) }
         continue
       }
       let isOmitted = isSecondOrder(expression)
       let factEntries = getEntries(
         encoder,
-        "(assert \(try encodeBool(encoder, expression, env, isOmitted ? HYPOTHESIS_OMITTED : HYPOTHESIS)))")
-      pushBase(UNSUPPORTED_FACT)
+        "(assert \(try encodeBool(encoder, expression, env, isOmitted ? hypothesisOmitted : hypothesis)))"
+      )
+      pushBase(unsupportedFact)
       if isOmitted {
         for entry in factEntries {
           if case .string(let text) = entry {
-            entries.append(.omitted(SmtOmittedFact(omitted: text)))
+            entries.append(.omitted(OmittedFact(omitted: text)))
           } else {
             entries.append(entry)
           }
@@ -594,7 +574,7 @@ private func encodeContext(
       }
     }
   }
-  return SmtEncodedContext(env: env, entries: entries)
+  return EncodedContext(env: env, entries: entries)
 }
 
 private func isWordCharCode(_ code: UInt16) -> Bool {
@@ -604,58 +584,65 @@ private func isWordCharCode(_ code: UInt16) -> Bool {
 
 private func hasIdvWord(_ line: String) -> Bool {
   let units = encodeUnits(line)
-  var pos = encodeIndexOf(units, "Idv", from: 0)
+  var pos = encodeIndexOf(units, "Idv", 0)
   while pos != -1 {
     let before = pos == 0 ? UInt16(0) : units[pos - 1]
     let after = pos + 3 < units.count ? units[pos + 3] : UInt16(0)
     if !isWordCharCode(before) && !isWordCharCode(after) { return true }
-    pos = encodeIndexOf(units, "Idv", from: pos + 3)
+    pos = encodeIndexOf(units, "Idv", pos + 3)
   }
   return false
 }
 
 private func getNamedLabel(_ line: String) -> String? {
-  guard line.hasSuffix("))") else { return nil }
-  let without = String(line.dropLast(2))
-  guard let range = without.range(of: ":named |", options: .backwards) else { return nil }
-  let label = without[range.upperBound...]
-  guard label.hasSuffix("|") else { return nil }
-  let inner = label.dropLast()
-  return inner.contains("|") ? nil : String(inner)
+  let units = Array(line.utf16)
+  guard units.suffix(3).elementsEqual([124, 41, 41]) else { return nil }
+  let end = units.count - 3
+  var start = 0
+  while start < end {
+    let found = encodeIndexOf(units, ":named |", start)
+    if found == -1 || found + 8 > end { return nil }
+    let label = units[(found + 8)..<end]
+    if !label.contains(124) { return String(decoding: label, as: UTF16.self) }
+    start = found + 1
+  }
+  return nil
 }
 
 func encodeSmt(
-  _ prepared: Sequent, _ session: SmtEncodingSession, _ header: SmtHeader,
+  _ prepared: Sequent, _ session: EncodingSession, _ header: SmtHeader,
   _ encoding: SmtEncoding, _ isCompact: Bool = false
 ) throws -> String {
   let preparedSequent = Sequent(
-    context: prepareSmtHyps(prepared.context, encoding.rewriteLevel != 0),
-    active: simplifyAndSortRecords(prepared.active))
-  let sequent = simplifySets(preparedSequent, encoding.rewriteLevel)
+    context: try prepareSmtHyps(prepared.context, encoding.rewriteLevel != 0),
+    active: try simplifyAndSortRecords(prepared.active))
+  let sequent = try simplifySets(preparedSequent, encoding.rewriteLevel)
   let encoder = createEncoder(session, encoding)
   let context = try encodeContext(sequent, encoder, isCompact)
-  var goal: [SmtEntry] = []
+  var goal: [Entry] = []
   if !isSecondOrder(sequent.active) {
     goal = getEntries(
       encoder,
-      "(assert (! (not \(try encodeBool(encoder, sequent.active, context.env, GOAL_MODE))) :named |Goal|))")
+      "(assert (! (not \(try encodeBool(encoder, sequent.active, context.env, goalMode))) :named |Goal|))"
+    )
   }
-  let resolve = createSmtPrinter(encoder.declared)
+  let resolve = createPrinter(encoder.declared)
   let allEntries = goal.isEmpty ? context.entries : context.entries + goal
   let collected = try collectSymbols(allEntries, encoder, isCompact)
-  let sortedSymbols = collected.symbols.sorted { compareNames($0.key, $1.key) < 0 }
+  let sortedSymbols = try ArraySort.sort(collected.symbols.entries) { compareNames($0.key, $1.key) }
   var declarations: [String] = []
   for symbol in sortedSymbols {
     if let declaration = symbol.value.declaration { declarations.append(declaration) }
   }
   var labels = Set<String>()
+  // Deviation from tlapm: it repeats a label, such as for "b a" # "z" and "a" # "z b", and Z3 stops.
   func getUniqueLabel(_ label: String) -> String {
     if labels.contains(label) { return getUniqueLabel("\(label)'") }
     labels.insert(label)
     return label
   }
-  let sortedAxioms = collected.axioms.values.sorted { compareAxioms($0, $1) < 0 }
-  let keys = Set(collected.axioms.keys)
+  let sortedAxioms = try ArraySort.sort(collected.axioms.entries.map(\.value), compareAxioms)
+  let keys = Set(collected.axioms.entries.map(\.key))
 
   if isCompact {
     var parts: [String] = ["(set-logic \(header.logic))\n", ""]
@@ -677,7 +664,7 @@ func encodeSmt(
         emitLine("(assert (! \(formula) :named |\(uniqueLabel)|))")
       }
     }
-    func emitEntries(_ entries: [SmtEntry]) {
+    func emitEntries(_ entries: [Entry]) {
       for entry in entries {
         switch entry {
         case .string(let line):
@@ -693,10 +680,10 @@ func encodeSmt(
     emitEntries(goal)
     if !isIdvUsed {
       for hyp in sequent.context {
-        if case .defn(let definition, _, _, _, _) = hyp.kind {
-          switch definition.kind {
+        if case .defn(let definition) = hyp.core {
+          switch definition.definition.core {
           case .operator, .recursive:
-            if !isExpanded(hyp) {
+            if !isExpanded(definition) {
               isIdvUsed = true
             }
           default:
@@ -712,21 +699,21 @@ func encodeSmt(
   }
 
   var axioms: [String] = []
-  var axiomMeta: [SmtAxiom?] = []
+  var axiomMeta: [Axiom?] = []
   var axiomLabels: [String] = []
   for entry in sortedAxioms {
-    if entry.formula == nil {
+    if let formula = entry.formula {
+      let uniqueLabel = getUniqueLabel(entry.label)
+      axioms.append("(assert (! \(formula) :named |\(uniqueLabel)|))")
+      axiomMeta.append(entry)
+      axiomLabels.append(uniqueLabel)
+    } else {
       axioms.append("; omitted fact (second-order)")
       axiomMeta.append(nil)
       axiomLabels.append("")
-    } else {
-      let uniqueLabel = getUniqueLabel(entry.label)
-      axioms.append("(assert (! \(entry.formula!) :named |\(uniqueLabel)|))")
-      axiomMeta.append(entry)
-      axiomLabels.append(uniqueLabel)
     }
   }
-  func pushResolvedLines(_ target: inout [String], _ entries: [SmtEntry]) {
+  func pushResolvedLines(_ target: inout [String], _ entries: [Entry]) {
     for entry in entries {
       switch entry {
       case .string(let line):
@@ -749,10 +736,10 @@ func encodeSmt(
   }
   if !isIdvUsed {
     for hyp in sequent.context {
-      if case .defn(let definition, _, _, _, _) = hyp.kind {
-        switch definition.kind {
+      if case .defn(let definition) = hyp.core {
+        switch definition.definition.core {
         case .operator, .recursive:
-          if !isExpanded(hyp) { isIdvUsed = true }
+          if !isExpanded(definition) { isIdvUsed = true }
         default:
           break
         }

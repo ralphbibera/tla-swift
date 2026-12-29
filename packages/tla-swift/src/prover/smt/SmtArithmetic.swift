@@ -1,21 +1,24 @@
-import Foundation
+/// tla-ts src/prover/smt/arithmetic.ts
 
-private let ZERO = tla("IntLit_0")
-private let ONE = tla("IntLit_1")
-private let SEQUENCE_DEPS = ["Mem", "Seq", "Len", "FunApp", "IntSet", "NatSet", "IntPlus", "IntLteq"]
+private let zero = tla("IntLit_0")
+private let one = tla("IntLit_1")
+private let sequenceDeps = [
+  "Mem", "Seq", "Len", "FunApp", "IntSet", "NatSet", "IntPlus", "IntLteq",
+]
 
-private func getArithmeticTyping(_ name: String, _ op: String, _ set: String) -> SmtAxiom {
+private func getTyping(_ name: String, _ op: String, _ set: String) -> Axiom {
   axiom(
     name, [],
-    "(forall ((x Idv) (y Idv)) (! (=> (and (\(MEM) x \(set)) (\(MEM) y \(set))) (\(MEM) (\(op) x y) \(set))) :pattern ((\(op) x y))))")
+    "(forall ((x Idv) (y Idv)) (! (=> (and (\(mem) x \(set)) (\(mem) y \(set))) (\(mem) (\(op) x y) \(set))) :pattern ((\(op) x y))))"
+  )
 }
 
-func getUntypedSpec(_ name: String) -> SmtSymbolSpec? {
+func getUntypedSpec(_ name: String) throws -> SymbolSpec? {
   let symbol = tla(name)
   func fixed(
-    _ arity: Int, _ deps: [String], _ axioms: [SmtAxiom], _ sort: String = "Idv"
-  ) -> SmtSymbolSpec {
-    SmtSymbolSpec(declaration: declare(symbol, arity, sort), deps: deps, axioms: axioms)
+    _ arity: Int, _ deps: [String], _ axioms: [Axiom], _ sort: String = "Idv"
+  ) -> SymbolSpec {
+    SymbolSpec(declaration: declare(symbol, arity, sort), deps: deps, axioms: axioms)
   }
   switch name {
   case "NatSet":
@@ -24,43 +27,49 @@ func getUntypedSpec(_ name: String) -> SmtSymbolSpec? {
       [
         axiom(
           "NatSetDef", [],
-          "(forall ((x Idv)) (! (= (\(MEM) x \(NAT_SET)) (and (\(MEM) x \(INT_SET)) (\(INT_LTEQ) \(ZERO) x))) :pattern ((\(MEM) x \(NAT_SET)))))")
+          "(forall ((x Idv)) (! (= (\(mem) x \(natSet)) (and (\(mem) x \(intSet)) (\(intLteq) \(zero) x))) :pattern ((\(mem) x \(natSet)))))"
+        )
       ])
   case "IntPlus", "IntTimes":
     let typing = name == "IntPlus" ? "Plus" : "Times"
     return fixed(
       2, ["Mem", "IntSet", "NatSet"],
       [
-        getArithmeticTyping("Int\(typing)Typing", symbol, INT_SET),
-        getArithmeticTyping("Nat\(typing)Typing", symbol, NAT_SET),
+        getTyping("Int\(typing)Typing", symbol, intSet),
+        getTyping("Nat\(typing)Typing", symbol, natSet),
       ])
   case "IntMinus":
     return fixed(
       2, ["Mem", "IntSet"],
-      [getArithmeticTyping("IntMinusTyping", symbol, INT_SET)])
+      [getTyping("IntMinusTyping", symbol, intSet)])
   case "IntUminus":
     return fixed(
       1, ["Mem", "IntSet"],
       [
         axiom(
           "IntUminusTyping", [],
-          "(forall ((x Idv)) (! (=> (\(MEM) x \(INT_SET)) (\(MEM) (\(symbol) x) \(INT_SET))) :pattern ((\(symbol) x))))")
+          "(forall ((x Idv)) (! (=> (\(mem) x \(intSet)) (\(mem) (\(symbol) x) \(intSet))) :pattern ((\(symbol) x))))"
+        )
       ])
+  // Deviation from tlapm: its axioms put -1 \div 1 in Nat, and 1 % 0 in 0..-1.
   case "IntQuotient", "IntRemainder":
     let isQuotient = name == "IntQuotient"
     let value = "(\(symbol) x y)"
-    let deps = isQuotient
+    let deps =
+      isQuotient
       ? ["Mem", "IntSet", "NatSet", "IntLit_0"]
       : ["Mem", "IntSet", "NatSet", "IntLit_0", "IntLit_1", "IntRange", "IntMinus"]
-    let body = isQuotient
-      ? "(and (\(MEM) \(value) \(INT_SET)) (=> (\(MEM) x \(NAT_SET)) (\(MEM) \(value) \(NAT_SET))))"
-      : "(\(MEM) \(value) (\(INT_RANGE) \(ZERO) (\(INT_MINUS) y \(ONE))))"
+    let body =
+      isQuotient
+      ? "(and (\(mem) \(value) \(intSet)) (=> (\(mem) x \(natSet)) (\(mem) \(value) \(natSet))))"
+      : "(\(mem) \(value) (\(intRange) \(zero) (\(intMinus) y \(one))))"
     return fixed(
       2, deps,
       [
         axiom(
           "\(name)Typing", [],
-          "(forall ((x Idv) (y Idv)) (! (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(NAT_SET)) (distinct y \(ZERO))) \(body)) :pattern \(value)))")
+          "(forall ((x Idv) (y Idv)) (! (=> (and (\(mem) x \(intSet)) (\(mem) y \(natSet)) (distinct y \(zero))) \(body)) :pattern (\(value))))"
+        )
       ])
   case "IntExp":
     return fixed(
@@ -68,7 +77,8 @@ func getUntypedSpec(_ name: String) -> SmtSymbolSpec? {
       [
         axiom(
           "IntExpTyping", [],
-          "(forall ((x Idv) (y Idv)) (! (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(INT_LTEQ) \(ZERO) y) (or (distinct x \(ZERO)) (\(INT_LTEQ) \(ONE) y))) (\(MEM) (\(symbol) x y) \(INT_SET))) :pattern ((\(symbol) x y))))")
+          "(forall ((x Idv) (y Idv)) (! (=> (and (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(intLteq) \(zero) y) (or (distinct x \(zero)) (\(intLteq) \(one) y))) (\(mem) (\(symbol) x y) \(intSet))) :pattern ((\(symbol) x y))))"
+        )
       ])
   case "IntLteq":
     return fixed(
@@ -76,29 +86,36 @@ func getUntypedSpec(_ name: String) -> SmtSymbolSpec? {
       [
         axiom(
           "LteqReflexive", [],
-          "(forall ((x Idv)) (=> (\(MEM) x \(INT_SET)) (\(INT_LTEQ) x x)))"),
+          "(forall ((x Idv)) (=> (\(mem) x \(intSet)) (\(intLteq) x x)))"),
         axiom(
           "LteqTransitive", [],
-          "(forall ((x Idv) (y Idv) (z Idv)) (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(MEM) z \(INT_SET)) (\(INT_LTEQ) x y) (\(INT_LTEQ) y z)) (\(INT_LTEQ) x z)))"),
+          "(forall ((x Idv) (y Idv) (z Idv)) (=> (and (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(mem) z \(intSet)) (\(intLteq) x y) (\(intLteq) y z)) (\(intLteq) x z)))"
+        ),
         axiom(
           "LteqAntisym", [],
-          "(forall ((x Idv) (y Idv)) (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(INT_LTEQ) x y) (\(INT_LTEQ) y x)) (= x y)))"),
+          "(forall ((x Idv) (y Idv)) (=> (and (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(intLteq) x y) (\(intLteq) y x)) (= x y)))"
+        ),
       ], "Bool")
+  // tlapm labels SeqSetElim1 and SeqSetElim2 SetSetElim1 and SetSetElim2.
   case "Seq":
     return fixed(
       1,
-      ["Mem", "Len", "FunIsafcn", "FunDom", "FunApp", "IntSet", "NatSet", "IntRange", "IntLteq", "IntLit_1"],
+      [
+        "Mem", "Len", "FunIsafcn", "FunDom", "FunApp", "IntSet", "NatSet", "IntRange", "IntLteq",
+        "IntLit_1",
+      ],
       [
         axiom(
           "SeqSetIntro", [],
-          "(forall ((a Idv) (s Idv)) (! (=> (and (\(FUN_ISAFCN) s) (\(MEM) (\(LEN) s) \(NAT_SET)) (forall ((i Idv)) (= (\(MEM) i (\(FUN_DOM) s)) (and (\(MEM) i \(INT_SET)) (\(INT_LTEQ) \(ONE) i) (\(INT_LTEQ) i (\(LEN) s))))) (forall ((i Idv)) (=> (and (\(MEM) i \(INT_SET)) (\(INT_LTEQ) \(ONE) i) (\(INT_LTEQ) i (\(LEN) s))) (\(MEM) (\(FUN_APP) s i) a)))) (\(MEM) s (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)))))"),
+          "(forall ((a Idv) (s Idv)) (! (=> (and (\(funIsafcn) s) (\(mem) (\(len) s) \(natSet)) (forall ((i Idv)) (= (\(mem) i (\(funDom) s)) (and (\(mem) i \(intSet)) (\(intLteq) \(one) i) (\(intLteq) i (\(len) s))))) (forall ((i Idv)) (=> (and (\(mem) i \(intSet)) (\(intLteq) \(one) i) (\(intLteq) i (\(len) s))) (\(mem) (\(funApp) s i) a)))) (\(mem) s (\(seq) a))) :pattern ((\(mem) s (\(seq) a)))))"
+        ),
         axiom(
           "SeqSetElim1", [],
-          "(forall ((a Idv) (s Idv)) (! (=> (\(MEM) s (\(SEQ) a)) (and (\(FUN_ISAFCN) s) (\(MEM) (\(LEN) s) \(NAT_SET)) (= (\(FUN_DOM) s) (\(INT_RANGE) \(ONE) (\(LEN) s))))) :pattern ((\(MEM) s (\(SEQ) a)))))",
+          "(forall ((a Idv) (s Idv)) (! (=> (\(mem) s (\(seq) a)) (and (\(funIsafcn) s) (\(mem) (\(len) s) \(natSet)) (= (\(funDom) s) (\(intRange) \(one) (\(len) s))))) :pattern ((\(mem) s (\(seq) a)))))",
           "SetSetElim1"),
         axiom(
           "SeqSetElim2", [],
-          "(forall ((a Idv) (s Idv) (i Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (\(MEM) i \(INT_SET)) (\(INT_LTEQ) \(ONE) i) (\(INT_LTEQ) i (\(LEN) s))) (\(MEM) (\(FUN_APP) s i) a)) :pattern ((\(MEM) s (\(SEQ) a)) (\(FUN_APP) s i))))",
+          "(forall ((a Idv) (s Idv) (i Idv)) (! (=> (and (\(mem) s (\(seq) a)) (\(mem) i \(intSet)) (\(intLteq) \(one) i) (\(intLteq) i (\(len) s))) (\(mem) (\(funApp) s i) a)) :pattern ((\(mem) s (\(seq) a)) (\(funApp) s i))))",
           "SetSetElim2"),
       ])
   case "Len":
@@ -107,41 +124,50 @@ func getUntypedSpec(_ name: String) -> SmtSymbolSpec? {
       [
         axiom(
           "SeqLenDef", [],
-          "(forall ((s Idv) (z Idv)) (=> (and (\(MEM) z \(NAT_SET)) (= (\(FUN_DOM) s) (\(INT_RANGE) \(ONE) z))) (= (\(LEN) s) z)))")
+          "(forall ((s Idv) (z Idv)) (=> (and (\(mem) z \(natSet)) (= (\(funDom) s) (\(intRange) \(one) z))) (= (\(len) s) z)))"
+        )
       ])
   case "Cat":
     return fixed(
-      2, SEQUENCE_DEPS + ["IntLit_1"],
+      2, sequenceDeps + ["IntLit_1"],
       [
         axiom(
           "SeqCatTyping", [],
-          "(forall ((a Idv) (s Idv) (t Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (\(MEM) t (\(SEQ) a))) (\(MEM) (\(CAT) s t) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(CAT) s t)) :pattern ((\(MEM) t (\(SEQ) a)) (\(CAT) s t))))"),
+          "(forall ((a Idv) (s Idv) (t Idv)) (! (=> (and (\(mem) s (\(seq) a)) (\(mem) t (\(seq) a))) (\(mem) (\(cat) s t) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(cat) s t)) :pattern ((\(mem) t (\(seq) a)) (\(cat) s t))))"
+        ),
         axiom(
           "SeqCatLen", [],
-          "(forall ((s Idv) (t Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) (\(LEN) t) \(NAT_SET))) (= (\(LEN) (\(CAT) s t)) (\(INT_PLUS) (\(LEN) s) (\(LEN) t)))) :pattern ((\(CAT) s t))))"),
+          "(forall ((s Idv) (t Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) (\(len) t) \(natSet))) (= (\(len) (\(cat) s t)) (\(intPlus) (\(len) s) (\(len) t)))) :pattern ((\(cat) s t))))"
+        ),
         axiom(
           "SeqCatApp1", [],
-          "(forall ((s Idv) (t Idv) (i Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) (\(LEN) t) \(NAT_SET)) (\(MEM) i \(INT_SET)) (\(INT_LTEQ) \(ONE) i) (\(INT_LTEQ) i (\(LEN) s))) (= (\(FUN_APP) (\(CAT) s t) i) (\(FUN_APP) s i))) :pattern ((\(FUN_APP) (\(CAT) s t) i)) :pattern ((\(CAT) s t) (\(FUN_APP) s i))))"),
+          "(forall ((s Idv) (t Idv) (i Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) (\(len) t) \(natSet)) (\(mem) i \(intSet)) (\(intLteq) \(one) i) (\(intLteq) i (\(len) s))) (= (\(funApp) (\(cat) s t) i) (\(funApp) s i))) :pattern ((\(funApp) (\(cat) s t) i)) :pattern ((\(cat) s t) (\(funApp) s i))))"
+        ),
         axiom(
           "SeqCatApp2", [],
-          "(forall ((s Idv) (t Idv) (i Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) (\(LEN) t) \(NAT_SET)) (\(MEM) i \(INT_SET)) (\(INT_LTEQ) i (\(INT_PLUS) (\(LEN) s) (\(LEN) t))) (\(INT_LTEQ) (\(LEN) s) i) (distinct (\(LEN) s) i)) (= (\(FUN_APP) (\(CAT) s t) i) (\(FUN_APP) t (\(INT_MINUS) i (\(LEN) s))))) :pattern ((\(FUN_APP) (\(CAT) s t) i))))"),
+          "(forall ((s Idv) (t Idv) (i Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) (\(len) t) \(natSet)) (\(mem) i \(intSet)) (\(intLteq) i (\(intPlus) (\(len) s) (\(len) t))) (\(intLteq) (\(len) s) i) (distinct (\(len) s) i)) (= (\(funApp) (\(cat) s t) i) (\(funApp) t (\(intMinus) i (\(len) s))))) :pattern ((\(funApp) (\(cat) s t) i))))"
+        ),
       ])
   case "Append":
     return fixed(
-      2, SEQUENCE_DEPS + ["IntLit_1"],
+      2, sequenceDeps + ["IntLit_1"],
       [
         axiom(
           "SeqAppendTyping", [],
-          "(forall ((a Idv) (s Idv) (x Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (\(MEM) x a)) (\(MEM) (\(APPEND) s x) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(APPEND) s x))))"),
+          "(forall ((a Idv) (s Idv) (x Idv)) (! (=> (and (\(mem) s (\(seq) a)) (\(mem) x a)) (\(mem) (\(append) s x) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(append) s x))))"
+        ),
         axiom(
           "SeqAppendLen", [],
-          "(forall ((s Idv) (x Idv)) (! (=> (\(MEM) (\(LEN) s) \(NAT_SET)) (= (\(LEN) (\(APPEND) s x)) (\(INT_PLUS) (\(LEN) s) \(ONE)))) :pattern ((\(APPEND) s x))))"),
+          "(forall ((s Idv) (x Idv)) (! (=> (\(mem) (\(len) s) \(natSet)) (= (\(len) (\(append) s x)) (\(intPlus) (\(len) s) \(one)))) :pattern ((\(append) s x))))"
+        ),
         axiom(
           "SeqAppendApp1", [],
-          "(forall ((s Idv) (x Idv) (i Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (\(MEM) i \(INT_SET)) (\(INT_LTEQ) \(ONE) i) (\(INT_LTEQ) i (\(LEN) s))) (= (\(FUN_APP) (\(APPEND) s x) i) (\(FUN_APP) s i))) :pattern ((\(FUN_APP) (\(APPEND) s x) i)) :pattern ((\(APPEND) s x) (\(FUN_APP) s i))))"),
+          "(forall ((s Idv) (x Idv) (i Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (\(mem) i \(intSet)) (\(intLteq) \(one) i) (\(intLteq) i (\(len) s))) (= (\(funApp) (\(append) s x) i) (\(funApp) s i))) :pattern ((\(funApp) (\(append) s x) i)) :pattern ((\(append) s x) (\(funApp) s i))))"
+        ),
         axiom(
           "SeqAppendApp2", [],
-          "(forall ((s Idv) (x Idv)) (! (=> (\(MEM) (\(LEN) s) \(NAT_SET)) (= (\(FUN_APP) (\(APPEND) s x) (\(INT_PLUS) (\(LEN) s) \(ONE))) x)) :pattern ((\(APPEND) s x))))"),
+          "(forall ((s Idv) (x Idv)) (! (=> (\(mem) (\(len) s) \(natSet)) (= (\(funApp) (\(append) s x) (\(intPlus) (\(len) s) \(one))) x)) :pattern ((\(append) s x))))"
+        ),
       ])
   case "Head":
     return fixed(
@@ -149,36 +175,45 @@ func getUntypedSpec(_ name: String) -> SmtSymbolSpec? {
       [
         axiom(
           "SeqHeadDef", [],
-          "(forall ((s Idv)) (! (= (\(HEAD) s) (\(FUN_APP) s \(ONE))) :pattern ((\(HEAD) s))))")
+          "(forall ((s Idv)) (! (= (\(head) s) (\(funApp) s \(one))) :pattern ((\(head) s))))")
       ])
   case "Tail":
     return fixed(
-      1, SEQUENCE_DEPS + ["IntMinus", "IntLit_0", "IntLit_1"],
+      1, sequenceDeps + ["IntMinus", "IntLit_0", "IntLit_1"],
       [
         axiom(
           "SeqTailTyping", [],
-          "(forall ((a Idv) (s Idv)) (! (=> (and (\(MEM) s (\(SEQ) a)) (distinct (\(LEN) s) \(ZERO))) (\(MEM) (\(TAIL) s) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(TAIL) s))))"),
+          "(forall ((a Idv) (s Idv)) (! (=> (and (\(mem) s (\(seq) a)) (distinct (\(len) s) \(zero))) (\(mem) (\(tail) s) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(tail) s))))"
+        ),
         axiom(
           "SeqTailLen", [],
-          "(forall ((s Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (distinct (\(LEN) s) \(ZERO))) (= (\(LEN) (\(TAIL) s)) (\(INT_MINUS) (\(LEN) s) \(ONE)))) :pattern ((\(TAIL) s))))"),
+          "(forall ((s Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (distinct (\(len) s) \(zero))) (= (\(len) (\(tail) s)) (\(intMinus) (\(len) s) \(one)))) :pattern ((\(tail) s))))"
+        ),
         axiom(
           "SeqTailApp", [],
-          "(forall ((s Idv) (i Idv)) (! (=> (and (\(MEM) (\(LEN) s) \(NAT_SET)) (distinct (\(LEN) s) \(ZERO)) (\(MEM) i \(INT_SET)) (\(INT_LTEQ) \(ONE) i) (\(INT_LTEQ) i (\(INT_MINUS) (\(LEN) s) \(ONE)))) (= (\(FUN_APP) (\(TAIL) s) i) (\(FUN_APP) s (\(INT_PLUS) i \(ONE))))) :pattern ((\(FUN_APP) (\(TAIL) s) i))))"),
+          "(forall ((s Idv) (i Idv)) (! (=> (and (\(mem) (\(len) s) \(natSet)) (distinct (\(len) s) \(zero)) (\(mem) i \(intSet)) (\(intLteq) \(one) i) (\(intLteq) i (\(intMinus) (\(len) s) \(one)))) (= (\(funApp) (\(tail) s) i) (\(funApp) s (\(intPlus) i \(one))))) :pattern ((\(funApp) (\(tail) s) i))))"
+        ),
       ])
   case "SubSeq":
     return fixed(
       3,
-      ["Mem", "Seq", "Len", "FunApp", "IntSet", "IntPlus", "IntMinus", "IntLteq", "IntLit_0", "IntLit_1"],
+      [
+        "Mem", "Seq", "Len", "FunApp", "IntSet", "IntPlus", "IntMinus", "IntLteq", "IntLit_0",
+        "IntLit_1",
+      ],
       [
         axiom(
           "SeqSubseqTyping", [],
-          "(forall ((a Idv) (s Idv) (x Idv) (y Idv)) (! (=> (or (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(INT_LTEQ) y x) (distinct y x)) (and (\(MEM) s (\(SEQ) a)) (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(INT_LTEQ) \(ONE) x) (\(INT_LTEQ) y (\(LEN) s)))) (\(MEM) (\(SUB_SEQ) s x y) (\(SEQ) a))) :pattern ((\(MEM) s (\(SEQ) a)) (\(SUB_SEQ) s x y))))"),
+          "(forall ((a Idv) (s Idv) (x Idv) (y Idv)) (! (=> (or (and (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(intLteq) y x) (distinct y x)) (and (\(mem) s (\(seq) a)) (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(intLteq) \(one) x) (\(intLteq) y (\(len) s)))) (\(mem) (\(subSeq) s x y) (\(seq) a))) :pattern ((\(mem) s (\(seq) a)) (\(subSeq) s x y))))"
+        ),
         axiom(
           "SeqSubseqLen", [],
-          "(forall ((s Idv) (x Idv) (y Idv)) (! (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET))) (and (=> (\(INT_LTEQ) x (\(INT_PLUS) y \(ONE))) (= (\(LEN) (\(SUB_SEQ) s x y)) (\(INT_MINUS) (\(INT_PLUS) y \(ONE)) x))) (=> (not (\(INT_LTEQ) x (\(INT_PLUS) y \(ONE)))) (= (\(LEN) (\(SUB_SEQ) s x y)) \(ZERO))))) :pattern ((\(SUB_SEQ) s x y))))"),
+          "(forall ((s Idv) (x Idv) (y Idv)) (! (=> (and (\(mem) x \(intSet)) (\(mem) y \(intSet))) (and (=> (\(intLteq) x (\(intPlus) y \(one))) (= (\(len) (\(subSeq) s x y)) (\(intMinus) (\(intPlus) y \(one)) x))) (=> (not (\(intLteq) x (\(intPlus) y \(one)))) (= (\(len) (\(subSeq) s x y)) \(zero))))) :pattern ((\(subSeq) s x y))))"
+        ),
         axiom(
           "SeqSubseqApp", [],
-          "(forall ((s Idv) (x Idv) (y Idv) (z Idv)) (! (=> (and (\(MEM) x \(INT_SET)) (\(MEM) y \(INT_SET)) (\(MEM) z \(INT_SET)) (\(INT_LTEQ) \(ONE) x) (\(INT_LTEQ) \(ONE) z) (\(INT_LTEQ) z (\(INT_MINUS) (\(INT_PLUS) y \(ONE)) x))) (= (\(FUN_APP) (\(SUB_SEQ) s x y) z) (\(FUN_APP) s (\(INT_MINUS) (\(INT_PLUS) z x) \(ONE))))) :pattern ((\(FUN_APP) (\(SUB_SEQ) s x y) z))))"),
+          "(forall ((s Idv) (x Idv) (y Idv) (z Idv)) (! (=> (and (\(mem) x \(intSet)) (\(mem) y \(intSet)) (\(mem) z \(intSet)) (\(intLteq) \(one) x) (\(intLteq) \(one) z) (\(intLteq) z (\(intMinus) (\(intPlus) y \(one)) x))) (= (\(funApp) (\(subSeq) s x y) z) (\(funApp) s (\(intMinus) (\(intPlus) z x) \(one))))) :pattern ((\(funApp) (\(subSeq) s x y) z))))"
+        ),
       ])
   default:
     return nil

@@ -1,140 +1,114 @@
+/// tla-ts src/state-graph.ts
 import Foundation
 
-/// TLC's `-dump` options.
-struct StateDump {
-  var path: String
-  var dot = false
-  var colorize = false
-  var actionLabels = false
-  var snapshot = false
-  var constrained = false
-  var stuttering = false
-  var strict = false
-  /// TLC's `-difftrace`, which labels a successor with the variables its step changes.
-  var isDiffTrace = false
-  /// The most characters a DOT dump keeps before the check stops with DumpLimitError.
-  var maxLength: Int?
-
-  init(path: String) {
-    self.path = path
-  }
-}
-
-enum TlcVersion {
-  case v174
-  case master
-}
-
-struct DumpLimitError: Error, CustomStringConvertible {
-  let limit: Int
-  let states: Int
-
-  var description: String {
-    "tla-ts can't dump a state graph within \(limit) characters: its dump passed them at \(states) states"
-  }
-}
-
-struct DumpSizeError: Error, CustomStringConvertible {
-  let limit: Int
-
-  var description: String { "tla-ts can't write a dump longer than \(limit) bytes" }
-}
-
-typealias GraphRecord = [(name: String, value: Value?)]
-
-/// One state of the search, as TLC's DOT and plain writers read it.
 struct GraphState {
-  /// TLC's DotStateWriter evaluates the VIEW each time it fingerprints a state.
-  let level: Int
+  // TLC's DotStateWriter evaluates the VIEW each time it fingerprints a state.
   let getFingerprint: () throws -> UInt64
-  let getRecord: () throws -> GraphRecord
-  let getAlias: () throws -> GraphRecord?
-  let getView: () throws -> Value?
-
-  init(
-    level: Int,
-    getFingerprint: @escaping () throws -> UInt64,
-    getRecord: @escaping () throws -> GraphRecord,
-    getAlias: @escaping () throws -> GraphRecord? = { nil },
-    getView: @escaping () throws -> Value? = { nil }
-  ) {
-    self.level = level
-    self.getFingerprint = getFingerprint
-    self.getRecord = getRecord
-    self.getAlias = getAlias
-    self.getView = getView
-  }
-
-  /// Reads a state's variables in the module's declaration order.
-  static func of(
-    _ state: State, variables: [Symbol], level: Int,
-    fingerprint: @escaping () throws -> UInt64
-  ) -> GraphState {
-    GraphState(
-      level: level, getFingerprint: fingerprint,
-      getRecord: {
-        variables.map { ($0.name, state[$0]) }
-      })
-  }
+  var level: Int
+  let getRecord: () throws -> StateRecord
+  let getAlias: () throws -> StateRecord?
+  var getView: (() throws -> Value?)? = nil
 }
 
 struct GraphAction {
   let name: String
   let signature: String
   let label: String
-
-  init(name: String, signature: String, label: String) {
-    self.name = name
-    self.signature = signature
-    self.label = label
-  }
-
-  /// The graph label TLC builds for a next-state action.
-  init(_ action: Action) {
-    let base = action.definition?.name ?? action.name ?? "UnnamedAction"
-    let arguments =
-      action.parameters.isEmpty
-      ? ""
-      : "(" + action.parameters.map(\.description).joined(separator: ",") + ")"
-    name = base
-    signature = base + arguments
-    label = action.label
-  }
 }
 
-protocol StateGraphWriter {
-  func addInitialState(_ state: GraphState) throws
-  func addStep(_ state: GraphState, _ successor: GraphState, _ action: GraphAction?) throws
+struct StateGraph {
+  let addInitialState: (GraphState) throws -> Void
+  let addStep: (GraphState, GraphState, GraphAction?) throws -> Void
 }
 
-protocol StateWriter {
-  func writeInitialState(_ state: GraphState) throws
+final class StateWriter {
+  private let _writeInitialState: (GraphState) throws -> Void
+  private let _writeSuccessor: (GraphState, GraphState, Bool, GraphAction?) throws -> Void
+  private let _writeUnlabeledSuccessor: (GraphState, GraphState, Bool) throws -> Void
+  private let _writeConstrained: (GraphState, GraphState, GraphAction?, String) throws -> Void
+  private let _writeStuttering: (GraphState) throws -> Void
+  private let _close: () throws -> Void
+
+  fileprivate init(
+    writeInitialState: @escaping (GraphState) throws -> Void,
+    writeSuccessor: @escaping (GraphState, GraphState, Bool, GraphAction?) throws -> Void,
+    writeUnlabeledSuccessor: @escaping (GraphState, GraphState, Bool) throws -> Void,
+    writeConstrained: @escaping (GraphState, GraphState, GraphAction?, String) throws -> Void,
+    writeStuttering: @escaping (GraphState) throws -> Void,
+    close: @escaping () throws -> Void
+  ) {
+    _writeInitialState = writeInitialState
+    _writeSuccessor = writeSuccessor
+    _writeUnlabeledSuccessor = writeUnlabeledSuccessor
+    _writeConstrained = writeConstrained
+    _writeStuttering = writeStuttering
+    _close = close
+  }
+
+  func writeInitialState(_ state: GraphState) throws {
+    try _writeInitialState(state)
+  }
+
   func writeSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool, action: GraphAction?
-  ) throws
+    _ state: GraphState,
+    _ successor: GraphState,
+    _ isSeen: Bool,
+    _ action: GraphAction?
+  ) throws {
+    try _writeSuccessor(state, successor, isSeen, action)
+  }
+
   func writeUnlabeledSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool
-  ) throws
+    _ state: GraphState,
+    _ successor: GraphState,
+    _ isSeen: Bool
+  ) throws {
+    try _writeUnlabeledSuccessor(state, successor, isSeen)
+  }
+
   func writeConstrained(
-    _ state: GraphState, _ successor: GraphState, action: GraphAction?, constraint: String
-  ) throws
-  func writeStuttering(_ state: GraphState) throws
-  func close() throws
+    _ state: GraphState,
+    _ successor: GraphState,
+    _ action: GraphAction?,
+    _ constraint: String
+  ) throws {
+    try _writeConstrained(state, successor, action, constraint)
+  }
+
+  func writeStuttering(_ state: GraphState) throws {
+    try _writeStuttering(state)
+  }
+
+  func close() throws {
+    try _close()
+  }
 }
 
-typealias WriteFile = (String, Data) throws -> Void
+enum DumpPiece {
+  case text(String)
+  case bytes([UInt8])
+}
+
+typealias WriteFile = ((String, DumpPiece) throws -> Void)?
+
+/// `files.writeFile` takes `string | Uint8Array` in tla-ts.
+func getDumpWriteFile(_ files: FileSystem) -> WriteFile {
+  files.writeFile.map { writeFile in
+    { path, content in
+      switch content {
+      case .text(let text): try writeFile(path, Array(text.utf8))
+      case .bytes(let bytes): try writeFile(path, bytes)
+      }
+    }
+  }
+}
 
 private let pieceLength = 1 << 20
 // Deviation from TLC: it writes a dump of any length, but Node's writeSync refuses a longer buffer.
-private let maxDumpBytes = Int(Int32.max)
-
-private enum DumpPiece {
-  case text(String)
-  case bytes(Data)
-}
+private let maxDumpBytes = 2_147_483_647
 
 private final class DumpText {
-  private var pieces: [DumpPiece] = []
+  private var pieces: [[UInt8]] = []
   private var texts: [String] = []
   private var textLength = 0
   private var byteCount = 0
@@ -143,626 +117,499 @@ private final class DumpText {
     texts.append(text)
     textLength += text.utf16.count
     if textLength < pieceLength { return }
-    let data = Data(texts.joined().utf8)
+    let piece = Array(texts.joined().utf8)
     texts = []
     textLength = 0
-    pieces.append(.bytes(data))
-    byteCount += data.count
-    if byteCount > maxDumpBytes { throw DumpSizeError(limit: maxDumpBytes) }
+    pieces.append(piece)
+    byteCount += piece.count
+    if byteCount > maxDumpBytes { throw TlaDumpSizeError(maxDumpBytes) }
   }
 
   func getPieces() -> [DumpPiece] {
-    pieces + [.text(texts.joined())]
+    pieces.map { .bytes($0) } + [.text(texts.joined())]
   }
 }
 
-private func joinPieces(_ pieces: [DumpPiece]) throws -> Data {
-  if pieces.allSatisfy({
-    if case .text = $0 { return true }
-    return false
-  }) {
-    return Data(pieces.map {
-      if case .text(let text) = $0 { return text }
-      return ""
-    }.joined().utf8)
-  }
-  var encoded: [Data] = []
-  var byteCount = 0
+private func createDumpText() -> DumpText {
+  DumpText()
+}
+
+private func joinPieces(_ pieces: [DumpPiece]) throws -> DumpPiece {
+  var allText = true
   for piece in pieces {
-    let data: Data
-    switch piece {
-    case .text(let text): data = Data(text.utf8)
-    case .bytes(let bytes): data = bytes
+    if case .bytes = piece {
+      allText = false
+      break
     }
-    byteCount += data.count
-    if byteCount > maxDumpBytes { throw DumpSizeError(limit: maxDumpBytes) }
-    encoded.append(data)
   }
-  if encoded.count == 1 { return encoded[0] }
-  var bytes = Data()
+  if allText {
+    return .text(
+      pieces.map { piece in
+        if case .text(let text) = piece { return text }
+        return ""
+      }.joined()
+    )
+  }
+  let encoded = pieces.map { piece -> [UInt8] in
+    switch piece {
+    case .text(let text): return Array(text.utf8)
+    case .bytes(let bytes): return bytes
+    }
+  }
+  var byteCount = 0
+  for piece in encoded {
+    byteCount += piece.count
+    if byteCount > maxDumpBytes { throw TlaDumpSizeError(maxDumpBytes) }
+  }
+  if encoded.count == 1 { return .bytes(encoded[0]) }
+  var bytes: [UInt8] = []
   bytes.reserveCapacity(byteCount)
-  for piece in encoded { bytes.append(piece) }
-  return bytes
+  for piece in encoded { bytes.append(contentsOf: piece) }
+  return .bytes(bytes)
 }
 
 private let colorScheme = "paired12"
 
-private func escapeDotString(_ text: String) -> String {
-  text.replacingOccurrences(of: "\\", with: "\\\\")
-    .replacingOccurrences(of: "\"", with: "\\\"")
-    .trimmingCharacters(in: .whitespacesAndNewlines)
+private func isJsWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+  switch scalar.value {
+  case 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000...0x200a,
+    0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff:
+    return true
+  default:
+    return false
+  }
 }
 
-private func getLabelRecord(_ state: GraphState) throws -> GraphRecord {
-  try state.getAlias() ?? state.getRecord()
+private func trimJs(_ text: String) -> String {
+  let scalars = Array(text.unicodeScalars)
+  var start = 0
+  while start < scalars.count && isJsWhitespace(scalars[start]) { start += 1 }
+  var end = scalars.count
+  while end > start && isJsWhitespace(scalars[end - 1]) { end -= 1 }
+  return String(String.UnicodeScalarView(scalars[start..<end]))
+}
+
+private func escapeDotString(_ text: String) -> String {
+  trimJs(
+    text
+      .replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+      .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
+  )
+}
+
+private func getLabelRecord(_ state: GraphState) throws -> StateRecord {
+  if let alias = try state.getAlias() { return alias }
+  return try state.getRecord()
 }
 
 private func toDotLabel(_ text: String) -> String {
-  escapeDotString(text).replacingOccurrences(of: "\n", with: "\\n")
+  escapeDotString(text).replacingOccurrences(of: "\n", with: "\\n", options: .literal)
 }
 
-private func signedFingerprint(_ value: UInt64) -> Int64 {
-  Int64(bitPattern: value)
-}
-
-/// The default formatting TLC's StatePrinter gives a state record.
-func formatState(_ record: GraphRecord, previous: GraphRecord? = nil) throws -> String {
-  let hasFormat = record.contains { $0.name == "_format" }
-  let format: String
-  if hasFormat, let field = record.first(where: { $0.name == "_format" })?.value {
-    guard case .string(let text) = field else {
-      throw EvaluationError(Code.general, [])
-    }
-    format = text.text
-  } else {
-    format = record.count == 1 ? "%s = %s\n" : "/\\ %s = %s\n"
-  }
-  var output = ""
-  for entry in record where !(hasFormat && entry.name == "_format") {
-    if let previous {
-      if entry.name != "_ALIASEvalError" {
-        let unchanged: Bool
-        if let match = previous.first(where: { $0.name == entry.name }) {
-          switch (match.value, entry.value) {
-          case (nil, nil): unchanged = true
-          case (.some(let left), .some(let right)):
-            unchanged = (try? left.isEqual(to: right)) ?? false
-          default: unchanged = false
-          }
-        } else {
-          unchanged = entry.value == nil
-        }
-        if unchanged { continue }
-      }
-    }
-    let value = entry.value?.printed ?? "null"
-    if let text = formatJavaString(format, [entry.name, value]) {
-      output += text
-    } else {
-      throw EvaluationError(Code.general, [])
-    }
-  }
-  return output
-}
-
-/// Java's `String.format` for the two strings a state format names.
-private func formatJavaString(_ format: String, _ arguments: [String]) -> String? {
-  var result = ""
-  let units = Array(format.utf16)
-  var index = 0
-  var nextArgument = 0
-  var lastArgument = -1
-  func appendCodeUnit(_ unit: UInt16) {
-    result += String(decoding: [unit], as: UTF16.self)
-  }
-  while index < units.count {
-    let unit = units[index]
-    if unit != 37 {
-      appendCodeUnit(unit)
-      index += 1
-      continue
-    }
-    index += 1
-    if index >= units.count { return nil }
-    var explicit: Int?
-    let start = index
-    while index < units.count, units[index] >= 48, units[index] <= 57 { index += 1 }
-    if index < units.count, units[index] == 36, index > start {
-      explicit = Int(String(decoding: units[start..<index], as: UTF16.self))
-      index += 1
-    } else {
-      index = start
-    }
-    var flags = ""
-    while index < units.count, units[index] == 45 || units[index] == 35 || units[index] == 43
-      || units[index] == 32 || units[index] == 48 || units[index] == 40 || units[index] == 44
-      || units[index] == 60
-    {
-      flags.append(Character(UnicodeScalar(UInt8(units[index]))))
-      index += 1
-    }
-    var widthText = ""
-    while index < units.count, units[index] >= 48, units[index] <= 57 {
-      widthText.append(Character(UnicodeScalar(UInt8(units[index]))))
-      index += 1
-    }
-    var precision: Int?
-    if index < units.count, units[index] == 46 {
-      index += 1
-      var digits = ""
-      while index < units.count, units[index] >= 48, units[index] <= 57 {
-        digits.append(Character(UnicodeScalar(UInt8(units[index]))))
-        index += 1
-      }
-      precision = Int(digits) ?? 0
-    }
-    guard index < units.count else { return nil }
-    let conversion = Character(UnicodeScalar(UInt8(units[index])))
-    index += 1
-    if conversion == "n" {
-      result += "\n"
-      continue
-    }
-    if conversion == "%" {
-      result += "%"
-      continue
-    }
-    let isRelative = flags.contains("<")
-    let otherFlags = flags.replacingOccurrences(of: "<", with: "")
-    let argumentIndex: Int
-    if isRelative {
-      argumentIndex = lastArgument
-    } else if let explicit {
-      argumentIndex = explicit - 1
-    } else {
-      argumentIndex = nextArgument
-      nextArgument += 1
-    }
-    lastArgument = argumentIndex
-    let lower = Character(conversion.lowercased())
-    guard lower == "s" || lower == "b" || lower == "h",
-      otherFlags.isEmpty || otherFlags == "-",
-      !(otherFlags == "-" && widthText.isEmpty),
-      argumentIndex >= 0, argumentIndex < arguments.count
-    else { return nil }
-    var value: String
-    switch lower {
-    case "s": value = arguments[argumentIndex]
-    case "b": value = "true"
-    default: value = String(UInt32(bitPattern: getJavaHashCode(arguments[argumentIndex])), radix: 16)
-    }
-    if let precision { value = String(value.prefix(precision)) }
-    let width = Int(widthText) ?? 0
-    if value.count < width {
-      let padding = String(repeating: " ", count: width - value.count)
-      value = otherFlags == "-" ? value + padding : padding + value
-    }
-    result += conversion == lower ? value : value.uppercased()
-  }
-  return result
-}
-
-private func createPlainWriter(dump: StateDump, writeFile: WriteFile?) -> StateWriter {
-  let text = DumpText()
+private func createPlainWriter(_ dump: StateDump, _ writeFile: WriteFile) -> StateWriter {
+  let text = createDumpText()
   var stateCount = 0
   let writeState: (GraphState) throws -> Void = { state in
     stateCount += 1
-    try text.append("State \(stateCount):\n\(try formatState(state.getRecord()))\n")
+    try text.append("State \(stateCount):\n\(try formatState(try state.getRecord()))\n")
   }
-  return PlainStateWriter(
+  let writeSuccessor: (GraphState, GraphState, Bool) throws -> Void = { _, successor, isSeen in
+    if !isSeen { try writeState(successor) }
+  }
+  return StateWriter(
     writeInitialState: writeState,
-    writeSuccessor: { _, successor, isSeen, _ in if !isSeen { try writeState(successor) } },
-    close: { try writeFile?(dump.path, try joinPieces(text.getPieces())) })
-}
-
-private final class PlainStateWriter: StateWriter {
-  let writeInitial: (GraphState) throws -> Void
-  let writeSuccessorStep: (GraphState, GraphState, Bool, GraphAction?) throws -> Void
-  let onClose: () throws -> Void
-
-  init(
-    writeInitialState: @escaping (GraphState) throws -> Void,
-    writeSuccessor: @escaping (GraphState, GraphState, Bool, GraphAction?) throws -> Void,
-    close: @escaping () throws -> Void
-  ) {
-    writeInitial = writeInitialState
-    writeSuccessorStep = writeSuccessor
-    onClose = close
-  }
-
-  func writeInitialState(_ state: GraphState) throws { try writeInitial(state) }
-  func writeSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool, action: GraphAction?
-  ) throws {
-    try writeSuccessorStep(state, successor, isSeen, action)
-  }
-  func writeUnlabeledSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool
-  ) throws {
-    try writeSuccessorStep(state, successor, isSeen, nil)
-  }
-  func writeConstrained(
-    _ state: GraphState, _ successor: GraphState, action: GraphAction?, constraint: String
-  ) throws {}
-  func writeStuttering(_ state: GraphState) throws { try writeInitial(state) }
-  func close() throws { try onClose() }
+    writeSuccessor: { state, successor, isSeen, _ in try writeSuccessor(state, successor, isSeen) },
+    writeUnlabeledSuccessor: writeSuccessor,
+    writeConstrained: { _, _, _, _ in },
+    writeStuttering: writeState,
+    close: { try writeFile?(dump.path, try joinPieces(text.getPieces())) }
+  )
 }
 
 private func getGraphHeader(
-  prefix: String, isColorized: Bool, version: TlcVersion
+  _ prefix: String,
+  _ isColorized: Bool?,
+  _ version: TlcVersion?
 ) -> String {
   [
     "\(prefix)digraph DiskGraph {\n",
     version == .v174 ? "" : "node [shape=box,style=rounded]\n",
-    isColorized ? "edge [colorscheme=\"\(colorScheme)\"]\n" : "",
+    isColorized == true ? "edge [colorscheme=\"\(colorScheme)\"]\n" : "",
     "nodesep=0.35;\n",
     "subgraph cluster_graph {\n",
     "color=\"white\";\n",
   ].joined()
 }
 
-func getDotHeader(_ dump: StateDump, version: TlcVersion) -> String {
-  getGraphHeader(prefix: "strict ", isColorized: dump.colorize, version: version)
+func getDotHeader(_ dump: StateDump, _ version: TlcVersion?) -> String {
+  getGraphHeader("strict ", dump.colorize, version)
 }
 
-private final class DotStateWriter: StateWriter {
-  let dump: StateDump
-  let writeFile: WriteFile?
-  let version: TlcVersion
-  let is174: Bool
-  let text = DumpText()
-  let maxLength: Int
-  var length: Int
-  var stateCount = 0
-  var ranks: [Int: [UInt64]] = [:]
-  var colors: [String: Int] = [:]
-  var edgeOrder: [String] = []
-  var edges = Set<String>()
+private final class DotWriter {
+  private let dump: StateDump
+  private let writeFile: WriteFile
+  private let is174: Bool
+  private let text = createDumpText()
+  private let maxLength: Int?
+  private var length: Int
+  private var stateCount = 0
+  private let ranks = OrderedMap<Int, OrderedSet<UInt64>>()
+  private let colors = OrderedMap<String, Int>()
+  // Deviation from TLC: it keys an edge by the XOR of its fingerprints, which merges distinct edges.
+  private var edges = Set<String>()
 
-  init(dump: StateDump, writeFile: WriteFile?, version: TlcVersion, header: String) throws {
+  init(
+    _ dump: StateDump,
+    _ writeFile: WriteFile,
+    _ version: TlcVersion?,
+    _ header: String
+  ) throws {
     self.dump = dump
     self.writeFile = writeFile
-    self.version = version
     is174 = version == .v174
-    maxLength = dump.maxLength ?? Int.max
+    maxLength = dump.maxLength
     length = header.utf16.count
     try text.append(header)
   }
 
-  func addLine(_ line: String) throws {
+  private func addLine(_ line: String) throws {
     length += line.utf16.count
-    if length > maxLength { throw DumpLimitError(limit: maxLength, states: stateCount) }
+    if let maxLength, length > maxLength { throw TlaDumpLimitError(maxLength, stateCount) }
     try text.append(line)
   }
 
-  func isDuplicate(_ source: UInt64, _ target: UInt64) -> Bool {
-    if !dump.strict { return false }
-    let key = "\(source) \(target)"
+  private func isDuplicate(_ source: UInt64, _ target: UInt64) -> Bool {
+    if dump.strict != true { return false }
+    let key = "\(Int64(bitPattern: source)) \(Int64(bitPattern: target))"
     if edges.contains(key) { return true }
     edges.insert(key)
-    edgeOrder.append(key)
     return false
   }
 
-  func addRank(_ state: GraphState) throws {
-    let fingerprint = try state.getFingerprint()
-    if ranks[state.level] == nil { ranks[state.level] = [] }
-    if !ranks[state.level]!.contains(fingerprint) { ranks[state.level]!.append(fingerprint) }
+  private func addRank(_ state: GraphState) throws {
+    let rank = ranks.get(state.level) ?? OrderedSet<UInt64>()
+    rank.add(try state.getFingerprint())
+    ranks.set(state.level, rank)
   }
 
-  func getColor(_ action: GraphAction?) -> Int {
+  private func getColor(_ action: GraphAction?) -> Int {
     guard let action else { return 1 }
-    if let color = colors[action.name] { return color }
-    let color = colors.count + 2
-    colors[action.name] = color
+    let color = colors.get(action.name) ?? colors.size + 2
+    colors.set(action.name, color)
     return color
   }
 
   private func getLegend() -> String {
-    let names = getHashMapOrder(Array(colors.keys), getJavaHashCode)
-    var text = "subgraph cluster_legend {graph[style=bold];label = \"Next State Actions\" style=\"solid\"\n"
-    text += "node [ labeljust=\"l\",colorscheme=\"\(colorScheme)\",style=filled,shape=record ]\n"
-    for name in names {
-      let color = colors[name]!
-      text += "\(name.replacingOccurrences(of: "!", with: ":")) [label=\"\(name)\",fillcolor=\(color)]\n"
+    let orderedNames = getHashMapOrder(colors.entries.map { $0.key }) { name in
+      getJavaHashCode(TlaString.get(name))
     }
-    text += "}"
-    return text
+    var parts = [
+      "subgraph cluster_legend {graph[style=bold];label = \"Next State Actions\" style=\"solid\"\n",
+      "node [ labeljust=\"l\",colorscheme=\"\(colorScheme)\",style=filled,shape=record ]\n",
+    ]
+    for name in orderedNames {
+      let nodeId = name.replacingOccurrences(of: "!", with: ":", options: .literal)
+      let color = colors.get(name) ?? 1
+      parts.append("\(nodeId) [label=\"\(name)\",fillcolor=\(color)]\n")
+    }
+    parts.append("}")
+    return parts.joined()
   }
 
   private func getEnding() -> String {
-    let orderedLevels = getHashMapOrder(Array(ranks.keys), { Int32(truncatingIfNeeded: $0) })
-    var text = ""
-    for level in orderedLevels {
-      let fingerprints = getHashMapOrder(ranks[level]!, {
-        getLongHash(signedFingerprint($0))
-      })
-      text += "{rank = same; "
-      for fingerprint in fingerprints { text += "\(signedFingerprint(fingerprint));" }
-      text += "}\n"
+    let orderedLevels = getHashMapOrder(ranks.entries.map { $0.key }) { level in
+      Int32(truncatingIfNeeded: level)
     }
-    text += "}\n"
-    if dump.colorize && colors.count > 1 { text += getLegend() }
-    text += "}"
-    return text
+    var parts: [String] = []
+    for level in orderedLevels {
+      guard let rank = ranks.get(level) else { continue }
+      let orderedFingerprints = getHashMapOrder(rank) { fingerprint in
+        getLongHash(Int64(bitPattern: fingerprint))
+      }
+      let joined = orderedFingerprints.map { "\(Int64(bitPattern: $0));" }.joined()
+      parts.append("{rank = same; \(joined)}\n")
+    }
+    parts.append("}\n")
+    if dump.colorize == true && colors.size > 1 { parts.append(getLegend()) }
+    parts.append("}")
+    return parts.joined()
   }
 
   private func writeSnapshot() throws {
-    guard dump.snapshot else { return }
-    let path = dump.path.replacingOccurrences(of: ".dot", with: "_snapshot.dot")
+    if dump.snapshot != true { return }
+    let path = dump.path.replacingOccurrences(of: ".dot", with: "_snapshot.dot", options: .literal)
     try writeFile?(path, try joinPieces(text.getPieces() + [.text(getEnding())]))
   }
 
   private func writeEdge(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool, isLabeled: Bool,
-    action: GraphAction?, constraint: String?
+    _ state: GraphState,
+    _ successor: GraphState,
+    _ isSeen: Bool,
+    _ isLabeled: Bool,
+    _ action: GraphAction? = nil,
+    _ constraint: String? = nil
   ) throws {
     let target = try successor.getFingerprint()
     let source = try state.getFingerprint()
     if isDuplicate(source, target) { return }
-    let color = dump.colorize ? String(getColor(action)) : "black"
+    let color = dump.colorize == true ? String(getColor(action)) : "black"
     let name =
-      dump.actionLabels && action != nil
-      ? escapeDotString(is174 ? action!.name : action!.signature) : ""
+      dump.actionLabels == true
+      ? (action.map { escapeDotString(is174 ? $0.name : $0.signature) } ?? "")
+      : ""
     let label = constraint == nil ? name : "\(name)\n\(constraint!)"
     let attributes =
       isLabeled ? " [label=\"\(label)\",color=\"\(color)\",fontcolor=\"\(color)\"]" : ""
-    try addLine(
-      "\(signedFingerprint(source)) -> \(signedFingerprint(target))\(attributes);\n")
+    try addLine("\(Int64(bitPattern: source)) -> \(Int64(bitPattern: target))\(attributes);\n")
     if !isSeen {
       stateCount += 1
       let tooltip =
-        is174 ? "" : ",tooltip=\"\(toDotLabel(try formatState(successor.getRecord())))\""
+        is174 ? "" : ",tooltip=\"\(toDotLabel(try formatState(try successor.getRecord())))\""
       let alias = try successor.getAlias()
-      let isDiffed = dump.isDiffTrace && !is174
+      let isDiffed = dump.isDiffTrace == true && !is174
       // TLC diffs a successor that its ALIAS leaves as it is against the predecessor as it is.
-      var previous: GraphRecord?
-      if isDiffed {
-        previous = alias == nil ? try state.getRecord() : try getLabelRecord(state)
-      }
-      let innerLabel = try formatState(alias ?? successor.getRecord(), previous: previous)
-      let fill =
-        constraint == nil ? "" : ",style = filled, fillcolor=lightyellow"
+      let previous: StateRecord? =
+        !isDiffed ? nil : (alias == nil ? try state.getRecord() : try getLabelRecord(state))
+      let innerLabel = try formatState(alias ?? successor.getRecord(), previous)
+      let fill = constraint == nil ? "" : ",style = filled, fillcolor=lightyellow"
       try addLine(
-        "\(signedFingerprint(target)) [label=\"\(toDotLabel(innerLabel))\"\(tooltip)\(fill)];\n")
+        "\(Int64(bitPattern: target)) [label=\"\(toDotLabel(innerLabel))\"\(tooltip)\(fill)];\n"
+      )
     }
     try addRank(state)
     try writeSnapshot()
   }
 
-  func writeInitialState(_ state: GraphState) throws {
-    stateCount += 1
-    let fingerprint = try state.getFingerprint()
-    let label = toDotLabel(try formatState(getLabelRecord(state)))
-    try addLine("\(signedFingerprint(fingerprint)) [label=\"\(label)\",style = filled]\n")
-    try addRank(state)
-    try writeSnapshot()
-  }
-
-  func writeSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool, action: GraphAction?
-  ) throws {
-    try writeEdge(state, successor, isSeen: isSeen, isLabeled: true, action: action, constraint: nil)
-  }
-
-  func writeUnlabeledSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool
-  ) throws {
-    try writeEdge(
-      state, successor, isSeen: isSeen, isLabeled: false, action: nil, constraint: nil)
-  }
-
-  func writeConstrained(
-    _ state: GraphState, _ successor: GraphState, action: GraphAction?, constraint: String
-  ) throws {
-    try writeEdge(
-      state, successor, isSeen: false, isLabeled: true, action: action, constraint: constraint)
-  }
-
-  func writeStuttering(_ state: GraphState) throws {
-    if !(is174 || dump.stuttering) { return }
-    let target = try state.getFingerprint()
-    let source = try state.getFingerprint()
-    if isDuplicate(source, target) { return }
-    try addLine(
-      "\(signedFingerprint(source)) -> \(signedFingerprint(target)) [style=\"dashed\"\(is174 ? "" : ",color=\"lightgray\"")];\n")
-    try addRank(state)
-    try writeSnapshot()
-  }
-
-  func close() throws {
-    if length > maxLength { return }
-    try writeFile?(dump.path, try joinPieces(text.getPieces() + [.text(getEnding())]))
+  func asStateWriter() -> StateWriter {
+    StateWriter(
+      writeInitialState: { state in
+        self.stateCount += 1
+        let fingerprint = try state.getFingerprint()
+        let label = toDotLabel(try formatState(try getLabelRecord(state)))
+        try self.addLine("\(Int64(bitPattern: fingerprint)) [label=\"\(label)\",style = filled]\n")
+        try self.addRank(state)
+        try self.writeSnapshot()
+      },
+      writeSuccessor: { state, successor, isSeen, action in
+        try self.writeEdge(state, successor, isSeen, true, action)
+      },
+      writeUnlabeledSuccessor: { state, successor, isSeen in
+        try self.writeEdge(state, successor, isSeen, false)
+      },
+      writeConstrained: { state, successor, action, constraint in
+        try self.writeEdge(state, successor, false, true, action, constraint)
+      },
+      writeStuttering: { state in
+        if !(self.is174 || self.dump.stuttering == true) { return }
+        let target = try state.getFingerprint()
+        let source = try state.getFingerprint()
+        if self.isDuplicate(source, target) { return }
+        let style = self.is174 ? "" : ",color=\"lightgray\""
+        try self.addLine(
+          "\(Int64(bitPattern: source)) -> \(Int64(bitPattern: target)) [style=\"dashed\"\(style)];\n"
+        )
+        try self.addRank(state)
+        try self.writeSnapshot()
+      },
+      close: {
+        if let maxLength = self.maxLength, self.length > maxLength { return }
+        try self.writeFile?(
+          self.dump.path,
+          try joinPieces(self.text.getPieces() + [.text(self.getEnding())])
+        )
+      }
+    )
   }
 }
 
 private func createDotWriter(
-  dump: StateDump, writeFile: WriteFile?, version: TlcVersion, header: String
+  _ dump: StateDump,
+  _ writeFile: WriteFile,
+  _ version: TlcVersion?,
+  _ header: String
 ) throws -> StateWriter {
-  try DotStateWriter(dump: dump, writeFile: writeFile, version: version, header: header)
+  try DotWriter(dump, writeFile, version, header).asStateWriter()
 }
 
-final class GraphWriter: StateWriter {
-  let graph: StateGraphWriter
-  let writer: StateWriter?
-
-  init(graph: StateGraphWriter, writer: StateWriter?) {
-    self.graph = graph
-    self.writer = writer
-  }
-
-  func writeInitialState(_ state: GraphState) throws {
-    try graph.addInitialState(state)
-    try writer?.writeInitialState(state)
-  }
-
-  func writeSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool, action: GraphAction?
-  ) throws {
-    try graph.addStep(state, successor, action)
-    try writer?.writeSuccessor(state, successor, isSeen: isSeen, action: action)
-  }
-
-  func writeUnlabeledSuccessor(
-    _ state: GraphState, _ successor: GraphState, isSeen: Bool
-  ) throws {
-    try graph.addStep(state, successor, nil)
-    try writer?.writeUnlabeledSuccessor(state, successor, isSeen: isSeen)
-  }
-
-  func writeConstrained(
-    _ state: GraphState, _ successor: GraphState, action: GraphAction?, constraint: String
-  ) throws {
-    try writer?.writeConstrained(state, successor, action: action, constraint: constraint)
-  }
-
-  func writeStuttering(_ state: GraphState) throws {
-    try writer?.writeStuttering(state)
-  }
-
-  func close() throws {
-    try writer?.close()
-  }
-}
-
-func createGraphWriter(
-  graph: StateGraphWriter, writer: StateWriter?
-) -> StateWriter {
-  GraphWriter(graph: graph, writer: writer)
+func createGraphWriter(_ graph: StateGraph, _ writer: StateWriter?) -> StateWriter {
+  StateWriter(
+    writeInitialState: { state in
+      try graph.addInitialState(state)
+      try writer?.writeInitialState(state)
+    },
+    writeSuccessor: { state, successor, isSeen, action in
+      try graph.addStep(state, successor, action)
+      try writer?.writeSuccessor(state, successor, isSeen, action)
+    },
+    writeUnlabeledSuccessor: { state, successor, isSeen in
+      try graph.addStep(state, successor, nil)
+      try writer?.writeUnlabeledSuccessor(state, successor, isSeen)
+    },
+    writeConstrained: { state, successor, action, constraint in
+      try writer?.writeConstrained(state, successor, action, constraint)
+    },
+    writeStuttering: { state in
+      try writer?.writeStuttering(state)
+    },
+    close: {
+      try writer?.close()
+    }
+  )
 }
 
 func createStateWriter(
-  dump: StateDump, writeFile: WriteFile?, version: TlcVersion
+  _ dump: StateDump,
+  _ writeFile: WriteFile,
+  _ version: TlcVersion?
 ) throws -> StateWriter {
-  if dump.dot {
-    return try createDotWriter(
-      dump: dump, writeFile: writeFile, version: version,
-      header: getDotHeader(dump, version: version))
+  dump.dot == true
+    ? try createDotWriter(dump, writeFile, version, getDotHeader(dump, version))
+    : createPlainWriter(dump, writeFile)
+}
+
+final class LivenessWriter {
+  private let _writeInitialState: (GraphState, Int) throws -> Void
+  private let _writeSuccessor: (GraphState, Int, GraphState, Int, String, Bool, Bool) throws -> Void
+
+  fileprivate init(
+    writeInitialState: @escaping (GraphState, Int) throws -> Void,
+    writeSuccessor: @escaping (GraphState, Int, GraphState, Int, String, Bool, Bool) throws -> Void
+  ) {
+    _writeInitialState = writeInitialState
+    _writeSuccessor = writeSuccessor
   }
-  return createPlainWriter(dump: dump, writeFile: writeFile)
-}
 
-protocol LivenessWriter {
-  func writeInitialState(_ state: GraphState, tableauNode: Int) throws
+  func writeInitialState(_ state: GraphState, _ tableauNode: Int) throws {
+    try _writeInitialState(state, tableauNode)
+  }
+
   func writeSuccessor(
-    _ state: GraphState, _ tableauNode: Int, _ successor: GraphState, _ successorNode: Int,
-    _ actionChecks: String, _ isSeen: Bool, _ isDotted: Bool
-  ) throws
+    _ state: GraphState,
+    _ tableauNode: Int,
+    _ successor: GraphState,
+    _ successorNode: Int,
+    _ actionChecks: String,
+    _ isSeen: Bool,
+    _ isDotted: Bool
+  ) throws {
+    try _writeSuccessor(
+      state, tableauNode, successor, successorNode, actionChecks, isSeen, isDotted)
+  }
 }
 
-protocol LivenessDump {
-  func createWriter(isTableau: Bool) throws -> LivenessWriter
-  func close() throws
+final class LivenessDump {
+  private let _createWriter: (Bool) throws -> LivenessWriter
+  private let _close: () throws -> Void
+
+  fileprivate init(
+    createWriter: @escaping (Bool) throws -> LivenessWriter,
+    close: @escaping () throws -> Void
+  ) {
+    _createWriter = createWriter
+    _close = close
+  }
+
+  func createWriter(_ isTableau: Bool) throws -> LivenessWriter {
+    try _createWriter(isTableau)
+  }
+
+  func close() throws {
+    try _close()
+  }
 }
 
-private final class LivenessDumpImpl: LivenessDump {
-  let dump: StateDump
-  let writeFile: WriteFile?
-  let version: TlcVersion
-  let path: String
-  let header: String
-  var graphs: [DumpPiece] = []
-  var closers: [() throws -> Void] = []
+private final class LivenessDumpState {
+  private let dump: StateDump
+  private let writeFile: WriteFile
+  private let version: TlcVersion?
+  private let path: String
+  private let header: String
+  private var graphs: [DumpPiece] = []
+  private var closers: [() throws -> Void] = []
 
-  init(dump: StateDump, writeFile: WriteFile?, version: TlcVersion) {
+  init(_ dump: StateDump, _ writeFile: WriteFile, _ version: TlcVersion?) {
     self.dump = dump
     self.writeFile = writeFile
     self.version = version
-    path = dump.path.replacingOccurrences(of: ".dot", with: "_liveness.dot")
-    header = getGraphHeader(prefix: "", isColorized: false, version: version)
+    path = dump.path.replacingOccurrences(of: ".dot", with: "_liveness.dot", options: .literal)
+    header = getGraphHeader("", false, version)
   }
 
-  func createWriter(isTableau: Bool) throws -> LivenessWriter {
+  func createWriter(_ isTableau: Bool) throws -> LivenessWriter {
     let position = graphs.count
     graphs.append(.text(header))
-    try writeFile?(path, Data(header.utf8))
+    try writeFile?(path, .text(header))
+    let setGraph: WriteFile = { [weak self] _, graph in
+      self?.graphs[position] = graph
+    }
     if !isTableau {
-      let setGraph: WriteFile = { _, data in self.graphs[position] = .bytes(data) }
-      var livenessDump = dump
-      livenessDump.dot = true
-      livenessDump.isDiffTrace = dump.isDiffTrace
-      livenessDump.path = path
-      let writer = try DotStateWriter(
-        dump: livenessDump, writeFile: setGraph, version: version, header: header)
+      let writer = try createDotWriter(
+        StateDump(path: path, isDiffTrace: dump.isDiffTrace),
+        setGraph,
+        version,
+        header
+      )
       closers.append(writer.close)
-      return NonTableauLivenessWriter(writer: writer)
+      return LivenessWriter(
+        writeInitialState: { state, _ in try writer.writeInitialState(state) },
+        writeSuccessor: { state, _, successor, _, _, isSeen, _ in
+          try writer.writeUnlabeledSuccessor(state, successor, isSeen)
+        }
+      )
     }
-    let text = DumpText()
+    let text = createDumpText()
     try text.append(header)
-    closers.append {
-      self.graphs[position] = .text(try joinPieces(text.getPieces() + [.text("}\n}")]).toString())
+    closers.append { [weak self] in
+      guard let self else { return }
+      try setGraph?(self.path, try joinPieces(text.getPieces() + [.text("}\n}")]))
     }
-    return TableauLivenessWriter(text: text)
+    let getNode: (GraphState, Int) throws -> String = { state, tableauNode in
+      "\"\(Int64(bitPattern: try state.getFingerprint())).\(tableauNode)\""
+    }
+    let getLabel: (GraphState, Int) throws -> String = { state, tableauNode in
+      let formatted = toDotLabel(try formatState(try state.getRecord()))
+      return "\(formatted)\n#\(Int64(bitPattern: try state.getFingerprint())).\(tableauNode)#"
+    }
+    return LivenessWriter(
+      writeInitialState: { state, tableauNode in
+        try text.append(
+          "\(try getNode(state, tableauNode)) [style = filled] [label=\"\(try getLabel(state, tableauNode))\"]\n"
+        )
+      },
+      writeSuccessor: {
+        state, tableauNode, successor, successorNode, actionChecks, isSeen, isDotted in
+        let target = try getNode(successor, successorNode)
+        let style = isDotted ? " [style=\"dotted\"]" : ""
+        let label = actionChecks == "" ? "" : " [label=\"\(actionChecks)\"]"
+        try text.append("\(try getNode(state, tableauNode)) -> \(target)\(style)\(label);\n")
+        if !isSeen {
+          try text.append("\(target) [label=\"\(try getLabel(successor, successorNode))\"];\n")
+        }
+      }
+    )
   }
 
   func close() throws {
     if graphs.isEmpty { return }
     for close in closers { try close() }
-    var pieces: [DumpPiece] = []
+    // Deviation from TLC: the writers of its branches overwrite one another in the file, which leaves the tail of an earlier branch's graph past the end of a later one's.
+    var parts: [DumpPiece] = []
     for (index, graph) in graphs.enumerated() {
-      if index == 0 { pieces.append(graph) } else {
-        pieces.append(.text("\n"))
-        pieces.append(graph)
-      }
+      if index > 0 { parts.append(.text("\n")) }
+      parts.append(graph)
     }
-    try writeFile?(path, try joinPieces(pieces))
-  }
-}
-
-private extension Data {
-  func toString() -> String { String(decoding: self, as: UTF8.self) }
-}
-
-private final class NonTableauLivenessWriter: LivenessWriter {
-  let writer: StateWriter
-
-  init(writer: StateWriter) { self.writer = writer }
-
-  func writeInitialState(_ state: GraphState, tableauNode: Int) throws {
-    try writer.writeInitialState(state)
-  }
-
-  func writeSuccessor(
-    _ state: GraphState, _ tableauNode: Int, _ successor: GraphState, _ successorNode: Int,
-    _ actionChecks: String, _ isSeen: Bool, _ isDotted: Bool
-  ) throws {
-    try writer.writeUnlabeledSuccessor(state, successor, isSeen: isSeen)
-  }
-}
-
-private final class TableauLivenessWriter: LivenessWriter {
-  let text: DumpText
-
-  init(text: DumpText) { self.text = text }
-
-  private func getNode(_ state: GraphState, _ tableauNode: Int) throws -> String {
-    "\"\(signedFingerprint(try state.getFingerprint())).\(tableauNode)\""
-  }
-
-  private func getLabel(_ state: GraphState, _ tableauNode: Int) throws -> String {
-    "\(toDotLabel(try formatState(state.getRecord())))\n#\(signedFingerprint(try state.getFingerprint())).\(tableauNode)#"
-  }
-
-  func writeInitialState(_ state: GraphState, tableauNode: Int) throws {
-    try text.append(
-      "\(try getNode(state, tableauNode)) [style = filled] [label=\"\(try getLabel(state, tableauNode))\"]\n")
-  }
-
-  func writeSuccessor(
-    _ state: GraphState, _ tableauNode: Int, _ successor: GraphState, _ successorNode: Int,
-    _ actionChecks: String, _ isSeen: Bool, _ isDotted: Bool
-  ) throws {
-    let target = try getNode(successor, successorNode)
-    try text.append(
-      "\(try getNode(state, tableauNode)) -> \(target)\(isDotted ? " [style=\"dotted\"]" : "")\(actionChecks.isEmpty ? "" : " [label=\"\(actionChecks)\"]");\n")
-    if !isSeen {
-      try text.append("\(target) [label=\"\(try getLabel(successor, successorNode))\"];\n")
-    }
+    try writeFile?(path, try joinPieces(parts))
   }
 }
 
 func createLivenessDump(
-  dump: StateDump, writeFile: WriteFile?, version: TlcVersion
+  _ dump: StateDump,
+  _ writeFile: WriteFile,
+  _ version: TlcVersion?
 ) -> LivenessDump {
-  LivenessDumpImpl(dump: dump, writeFile: writeFile, version: version)
+  let state = LivenessDumpState(dump, writeFile, version)
+  return LivenessDump(
+    createWriter: state.createWriter,
+    close: state.close
+  )
 }

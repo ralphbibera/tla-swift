@@ -1,690 +1,811 @@
-import Foundation
+/// tla-ts src/liveness-checker.ts
 
-struct LiveStep {
-  let state: Int
-  let action: Action?
-  let nextState: State?
+final class LiveSuccessor<StateType> {
+  let index: Int
+  let state: StateType
+  let action: SpecAction?
 
-  init(_ state: Int, _ action: Action?, nextState: State? = nil) {
+  init(index: Int, state: StateType, action: SpecAction? = nil) {
+    self.index = index
     self.state = state
     self.action = action
-    self.nextState = nextState
   }
 }
 
-struct LiveLasso {
+struct LiveSource<StateType> {
+  let index: Int
+  let state: StateType
+  let level: Int
+}
+
+struct Lasso {
   let prefix: [Int]
   let cycle: [Int]
   let isCycleConstrained: Bool
 }
 
-private func liveSameState(_ left: State, _ right: State) throws -> Bool {
-  guard left.values.count == right.values.count else { return false }
-  for (first, second) in zip(left.values, right.values) {
-    guard let first, let second else { return false }
-    guard try first.isEqual(to: second) else { return false }
+final class LivenessChecker {
+  private let expansion: LivenessCheckerExpansion
+  private let graph: LiveGraph<State>
+  private let properties: [TemporalProperty]
+  let solutions: [Solution]
+  /// Whether withLivenessExitCode of exit-codes.ts wraps the checks.
+  var hasErrorExitCode = false
+
+  fileprivate init(
+    _ expansion: LivenessCheckerExpansion, _ graph: LiveGraph<State>,
+    _ properties: [TemporalProperty], _ solutions: [Solution]
+  ) {
+    self.expansion = expansion
+    self.graph = graph
+    self.properties = properties
+    self.solutions = solutions
   }
-  return true
+
+  private func withExitCode<Result>(_ run: () throws -> Result) throws -> Result {
+    hasErrorExitCode ? try withErrorExitCode(run) : try run()
+  }
+
+  var branches: Int { graph.branches }
+  var isTakingSteps: Bool { expansion.takers.contains { !$0.isEmpty } }
+
+  func addInitialState(_ index: Int, _ state: State, _ replay: Environment? = nil) throws {
+    try expansion.traceWith(replay) { try graph.addInitialState(index, state) }
+  }
+
+  func addState(
+    _ index: Int, _ state: State, _ successors: [LiveSuccessor<State>],
+    _ replay: Environment? = nil, _ isExpanded: Bool = false
+  ) throws -> [Int]? {
+    try withExitCode { try addCheckedState(index, state, successors, replay, isExpanded) }
+  }
+
+  private func addCheckedState(
+    _ index: Int, _ state: State, _ successors: [LiveSuccessor<State>],
+    _ replay: Environment?, _ isExpanded: Bool
+  ) throws -> [Int]? {
+    expansion.startExpansion(state)
+    expansion.isTaken =
+      isExpanded && replay == nil && !expansion.hasFailedStep
+      && successors.allSatisfy { $0.action != nil }
+    if expansion.isTaken && !expansion.firstActions.isEmpty {
+      for successor in successors {
+        expansion.indexes[ObjectIdentifier(successor.state)] = successor.index
+        if let action = successor.action, expansion.firstActions.contains(ObjectIdentifier(action))
+        {
+          expansion.firstSteps[ObjectIdentifier(action)] = successor.index
+        }
+      }
+    }
+    let result = try expansion.traceWith(replay) {
+      try graph.addState(index, state, successors, replay != nil)
+    }
+    expansion.isTaken = false
+    expansion.firstSteps.removeAll()
+    expansion.indexes.removeAll()
+    return result
+  }
+
+  func takeStep(_ state: State, _ next: State, _ action: SpecAction) throws {
+    try withExitCode { try takeCheckedStep(state, next, action) }
+  }
+
+  private func takeCheckedStep(_ state: State, _ next: State, _ action: SpecAction) throws {
+    expansion.startExpansion(state)
+    if expansion.hasFailedStep { return }
+    let id = ObjectIdentifier(action)
+    if expansion.firstActions.contains(id) {
+      expansion.stepCounts[id, default: 0] += 1
+    }
+    do {
+      for taker in expansion.enabledTakers.get(id) ?? [] {
+        if try !isUnchangedStep(taker.atom, state, next, expansion.environment) {
+          expansion.enabled[taker.position] = 1
+        }
+      }
+    } catch is TlaEvaluationError {
+      // TLC compares a fair action's subscript in Worker#doNextCheckLiveness, after the expansion, so addState fails there.
+      expansion.hasFailedStep = true
+    }
+  }
+
+  func storeSuccessors(_ index: Int, _ state: State, _ successors: [LiveSuccessor<State>]) throws {
+    try graph.storeSuccessors(index, state, successors)
+  }
+
+  func storeState(_ pending: Int, _ index: Int) { graph.storeState(pending, index) }
+  func getStateCounts() -> [Int] { graph.getStateCounts() }
+  func findViolation() throws -> Lasso? {
+    try withExitCode { try graph.findViolation() }
+  }
+
+  func getViolatedProperties(
+    _ path: [State], _ cycleStart: Int, _ onFailure: (TlaEvaluationError) throws -> Void
+  ) throws -> [String] {
+    try withExitCode {
+      try livenessCheckerGetViolatedProperties(
+        properties, path, cycleStart, expansion.environment, onFailure)
+    }
+  }
+}
+
+private final class LivenessCheckerExpansion {
+  let environment: Environment
+  let liveAtoms: [LiveAtom]
+  let takers: [[SpecAction]]
+  let enabledTakers: OrderedMap<ObjectIdentifier, [EnabledTaker]>
+  let firstTakers: [SpecAction?]
+  let firstActions: Set<ObjectIdentifier>
+  var tracing: Tracing
+  var state: State?
+  var isTaken = false
+  var hasFailedStep = false
+  var enabled: [UInt8]
+  var stepCounts: [ObjectIdentifier: Int] = [:]
+  var firstSteps: [ObjectIdentifier: Int] = [:]
+  var indexes: [ObjectIdentifier: Int] = [:]
+
+  init(
+    _ environment: Environment, _ tracing: Tracing, _ liveAtoms: [LiveAtom],
+    _ takers: [[SpecAction]], _ enabledTakers: OrderedMap<ObjectIdentifier, [EnabledTaker]>,
+    _ firstTakers: [SpecAction?]
+  ) {
+    self.environment = environment
+    self.tracing = tracing
+    self.liveAtoms = liveAtoms
+    self.takers = takers
+    self.enabledTakers = enabledTakers
+    self.firstTakers = firstTakers
+    firstActions = Set(firstTakers.compactMap { $0.map(ObjectIdentifier.init) })
+    enabled = [UInt8](repeating: 0, count: liveAtoms.count)
+  }
+
+  func startExpansion(_ state: State) {
+    if self.state === state { return }
+    self.state = state
+    hasFailedStep = false
+    enabled = [UInt8](repeating: 0, count: enabled.count)
+    stepCounts.removeAll()
+  }
+
+  func holds(_ position: Int, _ state: State, _ next: State) throws -> Bool {
+    let atom = liveAtoms[position]
+    if isTaken && state === self.state && !takers[position].isEmpty {
+      return enabled[position] == 1
+    }
+    let first = firstTakers[position]
+    // TLC's LNAction.eval tests the step against the action's set again, which compares only equal values when the set held just this step.
+    if let first, case .action(let action) = atom,
+      isTaken, state === self.state,
+      stepCounts[ObjectIdentifier(first)] == 1,
+      firstSteps[ObjectIdentifier(first)] == indexes[ObjectIdentifier(next)]
+    {
+      return try !isUnchangedStep(action, state, next, environment)
+    }
+    switch atom {
+    case .action(let action): return try tracing.atoms.holdsAction(action, state, next)
+    case .state, .enabled: return try tracing.atoms.holdsState(atom.liveExpression, state)
+    }
+  }
+
+  func traceWith<Result>(_ replay: Environment?, _ run: () throws -> Result) rethrows -> Result {
+    guard let replay else { return try run() }
+    tracing.atoms = getInterpretedAtoms(replay)
+    tracing.replay = replay
+    defer {
+      tracing.atoms = getInterpretedAtoms(environment)
+      tracing.replay = nil
+    }
+    return try run()
+  }
 }
 
 struct EnabledTaker {
   let position: Int
-  let atom: LiveExpr
+  let atom: LiveAction
 }
 
-private func liveInterpretedAtoms(_ spec: Specification) -> LiveAtoms {
-  LiveAtoms(
-    holdsState: { atom, state in try liveHoldsState(atom, state: state, spec: spec) },
-    holdsAction: { atom, state, next in try liveHoldsAction(atom, state, next, spec) })
+struct TraceViolation {
+  let positions: [Int]
+  let cyclePosition: Int
+  let backPosition: Int?
+  let properties: [String]
+  let failures: [TlaEvaluationError]
 }
 
-private func liveStaticVariableIndex(
-  _ expression: Expression, _ context: Context?, primed: Bool, _ spec: Specification,
-  _ visited: inout Set<ObjectIdentifier>
-) -> Int? {
-  if expression.operation == .prime && primed {
-    return liveStaticVariableIndex(
-      expression.arguments[0], context, primed: false, spec, &visited)
+final class LivenessChecks {
+  let solutions: [Solution]
+  private let properties: [TemporalProperty]
+  private let environment: Environment
+  private let atoms: LiveAtoms<State>
+  private let isShared: Bool
+
+  fileprivate init(
+    _ solutions: [Solution], _ properties: [TemporalProperty], _ environment: Environment,
+    _ atoms: LiveAtoms<State>, _ isShared: Bool
+  ) {
+    self.solutions = solutions
+    self.properties = properties
+    self.environment = environment
+    self.atoms = atoms
+    self.isShared = isShared
   }
-  if expression.operation == .label {
-    return liveStaticVariableIndex(expression.arguments[0], context, primed: primed, spec, &visited)
-  }
-  guard expression.operation == .apply, expression.arguments.isEmpty,
-    let symbol = expression.symbol
-  else { return nil }
-  if symbol.kind == .parameter { return nil }
-  switch spec.evaluator.lookup(symbol, context) {
-  case .symbol(let found):
-    if found.kind == .variable { return primed ? nil : found.index }
-    guard let definition = found.definition, definition.parameters.isEmpty,
-      !definition.isRecursive, definition.builtin == nil
+
+  func findTraceViolation(
+    _ trace: [State], _ getFingerprint: @escaping (State) throws -> UInt64,
+    _ fingerprintView: ((State) throws -> Void)?
+  ) throws -> TraceViolation? {
+    guard
+      let lasso = try findTraceLasso(
+        trace, getFingerprint, solutions, atoms, isShared, fingerprintView)
     else { return nil }
-    let key = ObjectIdentifier(definition)
-    if visited.contains(key) { return nil }
-    visited.insert(key)
-    return liveStaticVariableIndex(
-      definition.body, context, primed: primed, spec, &visited)
-  case .lazy(let lazy):
-    return liveStaticVariableIndex(lazy.expression, lazy.context, primed: primed, spec, &visited)
-  default:
-    return nil
+    var failures: [TlaEvaluationError] = []
+    let violated = try livenessCheckerGetViolatedProperties(
+      properties, lasso.positions.map { trace[$0] }, lasso.cyclePosition - 1, environment
+    ) { failures.append($0) }
+    return TraceViolation(
+      positions: lasso.positions, cyclePosition: lasso.cyclePosition,
+      backPosition: lasso.backPosition, properties: violated, failures: failures)
   }
 }
 
-private func liveIsMembershipStep(_ expression: Expression, _ spec: Specification) -> Bool {
-  guard expression.operation == .isIn, expression.arguments.count == 2 else { return false }
-  var visited = Set<ObjectIdentifier>()
-  guard liveStaticVariableIndex(
-    expression.arguments[0], nil, primed: true, spec, &visited) != nil
+protocol PeriodicGraph: AnyObject {
+  var branches: Int { get }
+  func getStateCounts() -> [Int]
+  func findViolation() throws -> Lasso?
+}
+
+struct SearchGraph<StateType> {
+  let getFingerprint: (LiveSuccessor<StateType>) throws -> Int
+  let getLevel: (Int) throws -> Int
+  var isChargedSame: ((StateType, StateType) throws -> Bool)? = nil
+  var fingerprintView: ((StateType) throws -> Void)? = nil
+  let forEachActionSuccessors:
+    (
+      LiveSource<StateType>, ([LiveSuccessor<StateType>]) throws -> Void, Environment?
+    ) throws -> Void
+  var getGraphState: ((Int, StateType, Int) throws -> GraphState)? = nil
+}
+
+private struct Tracing {
+  var atoms: LiveAtoms<State>
+  var replay: Environment?
+}
+
+struct LiveEvaluation<StateType> {
+  let holds: (Int, StateType, StateType) throws -> Bool
+  var holdsStep: ((StateType, StateType, inout [Int8]) throws -> Void)? = nil
+  let isShared: Bool
+  let isLevelRead: Bool
+  let isSame: (StateType, StateType) throws -> Bool
+  let setSource: (LiveSource<StateType>?) -> Void
+}
+
+final class Pool<Element: FixedWidthInteger> {
+  var data: [Element]
+  var length = 0
+  let create: (Int) -> [Element]
+
+  init(_ create: @escaping (Int) -> [Element]) {
+    data = create(1024)
+    self.create = create
+  }
+}
+
+typealias LivenessCheckerCheck<StateType> = (StateType, inout [Int8], Int, StateType?) throws ->
+  Bool
+
+enum NodeChecks<StateType> {
+  case checks([LivenessCheckerCheck<StateType>])
+  case literals([Int])
+}
+
+struct BehaviorChecks<StateType> {
+  let states: [LivenessCheckerCheck<StateType>]
+  let actions: [LivenessCheckerCheck<StateType>]
+  let nodes: [NodeChecks<StateType>]
+}
+
+struct NodeLists {
+  let first: Pool<Int>
+  let last: Pool<Int>
+}
+
+final class LivenessCheckerBehaviorGraph<StateType> {
+  let solution: Solution
+  let checks: BehaviorChecks<StateType>
+  let actionIds: [Int]
+  let nodeStates = createPool { [Int](repeating: 0, count: $0) }
+  let nodeTableaux = createPool { [Int](repeating: 0, count: $0) }
+  let edgeStarts = createPool(createNodes)
+  let edgeCounts = createPool { [Int](repeating: 0, count: $0) }
+  let selfEdges = createPool { [Int](repeating: 0, count: $0) }
+  let edgeTargets = createPool { [Int](repeating: 0, count: $0) }
+  let edgeActions = createPool { [Int32](repeating: 0, count: $0) }
+  let fulfillments: [UInt8]
+  // TLC keeps state checks per (fingerprint, tableau node), as states a VIEW or SYMMETRY merges can disagree on them.
+  let nodeResults = createPool { [Int32](repeating: 0, count: $0) }
+  var stateResults: [Int32]
+  var initial: [Int] = []
+  let storedNodes = createNodeLists()
+  let pendingNodes = createNodeLists()
+  let nextSiblings = createPool(createNodes)
+  let isDone = createPool { [UInt8](repeating: 0, count: $0) }
+  var stateCount = 0
+  var errorNode: Int?
+  var writer: LivenessWriter?
+
+  init(
+    _ solution: Solution, _ checks: BehaviorChecks<StateType>, _ actionIds: [Int],
+    _ fulfillments: [UInt8]
+  ) {
+    self.solution = solution
+    self.checks = checks
+    self.actionIds = actionIds
+    self.fulfillments = fulfillments
+    stateResults = [Int32](repeating: 0, count: (solution.stateChecks.count + 31) >> 5)
+  }
+}
+
+private func containsAlways(_ expression: LiveExpression) -> Bool {
+  switch expression {
+  case .unary(let unary):
+    return unary.kind == .always || containsAlways(unary.body)
+  case .junction(let junction):
+    return junction.operands.contains(where: containsAlways)
+  default:
+    return false
+  }
+}
+
+func isEmptyModel(_ model: ErrorModel) -> Bool {
+  model.eventuallyAlways.isEmpty && model.infinitelyOftenStates.isEmpty
+    && model.infinitelyOftenActions.isEmpty
+}
+
+func isCycleConstrained(_ solution: Solution) -> Bool {
+  solution.promises.contains { containsAlways($0.body) }
+    || solution.models.contains { !isEmptyModel($0) }
+}
+
+// TLC's SetOfStates#put0 skips a state that TLCStateMut#equals fails to compare with a TLCRuntimeException.
+func isSkippedComparison(_ error: any Error) throws -> Bool {
+  guard let error = error as? TlaEvaluationError,
+    !(error is TlaStackOverflowError), !(error is TlaSetBoundError),
+    !isVirtualMachineError(error)
   else { return false }
-  return spec.getLevel(expression.arguments[1], nil) < .action
+  return try !isEvalException(error)
 }
 
-private func liveFindCallActions(
-  _ expression: Expression, _ context: Context?, _ actions: [Action], _ spec: Specification
-) -> [Action] {
-  switch expression.operation {
-  case .or, .disjunctionList:
-    var result: [Action] = []
-    for operand in expression.arguments {
-      let called = liveFindCallActions(operand, context, actions, spec)
-      if called.isEmpty { return [] }
-      result.append(contentsOf: called)
+private func livenessCheckerIsSameState(_ left: State, _ right: State) throws -> Bool {
+  do {
+    for (position, value) in left.enumerated() {
+      guard position < right.length else { return false }
+      if try !isSameValue(value, right[position]) { return false }
     }
-    return result
-  case .boundedExists:
-    var found: [Action] = []
-    var isMissing = false
-    do {
-      _ = try spec.evaluator.forEachContext(expression, context, nil, nil, []) { inner in
-        let called = liveFindCallActions(expression.arguments[0], inner, actions, spec)
-        if called.isEmpty {
-          isMissing = true
-          return false
-        }
-        found.append(contentsOf: called)
-        return true
-      }
-    } catch {
-      return []
-    }
-    return isMissing ? [] : found
-  default:
-    break
-  }
-  guard expression.operation == .apply, let symbol = expression.symbol,
-    symbol.kind != .parameter
-  else { return [] }
-  let definition: OperatorDefinition
-  switch spec.evaluator.lookup(symbol, context) {
-  case .symbol(let found):
-    guard let called = found.definition, called.builtin == nil, !called.isRecursive,
-      called.parameters.count == expression.arguments.count
-    else { return [] }
-    definition = called
-  case nil:
-    guard let called = symbol.definition, called.builtin == nil, !called.isRecursive,
-      called.parameters.count == expression.arguments.count
-    else { return [] }
-    definition = called
-  default:
-    return []
-  }
-  var values: [Value] = []
-  for argument in expression.arguments {
-    guard argument.level == .constant,
-      let value = try? spec.evaluator.evaluate(argument, context)
-    else { return [] }
-    values.append(value)
-  }
-  var result: [Action] = []
-  for action in actions {
-    if action.expression !== definition.body { continue }
-    if action.parameters.count != values.count { continue }
-    var isMatch = true
-    for (left, right) in zip(action.parameters, values) {
-      if (try? left.isEqual(to: right)) != true {
-        isMatch = false
-        break
-      }
-    }
-    if isMatch { result.append(action) }
-  }
-  return result
-}
-
-private func liveIsEnabledUnlikeSteps(_ expression: Expression, _ spec: Specification) -> Bool {
-  func isValue(_ operand: Expression) -> Bool {
-    switch operand.operation {
-    case .equal, .isIn, .isSubset:
-      guard let lhs = operand.arguments.first else { return false }
-      var visited = Set<ObjectIdentifier>()
-      return liveStaticVariableIndex(lhs, nil, primed: true, spec, &visited) != nil
-    case .unchanged:
-      guard let expression = operand.arguments.first else { return false }
-      var visited = Set<ObjectIdentifier>()
-      return liveUnchangedVariables(expression, spec, &visited) != nil
-    case .squareAction:
-      guard operand.arguments.count > 1 else { return false }
-      var visited = Set<ObjectIdentifier>()
-      return liveUnchangedVariables(operand.arguments[1], spec, &visited) != nil
-    default:
-      return spec.getLevel(operand, nil) <= .state
-    }
-  }
-  func isBranching(_ operand: Expression, _ seen: inout Set<ObjectIdentifier>) -> Bool {
-    switch operand.operation {
-    case .or, .disjunctionList, .boundedExists, .unboundedExists, .squareAction, .functionApply:
-      return true
-    default:
-      break
-    }
-    if operand.operation == .apply, !isValue(operand), let symbol = operand.symbol,
-      symbol.kind != .parameter, let definition = symbol.definition, definition.builtin == nil,
-      seen.insert(ObjectIdentifier(definition)).inserted
-    {
-      if isBranching(definition.body, &seen) { return true }
-    }
-    return liveEnabledParts(operand, isValue).contains { isBranching($0, &seen) }
-  }
-  var visited = Set<ObjectIdentifier>()
-  return liveEnabledUnlike(expression, spec, isValue, [], &visited, isBranching)
-}
-
-private func liveEnabledParts(
-  _ expression: Expression, _ isValue: (Expression) -> Bool
-) -> [Expression] {
-  switch expression.operation {
-  case .and, .conjunctionList:
-    return expression.arguments.filter { !isValue($0) }
-  case .or, .disjunctionList:
-    return expression.arguments
-  case .boundedExists, .boundedForall, .letIn, .label:
-    return expression.arguments.first.map { [$0] } ?? []
-  case .ifThenElse:
-    return Array(expression.arguments.dropFirst())
-  case .caseOf:
-    var parts: [Expression] = []
-    for argument in expression.arguments where argument.operation != .implies {
-      parts.append(argument)
-    }
-    return parts
-  case .angleAction, .squareAction:
-    return expression.arguments.first.map { [$0] } ?? []
-  default:
-    return []
+    return true
+  } catch {
+    if try !isSkippedComparison(error) { throw error }
+    return false
   }
 }
 
-private func liveEnabledUnlike(
-  _ expression: Expression, _ spec: Specification,
-  _ isValue: (Expression) -> Bool, _ actionKinds: Set<Operation>,
-  _ visited: inout Set<ObjectIdentifier>,
-  _ isBranching: (Expression, inout Set<ObjectIdentifier>) -> Bool
+func removeRepeats(_ path: [Int]) -> [Int] {
+  path.enumerated().compactMap { position, node in
+    position == 0 || path[position - 1] != node ? node : nil
+  }
+}
+
+func createPool<Element: FixedWidthInteger>(_ create: @escaping (Int) -> [Element]) -> Pool<Element>
+{
+  Pool(create)
+}
+
+func reservePool<Element>(_ pool: Pool<Element>, _ end: Int) {
+  if end > pool.data.count {
+    var data = pool.create(max(2 * pool.data.count, end))
+    data.replaceSubrange(0..<pool.data.count, with: pool.data)
+    freeArray(&pool.data)
+    pool.data = data
+  }
+  pool.length = max(pool.length, end)
+}
+
+func setPoolValue<Element>(_ pool: Pool<Element>, _ offset: Int, _ value: Element) {
+  reservePool(pool, offset + 1)
+  pool.data[offset] = value
+}
+
+func writeToPool<Element>(_ pool: Pool<Element>, _ offset: Int, _ values: [Element]) {
+  reservePool(pool, offset + values.count)
+  for position in values.indices {
+    pool.data[offset + position] = values[position]
+  }
+}
+
+func getActionWords(_ solution: Solution) -> Int {
+  Int(UInt32(truncatingIfNeeded: solution.actionChecks.count + 31) >> 5)
+}
+
+func createMask(_ words: Int, _ positions: [Int]) -> [Int32] {
+  var mask = [Int32](repeating: 0, count: words)
+  for position in positions { mask[position >> 5] |= 1 << (position & 31) }
+  return mask
+}
+
+func hasActions(_ actions: [Int32], _ offset: Int, _ mask: [Int32]) -> Bool {
+  for word in mask.indices {
+    if (actions[offset + word] & mask[word]) != mask[word] { return false }
+  }
+  return true
+}
+
+let noNode = -1
+
+func createNodes(_ length: Int) -> [Int] {
+  [Int](repeating: noNode, count: length)
+}
+
+let unwritten = -1
+
+func isWritten<StateType>(_ behavior: LivenessCheckerBehaviorGraph<StateType>, _ node: Int) -> Bool
+{
+  behavior.edgeStarts.data.indices.contains(node) && behavior.edgeStarts.data[node] != unwritten
+}
+
+func getNodeSuccessors<StateType>(
+  _ behavior: LivenessCheckerBehaviorGraph<StateType>, _ node: Int
+) -> ArraySlice<Int> {
+  let start = behavior.edgeStarts.data[node]
+  let count = behavior.edgeCounts.data[node]
+  if count == 0 { return [] }
+  return behavior.edgeTargets.data[start..<(start + count)]
+}
+
+func getStateResult<StateType>(
+  _ behavior: LivenessCheckerBehaviorGraph<StateType>, _ node: Int, _ position: Int
 ) -> Bool {
-  let unchanged: Expression?
-  switch expression.operation {
-  case .unchanged:
-    unchanged = expression.arguments.first
-  case .squareAction:
-    unchanged = expression.arguments.count > 1 ? expression.arguments[1] : nil
-  default:
-    unchanged = nil
-  }
-  if let unchanged {
-    var unchangedVisited = Set<ObjectIdentifier>()
-    if liveUnchangedVariables(unchanged, spec, &unchangedVisited) == nil { return true }
-  }
-  if expression.operation == .and || expression.operation == .conjunctionList {
-    var seenBranch = Set<ObjectIdentifier>()
-    for (index, operand) in expression.arguments.enumerated() where index > 0 {
-      if !isValue(operand) && isBranching(operand, &seenBranch) { return true }
-    }
-  }
-  if expression.operation == .apply, !expression.arguments.isEmpty,
-    let symbol = expression.symbol, symbol.kind != .parameter,
-    let definition = symbol.definition, definition.builtin == nil,
-    visited.insert(ObjectIdentifier(definition)).inserted
-  {
-    if liveEnabledUnlike(
-      definition.body, spec, isValue, actionKinds, &visited, isBranching)
-    {
-      return true
-    }
-  }
-  for part in liveEnabledParts(expression, isValue) {
-    var inner = visited
-    if liveEnabledUnlike(part, spec, isValue, actionKinds, &inner, isBranching) { return true }
-  }
-  return false
+  (behavior.nodeResults.data[node * behavior.stateResults.count + (position >> 5)]
+    & (1 << (position & 31))) != 0
 }
 
-func liveUnchangedVariables(
-  _ expression: Expression, _ spec: Specification, _ visited: inout Set<ObjectIdentifier>
-) -> [Int]? {
-  if expression.operation == .tuple {
-    var result: [Int] = []
-    for element in expression.arguments {
-      guard let variables = liveUnchangedVariables(element, spec, &visited) else { return nil }
-      result.append(contentsOf: variables)
+func setStateResults<StateType>(_ behavior: LivenessCheckerBehaviorGraph<StateType>, _ node: Int) {
+  let count = behavior.stateResults.count
+  let start = node * count
+  behavior.nodeResults.data.replaceSubrange(start..<(start + count), with: behavior.stateResults)
+}
+
+@discardableResult
+func pushNode<StateType>(
+  _ behavior: LivenessCheckerBehaviorGraph<StateType>, _ state: Int, _ tableauNode: Int
+) -> Int {
+  let node = behavior.nodeStates.length
+  setPoolValue(behavior.nodeStates, node, state)
+  setPoolValue(behavior.nodeTableaux, node, tableauNode)
+  setPoolValue(behavior.edgeStarts, node, unwritten)
+  setPoolValue(behavior.edgeCounts, node, 0)
+  setPoolValue(behavior.selfEdges, node, noNode)
+  setPoolValue(behavior.nextSiblings, node, noNode)
+  reservePool(behavior.nodeResults, (node + 1) * behavior.stateResults.count)
+  return node
+}
+
+private func createNodeLists() -> NodeLists {
+  NodeLists(first: createPool(createNodes), last: createPool(createNodes))
+}
+
+func getFirstNode<StateType>(_ behavior: LivenessCheckerBehaviorGraph<StateType>, _ state: Int)
+  -> Int
+{
+  let first = state < 0 ? behavior.pendingNodes.first : behavior.storedNodes.first
+  let position = state < 0 ? -2 - state : state
+  return first.data.indices.contains(position) ? first.data[position] : noNode
+}
+
+func getStateNodes<StateType>(
+  _ behavior: LivenessCheckerBehaviorGraph<StateType>, _ state: Int
+) -> [Int] {
+  var nodes: [Int] = []
+  var node = getFirstNode(behavior, state)
+  while node != noNode {
+    nodes.append(node)
+    node = behavior.nextSiblings.data[node]
+  }
+  return nodes
+}
+
+let successorCapacity = 16
+
+private final class ReplayedSuccessorSet {
+  let callStack: CallStack
+  let order: [Int]
+  var states: [State] = []
+  var keys: [Int] = []
+  var slots = [Int](repeating: 0, count: successorCapacity)
+  var count = 0
+
+  init(_ callStack: CallStack, _ order: [Int]) {
+    self.callStack = callStack
+    self.order = order
+  }
+
+  func isSameReplayed(_ state: State, _ stored: State) throws -> Bool {
+    let outerSets = setTrace.sets
+    for index in order {
+      let value = state[index]
+      setTrace.sets = ValueArray([value])
+      defer { setTrace.sets = outerSets }
+      do {
+        if try !isEqualLikeTlc(value, stored[index]) { return false }
+      } catch {
+        let sources = getValueSources(callStack, [value])
+        if !sources.isEmpty && isFingerprintedError(error), let error = error as? TlaError {
+          callStack.expressions.removeAll()
+          callStack.isFrozen = true
+          callStack.fingerprint = FingerprintFailure(sources: sources, reason: try error.message)
+          throw error
+        }
+        if try !isSkippedComparison(error) { throw error }
+        return false
+      }
     }
-    return result
+    return true
   }
-  if expression.operation == .label {
-    var inner = Set<ObjectIdentifier>()
-    guard let index = liveStaticVariableIndex(
-      expression.arguments[0], nil, primed: false, spec, &inner)
-    else { return nil }
-    return [index]
+
+  func insert(_ position: Int) throws {
+    var slot = keys[position] % slots.count
+    while true {
+      let entry = slots[slot]
+      if entry == 0 {
+        slots[slot] = position + 1
+        count += 1
+        return
+      }
+      if try isSameReplayed(states[position], states[entry - 1]) { return }
+      slot = (slot + 1) % slots.count
+    }
   }
-  guard expression.operation == .apply, expression.arguments.isEmpty,
-    let symbol = expression.symbol
-  else { return nil }
-  if symbol.kind == .parameter { return nil }
-  switch spec.evaluator.lookup(symbol, nil) {
-  case .symbol(let found):
-    if found.kind == .variable { return Array(found.index >= 0 ? [found.index] : []) }
-    guard let definition = found.definition, definition.parameters.isEmpty,
-      !definition.isRecursive, definition.builtin == nil
-    else { return nil }
-    let key = ObjectIdentifier(definition)
-    if !visited.insert(key).inserted { return nil }
-    return liveUnchangedVariables(definition.body, spec, &visited)
-  default:
-    return nil
+
+  func add(_ state: State, _ fingerprint: UInt64) throws {
+    if count >= slots.count >> 1 {
+      let old = slots
+      slots = [Int](repeating: 0, count: 2 * old.count + 1)
+      count = 0
+      for entry in old where entry != 0 { try insert(entry - 1) }
+    }
+    states.append(state)
+    keys.append(Int(Int32(truncatingIfNeeded: fingerprint) & 0x7fff_ffff))
+    try insert(states.count - 1)
   }
 }
 
-private func liveGetStepTakers(
-  _ liveAtoms: [LiveExpr], _ actions: [Action]?, _ spec: Specification
-) -> ([[Action]], [ObjectIdentifier: [EnabledTaker]], [Action?]) {
-  var takers = [[Action]](repeating: [], count: liveAtoms.count)
-  var firstTakers = [Action?](repeating: nil, count: liveAtoms.count)
-  var enabledTakers: [ObjectIdentifier: [EnabledTaker]] = [:]
-  guard let actions else { return (takers, enabledTakers, firstTakers) }
-  for (atomIndex, atom) in liveAtoms.enumerated() {
-    guard case .action(let expression, let subscriptExpr, let subscriptVariables, let scope,
-      let enabled) = atom.kind,
-      let enabled,
-      case .enabled(let step, _) = enabled.kind,
-      step.operation == .angleAction,
-      step.arguments.count >= 2,
-      step.arguments[0] === expression,
-      let subscriptExpr,
-      step.arguments[1] === subscriptExpr,
-      subscriptVariables != nil
+// TLC's ModelChecker replays a failed step into a new SetOfStates. Its CallStackTool gives values their source, so a comparison that fails on a sourced value escapes SetOfStates#put0 as a FingerprintException.
+func createReplayedSuccessorSet(
+  _ callStack: CallStack, _ order: [Int]
+) -> (State, UInt64) throws -> Void {
+  ReplayedSuccessorSet(callStack, order).add
+}
+
+let sccMarker = -42
+let unvisited = -1
+let maximumLink = 0x7fff_ffff
+
+struct ScopedExpression {
+  let expression: Expression
+  let scope: Scope?
+}
+
+private func getLiveFormula(
+  _ properties: [TemporalProperty], _ temporals: [ScopedExpression], _ environment: Environment
+) throws -> LiveExpression {
+  let fairness = try temporals.map { try toLiveExpression($0.expression, $0.scope, environment) }
+  let negations = try properties.map { property -> LiveExpression in
+    .unary(
+      createUnary(.not, try toLiveExpression(property.expression, property.scope, environment)))
+  }
+  let violation = negations.count == 1 ? negations[0] : .junction(createJunction(.or, negations))
+  return fairness.isEmpty ? violation : .junction(createJunction(.and, fairness + [violation]))
+}
+
+enum LiveAtom: Hashable {
+  case state(LiveState)
+  case enabled(LiveEnabled)
+  case action(LiveAction)
+
+  var identity: ObjectIdentifier {
+    switch self {
+    case .state(let atom): return ObjectIdentifier(atom)
+    case .enabled(let atom): return ObjectIdentifier(atom)
+    case .action(let atom): return ObjectIdentifier(atom)
+    }
+  }
+
+  var liveExpression: LiveExpression {
+    switch self {
+    case .state(let atom): return .state(atom)
+    case .enabled(let atom): return .enabled(atom)
+    case .action(let atom): return .action(atom)
+    }
+  }
+
+  static func == (_ left: LiveAtom, _ right: LiveAtom) -> Bool { left.identity == right.identity }
+  func hash(into hasher: inout Hasher) { hasher.combine(identity) }
+}
+
+private func getAtomExpressions(_ atom: LiveAtom) -> [ScopedExpression] {
+  switch atom {
+  case .state(let atom):
+    return [ScopedExpression(expression: atom.expression, scope: atom.scope)]
+  case .enabled(let atom):
+    return [ScopedExpression(expression: atom.step, scope: atom.scope)]
+  case .action(let atom):
+    return [atom.expression, atom.`subscript`].compactMap { inner in
+      inner.map { ScopedExpression(expression: $0, scope: atom.scope) }
+    }
+  }
+}
+
+private func collectAtoms(
+  _ expression: LiveExpression, _ atoms: OrderedMap<ObjectIdentifier, LiveAtom>
+) {
+  switch expression {
+  case .boolean: return
+  case .state(let atom): atoms.set(ObjectIdentifier(atom), .state(atom))
+  case .enabled(let atom): atoms.set(ObjectIdentifier(atom), .enabled(atom))
+  case .action(let atom): atoms.set(ObjectIdentifier(atom), .action(atom))
+  case .junction(let junction):
+    for operand in junction.operands { collectAtoms(operand, atoms) }
+  case .unary(let unary): collectAtoms(unary.body, atoms)
+  }
+}
+
+func getLiveAtoms(_ solutions: [Solution]) -> [LiveAtom] {
+  let atoms = OrderedMap<ObjectIdentifier, LiveAtom>()
+  for solution in solutions {
+    let states = solution.tableau?.nodes.flatMap { $0.statePredicates } ?? []
+    for check in solution.stateChecks + solution.actionChecks + states {
+      collectAtoms(check, atoms)
+    }
+  }
+  return atoms.entries.map { $0.value }
+}
+
+func getStepAtoms(_ solutions: [Solution]) -> OrderedSet<LiveAtom> {
+  let atoms = OrderedSet<LiveAtom>()
+  for solution in solutions {
+    for check in solution.actionChecks {
+      let atom: LiveExpression
+      if case .unary(let unary) = check, unary.kind == .not {
+        atom = unary.body
+      } else {
+        atom = check
+      }
+      if case .action(let action) = atom, action.enabled == nil { atoms.add(.action(action)) }
+    }
+  }
+  return atoms
+}
+
+func getLiveExpressions(_ solutions: [Solution]) -> [Expression] {
+  getLiveAtoms(solutions).flatMap { getAtomExpressions($0).map { $0.expression } }
+}
+
+private func getCheckedAtoms(_ formula: LiveExpression) -> [ScopedExpression] {
+  let formulaAtoms = OrderedMap<ObjectIdentifier, LiveAtom>()
+  collectAtoms(formula, formulaAtoms)
+  return formulaAtoms.entries.flatMap { getAtomExpressions($0.value) }
+}
+
+private func isSharingResults(_ formula: LiveExpression, _ environment: Environment) -> Bool {
+  if environment.coverage != nil { return false }
+  let checked = getCheckedAtoms(formula)
+  return checked.allSatisfy { $0.scope == nil }
+    ? !isExpressionImpure(checked.map { $0.expression }, environment, .repeated)
+    : !hasRepeatedEffects(environment)
+}
+
+private func isReadingLevel(_ formula: LiveExpression, _ environment: Environment) -> Bool {
+  let checked = getCheckedAtoms(formula)
+  return checked.allSatisfy { $0.scope == nil }
+    ? isExpressionImpure(checked.map { $0.expression }, environment, .leveled)
+    : environment.facts.ids.entries.contains { entry in
+      isImpureDefinition(environment.facts.definitions[entry.value], environment, .leveled)
+    }
+}
+
+// TLC translates each property again, which evaluates its constant parts again.
+private func livenessCheckerGetViolatedProperties(
+  _ properties: [TemporalProperty], _ path: [State], _ cycleStart: Int,
+  _ environment: Environment, _ onFailure: (TlaEvaluationError) throws -> Void
+) throws -> [String] {
+  let names = OrderedMap<[UInt16], String>()
+  for property in properties {
+    do {
+      if try !evaluateOnLasso(
+        toLiveExpression(property.expression, property.scope, environment),
+        path, cycleStart, 0, getInterpretedAtoms(environment))
+      {
+        names.set(Array(property.name.utf16), property.name)
+      }
+    } catch let error as TlaEvaluationError {
+      try onFailure(error)
+    }
+  }
+  return names.entries.map { $0.value }
+}
+
+func createLivenessChecks(
+  _ properties: [TemporalProperty], _ temporals: [ScopedExpression], _ environment: Environment
+) throws -> LivenessChecks? {
+  if properties.isEmpty { return nil }
+  let formula = try getLiveFormula(properties, temporals, environment)
+  let solutions = try getSolutions(formula)
+  let atoms = getInterpretedAtoms(environment)
+  let isShared = isSharingResults(formula, environment)
+  return LivenessChecks(solutions, properties, environment, atoms, isShared)
+}
+
+func getStepTakers(
+  _ liveAtoms: [LiveAtom], _ actions: [SpecAction]?, _ environment: Environment
+) throws -> ([[SpecAction]], OrderedMap<ObjectIdentifier, [EnabledTaker]>, [SpecAction?]) {
+  var takers = liveAtoms.map { _ in [SpecAction]() }
+  var firstTakers = liveAtoms.map { _ in nil as SpecAction? }
+  let enabledTakers = OrderedMap<ObjectIdentifier, [EnabledTaker]>()
+  for atom in liveAtoms {
+    guard let actions, case .action(let actionAtom) = atom,
+      let enabled = actionAtom.enabled, enabled.step.kind == .angleAction,
+      enabled.step.action === actionAtom.expression,
+      enabled.step.`subscript` === actionAtom.`subscript`,
+      // TLC evaluates any other subscript in ENABLED and on each step, and reports its error there.
+      actionAtom.subscriptVariables != nil
     else { continue }
-    let called = liveFindCallActions(expression, scope, actions, spec)
-    let enabledPosition = liveAtoms.firstIndex { $0 === enabled } ?? -1
-    if enabledPosition == -1
-      || called.contains(where: { liveIsEnabledUnlikeSteps($0.expression, spec) })
-    {
-      continue
-    }
+    let called = try findCallActions(actionAtom.expression, actionAtom.scope, actions, environment)
+    guard let enabledPosition = liveAtoms.firstIndex(of: .enabled(enabled)),
+      try !called.contains(where: { try isEnabledUnlikeSteps($0.expression, environment) })
+    else { continue }
     takers[enabledPosition] = called
-    if let first = called.first, liveIsMembershipStep(first.expression, spec) {
-      firstTakers[atomIndex] = first
+    if let first = called.first, isMembershipStep(first.expression, environment),
+      let position = liveAtoms.firstIndex(of: atom)
+    {
+      firstTakers[position] = first
     }
     for action in called {
-      enabledTakers[ObjectIdentifier(action), default: []].append(
-        EnabledTaker(position: enabledPosition, atom: atom))
+      let id = ObjectIdentifier(action)
+      enabledTakers.set(
+        id,
+        (enabledTakers.get(id) ?? []) + [
+          EnabledTaker(position: enabledPosition, atom: actionAtom)
+        ])
     }
   }
   return (takers, enabledTakers, firstTakers)
 }
 
-private func liveGetCheckedExpressions(_ formula: LiveExpr) -> [Expression] {
-  var atoms: [LiveExpr] = []
-  var seen = Set<ObjectIdentifier>()
-  liveCollectAtoms(formula, &atoms, &seen)
-  var result: [Expression] = []
-  for atom in atoms {
-    switch atom.kind {
-    case .state(let expression, _), .enabled(let expression, _):
-      result.append(expression)
-    case .action(let expression, let subscriptExpr, _, _, _):
-      result.append(expression)
-      if let subscriptExpr { result.append(subscriptExpr) }
-    default:
-      break
-    }
-  }
-  return result
-}
-
-private let liveImpureBuiltins: Set<String> = [
-  "Print", "PrintT", "Assert", "JavaTime", "RandomElement", "TLCGet", "TLCSet",
-  "JsonSerialize", "ndJsonSerialize", "JsonDeserialize", "ndJsonDeserialize",
-  "Serialize", "Deserialize", "IOSerialize", "IODeserialize", "CBORSerialize",
-  "CBORDeserialize", "CSVWrite", "CSVWriteRecord", "CSVRead", "RandomSubset",
-  "RandomSetOfSubsets", "RandomSubsetSet",
-]
-
-private func liveExpressionHasEffects(
-  _ expression: Expression, _ spec: Specification, _ visited: inout Set<ObjectIdentifier>,
-  _ check: (Expression) -> Bool
-) -> Bool {
-  if check(expression) { return true }
-  if expression.operation == .apply, let symbol = expression.symbol,
-    symbol.kind != .parameter
-  {
-    if let name = symbol.name as String? {
-      let definition = symbol.definition
-      let builtin = definition?.builtin != nil ? (definition?.name ?? name) : name
-      if liveImpureBuiltins.contains(builtin) { return true }
-    }
-    if let definition = symbol.definition, definition.builtin == nil, !definition.isRecursive {
-      let key = ObjectIdentifier(definition)
-      if visited.insert(key).inserted,
-        liveExpressionHasEffects(definition.body, spec, &visited, check)
-      {
-        return true
-      }
-    }
-  }
-  for argument in expression.arguments {
-    if liveExpressionHasEffects(argument, spec, &visited, check) { return true }
-  }
-  for bound in expression.bounds {
-    if let domain = bound.domain,
-      liveExpressionHasEffects(domain, spec, &visited, check)
-    {
-      return true
-    }
-  }
-  if let other = expression.other,
-    liveExpressionHasEffects(other, spec, &visited, check)
-  {
-    return true
-  }
-  for update in expression.updates {
-    for path in update.path {
-      if liveExpressionHasEffects(path, spec, &visited, check) { return true }
-    }
-    if liveExpressionHasEffects(update.value, spec, &visited, check) { return true }
-  }
-  return false
-}
-
-private func liveExpressionReadsLevel(
-  _ expression: Expression, _ spec: Specification, _ visited: inout Set<ObjectIdentifier>
-) -> Bool {
-  if expression.operation == .apply, let symbol = expression.symbol {
-    let name = symbol.definition?.name ?? symbol.name
-    if name == "TLCGet", expression.arguments.count == 1,
-      case .string(let text) = expression.arguments[0].value,
-      text.text == "level"
-    {
-      return true
-    }
-  }
-  return liveExpressionHasEffects(expression, spec, &visited) { expression in
-    if expression.operation == .apply, let symbol = expression.symbol {
-      let name = symbol.definition?.name ?? symbol.name
-      if name == "TLCGet", expression.arguments.count == 1,
-        case .string(let text) = expression.arguments[0].value,
-        text.text == "level"
-      {
-        return true
-      }
-    }
-    return false
-  }
-}
-
-private func liveIsReadingLevel(_ formula: LiveExpr, _ spec: Specification) -> Bool {
-  for expression in liveGetCheckedExpressions(formula) {
-    var visited = Set<ObjectIdentifier>()
-    if liveExpressionReadsLevel(expression, spec, &visited) { return true }
-  }
-  return false
-}
-
-private func liveIsSharingResults(_ formula: LiveExpr, _ spec: Specification) -> Bool {
-  for expression in liveGetCheckedExpressions(formula) {
-    var visited = Set<ObjectIdentifier>()
-    if liveExpressionHasEffects(expression, spec, &visited, { _ in false }) { return false }
-  }
-  return true
-}
-
-final class LiveLivenessContext {
-  final class Expansion {
-    var state: State?
-    var isTaken = false
-    var hasFailedStep = false
-    var enabled: ContiguousArray<UInt8>
-    var stepCounts: [ObjectIdentifier: Int] = [:]
-    var firstSteps: [ObjectIdentifier: Int] = [:]
-    var indexes: [ObjectIdentifier: Int] = [:]
-
-    init(count: Int) {
-      enabled = ContiguousArray<UInt8>(repeating: 0, count: count)
-    }
-  }
-
-  let spec: Specification
-  let atoms: LiveAtoms
-  let liveAtoms: [LiveExpr]
-  let takers: [[Action]]
-  let enabledTakers: [ObjectIdentifier: [EnabledTaker]]
-  let firstTakers: [Action?]
-  let firstActions: Set<ObjectIdentifier>
-  let expansion: Expansion
-  var currentSource: LiveSource?
-
-  init(
-    spec: Specification, atoms: LiveAtoms, liveAtoms: [LiveExpr], takers: [[Action]],
-    enabledTakers: [ObjectIdentifier: [EnabledTaker]], firstTakers: [Action?],
-    firstActions: Set<ObjectIdentifier>, expansion: Expansion
-  ) {
-    self.spec = spec
-    self.atoms = atoms
-    self.liveAtoms = liveAtoms
-    self.takers = takers
-    self.enabledTakers = enabledTakers
-    self.firstTakers = firstTakers
-    self.firstActions = firstActions
-    self.expansion = expansion
-  }
-
-  func setSource(_ source: LiveSource?) {
-    currentSource = source
-  }
-
-  func startExpansion(_ state: State) {
-    if expansion.state === state { return }
-    expansion.state = state
-    expansion.hasFailedStep = false
-    for position in 0..<expansion.enabled.count { expansion.enabled[position] = 0 }
-    expansion.stepCounts.removeAll()
-  }
-
-  func holds(_ position: Int, _ state: State, _ next: State) throws -> Bool {
-    let atom = liveAtoms[position]
-    if expansion.isTaken && state === expansion.state && !takers[position].isEmpty {
-      return expansion.enabled[position] == 1
-    }
-    if let first = firstTakers[position], case .action = atom.kind,
-      expansion.isTaken, state === expansion.state,
-      expansion.stepCounts[ObjectIdentifier(first)] == 1,
-      let nextIndex = expansion.indexes[ObjectIdentifier(next)],
-      expansion.firstSteps[ObjectIdentifier(first)] == nextIndex
-    {
-      return try !liveIsUnchangedStep(atom, state, next, spec)
-    }
-    let savedLevel = CheckSession.current.level
-    if let source = currentSource {
-      CheckSession.current.level = state === source.state ? source.level : source.level + 1
-    }
-    defer { CheckSession.current.level = savedLevel }
-    if case .action = atom.kind {
-      return try atoms.holdsAction(atom, state, next)
-    }
-    return try atoms.holdsState(atom, state)
-  }
-}
-
-final class LiveLivenessChecker {
-  let spec: Specification
-  let properties: [LiveTemporalProperty]
-  let temporals: [LiveTemporalProperty]
-  let solutions: [LiveSolution]
-  let context: LiveLivenessContext
-  let graph: LiveGraph
-
-  var branches: Int { graph.branches }
-  var hasSafety: Bool { !properties.isEmpty }
-  var isTakingSteps: Bool { context.takers.contains { !$0.isEmpty } }
-
-  init(
-    properties: [LiveTemporalProperty], temporals: [LiveTemporalProperty], spec: Specification,
-    createWriter: ((Bool) throws -> LivenessWriter)? = nil,
-    getGraphState: ((Int, State, Int) throws -> GraphState)? = nil,
-    allowsEmptySolutions: Bool = false,
-    getFingerprint: ((LiveSuccessor) throws -> UInt64)? = nil,
-    getLevel: ((Int) -> Int)? = nil,
-    fingerprintView: ((State) throws -> Void)? = nil,
-    forEachActionSuccessors: ((LiveSource, ([LiveSuccessor]) throws -> Void) throws -> Void)? = nil,
-    actions: [Action]? = nil
-  ) throws {
-    self.spec = spec
-    self.properties = properties
-    self.temporals = temporals
-    let formula = try liveFormula(properties: properties, temporals: temporals, spec: spec)
-    let solutions = try getLiveSolutions(formula)
-    if solutions.isEmpty && !allowsEmptySolutions {
-      throw ConfigError(Code.liveFormulaTautology)
-    }
-    self.solutions = solutions
-    let atoms = liveInterpretedAtoms(spec)
-    let liveAtoms = liveGetLiveAtoms(solutions)
-    let (takers, enabledTakers, firstTakers) = liveGetStepTakers(liveAtoms, actions, spec)
-    let firstActions = Set(firstTakers.compactMap { $0 }.map { ObjectIdentifier($0) })
-    let expansion = LiveLivenessContext.Expansion(count: liveAtoms.count)
-    let context = LiveLivenessContext(
-      spec: spec, atoms: atoms, liveAtoms: liveAtoms, takers: takers,
-      enabledTakers: enabledTakers, firstTakers: firstTakers, firstActions: firstActions,
-      expansion: expansion)
-    self.context = context
-    let fingerprintOf: (LiveSuccessor) throws -> UInt64 =
-      getFingerprint ?? { try $0.state.getFingerprint() }
-    let search = LiveGraphSearch(
-      getFingerprint: fingerprintOf,
-      getLevel: getLevel ?? { _ in 0 },
-      isChargedSame: nil,
-      fingerprintView: fingerprintView,
-      forEachActionSuccessors: forEachActionSuccessors ?? { _, _ in },
-      getGraphState: getGraphState)
-    let evaluation = LiveEvaluation(
-      holds: { position, state, next in try context.holds(position, state, next) },
-      holdsStep: nil,
-      isShared: liveIsSharingResults(formula, spec),
-      isLevelRead: liveIsReadingLevel(formula, spec),
-      isSame: liveSameState,
-      setSource: { context.setSource($0) })
-    self.graph = try LiveGraph(
-      solutions: solutions, evaluation: evaluation, search: search,
-      isAcceptingFound: true, createWriter: createWriter)
-  }
-
-  func addInitialState(_ index: Int, _ state: State) throws {
-    try graph.addInitialState(index, state)
-  }
-
-  func addState(
-    _ index: Int, _ state: State, _ successors: LiveSuccessorList, isExpanded: Bool
-  ) throws -> LiveLasso? {
-    context.startExpansion(state)
-    context.expansion.isTaken =
-      isExpanded && !context.expansion.hasFailedStep
-      && successors.items.allSatisfy { $0.action != nil }
-    if context.expansion.isTaken && !context.firstActions.isEmpty {
-      for successor in successors.items {
-        context.expansion.indexes[ObjectIdentifier(successor.state)] = successor.index
-        if let action = successor.action,
-          context.firstActions.contains(ObjectIdentifier(action))
-        {
-          context.expansion.firstSteps[ObjectIdentifier(action)] = successor.index
-        }
-      }
-    }
-    let result = try graph.addState(index, state, successors, false)
-    context.expansion.isTaken = false
-    context.expansion.firstSteps.removeAll()
-    context.expansion.indexes.removeAll()
-    guard let result, let last = result.path.last else { return nil }
-    return LiveLasso(
-      prefix: Array(result.path.dropLast()), cycle: [last],
-      isCycleConstrained: liveGraphIsCycleConstrained(result.solution))
-  }
-
-  func takeStep(_ state: State, _ next: State, _ action: Action) throws {
-    context.startExpansion(state)
-    if context.expansion.hasFailedStep { return }
-    let key = ObjectIdentifier(action)
-    if context.firstActions.contains(key) {
-      context.expansion.stepCounts[key, default: 0] += 1
-    }
-    guard let enabled = context.enabledTakers[key] else { return }
-    do {
-      for taker in enabled {
-        if try !liveIsUnchangedStep(taker.atom, state, next, spec) {
-          context.expansion.enabled[taker.position] = 1
-        }
-      }
-    } catch let error as EvaluationError {
-      _ = error
-      context.expansion.hasFailedStep = true
-    }
-  }
-
-  func storeSuccessors(_ index: Int, _ state: State, _ list: LiveSuccessorList) throws {
-    try graph.storeSuccessors(index, state, list)
-  }
-
-  func storeState(_ pending: Int, _ index: Int) {
-    graph.storeState(pending, index)
-  }
-
-  func getStateCounts() -> [Int] { graph.getStateCounts() }
-
-  func findViolation() throws -> LiveLasso? {
-    try graph.findViolation()
-  }
-
-  func getViolatedProperties(states: [State], path: [Int], cycleStart: Int) throws -> [String] {
-    var names: [String] = []
-    let values = path.map { states[$0] }
-    for property in properties {
-      let expr = try toLiveExpression(property.expression, property.context, spec)
-      let value = try evaluateLiveOnLasso(
-        expr, values, cycleStart, 0, spec, LiveLassoCache())
-      if !value && !names.contains(property.name) {
-        names.append(property.name)
-      }
-    }
-    return names
-  }
-
-  func getViolatedProperties(
-    states: [State], path: [Int], cycleStart: Int,
-    onFailure: (EvaluationError) -> Void
-  ) throws -> [String] {
-    var names: [String] = []
-    let values = path.map { states[$0] }
-    for property in properties {
-      let expr = try toLiveExpression(property.expression, property.context, spec)
-      do {
-        let value = try evaluateLiveOnLasso(
-          expr, values, cycleStart, 0, spec, LiveLassoCache())
-        if !value && !names.contains(property.name) {
-          names.append(property.name)
-        }
-      } catch let error as EvaluationError {
-        onFailure(error)
-      }
-    }
-    return names
-  }
+func createLivenessChecker(
+  _ properties: [TemporalProperty], _ temporals: [ScopedExpression], _ environment: Environment,
+  _ search: SearchGraph<State>, _ createWriter: ((Bool) throws -> LivenessWriter)? = nil,
+  _ actions: [SpecAction]? = nil
+) throws -> LivenessChecker? {
+  if properties.isEmpty { return nil }
+  let formula = try getLiveFormula(properties, temporals, environment)
+  let isShared = isSharingResults(formula, environment)
+  let solutions = try getSolutions(formula)
+  let tracing = Tracing(atoms: getInterpretedAtoms(environment), replay: nil)
+  let liveAtoms = getLiveAtoms(solutions)
+  let (takers, enabledTakers, firstTakers) = try getStepTakers(liveAtoms, actions, environment)
+  let expansion = LivenessCheckerExpansion(
+    environment, tracing, liveAtoms, takers, enabledTakers, firstTakers)
+  let graph = try createLiveGraph(
+    solutions,
+    LiveEvaluation(
+      holds: expansion.holds, isShared: isShared, isLevelRead: isReadingLevel(formula, environment),
+      isSame: livenessCheckerIsSameState, setSource: { environment.runtime.setLivenessSource($0) }),
+    SearchGraph(
+      getFingerprint: search.getFingerprint, getLevel: search.getLevel,
+      isChargedSame: search.isChargedSame, fingerprintView: search.fingerprintView,
+      forEachActionSuccessors: { source, onSuccessors, _ in
+        try search.forEachActionSuccessors(source, onSuccessors, expansion.tracing.replay)
+      }, getGraphState: search.getGraphState),
+    environment.runtime.version != .v174, createWriter)
+  return LivenessChecker(expansion, graph, properties, solutions)
 }

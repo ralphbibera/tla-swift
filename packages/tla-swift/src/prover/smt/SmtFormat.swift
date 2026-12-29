@@ -1,470 +1,541 @@
-import Foundation
+/// tla-ts src/prover/smt/format.ts
 
-private let SPELLED: [String: String] = [
-  "\\": "backslash_",
-  "+": "plussign_",
-  "-": "hyphen_",
-  "*": "asterisk_",
-  "/": "slash_",
-  "%": "percentsign_",
-  "^": "circumflexaccent_",
-  "&": "ampersand_",
-  "@": "atsign_",
-  "#": "pound_",
-  "$": "dollarsign_",
-  "(": "leftparenthesis_",
-  ")": "rightparenthesis_",
-  "|": "verticalbar_",
-  ".": "period_",
-  ":": "colon_",
-  "?": "questionmark_",
-  "!": "exclamationmark_",
-  "<": "lessthansign_",
-  ">": "greaterthansign_",
-  "=": "equalsign_",
-  " ": "space_",
+private let spelled: [UInt16: String] = [
+  92: "backslash_",
+  43: "plussign_",
+  45: "hyphen_",
+  42: "asterisk_",
+  47: "slash_",
+  37: "percentsign_",
+  94: "circumflexaccent_",
+  38: "ampersand_",
+  64: "atsign_",
+  35: "pound_",
+  36: "dollarsign_",
+  40: "leftparenthesis_",
+  41: "rightparenthesis_",
+  124: "verticalbar_",
+  46: "period_",
+  58: "colon_",
+  63: "questionmark_",
+  33: "exclamationmark_",
+  60: "lessthansign_",
+  62: "greaterthansign_",
+  61: "equalsign_",
+  32: "space_",
 ]
 
-private let SPELLED_ORDER = [
-  "\\", "+", "-", "*", "/", "%", "^", "&", "@", "#", "$", "(", ")", "|", ".", ":", "?",
-  "!", "<", ">", "=", " ",
-]
-
-private let UNSPELLED: [String: String] = Dictionary(
-  uniqueKeysWithValues: SPELLED_ORDER.compactMap { key in
-    SPELLED[key].map { ($0, key) }
-  })
-
-private let SPELLED_WORD_ORDER: [(String, String)] = SPELLED_ORDER.compactMap { key in
-  SPELLED[key].map { ($0, key) }
+private func getHexCode(_ character: UInt16) -> String {
+  String(character, radix: 16)
 }
 
-private let ASCII_CLASS: [UInt8] = {
-  var table = [UInt8](repeating: 0, count: 128)
-  for c in 65...90 { table[c] = 1 }
-  for c in 97...122 { table[c] = 1 }
-  for c in 48...57 { table[c] = 1 }
-  table[126] = 1
-  table[44] = 1
-  table[95] = 2
-  return table
-}()
-
-private func utf16Units(_ text: String) -> [UInt16] {
-  Array(text.utf16)
+// Deviation from tlapm: it leaves the characters it has no word for, such as an apostrophe.
+private func spell(_ character: UInt16) -> String {
+  spelled[character] ?? "u\(getHexCode(character))_"
 }
 
-private func stringFromUnits(_ units: ArraySlice<UInt16>) -> String {
-  String(decoding: units, as: UTF16.self)
+// 0 = special, 1 = safe ASCII word/~/,, 2 = underscore '_'
+private func getAsciiClass(_ character: UInt16) -> Int {
+  if character >= 65 && character <= 90 { return 1 }
+  if character >= 97 && character <= 122 { return 1 }
+  if character >= 48 && character <= 57 { return 1 }
+  if character == 126 { return 1 }  // '~'
+  if character == 44 { return 1 }  // ','
+  if character == 95 { return 2 }  // '_'
+  return 0
 }
 
-private func stringFromUnit(_ unit: UInt16) -> String {
-  String(decoding: [unit], as: UTF16.self)
-}
-
-private func hexCode(_ unit: UInt16) -> String {
-  String(unit, radix: 16)
-}
-
-private func spellUnit(_ unit: UInt16) -> String {
-  let text = stringFromUnit(unit)
-  return SPELLED[text] ?? "u\(hexCode(unit))_"
-}
-
-private func isAsciiWordUnit(_ unit: UInt16) -> Bool {
-  guard unit < 128 else { return false }
-  let cls = ASCII_CLASS[Int(unit)]
-  return cls == 1 || cls == 2
+private func doubleUnderscores(_ units: [UInt16]) -> String {
+  var out: [UInt16] = []
+  for unit in units {
+    if unit == 95 {
+      out.append(95)
+      out.append(95)
+    } else {
+      out.append(unit)
+    }
+  }
+  return String(decoding: out, as: UTF16.self)
 }
 
 func formatName(_ name: String) -> String {
-  let units = utf16Units(name)
+  let units = Array(name.utf16)
+  let len = units.count
   var hasUnderscore = false
-  for unit in units {
-    let cls = unit < 128 ? ASCII_CLASS[Int(unit)] : 0
+  for i in 0..<len {
+    let c = units[i]
+    let cls = getAsciiClass(c)
     if cls == 1 { continue }
     if cls == 2 {
       hasUnderscore = true
       continue
     }
-    var replaced = ""
-    for inner in units {
-      if isAsciiWordUnit(inner) {
-        replaced += stringFromUnit(inner)
+    var replaced: [UInt16] = []
+    for unit in units {
+      if getAsciiClass(unit) == 0 {
+        replaced.append(contentsOf: Array(spell(unit).utf16))
       } else {
-        replaced += spellUnit(inner)
+        replaced.append(unit)
       }
     }
-    return "smt__" + replaced.replacingOccurrences(of: "_", with: "__")
+    return "smt__\(doubleUnderscores(replaced))"
   }
   if !hasUnderscore { return "smt__\(name)" }
   var out = "smt__"
   var last = 0
-  var position = units.firstIndex(of: 95)
-  while let current = position {
-    out += stringFromUnits(units[last..<current]) + "__"
-    last = current + 1
-    position = last < units.count ? units[last...].firstIndex(of: 95) : nil
+  var pos = units.firstIndex(of: 95) ?? -1
+  while pos != -1 {
+    out += "\(String(decoding: units[last..<pos], as: UTF16.self))__"
+    last = pos + 1
+    pos = units[last...].firstIndex(of: 95) ?? -1
   }
-  out += stringFromUnits(units[last...])
-  return out
+  return out + String(decoding: units[last...], as: UTF16.self)
 }
 
+// Deviation from tlapm: a "|" in a string ends the label early, and the script runs what follows.
 func formatLabel(_ label: String) -> String {
-  if !label.contains("|") && !label.contains("\\") { return label }
-  var out = ""
-  for unit in utf16Units(label) {
-    if unit == 124 || unit == 92 {
-      out += spellUnit(unit)
-    } else {
-      out += stringFromUnit(unit)
+  let units = Array(label.utf16)
+  if units.contains(124) || units.contains(92) {
+    var out: [UInt16] = []
+    for unit in units {
+      if unit == 124 || unit == 92 {
+        out.append(contentsOf: Array(spell(unit).utf16))
+      } else {
+        out.append(unit)
+      }
     }
+    return String(decoding: out, as: UTF16.self)
   }
-  return out
+  return label
 }
 
-let TLA_PREFIX = formatName("TLA__")
-private let CODED_PREFIX = "\(TLA_PREFIX)!"
+let tlaPrefix: String = formatName("TLA__")
 
-private func hasPossibleSpelled(_ text: String) -> Bool {
-  let units = utf16Units(text)
-  var index = units.firstIndex(of: 95)
-  while let current = index {
-    if current >= 5 {
-      let c1 = units[current - 1]
-      let c2 = units[current - 2]
-      if (c1 == 110 && (c2 == 103 || c2 == 101 || c2 == 111))
-        || (c1 == 104 && c2 == 115)
-        || (c1 == 107 && (c2 == 115 || c2 == 114))
-        || (c1 == 116 && c2 == 110)
-        || (c1 == 100 && (c2 == 110 || c2 == 111))
-        || (c1 == 115 && c2 == 105)
-        || (c1 == 114 && c2 == 97)
-        || (c1 == 101 && c2 == 99)
+private let codedPrefix: String = tlaPrefix + "!"
+
+private let unspelled: [(word: [UInt16], character: UInt16)] = [
+  (Array("backslash_".utf16), 92),
+  (Array("plussign_".utf16), 43),
+  (Array("hyphen_".utf16), 45),
+  (Array("asterisk_".utf16), 42),
+  (Array("slash_".utf16), 47),
+  (Array("percentsign_".utf16), 37),
+  (Array("circumflexaccent_".utf16), 94),
+  (Array("ampersand_".utf16), 38),
+  (Array("atsign_".utf16), 64),
+  (Array("pound_".utf16), 35),
+  (Array("dollarsign_".utf16), 36),
+  (Array("leftparenthesis_".utf16), 40),
+  (Array("rightparenthesis_".utf16), 41),
+  (Array("verticalbar_".utf16), 124),
+  (Array("period_".utf16), 46),
+  (Array("colon_".utf16), 58),
+  (Array("questionmark_".utf16), 63),
+  (Array("exclamationmark_".utf16), 33),
+  (Array("lessthansign_".utf16), 60),
+  (Array("greaterthansign_".utf16), 62),
+  (Array("equalsign_".utf16), 61),
+  (Array("space_".utf16), 32),
+]
+
+private func hasPossibleSpelled(_ text: [UInt16]) -> Bool {
+  var idx = text.firstIndex(of: 95) ?? -1
+  while idx != -1 {
+    if idx >= 5 {
+      let c1 = text[idx - 1]
+      let c2 = text[idx - 2]
+      if (c1 == 110 && (c2 == 103 || c2 == 101 || c2 == 111))  // gn, en, on
+        || (c1 == 104 && c2 == 115)  // sh
+        || (c1 == 107 && (c2 == 115 || c2 == 114))  // sk, rk
+        || (c1 == 116 && c2 == 110)  // nt
+        || (c1 == 100 && (c2 == 110 || c2 == 111))  // nd, od
+        || (c1 == 115 && c2 == 105)  // is
+        || (c1 == 114 && c2 == 97)  // ar
+        || (c1 == 101 && c2 == 99)  // ce
       {
         return true
       }
     }
-    index = current + 1 < units.count ? units[(current + 1)...].firstIndex(of: 95) : nil
+    idx = text[(idx + 1)...].firstIndex(of: 95) ?? -1
   }
   return false
 }
 
-private func decodeCodedSymbol(_ symbol: String) -> String {
-  let units = utf16Units(symbol)
-  let start = utf16Units(CODED_PREFIX).count
-  var out = ""
-  var i = start
-  while i < units.count {
-    if units[i] == 46 {
-      var j = i + 1
-      while j < units.count {
-        let unit = units[j]
-        let isHex = (unit >= 48 && unit <= 57) || (unit >= 97 && unit <= 102)
-        if !isHex { break }
-        j += 1
-      }
-      if j > i + 1 && j < units.count && units[j] == 46 {
-        let digits = stringFromUnits(units[(i + 1)..<j])
-        let value = UInt64(digits, radix: 16) ?? 0
-        out += stringFromUnit(UInt16(truncatingIfNeeded: value))
-        i = j + 1
-        continue
+func getTlaName(_ symbol: String) -> String? {
+  let units = Array(symbol.utf16)
+  let prefix = Array(tlaPrefix.utf16)
+  if !units.starts(with: prefix) { return nil }
+  if units.count > prefix.count && units[prefix.count] == 33 {
+    var result: [UInt16] = []
+    var index = prefix.count + 1
+    while index < units.count {
+      if units[index] == 46 {
+        var end = index + 1
+        while end < units.count
+          && ((units[end] >= 48 && units[end] <= 57) || (units[end] >= 97 && units[end] <= 102))
+        {
+          end += 1
+        }
+        if end > index + 1 && end < units.count && units[end] == 46 {
+          var value = 0
+          for digitIndex in (index + 1)..<end {
+            let digit =
+              units[digitIndex] <= 57 ? Int(units[digitIndex] - 48) : Int(units[digitIndex] - 87)
+            value = (value << 4 | digit) & 0xffff
+          }
+          result.append(UInt16(truncatingIfNeeded: value))
+          index = end + 1
+        } else {
+          result.append(46)
+          index += 1
+        }
+      } else {
+        result.append(units[index])
+        index += 1
       }
     }
-    out += stringFromUnit(units[i])
-    i += 1
+    return String(decoding: result, as: UTF16.self)
   }
-  return out
-}
-
-private func findToken(_ prefix: String, from start: Int, in units: [UInt16]) -> Int {
-  let needle = utf16Units(prefix)
-  if needle.isEmpty { return start <= units.count ? start : -1 }
-  if start >= units.count { return -1 }
-  var i = start
-  while i + needle.count <= units.count {
-    if Array(units[i..<(i + needle.count)]) == needle { return i }
-    i += 1
-  }
-  return -1
-}
-
-private func replaceDoubleUnderscores(_ text: String) -> String {
-  let units = utf16Units(text)
-  var out = ""
+  let rest = Array(units[prefix.count...])
+  if !rest.contains(95) { return String(decoding: rest, as: UTF16.self) }
+  var unescaped: [UInt16] = []
   var i = 0
-  while i < units.count {
-    if units[i] == 95 && i + 1 < units.count && units[i + 1] == 95 {
-      out += "_"
+  while i < rest.count {
+    if i + 1 < rest.count && rest[i] == 95 && rest[i + 1] == 95 {
+      unescaped.append(95)
       i += 2
     } else {
-      out += stringFromUnit(units[i])
+      unescaped.append(rest[i])
       i += 1
     }
   }
-  return out
-}
-
-private func replaceSpelledWords(_ text: String) -> String {
-  let units = utf16Units(text)
-  let words = SPELLED_WORD_ORDER.map { (utf16Units($0.0), $0.1) }
-  var out = ""
-  var i = 0
-  while i < units.count {
+  if !hasPossibleSpelled(unescaped) { return String(decoding: unescaped, as: UTF16.self) }
+  var out: [UInt16] = []
+  var index = 0
+  while index < unescaped.count {
     var matched = false
-    for (wordUnits, replacement) in words {
-      if i + wordUnits.count <= units.count
-        && Array(units[i..<(i + wordUnits.count)]) == wordUnits
-      {
-        out += replacement
-        i += wordUnits.count
+    for entry in unspelled {
+      if unescaped[index...].starts(with: entry.word) {
+        out.append(entry.character)
+        index += entry.word.count
         matched = true
         break
       }
     }
     if !matched {
-      out += stringFromUnit(units[i])
-      i += 1
+      out.append(unescaped[index])
+      index += 1
     }
   }
-  return out
-}
-
-private func decodeTlaName(_ symbol: String) -> String? {
-  let units = utf16Units(symbol)
-  let prefixUnits = utf16Units(TLA_PREFIX)
-  if units.count < prefixUnits.count
-    || Array(units[0..<prefixUnits.count]) != prefixUnits
-  {
-    return nil
-  }
-  if units.count > prefixUnits.count && units[prefixUnits.count] == 33 {
-    return decodeCodedSymbol(symbol)
-  }
-  let rest = stringFromUnits(units[prefixUnits.count...])
-  if !rest.contains("_") { return rest }
-  let unescaped = replaceDoubleUnderscores(rest)
-  if !hasPossibleSpelled(unescaped) { return unescaped }
-  return replaceSpelledWords(unescaped)
-}
-
-private let knownTlaNames: [String: String] = {
-  var names: [String] = [
-    "Mem", "SetExtTrigger", "SubsetEq", "Cup", "Cap", "SetMinus", "Subset", "Union",
-    "Tt_Idv", "Cast_Bool", "BoolSet", "StrSet", "IntSet", "NatSet", "Cast_Int", "Proj_Int",
-    "IntLteq", "IntPlus", "IntMinus", "IntRange", "FunApp", "FunDom", "FunIsafcn", "FunSet",
-    "FunExcept", "TrigEq_Set$Idv$", "IsSetOf", "Seq", "Len", "Cat", "Append", "Head", "Tail",
-    "SubSeq", "Tuple_0",
-  ]
-  names += (1...16).map { "Tuple_\($0)" }
-  names += (0...16).map { "SetEnum_\($0)" }
-  names += (0...16).map { "Product_\($0)" }
-  names += [
-    "IntTimes", "IntExp", "IntQuotient", "IntRemainder", "IntUminus", "BSeq",
-    "TIntPlus", "TIntMinus", "TIntTimes", "TIntUminus", "TIntLteq", "TIntLt", "TIntGteq",
-    "TIntGt", "SetEnum_0", "SetEnum_1", "SetEnum_2", "SetEnum_3", "Tuple_1", "Tuple_2",
-    "Tuple_3", "IntLit_0", "IntLit_1", "TIntLit_0", "TIntLit_1",
-  ]
-  var map: [String: String] = [:]
-  for name in names {
-    let symbol = formatName("TLA__\(name)")
-    if decodeTlaName(symbol) == name {
-      map[symbol] = name
-    } else {
-      map[codedTlaName(name)] = name
-    }
-  }
-  return map
-}()
-
-func getTlaName(_ symbol: String) -> String? {
-  if let known = knownTlaNames[symbol] { return known }
-  return decodeTlaName(symbol)
-}
-
-func isKnownTlaName(_ symbol: String) -> Bool {
-  knownTlaNames[symbol] != nil
-}
-
-private func codedTlaName(_ name: String) -> String {
-  var out = CODED_PREFIX
-  for unit in utf16Units(name) {
-    let isWord = (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90)
-      || (unit >= 97 && unit <= 122)
-    if isWord {
-      out += stringFromUnit(unit)
-    } else {
-      out += ".\(hexCode(unit))."
-    }
-  }
-  return out
+  return String(decoding: out, as: UTF16.self)
 }
 
 func tla(_ name: String) -> String {
   let symbol = formatName("TLA__\(name)")
-  return decodeTlaName(symbol) == name ? symbol : codedTlaName(name)
+  if (getTlaName(symbol).map { Array($0.utf16) }) == Array(name.utf16) {
+    return symbol
+  }
+  let units = Array(name.utf16)
+  var out: [UInt16] = []
+  for unit in units {
+    let isWord =
+      (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122) || (unit >= 48 && unit <= 57)
+    if isWord {
+      out.append(unit)
+    } else {
+      out.append(contentsOf: Array(".\(getHexCode(unit)).".utf16))
+    }
+  }
+  return codedPrefix + String(decoding: out, as: UTF16.self)
 }
 
-let MEM = tla("Mem")
-let SET_EXT_TRIGGER = tla("SetExtTrigger")
-let SUBSET_EQ = tla("SubsetEq")
-let CUP = tla("Cup")
-let CAP = tla("Cap")
-let SET_MINUS = tla("SetMinus")
-let SUBSET = tla("Subset")
-let UNION = tla("Union")
-let TT_IDV = tla("Tt_Idv")
-let CAST_BOOL = tla("Cast_Bool")
-let BOOL_SET = tla("BoolSet")
-let STR_SET = tla("StrSet")
-let INT_SET = tla("IntSet")
-let NAT_SET = tla("NatSet")
-let CAST_INT = tla("Cast_Int")
-let PROJ_INT = tla("Proj_Int")
-let INT_LTEQ = tla("IntLteq")
-let INT_PLUS = tla("IntPlus")
-let INT_MINUS = tla("IntMinus")
-let INT_RANGE = tla("IntRange")
-let FUN_APP = tla("FunApp")
-let FUN_DOM = tla("FunDom")
-let FUN_ISAFCN = tla("FunIsafcn")
-let FUN_SET = tla("FunSet")
-let FUN_EXCEPT = tla("FunExcept")
-let TRIG_EQ = tla("TrigEq_Set$Idv$")
-let IS_SET_OF = tla("IsSetOf")
-let SEQ = tla("Seq")
-let LEN = tla("Len")
-let CAT = tla("Cat")
-let APPEND = tla("Append")
-let HEAD = tla("Head")
-let TAIL = tla("Tail")
-let SUB_SEQ = tla("SubSeq")
-let TUPLE_0 = tla("Tuple_0")
-let TUPLE_SYMS: [String] = (0...16).map { n in n == 0 ? TUPLE_0 : tla("Tuple_\(n)") }
-let SET_ENUM_SYMS: [String] = (0...16).map { tla("SetEnum_\($0)") }
-let PRODUCT_SYMS: [String] = (0...16).map { tla("Product_\($0)") }
-let STRLIT_PREFIX = "\(TLA_PREFIX)StrLit__"
+let mem = tla("Mem")
+let setExtTrigger = tla("SetExtTrigger")
+let subsetEq = tla("SubsetEq")
+let cup = tla("Cup")
+let cap = tla("Cap")
+let setMinus = tla("SetMinus")
+let subset = tla("Subset")
+let union = tla("Union")
+let ttIdv = tla("Tt_Idv")
+let castBool = tla("Cast_Bool")
+let boolSet = tla("BoolSet")
+let strSet = tla("StrSet")
+let intSet = tla("IntSet")
+let natSet = tla("NatSet")
+let castInt = tla("Cast_Int")
+let projInt = tla("Proj_Int")
+let intLteq = tla("IntLteq")
+let intPlus = tla("IntPlus")
+let intMinus = tla("IntMinus")
+let intRange = tla("IntRange")
+let funApp = tla("FunApp")
+let funDom = tla("FunDom")
+let funIsafcn = tla("FunIsafcn")
+let funSet = tla("FunSet")
+let funExcept = tla("FunExcept")
+let trigEq = tla("TrigEq_Set$Idv$")
+let isSetOf = tla("IsSetOf")
+let seq = tla("Seq")
+let len = tla("Len")
+let cat = tla("Cat")
+let append = tla("Append")
+let head = tla("Head")
+let tail = tla("Tail")
+let subSeq = tla("SubSeq")
+let tuple0 = tla("Tuple_0")
 
-func isPlainStrLitSymbol(_ symbol: String) -> Bool {
-  let units = utf16Units(symbol)
-  let prefixUnits = utf16Units(STRLIT_PREFIX)
-  let len = units.count
-  if len <= prefixUnits.count || Array(units[0..<prefixUnits.count]) != prefixUnits {
-    return false
-  }
-  for i in prefixUnits.count..<len {
+let tupleSyms: [String] = (0...16).map { $0 == 0 ? tuple0 : tla("Tuple_\($0)") }
+
+let setEnumSyms: [String] = (0...16).map { tla("SetEnum_\($0)") }
+
+let productSyms: [String] = (0...16).map { tla("Product_\($0)") }
+
+let strlitPrefix: String = tlaPrefix + "StrLit__"
+
+func isPlainStrLitSymbol(_ sym: String) -> Bool {
+  let units = Array(sym.utf16)
+  let prefix = Array(strlitPrefix.utf16)
+  if units.count <= prefix.count || !units.starts(with: prefix) { return false }
+  for i in prefix.count..<units.count {
     let c = units[i]
-    if c >= 128 || ASCII_CLASS[Int(c)] != 1 { return false }
+    if c >= 128 || getAsciiClass(c) != 1 { return false }
   }
   return true
 }
 
 func tlaStrLit(_ value: String) -> String {
-  for unit in utf16Units(value) {
-    if unit >= 128 || ASCII_CLASS[Int(unit)] != 1 { return tla("StrLit_\(value)") }
+  let units = Array(value.utf16)
+  for i in 0..<units.count {
+    let c = units[i]
+    if c >= 128 || getAsciiClass(c) != 1 { return tla("StrLit_\(value)") }
   }
-  return STRLIT_PREFIX + value
+  return strlitPrefix + value
 }
 
-let NATIVE_OPERATORS: [String: String] = [
-  tla("TIntPlus"): "+",
-  tla("TIntMinus"): "-",
-  tla("TIntTimes"): "*",
-  tla("TIntUminus"): "-",
-  tla("TIntLteq"): "<=",
-  tla("TIntLt"): "<",
-  tla("TIntGteq"): ">=",
-  tla("TIntGt"): ">",
-]
+let knownTlaNames: OrderedMap<String, String> = {
+  let names = OrderedMap<String, String>()
+  let list = [
+    "Mem",
+    "SetExtTrigger",
+    "SubsetEq",
+    "Cup",
+    "Cap",
+    "SetMinus",
+    "Subset",
+    "Union",
+    "Tt_Idv",
+    "Cast_Bool",
+    "BoolSet",
+    "StrSet",
+    "IntSet",
+    "NatSet",
+    "Cast_Int",
+    "Proj_Int",
+    "IntLteq",
+    "IntPlus",
+    "IntMinus",
+    "IntRange",
+    "FunApp",
+    "FunDom",
+    "FunIsafcn",
+    "FunSet",
+    "FunExcept",
+    "TrigEq_Set$Idv$",
+    "IsSetOf",
+    "Seq",
+    "Len",
+    "Cat",
+    "Append",
+    "Head",
+    "Tail",
+    "SubSeq",
+    "Tuple_0",
+    "Tuple_1",
+    "Tuple_2",
+    "Tuple_3",
+    "Tuple_4",
+    "Tuple_5",
+    "Tuple_6",
+    "Tuple_7",
+    "Tuple_8",
+    "Tuple_9",
+    "Tuple_10",
+    "Tuple_11",
+    "Tuple_12",
+    "Tuple_13",
+    "Tuple_14",
+    "Tuple_15",
+    "Tuple_16",
+    "SetEnum_0",
+    "SetEnum_1",
+    "SetEnum_2",
+    "SetEnum_3",
+    "SetEnum_4",
+    "SetEnum_5",
+    "SetEnum_6",
+    "SetEnum_7",
+    "SetEnum_8",
+    "SetEnum_9",
+    "SetEnum_10",
+    "SetEnum_11",
+    "SetEnum_12",
+    "SetEnum_13",
+    "SetEnum_14",
+    "SetEnum_15",
+    "SetEnum_16",
+    "Product_0",
+    "Product_1",
+    "Product_2",
+    "Product_3",
+    "Product_4",
+    "Product_5",
+    "Product_6",
+    "Product_7",
+    "Product_8",
+    "Product_9",
+    "Product_10",
+    "Product_11",
+    "Product_12",
+    "Product_13",
+    "Product_14",
+    "Product_15",
+    "Product_16",
+    "IntTimes",
+    "IntExp",
+    "IntQuotient",
+    "IntRemainder",
+    "IntUminus",
+    "BSeq",
+    "TIntPlus",
+    "TIntMinus",
+    "TIntTimes",
+    "TIntUminus",
+    "TIntLteq",
+    "TIntLt",
+    "TIntGteq",
+    "TIntGt",
+    "SetEnum_0",
+    "SetEnum_1",
+    "SetEnum_2",
+    "SetEnum_3",
+    "Tuple_1",
+    "Tuple_2",
+    "Tuple_3",
+    "IntLit_0",
+    "IntLit_1",
+    "TIntLit_0",
+    "TIntLit_1",
+  ]
+  for name in list {
+    names.set(tla(name), name)
+  }
+  return names
+}()
 
-let BUILTIN_SYMBOLS: [ObligationBuiltin: String] = [
-  .cup: CUP,
-  .cap: CAP,
-  .setminus: SET_MINUS,
-  .subset: SUBSET,
-  .union: UNION,
-  .domain: FUN_DOM,
-  .plus: INT_PLUS,
-  .minus: INT_MINUS,
-  .times: tla("IntTimes"),
-  .exp: tla("IntExp"),
-  .quotient: tla("IntQuotient"),
-  .remainder: tla("IntRemainder"),
-  .uminus: tla("IntUminus"),
-  .range: INT_RANGE,
-  .seq: SEQ,
-  .len: LEN,
-  .bseq: tla("BSeq"),
-  .cat: CAT,
-  .append: APPEND,
-  .head: HEAD,
-  .tail: TAIL,
-  .subseq: SUB_SEQ,
-]
+let nativeOperators: OrderedMap<String, String> = {
+  let map = OrderedMap<String, String>()
+  let entries: [(String, String)] = [
+    ("TIntPlus", "+"),
+    ("TIntMinus", "-"),
+    ("TIntTimes", "*"),
+    ("TIntUminus", "-"),
+    ("TIntLteq", "<="),
+    ("TIntLt", "<"),
+    ("TIntGteq", ">="),
+    ("TIntGt", ">"),
+  ]
+  for entry in entries {
+    map.set(tla(entry.0), entry.1)
+  }
+  return map
+}()
 
-func getSmtNames(_ prefix: String, _ count: Int) -> [String] {
-  (0..<count).map { "\(prefix)\($0 + 1)" }
+func getNames(_ prefix: String, _ count: Int) -> [String] {
+  (0..<count).map { index in "\(prefix)\(index + 1)" }
 }
 
 func getVariable(_ name: String, _ depth: Int, _ sort: String = "Idv") -> String {
-  "\(name)\(sort == "Idv" ? "" : ":\(sort)")#\(depth)"
-}
-
-private func isWordUnit(_ unit: UInt16) -> Bool {
-  (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122)
-    || unit == 95
+  let suffix = sort == "Idv" ? "" : ":" + sort
+  return "\(name)\(suffix)#\(depth)"
 }
 
 func getVariableSort(_ variable: String) -> String? {
-  let units = utf16Units(variable)
-  var i = units.count
-  while i > 0 && units[i - 1] >= 48 && units[i - 1] <= 57 { i -= 1 }
-  if i == units.count || i == 0 || units[i - 1] != 35 { return nil }
-  let hash = i - 1
-  var start = hash
-  while start > 0 && isWordUnit(units[start - 1]) { start -= 1 }
-  if start == hash || start == 0 || units[start - 1] != 58 { return nil }
-  return stringFromUnits(units[start..<hash])
+  let units = Array(variable.utf16)
+  var index = units.count
+  var digits = 0
+  while index > 0 {
+    let c = units[index - 1]
+    if c >= 48 && c <= 57 {
+      index -= 1
+      digits += 1
+    } else {
+      break
+    }
+  }
+  if digits == 0 { return nil }
+  if index == 0 || units[index - 1] != 35 { return nil }
+  index -= 1
+  let wordEnd = index
+  while index > 0 {
+    let c = units[index - 1]
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 {
+      index -= 1
+    } else {
+      break
+    }
+  }
+  if index == wordEnd { return nil }
+  if index == 0 || units[index - 1] != 58 { return nil }
+  return String(decoding: units[index..<wordEnd], as: UTF16.self)
 }
 
 func getBinders(_ variables: [String], _ sort: String = "Idv") -> String {
-  variables.map { "(\($0) \(getVariableSort($0) ?? sort))" }.joined(separator: " ")
+  variables.map { variable in "(\(variable) \(getVariableSort(variable) ?? sort))" }.joined(
+    separator: " ")
 }
 
 func forall(
   _ variables: [String], _ body: String, _ patterns: [[String]] = [], _ sort: String = "Idv"
 ) -> String {
   if variables.isEmpty { return body }
-  let binder = getBinders(variables, sort)
-  if patterns.isEmpty { return "(forall (\(binder)) \(body))" }
-  let patternText = patterns.map { ":pattern (\($0.joined(separator: " ")))" }.joined(separator: " ")
-  return "(forall (\(binder)) (! \(body) \(patternText)))"
+  let inner: String
+  if patterns.isEmpty {
+    inner = body
+  } else {
+    let texts = patterns.map { pattern in ":pattern (\(pattern.joined(separator: " ")))" }.joined(
+      separator: " ")
+    inner = "(! \(body) \(texts))"
+  }
+  return "(forall (\(getBinders(variables, sort))) \(inner))"
 }
 
 func conjoin(_ items: [String]) -> String {
-  items.isEmpty ? "true" : items.count == 1 ? items[0] : "(and \(items.joined(separator: " ")))"
+  if items.isEmpty { return "true" }
+  if items.count == 1 { return items[0] }
+  return "(and \(items.joined(separator: " ")))"
 }
 
 func disjoin(_ items: [String]) -> String {
-  items.isEmpty ? "false" : items.count == 1 ? items[0] : "(or \(items.joined(separator: " ")))"
+  if items.isEmpty { return "false" }
+  if items.count == 1 { return items[0] }
+  return "(or \(items.joined(separator: " ")))"
 }
 
 func call(_ symbol: String, _ args: [String]) -> String {
-  args.isEmpty ? symbol : "(\(symbol) \(args.joined(separator: " ")))"
+  if args.isEmpty { return symbol }
+  return "(\(symbol) \(args.joined(separator: " ")))"
 }
 
-private let IDV_ARG_LISTS = ["()", "(Idv)", "(Idv Idv)", "(Idv Idv Idv)", "(Idv Idv Idv Idv)"]
-
-func declare(_ symbol: String, _ arity: Int, _ sort: String = "Idv", _ argSort: String = "Idv") -> String {
-  if argSort == "Idv" && arity < IDV_ARG_LISTS.count {
-    return "(declare-fun \(symbol) \(IDV_ARG_LISTS[arity]) \(sort))"
-  }
-  return "(declare-fun \(symbol) (\(Array(repeating: argSort, count: arity).joined(separator: " "))) \(sort))"
+func declare(_ symbol: String, _ arity: Int, _ sort: String = "Idv", _ argSort: String = "Idv")
+  -> String
+{
+  let list = [String](repeating: argSort, count: arity).joined(separator: " ")
+  return "(declare-fun \(symbol) (\(list)) \(sort))"
 }
 
 func getClosing(_ text: String, _ from: Int) -> Int {
-  let units = utf16Units(text)
+  let units = Array(text.utf16)
   var depth = 0
   var index = from
   while index < units.count {
@@ -476,42 +547,49 @@ func getClosing(_ text: String, _ from: Int) -> Int {
   return units.count
 }
 
+private func findBytes(_ units: [UInt8], _ part: [UInt8], _ start: Int) -> Int {
+  var index = start
+  while index + part.count <= units.count {
+    if units[index...].starts(with: part) { return index }
+    index += 1
+  }
+  return -1
+}
+
 func replaceTokens(
-  _ text: String, _ replacements: [String: String], onlyPrefix: String? = nil
+  _ text: String, _ replacements: OrderedMap<String, String>, _ onlyPrefix: String? = nil
 ) -> String {
-  let units = utf16Units(text)
+  let units = Array(text.utf8)
   let len = units.count
-  if let onlyPrefix {
-    let prefixLen = utf16Units(onlyPrefix).count
-    var pos = findToken(onlyPrefix, from: 0, in: units)
+  if let prefix = onlyPrefix {
+    let prefixUnits = Array(prefix.utf8)
+    let prefixLen = prefixUnits.count
+    var pos = findBytes(units, prefixUnits, 0)
     if pos == -1 { return text }
-    var outUnits: [UInt16] = []
+    var out = ""
     var lastEnd = 0
     while pos != -1 {
-      let previous = pos > 0 ? units[pos - 1] : 0
-      if pos == 0 || previous <= 32 || previous == 40 || previous == 41 {
+      if pos == 0 || units[pos - 1] <= 32 || units[pos - 1] == 40 || units[pos - 1] == 41 {
         var end = pos + prefixLen
         while end < len {
           let ch = units[end]
           if ch <= 32 || ch == 40 || ch == 41 { break }
           end += 1
         }
-        let token = stringFromUnits(units[pos..<end])
-        if let rep = replacements[token], rep != token {
-          outUnits.append(contentsOf: units[lastEnd..<pos])
-          outUnits.append(contentsOf: utf16Units(rep))
+        let tok = String(decoding: units[pos..<end], as: UTF8.self)
+        let rep = replacements.get(tok)
+        if let rep = rep, rep != tok {
+          out += String(decoding: units[lastEnd..<pos], as: UTF8.self) + rep
           lastEnd = end
         }
-        pos = findToken(onlyPrefix, from: end, in: units)
+        pos = findBytes(units, prefixUnits, end)
       } else {
-        pos = findToken(onlyPrefix, from: pos + prefixLen, in: units)
+        pos = findBytes(units, prefixUnits, pos + prefixLen)
       }
     }
-    if lastEnd == 0 { return text }
-    outUnits.append(contentsOf: units[lastEnd..<units.count])
-    return String(decoding: outUnits, as: UTF16.self)
+    return lastEnd == 0 ? text : out + String(decoding: units[lastEnd..<len], as: UTF8.self)
   }
-  var outUnits: [UInt16] = []
+  var out = ""
   var lastEnd = 0
   var i = 0
   while i < len {
@@ -527,18 +605,18 @@ func replaceTokens(
       if ch <= 32 || ch == 40 || ch == 41 { break }
       i += 1
     }
-    let token = stringFromUnits(units[start..<i])
-    if let rep = replacements[token], rep != token {
-      outUnits.append(contentsOf: units[lastEnd..<start])
-      outUnits.append(contentsOf: utf16Units(rep))
+    let tok = String(decoding: units[start..<i], as: UTF8.self)
+    let rep = replacements.get(tok)
+    if let rep = rep, rep != tok {
+      out += String(decoding: units[lastEnd..<start], as: UTF8.self) + rep
       lastEnd = i
     }
   }
-  if lastEnd == 0 { return text }
-  outUnits.append(contentsOf: units[lastEnd..<units.count])
-  return String(decoding: outUnits, as: UTF16.self)
+  return lastEnd == 0 ? text : out + String(decoding: units[lastEnd..<len], as: UTF8.self)
 }
 
 func replaceToken(_ text: String, _ token: String, _ replacement: String) -> String {
-  replaceTokens(text, [token: replacement])
+  let replacements = OrderedMap<String, String>()
+  replacements.set(token, replacement)
+  return replaceTokens(text, replacements)
 }

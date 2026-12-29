@@ -1,6 +1,6 @@
-import Foundation
+/// tla-ts src/prover/smt/context.ts
 
-struct SmtIdentifier: Equatable {
+struct Identifier: Equatable {
   var base: String
   var salt: Int
   var name: String
@@ -14,7 +14,7 @@ final class SmtContext {
   var names: Set<String> = []
   var salts: [String: Int] = [:]
 
-  func adjoin(_ raw: String) -> SmtIdentifier {
+  func adjoin(_ raw: String) -> Identifier {
     let base = formatName(raw)
     var salt = (salts[base] ?? -1) + 1
     var name = getSaltedName(base, salt)
@@ -22,15 +22,14 @@ final class SmtContext {
       salt += 1
       name = getSaltedName(base, salt)
     }
-    return SmtIdentifier(base: base, salt: salt, name: name)
+    return Identifier(base: base, salt: salt, name: name)
   }
 
-  func enter(_ identifier: SmtIdentifier) -> () -> Void {
+  func enter(_ identifier: Identifier) -> () -> Void {
     let previous = salts[identifier.base]
     salts[identifier.base] = identifier.salt
     names.insert(identifier.name)
-    return { [weak self] in
-      guard let self else { return }
+    return {
       self.names.remove(identifier.name)
       if let previous {
         self.salts[identifier.base] = previous
@@ -40,7 +39,7 @@ final class SmtContext {
     }
   }
 
-  func adjoinPermanent(_ raw: String) -> SmtIdentifier {
+  func adjoinPermanent(_ raw: String) -> Identifier {
     let base = formatName(raw)
     var salt = (salts[base] ?? -1) + 1
     var name = salt == 0 ? base : "\(base)_\(salt)"
@@ -50,11 +49,11 @@ final class SmtContext {
     }
     salts[base] = salt
     names.insert(name)
-    return SmtIdentifier(base: base, salt: salt, name: name)
+    return Identifier(base: base, salt: salt, name: name)
   }
 }
 
-func createSmtContext() -> SmtContext {
+func smtCreateContext() -> SmtContext {
   SmtContext()
 }
 
@@ -81,7 +80,7 @@ private func contextStartsWith(_ units: [UInt16], _ text: String, _ at: Int) -> 
   return Array(units[at..<(at + target.count)]) == target
 }
 
-private func contextIndexOf(_ units: [UInt16], _ text: String, from start: Int) -> Int {
+private func contextIndexOf(_ units: [UInt16], _ text: String, _ start: Int) -> Int {
   let target = Array(text.utf16)
   if target.isEmpty { return start }
   if start < 0 || start >= units.count { return -1 }
@@ -93,7 +92,7 @@ private func contextIndexOf(_ units: [UInt16], _ text: String, from start: Int) 
   return -1
 }
 
-private func lastIndexInUnits(_ units: [UInt16], _ value: UInt16, startingAt start: Int) -> Int {
+private func lastIndexInUnits(_ units: [UInt16], _ value: UInt16, _ start: Int) -> Int {
   if start < 0 || units.isEmpty { return -1 }
   var i = min(start, units.count - 1)
   while i >= 0 {
@@ -105,14 +104,14 @@ private func lastIndexInUnits(_ units: [UInt16], _ value: UInt16, startingAt sta
 
 private func stripSuffix(_ raw: String) -> String {
   let units = contextUnits(raw)
-  let hash = lastIndexInUnits(units, 35, startingAt: units.count - 1)
+  let hash = lastIndexInUnits(units, 35, units.count - 1)
   if hash == -1 || hash == units.count - 1 { return raw }
   for i in (hash + 1)..<units.count {
     let c = units[i]
     if c < 48 || c > 57 { return raw }
   }
   var end = hash
-  let colon = lastIndexInUnits(units, 58, startingAt: hash - 1)
+  let colon = lastIndexInUnits(units, 58, hash - 1)
   if colon != -1 && colon < hash - 1 {
     var isAllWord = true
     for i in (colon + 1)..<hash {
@@ -127,7 +126,7 @@ private func stripSuffix(_ raw: String) -> String {
   return contextSlice(units, 0, end)
 }
 
-private struct SmtLetScope {
+private struct LetScope {
   var depth: Int
   var names: [Int]
 }
@@ -145,24 +144,19 @@ private func getLetNames(_ tokens: [String], _ start: Int) -> (names: [Int], end
       depth -= 1
     }
     position += 1
-  } while depth > 0
+  } while depth > 0 && position < tokens.count
   return (names, position - 1)
 }
 
-struct SmtPreResolved {
-  let resolved: String
-  let boundNames: [String]
-}
-
-func preResolveStaticFormula(_ formula: String) -> SmtPreResolved {
-  let printer = createSmtPrinter([:])
+func preResolveStaticFormula(_ formula: String) -> (resolved: String, boundNames: [String]) {
+  let printer = createPrinter(OrderedMap())
   let resolved = printer.resolve(formula)
   var boundNames: [String] = []
   var seen = Set<String>()
   let units = contextUnits(resolved)
   let len = units.count
   for keyword in ["(forall (", "(exists ("] {
-    var pos = contextIndexOf(units, keyword, from: 0)
+    var pos = contextIndexOf(units, keyword, 0)
     let keywordLen = Array(keyword.utf16).count
     while pos != -1 {
       var i = pos + keywordLen
@@ -185,10 +179,10 @@ func preResolveStaticFormula(_ formula: String) -> SmtPreResolved {
         while i < len && units[i] != 41 { i += 1 }
         if i < len { i += 1 }
       }
-      pos = contextIndexOf(units, keyword, from: pos + keywordLen)
+      pos = contextIndexOf(units, keyword, pos + keywordLen)
     }
   }
-  return SmtPreResolved(resolved: resolved, boundNames: boundNames)
+  return (resolved, boundNames)
 }
 
 private final class RenameStack {
@@ -197,34 +191,35 @@ private final class RenameStack {
 
 final class SmtPrinter {
   private let context: SmtContext
-  private let declared: [String: SmtIdentifier]
-  private var printed: [String: String] = NATIVE_OPERATORS
-  private var printedFirstChar = [Int](repeating: 0, count: 128)
-  private var renameFirstChar = [Int](repeating: 0, count: 128)
+  private let declared: OrderedMap<String, Identifier>
+  private let printed = nativeOperators.copy()
+  private var printedFirstChar = [UInt8](repeating: 0, count: 128)
+  private var renameFirstChar = [UInt8](repeating: 0, count: 128)
   private var hasNonSmtPrint = false
   private var hasNonTlaSmtPrint = false
   private var hasCustomTlaPrint = false
-  private let tlaTintPrefix = "\(TLA_PREFIX)TInt"
+  private let tlaTintPrefix = "\(tlaPrefix)TInt"
 
-  init(context: SmtContext, declared: [String: SmtIdentifier]) {
+  init(context: SmtContext, declared: OrderedMap<String, Identifier>) {
     self.context = context
     self.declared = declared
-    for key in printed.keys {
+    for (key, _) in printed.entries {
       guard let first = key.utf16.first else { continue }
       let bucket = first < 127 ? Int(first) : 127
-      printedFirstChar[bucket] += 1
+      printedFirstChar[bucket] &+= 1
     }
   }
 
   private func incrementPrintedBucket(_ c: Int) {
     let bucket = c < 127 ? c : 127
-    printedFirstChar[bucket] += 1
+    printedFirstChar[bucket] &+= 1
   }
 
   private func resolveNoLet(_ line: String) -> String {
     let units = contextUnits(line)
     let len = units.count
-    let canHitPrinted = hasNonSmtPrint || hasNonTlaSmtPrint || hasCustomTlaPrint
+    let canHitPrinted =
+      hasNonSmtPrint || hasNonTlaSmtPrint || hasCustomTlaPrint
       || line.contains(tlaTintPrefix)
     var hasSmtRename = false
     var scopeDepths: [Int] = []
@@ -273,7 +268,7 @@ final class SmtPrinter {
       context.names.insert(name)
       let c0 = rawLen > 0 ? Int(units[varStart]) : 0
       let bucket = c0 < 127 ? c0 : 127
-      renameFirstChar[bucket] += 1
+      renameFirstChar[bucket] &+= 1
       exitNames.append(name)
       exitBases.append(base)
       exitPrevSalts.append(prevSalt)
@@ -314,7 +309,7 @@ final class SmtPrinter {
                 while k < len && isWhitespaceCode(units[k]) { k += 1 }
                 let varStart = k
                 if k < len && units[k] == 124 {
-                  let close = contextIndexOf(units, "|", from: k + 1)
+                  let close = contextIndexOf(units, "|", k + 1)
                   k = close != -1 ? close + 1 : k + 1
                 } else {
                   while k < len {
@@ -350,7 +345,7 @@ final class SmtPrinter {
             for e in stride(from: exitNames.count - 1, through: exitStart, by: -1) {
               exitStacks[e].values.removeLast()
               context.names.remove(exitNames[e])
-              renameFirstChar[exitBuckets[e]] -= 1
+              renameFirstChar[exitBuckets[e]] &-= 1
               if let previous = exitPrevSalts[e] {
                 context.salts[exitBases[e]] = previous
               } else {
@@ -373,7 +368,7 @@ final class SmtPrinter {
       }
       let start = i
       if c == 124 {
-        let close = contextIndexOf(units, "|", from: i + 1)
+        let close = contextIndexOf(units, "|", i + 1)
         if close != -1 {
           i = close + 1
           if renameFirstChar[124] > 0 || printedFirstChar[124] > 0 {
@@ -382,7 +377,7 @@ final class SmtPrinter {
             if renameFirstChar[124] > 0, let stack = renames[tok], let last = stack.values.last {
               rep = last
             }
-            if rep == nil && printedFirstChar[124] > 0 { rep = printed[tok] }
+            if rep == nil && printedFirstChar[124] > 0 { rep = printed.get(tok) }
             if let replacement = rep, replacement != tok {
               out += contextSlice(units, lastEnd, start) + replacement
               lastEnd = i
@@ -400,14 +395,16 @@ final class SmtPrinter {
         i += 1
       }
       let bucket = c < 127 ? Int(c) : 127
-      let isSmtPrefixed = c == 115 && i - start >= 5
+      let isSmtPrefixed =
+        c == 115 && i - start >= 5
         && contextCode(units, start + 1) == 109 && contextCode(units, start + 2) == 116
         && contextCode(units, start + 3) == 95 && contextCode(units, start + 4) == 95
       let hasRename = renameFirstChar[bucket] > 0 && (hasSmtRename || !isSmtPrefixed)
-      let maybePrinted = canHitPrinted && printedFirstChar[bucket] > 0
+      let maybePrinted =
+        canHitPrinted && printedFirstChar[bucket] > 0
         && (hasNonSmtPrint || hasNonTlaSmtPrint
           || (hasCustomTlaPrint
-            ? isSmtPrefixed && i - start > 12 && contextStartsWith(units, TLA_PREFIX, start)
+            ? isSmtPrefixed && i - start > 12 && contextStartsWith(units, tlaPrefix, start)
             : isSmtPrefixed && i - start > 16 && contextCode(units, start + 12) == 84
               && contextCode(units, start + 13) == 73
               && contextStartsWith(units, tlaTintPrefix, start)))
@@ -419,7 +416,7 @@ final class SmtPrinter {
           rep = last
           bound = true
         }
-        if !bound && maybePrinted { rep = printed[tok] }
+        if !bound && maybePrinted { rep = printed.get(tok) }
         if let replacement = rep, replacement != tok {
           out += contextSlice(units, lastEnd, start) + replacement
           lastEnd = i
@@ -430,7 +427,7 @@ final class SmtPrinter {
       for e in stride(from: exitNames.count - 1, through: 0, by: -1) {
         exitStacks[e].values.removeLast()
         context.names.remove(exitNames[e])
-        renameFirstChar[exitBuckets[e]] -= 1
+        renameFirstChar[exitBuckets[e]] &-= 1
         if let previous = exitPrevSalts[e] {
           context.salts[exitBases[e]] = previous
         } else {
@@ -451,7 +448,7 @@ final class SmtPrinter {
         let declaration = contextSlice(units, 13, end)
         let dUnits = contextUnits(declaration)
         if contextCode(dUnits, 5) == 84
-          && (isKnownTlaName(declaration) || isPlainStrLitSymbol(declaration))
+          && (knownTlaNames.has(declaration) || isPlainStrLitSymbol(declaration))
           && !context.names.contains(declaration)
           && context.salts[declaration] == nil
         {
@@ -460,11 +457,11 @@ final class SmtPrinter {
           return line
         }
         let name = contextCode(dUnits, 5) == 84 ? getTlaName(declaration) : nil
-        let identifier: SmtIdentifier?
+        let identifier: Identifier?
         if let name {
           identifier = context.adjoin("TLA__\(name)")
         } else {
-          identifier = declared[declaration]
+          identifier = declared.get(declaration)
         }
         guard let identifier else {
           context.names.insert(declaration)
@@ -473,13 +470,13 @@ final class SmtPrinter {
         context.salts[identifier.base] = identifier.salt
         context.names.insert(identifier.name)
         if identifier.name == declaration { return line }
-        printed[declaration] = identifier.name
+        printed.set(declaration, identifier.name)
         if !declaration.isEmpty {
           incrementPrintedBucket(Int(dUnits[0]))
         }
         if !declaration.hasPrefix("smt__") {
           hasNonSmtPrint = true
-        } else if !declaration.hasPrefix(TLA_PREFIX) {
+        } else if !declaration.hasPrefix(tlaPrefix) {
           hasNonTlaSmtPrint = true
         } else {
           hasCustomTlaPrint = true
@@ -493,11 +490,11 @@ final class SmtPrinter {
           if !hasNonTlaSmtPrint {
             if !hasCustomTlaPrint {
               return line.contains(tlaTintPrefix)
-                ? replaceTokens(line, printed, onlyPrefix: tlaTintPrefix) : line
+                ? replaceTokens(line, printed, tlaTintPrefix) : line
             }
-            return replaceTokens(line, printed, onlyPrefix: TLA_PREFIX)
+            return replaceTokens(line, printed, tlaPrefix)
           }
-          return replaceTokens(line, printed, onlyPrefix: "smt__")
+          return replaceTokens(line, printed, "smt__")
         }
         return replaceTokens(line, printed)
       }
@@ -530,7 +527,7 @@ final class SmtPrinter {
       }
       if c == 124 {
         let start = i
-        let close = contextIndexOf(units, "|", from: i + 1)
+        let close = contextIndexOf(units, "|", i + 1)
         if close != -1 {
           i = close + 1
           tokTexts.append(contextSlice(units, start, i))
@@ -562,9 +559,10 @@ final class SmtPrinter {
     var exitBases: [String] = []
     var exitPrevSalts: [Int?] = []
     var exitStacks: [RenameStack] = []
-    var lets: [Int: SmtLetScope]?
+    var lets: [Int: LetScope]?
 
     func bindName(_ index: Int) {
+      guard index < tokCount else { return }
       let raw = tokTexts[index]
       let identifier = context.adjoin(stripSuffix(raw))
       let stack: RenameStack
@@ -597,7 +595,7 @@ final class SmtPrinter {
         if nextTok == "let" {
           let found = getLetNames(tokTexts, position + 2)
           if lets == nil { lets = [:] }
-          lets?[found.end] = SmtLetScope(depth: depth + 1, names: found.names)
+          lets?[found.end] = LetScope(depth: depth + 1, names: found.names)
         } else if (nextTok == "forall" || nextTok == "exists")
           && position + 2 < tokCount && tokTexts[position + 2] == "("
         {
@@ -662,7 +660,7 @@ final class SmtPrinter {
     var out = ""
     var lastEnd = 0
     for idx in 0..<tokCount {
-      let rep = tokReps[idx] ?? printed[tokTexts[idx]]
+      let rep = tokReps[idx] ?? printed.get(tokTexts[idx])
       if let rep {
         out += contextSlice(units, lastEnd, tokStarts[idx]) + rep
         lastEnd = tokEnds[idx]
@@ -684,6 +682,6 @@ final class SmtPrinter {
   }
 }
 
-func createSmtPrinter(_ declared: [String: SmtIdentifier]) -> SmtPrinter {
-  SmtPrinter(context: createSmtContext(), declared: declared)
+func createPrinter(_ declared: OrderedMap<String, Identifier>) -> SmtPrinter {
+  SmtPrinter(context: smtCreateContext(), declared: declared)
 }

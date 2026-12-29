@@ -1,608 +1,94 @@
-import Foundation
+/// tla-ts src/sany/xml.ts, lines 369-928
 
-struct XmlExportOptions {
-  var version: TlcVersion = .master
-  var isRestricted = false
-  var isUncommented = false
-  var isTerse = false
-}
-
-struct XmlExportError: Error {
-  let message: String
-  let unwound: String
-  let exitCode: Int32
-
-  init(message: String, unwound: String = "", exitCode: Int32 = 1) {
-    self.message = message
-    self.unwound = unwound
-    self.exitCode = exitCode
-  }
-}
-
-private let xmlExportUncaughtException: Int32 = 1
-private let xmlExportUnrepresentableCharacter: Int32 = 7
-
-private struct XmlElement {
-  let tag: String
-  var text: String?
-  var cdata: String?
-  var children: [XmlElement]
-
-  init(
-    tag: String, text: String? = nil, cdata: String? = nil, children: [XmlElement] = []
-  ) {
-    self.tag = tag
-    self.text = text
-    self.cdata = cdata
-    self.children = children
-  }
-}
-
-private func xmlElement(_ tag: String, _ children: [XmlElement] = []) -> XmlElement {
-  XmlElement(tag: tag, children: children)
-}
-
-private func xmlText(_ tag: String, _ text: String) -> XmlElement {
-  XmlElement(tag: tag, text: text)
-}
-
-private func xmlText(_ tag: String, _ text: Int) -> XmlElement {
-  XmlElement(tag: tag, text: String(text))
-}
-
-private func escapeXml(_ text: String) -> String {
-  var result = ""
-  for scalar in text.unicodeScalars {
-    switch scalar.value {
-    case 38: result += "&amp;"
-    case 60: result += "&lt;"
-    case 62: result += "&gt;"
-    case 13: result += "&#13;"
-    case 0x10000...0x10FFFF: result += "&#\(scalar.value);"
-    default: result.unicodeScalars.append(scalar)
-    }
-  }
-  return result
-}
-
-private func isUnrepresentableXmlCharacter(_ scalar: UnicodeScalar) -> Bool {
-  let value = scalar.value
-  return !(value == 0x9 || value == 0xA || value == 0xD || (0x20...0xD7FF).contains(value)
-    || (0xE000...0xFFFD).contains(value) || (0x10000...0x10FFFF).contains(value))
-}
-
-private struct UnrepresentableXmlCharacter {
-  let tag: String
-  let character: UnicodeScalar
-}
-
-private func findUnrepresentableXmlCharacter(_ element: XmlElement) -> UnrepresentableXmlCharacter? {
-  let data = element.cdata ?? element.text
-  if let data, let character = data.unicodeScalars.first(where: isUnrepresentableXmlCharacter) {
-    return UnrepresentableXmlCharacter(tag: element.tag, character: character)
-  }
-  for child in element.children {
-    if let found = findUnrepresentableXmlCharacter(child) { return found }
-  }
-  return nil
-}
-
-private func printXmlElement(
-  _ element: XmlElement, depth: Int, indentAmount: Int, lines: inout [String]
-) {
-  let indent = String(repeating: " ", count: depth * indentAmount)
-  if let cdata = element.cdata, !cdata.isEmpty {
-    let data = cdata.replacingOccurrences(of: "]]>", with: "]]]]><![CDATA[>")
-    lines.append("\(indent)<\(element.tag)><![CDATA[\(data)]]></\(element.tag)>")
-    return
-  }
-  if let text = element.text, !text.isEmpty {
-    lines.append("\(indent)<\(element.tag)>\(escapeXml(text))</\(element.tag)>")
-    return
-  }
-  if element.children.isEmpty {
-    lines.append("\(indent)<\(element.tag)/>")
-    return
-  }
-  lines.append("\(indent)<\(element.tag)>")
-  for child in element.children {
-    printXmlElement(child, depth: depth + 1, indentAmount: indentAmount, lines: &lines)
-  }
-  lines.append("\(indent)</\(element.tag)>")
-}
-
-private func getLocationElement(_ location: SanyLocation) -> XmlElement {
-  xmlElement(
-    "location",
-    [
-      xmlElement(
-        "column",
-        [xmlText("begin", location.beginColumn), xmlText("end", location.endColumn)]),
-      xmlElement(
-        "line", [xmlText("begin", location.beginLine), xmlText("end", location.endLine)]),
-      xmlText("filename", location.file),
-    ])
-}
-
-private enum XmlContextNode {
-  case symbol(SymbolNode)
-  case theorem(TheoremNode)
-  case assume(AssumeNode)
-
-  var id: Int {
-    switch self {
-    case .symbol(let node): return node.id
-    case .theorem(let node): return node.id
-    case .assume(let node): return node.id
-    }
-  }
-
-  var location: SanyLocation {
-    switch self {
-    case .symbol(let node):
-      switch node {
-      case .formalParam(let node): return node.location ?? .zero
-      case .opDecl(let node): return node.location
-      case .opDef(let node): return node.location
-      case .thmOrAssumpDef(let node): return node.location
-      case .module(let node): return node.location
-      }
-    case .theorem(let node): return node.location
-    case .assume(let node): return node.location
-    }
-  }
-}
-
-private func getReferenceTag(_ node: XmlContextNode) -> String {
-  switch node {
-  case .theorem: return "TheoremNodeRef"
-  case .assume: return "AssumeNodeRef"
-  case .symbol(let symbol):
-    switch symbol {
-    case .formalParam: return "FormalParamNodeRef"
-    case .opDecl: return "OpDeclNodeRef"
-    case .module: return "ModuleNodeRef"
-    case .thmOrAssumpDef(let node): return node.isTheorem ? "TheoremDefRef" : "AssumeDefRef"
-    case .opDef(let node):
-      switch node.defKind {
-      case .userDefined: return "UserDefinedOpKindRef"
-      case .builtIn: return "BuiltInKindRef"
-      case .moduleInstance, .numberedProofStep: return "ModuleInstanceKindRef"
-      }
-    }
-  }
-}
-
-private struct JavaFrame {
-  var at: String
-  var failedFor: String? = nil
-  var nullType: String? = nil
-  var nullValue: String? = nil
-
-  var isExpressionCall: Bool { nullType != nil }
-}
-
-private let xmlJavaCalls: [String: JavaFrame] = [
-  "main": JavaFrame(at: "xml.XMLExporter.main(XMLExporter.java:145)"),
-  "constant": JavaFrame(at: "semantic.ModuleNode.getSymbolElement(ModuleNode.java:1228)"),
-  "variable": JavaFrame(at: "semantic.ModuleNode.getSymbolElement(ModuleNode.java:1236)"),
-  "definition": JavaFrame(at: "semantic.ModuleNode.getSymbolElement(ModuleNode.java:1244)"),
-  "topLevel": JavaFrame(at: "semantic.ModuleNode.getSymbolElement(ModuleNode.java:1268)"),
-  "body": JavaFrame(
-    at: "semantic.OpDefNode.getSymbolElement(OpDefNode.java:1392)", nullType: "ExprNode",
-    nullValue: "\"this.body\""),
-  "param": JavaFrame(at: "semantic.OpDefNode.getSymbolElement(OpDefNode.java:1397)"),
-  "builtInParam": JavaFrame(
-    at: "semantic.OpDefNode.getSymbolElement(OpDefNode.java:1413)"),
-  "theoremDefinitionBody": JavaFrame(
-    at: "semantic.ThmOrAssumpDefNode.getSymbolElement(ThmOrAssumpDefNode.java:663)",
-    nullType: "LevelNode", nullValue: "\"this.body\""),
-  "theoremDefinition": JavaFrame(
-    at: "semantic.TheoremNode.getLevelElement(TheoremNode.java:439)"),
-  "theorem": JavaFrame(
-    at: "semantic.TheoremNode.getLevelElement(TheoremNode.java:444)", nullType: "LevelNode",
-    nullValue: "the return value of \"tla2sany.semantic.TheoremNode.getTheorem()\""),
-  "proof": JavaFrame(at: "semantic.TheoremNode.getLevelElement(TheoremNode.java:447)"),
-  "assumeDefinition": JavaFrame(
-    at: "semantic.AssumeNode.getLevelElement(AssumeNode.java:249)"),
-  "assume": JavaFrame(
-    at: "semantic.AssumeNode.getLevelElement(AssumeNode.java:254)", nullType: "ExprNode",
-    nullValue: "the return value of \"tla2sany.semantic.AssumeNode.getAssume()\""),
-  "operator": JavaFrame(
-    at: "semantic.OpApplNode.getLevelElement(OpApplNode.java:1315)"),
-  "operand": JavaFrame(
-    at: "semantic.OpApplNode.getLevelElement(OpApplNode.java:1326)",
-    nullType: "ExprOrOpArgNode", nullValue: "\"this.operands[i]\""),
-  "unbound": JavaFrame(
-    at: "semantic.OpApplNode.getLevelElement(OpApplNode.java:1337)"),
-  "bound": JavaFrame(
-    at: "semantic.OpApplNode.getLevelElement(OpApplNode.java:1347)"),
-  "range": JavaFrame(
-    at: "semantic.OpApplNode.getLevelElement(OpApplNode.java:1349)", nullType: "ExprNode",
-    nullValue: "\"this.ranges[i]\""),
-  "letBody": JavaFrame(
-    at: "semantic.LetInNode.getLevelElement(LetInNode.java:301)", nullType: "ExprNode",
-    nullValue: "\"this.body\""),
-  "letDefinition": JavaFrame(
-    at: "semantic.LetInNode.getLevelElement(LetInNode.java:303)"),
-  "labelBody": JavaFrame(
-    at: "semantic.LabelNode.getLevelElement(LabelNode.java:341)", nullType: "LevelNode",
-    nullValue: "\"this.body\""),
-  "labelParam": JavaFrame(
-    at: "semantic.LabelNode.getLevelElement(LabelNode.java:343)"),
-  "argument": JavaFrame(
-    at: "semantic.OpArgNode.getLevelElement(OpArgNode.java:150)"),
-  "exceptObject": JavaFrame(
-    at: "semantic.AtNode.getLevelElement(AtNode.java:180)"),
-  "exceptComponents": JavaFrame(
-    at: "semantic.AtNode.getLevelElement(AtNode.java:181)"),
-  "substOperator": JavaFrame(at: "semantic.Subst.export(Subst.java:258)"),
-  "substExpression": JavaFrame(
-    at: "semantic.Subst.export(Subst.java:259)", nullType: "ExprOrOpArgNode",
-    nullValue: "\"this.expr\""),
-  "instanceSubst": JavaFrame(
-    at: "semantic.InstanceNode.getLevelElement(InstanceNode.java:447)"),
-  "instanceParam": JavaFrame(
-    at: "semantic.InstanceNode.getLevelElement(InstanceNode.java:452)"),
-  "useFact": JavaFrame(
-    at: "semantic.UseOrHideNode.getLevelElement(UseOrHideNode.java:175)",
-    nullType: "LevelNode", nullValue: "\"this.facts[i]\""),
-  "useDefinition": JavaFrame(
-    at: "semantic.UseOrHideNode.getLevelElement(UseOrHideNode.java:176)"),
-  "newDeclaration": JavaFrame(
-    at: "semantic.NewSymbNode.getLevelElement(NewSymbNode.java:202)"),
-  "newSet": JavaFrame(
-    at: "semantic.NewSymbNode.getLevelElement(NewSymbNode.java:204)"),
-  "assumption": JavaFrame(
-    at: "semantic.AssumeProveNode.getLevelElement(AssumeProveNode.java:404)",
-    nullType: "SemanticNode", nullValue: "\"assumes[i]\""),
-  "goal": JavaFrame(
-    at: "semantic.AssumeProveNode.getLevelElement(AssumeProveNode.java:406)",
-    nullType: "ExprNode",
-    nullValue: "the return value of \"tla2sany.semantic.AssumeProveNode.getProve()\""),
-  "byFact": JavaFrame(
-    at: "semantic.LeafProofNode.getLevelElement(LeafProofNode.java:154)",
-    nullType: "LevelNode", nullValue: "\"this.facts[i]\""),
-  "byDefinition": JavaFrame(
-    at: "semantic.LeafProofNode.getLevelElement(LeafProofNode.java:155)"),
-  "step": JavaFrame(
-    at: "semantic.NonLeafProofNode.getLevelElement(NonLeafProofNode.java:228)",
-    nullType: "LevelNode", nullValue: "\"this.steps[i]\""),
-  "defStep": JavaFrame(
-    at: "semantic.DefStepNode.getLevelElement(DefStepNode.java:99)"),
-]
-
-private func xmlCall(_ name: String) -> JavaFrame {
-  xmlJavaCalls[name]!
-}
-
-private struct XmlSubstInCalls {
-  let subst: JavaFrame
-  let body: JavaFrame
-  let from: JavaFrame
-  let to: JavaFrame
-}
-
-private let xmlSubstInCalls: [Bool: XmlSubstInCalls] = [
-  false: XmlSubstInCalls(
-    subst: JavaFrame(at: "semantic.SubstInNode.getLevelElement(SubstInNode.java:530)"),
-    body: JavaFrame(
-      at: "semantic.SubstInNode.getLevelElement(SubstInNode.java:533)", nullType: "ExprNode",
-      nullValue: "\"this.body\""),
-    from: JavaFrame(at: "semantic.SubstInNode.getLevelElement(SubstInNode.java:536)"),
-    to: JavaFrame(at: "semantic.SubstInNode.getLevelElement(SubstInNode.java:540)")),
-  true: XmlSubstInCalls(
-    subst: JavaFrame(at: "semantic.APSubstInNode.getLevelElement(APSubstInNode.java:460)"),
-    body: JavaFrame(
-      at: "semantic.APSubstInNode.getLevelElement(APSubstInNode.java:463)", nullType: "LevelNode",
-      nullValue: "\"this.body\""),
-    from: JavaFrame(at: "semantic.APSubstInNode.getLevelElement(APSubstInNode.java:466)"),
-    to: JavaFrame(at: "semantic.APSubstInNode.getLevelElement(APSubstInNode.java:470)")),
-]
-
-private let xmlSemanticExport = "semantic.SemanticNode.export(SemanticNode.java:379)"
-private let xmlLevelExport = "semantic.LevelNode.getSemanticElement(LevelNode.java:333)"
-private let xmlUnsupportedKindFrame = JavaFrame(
-  at: "semantic.OpDefNode.getSymbolElement(OpDefNode.java:1424)")
-private let xmlInBuiltins = formatSanyLocation(.module("--TLA+ BUILTINS--"))
-
-private enum XmlDefinitionKind {
-  case symbol
-  case theorem
-  case assume
-  case thmOrAssumpDef
-}
-
-private func getXmlDefinitionFrames(_ kind: XmlDefinitionKind, _ location: String) -> [JavaFrame] {
-  let exportAt: String
-  let putLine: Int
-  let definitionAt: String
-  switch kind {
-  case .theorem:
-    exportAt = "TheoremNode.export(TheoremNode.java:456)"
-    putLine = 70
-    definitionAt = "TheoremNode.exportDefinition(TheoremNode.java:404)"
-  case .assume:
-    exportAt = "AssumeNode.export(AssumeNode.java:263)"
-    putLine = 80
-    definitionAt = "AssumeNode.exportDefinition(AssumeNode.java:207)"
-  case .thmOrAssumpDef:
-    exportAt = "ThmOrAssumpDefNode.export(ThmOrAssumpDefNode.java:671)"
-    putLine = 60
-    definitionAt = "SymbolNode.exportDefinition(SymbolNode.java:138)"
-  case .symbol:
-    exportAt = "SymbolNode.export(SymbolNode.java:177)"
-    putLine = 60
-    definitionAt = "SymbolNode.exportDefinition(SymbolNode.java:138)"
-  }
-  return [
-    JavaFrame(at: "semantic.\(exportAt)"),
-    JavaFrame(at: "xml.SymbolContext.put(SymbolContext.java:\(putLine))"),
-    JavaFrame(at: "semantic.\(definitionAt)", failedFor: location),
-  ]
-}
-
-private func getXmlDefinitionKind(_ node: XmlContextNode) -> XmlDefinitionKind {
-  switch node {
-  case .theorem: return .theorem
-  case .assume: return .assume
-  case .symbol(let symbol):
-    if case .thmOrAssumpDef = symbol { return .thmOrAssumpDef }
-    return .symbol
-  }
-}
-
-private func splitXmlLines(_ text: String) -> [String] {
-  var lines = text.components(separatedBy: "\n")
-  if text.contains("\r\n") {
-    lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-  }
-  var split: [String] = []
-  for line in lines {
-    let pieces = line.components(separatedBy: "\r")
-    if pieces.count <= 1 {
-      split.append(line)
-    } else {
-      split.append(contentsOf: pieces)
-    }
-  }
-  while split.last == "" { split.removeLast() }
-  return split
-}
-
-private func isXmlTrailingWhitespace(_ scalar: UnicodeScalar) -> Bool {
-  let value = scalar.value
-  if (0x09...0x0D).contains(value) || (0x1C...0x20).contains(value) { return true }
-  switch value {
-  case 0x1680, 0x2000...0x2006, 0x2008...0x200A, 0x2028, 0x2029, 0x205F, 0x3000:
-    return true
-  default:
-    return false
-  }
-}
-
-private func trimXmlTrailingWhitespace(_ text: String) -> String {
-  let scalars = Array(text.unicodeScalars)
-  var end = scalars.count
-  while end > 0 && isXmlTrailingWhitespace(scalars[end - 1]) { end -= 1 }
-  return String(String.UnicodeScalarView(scalars[0..<end]))
-}
-
-private func trimXmlEnd(_ text: String) -> String {
-  let scalars = Array(text.unicodeScalars)
-  var end = scalars.count
-  while end > 0 && scalars[end - 1].properties.isWhitespace { end -= 1 }
-  return String(String.UnicodeScalarView(scalars[0..<end]))
-}
-
-private func trimXmlJava(_ text: String) -> String {
-  let scalars = Array(text.unicodeScalars)
-  var start = 0
-  var end = scalars.count
-  while start < end && scalars[start].value <= 0x20 { start += 1 }
-  while end > start && scalars[end - 1].value <= 0x20 { end -= 1 }
-  return String(String.UnicodeScalarView(scalars[start..<end]))
-}
-
-private func unboxXmlComment(_ text: String) -> String {
-  guard let start = text.range(of: "(**"), let end = text.range(of: "**)", options: .backwards),
-    start.lowerBound < end.lowerBound
-  else { return text }
-  let lines = splitXmlLines(text)
-  guard let beginLine = lines.firstIndex(where: { $0.contains("(**") }),
-    let endLine = lines.lastIndex(where: { $0.contains("**)") }), beginLine < endLine
-  else { return text }
-  return lines[(beginLine + 1)..<endLine].map { line in
-    guard let begin = line.range(of: "(*"), let finish = line.range(of: "*)"),
-      begin.lowerBound < finish.lowerBound
-    else { return line }
-    let start = line.index(begin.upperBound, offsetBy: 1, limitedBy: finish.lowerBound)
-      ?? finish.lowerBound
-    let slice = String(line[start..<finish.lowerBound])
-    return trimXmlTrailingWhitespace(slice)
-  }.joined(separator: "\n")
-}
-
-private func unboxXmlBackslashStarComment(_ text: String) -> String {
-  let lines = splitXmlLines(text)
-  let isCommentLine: (String) -> Bool = { trimXmlJava($0).hasPrefix("\\*") }
-  if lines.filter(isCommentLine).count < lines.count / 2 { return text }
-  return lines.map { line in
-    guard isCommentLine(line), let range = line.range(of: "\\*") else { return line }
-    let after = String(line[range.upperBound...])
-    return after.hasPrefix(" ") ? String(after.dropFirst()) : after
-  }.joined(separator: "\n")
-}
-
-private enum XmlExportedNode {
-  case opAppl(OpApplNode)
-  case numeral(NumeralNode)
-  case string(StringNode)
-  case decimal(DecimalNode)
-  case letIn(LetInNode)
-  case label(LabelNode)
-  case opArg(OpArgNode)
-  case at(AtNode)
-  case substIn(SubstInNode)
-  case instance(InstanceNode)
-  case useOrHide(UseOrHideNode)
-  case newSymb(NewSymbNode)
-  case assumeProve(AssumeProveNode)
-  case leafProof(LeafProofNode)
-  case nonLeafProof(NonLeafProofNode)
-  case defStep(DefStepNode)
-
-  init(_ node: ExprNode) {
-    switch node {
-    case .opAppl(let node): self = .opAppl(node)
-    case .numeral(let node): self = .numeral(node)
-    case .string(let node): self = .string(node)
-    case .decimal(let node): self = .decimal(node)
-    case .letIn(let node): self = .letIn(node)
-    case .label(let node): self = .label(node)
-    case .at(let node): self = .at(node)
-    case .substIn(let node): self = .substIn(node)
-    }
-  }
-
-  init(_ node: ExprOrOpArgNode) {
-    switch node {
-    case .expr(let node): self.init(node)
-    case .opArg(let node): self = .opArg(node)
-    }
-  }
-
-  init(_ node: LevelNode) {
-    switch node {
-    case .expr(let node): self.init(node)
-    case .assumeProve(let node): self = .assumeProve(node)
-    case .newSymb(let node): self = .newSymb(node)
-    }
-  }
-
-  init(_ node: ProofNode) {
-    switch node {
-    case .leafProof(let node): self = .leafProof(node)
-    case .nonLeafProof(let node): self = .nonLeafProof(node)
-    }
-  }
-
-  init(_ node: ProofPartNode) {
-    switch node {
-    case .proof(let node): self.init(node)
-    case .defStep(let node): self = .defStep(node)
-    }
-  }
-}
-
-private func getXmlLevelFields(_ node: XmlExportedNode) -> LevelFields? {
-  switch node {
-  case .opAppl(let node): return node
-  case .numeral(let node): return node
-  case .string(let node): return node
-  case .decimal(let node): return node
-  case .letIn(let node): return node
-  case .label(let node): return node
-  case .opArg(let node): return node
-  case .at(let node): return node
-  case .substIn(let node): return node
-  case .newSymb(let node): return node
-  case .assumeProve(let node): return node
-  case .leafProof(let node): return node
-  case .nonLeafProof(let node): return node
-  case .defStep(let node): return node
-  case .instance, .useOrHide: return nil
-  }
-}
-
-private func getXmlLocation(_ node: XmlExportedNode) -> SanyLocation? {
-  switch node {
-  case .opAppl(let node): return node.location
-  case .numeral(let node): return node.location
-  case .string(let node): return node.location
-  case .decimal(let node): return node.location
-  case .letIn(let node): return node.location
-  case .label(let node): return node.location
-  case .opArg(let node): return node.location
-  case .at(let node): return node.location
-  case .substIn(let node): return node.location
-  case .instance(let node): return node.location
-  case .useOrHide(let node): return node.location
-  case .newSymb(let node): return node.location
-  case .assumeProve(let node): return node.location
-  case .leafProof(let node): return node.location
-  case .nonLeafProof(let node): return node.location
-  case .defStep(let node): return node.location
-  }
-}
-
-private func xmlIsAbsent(_ node: XmlExportedNode) -> Bool {
-  if case .opAppl(let node) = node, node.nullKind == .absent { return true }
-  return false
-}
-
-private struct XmlExporter {
+private final class SpecificationExport {
   let modules: [ModuleNode]
   let root: ModuleNode
   let options: XmlExportOptions
+  let isTlc174: Bool
+  var keys = Set<Int>()
+  let entries = OrderedMap<Int, XmlElement>()
+  var isOtherBugSet = false
+  var javaStack: [JavaFrame] = []
 
-  private let isTlc174: Bool
-  private var keys = Set<Int>()
-  private var entries: [Int: XmlElement] = [:]
-  private var entryOrder: [Int] = []
-  private var isOtherBugSet = false
-  private var javaStack: [JavaFrame] = []
-
-  init(modules: [ModuleNode], root: ModuleNode, options: XmlExportOptions) {
+  init(_ modules: [ModuleNode], _ root: ModuleNode, _ options: XmlExportOptions) {
     self.modules = modules
     self.root = root
     self.options = options
     self.isTlc174 = options.version == .v174
   }
 
-  private func getJavaException(_ exception: String, _ frames: [JavaFrame]) -> XmlExportError {
-    let trace = Array((javaStack + frames).reversed())
-    let stackTrace = ([exception] + trace.map { "\tat tla2sany.\($0.at)" }).joined(separator: "\n")
-    let unwound = trace.compactMap { frame -> String? in
-      guard let failedFor = frame.failedFor else { return nil }
-      return "failed for node.toString(): \(failedFor)\n with error \n\(stackTrace)\n"
-    }.joined()
-    return XmlExportError(
-      message: stackTrace, unwound: unwound, exitCode: xmlExportUncaughtException)
+  func withFrames<Result>(_ frames: [JavaFrame], _ run: () throws -> Result) throws -> Result {
+    if !isTlc174 { return try run() }
+    javaStack.append(contentsOf: frames)
+    let result = try run()
+    javaStack.removeLast(frames.count)
+    return result
   }
 
-  private func getNullPointerException(_ call: JavaFrame) -> XmlExportError {
-    getJavaException(
+  func getJavaException(_ exception: String, _ frames: [JavaFrame]) -> TlaJavaException {
+    let trace = Array((javaStack + frames).reversed())
+    let stackTrace = ([exception] + trace.map { frame in "\tat tla2sany.\(frame.at)" })
+      .joined(separator: "\n")
+    let unwound =
+      trace
+      .filter { frame in frame.failedFor != nil }
+      .map { frame in
+        "failed for node.toString(): \(frame.failedFor!)\n with error \n\(stackTrace)\n"
+      }
+      .joined()
+    return setExitCode(
+      TlaJavaException(stackTrace, unwound),
+      XmlExportExitCode.uncaughtException)
+  }
+
+  func getNullPointerException(_ call: JavaFrame) -> TlaJavaException {
+    return getJavaException(
       "java.lang.NullPointerException: Cannot invoke \"tla2sany.semantic.\(call.nullType!).export(org.w3c.dom.Document, tla2sany.xml.SymbolContext)\" because \(call.nullValue!) is null",
       [call])
   }
 
-  private func getUnsupportedKind(_ kind: Int) -> String {
-    "java.lang.IllegalArgumentException: unsupported kind: \(kind) in xml export"
-  }
-
-  private mutating func getReference(
-    _ node: XmlContextNode, _ call: JavaFrame? = nil
-  ) throws -> XmlElement {
-    if !keys.contains(node.id) {
-      keys.insert(node.id)
-      entryOrder.append(node.id)
-      let frames = (call.map { [$0] } ?? [])
-        + getXmlDefinitionFrames(
-          getXmlDefinitionKind(node), formatSanyLocation(.location(node.location)))
-      if isTlc174 { javaStack.append(contentsOf: frames) }
-      defer { if isTlc174 { javaStack.removeLast(frames.count) } }
-      entries[node.id] = try exportDefinition(node)
+  func getReference(_ node: ContextNode, _ call: JavaFrame? = nil) throws -> XmlElement {
+    let id: Int
+    let location: SanyLocation?
+    switch node {
+    case .symbol(.formalParam(let symbol)):
+      id = symbol.fields.id
+      location = symbol.location
+    case .symbol(.opDecl(let symbol)):
+      id = symbol.fields.id
+      location = symbol.location
+    case .symbol(.opDef(let symbol)):
+      id = symbol.fields.id
+      location = symbol.location
+    case .symbol(.thmOrAssumpDef(let symbol)):
+      id = symbol.fields.id
+      location = symbol.location
+    case .symbol(.module(let symbol)):
+      id = symbol.id
+      location = symbol.location
+    case .theorem(let theorem):
+      id = theorem.fields.id
+      location = theorem.location
+    case .assume(let assume):
+      id = assume.fields.id
+      location = assume.location
     }
-    return xmlElement(getReferenceTag(node), [xmlText("UID", node.id)])
+    if !keys.contains(id) {
+      keys.insert(id)
+      var frames: [JavaFrame] = call.map { [$0] } ?? []
+      frames += getDefinitionFrames(
+        node, formatSanyLocation(location.map { SanyMessageLocation.location($0) }))
+      entries.set(id, try withFrames(frames, { try exportDefinition(node) }))
+    }
+    return createElement(getReferenceTag(node), [createText("UID", id)])
   }
 
-  private func withLevel(_ element: XmlElement, _ node: LevelFields, _ location: SanyLocation?)
+  func withLevel(_ element: XmlElement, _ location: SanyLocation?, _ fields: LevelFields)
     -> XmlElement
   {
-    let level = node.levelChecked == 0 ? [] : [xmlText("level", node.level)]
+    let level = fields.levelChecked == 0 ? [] : [createText("level", fields.level)]
     let head: [XmlElement]
-    if let location {
+    if let location = location {
       head = [getLocationElement(location)] + level
     } else {
       head = level
@@ -612,550 +98,611 @@ private struct XmlExporter {
     return result
   }
 
-  private func withLevel(_ element: XmlElement, _ node: XmlExportedNode) -> XmlElement {
-    guard let fields = getXmlLevelFields(node) else { return element }
-    return withLevel(element, fields, getXmlLocation(node))
+  func getParamsElement(_ params: [SymbolNode], _ isLeibnizArg: [Bool]?, _ call: JavaFrame)
+    throws -> XmlElement
+  {
+    return try createElement(
+      "params",
+      params.enumerated().map { index, param in
+        createElement(
+          "leibnizparam",
+          [try getReference(.symbol(param), call)]
+            + (getItem(isLeibnizArg, index) == true ? [createElement("leibniz")] : []))
+      })
   }
 
-  private mutating func getParamsElement(
-    _ params: [SymbolNode], _ isLeibnizArg: [Bool]?, _ call: JavaFrame
-  ) throws -> XmlElement {
-    var children: [XmlElement] = []
-    for (index, param) in params.enumerated() {
-      var childrenForParam = [try getReference(.symbol(param), call)]
-      if isLeibnizArg?[index] == true { childrenForParam.append(xmlElement("leibniz")) }
-      children.append(xmlElement("leibnizparam", childrenForParam))
+  func getPreCommentsElement(_ comments: [String]) -> [XmlElement] {
+    let isWhitespace = { (unit: UInt32) -> Bool in
+      switch unit {
+      case 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029,
+        0x202F, 0x205F, 0x3000, 0xFEFF:
+        return true
+      default:
+        return false
+      }
     }
-    return xmlElement("params", children)
+    let trimEnd = { (comment: String) -> String in
+      var scalars = Array(comment.unicodeScalars)
+      while let last = scalars.last, isWhitespace(last.value) {
+        scalars.removeLast()
+      }
+      return String(String.UnicodeScalarView(scalars))
+    }
+    let text =
+      comments
+      .map { comment in trimEnd(comment) }
+      .filter { comment in comment.utf16.count > 0 }
+      .joined(separator: "\n")
+    let cdata = options.isUncommented ? unboxBackslashStarComment(unboxComment(text)) : text
+    return comments.count > 0
+      ? [XmlElement(tag: "pre-comments", cdata: cdata, children: [])] : []
   }
 
-  private func getPreCommentsElement(_ comments: [String]) -> [XmlElement] {
-    let text = comments.map(trimXmlEnd).filter { !$0.isEmpty }.joined(separator: "\n")
-    let cdata =
-      options.isUncommented
-      ? unboxXmlBackslashStarComment(unboxXmlComment(text)) : text
-    return comments.isEmpty ? [] : [XmlElement(tag: "pre-comments", cdata: cdata)]
-  }
-
-  private mutating func exportDefinition(_ node: XmlContextNode) throws -> XmlElement {
+  func exportDefinition(_ node: ContextNode) throws -> XmlElement {
     switch node {
+    case .symbol(.formalParam(let node)):
+      return withLevel(
+        createElement(
+          "FormalParamNode",
+          [
+            createText("uniquename", node.name),
+            createText("arity", node.arity),
+          ]),
+        node.location, node.fields)
+    case .symbol(.opDecl(let node)):
+      return withLevel(
+        createElement(
+          "OpDeclNode",
+          [
+            createText("uniquename", node.name),
+            createText("arity", node.arity),
+            createText("kind", node.declKind),
+          ]),
+        node.location, node.fields)
+    case .symbol(.opDef(let node)):
+      if node.defKind == .numberedProofStep {
+        throw isTlc174
+          ? getJavaException(getUnsupportedKind(37), [unsupportedKindFrame])
+          : setExitCode(
+            TlaUnsupportedError(getUnsupportedKind(37)),
+            XmlExportExitCode.uncaughtException)
+      }
+      if node.defKind == .moduleInstance {
+        var children = [createText("uniquename", node.name)]
+        if node.isLocal && !isTlc174 { children.append(createElement("local")) }
+        return withLevel(createElement("ModuleInstanceKind", children), node.location, node.fields)
+      }
+      let params = node.params ?? []
+      if node.defKind == .builtIn {
+        var children = [
+          createText("uniquename", node.name),
+          createText("arity", node.arity),
+        ]
+        if node.params != nil {
+          children.append(
+            try getParamsElement(
+              params.map { param in SymbolNode.formalParam(param) }, node.isLeibnizArg,
+              JavaCalls.builtInParam))
+        }
+        return withLevel(createElement("BuiltInKind", children), node.location, node.fields)
+      }
+      let body = node.body
+      let module = node.module
+      if body == nil && isTlc174 { throw getNullPointerException(JavaCalls.body) }
+      guard let body, let module else {
+        throw TlaInvariantError("The definition of \(node.name) has no body")
+      }
+      var children = [
+        createText("uniquename", node.name),
+        createText("arity", node.arity),
+      ]
+      if !isTlc174 {
+        children.append(
+          try createElement(
+            "originalOperator",
+            [
+              try getReference(.symbol(.opDef(node.source ?? node)), nil)
+            ]))
+        children.append(
+          try createElement(
+            "originallyDefinedInModule",
+            [
+              try getReference(.symbol(.module(module)), nil)
+            ]))
+      }
+      children.append(
+        try createElement(
+          "body",
+          [
+            try exportExpression(body.asSemanticNode, JavaCalls.body)
+          ]))
+      if node.params != nil || !isTlc174 {
+        children.append(
+          try getParamsElement(
+            params.map { param in SymbolNode.formalParam(param) }, node.isLeibnizArg,
+            JavaCalls.param))
+      }
+      if !isTlc174 {
+        children.append(contentsOf: getPreCommentsElement(node.preComments))
+      }
+      if node.inRecursive { children.append(createElement("recursive")) }
+      if node.recursiveSection >= 0 && !isTlc174 {
+        children.append(createText("recursiveSection", node.recursiveSection))
+      }
+      if node.isLocal && !isTlc174 { children.append(createElement("local")) }
+      return withLevel(createElement("UserDefinedOpKind", children), node.location, node.fields)
+    case .symbol(.thmOrAssumpDef(let node)):
+      return withLevel(
+        try createElement(
+          node.isTheorem ? "TheoremDefNode" : "AssumeDef",
+          [
+            createText("uniquename", node.name),
+            try exportExpression(node.body.asSemanticNode, JavaCalls.theoremDefinitionBody),
+          ]),
+        node.location, node.fields)
+    case .symbol(.module(let node)):
+      var children = [getLocationElement(node.location)]
+      children.append(contentsOf: try exportModuleChildren(node))
+      return createElement("ModuleNode", children)
     case .theorem(let node):
       var children: [XmlElement] = []
       if let definition = node.definition {
         children.append(
-          xmlElement(
+          try createElement(
             "definition",
-            [try getReference(.symbol(.thmOrAssumpDef(definition)), xmlCall("theoremDefinition"))]))
+            [
+              try getReference(.symbol(.thmOrAssumpDef(definition)), JavaCalls.theoremDefinition)
+            ]))
       }
-      children.append(xmlElement("body", [try exportExpression(node.body, xmlCall("theorem"))]))
+      children.append(
+        try createElement(
+          "body",
+          [
+            try exportExpression(node.body.asSemanticNode, JavaCalls.theorem)
+          ]))
       if let proof = node.proof {
-        children.append(try exportExpression(proof, xmlCall("proof")))
+        children.append(try exportExpression(proof.asSemanticNode, JavaCalls.proof))
       }
-      if node.isSuffices { children.append(xmlElement("suffices")) }
-      return withLevel(xmlElement("TheoremNode", children), node, node.location)
+      if node.isSuffices { children.append(createElement("suffices")) }
+      return withLevel(createElement("TheoremNode", children), node.location, node.fields)
     case .assume(let node):
       var children = [getLocationElement(node.location)]
-      let bodyFields = getXmlLevelFields(XmlExportedNode(node.body))!
-      if bodyFields.levelChecked != 0 { children.append(xmlText("level", bodyFields.level)) }
+      if node.body.fields.levelChecked != 0 {
+        children.append(createText("level", node.body.fields.level))
+      }
       if let definition = node.definition {
         children.append(
-          xmlElement(
+          try createElement(
             "definition",
-            [try getReference(.symbol(.thmOrAssumpDef(definition)), xmlCall("assumeDefinition"))]))
-      }
-      children.append(xmlElement("body", [try exportExpression(node.body, xmlCall("assume"))]))
-      return xmlElement("AssumeNode", children)
-    case .symbol(let symbol):
-      switch symbol {
-      case .formalParam(let node):
-        return withLevel(
-          xmlElement(
-            "FormalParamNode",
-            [xmlText("uniquename", node.name), xmlText("arity", node.arity)]),
-          node, node.location)
-      case .opDecl(let node):
-        return withLevel(
-          xmlElement(
-            "OpDeclNode",
             [
-              xmlText("uniquename", node.name), xmlText("arity", node.arity),
-              xmlText("kind", node.declKind),
-            ]),
-          node, node.location)
-      case .opDef(let node):
-        if node.defKind == .numberedProofStep {
-          let exception = getUnsupportedKind(37)
-          if isTlc174 {
-            throw getJavaException(exception, [xmlUnsupportedKindFrame])
-          }
-          throw XmlExportError(message: exception, exitCode: xmlExportUncaughtException)
-        }
-        if node.defKind == .moduleInstance {
-          var children = [xmlText("uniquename", node.name)]
-          if node.isLocal && !isTlc174 { children.append(xmlElement("local")) }
-          return withLevel(xmlElement("ModuleInstanceKind", children), node, node.location)
-        }
-        let params = node.params ?? []
-        if node.defKind == .builtIn {
-          var children: [XmlElement] = [
-            xmlText("uniquename", node.name), xmlText("arity", node.arity),
-          ]
-          if node.params != nil {
-            children.append(
-              try getParamsElement(
-                params.map(SymbolNode.formalParam), node.isLeibnizArg, xmlCall("builtInParam")))
-          }
-          return withLevel(xmlElement("BuiltInKind", children), node, node.location)
-        }
-        guard let body = node.body else {
-          if isTlc174 { throw getNullPointerException(xmlCall("body")) }
-          throw XmlExportError(message: "The definition of \(node.name) has no body")
-        }
-        guard let module = node.module else {
-          throw XmlExportError(message: "The definition of \(node.name) has no body")
-        }
-        var children: [XmlElement] = [
-          xmlText("uniquename", node.name), xmlText("arity", node.arity),
-        ]
-        if !isTlc174 {
-          let source = node.source ?? node
-          children.append(
-            xmlElement("originalOperator", [
-              try getReference(.symbol(.opDef(source)))
+              try getReference(.symbol(.thmOrAssumpDef(definition)), JavaCalls.assumeDefinition)
             ]))
-          children.append(
-            xmlElement("originallyDefinedInModule", [
-              try getReference(.symbol(.module(module)))
-            ]))
-        }
-        children.append(
-          xmlElement(
-            "body",
-            [
-              try exportExpression(body, xmlCall("body"))
-            ]))
-        if node.params != nil || !isTlc174 {
-          children.append(
-            try getParamsElement(
-              params.map(SymbolNode.formalParam), node.isLeibnizArg, xmlCall("param")))
-        }
-        if !isTlc174 { children.append(contentsOf: getPreCommentsElement(node.preComments)) }
-        if node.inRecursive { children.append(xmlElement("recursive")) }
-        if node.recursiveSection >= 0 && !isTlc174 {
-          children.append(xmlText("recursiveSection", node.recursiveSection))
-        }
-        if node.isLocal && !isTlc174 { children.append(xmlElement("local")) }
-        return withLevel(xmlElement("UserDefinedOpKind", children), node, node.location)
-      case .thmOrAssumpDef(let node):
-        let tag = node.isTheorem ? "TheoremDefNode" : "AssumeDef"
-        let body = try exportExpression(node.body, xmlCall("theoremDefinitionBody"))
-        return withLevel(
-          xmlElement(tag, [xmlText("uniquename", node.name), body]), node, node.location)
-      case .module(let node):
-        return xmlElement(
-          "ModuleNode", [getLocationElement(node.location)] + (try exportModuleChildren(node)))
       }
+      children.append(
+        try createElement(
+          "body",
+          [
+            try exportExpression(node.body.asSemanticNode, JavaCalls.assume)
+          ]))
+      return createElement("AssumeNode", children)
     }
   }
 
-  private mutating func exportModuleChildren(_ module: ModuleNode) throws -> [XmlElement] {
-    let isRestricted = options.isRestricted
-    let isExported: (ModuleNode?) -> Bool = { node in
-      !isRestricted || node === module
+  func exportModuleChildren(_ module: ModuleNode) throws -> [XmlElement] {
+    let isExportedDecl = { (node: OpDeclNode) in
+      !self.options.isRestricted || node.module === module
     }
-    var children: [XmlElement] = [xmlText("uniquename", module.name)]
+    let isExportedDef = { (node: OpDefNode) in
+      !self.options.isRestricted || node.module === module
+    }
+    var children: [XmlElement] = [createText("uniquename", module.name)]
     if !isTlc174 {
-      let names = Array(Set(module.extendees.map(\.name))).sorted()
+      let names = Array(OrderedSet(module.extendees.map { extendee in extendee.name }).items)
+        .sorted()
       children.append(
-        xmlElement("extends", names.map { xmlText("uniquename", $0) }))
+        createElement("extends", names.map { name in createText("uniquename", name) }))
     }
-    for declaration in getDeclarations(module, CONSTANT_DECL_KIND) where isExported(declaration.module)
-    {
-      children.append(try getReference(.symbol(.opDecl(declaration)), xmlCall("constant")))
-    }
-    for declaration in getDeclarations(module, VARIABLE_DECL_KIND) where isExported(declaration.module)
-    {
-      children.append(try getReference(.symbol(.opDecl(declaration)), xmlCall("variable")))
-    }
-    for definition in getOpDefs(module) where isExported(definition.module) {
-      children.append(try getReference(.symbol(.opDef(definition)), xmlCall("definition")))
-    }
+    children.append(
+      contentsOf: try getDeclarations(module, constantDeclKind)
+        .filter(isExportedDecl)
+        .map { declaration in
+          try getReference(.symbol(.opDecl(declaration)), JavaCalls.constant)
+        })
+    children.append(
+      contentsOf: try getDeclarations(module, variableDeclKind)
+        .filter(isExportedDecl)
+        .map { declaration in
+          try getReference(.symbol(.opDecl(declaration)), JavaCalls.variable)
+        })
+    children.append(
+      contentsOf: try getOpDefs(module)
+        .filter(isExportedDef)
+        .map { definition in
+          try getReference(.symbol(.opDef(definition)), JavaCalls.definition)
+        })
     for topLevel in module.topLevel {
       switch topLevel {
-      case .instance(let node):
-        children.append(try exportExpression(XmlExportedNode.instance(node), xmlCall("topLevel")))
-      case .useOrHide(let node):
-        children.append(try exportExpression(XmlExportedNode.useOrHide(node), xmlCall("topLevel")))
-      case .assume(let node):
-        children.append(try getReference(.assume(node), xmlCall("topLevel")))
-      case .theorem(let node):
-        children.append(try getReference(.theorem(node), xmlCall("topLevel")))
+      case .instance, .useOrHide:
+        children.append(try exportExpression(topLevel.asSemanticNode, JavaCalls.topLevel))
+      case .assume(let assume):
+        children.append(try getReference(.assume(assume), JavaCalls.topLevel))
+      case .theorem(let theorem):
+        children.append(try getReference(.theorem(theorem), JavaCalls.topLevel))
       }
     }
-    if !isTlc174 {
-      for definition in module.definitions {
-        if case .symbol(.module(let inner)) = definition {
-          children.append(try getReference(.symbol(.module(inner))))
-        }
+    for definition in module.definitions {
+      if !isTlc174, case .module(let inner) = definition {
+        children.append(try getReference(.symbol(.module(inner)), nil))
       }
     }
     return children
   }
 
-  private mutating func exportSubst(_ subst: Subst, _ call: JavaFrame) throws -> XmlElement {
-    if isTlc174 { javaStack.append(call) }
-    defer { if isTlc174 { javaStack.removeLast() } }
-    return xmlElement(
-      "Subst",
-      [
-        try getReference(.symbol(.opDecl(subst.op)), xmlCall("substOperator")),
-        try exportExpression(subst.expr, xmlCall("substExpression")),
-      ])
+  func exportSubst(_ subst: Subst, _ call: JavaFrame) throws -> XmlElement {
+    return try withFrames([call]) {
+      let operatorReference = try getReference(.symbol(.opDecl(subst.op)), JavaCalls.substOperator)
+      let expression = try exportExpression(subst.expr.asSemanticNode, JavaCalls.substExpression)
+      return createElement("Subst", [operatorReference, expression])
+    }
   }
 
-  private mutating func exportApplication(_ node: OpApplNode) throws -> XmlElement {
+  func exportApplication(_ node: OpApplNode) throws -> XmlElement {
     if node.nullKind != nil && isTlc174 {
       throw getJavaException(
         getUnsupportedKind(0),
-        [xmlCall("operator")]
-          + getXmlDefinitionFrames(.symbol, xmlInBuiltins)
-          + [xmlUnsupportedKindFrame])
+        [
+          JavaCalls.`operator`
+        ] + getDefinitionFrames(.symbol(node.operator), inBuiltins) + [unsupportedKindFrame])
     }
-    if let last = node.operands.last, node.operator.name == "$Case", node.operands.count > 1,
+    let last = node.operands.last ?? nil
+    if node.operator.name == "$Case",
+      node.operands.count > 1,
       let lastOperand = last,
-      case .expr(.opAppl(let lastAppl)) = lastOperand,
-      lastAppl.operator.name == "$Pair",
-      let firstOperand = lastAppl.operands.first, firstOperand == nil
+      case .opAppl(let lastApplication) = lastOperand,
+      lastApplication.operator.name == "$Pair",
+      (getItem(lastApplication.operands, 0) ?? nil) == nil
     {
       isOtherBugSet = true
     }
-    let `operator` = try getReference(.symbol(node.operator), xmlCall("operator"))
-    var operands: [XmlElement] = []
-    for (index, operand) in node.operands.enumerated() {
-      if operand == nil
-        || (index == 0 && isOtherBugSet && operand.map { xmlIsAbsent(.init($0)) } == true)
-      {
-        if isTlc174 {
-          operands.append(xmlText("StringNode", "$Other"))
-        } else {
-          operands.append(xmlElement("StringNode", [xmlText("StringValue", "$Other")]))
+    let operatorReference = try getReference(.symbol(node.operator), JavaCalls.`operator`)
+    let operands = try node.operands.enumerated().map { index, operand in
+      if let operand = operand {
+        if !(index == 0 && isOtherBugSet && isAbsent(operand.asLevelOrSymbolNode)) {
+          return try exportExpression(operand.asSemanticNode, JavaCalls.operand)
         }
-      } else if let operand {
-        operands.append(try exportExpression(operand, xmlCall("operand")))
       }
+      return isTlc174
+        ? createText("StringNode", "$Other")
+        : createElement("StringNode", [createText("StringValue", "$Other")])
     }
-    var children: [XmlElement] = [
-      xmlElement("operator", [`operator`]), xmlElement("operands", operands),
-    ]
-    if node.unbounded != nil || node.bounded != nil {
-      var bound: [XmlElement] = []
-      for (index, symbol) in (node.unbounded ?? []).enumerated() {
-        var childrenForSymbol = [try getReference(.symbol(.formalParam(symbol)), xmlCall("unbound"))]
-        if node.tupleOrs?[index] == true { childrenForSymbol.append(xmlElement("tuple")) }
-        bound.append(xmlElement("unbound", childrenForSymbol))
-      }
-      for (index, symbols) in (node.bounded ?? []).enumerated() {
-        var childrenForBound: [XmlElement] = []
-        for symbol in symbols {
-          childrenForBound.append(
-            try getReference(.symbol(.formalParam(symbol)), xmlCall("bound")))
+    let tupleOrs = node.tupleOrs
+    let boundSymbols: [XmlElement]
+    if node.unbounded == nil && node.bounded == nil {
+      boundSymbols = []
+    } else {
+      var children: [XmlElement] = []
+      if let unbounded = node.unbounded {
+        for (index, symbol) in unbounded.enumerated() {
+          var unboundChildren: [XmlElement] = [
+            try getReference(.symbol(.formalParam(symbol)), JavaCalls.unbound)
+          ]
+          if getItem(tupleOrs, index) == true { unboundChildren.append(createElement("tuple")) }
+          children.append(createElement("unbound", unboundChildren))
         }
-        if node.tupleOrs?[index] == true { childrenForBound.append(xmlElement("tuple")) }
-        childrenForBound.append(
-          try exportExpression(.expr(node.ranges[index]), xmlCall("range")))
-        bound.append(xmlElement("bound", childrenForBound))
       }
-      children.append(xmlElement("boundSymbols", bound))
+      if let bounded = node.bounded {
+        for (index, symbols) in bounded.enumerated() {
+          var boundChildren = try symbols.map { symbol in
+            try getReference(.symbol(.formalParam(symbol)), JavaCalls.bound)
+          }
+          if getItem(tupleOrs, index) == true { boundChildren.append(createElement("tuple")) }
+          boundChildren.append(
+            try exportExpression(node.ranges[index].asSemanticNode, JavaCalls.range))
+          children.append(createElement("bound", boundChildren))
+        }
+      }
+      boundSymbols = [createElement("boundSymbols", children)]
     }
-    return xmlElement("OpApplNode", children)
+    return createElement(
+      "OpApplNode",
+      [
+        createElement("operator", [operatorReference]),
+        createElement("operands", operands),
+      ] + boundSymbols)
   }
 
-  private mutating func exportFact(_ fact: FactNode, _ call: JavaFrame) throws -> XmlElement {
-    switch fact {
-    case .module(let node):
-      return try getReference(.symbol(.module(node)), call)
-    case .opDef(let node):
-      return try getReference(.symbol(.opDef(node)), call)
-    case .levelNode(let node):
-      return try exportExpression(node, call)
+  func exportFact(_ fact: FactNode, _ call: JavaFrame) throws -> XmlElement {
+    if case .module(let module) = fact {
+      return try getReference(.symbol(.module(module)), call)
     }
+    if case .opDef(let opDef) = fact {
+      return try getReference(.symbol(.opDef(opDef)), call)
+    }
+    return try exportExpression(fact.asSemanticNode, call)
   }
 
-  private mutating func exportExpression(_ node: XmlExportedNode, _ call: JavaFrame) throws
-    -> XmlElement
-  {
+  func exportExpression(_ node: SemanticNode, _ call: JavaFrame) throws -> XmlElement {
     if !isTlc174 { return try exportLevelNode(node) }
-    if case .opAppl(let app) = node, app.nullKind == .absent, call.isExpressionCall {
+    if case .opAppl(let application) = node,
+      application.nullKind == .absent,
+      call.nullType != nil
+    {
       throw getNullPointerException(call)
     }
-    let location = getXmlLocation(node) ?? .zero
-    if isTlc174 {
-      javaStack.append(call)
-      javaStack.append(
-        JavaFrame(at: xmlSemanticExport, failedFor: formatSanyLocation(.location(location))))
-      javaStack.append(JavaFrame(at: xmlLevelExport))
-    }
-    defer { if isTlc174 { javaStack.removeLast(3) } }
-    return try exportLevelNode(node)
+    return try withFrames(
+      [
+        call,
+        JavaFrame(
+          at: semanticExport,
+          failedFor: formatSanyLocation(
+            node.location.map { SanyMessageLocation.location($0) })),
+        JavaFrame(at: levelExport),
+      ],
+      { try exportLevelNode(node) })
   }
 
-  private mutating func exportExpression(_ node: ExprOrOpArgNode, _ call: JavaFrame) throws
-    -> XmlElement
-  {
-    try exportExpression(XmlExportedNode(node), call)
-  }
-
-  private mutating func exportExpression(_ node: ExprNode, _ call: JavaFrame) throws -> XmlElement {
-    try exportExpression(XmlExportedNode(node), call)
-  }
-
-  private mutating func exportExpression(_ node: LevelNode, _ call: JavaFrame) throws -> XmlElement {
-    try exportExpression(XmlExportedNode(node), call)
-  }
-
-  private mutating func exportExpression(_ node: ProofNode, _ call: JavaFrame) throws -> XmlElement {
-    try exportExpression(XmlExportedNode(node), call)
-  }
-
-  private mutating func exportExpression(_ node: ProofStepNode, _ call: JavaFrame) throws -> XmlElement {
+  func exportLevelNode(_ node: SemanticNode) throws -> XmlElement {
     switch node {
-    case .theorem(let theorem):
-      return try getReference(.theorem(theorem), call)
-    case .defStep(let node):
-      return try exportExpression(XmlExportedNode.defStep(node), call)
-    case .useOrHide(let node):
-      return try exportExpression(XmlExportedNode.useOrHide(node), call)
-    case .instance(let node):
-      return try exportExpression(XmlExportedNode.instance(node), call)
-    }
-  }
-
-  private mutating func exportExpression(_ node: ProofPartNode, _ call: JavaFrame) throws -> XmlElement {
-    try exportExpression(XmlExportedNode(node), call)
-  }
-
-  private mutating func exportLevelNode(_ exported: XmlExportedNode) throws -> XmlElement {
-    switch exported {
     case .opAppl(let node):
-      return withLevel(try exportApplication(node), exported)
+      return withLevel(
+        try exportApplication(node), node.location, node.fields)
     case .numeral(let node):
-      return withLevel(xmlElement("NumeralNode", [xmlText("IntValue", node.value)]), exported)
+      return withLevel(
+        createElement("NumeralNode", [createText("IntValue", node.value)]),
+        node.location, node.fields)
     case .string(let node):
       return withLevel(
-        xmlElement("StringNode", [xmlText("StringValue", node.value)]), exported)
+        createElement("StringNode", [createText("StringValue", node.value)]),
+        node.location, node.fields)
     case .decimal(let node):
       var children = [
-        xmlText("mantissa", node.mantissa), xmlText("exponent", node.exponent),
+        createText("mantissa", node.mantissa),
+        createText("exponent", node.exponent),
       ]
       if !isTlc174 {
-        children.append(xmlText("integralPart", node.integralPart))
-        children.append(xmlText("fractionalPart", node.fractionalPart))
+        children.append(createText("integralPart", node.integralPart))
+        children.append(createText("fractionalPart", node.fractionalPart))
       }
-      return withLevel(xmlElement("DecimalNode", children), exported)
+      return withLevel(createElement("DecimalNode", children), node.location, node.fields)
     case .letIn(let node):
-      let body = try exportExpression(node.body, xmlCall("letBody"))
-      var defs: [XmlElement] = []
-      for definition in node.opDefs {
-        defs.append(try getReference(toXmlContextNode(definition), xmlCall("letDefinition")))
-      }
+      let body = try exportExpression(node.body.asSemanticNode, JavaCalls.letBody)
       return withLevel(
-        xmlElement(
-          "LetInNode", [xmlElement("body", [body]), xmlElement("opDefs", defs)]), exported)
+        try createElement(
+          "LetInNode",
+          [
+            createElement("body", [body]),
+            createElement(
+              "opDefs",
+              try node.opDefs.map { definition in
+                try getReference(.symbol(definition.asSymbolNode), JavaCalls.letDefinition)
+              }),
+          ]),
+        node.location, node.fields)
     case .label(let node):
       return withLevel(
-        xmlElement(
+        try createElement(
           "LabelNode",
           [
-            xmlText("uniquename", node.name), xmlText("arity", node.params.count),
-            xmlElement("body", [try exportExpression(node.body, xmlCall("labelBody"))]),
-            xmlElement(
+            createText("uniquename", node.name),
+            createText("arity", node.params.count),
+            try createElement(
+              "body",
+              [
+                try exportExpression(node.body.asSemanticNode, JavaCalls.labelBody)
+              ]),
+            try createElement(
               "params",
-              try node.params.map { try getReference(.symbol(.formalParam($0)), xmlCall("labelParam")) }),
-          ]), exported)
+              node.params.map { param in
+                try getReference(.symbol(.formalParam(param)), JavaCalls.labelParam)
+              }),
+          ]),
+        node.location, node.fields)
     case .opArg(let node):
       return withLevel(
-        xmlElement(
+        try createElement(
           "OpArgNode",
-          [xmlElement("argument", [try getReference(.symbol(node.op), xmlCall("argument"))])]),
-        exported)
+          [
+            try createElement(
+              "argument",
+              [
+                try getReference(.symbol(node.op), JavaCalls.argument)
+              ])
+          ]),
+        node.location, node.fields)
     case .at(let node):
-      guard let object = node.except.operands.first.flatMap({ $0 }),
-        let components = node.component.operands.first.flatMap({ $0 })
+      guard let object = getItem(node.except.operands, 0) ?? nil,
+        let components = getItem(node.component.operands, 0) ?? nil
       else {
-        throw XmlExportError(message: "An @ refers to an incomplete EXCEPT")
+        throw TlaInvariantError("An @ refers to an incomplete EXCEPT")
       }
       return withLevel(
-        xmlElement(
+        try createElement(
           "AtNode",
           [
-            try exportExpression(object, xmlCall("exceptObject")),
-            try exportExpression(components, xmlCall("exceptComponents")),
-          ]), exported)
-    case .substIn(let node):
-      let calls = xmlSubstInCalls[node.isAPSubstIn]!
-      var substs: [XmlElement] = []
-      for subst in node.substs {
-        substs.append(try exportSubst(subst, calls.subst))
+            try exportExpression(object.asSemanticNode, JavaCalls.exceptObject),
+            try exportExpression(components.asSemanticNode, JavaCalls.exceptComponents),
+          ]),
+        node.location, node.fields)
+    case .substIn(let node), .apSubstIn(let node):
+      let calls = substInCalls[node.kind]!
+      let substs = try node.substs.map { subst in
+        try exportSubst(subst, calls.subst)
       }
-      let body = try exportExpression(node.body, calls.body)
-      var children = [
-        xmlElement("substs", substs),
-        xmlElement("body", [body]),
-        xmlElement("instFrom", [
-          try getReference(.symbol(.module(node.instantiatingModule)), calls.from)
-        ]),
-        xmlElement("instTo", [
-          try getReference(.symbol(.module(node.instantiatedModule)), calls.to)
-        ]),
-      ]
-      let tag = node.isAPSubstIn ? "APSubstInNode" : "SubstInNode"
-      return withLevel(xmlElement(tag, children), exported)
+      let body = try exportExpression(node.body.asSemanticNode, calls.body)
+      var children: [XmlElement] = []
+      children.append(createElement("substs", substs))
+      children.append(createElement("body", [body]))
+      children.append(
+        try createElement(
+          "instFrom",
+          [
+            try getReference(.symbol(.module(node.instantiatingModule)), calls.from)
+          ]))
+      children.append(
+        try createElement(
+          "instTo",
+          [
+            try getReference(.symbol(.module(node.instantiatedModule)), calls.to)
+          ]))
+      return withLevel(
+        createElement(node.kind == .substIn ? "SubstInNode" : "APSubstInNode", children),
+        node.location, node.fields)
     case .instance(let node):
-      var substs: [XmlElement] = []
-      for subst in node.substs {
-        substs.append(try exportSubst(subst, xmlCall("instanceSubst")))
+      let substs = try node.substs.map { subst in
+        try exportSubst(subst, JavaCalls.instanceSubst)
       }
-      var params: [XmlElement] = []
-      for param in node.params {
-        params.append(try getReference(.symbol(.formalParam(param)), xmlCall("instanceParam")))
+      let params = try node.params.map { param in
+        try getReference(.symbol(.formalParam(param)), JavaCalls.instanceParam)
       }
-      var children: [XmlElement] = [
+      var children = [
         getLocationElement(node.location),
-        xmlText("level", 0),
+        createText("level", 0),
       ]
-      if let name = node.name { children.append(xmlText("uniquename", name)) }
-      children.append(xmlText("module", node.module.name))
-      children.append(xmlElement("substs", substs))
-      children.append(xmlElement("params", params))
-      if node.isLocal && !isTlc174 { children.append(xmlElement("local")) }
-      return xmlElement("InstanceNode", children)
+      if let name = node.name { children.append(createText("uniquename", name)) }
+      children.append(createText("module", node.module.name))
+      children.append(createElement("substs", substs))
+      children.append(createElement("params", params))
+      if node.isLocal && !isTlc174 { children.append(createElement("local")) }
+      return createElement("InstanceNode", children)
     case .useOrHide(let node):
-      var facts: [XmlElement] = []
-      for fact in node.facts { facts.append(try exportFact(fact, xmlCall("useFact"))) }
-      var defs: [XmlElement] = []
-      for definition in node.defs {
-        defs.append(try getReference(getXmlContextNode(definition), xmlCall("useDefinition")))
+      let facts = try node.facts.map { fact in
+        try exportFact(fact, JavaCalls.useFact)
+      }
+      let defs: [XmlElement] = try node.defs.map { definition in
+        switch definition {
+        case .opDef(let opDef):
+          return try getReference(.symbol(.opDef(opDef)), JavaCalls.useDefinition)
+        case .thmOrAssumpDef(let def):
+          return try getReference(.symbol(.thmOrAssumpDef(def)), JavaCalls.useDefinition)
+        case .module(let module):
+          return try getReference(.symbol(.module(module)), JavaCalls.useDefinition)
+        }
       }
       var children = [
-        xmlElement("facts", facts), xmlElement("defs", defs),
+        createElement("facts", facts),
+        createElement("defs", defs),
       ]
-      if node.isOnly { children.append(xmlElement("only")) }
-      if node.isHide { children.append(xmlElement("hide")) }
-      return withLevel(xmlElement("UseOrHideNode", children), exported)
+      if node.isOnly { children.append(createElement("only")) }
+      if node.isHide { children.append(createElement("hide")) }
+      return withLevel(createElement("UseOrHideNode", children), node.location, node.fields)
     case .newSymb(let node):
-      var children: [XmlElement] = [
-        try getReference(.symbol(.opDecl(node.declaration)), xmlCall("newDeclaration"))
-      ]
-      if let set = node.set, !(isTlc174 && xmlIsAbsent(XmlExportedNode(set))) {
-        children.append(try exportExpression(set, xmlCall("newSet")))
-      }
-      return withLevel(xmlElement("NewSymbNode", children), exported)
-    case .assumeProve(let node):
-      var assumptions: [XmlElement] = []
-      for assumption in node.assumptions {
-        assumptions.append(try exportExpression(assumption, xmlCall("assumption")))
-      }
       var children = [
-        xmlElement("assumes", assumptions),
-        xmlElement("prove", [try exportExpression(node.goal, xmlCall("goal"))]),
+        try getReference(.symbol(.opDecl(node.declaration)), JavaCalls.newDeclaration)
       ]
-      if node.isSuffices { children.append(xmlElement("suffices")) }
-      if node.isBoxed { children.append(xmlElement("boxed")) }
-      return withLevel(xmlElement("AssumeProveNode", children), exported)
+      if let set = node.set, !(isTlc174 && isAbsent(set.asLevelOrSymbolNode)) {
+        children.append(try exportExpression(set.asSemanticNode, JavaCalls.newSet))
+      }
+      return withLevel(createElement("NewSymbNode", children), node.location, node.fields)
+    case .assumeProve(let node):
+      var children = [
+        try createElement(
+          "assumes",
+          try node.assumptions.map { assumption in
+            try exportExpression(assumption.asSemanticNode, JavaCalls.assumption)
+          }),
+        try createElement(
+          "prove",
+          [
+            try exportExpression(node.goal.asSemanticNode, JavaCalls.goal)
+          ]),
+      ]
+      if node.isSuffices { children.append(createElement("suffices")) }
+      if node.isBoxed { children.append(createElement("boxed")) }
+      return withLevel(createElement("AssumeProveNode", children), node.location, node.fields)
     case .leafProof(let node):
       let isObvious = node.facts.isEmpty && node.defs.isEmpty
       let element: XmlElement
       if node.isOmitted {
-        element = xmlElement("omitted")
+        element = createElement("omitted")
       } else if isObvious {
-        element = xmlElement("obvious")
+        element = createElement("obvious")
       } else {
-        var facts: [XmlElement] = []
-        for fact in node.facts { facts.append(try exportFact(fact, xmlCall("byFact"))) }
-        var defs: [XmlElement] = []
-        for definition in node.defs {
-          defs.append(try getReference(getXmlContextNode(definition), xmlCall("byDefinition")))
+        let facts = try node.facts.map { fact in
+          try exportFact(fact, JavaCalls.byFact)
         }
-        var children = [xmlElement("facts", facts), xmlElement("defs", defs)]
-        if node.isOnly { children.append(xmlElement("only")) }
-        element = xmlElement("by", children)
+        let defs: [XmlElement] = try node.defs.map { definition in
+          switch definition {
+          case .opDef(let opDef):
+            return try getReference(.symbol(.opDef(opDef)), JavaCalls.byDefinition)
+          case .thmOrAssumpDef(let def):
+            return try getReference(.symbol(.thmOrAssumpDef(def)), JavaCalls.byDefinition)
+          case .module(let module):
+            return try getReference(.symbol(.module(module)), JavaCalls.byDefinition)
+          }
+        }
+        var children = [
+          createElement("facts", facts),
+          createElement("defs", defs),
+        ]
+        if node.isOnly { children.append(createElement("only")) }
+        element = createElement("by", children)
       }
-      return withLevel(element, exported)
+      return withLevel(element, node.location, node.fields)
     case .nonLeafProof(let node):
       var children: [XmlElement] = []
-      if !isTlc174 { children.append(xmlText("proofLevel", node.proofLevel)) }
+      if !isTlc174 { children.append(createText("proofLevel", node.proofLevel)) }
       for step in node.steps {
-        switch step {
-        case .theorem(let theorem):
-          children.append(try getReference(.theorem(theorem), xmlCall("step")))
-        default:
-          children.append(try exportExpression(step, xmlCall("step")))
+        if case .theorem(let theorem) = step {
+          children.append(try getReference(.theorem(theorem), JavaCalls.step))
+        } else {
+          children.append(try exportExpression(step.asSemanticNode, JavaCalls.step))
         }
       }
-      return withLevel(xmlElement("steps", children), exported)
+      return withLevel(createElement("steps", children), node.location, node.fields)
     case .defStep(let node):
-      var children: [XmlElement] = []
-      for definition in node.defs {
-        children.append(try getReference(.symbol(.opDef(definition)), xmlCall("defStep")))
-      }
-      return withLevel(xmlElement("DefStepNode", children), exported)
+      return withLevel(
+        try createElement(
+          "DefStepNode",
+          try node.defs.map { definition in
+            try getReference(.symbol(.opDef(definition)), JavaCalls.defStep)
+          }),
+        node.location, node.fields)
+    case .formalParam, .opDecl, .opDef, .thmOrAssumpDef, .module, .assume, .theorem:
+      throw TlaInvariantError("Unexpected node in level export")
     }
-  }
-
-  mutating func exportSpecificationDocument() throws -> XmlElement {
-    var moduleReferences: [XmlElement] = []
-    for module in options.isRestricted ? [root] : modules {
-      moduleReferences.append(try getReference(.symbol(.module(module)), xmlCall("main")))
-    }
-    let capacity = getHashMapCapacity(entries.count)
-    let orderedEntries = entryOrder.enumerated().sorted { left, right in
-      let leftBucket = getHashMapBucket(Int32(left.element), capacity)
-      let rightBucket = getHashMapBucket(Int32(right.element), capacity)
-      if leftBucket != rightBucket { return leftBucket < rightBucket }
-      return left.offset < right.offset
-    }
-    let context = xmlElement(
-      "context",
-      orderedEntries.map { _, id in
-        xmlElement("entry", [xmlText("UID", id), entries[id]!])
-      })
-    return xmlElement(
-      "modules",
-      [xmlText("RootModule", root.name), context] + moduleReferences)
   }
 }
 
-private func getXmlContextNode(_ node: ProofDefNode) -> XmlContextNode {
-  switch node {
-  case .opDef(let node): return .symbol(.opDef(node))
-  case .thmOrAssumpDef(let node): return .symbol(.thmOrAssumpDef(node))
-  case .module(let node): return .symbol(.module(node))
+func exportSpecification(
+  _ modules: [ModuleNode], _ root: ModuleNode, _ options: XmlExportOptions
+) throws -> XmlElement {
+  let export = SpecificationExport(modules, root, options)
+  let moduleReferences = try (options.isRestricted ? [root] : modules).map { module in
+    try export.getReference(.symbol(.module(module)), JavaCalls.main)
   }
-}
-
-private func toXmlContextNode(_ definition: AnyDefNode) -> XmlContextNode {
-  switch definition {
-  case .opDef(let node): return .symbol(.opDef(node))
-  case .thmOrAssumpDef(let node): return .symbol(.thmOrAssumpDef(node))
+  let capacity = getHashMapCapacity(export.entries.size)
+  let entries = try ArraySort.sort(export.entries.entries) { left, right in
+    getHashMapBucket(Int32(left.key), capacity) - getHashMapBucket(Int32(right.key), capacity)
   }
+  let context = createElement(
+    "context",
+    entries.map { pair in
+      createElement("entry", [createText("UID", pair.key), pair.value])
+    })
+  return createElement(
+    "modules",
+    [
+      createText("RootModule", root.name),
+      context,
+    ] + moduleReferences)
 }
 
 func exportSanyXml(
-  _ specification: SanySpecification,
-  options: XmlExportOptions = XmlExportOptions()
+  _ specification: SanySpecification, _ options: XmlExportOptions = XmlExportOptions()
 ) throws -> String {
-  var exporter = XmlExporter(
-    modules: specification.modules, root: specification.root, options: options)
-  let document = try exporter.exportSpecificationDocument()
-  if let unrepresentable = findUnrepresentableXmlCharacter(document) {
-    let codePoint = String(unrepresentable.character.value, radix: 16, uppercase: true)
-    let padded = String(repeating: "0", count: max(0, 4 - codePoint.count)) + codePoint
-    throw XmlExportError(
-      message:
-        "The spec contains the character U+\(padded) in the \(unrepresentable.tag) element. XML 1.0 cannot represent that character in character data, not even as a numeric character reference, so the spec cannot be exported until the character is removed from it.",
-      exitCode: xmlExportUnrepresentableCharacter)
+  let document = try exportSpecification(specification.modules, specification.root, options)
+  let unrepresentable = findUnrepresentable(document)
+  if let unrepresentable {
+    let codePoint = unrepresentable.character.unicodeScalars.first?.value ?? 0
+    let hex = String(codePoint, radix: 16, uppercase: true)
+    let codePointText = String(repeating: "0", count: max(0, 4 - hex.count)) + hex
+    throw setExitCode(
+      TlaUnsupportedError(
+        "The spec contains the character U+\(codePointText) in the \(unrepresentable.tag) element. XML 1.0 cannot represent that character in character data, not even as a numeric character reference, so the spec cannot be exported until the character is removed from it."
+      ),
+      XmlExportExitCode.unrepresentableCharacter)
   }
   var lines = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>"]
-  printXmlElement(document, depth: 0, indentAmount: options.isTerse ? 0 : 2, lines: &lines)
+  printElement(document, 0, options.isTerse ? 0 : 2, &lines)
   return options.isTerse ? lines.joined() : lines.joined(separator: "\n") + "\n"
 }

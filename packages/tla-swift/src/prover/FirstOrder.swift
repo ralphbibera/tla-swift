@@ -1,14 +1,35 @@
-import Foundation
+/// tla-ts src/prover/first-order.ts
 
-private let characterNames: [String: String] = [
-  "!": "excl_", "#": "hash_", "$": "doll_", "%": "perc_", "&": "ampe_", "'": "quot_",
-  "(": "lpar_", ")": "rpar_", "*": "star_", "+": "plus_", "-": "dash_", ".": "peri_",
-  "/": "slas_", ":": "colo_", "<": "less_", "=": "equa_", ">": "more_", "?": "ques_",
-  "@": "atsi_", "[": "lbrk_", "\\": "bksl_", "]": "rbrk_", "^": "care_", "_": "unde_",
-  "|": "vert_", "~": "tild_",
+private let characterNames: [UInt32: String] = [
+  0x21: "excl_",  // !
+  0x23: "hash_",  // #
+  0x24: "doll_",  // $
+  0x25: "perc_",  // %
+  0x26: "ampe_",  // &
+  0x27: "quot_",  // '
+  0x28: "lpar_",  // (
+  0x29: "rpar_",  // )
+  0x2a: "star_",  // *
+  0x2b: "plus_",  // +
+  0x2d: "dash_",  // -
+  0x2e: "peri_",  // .
+  0x2f: "slas_",  // /
+  0x3a: "colo_",  // :
+  0x3c: "less_",  // <
+  0x3d: "equa_",  // =
+  0x3e: "more_",  // >
+  0x3f: "ques_",  // ?
+  0x40: "atsi_",  // @
+  0x5b: "lbrk_",  // [
+  0x5c: "bksl_",  // \
+  0x5d: "rbrk_",  // ]
+  0x5e: "care_",  // ^
+  0x5f: "unde_",  // _
+  0x7c: "vert_",  // |
+  0x7e: "tild_",  // ~
 ]
 
-private let forbidden: Set<String> = Set(
+private let forbiddenIdentifiers: Set<String> = Set(
   [
     "All Append Bijections Case CaseArm CaseOther Char Choice EnumFuncSet Ex Fcn FuncSet INTER Id",
     "Image Injections Injective InjectiveOn Int Inverse Len Let Monotonic Nat Nibble Not PeanoAxioms",
@@ -54,40 +75,46 @@ private let forbidden: Set<String> = Set(
   .map(String.init)
 )
 
-private func isLetter(_ character: Character) -> Bool {
-  character >= "A" && character <= "Z" || character >= "a" && character <= "z"
+private func isAsciiLetter(_ scalar: UnicodeScalar) -> Bool {
+  (scalar.value >= 0x41 && scalar.value <= 0x5a) || (scalar.value >= 0x61 && scalar.value <= 0x7a)
 }
 
-private func isLetterOrDigit(_ character: Character) -> Bool {
-  isLetter(character) || character >= "0" && character <= "9"
+private func isAsciiAlnum(_ scalar: UnicodeScalar) -> Bool {
+  isAsciiLetter(scalar) || (scalar.value >= 0x30 && scalar.value <= 0x39)
 }
 
-private func getCharacterName(_ character: Character) throws -> String? {
-  if isLetterOrDigit(character) { return nil }
-  guard let name = characterNames[String(character)] else { throw TlapmBugError() }
+private func getCharacterName(_ scalar: UnicodeScalar) throws -> String? {
+  if isAsciiAlnum(scalar) { return nil }
+  guard let name = characterNames[scalar.value] else { throw TlapmBugError() }
   return name
 }
 
 func pickle(_ name: String) throws -> String {
-  let characters = Array(name)
-  var encoded: [String] = []
-  var allPlainCharacters = true
-  for character in characters {
-    let replacement = try getCharacterName(character)
-    if let replacement {
-      allPlainCharacters = false
-      encoded.append(replacement)
-    } else {
-      encoded.append(String(character))
+  let scalars = Array(name.unicodeScalars)
+  let hasOuterLetters =
+    scalars.first.map(isAsciiLetter) == true && scalars.last.map(isAsciiLetter) == true
+  var isPlain = hasOuterLetters
+  if isPlain {
+    for scalar in scalars {
+      if (try getCharacterName(scalar)) != nil {
+        isPlain = false
+        break
+      }
     }
   }
-  let first = characters.first.map(isLetter) ?? false
-  let last = characters.last.map(isLetter) ?? false
-  if first && last && allPlainCharacters && !forbidden.contains(name) { return name }
-  return "a_" + encoded.joined() + "a"
+  if isPlain && !forbiddenIdentifiers.contains(name) { return name }
+  var out = "a_"
+  for scalar in scalars {
+    if let mapped = try getCharacterName(scalar) {
+      out += mapped
+    } else {
+      out.unicodeScalars.append(scalar)
+    }
+  }
+  return out + "a"
 }
 
-private let temporalOperators: [ObligationBuiltin: (String, Int)] = [
+private let temporalOperators: [ProofBuiltin: (symbol: String, arity: Int)] = [
   .leadsto: ("Leadsto", 2),
   .enabled: ("ENABLED", 1),
   .cdot: ("\\cdot", 2),
@@ -97,70 +124,80 @@ private let temporalOperators: [ObligationBuiltin: (String, Int)] = [
   .diamond: ("<>", 1),
 ]
 
-func getUnprintableError(_ builtin: ObligationBuiltin, _ arity: Int, _ whereMessage: String) -> Error {
+func getUnprintableError(_ builtin: ProofBuiltin, _ arity: Int, _ whereText: String) -> TlaError {
   let isFrontend = builtin == .prime || builtin == .strongPrime || builtin == .unchanged
   if isFrontend && arity == 1 { return TlapmBugError() }
-  if let temporal = temporalOperators[builtin], temporal.1 == arity {
-    return TlaProverError("Unsupported operator `\(temporal.0)`.\n")
+  if let temporal = temporalOperators[builtin], temporal.arity == arity {
+    return TlaProverError("Unsupported operator `\(temporal.symbol)`.\n")
   }
-  return TlaProverError(whereMessage)
+  return TlaProverError(whereText)
 }
 
-struct SplitQuantifier {
-  let first: ObligationBound
-  let inner: Expr
-}
-
-func splitFirstBound(
-  _ quantifier: String, _ bounds: [ObligationBound], _ body: Expr
-) throws -> SplitQuantifier {
-  let first = bounds[0]
-  var rest = Array(bounds.dropFirst())
-  if let second = rest.first, case .ditto = second.domain {
-    var replacement = second
-    replacement.domain = first.domain
-    rest[0] = replacement
+func splitFirstBound(_ quantifier: ProofQuantifier, _ bounds: [ProofBound], _ body: Expr) throws
+  -> (first: ProofBound, inner: Expr)
+{
+  guard let first = bounds.first else { throw TlapmBugError() }
+  var undittoed = Array(bounds.dropFirst())
+  if !undittoed.isEmpty, case .ditto = undittoed[0].domain {
+    undittoed[0].domain = first.domain
   }
-  if rest.isEmpty { return SplitQuantifier(first: first, inner: body) }
-  let quantifierValue: ObligationQuantifier = quantifier == "Exists" ? .exists : .forall
-  let innerBounds = try rest.map { other -> ObligationBound in
-    if case .domain(let expression) = other.domain {
-      var shifted = other
-      shifted.domain = .domain(try shiftExpr(1, expression))
-      return shifted
-    }
-    return other
+  if undittoed.isEmpty { return (first: first, inner: body) }
+  let shiftedBounds = try undittoed.map { other -> ProofBound in
+    guard case .domain(let expression) = other.domain else { return other }
+    var updated = other
+    updated.domain = .domain(try shiftExpr(1, expression))
+    return updated
   }
-  let inner = Expr(
-    .quant(quantifierValue, innerBounds, body), location: body.location, isAtomic: false)
-  return SplitQuantifier(first: first, inner: inner)
+  return (
+    first: first,
+    inner: Expr(
+      .quant(quantifier, bounds: shiftedBounds, body: body), ExprProps(location: body.location))
+  )
 }
 
-enum PrintFactResult<Printed> {
-  case printed(Printed)
-  case unsupported(TlaUnsupportedError)
-}
-
-func printFact<Printed>(
-  _ context: ObligationContext, _ print: () throws -> Printed
-) throws -> PrintFactResult<Printed> {
+func printFact<Printed>(_ context: ObligationContext, _ print: () throws -> Printed) throws
+  -> Result<Printed, TlaUnsupportedError>
+{
   let depth = context.stack.count
   do {
-    return .printed(try print())
+    return .success(try print())
   } catch let error as TlaUnsupportedError {
     popNames(context, context.stack.count - depth)
-    return .unsupported(error)
+    return .failure(error)
   }
 }
 
 private let maxSuccessors = 1_000_000
 
 func getSuccessorCount(_ integer: String) throws -> Int {
-  let digits = integer.drop(while: { !($0 >= "0" && $0 <= "9") && $0 != "-" })
-  let prefix = digits.prefix(while: { $0 >= "0" && $0 <= "9" || $0 == "-" })
-  let parsed = Int(prefix) ?? 0
-  if parsed > maxSuccessors {
-    throw TlaUnsupportedError("the numeral \(integer)")
+  let units = Array(integer.utf8)
+  var index = 0
+  while index < units.count && (units[index] == 0x20 || (0x09...0x0d).contains(units[index])) {
+    index += 1
   }
-  return parsed
+  var isNegative = false
+  if index < units.count {
+    if units[index] == 0x2d {
+      isNegative = true
+      index += 1
+    } else if units[index] == 0x2b {
+      index += 1
+    }
+  }
+  var value = 0
+  var hasDigits = false
+  while index < units.count && units[index] >= 0x30 && units[index] <= 0x39 {
+    hasDigits = true
+    let digit = Int(units[index] - 0x30)
+    if !isNegative && value > (maxSuccessors - digit) / 10 {
+      // Deviation from tlapm: its chain of successors for a numeral past a million runs out of memory.
+      throw TlaUnsupportedError("the numeral \(integer)")
+    }
+    if value <= maxSuccessors {
+      value = value * 10 + digit
+    }
+    index += 1
+  }
+  if !hasDigits { return 0 }
+  return isNegative ? -value : value
 }

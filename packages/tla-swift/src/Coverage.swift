@@ -1,823 +1,1456 @@
+/// tla-ts src/coverage.ts, lines 97-1285, 2154-2414
 import Foundation
 
-/// TLC's module coverage counter tree and report formatting.
-///
-/// The tree mirrors `tlc2.tool.coverage.CostModel` and tla-ts's coverage model:
-/// relation roots are created before evaluation, expression nodes are attached by
-/// source location, and each node keeps TLC's two counters (primary and cost).
-/// Reporting follows tla-ts `getCoverageReport`/`getExpressions`, including its
-/// collapsing rules for zero-count nodes and unchanged expressions.
+enum CoverageKind: String {
+  case `init`, next, invariant, constraint, implied
+}
 
-public enum CoverageKind: String, CaseIterable, Equatable, Sendable {
-  case initial = "init"
-  case next
-  case invariant
-  case constraint
-  case implied
+struct CoverageRelation {
+  let kind: CoverageKind
+  let label: String
+  let expression: Expression
+  let scope: Scope?
+  let node: Int
+}
 
-  static let reportOrder: [CoverageKind] = [
-    .initial, .next, .invariant, .constraint, .implied,
-  ]
+final class Coverage: ChargeTable {
+  var current = -1
+  var expressions: [Expression?] = []
+  var ranges: [SourceRange?] = []
+  var firstChild: [Int] = []
+  var lastChild: [Int] = []
+  var nextSibling: [Int] = []
+  var prefixes: [Int] = []
+  var isPart: [Bool] = []
+  var isPrimed: [Bool] = []
+  var isUnchanged: [Bool] = []
+  var twins: [Int] = []
+  var appliedBodies: [[AppliedBody]?] = []
+  let children = ChildTable()
+  var roots: [Int] = []
+  var primary: [Int] = []
+  let sites = WeakMap<Expression, CoverageSite>()
+  var siteCount = 0
+  var registers: [UInt8] = []
+  var relations: [CoverageRelation] = []
+  let substitutionNodes = OrderedMap<Int, OrderedMap<ObjectIdentifier, Int>>()
+  var frames: [CoverageFrame] = []
+  var hiddenFrames: [CoverageFrame] = []
+  var nextState: NextStateMode = .given
+}
 
-  var messageCode: Int {
-    switch self {
-    case .initial: return Code.coverageInit
-    case .next: return Code.coverageNext
-    case .invariant, .implied: return Code.coverageProperty
-    case .constraint: return Code.coverageConstraint
-    }
+final class CoverageSite {
+  let id: Int
+  var isCovered = false
+  var outer = -1
+  var node = -1
+
+  init(id: Int) {
+    self.id = id
+  }
+}
+
+final class ChildTable {
+  var count = 0
+  var slots = [Int32](repeating: 0, count: initialChildSlots)
+}
+
+final class AppliedBody {
+  let after: Int
+  var node: Int
+
+  init(after: Int, node: Int) {
+    self.after = after
+    self.node = node
+  }
+}
+
+final class CoverageFrame {
+  let frame: Expression
+  let root: Int
+  let isCached: Bool
+  var counted: [Substitution] = []
+  var countedWithoutNext: [Substitution] = []
+
+  init(frame: Expression, root: Int, isCached: Bool) {
+    self.frame = frame
+    self.root = root
+    self.isCached = isCached
+  }
+}
+
+enum NextStateMode: String {
+  case given, empty
+}
+
+struct CoverageReport {
+  let variables: [CoverageVariable]
+  let relations: [CoverageRelationReport]
+}
+
+struct CoverageOutput {
+  enum Kind: String {
+    case coverage
   }
 
-  var isProperty: Bool {
-    self == .invariant || self == .implied
-  }
+  let kind: Kind
+  let coverage: CoverageReport
 }
 
-public enum CoverageVersion: Equatable, Sendable {
-  case current
-  case v174
+struct CoverageVariable {
+  let label: String
+  let distinct: Double
 }
 
-public struct CoverageExpression: Equatable, Sendable {
-  public let location: String
-  public let depth: Int
-  public let count: Int
-  public let cost: Int
+struct CoverageRelationReport {
+  let kind: CoverageKind
+  let label: String
+  let distinct: Int
+  let generated: Int
+  let expressions: [CoverageExpression]
 }
 
-public struct CoverageVariable: Equatable, Sendable {
-  public let label: String
-  public let distinct: Int
+struct CoverageExpression {
+  let location: String
+  let depth: Int
+  let count: Int
+  let cost: Int
 }
 
-public struct CoverageRelationReport: Equatable, Sendable {
-  public let kind: CoverageKind
-  public let label: String
-  public let distinct: Int
-  public let generated: Int
-  public let expressions: [CoverageExpression]
-}
-
-public struct CoverageReport: Equatable, Sendable {
-  public let variables: [CoverageVariable]
-  public let relations: [CoverageRelationReport]
-}
-
-struct CoverageMessage: Equatable, Sendable {
-  let code: Int
-  let text: String
-}
-
-/// Formats a `CoverageReport` using the same message codes and text as TLC.
-///
-/// `timestamp`, `version` and `elapsedMilliseconds` are inputs so report output
-/// is deterministic in tests; production callers pass `Reporter.timestamp` and
-/// the elapsed check time.
-struct CoverageOutputFormatter: Sendable {
-  var timestamp: String
-  var version: CoverageVersion
-  var elapsedMilliseconds: Int?
-
-  static let overheadThresholdMilliseconds = 5 * 60_000
+private final class Local {
+  let name: String
+  let definition: Definition?
+  weak var scope: Local?
+  let operatorBody: Expression?
+  let parent: Local?
 
   init(
-    timestamp: String,
-    version: CoverageVersion = .current,
-    elapsedMilliseconds: Int? = nil
+    name: String, definition: Definition?, scope: Local?, operatorBody: Expression?, parent: Local?
   ) {
-    self.timestamp = timestamp
-    self.version = version
-    self.elapsedMilliseconds = elapsedMilliseconds
-  }
-
-  func messages(for report: CoverageReport) -> [CoverageMessage] {
-    var result: [CoverageMessage] = []
-    let isLegacy = version == .v174
-    let heading = "The coverage statistics at \(timestamp)"
-    result.append(
-      CoverageMessage(
-        code: Code.coverageStart,
-        text: isLegacy
-          ? heading
-          : "\(heading) (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics)."
-      ))
-    if !isLegacy {
-      for variable in report.variables {
-        result.append(
-          CoverageMessage(
-            code: Code.coverageVar, text: "<\(variable.label)>: \(variable.distinct)"))
-      }
-    }
-    for relation in report.relations {
-      if isLegacy && (relation.kind == .constraint || relation.kind == .implied) { continue }
-      let label =
-        relation.kind.isProperty
-        ? "<\(relation.label)>"
-        : "<\(relation.label)>: \(relation.distinct):\(relation.generated)"
-      result.append(CoverageMessage(code: relation.kind.messageCode, text: label))
-      for expression in relation.expressions {
-        let pipes = String(repeating: "|", count: expression.depth)
-        let location = "\(pipes)\(expression.location)"
-        if expression.cost > 0 {
-          result.append(
-            CoverageMessage(
-              code: Code.coverageValueCost,
-              text: "  \(location): \(expression.count):\(expression.cost)"))
-        } else {
-          result.append(
-            CoverageMessage(
-              code: Code.coverageValue, text: "  \(location): \(expression.count)"))
-        }
-      }
-    }
-    let elapsed = elapsedMilliseconds ?? 0
-    if elapsed > Self.overheadThresholdMilliseconds {
-      result.append(
-        CoverageMessage(
-          code: Code.coverageEndOverhead,
-          text:
-            "End of statistics (please note that for performance reasons large models\nare best checked with coverage and cost statistics disabled)."
-        ))
-    } else {
-      result.append(CoverageMessage(code: Code.coverageEnd, text: "End of statistics."))
-    }
-    return result
-  }
-
-  func render(_ report: CoverageReport) -> String {
-    messages(for: report).map(\.text).joined(separator: "\n") + "\n"
-  }
-
-  /// Sends each message through `Reporter`, preserving TLC message codes and
-  /// tool-mode envelopes without changing the shared reporter.
-  func write(_ report: CoverageReport, to reporter: Reporter) {
-    for message in messages(for: report) {
-      reporter.line(reporter.wrap(message.code, .none, message.text))
-    }
+    self.name = name
+    self.definition = definition
+    self.scope = scope
+    self.operatorBody = operatorBody
+    self.parent = parent
   }
 }
 
-/// Counts the distinct values each variable takes in newly discovered states,
-/// using the HyperLogLog registers TLC's coverage report reads.
-final class CoverageVariables {
-  private static let registerBits = 10
-  private static let registerCount = 1 << registerBits
-  let labels: [String]
-  private var registers: [[UInt8]]
-
-  init(labels: [String]) {
-    self.labels = labels
-    registers = Array(repeating: Array(repeating: 0, count: Self.registerCount), count: labels.count)
-  }
-
-  func record(_ state: State, parent: State?, variables: [Symbol]) {
-    for (index, variable) in variables.enumerated() {
-      guard let value = state[variable] else { continue }
-      if let parent, let previous = parent[variable], (try? previous.isEqual(to: value)) == true { continue }
-      guard index < registers.count else { continue }
-      var fingerprint = Fingerprint()
-      if (try? fingerprint.add(value)) == nil { continue }
-      let hash = fingerprint.value
-      let register = Int(hash >> UInt64(64 - Self.registerBits))
-      let rest = (hash << UInt64(Self.registerBits)) | UInt64(1 << 9)
-      let zeros = UInt8(rest.leadingZeroBitCount + 1)
-      if zeros > registers[index][register] { registers[index][register] = zeros }
-    }
-  }
-
-  func distinct(for index: Int) -> Int {
-    guard index < registers.count else { return 0 }
-    let registers = registers[index]
-    let count = Double(Self.registerCount)
-    let alpha = 0.7213 / (1 + 1.079 / count)
-    var sum = 0.0
-    var zeros = 0
-    for register in registers {
-      sum += pow(2.0, -Double(register))
-      if register == 0 { zeros += 1 }
-    }
-    let estimate = alpha * count * count / sum
-    if estimate <= 2.5 * count {
-      if zeros == 0 { return Int(estimate) }
-      return Int(count * log(count / Double(zeros)))
-    }
-    if estimate > Double(UInt64.max) / 30 { return Int(estimate) }
-    return Int(estimate)
-  }
+private struct CoverageResolved {
+  let definition: Definition
+  let scope: Local?
 }
 
-/// The parse tree of a `CoverageCounterTree` node.
-struct CoverageNode {
-  var expression: Expression?
-  var location: Location?
-  var parent: Int?
-  var children: [Int] = []
-  var isUnchanged = false
-  var isPrimed = false
-  var primary = 0
-  var secondary = 0
+nonisolated(unsafe) let letDefinitions = WeakMap<Scope, Definition>()
+
+func getLetDefinition(_ name: String?, _ scope: Scope?) -> Definition? {
+  var node = scope
+  while let current = node {
+    if current.name == name { return letDefinitions.get(current) }
+    node = current.parent
+  }
+  return nil
 }
 
-final class CoverageCounterTree {
-  struct Relation {
-    let kind: CoverageKind
-    let label: String
-    let expression: Expression
-    let predicateLocation: Location?
-    let node: Int
-  }
+nonisolated(unsafe) private let standardModules = OrderedSet([
+  "FiniteSets",
+  "Sequences",
+  "Bags",
+  "Naturals",
+  "Integers",
+  "Reals",
+  "RealTime",
+  "Randomization",
+  "TLC",
+])
 
-  private struct Pair: Equatable {
-    var primary: Int
-    var secondary: Int
-  }
+private let registerBits = 10
+private let registers = 1 << registerBits
 
-  private(set) var nodes: [CoverageNode] = []
-  private(set) var relations: [Relation] = []
-  private var siteNodes: [ObjectIdentifier: Int] = [:]
-  private var relationByExpression: [ObjectIdentifier: Int] = [:]
-
-  var countsCost = true
-  var nodeCount: Int { nodes.count }
-  var relationCount: Int { relations.count }
-
-  // MARK: - Tree construction
-
-  @discardableResult
-  func addRelation(
-    kind: CoverageKind,
-    label: String,
-    expression: Expression,
-    predicateLocation: Location? = nil
-  ) -> Int {
-    let identity = ObjectIdentifier(expression)
-    if kind == .next, let existing = relationByExpression[identity] {
-      let relation = relations.first { $0.node == existing && $0.kind == kind }
-      if relation != nil { return existing }
-    }
-    let node = appendNode(expression: nil, location: expression.location, parent: nil)
-    relations.append(
-      Relation(
-        kind: kind, label: label, expression: expression,
-        predicateLocation: predicateLocation, node: node))
-    relationByExpression[identity] = node
-    return node
-  }
-
-  func relationNode(kind: CoverageKind, expression: Expression) -> Int? {
-    relations.first { $0.kind == kind && $0.expression === expression }?.node
-  }
-
-  func relationNode(for definition: OperatorDefinition, kind: CoverageKind) -> Int? {
-    relations.first { $0.kind == kind && $0.expression === definition.body }?.node
-  }
-
-  func relationNode(for action: Action, kind: CoverageKind) -> Int? {
-    relations.first { $0.kind == kind && $0.expression === action.expression }?.node
-  }
-
-  @discardableResult
-  private func appendNode(
-    expression: Expression?, location: Location?, parent: Int?
-  ) -> Int {
-    let node = nodes.count
-    nodes.append(CoverageNode(expression: expression, location: location, parent: parent))
-    if let parent, nodes.indices.contains(parent) {
-      nodes[parent].children.append(node)
-    }
-    if let expression {
-      let identity = ObjectIdentifier(expression)
-      if siteNodes[identity] == nil { siteNodes[identity] = node }
-    }
-    return node
-  }
-
-  /// Adds a node for `expression` under `parent`, or returns an existing child
-  /// registered for the same expression.
-  @discardableResult
-  func addChild(_ expression: Expression, under parent: Int) -> Int {
-    guard nodes.indices.contains(parent) else {
-      return appendNode(expression: expression, location: expression.location, parent: nil)
-    }
-    if let existing = nodes[parent].children.first(where: { $0 >= 0 && nodes[$0].expression === expression }) {
-      return existing
-    }
-    return appendNode(expression: expression, location: expression.location, parent: parent)
-  }
-
-  func node(for expression: Expression) -> Int? {
-    siteNodes[ObjectIdentifier(expression)]
-  }
-
-  func add(primary: Int = 0, secondary: Int = 0, to node: Int) {
-    guard nodes.indices.contains(node) else { return }
-    nodes[node].primary += primary
-    nodes[node].secondary += secondary
-  }
-
-  func count(_ expression: Expression, secondary: Int = 0) {
-    guard let node = node(for: expression) else { return }
-    nodes[node].primary += 1
-    nodes[node].secondary += secondary
-  }
-
-  func charge(_ expression: Expression, secondary: Int) {
-    guard countsCost else { return }
-    guard let node = node(for: expression) else { return }
-    nodes[node].secondary += secondary
-  }
-
-  func setUnchanged(_ node: Int, _ value: Bool = true) {
-    guard nodes.indices.contains(node) else { return }
-    nodes[node].isUnchanged = value
-  }
-
-  func setPrimed(_ node: Int, _ value: Bool = true) {
-    guard nodes.indices.contains(node) else { return }
-    nodes[node].isPrimed = value
-  }
-
-  // MARK: - Expression subtree walk
-
-  func buildSubtree(for root: Expression, under parent: Int, expanding: Set<ObjectIdentifier> = []) {
-    walk(root, under: parent, expanding: expanding)
-  }
-
-  private func isLiteral(_ expression: Expression) -> Bool {
-    switch expression.operation {
-    case .numeral, .decimal, .string, .operatorArgument, .at, .prime:
-      return true
-    default:
-      return false
-    }
-  }
-
-  private func containsPrime(_ expression: Expression) -> Bool {
-    if expression.operation == .prime { return true }
-    if expression.operation == .apply, let symbol = expression.symbol,
-      let definition = symbol.definition, definition.builtin == nil
-    {
-      return false
-    }
-    return expression.arguments.contains(where: containsPrime)
-      || expression.bounds.contains { $0.domain.map(containsPrime) ?? false }
-  }
-
-  private func walk(
-    _ expression: Expression, under parent: Int, expanding: Set<ObjectIdentifier>
-  ) {
-    if isLiteral(expression) { return }
-    switch expression.operation {
-    case .label:
-      walk(expression.arguments[0], under: parent, expanding: expanding)
-      return
-    case .boundedExists, .boundedForall, .boundedChoose:
-      walk(expression.arguments[0], under: parent, expanding: expanding)
-      for bound in expression.bounds {
-        if let domain = bound.domain {
-          walk(domain, under: parent, expanding: expanding)
-        }
-      }
-      return
-    default:
-      break
-    }
-    let node = addChild(expression, under: parent)
-    if expression.operation == .unchanged { nodes[node].isUnchanged = true }
-    switch expression.operation {
-    case .and, .or, .conjunctionList, .disjunctionList: break
-    default:
-      if containsPrime(expression) { nodes[node].isPrimed = true }
-    }
-    switch expression.operation {
-    case .apply:
-      let identity = expression.symbol.map { ObjectIdentifier($0) }
-      if let symbol = expression.symbol, symbol.kind == .definition,
-        let definition = symbol.definition, definition.builtin == nil,
-        let identity, !expanding.contains(identity)
-      {
-        var next = expanding
-        next.insert(identity)
-        walk(definition.body, under: node, expanding: next)
-      }
-      for argument in expression.arguments {
-        walk(argument, under: node, expanding: expanding)
-      }
-    case .boundedExists, .boundedForall, .boundedChoose:
-      break
-    case .setFilter, .setMap:
-      walk(expression.arguments[0], under: node, expanding: expanding)
-      for bound in expression.bounds {
-        if let domain = bound.domain { walk(domain, under: node, expanding: expanding) }
-      }
-    case .ifThenElse:
-      for argument in expression.arguments { walk(argument, under: node, expanding: expanding) }
-    case .caseOf:
-      for argument in expression.arguments { walk(argument, under: node, expanding: expanding) }
-      if let other = expression.other { walk(other, under: node, expanding: expanding) }
-    case .except:
-      for argument in expression.arguments { walk(argument, under: node, expanding: expanding) }
-      for update in expression.updates {
-        for key in update.path { walk(key, under: node, expanding: expanding) }
-        walk(update.value, under: node, expanding: expanding)
-      }
-    default:
-      for argument in expression.arguments { walk(argument, under: node, expanding: expanding) }
-      if let other = expression.other { walk(other, under: node, expanding: expanding) }
-    }
-  }
-
-  // MARK: - Report
-
-  func report(
-    variables: [CoverageVariable] = [],
-    version: CoverageVersion = .current
-  ) -> CoverageReport {
-    CoverageReport(
-      variables: variables,
-      relations: reportedRelations().map { relation in
-        let counts = relationCounts(relation)
-        return CoverageRelationReport(
-          kind: relation.kind,
-          label: relation.label,
-          distinct: counts.distinct,
-          generated: counts.generated,
-          expressions: reportExpressions(for: relation.node, version: version))
-      })
-  }
-
-  private func relationCounts(_ relation: Relation) -> (distinct: Int, generated: Int) {
-    let primary = nodes[relation.node].primary
-    let secondary = nodes[relation.node].secondary
-    switch relation.kind {
-    case .initial:
-      return (primary, primary + secondary)
-    case .next:
-      return (secondary, primary)
-    case .constraint:
-      return (secondary, primary + secondary)
-    case .invariant, .implied:
-      return (0, 0)
-    }
-  }
-
-  private func reportedRelations() -> [Relation] {
-    var result: [Relation] = []
-    for kind in CoverageKind.reportOrder {
-      let matching = relations.filter { $0.kind == kind }
-      if kind != .next {
-        result.append(contentsOf: matching)
-        continue
-      }
-      let sorted = matching.enumerated().sorted { left, right in
-        let comparison = compareActions(left.element, right.element)
-        if comparison != 0 { return comparison < 0 }
-        return left.offset < right.offset
-      }
-      var duplicate = false
-      for (index, item) in sorted.enumerated() {
-        if index > 0 && compareActions(sorted[index - 1].element, item.element) == 0 {
-          duplicate = true
-        } else {
-          duplicate = false
-        }
-        if !duplicate { result.append(item.element) }
-      }
-    }
-    return result
-  }
-
-  private func compareActions(_ left: Relation, _ right: Relation) -> Int {
-    let predicate = compareLocations(
-      left.predicateLocation ?? left.expression.location,
-      right.predicateLocation ?? right.expression.location)
-    if predicate != 0 { return predicate }
-    return compareLocations(left.expression.location, right.expression.location)
-  }
-
-  private func compareLocations(_ left: Location?, _ right: Location?) -> Int {
-    switch (left, right) {
-    case (nil, nil): return 0
-    case (nil, _): return -1
-    case (_, nil): return 1
-    case let (left?, right?):
-      if left.module != right.module { return left.module < right.module ? -1 : 1 }
-      if left.beginLine != right.beginLine { return left.beginLine < right.beginLine ? -1 : 1 }
-      if left.beginColumn != right.beginColumn {
-        return left.beginColumn < right.beginColumn ? -1 : 1
-      }
-      if left.endLine != right.endLine { return left.endLine < right.endLine ? -1 : 1 }
-      if left.endColumn != right.endColumn {
-        return left.endColumn < right.endColumn ? -1 : 1
-      }
-      return 0
-    }
-  }
-
-  // MARK: - Expression reporting (tla-ts getExpressions)
-
-  private func isNodePrimed(_ node: Int) -> Bool {
-    nodes[node].isPrimed || nodes[node].isUnchanged
-  }
-
-  private func getChildGroups(_ group: [Int]) -> [[Int]] {
-    var groups: [[Int]] = []
-    for node in group {
-      for child in nodes[node].children { groups.append([child]) }
-    }
-    return groups
-  }
-
-  private func getOwn(_ group: [Int], version: CoverageVersion) -> Pair {
-    var primary = 0
-    var secondary = 0
-    for node in group {
-      primary += nodes[node].primary
-      secondary += nodes[node].secondary
-    }
-    return Pair(primary: primary, secondary: version == .v174 ? 0 : secondary)
-  }
-
-  private func getCost(_ group: [Int]) -> Int {
-    group.reduce(0) { $0 + nodes[$1].secondary }
-  }
-
-  private func addPair(_ pairs: inout [Pair], _ pair: Pair) {
-    if !pairs.contains(pair) { pairs.append(pair) }
-  }
-
-  private func javaHashMapCapacity(_ size: Int) -> Int {
-    var capacity = 16
-    while size > capacity * 3 / 4 { capacity *= 2 }
-    return capacity
-  }
-
-  private func javaHashMapBucket(_ hash: Int32, _ capacity: Int) -> Int {
-    let unsigned = UInt32(bitPattern: hash)
-    return Int((unsigned ^ (unsigned >> 16)) & UInt32(capacity - 1))
-  }
-
-  private func hashFor(_ pair: Pair, version: CoverageVersion) -> Int32 {
-    if version == .v174 {
-      let value = UInt64(bitPattern: Int64(pair.primary))
-      let folded = value ^ (value >> 32)
-      return Int32(truncatingIfNeeded: folded)
-    }
-    let left = Int32(truncatingIfNeeded: pair.primary)
-    let right = Int32(truncatingIfNeeded: pair.secondary)
-    return Int32(truncatingIfNeeded: 31 &* (31 &+ left)) &+ right
-  }
-
-  private func getFirstPair(_ pairs: [Pair], version: CoverageVersion) -> Pair {
-    let capacity = javaHashMapCapacity(pairs.count)
-    var first = pairs[0]
-    var firstBucket = javaHashMapBucket(hashFor(first, version: version), capacity)
-    for pair in pairs.dropFirst() {
-      let bucket = javaHashMapBucket(hashFor(pair, version: version), capacity)
-      if bucket < firstBucket {
-        first = pair
-        firstBucket = bucket
-      }
-    }
-    return first
-  }
-
-  private func reportExpressions(
-    for root: Int, version: CoverageVersion
-  ) -> [CoverageExpression] {
-    var expressions: [CoverageExpression] = []
-    var subtrees: [Int: [Pair]] = [:]
-
-    func add(_ group: [Int], _ depth: Int, _ count: Int, _ cost: Int) {
-      let location = group.first.flatMap { nodes[$0].location }?.description ?? "Unknown location"
-      expressions.append(
-        CoverageExpression(location: location, depth: depth, count: count, cost: cost))
-    }
-
-    func addSelf(_ group: [Int], _ depth: Int, _ own: Pair) {
-      add(
-        group, depth, own.primary,
-        version == .v174 ? getCost(group) : own.secondary)
-    }
-
-    func collect(_ group: [Int]) -> [Pair] {
-      var pairs: [Pair] = []
-      let own = getOwn(group, version: version)
-      if own.primary > 0 || own.secondary > 0 || isNodePrimed(group[0]) {
-        addPair(&pairs, own)
-      }
-      for child in getChildGroups(group) {
-        for pair in collect(child) { addPair(&pairs, pair) }
-      }
-      subtrees[group[0]] = pairs
-      return pairs
-    }
-
-    func printGroup(_ group: [Int], _ depth: Int) {
-      let children = getChildGroups(group)
-      var collected: [Pair] = []
-      for child in children {
-        let pairs: [Pair]
-        if let known = subtrees[child[0]] {
-          pairs = known
-        } else {
-          pairs = collect(child)
-        }
-        for pair in pairs { addPair(&collected, pair) }
-      }
-      let own = getOwn(group, version: version)
-      let isPrimed = isNodePrimed(group[0])
-      func printChildren(_ level: Int) {
-        for child in children { printGroup(child, level) }
-      }
-      if nodes[group[0]].isUnchanged {
-        let changed = collected.filter { $0.primary != 0 || $0.secondary != 0 }
-        if changed.isEmpty {
-          addSelf(group, depth, own)
-        } else {
-          add(
-            group, depth, max(own.primary, getFirstPair(changed, version: version).primary), 0)
-        }
-        return
-      }
-      if collected.isEmpty {
-        if own.primary != 0 || isPrimed { addSelf(group, depth, own) }
-        return
-      }
-      let isZero = own.primary == 0 && own.secondary == 0
-      if collected.count == 1 {
-        let consistent = collected[0]
-        let isConsistentZero = consistent.primary == 0 && consistent.secondary == 0
-        if consistent.primary < own.primary {
-          addSelf(group, depth, own)
-          printChildren(depth + 1)
-          return
-        }
-        if !isPrimed && isZero && !isConsistentZero {
-          add(group, depth, consistent.primary, consistent.secondary)
-          return
-        }
-        if isZero && isConsistentZero {
-          if isPrimed { addSelf(group, depth, own) }
-          printChildren(isPrimed ? depth + 1 : depth)
-          return
-        }
-        if own.primary == consistent.primary && own.secondary == consistent.secondary {
-          addSelf(group, depth, own)
-          return
-        }
-      }
-      let isPrinted = !isZero || isPrimed
-      if isPrinted { addSelf(group, depth, own) }
-      printChildren(isPrinted ? depth + 1 : depth)
-    }
-
-    for child in getChildGroups([root]) {
-      _ = collect(child)
-      printGroup(child, 0)
-    }
-    return expressions
-  }
+func getCoverageEnvironment(_ environment: Environment, _ interval: Int?) -> Environment {
+  if interval == nil { return environment }
+  weak var reference: Coverage!
+  // TLC enumerates until it decides membership, then once more to find the end.
+  let isMember: MemberTest = { element, set in try isCoverageMember(reference, element, set) }
+  let coverage = Coverage(
+    isMember: isMember,
+    convertCharged: { set, convert, isSortedRead, isCached in
+      try convertCharged(reference, set, convert, isSortedRead, isCached)
+    },
+    chargeIsEmpty: { set in try chargeIsEmpty(reference, set) },
+    isFinite: { set in try chargeIsFinite(reference, set) }
+  )
+  reference = coverage
+  coverage.registers = [UInt8](repeating: 0, count: environment.variables.count * registers)
+  let copy = environment.copy()
+  copy.evaluators = WeakMap()
+  copy.entryEvaluators = WeakMap()
+  copy.definitionEvaluators = WeakMap()
+  copy.coverage = coverage
+  return copy
 }
 
-/// A live coverage run: the counter tree plus the variable registers.
-final class Coverage {
-  let tree = CoverageCounterTree()
-  let variables: CoverageVariables
-  let moduleVariables: [Symbol]
-
-  init(module: Module) {
-    moduleVariables = module.variables
-    let labels = module.variables.map { variable in
-      "\(variable.name) \(variable.location.description)"
-    }
-    variables = CoverageVariables(labels: labels)
-  }
-
-  func addRelation(
-    kind: CoverageKind, label: String, expression: Expression,
-    predicateLocation: Location? = nil
-  ) -> Int {
-    let node = tree.addRelation(
-      kind: kind, label: label, expression: expression, predicateLocation: predicateLocation)
-    tree.buildSubtree(for: expression, under: node)
-    return node
-  }
-
-  func count(_ expression: Expression) {
-    tree.count(expression)
-  }
-
-  func charge(_ expression: Expression, _ cost: Int) {
-    tree.charge(expression, secondary: cost)
-  }
-
-  func actionCounts(kind: CoverageKind, expression: Expression) -> [(String, Int)]? {
-    guard let node = tree.relationNode(kind: kind, expression: expression) else { return nil }
-    let counts = tree.nodes[node]
-    if kind == .initial {
-      return [("generated", counts.primary + counts.secondary), ("distinct", counts.primary)]
-    }
-    if kind == .next {
-      return [("generated", counts.primary), ("distinct", counts.secondary)]
-    }
-    let child = counts.children.first
-    return [("count", child.map { tree.nodes[$0].primary } ?? counts.primary)]
-  }
-
-  func report(variableOrder: [Int]? = nil) -> CoverageReport {
-    let order = variableOrder ?? Array(moduleVariables.indices)
-    let variableReports = order.map { index in
-      CoverageVariable(
-        label: index < variables.labels.count ? variables.labels[index] : "Unknown location",
-        distinct: variables.distinct(for: index))
-    }
-    return tree.report(variables: variableReports)
-  }
+struct CoverageCounts {
+  let primary: [Int]
+  let secondary: [Int]
 }
 
-private func coverageDefinitionHead(_ definition: OperatorDefinition) -> Location? {
-  let location = definition.location
-  guard location.beginLine > 0 else { return nil }
-  return Location(
-    module: location.module, beginLine: location.beginLine,
-    beginColumn: location.beginColumn, endLine: location.beginLine,
-    endColumn: location.beginColumn + max(definition.name.count, 1) - 1)
+func getCounts(_ coverage: Coverage) -> CoverageCounts {
+  CoverageCounts(primary: coverage.primary, secondary: coverage.secondary)
 }
 
-private func coverageRelationLabel(_ name: String, _ definition: OperatorDefinition?) -> String {
-  if let definition {
-    let head = coverageDefinitionHead(definition) ?? definition.location
-    return "\(definition.name) \(head.description)"
+func setCounts(_ coverage: Coverage, _ counts: CoverageCounts) {
+  coverage.primary.replaceSubrange(
+    0..<min(coverage.primary.count, counts.primary.count), with: counts.primary)
+  coverage.secondary.replaceSubrange(
+    0..<min(coverage.secondary.count, counts.secondary.count), with: counts.secondary)
+}
+
+func runUncounted<Result>(_ coverage: Coverage?, _ run: () throws -> Result) rethrows -> Result {
+  guard let coverage else { return try run() }
+  let counts = getCounts(coverage)
+  defer { setCounts(coverage, counts) }
+  return try run()
+}
+
+private let childSlotShift = 2
+private let childSlotWidth = 1 << childSlotShift
+private let initialChildSlots = 256 * childSlotWidth
+
+func getCoverageSite(_ coverage: Coverage, _ expression: Expression) -> CoverageSite {
+  if let known = coverage.sites.get(expression) { return known }
+  let site = CoverageSite(id: coverage.siteCount)
+  coverage.siteCount += 1
+  coverage.sites.set(expression, site)
+  return site
+}
+
+private func findChildSlot(_ slots: [Int32], _ node: Int, _ siteId: Int) -> Int {
+  let mask = Int32(truncatingIfNeeded: slots.count - 1)
+  let mixed =
+    (Int32(truncatingIfNeeded: node) &* Int32(bitPattern: 0x9e37_79b1))
+    ^ (Int32(truncatingIfNeeded: siteId) &* Int32(bitPattern: 0x85eb_ca6b))
+  var slot = Int(
+    ((mixed ^ Int32(bitPattern: UInt32(bitPattern: mixed) >> 15)) << childSlotShift) & mask)
+  while slots[slot] != 0 && (Int(slots[slot + 1]) != node || Int(slots[slot + 2]) != siteId) {
+    slot = Int(Int32(truncatingIfNeeded: slot + childSlotWidth) & mask)
   }
-  return name
+  return slot
 }
 
-private func coverageActionLabel(
-  _ name: String, _ definition: OperatorDefinition?, _ expression: Expression
+private func addChild(_ coverage: Coverage, _ node: Int, _ expression: Expression, _ child: Int) {
+  let children = coverage.children
+  let site = getCoverageSite(coverage, expression)
+  let slot = findChildSlot(children.slots, node, site.id)
+  if children.slots[slot] != 0 { return }
+  if site.outer == -1 && (getItem(coverage.expressions, node) ?? nil) !== expression {
+    site.outer = node
+    site.node = child
+  }
+  children.slots[slot] = Int32(truncatingIfNeeded: child + 1)
+  children.slots[slot + 1] = Int32(truncatingIfNeeded: node)
+  children.slots[slot + 2] = Int32(truncatingIfNeeded: site.id)
+  children.count += 1
+  if children.count * 2 * childSlotWidth <= children.slots.count { return }
+  var grown = [Int32](repeating: 0, count: children.slots.count * 2)
+  for slotStart in stride(from: 0, to: children.slots.count, by: childSlotWidth) {
+    if children.slots[slotStart] == 0 { continue }
+    let entry = children.slots[slotStart..<(slotStart + childSlotWidth)]
+    let target = findChildSlot(grown, Int(entry[slotStart + 1]), Int(entry[slotStart + 2]))
+    grown.replaceSubrange(target..<(target + childSlotWidth), with: entry)
+  }
+  children.slots = grown
+}
+
+private func addNode(
+  _ coverage: Coverage, _ expression: Expression?, _ range: SourceRange?, _ parent: Int,
+  _ isPart: Bool
+) -> Int {
+  let node = coverage.expressions.count
+  coverage.expressions.append(expression)
+  coverage.ranges.append(range)
+  coverage.firstChild.append(-1)
+  coverage.lastChild.append(-1)
+  coverage.nextSibling.append(-1)
+  coverage.prefixes.append(-1)
+  coverage.isPart.append(isPart)
+  coverage.isPrimed.append(false)
+  coverage.isUnchanged.append(expression?.kind == .unchanged)
+  coverage.twins.append(-1)
+  coverage.appliedBodies.append(nil)
+  coverage.roots.append(parent == -1 ? node : coverage.roots[parent])
+  coverage.primary.append(0)
+  coverage.secondary.append(0)
+  coverage.costModels.append(ValueCostModel(charges: coverage, node: node))
+  if let expression { getCoverageSite(coverage, expression).isCovered = true }
+  if parent == -1 { return node }
+  let last = coverage.lastChild[parent]
+  if last == -1 { coverage.firstChild[parent] = node }
+  if last != -1 { coverage.nextSibling[last] = node }
+  coverage.lastChild[parent] = node
+  return node
+}
+
+private func findCoverageRelation(
+  _ coverage: Coverage, _ kind: CoverageKind, _ expression: Expression
+) -> Int? {
+  coverage.relations.first { relation in
+    relation.kind == kind && relation.expression === expression
+  }?.node
+}
+
+private func getRelationRange(_ expression: Expression) -> SourceRange? {
+  expression.location.range ?? (expression.kind == .letIn ? expression.body!.location.range : nil)
+}
+
+func addCoverageRelation(
+  _ coverage: Coverage, _ kind: CoverageKind, _ label: String, _ expression: Expression,
+  _ scope: Scope? = nil
+) -> Int {
+  let shared = kind == .next ? findCoverageRelation(coverage, kind, expression) : nil
+  if let shared { return shared }
+  let node = addNode(coverage, nil, getRelationRange(expression), -1, false)
+  coverage.relations.append(
+    CoverageRelation(kind: kind, label: label, expression: expression, scope: scope, node: node))
+  return node
+}
+
+private func getPredicateRange(_ expression: Expression) -> SourceRange? {
+  getActionPredicate(expression).location.range ?? expression.location.range
+}
+
+func getCoverageLabel(
+  _ name: String?, _ expression: Expression, _ environment: Environment,
+  _ actionHead: SourceRange? = nil, _ actionBody: SourceRange? = nil
 ) -> String {
-  guard let definition else { return "Action \(expression.location.description)" }
-  let head = coverageDefinitionHead(definition) ?? definition.location
-  let body = definition.body.location
-  if expression.location != body {
-    let location = expression.location
-    return "\(definition.name) \(head.description) (\(location.beginLine) \(location.beginColumn) \(location.endLine) \(location.endColumn))"
+  let rootKey = name == nil || actionHead != nil ? nil : getRootKey(name!, environment)
+  let key = rootKey.map { environment.substitutions.get($0) ?? $0 }
+  let definition = key.flatMap { environment.definitions.get($0) }
+  let head = actionHead ?? (definition?.kind == .operatorDef ? definition!.head : nil)
+  let range = getRelationRange(expression)
+  let actual = getPredicateRange(expression) ?? range
+  let label =
+    actionHead != nil ? name : key.flatMap { environment.instanceNames.get($0) ?? definition?.name }
+  guard let label, let head else {
+    let predicate = getActionPredicate(expression)
+    if predicate.kind == .number { return "Action \(describeNode(predicate))" }
+    return "Action \(actual.map(formatRange) ?? "Unknown location")"
   }
-  return "\(definition.name) \(head.description)"
+  let isBody =
+    actionHead != nil
+    ? isSameRange(actionBody, getPredicateRange(expression))
+    : definition != nil && isSameRange(getRelationRange(definition!.body), range)
+  if isBody || actual == nil { return "\(label) \(formatRange(head))" }
+  return
+    "\(label) \(formatRange(head)) (\(actual!.start.line) \(actual!.start.column) \(actual!.end.line) \(actual!.end.column))"
 }
 
-func registerCoverageRelations(
-  _ specification: Specification, _ coverage: Coverage
-) -> [CoverageKind: [ObjectIdentifier: Int]] {
-  var nodes: [CoverageKind: [ObjectIdentifier: Int]] = [:]
-  func add(
-    _ kind: CoverageKind, _ label: String, _ expression: Expression,
-    definition: OperatorDefinition? = nil, predicate: Location? = nil
-  ) {
-    let node = coverage.addRelation(
-      kind: kind, label: label, expression: expression, predicateLocation: predicate)
-    nodes[kind, default: [:]][ObjectIdentifier(expression)] = node
+private func getRangeKey(_ range: SourceRange) -> String {
+  "\(range.module):\(range.start.line):\(range.start.column):\(range.end.line):\(range.end.column)"
+}
+
+private func bindNames(_ names: [String], _ locals: Local?, _ operatorBodies: [Expression?]? = nil)
+  -> Local?
+{
+  var parent = locals
+  for (index, name) in names.enumerated() {
+    parent = Local(
+      name: name, definition: nil, scope: nil, operatorBody: getItem(operatorBodies, index) ?? nil,
+      parent: parent
+    )
   }
-  for action in specification.initial {
-    add(
-      .initial,
-      coverageActionLabel(
-        action.definition?.name ?? "Init", action.definition, action.expression),
-      action.expression, definition: action.definition)
+  return parent
+}
+
+private func findLocal(_ locals: Local?, _ name: String) -> Local? {
+  var local = locals
+  while let current = local {
+    if current.name == name { return current }
+    local = current.parent
   }
-  for action in specification.actions {
-    add(
-      .next,
-      coverageActionLabel(
-        action.definition?.name ?? "Next", action.definition, action.expression),
-      action.expression, definition: action.definition)
+  return nil
+}
+
+private func bindLocalDefinitions(_ definitions: [Definition], _ locals: Local?) -> Local? {
+  var inner = locals
+  for definition in definitions {
+    inner = Local(
+      name: definition.name, definition: definition, scope: nil, operatorBody: nil, parent: inner)
   }
-  func propertyLabel(_ name: String, _ action: Action) -> String {
-    if let definition = action.definition {
-      return coverageRelationLabel(name, definition)
+  var local = inner
+  while local !== locals, let current = local {
+    current.scope = inner
+    local = current.parent
+  }
+  return inner
+}
+
+private func getSubstitutedRange(_ expression: Expression) -> SourceRange? {
+  substitutionFrames.get(expression)?.first { !frameSubstitutions.has($0) }?.location.range
+}
+
+private func getChildNodes(_ coverage: Coverage, _ node: Int) -> [Int] {
+  var children: [Int] = []
+  var child = coverage.firstChild[node]
+  while child != -1 {
+    children.append(child)
+    child = coverage.nextSibling[child]
+  }
+  return children
+}
+
+// CostModelNode#children is keyed by SemanticNode, and the instances of one module share SANY's instanced body, so TLC keeps one node for the copies of each expression in it.
+private func pairTwins(_ coverage: Coverage, _ sources: [Int], _ copies: [Int]) {
+  let paired = OrderedSet<Int>()
+  for copy in copies {
+    let range = coverage.ranges[copy]
+    let source = sources.first { candidate in
+      !paired.has(candidate)
+        && ((coverage.ranges[candidate] == nil && range == nil)
+          || isSameRange(coverage.ranges[candidate], range))
     }
-    return "Action \(action.expression.location.description)"
+    guard let source else { continue }
+    paired.add(source)
+    coverage.twins[copy] = source
+    pairTwins(coverage, getChildNodes(coverage, source), getChildNodes(coverage, copy))
   }
-  for (name, action) in specification.invariants {
-    add(.invariant, propertyLabel(name, action), action.expression)
+}
+
+func getEnteredFrames(_ expression: Expression, _ frames: [Expression]) -> [Expression] {
+  (substitutionFrames.get(expression) ?? []).filter { frame in
+    frameSubstitutions.has(frame) && !frames.contains { $0 === frame }
   }
-  for (name, action) in specification.impliedInitials {
-    add(.implied, propertyLabel(name, action), action.expression)
+}
+
+func buildCoverage(_ coverage: Coverage, _ environment: Environment, _ primedRanges: [SourceRange])
+  throws
+{
+  let primed = OrderedSet(primedRanges.map(getRangeKey))
+  var stack: [Int] = []
+  var frames: [Expression] = []
+  var definitions: [Definition?] = []
+  var walking: [Definition] = []
+  let letBodies = OrderedMap<ObjectIdentifier, Expression>()
+  var lets: [(outer: Int, node: Int)] = []
+  let recursions = OrderedMap<Int, SharedList<Int>>()
+  var applications = OrderedMap<ObjectIdentifier, [Int]>()
+  let instancedTops = OrderedMap<Int, SharedList<Int>>()
+  var unadopted: Expression?
+  var isInSubstitute = false
+
+  func getWalkedDefinition(_ name: String) -> CoverageResolved? {
+    let definition =
+      environment.definitions.get(name)
+      ?? environment.configuredDefinitions.get(name)
+      ?? environment.replacedDefinitions.get(name)
+    let module = definition?.location.range?.module ?? definition?.body.location.range?.module
+    // Deviation from TLC: CostModelCreator expands every non-recursive operator per call path, which runs out of memory on JS.tla, so its operators stay unexpanded like a standard module's.
+    guard let definition, !standardModules.has(module ?? ""),
+      !environment.runtimeModules.has(module ?? "")
+    else { return nil }
+    return CoverageResolved(definition: definition, scope: nil)
   }
-  for (name, action) in specification.impliedActions {
-    add(.implied, propertyLabel(name, action), action.expression)
+
+  func resolve(_ expression: Expression, _ name: String, _ locals: Local?) -> CoverageResolved? {
+    if isLocallyResolved(expression) {
+      let local = findLocal(locals, name)
+      return local?.definition.map { CoverageResolved(definition: $0, scope: local?.scope) }
+    }
+    let target = environment.substitutions.get(name) ?? name
+    return environment.variableIndex.has(target) ? nil : getWalkedDefinition(target)
   }
-  for definition in specification.actionConstraints {
-    add(
-      .constraint,
-      coverageRelationLabel(definition.name, definition), definition.body,
-      definition: definition)
+
+  func enter(
+    _ expression: Expression?, _ range: SourceRange?, _ walkChildren: (Int) throws -> Void,
+    _ isPart: Bool = false, _ definition: Definition? = nil
+  ) rethrows -> Int {
+    let node = addNode(coverage, expression, range, stack.last ?? -1, isPart)
+    if let expression {
+      for index in stack.indices.reversed() {
+        addChild(coverage, stack[index], expression, node)
+        if !coverage.isPart[stack[index]] { break }
+      }
+    }
+    coverage.isPrimed[node] = !isInSubstitute && range != nil && primed.has(getRangeKey(range!))
+    let applied =
+      expression === unadopted ? nil : expression.flatMap { applications.get(ObjectIdentifier($0)) }
+    for application in applied ?? [] {
+      if coverage.appliedBodies[application] == nil { coverage.appliedBodies[application] = [] }
+      let bodies = coverage.appliedBodies[application]!
+      let adopted = bodies.first { coverage.expressions[$0.node] === expression }
+      if let adopted {
+        adopted.node = node
+      } else {
+        coverage.appliedBodies[application]!.append(
+          AppliedBody(after: coverage.lastChild[application], node: node))
+      }
+    }
+    let body = expression.flatMap { letBodies.get(ObjectIdentifier($0)) }
+    if let body {
+      for index in stack.indices {
+        let outer = stack[index]
+        if coverage.expressions[outer] === body { lets.append((outer, node)) }
+      }
+    }
+    if definition?.kind == .operatorDef && definition!.isRecursive {
+      let outer = stack.last { (getItem(definitions, $0) ?? nil) === definition }
+      if let outer {
+        let inner = recursions.get(outer)
+        if let inner { inner.items.append(node) } else { recursions.set(outer, SharedList([node])) }
+      }
+    }
+    definitions.append(contentsOf: repeatElement(nil, count: node - definitions.count))
+    definitions.append(definition)
+    stack.append(node)
+    try walkChildren(node)
+    _ = stack.popLast()
+    return node
   }
-  for definition in specification.constraints {
-    add(
-      .constraint,
-      coverageRelationLabel(definition.name, definition), definition.body,
-      definition: definition)
+
+  // TLC's CoverageHashTable stops only at a RECURSIVE operator on the walk, and SANY points a function's self-reference at its bound identifier.
+  func shouldStopAt(_ definition: Definition) -> Bool {
+    if definition.kind == .operatorDef {
+      return definition.isRecursive && walking.contains { $0 === definition }
+    }
+    for index in walking.indices.reversed() {
+      let walked = walking[index]
+      if walked === definition { return true }
+      if walked.kind == .operatorDef && walked.isRecursive { return false }
+    }
+    return false
   }
-  return nodes
+
+  func walkDefinition(_ resolved: CoverageResolved, _ operatorBodies: [Expression?]? = nil) throws {
+    let definition = resolved.definition
+    if shouldStopAt(definition) { return }
+    walking.append(definition)
+    let names =
+      definition.kind == .function
+      ? getBoundNames(definition.bounds) : definition.params.map { $0.name }
+    if definition.kind == .function {
+      _ = try enter(
+        getFunctionConstruction(definition), definition.location.range,
+        { _ in
+          try walk(definition.body, bindNames(names, resolved.scope))
+          for set in getBoundSets(definition.bounds) { try walk(set, resolved.scope) }
+        })
+    } else {
+      try walk(definition.body, bindNames(names, resolved.scope, operatorBodies))
+    }
+    _ = walking.popLast()
+  }
+
+  func walkConfigSubstitute(
+    _ name: String, _ substitute: CoverageResolved, _ operatorBodies: [Expression?]? = nil
+  ) throws {
+    let isNested = isInSubstitute
+    isInSubstitute = true
+    // CostModelCreator adds a substitute's body only where SANY makes it an OpApplNode, so TLC's lookups in a LET or label body fall back to the application.
+    let body = substitute.definition.body
+    let outer = body.kind == .letIn || body.kind == .label ? stack : []
+    stack.removeFirst(outer.count)
+    try walkDefinition(substitute)
+    stack.append(contentsOf: outer)
+    isInSubstitute = isNested
+    let replaced = getWalkedDefinition(name)
+    if let replaced { try walkDefinition(replaced, operatorBodies) }
+  }
+
+  func hasParams(_ resolved: CoverageResolved?) -> Bool {
+    resolved?.definition.kind == .operatorDef && !resolved!.definition.params.isEmpty
+  }
+
+  func getOperatorBody(_ argument: Expression, _ locals: Local?) -> Expression? {
+    // SANY's OpArgNode names the operator constant an instance substitutes, so CostModelCreator connects no body to it.
+    if substitutedExpressions.has(argument) { return nil }
+    if argument.kind == .lambda { return argument.body }
+    if argument.kind != .identifier { return nil }
+    let definition = resolve(argument, argument.name!, locals)?.definition
+    if definition?.isLetSubstitute != nil { return nil }
+    if definition?.kind != .operatorDef || definition!.params.isEmpty {
+      return isLocallyResolved(argument) ? findLocal(locals, argument.name!)?.operatorBody : nil
+    }
+    // SANY gives an instance's operator a SubstInNode body, which CostModelCreator connects to no application.
+    return getActionPredicate(definition!.body) === definition!.body ? definition!.body : nil
+  }
+
+  func walkArgument(_ argument: Expression, _ index: Int, _ callee: Definition?, _ locals: Local?)
+    throws
+  {
+    if argument.kind == .lambda {
+      try walk(argument.body!, bindNames(argument.params, locals))
+      return
+    }
+    if argument.kind == .identifier {
+      let resolved = resolve(argument, argument.name!, locals)
+      let isOperator =
+        (callee?.kind == .operatorDef && (getItem(callee!.params, index)?.arity ?? 0) > 0)
+        || hasParams(resolved)
+      if isOperator {
+        guard let resolved else { return }
+        let outer = unadopted
+        // SANY's OpArgNode holds the operator as declared, so CostModelCreator doesn't visit the definition the config substitutes for it.
+        if !isLocallyResolved(argument) && environment.substitutions.has(argument.name!) {
+          unadopted = resolved.definition.body
+        }
+        try walkDefinition(resolved)
+        unadopted = outer
+        return
+      }
+    }
+    try walk(argument, locals)
+  }
+
+  func walkJunction(_ expression: Expression, _ count: Int, _ range: SourceRange?, _ locals: Local?)
+    throws -> Int
+  {
+    try enter(
+      count == expression.operands.count ? expression : nil,
+      range,
+      { _ in
+        let operands = expression.operands
+        if count > 2 && expression.isBulleted != true {
+          let end = getItem(expression.prefixEnds, count - 3)
+          let prefix = try walkJunction(
+            expression, count - 1, range != nil && end != nil ? withRangeEnd(range!, end!) : range,
+            locals
+          )
+          coverage.prefixes[stack.last ?? -1] = prefix
+          try walk(operands[count - 1], locals)
+          return
+        }
+        for operand in Array(operands.prefix(count)) { try walk(operand, locals) }
+      },
+      count < expression.operands.count
+    )
+  }
+
+  func walkSubstitutions(_ expression: Expression, _ locals: Local?) throws -> Int {
+    let entered = getEnteredFrames(expression, frames)
+    let parent = stack.last ?? -1
+    for frame in entered {
+      for substitution in frameSubstitutions.get(frame)?() ?? [] {
+        try walk(substitution.replacement, locals)
+        let node = parent == -1 ? -1 : coverage.lastChild[parent]
+        if node == -1 || coverage.expressions[node] !== substitution.replacement { continue }
+        let root = coverage.roots[node]
+        let nodes = coverage.substitutionNodes.get(root) ?? OrderedMap<ObjectIdentifier, Int>()
+        nodes.set(ObjectIdentifier(substitution), node)
+        coverage.substitutionNodes.set(root, nodes)
+      }
+      frames.append(frame)
+    }
+    return entered.count
+  }
+
+  func walk(_ expression: Expression, _ locals: Local?) throws {
+    let entered = try walkSubstitutions(expression, locals)
+    try walkExpression(expression, locals)
+    frames.removeLast(entered)
+  }
+
+  func walkExpression(_ expression: Expression, _ locals: Local?) throws {
+    let range = expression.location.range
+    func walkAll(_ expressions: [Expression]) throws {
+      for item in expressions { try walk(item, locals) }
+    }
+    let substitution = substitutedExpressions.get(expression)
+    if let substitution, substitution.replacement !== expression {
+      _ = enter(expression, getSubstitutedRange(expression), { _ in })
+      return
+    }
+    switch expression.kind {
+    case .number, .decimal, .string, .exceptAt, .bracket, .subexpression, .operatorReference:
+      return
+    case .label, .lambda:
+      try walk(expression.body!, bindNames(expression.params, locals))
+      return
+    case .enabledVariable:
+      let entered = try walkSubstitutions(expression.substitution!, locals)
+      _ = enter(expression, getSubstitutedRange(expression.substitution!), { _ in })
+      frames.removeLast(entered)
+      return
+    case .selection:
+      if range == nil {
+        try walk(expression.expression!, locals)
+      } else {
+        _ = try enter(expression, range, { _ in try walk(expression.expression!, locals) })
+      }
+      return
+    case .letIn:
+      let inner = bindLocalDefinitions(expression.definitions, locals)
+      for definition in expression.definitions {
+        if definition.kind == .operatorDef || definition.kind == .function {
+          letBodies.set(ObjectIdentifier(getOpDefBody(definition)), expression.body!)
+        }
+      }
+      if !environment.boundSubstitutions.lets.has(expression) {
+        let parent = stack.last ?? -1
+        let instanced = instancedTops.get(parent) ?? SharedList<Int>()
+        instancedTops.set(parent, instanced)
+        // SANY's LetInNode holds the definitions a LET instance exports, not the copies they call or its substitutions.
+        let held = OrderedMap(
+          expression.definitions.filter {
+            $0.name != selectionName && !isCalledCopy($0) && $0.isLetSubstitute == nil
+          }.map { (key: resolveSynonym($0.name), value: $0) }
+        )
+        let own = held.entries.map(\.value).filter { !isInstantiated($0) }
+        for name in try environment.getLetOrder(own, expression.instances ?? []) {
+          guard let definition = held.get(name) else { continue }
+          let start = coverage.expressions.count
+          try walkDefinition(CoverageResolved(definition: definition, scope: inner))
+          if !isInstantiated(definition) { continue }
+          var tops: [Int] = []
+          var node = start
+          while node != -1 && node < coverage.expressions.count {
+            tops.append(node)
+            node = coverage.nextSibling[node]
+          }
+          pairTwins(coverage, instanced.items, tops)
+          instanced.items.append(contentsOf: tops.filter { coverage.twins[$0] == -1 })
+        }
+      }
+      try walk(expression.body!, inner)
+      return
+    case .identifier:
+      if syntheticIdentifiers.has(expression) { return }
+      let resolved = resolve(expression, expression.name!, locals)
+      let isSubstituted =
+        environment.boundSubstitutions.references.has(expression)
+        || (resolved != nil && isSubstitutionDefinition(resolved!.definition))
+      _ = try enter(
+        expression,
+        (isSubstituted ? getSubstitutedRange(expression) : nil) ?? range,
+        { _ in
+          guard let resolved, !isSubstituted else { return }
+          // SANY's OpArgNode names the constant a configuration substitutes, so CostModelCreator connects no body to it and TLC's lookups in that body fall back.
+          let isConfigSubstitute =
+            !isLocallyResolved(expression) && environment.substitutions.has(expression.name!)
+          if isConfigSubstitute && !hasParams(resolved) {
+            try walkConfigSubstitute(expression.name!, resolved)
+            return
+          }
+          let outer = isConfigSubstitute ? stack : []
+          stack.removeFirst(outer.count)
+          try walkDefinition(resolved)
+          stack.append(contentsOf: outer)
+        },
+        false,
+        resolved?.definition
+      )
+      return
+    case .apply:
+      let resolved = resolve(expression, expression.operatorName!, locals)
+      let isGenerated =
+        untracedExpressions.has(expression) && expression.resolution?.isSubstitute != true
+      let operatorBody =
+        isLocallyResolved(expression)
+        ? findLocal(locals, expression.operatorName!)?.operatorBody : nil
+      func walkApplication() throws {
+        if let resolved, expression.hasSubstitutedOperator != true {
+          let isConfigSubstitute =
+            !isLocallyResolved(expression)
+            && environment.substitutions.has(expression.operatorName!)
+          let operatorBodies = expression.args.map { getOperatorBody($0, locals) }
+          if isConfigSubstitute {
+            try walkConfigSubstitute(expression.operatorName!, resolved, operatorBodies)
+          } else {
+            try walkDefinition(resolved, operatorBodies)
+          }
+        }
+        for (index, argument) in expression.args.enumerated() {
+          if !syntheticIdentifiers.has(argument) {
+            try walkArgument(argument, index, resolved?.definition, locals)
+          }
+        }
+      }
+      if isGenerated {
+        try walkApplication()
+        return
+      }
+      _ = try enter(
+        expression,
+        range,
+        { node in
+          if let operatorBody {
+            let applied = applications.get(ObjectIdentifier(operatorBody)) ?? []
+            if !applied.contains(where: { isSameRange(coverage.ranges[$0], range) }) {
+              applications.set(ObjectIdentifier(operatorBody), applied + [node])
+            }
+          }
+          try walkApplication()
+        },
+        false,
+        resolved?.definition
+      )
+      return
+    case .and, .or:
+      _ = try walkJunction(expression, expression.operands.count, range, locals)
+      return
+    case .caseOf:
+      _ = try enter(
+        expression, range,
+        { _ in
+          for arm in expression.arms {
+            _ = try enter(nil, arm.range, { _ in try walkAll([arm.condition, arm.body]) }, true)
+          }
+          let other = expression.other
+          if let other {
+            _ = try enter(nil, expression.otherRange, { _ in try walk(other, locals) }, true)
+          }
+        })
+      return
+    case .record, .recordSet:
+      _ = try enter(
+        expression, range,
+        { _ in
+          for field in expression.fields {
+            _ = try enter(nil, field.location.range, { _ in try walk(field.value, locals) }, true)
+          }
+        })
+      return
+    case .functionApplication:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walk(expression.function!, locals)
+          let args = expression.args
+          if args.count == 1 {
+            try walk(args[0], locals)
+          } else {
+            _ = try enter(nil, range, { _ in try walkAll(args) }, true)
+          }
+        })
+      return
+    case .forall, .exists, .functionConstruction:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walk(expression.body!, bindNames(getBoundNames(expression.bounds), locals))
+          try walkAll(getBoundSets(expression.bounds))
+        })
+      return
+    case .setMap:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walk(expression.expression!, bindNames(getBoundNames(expression.bounds), locals))
+          try walkAll(getBoundSets(expression.bounds))
+        })
+      return
+    case .setFilter:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walk(expression.predicate!, bindNames(getBoundNames([expression.bound!]), locals))
+          try walk(expression.bound!.set, locals)
+        })
+      return
+    case .choose:
+      _ = try enter(
+        expression, range,
+        { _ in
+          let pattern = expression.pattern!
+          try walk(expression.body!, bindNames(getPatternNames(pattern), locals))
+          if let set = expression.set { try walk(set, locals) }
+        })
+      return
+    case .unboundedQuantifier:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walk(expression.body!, bindNames(expression.names!, locals))
+        })
+      return
+    case .except:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walk(expression.function!, locals)
+          // SANY locates an update's $Pair and the $Seq of its selectors both at its ExceptSpec.
+          for update in expression.updates {
+            _ = try enter(
+              nil,
+              update.range,
+              { _ in
+                _ = try enter(
+                  nil,
+                  update.range,
+                  { _ in
+                    for step in update.path {
+                      if step.kind != .index { continue }
+                      if step.args.count == 1 {
+                        try walkAll(step.args)
+                      } else {
+                        _ = try enter(nil, step.tupleRange, { _ in try walkAll(step.args) }, true)
+                      }
+                    }
+                  },
+                  true
+                )
+                try walk(update.value, locals)
+              },
+              true
+            )
+          }
+        })
+      return
+    case .prime, .unchanged, .enabled, .always, .eventually:
+      _ = try enter(expression, range, { _ in try walk(expression.expression!, locals) })
+      return
+    case .ifThenElse:
+      _ = try enter(
+        expression, range,
+        { _ in
+          try walkAll([expression.condition!, expression.consequent!, expression.alternative!])
+        })
+      return
+    case .setEnumeration, .tuple:
+      _ = try enter(expression, range, { _ in try walkAll(expression.elements) })
+      return
+    case .product:
+      _ = try enter(expression, range, { _ in try walkAll(expression.factors) })
+      return
+    case .functionSet:
+      _ = try enter(
+        expression, range, { _ in try walkAll([expression.domain!, expression.range!]) })
+      return
+    case .fieldAccess:
+      _ = try enter(expression, range, { _ in try walk(expression.record!, locals) })
+      return
+    case .boxAction, .angleAction:
+      _ = try enter(
+        expression, range, { _ in try walkAll([expression.action!, expression.subscript!]) })
+      return
+    case .weakFairness, .strongFairness:
+      _ = try enter(
+        expression, range, { _ in try walkAll([expression.subscript!, expression.action!]) })
+    }
+  }
+
+  func getScopeLocals(_ scope: Scope?) -> Local? {
+    var scoped: [Definition] = []
+    var node = scope
+    while let current = node {
+      let definition = letDefinitions.get(current)
+      if let definition { scoped.insert(definition, at: 0) }
+      node = current.parent
+    }
+    return bindLocalDefinitions(scoped, nil)
+  }
+
+  var index = 0
+  while index < coverage.relations.count {
+    let relation = coverage.relations[index]
+    applications = OrderedMap()
+    stack.append(relation.node)
+    try walk(relation.expression, getScopeLocals(relation.scope))
+    _ = stack.popLast()
+    index += 1
+  }
+  for node in coverage.appliedBodies.indices {
+    for body in coverage.appliedBodies[node] ?? [] {
+      let expression = coverage.expressions[body.node]
+      if let expression { addChild(coverage, node, expression, body.node) }
+    }
+  }
+  let slots = coverage.children.slots
+  for slot in stride(from: 0, to: slots.count, by: childSlotWidth) {
+    if slots[slot] == 0 { continue }
+    let child = Int(slots[slot]) - 1
+    let expression = coverage.expressions[child]
+    let inner = recursions.get(Int(slots[slot + 1]))
+    guard let expression, let inner else { continue }
+    for node in inner.items { addChild(coverage, node, expression, child) }
+  }
+  // Deviation from TLC: OpApplNodeWrapper#get also warns (2776) where it finds a LET this way, a lookup bug it asks users to report.
+  for index in lets.indices.reversed() {
+    let expression = coverage.expressions[lets[index].node]
+    if let expression { addChild(coverage, lets[index].outer, expression, lets[index].node) }
+  }
+}
+
+func getCoverageNode(
+  _ coverage: Coverage, _ node: Int, _ expression: Expression, _ site: CoverageSite? = nil
+) -> Int {
+  let site = site ?? getCoverageSite(coverage, expression)
+  if node == site.outer { return site.node }
+  if (getItem(coverage.expressions, node) ?? nil) === expression { return node }
+  let slots = coverage.children.slots
+  let child = Int(slots[findChildSlot(slots, node, site.id)])
+  return child == 0 ? node : child - 1
+}
+
+// TLC's ActionWrapper#get unwraps one SubstInNode or LetInNode, so the LetInNode an instance's SubstInNode holds is no child.
+func getLazyValueNode(_ coverage: Coverage, _ node: Int, _ expression: Expression) -> Int {
+  getCoverageNode(
+    coverage,
+    node,
+    expression.kind == .letIn && getItem(coverage.roots, node) == node
+      && getInstanceFrame(expression) == nil ? expression.body! : expression
+  )
+}
+
+func countCoverage(_ coverage: Coverage, _ node: Int) {
+  var item = node
+  while item != -1 {
+    coverage.primary[item] += 1
+    item = coverage.prefixes[item]
+  }
+}
+
+func countArgumentTuple(_ coverage: Coverage, _ node: Int, _ expression: Expression) {
+  if node >= 0 && (getItem(coverage.expressions, node) ?? nil) === expression {
+    countCoverage(coverage, coverage.lastChild[node])
+  }
+}
+
+func countSelectorTuple(
+  _ coverage: Coverage, _ node: Int, _ expression: Expression, _ range: SourceRange
+) {
+  if node < 0 || (getItem(coverage.expressions, node) ?? nil) !== expression { return }
+  var pair = coverage.firstChild[node]
+  while pair != -1 {
+    let selectors = coverage.firstChild[pair]
+    if selectors == -1 {
+      pair = coverage.nextSibling[pair]
+      continue
+    }
+    var tuple = coverage.firstChild[selectors]
+    while tuple != -1 {
+      if isSameRange(coverage.ranges[tuple], range) {
+        countCoverage(coverage, tuple)
+        return
+      }
+      tuple = coverage.nextSibling[tuple]
+    }
+    pair = coverage.nextSibling[pair]
+  }
+}
+
+func runAtCoverageNode<Result>(_ coverage: Coverage, _ node: Int, _ run: () throws -> Result)
+  rethrows -> Result
+{
+  let outer = coverage.current
+  coverage.current = node
+  defer { coverage.current = outer }
+  return try run()
+}
+
+// Deviation from TLC: OpApplNodeWrapper#get also warns (2776) on each lookup these counts stand for, a lookup bug it asks users to report.
+func runReportedInto<Result>(_ coverage: Coverage, _ node: Int, _ run: () throws -> Result) rethrows
+  -> Result
+{
+  let substitutions = OrderedSet(
+    getItem(coverage.roots, node).flatMap { coverage.substitutionNodes.get($0) }?.entries.map(
+      \.value) ?? []
+  )
+  var snapshot: [Int] = []
+  func addDescendant(_ descendant: Int) {
+    if !substitutions.has(descendant) {
+      snapshot.append(contentsOf: [
+        descendant, coverage.primary[descendant], coverage.secondary[descendant],
+      ])
+    }
+  }
+  var index = -3
+  while index < snapshot.count {
+    let parent = index == -3 ? node : snapshot[index]
+    var child = coverage.firstChild[parent]
+    while child != -1 {
+      addDescendant(child)
+      child = coverage.nextSibling[child]
+    }
+    for body in coverage.appliedBodies[parent] ?? [] { addDescendant(body.node) }
+    index += 3
+  }
+  defer {
+    for index in stride(from: 0, to: snapshot.count, by: 3) {
+      let descendant = snapshot[index]
+      coverage.primary[node] += coverage.primary[descendant] - snapshot[index + 1]
+      coverage.secondary[node] += coverage.secondary[descendant] - snapshot[index + 2]
+      coverage.primary[descendant] = snapshot[index + 1]
+      coverage.secondary[descendant] = snapshot[index + 2]
+    }
+  }
+  return try run()
+}
+
+func enterFrames(_ coverage: Coverage, _ frames: [Expression], _ node: Int, _ isCached: Bool) -> Int
+{
+  let root = node < 0 ? -1 : coverage.roots[node]
+  var entered = 0
+  for index in frames.indices {
+    let frame = frames[index]
+    if !frameSubstitutions.has(frame) || findFrame(coverage, frame, root) != nil { continue }
+    coverage.frames.append(CoverageFrame(frame: frame, root: root, isCached: isCached))
+    entered += 1
+  }
+  return entered
+}
+
+private func findFrame(_ coverage: Coverage, _ frame: Expression, _ root: Int?) -> CoverageFrame? {
+  for index in coverage.frames.indices.reversed() {
+    let entry = coverage.frames[index]
+    if entry.frame === frame && (root == nil || entry.root == root) { return entry }
+  }
+  return nil
+}
+
+func exitFrames(_ coverage: Coverage, _ entered: Int) {
+  coverage.frames.removeLast(entered)
+}
+
+func getCoverageFrames(_ coverage: Coverage) -> [CoverageFrame]? {
+  coverage.frames.isEmpty ? nil : coverage.frames
+}
+
+func runInCoverageFrames<Result>(
+  _ coverage: Coverage, _ node: Int, _ frames: [CoverageFrame]?, _ run: () throws -> Result
+) rethrows -> Result {
+  guard let frames else { return try runAtCoverageNode(coverage, node, run) }
+  let length = coverage.frames.count
+  coverage.frames.append(contentsOf: frames)
+  defer { coverage.frames.removeLast(coverage.frames.count - length) }
+  return try runAtCoverageNode(coverage, node, run)
+}
+
+func hideFrames(_ coverage: Coverage, _ depth: Int) -> Int {
+  let frames = coverage.frames
+  let hidden = frames.count - depth
+  var index = depth
+  while index < frames.count {
+    coverage.hiddenFrames.append(frames[index])
+    index += 1
+  }
+  coverage.frames.removeLast(hidden)
+  return hidden
+}
+
+func restoreFrames(_ coverage: Coverage, _ hidden: Int) {
+  let hiddenFrames = coverage.hiddenFrames
+  let start = hiddenFrames.count - hidden
+  var index = start
+  while index < hiddenFrames.count {
+    coverage.frames.append(hiddenFrames[index])
+    index += 1
+  }
+  coverage.hiddenFrames.removeLast(hidden)
+}
+
+func getSubstitutionNode(_ coverage: Coverage, _ substitution: Substitution, _ isPrimed: Bool)
+  -> Int
+{
+  guard let entry = findFrame(coverage, substitution.frame, nil) else { return -1 }
+  let substitutionNode =
+    coverage.substitutionNodes.get(entry.root)?.get(ObjectIdentifier(substitution)) ?? -1
+  if !entry.isCached || isPrimed { return substitutionNode }
+  if entry.countedWithoutNext.contains(where: { $0 === substitution }) { return -1 }
+  if coverage.nextState == .empty {
+    entry.countedWithoutNext.append(substitution)
+    return substitutionNode
+  }
+  if entry.counted.contains(where: { $0 === substitution }) { return -1 }
+  entry.counted.append(substitution)
+  return substitutionNode
+}
+
+private func getLeadingZeros(_ value: UInt64) -> Int {
+  let high = UInt32(truncatingIfNeeded: value >> 32)
+  return high == 0
+    ? 32 + UInt32(truncatingIfNeeded: value & 0xffff_ffff).leadingZeroBitCount
+    : high.leadingZeroBitCount
+}
+
+func countCoverageVariables(_ coverage: Coverage, _ state: ValueArray, _ countedState: ValueArray?)
+  throws
+{
+  for variable in 0..<state.length {
+    let value = state[variable]
+
+    if let countedState, variable < countedState.length, value === countedState[variable] {
+      continue
+    }
+    let fingerprint = try getTlcFingerprint([value])
+    let register = Int(fingerprint >> (64 - registerBits))
+    let rest = (fingerprint << registerBits) | (1 << 9)
+    let index = variable * registers + register
+    let previous = getItem(coverage.registers, index)
+    let next = UInt8(getLeadingZeros(rest) + 1)
+    if let previous { coverage.registers[index] = max(previous, next) }
+  }
+}
+
+func getDistinctCount(_ coverage: Coverage, _ variable: Int) -> Double {
+  let start = variable * registers
+  let end = (variable + 1) * registers
+  let length = coverage.registers.count
+  let first = start < 0 ? max(length + start, 0) : min(start, length)
+  let last = end < 0 ? max(length + end, 0) : min(end, length)
+  let selected = coverage.registers[first..<max(first, last)]
+  let alpha = 0.7213 / (1 + 1.079 / Double(registers))
+  let sum = selected.reduce(0.0) { total, register in total + pow(2, -Double(register)) }
+  let estimate = (alpha * Double(registers) * Double(registers)) / sum
+  let zeros = selected.filter { $0 == 0 }.count
+  if estimate <= 2.5 * Double(registers) {
+    return (zeros == 0 ? estimate : Double(registers) * log(Double(registers) / Double(zeros)))
+      .rounded(.towardZero)
+  }
+  return
+    (estimate > pow(2, 64) / 30
+    ? -pow(2, 64) * log(1 - estimate / pow(2, 64)) : estimate).rounded(.towardZero)
+}
+
+private struct Pair {
+  let primary: Int
+  let secondary: Int
+}
+
+private func getFirstPair(_ pairs: [Pair], _ version: TlcVersion) -> Pair {
+  let capacity = getHashMapCapacity(pairs.count)
+  func getBucket(_ pair: Pair) -> Int {
+    getHashMapBucket(
+      version == .v174
+        ? getLongHash(Int64(pair.primary))
+        : (31 &* (31 &+ Int32(truncatingIfNeeded: pair.primary)))
+          &+ Int32(truncatingIfNeeded: pair.secondary),
+      capacity
+    )
+  }
+  return pairs.dropFirst().reduce(pairs[0]) { first, pair in
+    getBucket(pair) < getBucket(first) ? pair : first
+  }
+}
+
+private func addPair(_ pairs: inout [Pair], _ pair: Pair) {
+  if !pairs.contains(where: { $0.primary == pair.primary && $0.secondary == pair.secondary }) {
+    pairs.append(pair)
+  }
+}
+
+private func isNodePrimed(_ coverage: Coverage, _ node: Int) -> Bool {
+  coverage.isPrimed[node] || coverage.isUnchanged[node]
+}
+
+private func getChildGroups(_ coverage: Coverage, _ group: [Int]) -> [[Int]] {
+  var groups: [[Int]] = []
+  func addChild(_ child: Int) {
+    let twin = coverage.twins[child]
+    let twins = twin == -1 ? nil : groups.firstIndex { $0.contains(twin) }
+    if let twins {
+      groups[twins].append(child)
+      return
+    }
+    groups.append([child])
+  }
+  for node in group {
+    let bodies = coverage.appliedBodies[node]
+    func addBodiesAfter(_ sibling: Int) {
+      for body in bodies ?? [] {
+        if body.after == sibling { addChild(body.node) }
+      }
+    }
+    addBodiesAfter(-1)
+    var child = coverage.firstChild[node]
+    while child != -1 {
+      addChild(child)
+      addBodiesAfter(child)
+      child = coverage.nextSibling[child]
+    }
+  }
+  return groups
+}
+
+private func getRelationCounts(_ coverage: Coverage, _ relation: CoverageRelation) -> (
+  distinct: Int, generated: Int
+) {
+  let primary = coverage.primary[relation.node]
+  let secondary = coverage.secondary[relation.node]
+  if relation.kind == .`init` { return (distinct: primary, generated: primary + secondary) }
+  if relation.kind == .next { return (distinct: secondary, generated: primary) }
+  if relation.kind == .constraint {
+    return (distinct: secondary, generated: primary + secondary)
+  }
+  return (distinct: 0, generated: 0)
+}
+
+private func getExpressions(_ coverage: Coverage, _ root: Int, _ version: TlcVersion)
+  -> [CoverageExpression]
+{
+  var expressions: [CoverageExpression] = []
+  let subtrees = OrderedMap<Int, [Pair]>()
+  func getCost(_ group: [Int]) -> Int {
+    group.reduce(0) { total, node in total + coverage.secondary[node] }
+  }
+  func getOwn(_ group: [Int]) -> Pair {
+    Pair(
+      primary: group.reduce(0) { total, node in total + coverage.primary[node] },
+      secondary: version == .v174 ? 0 : getCost(group)
+    )
+  }
+  func collect(_ group: [Int]) -> [Pair] {
+    var pairs: [Pair] = []
+    let own = getOwn(group)
+    if own.primary > 0 || own.secondary > 0 || isNodePrimed(coverage, group[0]) {
+      addPair(&pairs, own)
+    }
+    for child in getChildGroups(coverage, group) {
+      for pair in collect(child) { addPair(&pairs, pair) }
+    }
+    subtrees.set(group[0], pairs)
+    return pairs
+  }
+  func add(_ group: [Int], _ depth: Int, _ count: Int, _ cost: Int) {
+    let range = coverage.ranges[group[0]]
+    expressions.append(
+      CoverageExpression(
+        location: range.map(formatRange) ?? "Unknown location",
+        depth: depth,
+        count: count,
+        cost: cost
+      ))
+  }
+  func addSelf(_ group: [Int], _ depth: Int, _ own: Pair) {
+    add(group, depth, own.primary, version == .v174 ? getCost(group) : own.secondary)
+  }
+  func print(_ group: [Int], _ depth: Int) {
+    let children = getChildGroups(coverage, group)
+    var collected: [Pair] = []
+    for child in children {
+      for pair in subtrees.get(child[0]) ?? collect(child) { addPair(&collected, pair) }
+    }
+    let own = getOwn(group)
+    let isPrimed = isNodePrimed(coverage, group[0])
+    func printChildren(_ level: Int) {
+      for child in children { print(child, level) }
+    }
+    if coverage.isUnchanged[group[0]] {
+      let changed = collected.filter { $0.primary != 0 || $0.secondary != 0 }
+      if changed.isEmpty {
+        addSelf(group, depth, own)
+      } else {
+        add(group, depth, max(own.primary, getFirstPair(changed, version).primary), 0)
+      }
+      return
+    }
+    if collected.isEmpty {
+      if own.primary != 0 || isPrimed { addSelf(group, depth, own) }
+      return
+    }
+    let isZero = own.primary == 0 && own.secondary == 0
+    if collected.count == 1 {
+      let consistent = collected[0]
+      let isConsistentZero = consistent.primary == 0 && consistent.secondary == 0
+      if consistent.primary < own.primary {
+        addSelf(group, depth, own)
+        printChildren(depth + 1)
+        return
+      }
+      if !isPrimed && isZero && !isConsistentZero {
+        add(group, depth, consistent.primary, consistent.secondary)
+        return
+      }
+      if isZero && isConsistentZero {
+        if isPrimed { addSelf(group, depth, own) }
+        printChildren(isPrimed ? depth + 1 : depth)
+        return
+      }
+      if own.primary == consistent.primary && own.secondary == consistent.secondary {
+        addSelf(group, depth, own)
+        return
+      }
+    }
+    let isPrinted = !isZero || isPrimed
+    if isPrinted { addSelf(group, depth, own) }
+    printChildren(isPrinted ? depth + 1 : depth)
+  }
+  for child in getChildGroups(coverage, [root]) {
+    _ = collect(child)
+    print(child, 0)
+  }
+  return expressions
+}
+
+private let kindOrder: [CoverageKind] = [.`init`, .next, .invariant, .constraint, .implied]
+
+private func compareRanges(_ left: SourceRange?, _ right: SourceRange?) throws -> Int {
+  guard let left, let right else { return left != nil ? 1 : right != nil ? -1 : 0 }
+  if left.module != right.module {
+    return try compareValues(
+      .string(TlaString.get(left.module)), .string(TlaString.get(right.module)))
+  }
+  let startLine = left.start.line - right.start.line
+  if startLine != 0 { return startLine }
+  let startColumn = left.start.column - right.start.column
+  if startColumn != 0 { return startColumn }
+  let endLine = left.end.line - right.end.line
+  if endLine != 0 { return endLine }
+  return left.end.column - right.end.column
+}
+
+// Deviation from TLC: CostModelCreator#report keeps one action per location, so it drops all but one action of an instance.
+private func compareActions(_ left: CoverageRelation, _ right: CoverageRelation) throws -> Int {
+  let predicate = try compareRanges(
+    getPredicateRange(left.expression), getPredicateRange(right.expression))
+  return predicate != 0
+    ? predicate : try compareRanges(left.expression.location.range, right.expression.location.range)
+}
+
+private func getReportedRelations(_ coverage: Coverage) throws -> [CoverageRelation] {
+  try kindOrder.flatMap { kind in
+    let relations = coverage.relations.filter { $0.kind == kind }
+    if kind != .next { return relations }
+    let sorted = try ArraySort.sort(relations, compareActions)
+    return try sorted.enumerated().filter { index, relation in
+      try index == 0 || compareActions(sorted[index - 1], relation) != 0
+    }.map(\.element)
+  }
+}
+
+func getCoverageReport(_ coverage: Coverage, _ environment: Environment, _ variableOrder: [Int])
+  throws -> CoverageReport
+{
+  CoverageReport(
+    variables: variableOrder.map { index in
+      let range = getItem(environment.variableLocations, index)?.range
+      return CoverageVariable(
+        label:
+          "\(getItem(environment.variables, index) ?? "undefined") \(range.map(formatRange) ?? "Unknown location")",
+        distinct: getDistinctCount(coverage, index)
+      )
+    },
+    relations: try getReportedRelations(coverage).map { relation in
+      let kind = relation.kind
+      let label = relation.label
+      let counts = getRelationCounts(coverage, relation)
+      return CoverageRelationReport(
+        kind: kind,
+        label: label,
+        distinct: counts.distinct,
+        generated: counts.generated,
+        expressions: getExpressions(coverage, relation.node, environment.runtime.version)
+      )
+    }
+  )
+}
+
+func getCoverageCounts(_ coverage: Coverage, _ kind: CoverageKind, _ expression: Expression) -> [(
+  String, Int
+)]? {
+  guard let node = findCoverageRelation(coverage, kind, expression) else { return nil }
+  let primary = coverage.primary[node]
+  let secondary = coverage.secondary[node]
+  if kind == .`init` {
+    return [
+      ("generated", primary + secondary),
+      ("distinct", primary),
+    ]
+  }
+  if kind == .next {
+    return [
+      ("generated", primary),
+      ("distinct", secondary),
+    ]
+  }
+  let child = coverage.firstChild[node]
+  return [("count", child == -1 ? primary : coverage.primary[child])]
 }

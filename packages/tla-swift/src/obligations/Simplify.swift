@@ -1,710 +1,717 @@
+/// tla-ts src/obligations/simplify.ts
 import Foundation
 
-private func getProps(_ from: Step) -> ProofProps {
+private func getProps(_ from: ObligationStep) -> ProofProps {
   ProofProps(
-    location: from.location, step: from.step, method: from.method,
-    isSuppressed: from.isSuppressed)
-}
-
-private func fullProps(_ from: Proof) -> ProofProps {
-  ProofProps(
-    location: from.location, step: from.step, obligation: from.obligation,
-    method: from.method, useLocation: from.useLocation, isSuppressed: from.isSuppressed,
-    isEnabledAxiomsSound: from.isEnabledAxiomsSound)
-}
-
-private func fullProps(_ from: Step) -> ProofProps {
-  ProofProps(
-    location: from.location, step: from.step, obligation: from.obligation,
-    method: from.method, useLocation: from.useLocation, isSuppressed: from.isSuppressed,
-    isEnabledAxiomsSound: from.isEnabledAxiomsSound)
-}
-
-private func copyProof(_ proof: Proof) -> Proof {
-  Proof(proof.kind, props: fullProps(proof))
-}
-
-private func copyStep(_ step: Step) -> Step {
-  Step(step.kind, props: fullProps(step))
+    location: from.props.location,
+    step: from.props.step,
+    method: from.props.method,
+    isSuppressed: from.props.isSuppressed
+  )
 }
 
 private func getLevel(_ step: StepNumber?) -> Int {
-  if case .named(let level, _, _)? = step { return level }
-  if case .unnamed(let level, _)? = step { return level }
-  return 0
+  switch step {
+  case .named(let level, _, _), .unnamed(let level, _): return level
+  case nil: return 0
+  }
 }
 
-private func getVisibleFact(
-  _ context: [Hyp], _ expression: Expr, _ location: Locus?
-) -> Hyp {
+private func getVisibleFact(_ context: [Hyp], _ expression: Expr, _ location: Locus?) -> Hyp {
   getFact(expression, .visible, getTime(adjoinAll(nil, context), expression), location)
 }
 
-private func isBinary(_ expression: Expr, _ builtin: ObligationBuiltin) -> Bool {
-  if case .apply(_, let args) = expression.kind {
-    return isBuiltinApply(expression, builtin) && args.count == 2
+private func isBinary(_ expression: Expr, _ builtin: ProofBuiltin) -> Bool {
+  guard isBuiltinApply(expression, builtin), case .apply(_, let args) = expression.core else {
+    return false
   }
-  return false
+  return args.count == 2
 }
 
-private func getMessage(_ pattern: String, _ args: FormatValue...) -> String {
-  renderDoc(format(pattern, args.map { $0.formatDoc }))
-}
-
-private func expandDittoes(_ bounds: [ObligationBound]) -> [ObligationBound] {
-  var domain: ObligationBoundDomain = .noDomain
-  return bounds.map { bound in
-    if case .ditto = bound.domain {
-      var updated = bound
-      updated.domain = domain
-      return updated
-    }
-    domain = bound.domain
-    return bound
-  }
-}
-
-private func getBoundHyps(_ bounds: [ObligationBound]) throws -> [Hyp] {
-  let expanded = expandDittoes(bounds)
-  var result: [Hyp] = []
-  for (index, bound) in expanded.enumerated() {
+private func getBoundHyps(_ bounds: [ProofBound]) throws -> [Hyp] {
+  try expandDittoes(bounds).enumerated().map { index, bound in
     let domain: Expr?
     if case .domain(let expression) = bound.domain {
       domain = try shiftExpr(index, expression)
     } else {
       domain = nil
     }
-    result.append(
-      Hyp(
-        kind: .fresh(
+    return Hyp(
+      .fresh(
+        FreshHyp(
           name: bound.name, shape: 0, level: domain != nil ? .constant : bound.level,
-          domain: domain, domainVisibility: .visible)))
+          domain: domain, domainVisibility: .visible
+        )
+      )
+    )
   }
-  return result
 }
 
-private func getRemainingBounds(
-  _ first: ObligationBound, _ rest: [ObligationBound]
-) throws -> [ObligationBound] {
+private func expandDittoes(_ bounds: [ProofBound]) -> [ProofBound] {
+  var domain = BoundDomain.noDomain
+  return bounds.map { bound in
+    if case .ditto = bound.domain {
+      return ProofBound(
+        name: bound.name, level: bound.level, domain: domain, location: bound.location)
+    }
+    domain = bound.domain
+    return bound
+  }
+}
+
+private func getRemainingBounds(_ first: ProofBound, _ rest: [ProofBound]) throws -> [ProofBound] {
   let shifted = try substituteBounds(shift(1), rest).1
-  guard !shifted.isEmpty else { return shifted }
-  guard case .ditto = shifted[0].domain, case .domain(let firstDomain) = first.domain else {
-    return shifted
+  if let head = shifted.first, case .ditto = head.domain,
+    case .domain(let expression) = first.domain
+  {
+    let updated = ProofBound(
+      name: head.name, level: head.level,
+      domain: .domain(try shiftExpr(1, expression)), location: head.location
+    )
+    return [updated] + shifted.dropFirst()
   }
-  var updated = shifted
-  updated[0].domain = .domain(try shiftExpr(1, firstDomain))
-  return updated
+  return shifted
 }
 
-private func getWitnessProof(_ step: Step, _ sideFacts: [Expr]) throws -> Proof {
-  if sideFacts.isEmpty || step.isSuppressed == true {
-    return Proof(.obvious, props: getProps(step))
+private func getWitnessProof(_ step: ObligationStep, _ sideFacts: [Expr]) throws -> ObligationProof
+{
+  if sideFacts.isEmpty || step.props.isSuppressed {
+    return ObligationProof(.obvious, getProps(step))
   }
-  var steps: [Step] = []
-  for (index, item) in sideFacts.enumerated() {
-    let active = try shiftExpr(2 * index + 2, item)
-    let byProof = Proof(
-      .by(usable: Usable(facts: [try shiftExpr(3, active)], defs: []), isOnly: false),
-      props: ProofProps(location: item.location, method: step.method))
-    steps.append(
-      Step(
-        .assert(sequent: Sequent(context: [], active: active), proof: byProof),
-        props: ProofProps(location: item.location)))
+  let steps = try sideFacts.enumerated().map { index, item -> ObligationStep in
+    let active = try shiftExpr(2 &* index &+ 2, item)
+    let byProof = ObligationProof(
+      .by(Usable(facts: [try shiftExpr(3, active)], defs: []), isOnly: false),
+      ProofProps(location: item.location, method: step.props.method)
+    )
+    return ObligationStep(
+      .assert(Sequent(context: [], active: active), proof: byProof),
+      ProofProps(location: item.location)
+    )
   }
-  var facts: [Expr] = [placeAt(.ix(2 * sideFacts.count + 2), location: step.location)]
+  let stepProps = ExprProps(location: step.props.location)
+  var facts: [Expr] = [placeAt(.ix(2 &* sideFacts.count &+ 2), stepProps)]
   for index in sideFacts.indices {
-    facts.append(placeAt(.ix(2 * (sideFacts.count - index)), location: step.location))
+    facts.append(placeAt(.ix(2 &* (sideFacts.count &- index)), stepProps))
   }
-  let qedProof = Proof(
-    .by(usable: Usable(facts: facts, defs: []), isOnly: true),
-    props: ProofProps(
-      location: step.location, step: step.step, method: nil, isSuppressed: step.isSuppressed))
-  let qed = QedStep(
-    proof: qedProof, location: qedProof.location, step: nil, method: nil, isSuppressed: nil)
-  return Proof(.steps(steps: steps, qed: qed), props: getProps(step))
+  var qedProps = getProps(step)
+  qedProps.method = nil
+  let qedProof = ObligationProof(.by(Usable(facts: facts, defs: []), isOnly: true), qedProps)
+  return ObligationProof(
+    .steps(steps, qed: QedStep(qedProof, ProofProps(location: qedProof.props.location))),
+    getProps(step)
+  )
 }
 
-private func replaceAt(_ expression: Expr, _ replacement: Expr) -> Expr {
-  if case .at(let isExcept) = expression.kind, !isExcept {
-    return placeAt(replacement.kind, from: expression)
+private func replaceAt(_ expression: Expr, _ replacement: Expr) throws -> Expr {
+  if case .at(let isExcept) = expression.core, !isExcept {
+    return placeAt(stripProps(replacement), expression.props)
   }
-  return mapChildren(expression) { inner in replaceAt(inner, replacement) }
+  return try mapChildren(expression) { inner in try replaceAt(inner, replacement) }
 }
 
 private struct SimplifiedSteps {
   var context: [Hyp]
   var goal: Expr
-  var steps: [Step]
-  var time: ObligationTime
+  var steps: [ObligationStep]
+  var time: Time
 }
 
-private enum TakeStripResult {
+private enum StripBoundsResult {
+  case ok(sideFacts: [Expr], goal: Expr)
   case error(String)
-  case result(sideFacts: [Expr], goal: Expr)
 }
 
-private final class Simplifier {
-  let counter: Counter
+final class Simplifier {
+  private let counter: Counter
 
-  init(counter: Counter) {
+  init(_ counter: Counter) {
     self.counter = counter
   }
 
-  func getAnonymous(_ level: Int) -> StepNumber {
+  private func getAnonymous(_ level: Int) -> StepNumber {
     .named(level: level, label: "_a\(getUnique(counter))", isAnonymous: true)
   }
 
-  func renumberNumber(_ level: Int, _ step: StepNumber?) -> StepNumber {
+  private func renumberNumber(_ level: Int, _ step: StepNumber?) -> StepNumber {
     if case .named(_, let label, let isAnonymous)? = step {
       return .named(level: level, label: label, isAnonymous: isAnonymous)
     }
     return getAnonymous(level)
   }
 
-  func renumber(_ level: Int, _ proof: Proof) -> Proof {
-    let renumbered = copyProof(proof)
-    renumbered.step = renumberNumber(level, proof.step)
-    if case .steps(let steps, let qed) = renumbered.kind {
-      let renumberedSteps = steps.map { renumberStep(level, $0) }
-      let updatedQed = QedStep(
-        proof: renumber(level + 1, qed.proof), location: qed.location, step: qed.step,
-        method: qed.method, isSuppressed: qed.isSuppressed)
-      renumbered.kind = .steps(steps: renumberedSteps, qed: updatedQed)
+  private func renumber(_ level: Int, _ proof: ObligationProof) -> ObligationProof {
+    var props = proof.props
+    props.step = renumberNumber(level, props.step)
+    guard case .steps(let original, let qed) = proof.core else {
+      return ObligationProof(proof.core, props)
     }
-    return renumbered
+    let steps = original.map { renumberStep(level, $0) }
+    let nextQed = QedStep(renumber(level &+ 1, qed.proof), qed.props)
+    return ObligationProof(.steps(steps, qed: nextQed), props)
   }
 
-  func renumberStep(_ level: Int, _ step: Step) -> Step {
-    let renumbered = copyStep(step)
-    renumbered.step = renumberNumber(level, step.step)
-    switch renumbered.kind {
+  private func renumberStep(_ level: Int, _ step: ObligationStep) -> ObligationStep {
+    var props = step.props
+    props.step = renumberNumber(level, props.step)
+    switch step.core {
     case .assert(let sequent, let proof):
-      renumbered.kind = .assert(sequent: sequent, proof: renumber(level + 1, proof))
+      return ObligationStep(.assert(sequent, proof: renumber(level &+ 1, proof)), props)
     case .suffices(let sequent, let proof):
-      renumbered.kind = .suffices(sequent: sequent, proof: renumber(level + 1, proof))
+      return ObligationStep(.suffices(sequent, proof: renumber(level &+ 1, proof)), props)
     case .pcase(let expression, let proof):
-      renumbered.kind = .pcase(expression: expression, proof: renumber(level + 1, proof))
+      return ObligationStep(.pcase(expression, proof: renumber(level &+ 1, proof)), props)
     case .pick(let bounds, let expression, let proof):
-      renumbered.kind = .pick(
-        bounds: bounds, expression: expression, proof: renumber(level + 1, proof))
+      return ObligationStep(.pick(bounds, expression, proof: renumber(level &+ 1, proof)), props)
     default:
-      break
+      return ObligationStep(step.core, props)
     }
-    return renumbered
   }
 
-  func exposeConnective(_ context: [Hyp], _ goal: Expr) throws -> Expr {
+  private func exposeConnective(_ context: [Hyp], _ goal: Expr) throws -> Expr {
     let head: Expr
-    if case .apply(let operatorExpr, _) = goal.kind {
-      head = operatorExpr
+    if case .apply(let op, _) = goal.core {
+      head = op
     } else {
       head = goal
     }
-    if case .ix(let headIndex) = head.kind {
-      let position = context.count - headIndex
-      guard position >= 0, position < context.count else {
-        throw TlaProofError("expose_connective")
-      }
-      let hyp = context[position]
-      guard case .defn(let definition, _, _, _, _) = hyp.kind,
-        case .operator(_, let body, _) = definition.kind
+    if case .ix(let index) = head.core {
+      let target = context.count &- index
+      guard context.indices.contains(target) else { throw TlaProofError("expose_connective") }
+      let hyp = context[target]
+      guard case .defn(let defnHyp) = hyp.core,
+        case .operator(_, let defBody, _) = defnHyp.definition.core
       else {
         return goal
       }
-      let shiftedBody = try shiftExpr(headIndex, body)
-      if case .apply(_, let goalArgs) = goal.kind {
-        let operatorExpr = Expr(
-          shiftedBody.kind, location: goal.location, isAtomic: shiftedBody.isAtomic)
-        return try exposeConnective(
-          context, placeAt(try normalizeApply(operatorExpr, goalArgs), from: operatorExpr))
+      let body = try shiftExpr(index, defBody)
+      guard case .apply(_, let args) = goal.core else {
+        return try exposeConnective(context, body)
       }
-      return try exposeConnective(context, shiftedBody)
+      let op = Expr(body.core, ExprProps(location: goal.location, isAtomic: body.isAtomic))
+      return try exposeConnective(context, placeAt(normalizeApply(op, args), op.props))
     }
-    if isBuiltinApply(goal, .prime), case .apply(_, let goalArgs) = goal.kind,
-      let argument = goalArgs.first
-    {
-      let inner = try exposeConnective(context, argument)
+    if isBuiltinApply(goal, .prime), case .apply(_, let args) = goal.core, let first = args.first {
+      let inner = try exposeConnective(context, first)
       func prime(_ expression: Expr) -> Expr {
-        applyBuiltin(.prime, [expression], from: expression)
+        applyBuiltin(.prime, [expression], expression.props)
       }
-      if case .quant(let quantifier, let bounds, let body) = inner.kind {
+      if case .quant(let quantifier, let bounds, let body) = inner.core {
         return placeAt(
-          .quant(quantifier, mapBoundDomains(bounds, prime), prime(body)), from: goal)
+          .quant(quantifier, bounds: try mapBoundDomains(bounds, prime), body: prime(body)),
+          goal.props
+        )
       }
       if isBinary(inner, .implies) || isBinary(inner, .mem),
-        case .apply(let innerOperator, let innerArgs) = inner.kind
+        case .apply(let op, let innerArgs) = inner.core, innerArgs.count >= 2
       {
         return placeAt(
-          .apply(innerOperator, [prime(innerArgs[0]), prime(innerArgs[1])]), from: goal)
+          .apply(operator: op, args: [prime(innerArgs[0]), prime(innerArgs[1])]),
+          goal.props
+        )
       }
       return prime(inner)
     }
-    if case .parens(let inner, _) = goal.kind {
-      return try exposeConnective(context, inner)
+    if case .parens(let expression, _) = goal.core {
+      return try exposeConnective(context, expression)
     }
     return goal
   }
 
-  func getRightOperand(_ step: Step) -> Expr? {
-    guard case .assert(let sequent, _) = step.kind else { return nil }
-    if case .apply(_, let args) = sequent.active.kind, args.count == 2 {
-      return args[1]
-    }
-    return nil
+  private func getRightOperand(_ step: ObligationStep) -> Expr? {
+    guard case .assert(let sequent, _) = step.core else { return nil }
+    guard case .apply(_, let args) = sequent.active.core, args.count == 2 else { return nil }
+    return args[1]
   }
 
-  func expandAt(_ proof: Proof) -> Proof {
-    guard case .steps(let proofSteps, let qed) = proof.kind else { return proof }
-    var steps: [Step] = []
-    for step in proofSteps {
-      let right = (try? getRightOperand(steps.last ?? step)).flatMap { $0 }
-      let previousRight: Expr? = steps.last.flatMap { getRightOperand($0) }
-      _ = right
-      if case .assert(let sequent, let stepProof) = step.kind, let previousRight {
-        let active = replaceAt(sequent.active, unsafeShiftExpr(2, previousRight))
-        let updated = copyStep(step)
-        updated.kind = .assert(
-          sequent: Sequent(context: sequent.context, active: active), proof: stepProof)
-        steps.append(updated)
-      } else {
+  private func expandAt(_ proof: ObligationProof) throws -> ObligationProof {
+    guard case .steps(let original, let qed) = proof.core else { return proof }
+    var steps: [ObligationStep] = []
+    for step in original {
+      let previous = steps.last
+      let right = previous.flatMap(getRightOperand)
+      guard case .assert(let sequent, let stepProof) = step.core, let right else {
         steps.append(step)
+        continue
       }
+      let active = try replaceAt(sequent.active, shiftExpr(2, right))
+      steps.append(
+        ObligationStep(
+          .assert(Sequent(context: sequent.context, active: active), proof: stepProof), step.props)
+      )
     }
-    let updated = copyProof(proof)
-    updated.kind = .steps(steps: steps, qed: qed)
-    return updated
+    return ObligationProof(.steps(steps, qed: qed), proof.props)
   }
 
   func simplify(
-    _ context: [Hyp], _ goal: Expr, _ original: Proof, _ time: ObligationTime
-  ) throws -> Proof {
-    let proof = expandAt(original)
-    switch proof.kind {
+    _ context: [Hyp], _ goal: Expr, _ original: ObligationProof, _ time: Time
+  ) throws -> ObligationProof {
+    let proof = try expandAt(original)
+    switch proof.core {
     case .obvious, .omitted, .error:
       return proof
     case .by(let usable, let isOnly):
-      var useDefs: [Step] = []
+      let level = getLevel(proof.props.step)
+      var rawSteps: [ObligationStep] = []
       if !usable.defs.isEmpty {
-        useDefs.append(
-          Step(
-            .use(usable: Usable(facts: [], defs: usable.defs), isOnly: false),
-            props: ProofProps(location: proof.location)))
+        rawSteps.append(
+          ObligationStep(
+            .use(Usable(facts: [], defs: usable.defs), isOnly: false),
+            ProofProps(location: proof.props.location)
+          )
+        )
       }
-      var useFacts: [Step] = []
       for (index, fact) in usable.facts.enumerated() {
-        useFacts.append(
-          Step(
-            .use(
-              usable: Usable(facts: [try shiftExpr(index, fact)], defs: []), isOnly: false),
-            props: ProofProps(
-              location: fact.location, useLocation: proof.location,
-              isSuppressed: proof.isSuppressed)))
+        rawSteps.append(
+          ObligationStep(
+            .use(Usable(facts: [try shiftExpr(index, fact)], defs: []), isOnly: false),
+            ProofProps(
+              location: fact.location,
+              useLocation: proof.props.location,
+              isSuppressed: proof.props.isSuppressed
+            )
+          )
+        )
       }
-      var forget: [Step] = []
       if isOnly {
-        forget.append(
-          Step(
-            .forget(count: usable.facts.count), props: ProofProps(location: proof.location)))
+        rawSteps.append(
+          ObligationStep(
+            .forget(count: usable.facts.count),
+            ProofProps(location: proof.props.location)
+          )
+        )
       }
-      let level = getLevel(proof.step)
-      let steps = (useDefs + useFacts + forget).map { step -> Step in
-        let updated = copyStep(step)
-        updated.step = getAnonymous(level)
-        return updated
+      let steps = rawSteps.map { step -> ObligationStep in
+        var props = step.props
+        props.step = getAnonymous(level)
+        return ObligationStep(step.core, props)
       }
-      let qedProof = Proof(
+      let qedProof = ObligationProof(
         .obvious,
-        props: ProofProps(
-          location: proof.location, step: getAnonymous(level), method: proof.method,
-          isSuppressed: proof.isSuppressed))
-      let qed = QedStep(
-        proof: qedProof, location: qedProof.location, step: qedProof.step, method: nil,
-        isSuppressed: nil)
-      return Proof(
-        .steps(steps: steps, qed: qed),
-        props: ProofProps(location: proof.location, step: proof.step))
-    case .steps(let proofSteps, let qed):
-      var state = SimplifiedSteps(context: context, goal: goal, steps: [], time: time)
-      var allSteps: [Step] = []
-      for step in proofSteps {
-        let next = try simplifyStep(state.context, state.goal, step, state.time)
-        allSteps.append(contentsOf: next.steps)
-        state = SimplifiedSteps(
-          context: next.context, goal: next.goal, steps: [], time: next.time)
+        ProofProps(
+          location: proof.props.location,
+          step: getAnonymous(level),
+          method: proof.props.method,
+          isSuppressed: proof.props.isSuppressed
+        )
+      )
+      return ObligationProof(
+        .steps(
+          steps,
+          qed: QedStep(
+            qedProof, ProofProps(location: qedProof.props.location, step: qedProof.props.step))),
+        ProofProps(location: proof.props.location, step: proof.props.step)
+      )
+    case .steps(let originalSteps, let qed):
+      let (inner, nested) = try mapAccumulate(
+        (context: context, goal: goal, time: time), originalSteps
+      ) {
+        state, step in
+        let next = try self.simplifyStep(state.context, state.goal, step, state.time)
+        return ((context: next.context, goal: next.goal, time: next.time), next.steps)
       }
-      let qedProof = try simplify(state.context, state.goal, qed.proof, state.time)
-      let updatedQed = QedStep(
-        proof: qedProof, location: qed.location, step: qed.step, method: qed.method,
-        isSuppressed: qed.isSuppressed)
-      let result = copyProof(proof)
-      result.kind = .steps(steps: allSteps, qed: updatedQed)
-      return result
+      let qedProof = try simplify(inner.context, inner.goal, qed.proof, inner.time)
+      return ObligationProof(
+        .steps(nested.flatMap { $0 }, qed: QedStep(qedProof, qed.props)),
+        proof.props
+      )
     }
   }
 
-  func simplifyStep(
-    _ context: [Hyp], _ goal: Expr, _ step: Step, _ time: ObligationTime
+  private func simplifyStep(
+    _ context: [Hyp], _ goal: Expr, _ step: ObligationStep, _ time: Time
   ) throws -> SimplifiedSteps {
-    let level = getLevel(step.step)
-    switch step.kind {
+    let level = getLevel(step.props.step)
+    switch step.core {
     case .forget:
       return SimplifiedSteps(context: context, goal: goal, steps: [step], time: time)
-    case .assert(_, let stepProof):
+    case .assert(let sequent, let proof):
       let inner = try proveAssertion(context, step, time)
-      let simplified = copyStep(step)
-      simplified.kind = .assert(
-        sequent: try {
-          if case .assert(let sequent, _) = step.kind { return sequent }
-          obligationFail()
-        }(),
-        proof: try simplify(inner.context, inner.active, stepProof, inner.time))
+      let simplified = ObligationStep(
+        .assert(sequent, proof: try simplify(inner.context, inner.active, proof, inner.time)),
+        step.props
+      )
       let next = try useAssertion(context, goal, simplified, time)
       return SimplifiedSteps(
         context: next.context, goal: next.active, steps: [simplified], time: time)
-    case .suffices(_, let stepProof):
+    case .suffices(let sequent, let proof):
       let inner = try useAssertion(context, goal, step, time)
-      let simplified = copyStep(step)
-      simplified.kind = .suffices(
-        sequent: try {
-          if case .suffices(let sequent, _) = step.kind { return sequent }
-          obligationFail()
-        }(),
-        proof: try simplify(inner.context, inner.active, stepProof, time))
+      let simplified = ObligationStep(
+        .suffices(sequent, proof: try simplify(inner.context, inner.active, proof, time)),
+        step.props
+      )
       let next = try proveAssertion(context, simplified, time)
       return SimplifiedSteps(
         context: next.context, goal: next.active, steps: [simplified], time: next.time)
     case .use(let usable, let isOnly):
-      let byProof = Proof(
-        .by(usable: usable, isOnly: isOnly),
-        props: ProofProps(
-          location: step.location, step: step.step, method: step.method,
-          isSuppressed: step.isSuppressed))
+      let byProof = ObligationProof(
+        .by(usable, isOnly: isOnly),
+        ProofProps(
+          location: step.props.location,
+          step: step.props.step,
+          method: step.props.method,
+          isSuppressed: step.props.isSuppressed
+        )
+      )
       let simplified = try simplify(context, goal, byProof, time)
-      guard case .steps(let simplifiedSteps, _) = simplified.kind else {
+      guard case .steps(let steps, _) = simplified.core else {
         throw TlaProofError("simplifying BY does not produce a non-leaf proof!")
       }
-      let assumed = usable.facts.map { _ in
-        getFact(AT_NOWHERE, .visible, time, step.location)
+      let assumed = usable.facts.map { _ in getFact(atNowhere, .visible, time, step.props.location)
       }
       return SimplifiedSteps(
         context: context + assumed,
-        goal: try shiftExpr(usable.facts.count, goal), steps: simplifiedSteps, time: time)
+        goal: try shiftExpr(usable.facts.count, goal),
+        steps: steps,
+        time: time
+      )
     case .hide(let usable):
       var hidden = context
-      for definition in usable.defs {
-        guard case .dx(let dxIndex) = definition.kind else {
-          throw TlaProofError("set_vis")
-        }
-        let index = hidden.count - dxIndex
-        guard index >= 0, index < hidden.count else {
-          throw TlaProofError(
-            "USE DEF  invalid because  is not a defined operator")
-        }
-        let hyp = hidden[index]
-        guard case .defn(let defn, let whereDefined, _, let isLocal, let isConstnessUnset) =
-          hyp.kind
-        else {
+      for def in usable.defs {
+        guard case .dx(let offset) = def.core else { throw TlaProofError("set_vis") }
+        let index = hidden.count &- offset
+        let hyp = hidden.indices.contains(index) ? hidden[index] : nil
+        guard let hyp, case .defn(var definition) = hyp.core else {
           let name: String
-          if case .fact = hyp.kind {
-            name = "??? FACT ???"
+          if let hyp {
+            switch hyp.core {
+            case .fact: name = "??? FACT ???"
+            case .fresh(let fresh): name = fresh.name
+            case .flex(let flexName): name = flexName
+            case .defn(let defn): name = defn.definition.name
+            }
           } else {
-            name = getHypName(hyp) ?? ""
+            name = ""
           }
-          throw TlaProofError(
-            "USE DEF \(name) invalid because \(name) is not a defined operator")
+          throw TlaProofError("USE DEF \(name) invalid because \(name) is not a defined operator")
         }
-        hidden = hidden.enumerated().map { position, entry in
-          guard position == index else { return entry }
-          return Hyp(
-            kind: .defn(
-              definition: defn, whereDefined: whereDefined, visibility: .hidden,
-              isLocal: isLocal, isConstnessUnset: isConstnessUnset),
-            location: step.location)
-        }
+        definition.visibility = .hidden
+        hidden[index] = Hyp(.defn(definition), step.props.location)
       }
       return SimplifiedSteps(context: hidden, goal: goal, steps: [step], time: time)
     case .define(let definitions):
-      let added = definitions.map {
-        getDefinitionHyp($0, .proof(time), .visible, true, step.location)
+      let definedHyps = definitions.map {
+        getDefinitionHyp($0, .proof(time: time), .visible, true, step.props.location)
       }
       return SimplifiedSteps(
-        context: context + added, goal: try shiftExpr(definitions.count, goal),
-        steps: [step], time: time)
+        context: context + definedHyps,
+        goal: try shiftExpr(definitions.count, goal),
+        steps: [step],
+        time: time
+      )
     case .have(let expression):
       let connective = try exposeConnective(context, goal)
       let isImplication = isBinary(connective, .implies)
       let active: Expr
-      if isImplication, case .apply(_, let connectiveArgs) = connective.kind {
-        active = try shiftExpr(1, connectiveArgs[1])
+      if isImplication, case .apply(_, let args) = connective.core, args.count >= 2 {
+        active = try shiftExpr(1, args[1])
       } else {
         active = connective
       }
       let sequent = Sequent(
-        context: [getVisibleFact(context, expression, step.location)], active: active)
-      let proof: Proof
+        context: [getVisibleFact(context, expression, step.props.location)],
+        active: active
+      )
+      let proof: ObligationProof
       if isImplication {
-        proof = Proof(
-          .by(usable: Usable(facts: [placeAt(.ix(2), location: step.location)], defs: []), isOnly: true),
-          props: getProps(step))
+        proof = ObligationProof(
+          .by(
+            Usable(facts: [placeAt(.ix(2), ExprProps(location: step.props.location))], defs: []),
+            isOnly: true
+          ),
+          getProps(step)
+        )
       } else {
-        proof = Proof(
-          .error(
-            getMessage(
-              "@.@[<v2>@[%s@ %s@]@,%a@]@.",
-              "Error: this HAVE step is applied to the following goal,",
-              "which is not an implication:",
-              printExpression(context, goal))),
-          props: getProps(step))
+        let message = renderDoc(
+          format(
+            "@.@[<v2>@[%s@ %s@]@,%a@]@.",
+            "Error: this HAVE step is applied to the following goal,",
+            "which is not an implication:",
+            try printExpression(context, goal)
+          )
+        )
+        proof = ObligationProof(.error(message: message), getProps(step))
       }
-      let suffices = Step(
-        .suffices(sequent: sequent, proof: proof),
-        props: ProofProps(
-          location: step.location, step: step.step, method: step.method,
-          isSuppressed: step.isSuppressed))
-      return try simplifyStep(
-        context, goal, renumberStep(level, suffices), time)
+      let suffices = renumberStep(
+        level,
+        ObligationStep(
+          .suffices(sequent, proof: proof),
+          ProofProps(location: step.props.location, step: step.props.step)
+        )
+      )
+      return try simplifyStep(context, goal, suffices, time)
     case .take(let bounds):
       return try simplifyStep(
-        context, goal,
-        renumberStep(level, try getTakeSuffices(context, goal, step, bounds)), time)
+        context,
+        goal,
+        renumberStep(level, getTakeSuffices(context, goal, step, bounds)),
+        time
+      )
     case .witness(let expressions):
       return try simplifyStep(
-        context, goal,
-        renumberStep(level, try getWitnessSuffices(context, goal, step, expressions)), time)
-    case .pcase(let expression, let stepProof):
-      let assertion = Step(
+        context,
+        goal,
+        renumberStep(level, getWitnessSuffices(context, goal, step, expressions)),
+        time
+      )
+    case .pcase(let expression, let proof):
+      let assertion = ObligationStep(
         .assert(
-          sequent: Sequent(
-            context: [getVisibleFact(context, expression, step.location)],
-            active: try shiftExpr(1, goal)),
-          proof: stepProof),
-        props: getProps(step))
+          Sequent(
+            context: [getVisibleFact(context, expression, step.props.location)],
+            active: try shiftExpr(1, goal)
+          ),
+          proof: proof
+        ),
+        getProps(step)
+      )
       return try simplifyStep(context, goal, renumberStep(level, assertion), time)
-    case .pick(let bounds, let expression, let stepProof):
-      let existential = Expr(
-        .quant(.exists, bounds, expression), location: step.location)
-      let salted = getSalted(step.step, "ex")
+    case .pick(let bounds, let expression, let proof):
+      let existential = placeAt(
+        .quant(.exists, bounds: bounds, body: expression),
+        ExprProps(location: step.props.location)
+      )
+      let salted = getSalted(step.props.step, "ex")
+      var assertProps = getProps(step)
+      assertProps.step = salted
       let asserted = try simplifyStep(
-        context, goal,
-        Step(
-          .assert(
-            sequent: Sequent(context: [], active: existential), proof: stepProof),
-          props: ProofProps(
-            location: step.location, step: salted, method: step.method,
-            isSuppressed: step.isSuppressed)),
-        time)
+        context,
+        goal,
+        ObligationStep(
+          .assert(Sequent(context: [], active: existential), proof: proof),
+          assertProps
+        ),
+        time
+      )
       let shifted = try shiftExpr(2, existential)
-      guard case .quant(_, let shiftedBounds, let shiftedBody) = shifted.kind else {
+      guard case .quant(_, let shiftedBounds, let shiftedBody) = shifted.core else {
         throw TlaProofError("Proof.Simplify.simplify_step/PICK")
       }
       let boundHyps = try getBoundHyps(shiftedBounds)
       let hyps =
-        boundHyps
-        + [getVisibleFact(asserted.context + boundHyps, shiftedBody, shiftedBody.location)]
+        boundHyps + [
+          getVisibleFact(asserted.context + boundHyps, shiftedBody, shiftedBody.location)
+        ]
+      let sufficesProof = ObligationProof(.omitted(.elsewhere), getProps(step))
       let sufficed = try simplifyStep(
-        asserted.context, asserted.goal,
-        Step(
+        asserted.context,
+        asserted.goal,
+        ObligationStep(
           .suffices(
-            sequent: Sequent(
-              context: hyps, active: try shiftExpr(hyps.count, asserted.goal)),
-            proof: Proof(.omitted(.elsewhere), props: getProps(step))),
-          props: ProofProps(
-            location: step.location, step: step.step, method: step.method,
-            isSuppressed: step.isSuppressed)),
-        asserted.time)
+            Sequent(context: hyps, active: try shiftExpr(hyps.count, asserted.goal)),
+            proof: sufficesProof
+          ),
+          getProps(step)
+        ),
+        asserted.time
+      )
       return SimplifiedSteps(
-        context: sufficed.context, goal: sufficed.goal,
-        steps: asserted.steps + sufficed.steps, time: sufficed.time)
+        context: sufficed.context,
+        goal: sufficed.goal,
+        steps: asserted.steps + sufficed.steps,
+        time: sufficed.time
+      )
     }
   }
 
-  func getSalted(_ step: StepNumber?, _ salt: String) -> StepNumber {
+  private func getSalted(_ step: StepNumber?, _ salt: String) -> StepNumber {
     let label: String
-    if case .named(_, let existing, _)? = step {
-      label = existing
-    } else {
-      label = "_a"
-    }
+    if case .named(_, let existing, _)? = step { label = existing } else { label = "_a" }
     return .named(
-      level: getLevel(step), label: "\(label)\(salt)\(getUnique(counter))", isAnonymous: false)
+      level: getLevel(step), label: "\(label)\(salt)\(getUnique(counter))", isAnonymous: false
+    )
   }
 
-  func stripBounds(
-    _ context: [Hyp], _ amount: Int, _ sideFacts: [Expr], _ current: Expr,
-    _ rest: [ObligationBound], _ step: Step
-  ) throws -> TakeStripResult {
-    guard let bound = rest.first else {
-      return .result(sideFacts: sideFacts, goal: current)
-    }
-    let exposed = try exposeConnective(context, current)
-    guard case .quant(let quantifier, let exposedBounds, let exposedBody) = exposed.kind,
-      quantifier == .forall, !exposedBounds.isEmpty
-    else {
-      return .error(
-        getMessage(
-          "@.@[<v2>@[<b0>%s@ %s@]@,%a@]@.",
-          "Error: this TAKE step is applied to the following goal,",
-          "which is not a universal formula:",
-          printExpression(context, current)))
-    }
-    let goalBound = exposedBounds[0]
-    let goalBounds = Array(expandDittoes(exposedBounds).dropFirst())
-    if case .noDomain = bound.domain, case .domain(let goalDomain) = goalBound.domain {
-      return .error(
-        getMessage(
-          "@.@[<b0>%s (%s)@ %s (%s \\in %a)@]@.",
-          "Error: the TAKE argument", bound.name,
-          "does not match the pattern", goalBound.name,
-          printExpression(context, goalDomain)))
-    }
-    if case .domain(let domain) = bound.domain, case .noDomain = goalBound.domain {
-      return .error(
-        getMessage(
-          "@.@[<b0>%s (%s \\in %a)@ %s (%s)@]@.",
-          "Error: the TAKE argument", bound.name,
-          printExpression(context, domain),
-          "does not match the pattern", goalBound.name))
-    }
-    var nextSideFacts = sideFacts
-    if case .domain(let domain) = bound.domain,
-      case .domain(let goalDomain) = goalBound.domain,
-      !(try isEqualExpr(goalDomain, domain))
-    {
-      let subset = Expr(
-        .apply(Expr(.internal(.subseteq)), [goalDomain, domain]), location: bound.location)
-      nextSideFacts = [subset] + nextSideFacts
-    }
-    let remaining = Array(rest.dropFirst())
-    if goalBounds.isEmpty {
-      return try stripBounds(context, 1, nextSideFacts, exposedBody, remaining, step)
-    }
-    let shiftedBounds: [ObligationBound]
-    if rest.count == 1 {
-      var mapped: [ObligationBound] = []
-      for item in goalBounds {
-        mapped.append(try substituteBounds(shift(amount), [item]).1[0])
+  private func getTakeSuffices(
+    _ context: [Hyp], _ goal: Expr, _ step: ObligationStep, _ rawBounds: [ProofBound]
+  ) throws -> ObligationStep {
+    let bounds = expandDittoes(rawBounds)
+    func stripBounds(
+      _ amount: Int, _ sideFacts: [Expr], _ current: Expr, _ rest: [ProofBound]
+    ) throws -> StripBoundsResult {
+      guard let bound = rest.first else { return .ok(sideFacts: sideFacts, goal: current) }
+      let exposed = try exposeConnective(context, current)
+      guard case .quant(.forall, let exposedBounds, let exposedBody) = exposed.core,
+        let goalBound = exposedBounds.first
+      else {
+        return .error(
+          renderDoc(
+            format(
+              "@.@[<v2>@[<b0>%s@ %s@]@,%a@]@.",
+              "Error: this TAKE step is applied to the following goal,",
+              "which is not a universal formula:",
+              try printExpression(context, current)
+            )
+          )
+        )
       }
-      shiftedBounds = mapped
-    } else {
-      shiftedBounds = goalBounds
+      let goalBounds = Array(expandDittoes(exposedBounds).dropFirst())
+      let domain = bound.domain
+      let goalDomain = goalBound.domain
+      if case .noDomain = domain, case .domain(let goalDomainExpr) = goalDomain {
+        return .error(
+          renderDoc(
+            format(
+              "@.@[<b0>%s (%s)@ %s (%s \\in %a)@]@.",
+              "Error: the TAKE argument",
+              bound.name,
+              "does not match the pattern",
+              goalBound.name,
+              try printExpression(context, goalDomainExpr)
+            )
+          )
+        )
+      }
+      if case .domain(let domainExpr) = domain, case .noDomain = goalDomain {
+        return .error(
+          renderDoc(
+            format(
+              "@.@[<b0>%s (%s \\in %a)@ %s (%s)@]@.",
+              "Error: the TAKE argument",
+              bound.name,
+              try printExpression(context, domainExpr),
+              "does not match the pattern",
+              goalBound.name
+            )
+          )
+        )
+      }
+      let nextSideFacts: [Expr]
+      if case .domain(let domainExpr) = domain, case .domain(let goalDomainExpr) = goalDomain,
+        !(try isEqualExpr(domainExpr, goalDomainExpr))
+      {
+        let subset = Expr(
+          .apply(operator: Expr(.internal(.subseteq)), args: [goalDomainExpr, domainExpr]),
+          ExprProps(location: bound.location)
+        )
+        nextSideFacts = [subset] + sideFacts
+      } else {
+        nextSideFacts = sideFacts
+      }
+      let tail = Array(rest.dropFirst())
+      if goalBounds.isEmpty {
+        return try stripBounds(1, nextSideFacts, exposedBody, tail)
+      }
+      let shiftedBounds: [ProofBound]
+      if rest.count == 1 {
+        shiftedBounds = try goalBounds.map { item in
+          try required(substituteBounds(shift(amount), [item]).1.first)
+        }
+      } else {
+        shiftedBounds = goalBounds
+      }
+      return try stripBounds(
+        amount &+ 1,
+        nextSideFacts,
+        placeAt(.quant(.forall, bounds: shiftedBounds, body: exposedBody), exposed.props),
+        tail
+      )
     }
-    let rebuilt = placeAt(
-      .quant(.forall, shiftedBounds, exposedBody), from: exposed)
-    return try stripBounds(
-      context, amount + 1, nextSideFacts, rebuilt, remaining, step)
+    let stripped = try stripBounds(1, [], goal, bounds)
+    switch stripped {
+    case .error(let message):
+      return ObligationStep(
+        .suffices(
+          Sequent(
+            context: [getFact(getTrue(goal.props), .visible, .now, step.props.location)],
+            active: goal),
+          proof: ObligationProof(.error(message: message), getProps(step))
+        ),
+        getProps(step)
+      )
+    case .ok(let sideFacts, let strippedGoal):
+      var unique: [Expr] = []
+      for item in sideFacts where !(try unique.contains(where: { try isEqualExpr(item, $0) })) {
+        unique.append(item)
+      }
+      var facts: [Expr] = [placeAt(.ix(2), ExprProps(location: step.props.location))]
+      for item in unique { facts.append(try shiftExpr(2, item)) }
+      return ObligationStep(
+        .suffices(
+          Sequent(context: try getBoundHyps(bounds), active: strippedGoal),
+          proof: ObligationProof(.by(Usable(facts: facts, defs: []), isOnly: true), getProps(step))
+        ),
+        getProps(step)
+      )
+    }
   }
 
-  func getTakeSuffices(
-    _ context: [Hyp], _ goal: Expr, _ step: Step, _ bounds: [ObligationBound]
-  ) throws -> Step {
-    let expanded = expandDittoes(bounds)
-    let stripped = try stripBounds(context, 1, [], goal, expanded, step)
-    guard case .result(let sideFacts, let strippedGoal) = stripped else {
-      if case .error(let message) = stripped {
-        return Step(
-          .suffices(
-            sequent: Sequent(
-              context: [getFact(getTrue(goal), .visible, .now, step.location)],
-              active: goal),
-            proof: Proof(.error(message), props: getProps(step))),
-          props: getProps(step))
-      }
-      obligationFail()
-    }
-    var unique: [Expr] = []
-    for item in sideFacts {
-      var duplicate = false
-      for other in unique where try isEqualExpr(item, other) {
-        duplicate = true
-        break
-      }
-      if !duplicate { unique.append(item) }
-    }
-    var facts: [Expr] = [placeAt(.ix(2), location: step.location)]
-    for item in unique { facts.append(try shiftExpr(2, item)) }
-    return Step(
-      .suffices(
-        sequent: Sequent(context: try getBoundHyps(bounds), active: strippedGoal),
-        proof: Proof(
-          .by(usable: Usable(facts: facts, defs: []), isOnly: true), props: getProps(step))),
-      props: getProps(step))
-  }
-
-  func getWitnessSuffices(
-    _ context: [Hyp], _ goal: Expr, _ step: Step, _ expressions: [Expr]
-  ) throws -> Step {
+  private func getWitnessSuffices(
+    _ context: [Hyp], _ goal: Expr, _ step: ObligationStep, _ expressions: [Expr]
+  ) throws -> ObligationStep {
     var sideFacts: [Expr] = []
     var error = ""
     var current = goal
     for witness in expressions {
       let exposed = try exposeConnective(context, current)
-      guard case .quant(let quantifier, let exposedBounds, let exposedBody) = exposed.kind,
-        quantifier == .exists, !exposedBounds.isEmpty
+      guard case .quant(.exists, let bounds, let body) = exposed.core, let first = bounds.first
       else {
         if error.isEmpty {
-          error = getMessage(
-            "@.@[<v2>@[<b0>%s@ %s@]@,%a@]@.",
-            "Error: this WITNESS step is applied to the following goal,",
-            "which is not an existential formula:",
-            printExpression(context, exposed))
+          error = renderDoc(
+            format(
+              "@.@[<v2>@[<b0>%s@ %s@]@,%a@]@.",
+              "Error: this WITNESS step is applied to the following goal,",
+              "which is not an existential formula:",
+              try printExpression(context, exposed)
+            )
+          )
         }
         current = exposed
         break
       }
-      let first = exposedBounds[0]
-      let rest = Array(exposedBounds.dropFirst())
+      let rest = Array(bounds.dropFirst())
       let next: Expr
       if rest.isEmpty {
-        next = exposedBody
+        next = body
       } else {
         next = placeAt(
-          .quant(.exists, try getRemainingBounds(first, rest), exposedBody), from: exposed)
+          .quant(.exists, bounds: try getRemainingBounds(first, rest), body: body),
+          exposed.props
+        )
       }
       var value = witness
       if case .domain(let domain) = first.domain {
         let membership = try exposeConnective(context, witness)
-        if isBinary(membership, .mem), case .apply(_, let membershipArgs) = membership.kind {
-          let term = membershipArgs[0]
-          let termDomain = membershipArgs[1]
+        if isBinary(membership, .mem), case .apply(_, let args) = membership.core, args.count >= 2 {
+          let term = args[0]
+          let termDomain = args[1]
           if !(try isEqualExpr(termDomain, domain)) {
-            sideFacts.append(
-              applyBuiltin(.subseteq, [termDomain, domain], from: termDomain))
+            sideFacts.append(applyBuiltin(.subseteq, [termDomain, domain], termDomain.props))
           }
           sideFacts.append(membership)
           value = term
         } else {
           if error.isEmpty {
-            error = getMessage(
-              "@.@[<b0>%s (%a)@ %s (%s \\in %a)@]@.",
-              "Error: the WITNESS argument",
-              printExpression(context, membership),
-              "does not match the pattern",
-              first.name,
-              printExpression(context, domain))
+            error = renderDoc(
+              format(
+                "@.@[<b0>%s (%a)@ %s (%s \\in %a)@]@.",
+                "Error: the WITNESS argument",
+                try printExpression(context, membership),
+                "does not match the pattern",
+                first.name,
+                try printExpression(context, domain)
+              )
+            )
           }
           value = membership
         }
       }
-      let unprimable = applyBuiltin(.unprimable, [value], from: value)
+      let unprimable = applyBuiltin(.unprimable, [value], value.props)
       current = try substituteExpr(consSubstitution(unprimable, shift(0)), next)
     }
-    let proof: Proof
-    if error.isEmpty {
-      proof = try getWitnessProof(step, sideFacts)
-    } else {
-      proof = Proof(.error(error), props: getProps(step))
-    }
-    return Step(
-      .suffices(sequent: Sequent(context: [], active: current), proof: proof),
-      props: getProps(step))
+    let proof =
+      error.isEmpty
+      ? try getWitnessProof(step, sideFacts)
+      : ObligationProof(.error(message: error), getProps(step))
+    return ObligationStep(
+      .suffices(Sequent(context: [], active: current), proof: proof),
+      getProps(step)
+    )
   }
 }
 
-func createSimplifier(
-  _ counter: Counter
-) -> ([Hyp], Expr, Proof, ObligationTime) throws -> Proof {
-  let simplifier = Simplifier(counter: counter)
-  return { context, goal, original, time in
-    try simplifier.simplify(context, goal, original, time)
-  }
+func createSimplifier(_ counter: Counter) -> ([Hyp], Expr, ObligationProof, Time) throws ->
+  ObligationProof
+{
+  Simplifier(counter).simplify
 }

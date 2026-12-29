@@ -1,56 +1,32 @@
-import Foundation
+/// tla-ts src/prover/smt/simplify.ts
 
-private func smtBuiltin(_ builtin: ObligationBuiltin, _ args: [Expr]) -> Expr {
-  applyBuiltin(builtin, args, from: AT_NOWHERE)
+private func builtin(_ builtin: ProofBuiltin, _ args: [Expr]) -> Expr {
+  applyBuiltin(builtin, args, ExprProps())
 }
 
 private func variable(_ index: Int) -> Expr {
   Expr(.ix(index))
 }
 
-private func getUnbounded(_ name: String) -> ObligationBound {
-  ObligationBound(name: name, level: .constant, domain: .noDomain, location: nil)
+private func getUnbounded(_ name: String) -> ProofBound {
+  ProofBound(name: name, level: .constant, domain: .noDomain, location: nil)
 }
 
-private func mapHypExpressions(_ hyp: Hyp, _ map: (Expr) -> Expr) -> Hyp {
-  mapHyp(hyp, map, "all")
+private func mapHypExpressions(_ hyp: Hyp, _ map: (Expr) throws -> Expr) throws -> Hyp {
+  try mapHyp(hyp, map, "all")
 }
 
-private func elimNotmem(_ expression: Expr) -> Expr {
-  let inner = mapChildren(expression, elimNotmem)
-  if case .apply(_, let args) = inner.kind, getBuiltin(inner) == .notmem {
-    let replacement = smtBuiltin(.neg, [smtBuiltin(.mem, args)])
-    return placeAt(replacement.kind, from: inner)
+private func elimNotmem(_ expression: Expr) throws -> Expr {
+  let inner = try mapChildren(expression, elimNotmem)
+  if case .apply(_, let args) = inner.core, getBuiltin(inner) == .notmem {
+    let replacement = builtin(.neg, [builtin(.mem, args)])
+    return placeAt(replacement.core, inner.props)
   }
   return inner
 }
 
-private func shiftExprForced(_ amount: Int, _ expression: Expr) -> Expr {
-  do {
-    return try shiftExpr(amount, expression)
-  } catch {
-    preconditionFailure("shiftExpr received an invalid internal expression: \(error)")
-  }
-}
-
-private func substituteExprForced(_ substitution: Substitution, _ expression: Expr) -> Expr {
-  do {
-    return try substituteExpr(substitution, expression)
-  } catch {
-    preconditionFailure("substituteExpr received an invalid internal expression: \(error)")
-  }
-}
-
-private func substituteHypForced(_ substitution: Substitution, _ hyp: Hyp) -> Hyp {
-  do {
-    return try substituteHyp(substitution, hyp)
-  } catch {
-    preconditionFailure("substituteHyp received an invalid internal hypothesis: \(error)")
-  }
-}
-
-private func elimBoundsQuantifier(_ expression: Expr) -> Expr {
-  guard case .quant(let quantifier, let bounds, let bodyExpression) = expression.kind else {
+private func elimBoundsQuantifier(_ expression: Expr) throws -> Expr {
+  guard case .quant(let quantifier, let bounds, let bodyExpression) = expression.core else {
     return expression
   }
   let count = bounds.count
@@ -58,7 +34,7 @@ private func elimBoundsQuantifier(_ expression: Expr) -> Expr {
   for bound in bounds {
     switch bound.domain {
     case .domain(let domainExpression):
-      domains.append(shiftExprForced(count, elimBounds(domainExpression)))
+      domains.append(try shiftExpr(count, try elimBounds(domainExpression)))
     case .ditto:
       domains.append(domains.last ?? nil)
     case .noDomain:
@@ -68,43 +44,40 @@ private func elimBoundsQuantifier(_ expression: Expr) -> Expr {
   var memberships: [Expr] = []
   for (index, domain) in domains.enumerated() {
     if let domain {
-      memberships.append(smtBuiltin(.mem, [variable(count - index), domain]))
+      memberships.append(builtin(.mem, [variable(count - index), domain]))
     }
   }
-  let body = elimBounds(bodyExpression)
-  let mappedBounds = bounds.map { bound -> ObligationBound in
+  let body = try elimBounds(bodyExpression)
+  let mappedBounds = bounds.map { bound -> ProofBound in
     var copy = bound
     copy.domain = .noDomain
     return copy
   }
   if memberships.isEmpty {
-    return Expr(
-      .quant(quantifier, mappedBounds, body), location: expression.location,
-      isAtomic: expression.isAtomic)
+    return expression.with(.quant(quantifier, bounds: mappedBounds, body: body))
   }
   let guarded: Expr
   if quantifier == .exists {
-    guarded = Expr(.list(.and, memberships + [body]))
+    guarded = Expr(.list(.and, items: memberships + [body]))
   } else {
-    let antecedent: Expr = memberships.count == 1
-      ? memberships[0] : Expr(.list(.and, memberships))
-    guarded = smtBuiltin(.implies, [antecedent, body])
+    let antecedent: Expr =
+      memberships.count == 1
+      ? memberships[0] : Expr(.list(.and, items: memberships))
+    guarded = builtin(.implies, [antecedent, body])
   }
-  return Expr(
-    .quant(quantifier, mappedBounds, guarded), location: expression.location,
-    isAtomic: expression.isAtomic)
+  return expression.with(.quant(quantifier, bounds: mappedBounds, body: guarded))
 }
 
 private func makeTableSubstitution(
-  inLen: Int, outLen: Int, outPos: [Int], tailDelta: Int, isIdentity: Bool
-) -> Substitution {
+  _ inLen: Int, _ outLen: Int, _ outPos: [Int], _ tailDelta: Int, _ isIdentity: Bool
+) -> ObligationSubstitution {
   .table(
     TableSubstitution(
       inLen: inLen, outLen: outLen, outPos: outPos, exprs: [], tailDelta: tailDelta,
       isIdentity: isIdentity))
 }
 
-private func elimBoundsSequent(_ sequent: Sequent) -> Sequent {
+private func elimBoundsSequent(_ sequent: Sequent) throws -> Sequent {
   let hyps = sequent.context
   let count = hyps.count
   var context: [Hyp] = []
@@ -113,78 +86,50 @@ private func elimBoundsSequent(_ sequent: Sequent) -> Sequent {
   var isIdentity = true
   for index in 0..<count {
     let hyp = hyps[index]
-    let sub = makeTableSubstitution(
-      inLen: index, outLen: outLen, outPos: outPos, tailDelta: outLen - index,
-      isIdentity: isIdentity)
     outPos[index] = outLen
-    var hasDomain = false
-    var domainValue: Expr?
-    var freshName = ""
-    var freshShape = 0
-    var freshLevel = ObligationLevel.constant
-    var freshVisibility = ObligationVisibility.hidden
-    if case .fresh(let name, let shape, let level, let domain, let visibility) = hyp.kind,
-      let domain
-    {
-      hasDomain = true
-      domainValue = domain
-      freshName = name
-      freshShape = shape
-      freshLevel = level
-      freshVisibility = visibility
-    }
-    if !hasDomain {
-      let mapped = isIdentity ? hyp : substituteHypForced(sub, hyp)
-      context.append(mapHypExpressions(mapped, elimBounds))
+    let sub = makeTableSubstitution(index, outLen, outPos, outLen - index, isIdentity)
+    guard case .fresh(var fresh) = hyp.core, let original = fresh.domain else {
+      let mapped = isIdentity ? hyp : try substituteHyp(sub, hyp)
+      context.append(try mapHypExpressions(mapped, elimBounds))
       outLen += 1
       continue
     }
-    let domain = elimBounds(
-      isIdentity ? domainValue! : substituteExprForced(sub, domainValue!))
+    let domain = try elimBounds(isIdentity ? original : try substituteExpr(sub, original))
     let fact = Hyp(
-      kind: .fact(
-        expression: smtBuiltin(
-          .mem, [variable(1), shiftExprForced(1, domain)]),
-        visibility: freshVisibility, time: .now, useLocation: nil))
-    context.append(
-      Hyp(
-        kind: .fresh(
-          name: freshName, shape: freshShape, level: freshLevel, domain: nil,
-          domainVisibility: freshVisibility),
-        location: hyp.location))
+      .fact(
+        FactHyp(
+          expression: builtin(.mem, [variable(1), try shiftExpr(1, domain)]),
+          visibility: fresh.domainVisibility, time: .now, useLocation: nil)))
+    fresh.domain = nil
+    context.append(hyp.with(.fresh(fresh)))
     context.append(fact)
     outLen += 2
     isIdentity = false
   }
-  let finalSub = makeTableSubstitution(
-    inLen: count, outLen: outLen, outPos: outPos, tailDelta: outLen - count,
-    isIdentity: isIdentity)
-  let active = elimBounds(
-    isIdentity ? sequent.active : substituteExprForced(finalSub, sequent.active))
+  let finalSub = makeTableSubstitution(count, outLen, outPos, outLen - count, isIdentity)
+  let active = try elimBounds(
+    isIdentity ? sequent.active : try substituteExpr(finalSub, sequent.active))
   return Sequent(context: context, active: active)
 }
 
-private func elimBounds(_ expression: Expr) -> Expr {
-  if case .quant = expression.kind {
-    return elimBoundsQuantifier(expression)
+private func elimBounds(_ expression: Expr) throws -> Expr {
+  if case .quant = expression.core {
+    return try elimBoundsQuantifier(expression)
   }
-  if case .sequent(let sequent) = expression.kind {
-    return Expr(
-      .sequent(elimBoundsSequent(sequent)), location: expression.location,
-      isAtomic: expression.isAtomic)
+  if case .sequent(let sequent) = expression.core {
+    return expression.with(.sequent(try elimBoundsSequent(sequent)))
   }
-  if case .choose(let name, let domain?, let body) = expression.kind {
-    let membership = smtBuiltin(
-      .mem, [variable(1), shiftExprForced(1, elimBounds(domain))])
-    return Expr(
-      .choose(name, nil, smtBuiltin(.conj, [membership, elimBounds(body)])),
-      location: expression.location, isAtomic: expression.isAtomic)
+  if case .choose(let name, let domain?, let body) = expression.core {
+    let membership = builtin(
+      .mem, [variable(1), try shiftExpr(1, try elimBounds(domain))])
+    return expression.with(
+      .choose(name: name, domain: nil, body: builtin(.conj, [membership, try elimBounds(body)])))
   }
-  return mapChildren(expression, elimBounds)
+  return try mapChildren(expression, elimBounds)
 }
 
 private func isSet(_ expression: Expr) -> Bool {
-  switch expression.kind {
+  switch expression.core {
   case .setEnum, .setSt, .setOf, .product, .arrow, .rect:
     return true
   case .internal(let builtin):
@@ -197,7 +142,7 @@ private func isSet(_ expression: Expr) -> Bool {
   }
 }
 
-private func invertPolarity(_ polarity: SmtPolarity) -> SmtPolarity {
+private func invert(_ polarity: Polarity) -> Polarity {
   switch polarity {
   case .positive: return .negative
   case .negative: return .positive
@@ -206,166 +151,161 @@ private func invertPolarity(_ polarity: SmtPolarity) -> SmtPolarity {
 }
 
 private func getExtensional(
-  _ connective: ObligationBuiltin, _ left: Expr, _ right: Expr
-) -> Expr {
+  _ connective: ProofBuiltin, _ left: Expr, _ right: Expr
+) throws -> Expr {
   Expr(
     .quant(
-      .forall, [getUnbounded("x")],
-      smtBuiltin(
+      .forall, bounds: [getUnbounded("x")],
+      body: builtin(
         connective,
         [
-          smtBuiltin(.mem, [variable(1), shiftExprForced(1, left)]),
-          smtBuiltin(.mem, [variable(1), shiftExprForced(1, right)]),
+          builtin(.mem, [variable(1), try shiftExpr(1, left)]),
+          builtin(.mem, [variable(1), try shiftExpr(1, right)]),
         ])))
 }
 
 private func visitLogic(
-  _ visit: (SmtPolarity, Expr) -> Expr, _ polarity: SmtPolarity, _ expression: Expr
-) -> Expr {
-  if case .sequent(let sequent) = expression.kind {
-    let context = sequent.context.map { hyp in
-      mapHypExpressions(hyp) { inner in visit(invertPolarity(polarity), inner) }
+  _ visit: (Polarity, Expr) throws -> Expr, _ polarity: Polarity, _ expression: Expr
+) throws -> Expr {
+  if case .sequent(let sequent) = expression.core {
+    let context = try sequent.context.map { hyp in
+      try mapHypExpressions(hyp) { inner in try visit(invert(polarity), inner) }
     }
-    let active = visit(polarity, sequent.active)
-    return Expr(
-      .sequent(Sequent(context: context, active: active)), location: expression.location,
-      isAtomic: expression.isAtomic)
+    let active = try visit(polarity, sequent.active)
+    return expression.with(.sequent(Sequent(context: context, active: active)))
   }
-  if case .apply(let op, let args) = expression.kind {
+  if case .apply(let op, let args) = expression.core {
     switch getBuiltin(expression) {
     case .implies?:
-      return Expr(
-        .apply(op, [visit(invertPolarity(polarity), args[0]), visit(polarity, args[1])]),
-        location: expression.location, isAtomic: expression.isAtomic)
+      return expression.with(
+        .apply(
+          operator: op, args: [try visit(invert(polarity), args[0]), try visit(polarity, args[1])]))
     case .equiv?:
-      let replacement = smtBuiltin(
+      let replacement = builtin(
         .conj,
         [
-          smtBuiltin(
-            .implies, [visit(invertPolarity(polarity), args[0]), visit(polarity, args[1])]),
-          smtBuiltin(
-            .implies, [visit(invertPolarity(polarity), args[1]), visit(polarity, args[0])]),
+          builtin(
+            .implies, [try visit(invert(polarity), args[0]), try visit(polarity, args[1])]),
+          builtin(
+            .implies, [try visit(invert(polarity), args[1]), try visit(polarity, args[0])]),
         ])
-      return placeAt(replacement.kind, from: expression)
+      return placeAt(replacement.core, expression.props)
     case .neg?:
-      return Expr(
-        .apply(op, [visit(invertPolarity(polarity), args[0])]), location: expression.location,
-        isAtomic: expression.isAtomic)
+      return expression.with(.apply(operator: op, args: [try visit(invert(polarity), args[0])]))
     default:
-      return Expr(
-        .apply(op, args.map { visit(.neither, $0) }), location: expression.location,
-        isAtomic: expression.isAtomic)
+      return expression.with(.apply(operator: op, args: try args.map { try visit(.neither, $0) }))
     }
   }
-  return mapChildren(expression) { inner in visit(polarity, inner) }
+  return try mapChildren(expression, { inner in try visit(polarity, inner) })
 }
 
-private func applyExtVisit(_ polarity: SmtPolarity, _ expression: Expr) -> Expr {
-  if case .apply(let op, let args) = expression.kind, args.count == 2 {
+// Deviation from tlapm: apply_ext raises an internal error on \subseteq.
+private func applyExt(_ polarity: Polarity, _ expression: Expr) throws -> Expr {
+  if case .apply(let op, let args) = expression.core, args.count == 2 {
     let left = args[0]
     let right = args[1]
     let isSetEquality = isSet(left) || isSet(right)
     let kind = getBuiltin(expression)
     if kind == .eq && polarity == .positive && isSetEquality {
-      let extensional = getExtensional(
-        .equiv, applyExtVisit(polarity, left), applyExtVisit(polarity, right))
-      return placeAt(extensional.kind, from: expression)
+      let extensional = try getExtensional(
+        .equiv, try applyExt(polarity, left), try applyExt(polarity, right))
+      return placeAt(extensional.core, expression.props)
     }
     if kind == .neq && polarity == .negative && isSetEquality {
-      let extensional = getExtensional(
-        .equiv, applyExtVisit(polarity, left), applyExtVisit(polarity, right))
-      let replacement = smtBuiltin(.neg, [extensional])
-      return placeAt(replacement.kind, from: expression)
+      let extensional = try getExtensional(
+        .equiv, try applyExt(polarity, left), try applyExt(polarity, right))
+      let replacement = builtin(.neg, [extensional])
+      return placeAt(replacement.core, expression.props)
     }
     if kind == .subseteq && polarity == .positive {
-      let extensional = getExtensional(
-        .implies, applyExtVisit(polarity, left), applyExtVisit(polarity, right))
-      return placeAt(extensional.kind, from: expression)
+      let extensional = try getExtensional(
+        .implies, try applyExt(polarity, left), try applyExt(polarity, right))
+      return placeAt(extensional.core, expression.props)
     }
     if kind == .conj || kind == .disj {
-      return Expr(
-        .apply(op, [applyExtVisit(polarity, left), applyExtVisit(polarity, right)]),
-        location: expression.location, isAtomic: expression.isAtomic)
+      return expression.with(
+        .apply(operator: op, args: [try applyExt(polarity, left), try applyExt(polarity, right)]))
     }
   }
-  return visitLogic(applyExtVisit, polarity, expression)
+  return try visitLogic(applyExt, polarity, expression)
 }
 
-private let SET_LIMIT = 10
+private let setLimit = 10
 
 private func getMembership(
-  _ polarity: SmtPolarity, _ element: Expr, _ set: Expr
-) -> Expr? {
-  func visit(_ inner: Expr) -> Expr { simplifySetVisit(polarity, inner) }
-  func mem(_ left: Expr, _ right: Expr) -> Expr { smtBuiltin(.mem, [left, right]) }
-  switch set.kind {
+  _ polarity: Polarity, _ element: Expr, _ set: Expr
+) throws -> Expr? {
+  func visit(_ inner: Expr) throws -> Expr { try simplifySet(polarity, inner) }
+  func mem(_ left: Expr, _ right: Expr) -> Expr { builtin(.mem, [left, right]) }
+  switch set.core {
   case .setEnum(let elements):
     if elements.isEmpty { return Expr(.internal(.false)) }
-    let left = visit(element)
-    let equalities = elements.map { smtBuiltin(.eq, [left, visit($0)]) }
-    return equalities.count == 1 ? equalities[0] : Expr(.list(.or, equalities))
+    let left = try visit(element)
+    let equalities = try elements.map { builtin(.eq, [left, try visit($0)]) }
+    return equalities.count == 1 ? equalities[0] : Expr(.list(.or, items: equalities))
   case .setSt(let name, let domainExpr, let bodyExpr):
     _ = name
-    let left = visit(element)
-    let domain = visit(domainExpr)
-    let body = visit(bodyExpr)
-    return smtBuiltin(
+    let left = try visit(element)
+    let domain = try visit(domainExpr)
+    let body = try visit(bodyExpr)
+    return builtin(
       .conj,
       [
         mem(left, domain),
-        substituteExprForced(consSubstitution(left, shift(0)), body),
+        try substituteExpr(consSubstitution(left, shift(0)), body),
       ])
   case .setOf(let elementExpr, let bounds):
-    let left = visit(element)
+    let left = try visit(element)
     var domains: [Expr] = []
     for bound in bounds {
       switch bound.domain {
       case .domain(let domainExpression):
-        domains.append(visit(domainExpression))
+        domains.append(try visit(domainExpression))
       default:
         if let last = domains.last { domains.append(last) }
       }
     }
     let count = bounds.count
     var items: [Expr] = [
-      smtBuiltin(.eq, [shiftExprForced(count, left), visit(elementExpr)])
+      builtin(.eq, [try shiftExpr(count, left), try visit(elementExpr)])
     ]
     for (index, domain) in domains.enumerated() {
-      items.append(mem(variable(count - index), shiftExprForced(count, domain)))
+      // tlapm pairs the first domain with Ix 1, the last bound, so this pairs each with its own.
+      items.append(mem(variable(count - index), try shiftExpr(count, domain)))
     }
     return Expr(
       .quant(
-        .exists, bounds.map { getUnbounded($0.name) },
-        Expr(.list(.and, items))))
+        .exists, bounds: bounds.map { getUnbounded($0.name) }, body: Expr(.list(.and, items: items))
+      ))
   case .arrow(let domainExpr, let rangeExpr):
-    let left = visit(element)
-    let domain = visit(domainExpr)
-    let range = visit(rangeExpr)
-    let isafcn = Expr(.apply(Expr(.opaque("IsAFcn")), [left]))
-    let domainEq = smtBuiltin(.eq, [smtBuiltin(.domain, [left]), domain])
+    let left = try visit(element)
+    let domain = try visit(domainExpr)
+    let range = try visit(rangeExpr)
+    let isafcn = Expr(.apply(operator: Expr(.opaque("IsAFcn")), args: [left]))
+    let domainEq = builtin(.eq, [builtin(.domain, [left]), domain])
     let quant = Expr(
       .quant(
-        .forall, [getUnbounded("x")],
-        smtBuiltin(
+        .forall, bounds: [getUnbounded("x")],
+        body: builtin(
           .implies,
           [
-            mem(variable(1), shiftExprForced(1, domain)),
+            mem(variable(1), try shiftExpr(1, domain)),
             mem(
-              Expr(.fcnApp(shiftExprForced(1, left), [variable(1)])),
-              shiftExprForced(1, range)),
+              Expr(.fcnApp(function: try shiftExpr(1, left), args: [variable(1)])),
+              try shiftExpr(1, range)),
           ])))
-    return Expr(.list(.and, [isafcn, domainEq, quant]))
+    return Expr(.list(.and, items: [isafcn, domainEq, quant]))
   case .product(let factors):
-    let left = visit(element)
-    let visitedFactors = factors.map(visit)
+    let left = try visit(element)
+    let visitedFactors = try factors.map(visit)
     func component(_ index: Int) -> Expr {
       Expr(
         .fcnApp(
-          left,
-          [Expr(.num(String(index + 1), ""))]))
+          function: left,
+          args: [Expr(.num(integer: String(index + 1), fraction: ""))]))
     }
     var items: [Expr] = [
-      smtBuiltin(
+      builtin(
         .eq,
         [
           left,
@@ -375,79 +315,79 @@ private func getMembership(
     for (index, factor) in visitedFactors.enumerated() {
       items.append(mem(component(index), factor))
     }
-    return Expr(.list(.and, items))
+    return Expr(.list(.and, items: items))
   case .rect(let fields):
-    let left = visit(element)
-    let visitedFields = fields.map { ObligationField(name: $0.name, value: visit($0.value)) }
-    func dot(_ field: String) -> Expr { Expr(.dot(left, field)) }
+    let left = try visit(element)
+    let visitedFields = try fields.map { ProofField(name: $0.name, value: try visit($0.value)) }
+    func dot(_ field: String) -> Expr { Expr(.dot(left, field: field)) }
     var items: [Expr] = [
-      smtBuiltin(
+      builtin(
         .eq,
         [
           left,
-          Expr(.record(visitedFields.map { ObligationField(name: $0.name, value: dot($0.name)) })),
+          Expr(.record(visitedFields.map { ProofField(name: $0.name, value: dot($0.name)) })),
         ])
     ]
     for field in visitedFields {
       items.append(mem(dot(field.name), field.value))
     }
-    return Expr(.list(.and, items))
-  case .internal(let builtin):
-    if builtin != .nat { return nil }
-    return smtBuiltin(
+    return Expr(.list(.and, items: items))
+  case .internal(let kind):
+    if kind != .nat { return nil }
+    return builtin(
       .conj,
       [
-        mem(visit(element), Expr(.internal(.int))),
-        smtBuiltin(.lteq, [Expr(.num("0", "")), visit(element)]),
+        mem(try visit(element), Expr(.internal(.int))),
+        builtin(.lteq, [Expr(.num(integer: "0", fraction: "")), try visit(element)]),
       ])
   case .apply(_, let args):
     let kind = getBuiltin(set)
     if kind == .subset && args.count == 1 {
       return Expr(
         .quant(
-          .forall, [getUnbounded("v")],
-          smtBuiltin(
+          .forall, bounds: [getUnbounded("v")],
+          body: builtin(
             .implies,
             [
-              mem(variable(1), shiftExprForced(1, visit(element))),
-              mem(variable(1), shiftExprForced(1, visit(args[0]))),
+              mem(variable(1), try shiftExpr(1, try visit(element))),
+              mem(variable(1), try shiftExpr(1, try visit(args[0]))),
             ])))
     }
     if kind == .union && args.count == 1 {
       return Expr(
         .quant(
-          .exists, [getUnbounded("v")],
-          smtBuiltin(
+          .exists, bounds: [getUnbounded("v")],
+          body: builtin(
             .conj,
             [
-              mem(variable(1), shiftExprForced(1, visit(args[0]))),
-              mem(shiftExprForced(1, visit(element)), variable(1)),
+              mem(variable(1), try shiftExpr(1, try visit(args[0]))),
+              mem(try shiftExpr(1, try visit(element)), variable(1)),
             ])))
     }
     if args.count != 2 { return nil }
-    let left = visit(element)
+    let left = try visit(element)
     if kind == .cup {
-      return smtBuiltin(.disj, [mem(left, visit(args[0])), mem(left, visit(args[1]))])
+      return builtin(.disj, [mem(left, try visit(args[0])), mem(left, try visit(args[1]))])
     }
     if kind == .cap {
-      return smtBuiltin(.conj, [mem(left, visit(args[0])), mem(left, visit(args[1]))])
+      return builtin(.conj, [mem(left, try visit(args[0])), mem(left, try visit(args[1]))])
     }
     if kind == .setminus {
-      return smtBuiltin(
+      return builtin(
         .conj,
         [
-          mem(left, visit(args[0])),
-          smtBuiltin(.neg, [mem(left, visit(args[1]))]),
+          mem(left, try visit(args[0])),
+          builtin(.neg, [mem(left, try visit(args[1]))]),
         ])
     }
     if kind == .range {
       return Expr(
         .list(
           .and,
-          [
+          items: [
             mem(left, Expr(.internal(.int))),
-            smtBuiltin(.lteq, [visit(args[0]), left]),
-            smtBuiltin(.lteq, [left, visit(args[1])]),
+            builtin(.lteq, [try visit(args[0]), left]),
+            builtin(.lteq, [left, try visit(args[1])]),
           ]))
     }
     return nil
@@ -456,53 +396,54 @@ private func getMembership(
   }
 }
 
-private func simplifySetVisit(_ polarity: SmtPolarity, _ expression: Expr) -> Expr {
-  if case .apply(let op, let args) = expression.kind, args.count == 2 {
+// Deviation from tlapm: it writes only the first inclusion, which proves false equalities.
+private func simplifySet(_ polarity: Polarity, _ expression: Expr) throws -> Expr {
+  if case .apply(let op, let args) = expression.core, args.count == 2 {
     let left = args[0]
     let right = args[1]
     let kind = getBuiltin(expression)
-    if kind == .mem, let membership = getMembership(polarity, left, right) {
-      return placeAt(membership.kind, from: expression)
+    if kind == .mem, let membership = try getMembership(polarity, left, right) {
+      return placeAt(membership.core, expression.props)
     }
     let isSetEquality = isSet(left) || isSet(right)
     if kind == .eq && polarity == .positive && isSetEquality {
-      let extensional = getExtensional(
-        .equiv, simplifySetVisit(polarity, left), simplifySetVisit(polarity, right))
-      return placeAt(extensional.kind, from: expression)
+      let extensional = try getExtensional(
+        .equiv, try simplifySet(polarity, left), try simplifySet(polarity, right))
+      return placeAt(extensional.core, expression.props)
     }
     if kind == .neq && polarity == .negative && isSetEquality {
-      let extensional = getExtensional(
-        .equiv, simplifySetVisit(polarity, left), simplifySetVisit(polarity, right))
-      let replacement = smtBuiltin(.neg, [extensional])
-      return placeAt(replacement.kind, from: expression)
+      let extensional = try getExtensional(
+        .equiv, try simplifySet(polarity, left), try simplifySet(polarity, right))
+      let replacement = builtin(.neg, [extensional])
+      return placeAt(replacement.core, expression.props)
     }
     if kind == .subseteq && polarity == .positive {
-      let extensional = getExtensional(
-        .implies, simplifySetVisit(polarity, left), simplifySetVisit(polarity, right))
-      return placeAt(extensional.kind, from: expression)
+      let extensional = try getExtensional(
+        .implies, try simplifySet(polarity, left), try simplifySet(polarity, right))
+      return placeAt(extensional.core, expression.props)
     }
     _ = op
   }
-  return visitLogic(simplifySetVisit, polarity, expression)
+  return try visitLogic(simplifySet, polarity, expression)
 }
 
-func simplifySets(_ sequent: Sequent, _ rewriteLevel: Int) -> Sequent {
+func simplifySets(_ sequent: Sequent, _ rewriteLevel: Int) throws -> Sequent {
   if rewriteLevel == 0 { return sequent }
-  let bounded = elimBoundsSequent(
+  let bounded = try elimBoundsSequent(
     Sequent(
-      context: sequent.context.map { mapHypExpressions($0, elimNotmem) },
-      active: elimNotmem(sequent.active)))
+      context: try sequent.context.map { try mapHypExpressions($0, elimNotmem) },
+      active: try elimNotmem(sequent.active)))
   let root = Expr(.sequent(bounded))
   let simplified: Expr
   if rewriteLevel == 1 {
-    simplified = applyExtVisit(.positive, root)
+    simplified = try applyExt(.positive, root)
   } else {
     var current = root
-    for _ in 0..<SET_LIMIT {
-      current = simplifySetVisit(.positive, current)
+    for _ in 0..<setLimit {
+      current = try simplifySet(.positive, current)
     }
     simplified = current
   }
-  if case .sequent(let result) = simplified.kind { return result }
+  if case .sequent(let result) = simplified.core { return result }
   return bounded
 }

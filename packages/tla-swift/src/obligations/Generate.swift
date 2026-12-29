@@ -1,296 +1,207 @@
-import Foundation
+/// tla-ts src/obligations/generate.ts
+private func isAnonymous(_ step: StepNumber?) -> Bool {
+  if case .named(_, _, let isAnonymous)? = step { return isAnonymous }
+  return false
+}
+
+private func getAssumedFacts(_ offset: Int, _ sequent: Sequent) throws -> [Expr] {
+  try sequent.context.enumerated().compactMap { index, hyp -> Expr? in
+    guard case .fact(let fact) = hyp.core, fact.visibility == .visible else { return nil }
+    return try shiftExpr(offset &+ sequent.context.count &- 1 &- index, fact.expression)
+  }
+}
+
+func getStepDefinition(_ step: ObligationStep, _ body: Expr, _ time: Time) throws -> Hyp {
+  guard let number = step.props.step else { throw TlapmBugError() }
+  let definition = Defn(
+    .operator(name: getStepName(number), body: body, shouldBindSelf: false), step.props.location
+  )
+  return getDefinitionHyp(definition, .proof(time: time), .visible, true, step.props.location)
+}
+
+func getDefineHyp(_ definition: Defn) -> Hyp {
+  Hyp(getLocalDefn(definition).core, definition.location)
+}
+
+func proveAssertion(
+  _ context: [Hyp], _ step: ObligationStep, _ time: Time
+) throws -> (context: [Hyp], active: Expr, time: Time) {
+  let sequent = try getAssertionSequent(step)
+  let visibility: Visibility = isAnonymous(step.props.step) ? .visible : .hidden
+  let hyps = sequent.context.map { hyp in
+    guard case .fact(var fact) = hyp.core else { return hyp }
+    fact.visibility = visibility
+    return hyp.with(.fact(fact))
+  }
+  let props = ExprProps(location: step.props.location)
+  let body = try placeAt(.list(.refs, items: getAssumedFacts(2, sequent)), props)
+  let scopeTime = getScopeTime(context, sequent.context, time)
+  var inner = context + hyps
+  inner.append(getFact(getTrue(props), .hidden, time, step.props.location))
+  inner.append(try getStepDefinition(step, body, scopeTime))
+  inner.append(getFact(placeAt(.ix(1), props), .hidden, scopeTime, step.props.location))
+  return (inner, try shiftExpr(3, sequent.active), scopeTime)
+}
+
+func getAssertionFact(_ step: ObligationStep, _ time: Time) -> Hyp {
+  let isSuffices: Bool
+  if case .suffices = step.core { isSuffices = true } else { isSuffices = false }
+  let visibility: Visibility = isSuffices || isAnonymous(step.props.step) ? .visible : .hidden
+  return getFact(
+    placeAt(.ix(1), ExprProps(location: step.props.location)), visibility, time, step.props.location
+  )
+}
+
+func useAssertion(_ context: [Hyp], _ goal: Expr, _ step: ObligationStep, _ time: Time) throws
+  -> Sequent
+{
+  let body = try placeAt(
+    exprifySequent(getAssertionSequent(step)), ExprProps(location: step.props.location))
+  let definition = try getStepDefinition(step, body, time)
+  return Sequent(
+    context: context + [definition, getAssertionFact(step, time)], active: try shiftExpr(2, goal))
+}
+
+private func getFactTime(_ context: [Hyp], _ fact: Expr, _ time: Time) -> Time {
+  guard case .ix(let offset) = fact.core else { return time }
+  let index = context.count &- offset
+  guard context.indices.contains(index) else { return time }
+  switch context[index].core {
+  case .fact(let hyp): return hyp.time
+  case .defn(let hyp):
+    if case .proof(let time) = hyp.whereDefined { return time }
+    return time
+  default: return time
+  }
+}
+
+private func setDefinitions(_ context: [Hyp], _ defs: [UseDef], _ visibility: Visibility) throws
+  -> [Hyp]
+{
+  var result = context
+  for def in defs {
+    switch def.core {
+    case .dvar(let name):
+      throw TlaProofError("Unknown definition \(name)")
+    case .dx(let offset):
+      let index = result.count &- offset
+      guard result.indices.contains(index) else { continue }
+      let hyp = result[index]
+      guard case .defn(var definition) = hyp.core else {
+        throw TlaProofError("Indicated point is not a definition")
+      }
+      if definition.visibility == visibility { continue }
+      definition.visibility = visibility
+      result[index] = hyp.with(.defn(definition))
+    }
+  }
+  return result
+}
+
+private func isDomainMatch(_ fact: Expr, _ domain: Expr) throws -> Bool {
+  guard isBuiltinApply(fact, .mem), case .apply(_, let args) = fact.core,
+    let first = args.first, case .ix(0) = first.core, args.count > 1
+  else { return false }
+  return try isEqualExpr(domain, args[1])
+}
+
+private func hideExpression(_ context: [Hyp], _ fact: Expr, _ onWarning: Warn) throws -> [Hyp] {
+  var isFound = false
+  var current = fact
+  var result = context
+  for index in context.indices.reversed() {
+    current = try shiftExpr(-1, current)
+    let hyp = context[index]
+    if case .fact(var inner) = hyp.core, try isEqualExpr(inner.expression, current) {
+      isFound = true
+      if inner.visibility == .hidden { continue }
+      inner.visibility = .hidden
+      result[index] = hyp.with(.fact(inner))
+      continue
+    }
+    if case .fresh(var inner) = hyp.core, let domain = inner.domain,
+      try isDomainMatch(current, domain)
+    {
+      isFound = true
+      if inner.domainVisibility == .hidden { continue }
+      inner.domainVisibility = .hidden
+      result[index] = hyp.with(.fresh(inner))
+    }
+  }
+  if !isFound {
+    let message = "This expression does not appear in the context and cannot be hidden."
+    onWarning(getErrorNote(fact.location, "\(message)\n"))
+    throw TlaProofError(message, failure: "proof.Gen.set_expr")
+  }
+  return result
+}
+
+func hideStep(_ context: [Hyp], _ usable: Usable, _ onWarning: Warn) throws -> [Hyp] {
+  try usable.facts.reversed().reduce(setDefinitions(context, usable.defs, .hidden)) {
+    try hideExpression($0, $1, onWarning)
+  }
+}
+
+func hideModule(_ context: [Hyp], _ usable: Usable, _ onWarning: Warn) throws -> [Hyp] {
+  var current = try setDefinitions(context, usable.defs, .hidden)
+  // Deviation from tlapm: HIDE adds no hypotheses, so shifting later facts can hide the wrong ones.
+  for fact in usable.facts { current = try hideExpression(current, fact, onWarning) }
+  return current
+}
 
 struct LineRange {
   var start: Int
   var end: Int
 }
 
-struct ProofSummary {
-  var total: Int = 0
+private final class ProofSummary {
+  var total = 0
   var absent: [Locus] = []
   var omitted: [Locus] = []
 }
 
+private func addSummary(_ summary: ProofSummary, _ next: ProofSummary) {
+  summary.total &+= next.total
+  for locus in next.absent { summary.absent.append(locus) }
+  for locus in next.omitted { summary.omitted.append(locus) }
+}
+
 struct TheoremSummary {
-  var total: Int = 0
-  var absent: [Locus] = []
-  var omitted: [Locus] = []
+  var total: Int
+  var absent: [Locus]
+  var omitted: [Locus]
   var location: Locus?
 }
 
 struct ModuleSummary {
-  var total: Int = 0
-  var absent: [Locus] = []
-  var omitted: [Locus] = []
-  var theorems: [TheoremSummary] = []
-}
-
-private func isAnonymous(_ step: StepNumber?) -> Bool {
-  if case .named(_, _, let isAnonymous) = step { return isAnonymous }
-  return false
-}
-
-private func getAssumedFacts(_ offset: Int, _ sequent: Sequent) -> [Expr] {
-  var facts: [Expr] = []
-  for (index, hyp) in sequent.context.enumerated() {
-    if case .fact(let expression, let visibility, _, _) = hyp.kind, visibility == .visible {
-      facts.append(unsafeShiftExpr(offset + sequent.context.count - 1 - index, expression))
-    }
-  }
-  return facts
-}
-
-func getStepDefinition(_ step: Step, _ body: Expr, _ time: ObligationTime) -> Hyp {
-  guard let number = step.step else { obligationFail("tlapm bug") }
-  return getDefinitionHyp(
-    Defn(kind: .operator(getStepName(number), body, false), location: step.location),
-    .proof(time), .visible, true, step.location)
-}
-
-func getDefineHyp(_ definition: Defn) -> Hyp {
-  var hyp = getLocalDefn(definition)
-  hyp.location = definition.location
-  return hyp
-}
-
-enum AssertionStep {
-  case assert(Step)
-  case suffices(Step)
-
-  var step: Step {
-    switch self {
-    case .assert(let step), .suffices(let step): return step
-    }
-  }
-
-  var isSuffices: Bool {
-    if case .suffices = self { return true }
-    return false
-  }
-
-  var sequent: Sequent {
-    switch step.kind {
-    case .assert(let sequent, _), .suffices(let sequent, _): return sequent
-    default: obligationFail("not an assertion")
-    }
-  }
-
-  var proof: Proof {
-    switch step.kind {
-    case .assert(_, let proof), .suffices(_, let proof): return proof
-    default: obligationFail("not an assertion")
-    }
-  }
-}
-
-struct ProvedAssertion {
-  var context: [Hyp]
-  var active: Expr
-  var time: ObligationTime
-}
-
-func proveAssertion(_ context: [Hyp], _ step: AssertionStep, _ time: ObligationTime)
-  -> ProvedAssertion
-{
-  let assertion = step.step
-  let sequent = step.sequent
-  let visibility: ObligationVisibility = isAnonymous(assertion.step) ? .visible : .hidden
-  let hyps = sequent.context.map { hyp -> Hyp in
-    if case .fact(let expression, _, let factTime, let useLocation) = hyp.kind {
-      return Hyp(
-        kind: .fact(
-          expression: expression, visibility: visibility, time: factTime,
-          useLocation: useLocation), location: hyp.location)
-    }
-    return hyp
-  }
-  let body = Expr(
-    .list(.refs, getAssumedFacts(2, sequent)), location: assertion.location)
-  let scopeTime = getScopeTime(context, sequent.context, time)
-  var newContext = context
-  newContext.append(contentsOf: hyps)
-  newContext.append(getFact(Expr(.internal(.true), location: assertion.location), .hidden, time, assertion.location))
-  newContext.append(getStepDefinition(assertion, body, scopeTime))
-  newContext.append(
-    getFact(
-      Expr(.ix(1), location: assertion.location), .hidden, scopeTime, assertion.location))
-  return ProvedAssertion(
-    context: newContext, active: unsafeShiftExpr(3, sequent.active), time: scopeTime)
-}
-
-private func getAssertionFact(_ step: AssertionStep, _ time: ObligationTime) -> Hyp {
-  let visibility: ObligationVisibility =
-    step.isSuffices || isAnonymous(step.step.step) ? .visible : .hidden
-  return getFact(
-    Expr(.ix(1), location: step.step.location), visibility, time, step.step.location)
-}
-
-struct UsedAssertion {
-  var context: [Hyp]
-  var active: Expr
-}
-
-func useAssertion(
-  _ context: [Hyp], _ goal: Expr, _ step: AssertionStep, _ time: ObligationTime
-) -> UsedAssertion {
-  var newContext = context
-  let sequent = step.sequent
-  newContext.append(
-    getStepDefinition(
-      step.step, Expr(exprifySequent(sequent), location: step.step.location), time))
-  newContext.append(getAssertionFact(step, time))
-  return UsedAssertion(context: newContext, active: unsafeShiftExpr(2, goal))
-}
-
-private func getFactTime(_ context: [Hyp], _ fact: Expr, _ time: ObligationTime) -> ObligationTime {
-  guard case .ix(let index) = fact.kind else { return time }
-  let position = context.count - index
-  guard position >= 0, position < context.count else { return time }
-  let hyp = context[position]
-  switch hyp.kind {
-  case .fact(_, _, let factTime, _):
-    return factTime
-  case .defn(_, .proof(let defTime), _, _, _):
-    return defTime
-  default:
-    return time
-  }
-}
-
-private func setDefinitions(
-  _ context: [Hyp], _ defs: [UseDef], _ visibility: ObligationVisibility
-) -> [Hyp] {
-  var result = context
-  for definition in defs {
-    guard case .dx(let offset) = definition.kind else {
-      obligationFail("Unknown definition")
-    }
-    let index = result.count - offset
-    if index < 0 || index >= result.count { continue }
-    let hyp = result[index]
-    guard case .defn(let def, let whereDefined, let oldVisibility, let isLocal, let isConst) =
-      hyp.kind else {
-      obligationFail("Indicated point is not a definition")
-    }
-    if oldVisibility == visibility { continue }
-    result[index] = Hyp(
-      kind: .defn(
-        definition: def, whereDefined: whereDefined, visibility: visibility, isLocal: isLocal,
-        isConstnessUnset: isConst), location: hyp.location)
-  }
-  return result
-}
-
-private func isDomainMatch(_ fact: Expr, _ domain: Expr) -> Bool {
-  guard isBuiltinApply(fact, .mem), case .apply(_, let args) = fact.kind,
-    args.count >= 2, case .ix(let index) = args[0].kind, index == 0
-  else { return false }
-  return unsafeIsEqualExpr(domain, args[1])
-}
-
-private func hideExpression(_ context: [Hyp], _ fact: Expr, _ onWarning: Warn) -> [Hyp] {
-  var isFound = false
-  var current = fact
-  var result = context
-  for index in stride(from: context.count - 1, through: 0, by: -1) {
-    current = unsafeShiftExpr(-1, current)
-    let hyp = context[index]
-    if case .fact(let expression, let visibility, let factTime, let useLocation) = hyp.kind {
-      if unsafeIsEqualExpr(expression, current) {
-        isFound = true
-        if visibility == .hidden { continue }
-        result[index] = Hyp(
-          kind: .fact(
-            expression: expression, visibility: .hidden, time: factTime,
-            useLocation: useLocation), location: hyp.location)
-        continue
-      }
-    }
-    if case .fresh(let name, let shape, let level, let domain, let domainVisibility) = hyp.kind,
-      let domain, isDomainMatch(current, domain)
-    {
-      isFound = true
-      if domainVisibility == .hidden { continue }
-      result[index] = Hyp(
-        kind: .fresh(
-          name: name, shape: shape, level: level, domain: domain,
-          domainVisibility: .hidden), location: hyp.location)
-    }
-  }
-  if !isFound {
-    let message = "This expression does not appear in the context and cannot be hidden."
-    onWarning(getErrorNote(fact.location, message + "\n"))
-    obligationFail(message)
-  }
-  return result
-}
-
-func hideStep(_ context: [Hyp], _ usable: Usable, _ onWarning: Warn) -> [Hyp] {
-  usable.facts.reversed().reduce(setDefinitions(context, usable.defs, .hidden)) { current, fact in
-    hideExpression(current, fact, onWarning)
-  }
-}
-
-func hideModule(_ context: [Hyp], _ usable: Usable, _ onWarning: Warn) -> [Hyp] {
-  var current = setDefinitions(context, usable.defs, .hidden)
-  for fact in usable.facts { current = hideExpression(current, fact, onWarning) }
-  return current
-}
-
-private func addSummary(_ summary: inout ProofSummary, _ next: ProofSummary) {
-  summary.total += next.total
-  summary.absent.append(contentsOf: next.absent)
-  summary.omitted.append(contentsOf: next.omitted)
-}
-
-private func addSummary(_ summary: inout ModuleSummary, _ next: ProofSummary) {
-  summary.total += next.total
-  summary.absent.append(contentsOf: next.absent)
-  summary.omitted.append(contentsOf: next.omitted)
+  var total: Int
+  var absent: [Locus]
+  var omitted: [Locus]
+  var theorems: [TheoremSummary]
 }
 
 private struct GeneratedStep {
   var sequent: Sequent
-  var step: Step
-  var time: ObligationTime
+  var step: ObligationStep
+  var time: Time
 }
 
-private func copyProof(_ proof: Proof, kind: ProofKind? = nil) -> Proof {
-  let copy = Proof(
-    kind ?? proof.kind,
-    props: ProofProps(
-      location: proof.location, step: proof.step, obligation: proof.obligation,
-      method: proof.method, useLocation: proof.useLocation,
-      isSuppressed: proof.isSuppressed, isEnabledAxiomsSound: proof.isEnabledAxiomsSound))
-  return copy
+func createGenerator(
+  _ inputFiles: Set<String>, _ lines: LineRange, _ onWarning: @escaping Warn,
+  _ keepSequent: @escaping (Sequent, ObligationKind) throws -> Sequent?
+) -> ([Hyp], Mule, inout [Obligation]) throws -> ModuleSummary {
+  Generator(inputFiles, lines, onWarning, keepSequent).generateModule
 }
 
-private func copyStep(_ step: Step, kind: StepKind? = nil) -> Step {
-  Step(
-    kind ?? step.kind,
-    props: ProofProps(
-      location: step.location, step: step.step, obligation: step.obligation,
-      method: step.method, useLocation: step.useLocation, isSuppressed: step.isSuppressed,
-      isEnabledAxiomsSound: step.isEnabledAxiomsSound))
-}
-
-private func assertionStep(_ step: Step) -> AssertionStep? {
-  switch step.kind {
-  case .assert: return .assert(step)
-  case .suffices: return .suffices(step)
-  default: return nil
-  }
-}
-
-final class ObligationGenerator {
-  let inputFiles: Set<String>
-  let lines: LineRange
-  let onWarning: Warn
-  let keepSequent: (Sequent, ObligationKind) -> Sequent?
+private final class Generator {
+  private let inputFiles: Set<String>
+  private let lines: LineRange
+  private let onWarning: Warn
+  private let keepSequent: (Sequent, ObligationKind) throws -> Sequent?
 
   init(
-    inputFiles: Set<String>, lines: LineRange, onWarning: @escaping Warn,
-    keepSequent: @escaping (Sequent, ObligationKind) -> Sequent?
+    _ inputFiles: Set<String>, _ lines: LineRange, _ onWarning: @escaping Warn,
+    _ keepSequent: @escaping (Sequent, ObligationKind) throws -> Sequent?
   ) {
     self.inputFiles = inputFiles
     self.lines = lines
@@ -299,283 +210,240 @@ final class ObligationGenerator {
   }
 
   private func obligate(
-    _ sequent: Sequent,
-    _ from: (location: Locus?, method: OldMethod?, isEnabledAxiomsSound: Bool?),
-    _ kind: ObligationKind,
-    _ summary: inout ProofSummary?
-  ) -> Obligation? {
+    _ sequent: Sequent, _ from: ProofProps, _ kind: ObligationKind, _ summary: ProofSummary?
+  ) throws -> Obligation? {
     let location = from.location
-    let isKept: Bool
-    if case .omitted = kind {
-      isKept = false
-    } else if let location {
-      isKept = !(location.startLine < lines.start || location.endLine > lines.end)
-    } else {
-      isKept = true
-    }
-    let kept = isKept ? keepSequent(sequent, kind) : nil
+    let omission: Omission?
+    if case .omitted(let value) = kind { omission = value } else { omission = nil }
+    let isKept =
+      omission == nil
+      && !(location.map { $0.startLine < lines.start || $0.endLine > lines.end } ?? false)
+    let kept = isKept ? try keepSequent(sequent, kind) : nil
     if isKept && kept == nil { return nil }
-    if summary != nil {
-      summary!.total += 1
-      if case .omitted(let omission) = kind, let location {
-        if omission == .implicit { summary!.absent.append(location) }
-        if omission == .explicit { summary!.omitted.append(location) }
+    if let summary {
+      summary.total &+= 1
+      if let location = from.location {
+        if omission == .implicit { summary.absent.append(location) }
+        if omission == .explicit { summary.omitted.append(location) }
       }
     }
     guard let kept else { return .skipped }
     return .selected(
       SelectedObligation(
         sequent: kept, location: location, kind: kind, method: from.method,
-        isEnabledAxiomsSound: from.isEnabledAxiomsSound))
+        isEnabledAxiomsSound: from.isEnabledAxiomsSound
+      )
+    )
   }
 
-  func generate(_ sequent: Sequent, _ proof: Proof, _ time: ObligationTime, _ summary: inout ProofSummary?)
-    -> Proof
-  {
-    let location = proof.location
-    guard let location, inputFiles.contains(location.file),
+  private func generate(
+    _ sequent: Sequent, _ proof: ObligationProof, _ time: Time, _ summary: ProofSummary?
+  ) throws -> ObligationProof {
+    guard let location = proof.props.location, inputFiles.contains(location.file),
       location.endLine >= lines.start, location.startLine <= lines.end
     else { return proof }
-    func fromProof(_ proof: Proof) -> (location: Locus?, method: OldMethod?, isEnabledAxiomsSound: Bool?) {
-      (proof.location, proof.method, proof.isEnabledAxiomsSound)
-    }
-    switch proof.kind {
+    var props = proof.props
+    switch proof.core {
     case .obvious:
-      let copy = copyProof(proof)
-      copy.obligation = obligate(sequent, fromProof(proof), .main, &summary)
-      return copy
+      props.obligation = try obligate(sequent, proof.props, .main, summary)
     case .omitted(let omission):
-      let copy = copyProof(proof)
-      copy.obligation = obligate(sequent, fromProof(proof), .omitted(omission), &summary)
-      return copy
+      props.obligation = try obligate(sequent, proof.props, .omitted(omission), summary)
     case .error(let message):
-      let copy = copyProof(proof)
-      copy.obligation = obligate(sequent, fromProof(proof), .error(message), &summary)
-      return copy
+      props.obligation = try obligate(sequent, proof.props, .error(message: message), summary)
     case .by:
-      obligationFail("Proof.Gen.generate")
-    case .steps(let steps, let qed):
-      let (inner, generatedSteps) = mapAccumulate(
-        (sequent: sequent, time: time), steps
-      ) { state, step in
-        let next = generateStep(state.sequent, step, state.time, &summary)
+      throw TlaProofError("Proof.Gen.generate")
+    case .steps(let original, let qed):
+      let (inner, steps) = try mapAccumulate((sequent: sequent, time: time), original) {
+        state, step in
+        let next = try self.generateStep(state.sequent, step, state.time, summary)
         return ((sequent: next.sequent, time: next.time), next.step)
       }
-      let qedProof = generate(inner.sequent, qed.proof, inner.time, &summary)
-      var newQed = qed
-      newQed.proof = qedProof
-      let copy = copyProof(proof)
-      copy.kind = .steps(steps: generatedSteps, qed: newQed)
-      return copy
+      let qedProof = try generate(inner.sequent, qed.proof, inner.time, summary)
+      return ObligationProof(.steps(steps, qed: QedStep(qedProof, qed.props)), props)
     }
+    return ObligationProof(proof.core, props)
   }
 
   private func generateStep(
-    _ sequent: Sequent, _ step: Step, _ time: ObligationTime, _ summary: inout ProofSummary?
-  ) -> GeneratedStep {
-    switch step.kind {
-    case .forget(let count):
-      let total = sequent.context.count
-      let context = sequent.context.enumerated().map { index, hyp -> Hyp in
-        if case .fact(let expression, let visibility, let factTime, let useLocation) = hyp.kind,
-          visibility == .visible, count + index < total
-        {
-          return Hyp(
-            kind: .fact(
-              expression: expression, visibility: .hidden, time: factTime,
-              useLocation: useLocation), location: hyp.location)
-        }
-        return hyp
+    _ sequent: Sequent, _ step: ObligationStep, _ time: Time, _ summary: ProofSummary?
+  ) throws -> GeneratedStep {
+    switch step.core {
+    case .forget(let forgotten):
+      let count = sequent.context.count
+      let context = sequent.context.enumerated().map { index, hyp in
+        guard case .fact(var fact) = hyp.core, fact.visibility == .visible,
+          forgotten &+ index < count
+        else { return hyp }
+        fact.visibility = .hidden
+        return hyp.with(.fact(fact))
       }
       return GeneratedStep(
         sequent: Sequent(context: context, active: sequent.active), step: step, time: time)
-    case .use(let usable, let isOnly):
-      _ = isOnly
-      if usable.defs.isEmpty && usable.facts.count == 1 {
-        let fact = usable.facts[0]
-        let obligation = obligate(
-          Sequent(context: sequent.context, active: fact),
-          (step.location, step.method, step.isEnabledAxiomsSound),
-          .support, &summary)
-        var hyp = getFact(
-          fact, .visible, getFactTime(sequent.context, fact, time), fact.location)
-        hyp.kind = .fact(
-          expression: fact, visibility: .visible,
-          time: getFactTime(sequent.context, fact, time),
-          useLocation: step.useLocation)
-        var newStep = copyStep(step)
-        newStep.obligation = obligation
-        return GeneratedStep(
-          sequent: Sequent(
-            context: sequent.context + [hyp], active: unsafeShiftExpr(1, sequent.active)),
-          step: newStep, time: time)
-      }
-      if !usable.facts.isEmpty {
-        obligationFail("Proof.Gen.gen_step: USE with facts and definitions")
-      }
-      let context = setDefinitions(sequent.context, usable.defs, .visible)
-      return GeneratedStep(
-        sequent: Sequent(context: context, active: sequent.active), step: step, time: time)
+    case .use(let usable, _):
+      return try generateUse(sequent, step, time, summary, usable)
     case .hide(let usable):
-      let context = hideStep(sequent.context, usable, onWarning)
+      let context = try hideStep(sequent.context, usable, onWarning)
       return GeneratedStep(
         sequent: Sequent(context: context, active: sequent.active), step: step, time: time)
     case .define(let definitions):
+      let context = sequent.context + definitions.map(getDefineHyp)
+      let active = try shiftExpr(definitions.count, sequent.active)
       return GeneratedStep(
-        sequent: Sequent(
-          context: sequent.context + definitions.map(getDefineHyp),
-          active: unsafeShiftExpr(definitions.count, sequent.active)),
-        step: step, time: time)
-    case .assert:
-      guard let assertion = assertionStep(step) else { obligationFail("not an assertion") }
-      let inner = proveAssertion(sequent.context, assertion, time)
-      let proof = generate(
-        Sequent(context: inner.context, active: inner.active), assertion.proof, inner.time,
-        &summary)
-      let generated = copyStep(step)
-      generated.kind = .assert(sequent: assertion.sequent, proof: proof)
-      let used = useAssertion(sequent.context, sequent.active, assertion, time)
-      return GeneratedStep(
-        sequent: Sequent(context: used.context, active: used.active), step: generated, time: time)
-    case .suffices:
-      guard let assertion = assertionStep(step) else { obligationFail("not an assertion") }
-      let used = useAssertion(sequent.context, sequent.active, assertion, time)
-      let proof = generate(
-        Sequent(context: used.context, active: used.active), assertion.proof, time, &summary)
-      let generated = copyStep(step)
-      generated.kind = .suffices(sequent: assertion.sequent, proof: proof)
-      let next = proveAssertion(sequent.context, assertion, time)
+        sequent: Sequent(context: context, active: active), step: step, time: time)
+    case .assert(let statement, let proof):
+      let inner = try proveAssertion(sequent.context, step, time)
+      let proof = try generate(
+        Sequent(context: inner.context, active: inner.active), proof, inner.time, summary)
+      let generated = ObligationStep(.assert(statement, proof: proof), step.props)
+      let next = try useAssertion(sequent.context, sequent.active, generated, time)
+      return GeneratedStep(sequent: next, step: generated, time: time)
+    case .suffices(let statement, let proof):
+      let proof = try generate(
+        useAssertion(sequent.context, sequent.active, step, time), proof, time, summary)
+      let generated = ObligationStep(.suffices(statement, proof: proof), step.props)
+      let next = try proveAssertion(sequent.context, generated, time)
       return GeneratedStep(
         sequent: Sequent(context: next.context, active: next.active), step: generated,
-        time: next.time)
+        time: next.time
+      )
     default:
-      obligationFail("Proof.Gen.gen_step")
+      throw TlaProofError("Proof.Gen.gen_step")
     }
+  }
+
+  private func generateUse(
+    _ sequent: Sequent, _ step: ObligationStep, _ time: Time, _ summary: ProofSummary?,
+    _ usable: Usable
+  ) throws -> GeneratedStep {
+    if usable.defs.isEmpty, usable.facts.count == 1, let fact = usable.facts.first {
+      let obligation = try obligate(
+        Sequent(context: sequent.context, active: fact), step.props, .support, summary)
+      let hyp = FactHyp(
+        expression: fact, visibility: .visible, time: getFactTime(sequent.context, fact, time),
+        useLocation: step.props.useLocation
+      )
+      let next = Sequent(
+        context: sequent.context + [Hyp(.fact(hyp), fact.location)],
+        active: try shiftExpr(1, sequent.active)
+      )
+      var props = step.props
+      props.obligation = obligation
+      return GeneratedStep(sequent: next, step: ObligationStep(step.core, props), time: time)
+    }
+    if !usable.facts.isEmpty {
+      throw TlaProofError("Proof.Gen.gen_step: USE with facts and definitions")
+    }
+    let context = try setDefinitions(sequent.context, usable.defs, .visible)
+    return GeneratedStep(
+      sequent: Sequent(context: context, active: sequent.active), step: step, time: time)
   }
 
   private func mutateOne(
     _ context: [Hyp], _ usable: Usable, _ location: Locus?, _ obligations: inout [Obligation]
-  ) -> [Hyp] {
+  ) throws -> [Hyp] {
     let step = StepNumber.unnamed(level: 0, id: 0)
-    var noSummary: ProofSummary? = nil
-    let generated = generateStep(
-      Sequent(context: context, active: Expr(.at(false), location: location)),
-      Step(
-        .use(usable: usable, isOnly: false),
-        props: ProofProps(location: location, step: step, useLocation: location)),
-      .always, &noSummary)
-    if let obligation = generated.step.obligation { obligations.append(obligation) }
+    let generated = try generateStep(
+      Sequent(context: context, active: Expr(atNowhere.core, ExprProps(location: location))),
+      ObligationStep(
+        .use(usable, isOnly: false),
+        ProofProps(location: location, step: step, useLocation: location)),
+      .always, nil
+    )
+    if let obligation = generated.step.props.obligation { obligations.append(obligation) }
     return generated.sequent.context
   }
 
   private func mutate(
-    _ context: [Hyp], _ mode: MutationMode, _ usable: Usable, _ location: Locus?,
+    _ context: [Hyp], _ mode: MutateMode, _ usable: Usable, _ location: Locus?,
     _ obligations: inout [Obligation]
-  ) -> [Hyp] {
-    if mode == .hide { return hideModule(context, usable, onWarning) }
+  ) throws -> [Hyp] {
+    if mode == .hide { return try hideModule(context, usable, onWarning) }
     var current =
       usable.defs.isEmpty
-      ? context : mutateOne(context, Usable(facts: [], defs: usable.defs), location, &obligations)
-    for index in usable.facts.indices {
-      let facts = [unsafeShiftExpr(index, usable.facts[index])]
-      current = mutateOne(
-        current, Usable(facts: facts, defs: []), location, &obligations)
+      ? context
+      : try mutateOne(context, Usable(facts: [], defs: usable.defs), location, &obligations)
+    for (index, fact) in usable.facts.enumerated() {
+      let facts = [try shiftExpr(index, fact)]
+      current = try mutateOne(current, Usable(facts: facts, defs: []), location, &obligations)
     }
     return current
   }
 
-  private func collect(_ proof: Proof, _ obligations: inout [Obligation]) {
-    if case .steps(let steps, let qed) = proof.kind {
-      collect(qed.proof, &obligations)
-      for step in steps {
-        if case .use = step.kind, let obligation = step.obligation,
-          step.isSuppressed != true
-        {
-          obligations.append(obligation)
-        }
-        switch step.kind {
-        case .assert(_, let proof), .suffices(_, let proof), .pcase(_, let proof),
-          .pick(_, _, let proof):
-          collect(proof, &obligations)
-        default:
-          break
-        }
+  private func collect(_ proof: ObligationProof, _ obligations: inout [Obligation]) {
+    guard case .steps(let steps, let qed) = proof.core else {
+      if let obligation = proof.props.obligation, !proof.props.isSuppressed {
+        obligations.append(obligation)
       }
       return
     }
-    if let obligation = proof.obligation, proof.isSuppressed != true {
-      obligations.append(obligation)
+    collect(qed.proof, &obligations)
+    for step in steps {
+      if case .use = step.core, let obligation = step.props.obligation, !step.props.isSuppressed {
+        obligations.append(obligation)
+      }
+      switch step.core {
+      case .assert(_, let proof), .suffices(_, let proof), .pcase(_, let proof),
+        .pick(_, _, let proof):
+        collect(proof, &obligations)
+      default:
+        continue
+      }
     }
   }
 
-  func generateModule(_ context: [Hyp], _ module: Mule, _ obligations: inout [Obligation])
+  func generateModule(_ context: [Hyp], _ module: Mule, _ obligations: inout [Obligation]) throws
     -> ModuleSummary
   {
-    var summary = ModuleSummary()
+    let summary = ProofSummary()
+    var theorems: [TheoremSummary] = []
     var current = context
     for unit in module.body {
-      switch unit.kind {
+      switch unit.core {
       case .theorem(let name, let sequent, _, let proof):
-        let binding = bindTheoremName(name, sequent, unit.location)
-        current.append(contentsOf: binding.hyps)
+        let binding = try bindTheoremName(name, sequent, unit.location)
+        for hyp in binding.hyps { current.append(hyp) }
         let innerContext: [Hyp]
-        if case .omitted = proof.kind {
+        if case .omitted = proof.core {
           innerContext = binding.sequent.context
         } else {
           innerContext = current + binding.sequent.context
         }
-        var theoremProof: ProofSummary? = ProofSummary()
-        let generated = generate(
+        let theorem = ProofSummary()
+        let generated = try generate(
           Sequent(context: innerContext, active: binding.sequent.active), proof,
-          getScopeTime([], innerContext, .always), &theoremProof)
+          getScopeTime([], innerContext, .always), theorem
+        )
         collect(generated, &obligations)
-        let proofSummary = theoremProof ?? ProofSummary()
-        let theorem = TheoremSummary(
-          total: proofSummary.total, absent: proofSummary.absent,
-          omitted: proofSummary.omitted, location: unit.location)
-        summary.theorems.append(theorem)
-        addSummary(&summary, proofSummary)
-        let fact: Expr
-        if let name {
-          _ = name
-          fact = Expr(.ix(1), location: unit.location)
-        } else {
-          fact = Expr(exprifySequent(sequent), location: unit.location)
-        }
+        theorems.append(
+          TheoremSummary(
+            total: theorem.total, absent: theorem.absent, omitted: theorem.omitted,
+            location: unit.location)
+        )
+        addSummary(summary, theorem)
+        let props = ExprProps(location: unit.location)
+        let fact = name == nil ? placeAt(exprifySequent(sequent), props) : Expr(.ix(1), props)
         current.append(getFact(fact, .hidden, .always, unit.location))
       case .submod(let submodule):
-        let next = generateModule(current, submodule, &obligations)
-        let proofSummary = ProofSummary(
-          total: next.total, absent: next.absent, omitted: next.omitted)
-        addSummary(&summary, proofSummary)
+        let result = try generateModule(current, submodule, &obligations)
+        let next = ProofSummary()
+        next.total = result.total
+        next.absent = result.absent
+        next.omitted = result.omitted
+        addSummary(summary, next)
       case .mutate(let mode, let usable):
-        current = mutate(current, mode, usable, unit.location, &obligations)
+        current = try mutate(current, mode, usable, unit.location, &obligations)
       default:
-        current.append(contentsOf: getUnitHyps(unit))
+        for hyp in try getUnitHyps(unit) { current.append(hyp) }
       }
     }
-    return summary
+    return ModuleSummary(
+      total: summary.total, absent: summary.absent, omitted: summary.omitted, theorems: theorems)
   }
 }
 
-func createGenerator(
-  _ inputFiles: Set<String>, _ lines: LineRange, _ onWarning: @escaping Warn,
-  _ keepSequent: @escaping (Sequent, ObligationKind) -> Sequent?
-) -> ObligationGenerator {
-  ObligationGenerator(
-    inputFiles: inputFiles, lines: lines, onWarning: onWarning, keepSequent: keepSequent)
-}
-
-func proveAssertion(
-  _ context: [Hyp], _ step: Step, _ time: ObligationTime
-) throws -> ProvedAssertion {
-  guard let assertion = assertionStep(step) else { throw TlaProofError("not an assertion") }
-  return proveAssertion(context, assertion, time)
-}
-
-func useAssertion(
-  _ context: [Hyp], _ goal: Expr, _ step: Step, _ time: ObligationTime
-) throws -> UsedAssertion {
-  guard let assertion = assertionStep(step) else { throw TlaProofError("not an assertion") }
-  return useAssertion(context, goal, assertion, time)
+private func getAssertionSequent(_ step: ObligationStep) throws -> Sequent {
+  switch step.core {
+  case .assert(let sequent, _), .suffices(let sequent, _): return sequent
+  default: throw TlapmBugError()
+  }
 }

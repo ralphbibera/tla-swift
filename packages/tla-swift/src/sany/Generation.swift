@@ -1,4 +1,4 @@
-import Foundation
+/// tla-ts src/sany/generation.ts
 
 final class AssumeProveScope {
   var isDeclaredBefore: [Bool]
@@ -15,93 +15,33 @@ final class AssumeProveScope {
 }
 
 struct AssumeProveState {
-  var depth: Int = 0
-  var isDeclared: [Bool] = []
-  var goal: AssumeProveScope? = nil
-  var goalClause: Int = 0
+  var depth: Int
+  var isDeclared: [Bool]
+  var goal: AssumeProveScope?
+  var goalClause: Int
+
+  /// `isDeclared[depth] = value`, which also adds the first entry of a depth.
+  mutating func setDeclared(_ depth: Int, _ value: Bool) {
+    while isDeclared.count <= depth { isDeclared.append(false) }
+    isDeclared[depth] = value
+  }
 }
 
 struct LabelGoal {
-  var scope: AssumeProveScope
-  var clause: Int
-}
-
-final class GenerationScopes {
-  var assumeProveScopes: [ObjectIdentifier: AssumeProveScope] = [:]
-  var labelGoals: [ObjectIdentifier: LabelGoal] = [:]
+  let scope: AssumeProveScope
+  let clause: Int
 }
 
 struct OpApplBinding {
   var unbounded: [FormalParamNode]? = nil
   var bounded: [[FormalParamNode]]? = nil
   var tupleOrs: [Bool]? = nil
-  var ranges: [ExprNode] = []
+  var ranges: [ExprNode]? = nil
 }
 
-struct LabelScope {
-  var labels: [String: LabelNode] = [:]
-  var params: [[FormalParamNode]] = []
-}
+func getTopContext(_ contexts: [SanyContext]) -> SanyContext { contexts[contexts.count - 1] }
 
-final class Recursion {
-  var sectionCount: Int
-  var unresolvedCount: [Int]
-  var unresolvedSum: Int
-
-  init(sectionCount: Int = 0, unresolvedCount: [Int] = [], unresolvedSum: Int = 0) {
-    self.sectionCount = sectionCount
-    self.unresolvedCount = unresolvedCount
-    self.unresolvedSum = unresolvedSum
-  }
-}
-
-final class ModuleGeneration {
-  var version: String? = nil
-  var addError: (SanyMessageLocation, String) -> Void
-  var addWarning: (SanyMessageLocation, String) -> Void
-  let getId: () -> Int
-  var builtinsByName: [String: OpDefNode]
-  var externalModules: [String: ModuleNode] = [:]
-  var nullApplicationId: Int
-  var file: SourceFile? = nil
-  var contexts: [SanyContext] = []
-  var currentModule: ModuleNode
-  var curLevel: Int = CONSTANT_LEVEL
-  var recursion = Recursion()
-  var functions: [(name: String, node: OpApplNode)] = []
-  var exceptStack: [OpApplNode] = []
-  var exceptSpecStack: [OpApplNode] = []
-  var labelScopes: [LabelScope] = []
-  var assumeProveState = AssumeProveState()
-  var scopes = GenerationScopes()
-  var recursiveDeclarations: [OpDefNode] = []
-  var selectorToNode: (([SelectorItem], Int, Bool, Bool, SanyLocation) -> SemanticNode)? = nil
-  var generateLet: ((SyntaxExpression) -> LetInNode)? = nil
-
-  init(
-    version: String? = nil,
-    builtinsByName: [String: OpDefNode],
-    currentModule: ModuleNode,
-    addError: @escaping (SanyMessageLocation, String) -> Void,
-    addWarning: @escaping (SanyMessageLocation, String) -> Void,
-    nextId: @escaping () -> Int,
-    nullApplicationId: Int
-  ) {
-    self.version = version
-    self.builtinsByName = builtinsByName
-    self.currentModule = currentModule
-    self.addError = addError
-    self.addWarning = addWarning
-    self.getId = nextId
-    self.nullApplicationId = nullApplicationId
-  }
-}
-
-func getTopContext(_ contexts: [SanyContext]) -> SanyContext {
-  contexts[contexts.count - 1]
-}
-
-func resolveSymbol(_ contexts: [SanyContext], name: String) -> SymbolNode? {
+func resolveSymbol(_ contexts: [SanyContext], _ name: String) -> SymbolNode? {
   for context in contexts.reversed() {
     if let symbol = getContextSymbol(context, name) { return symbol }
   }
@@ -110,228 +50,214 @@ func resolveSymbol(_ contexts: [SanyContext], name: String) -> SymbolNode? {
 
 private func getSymbolKind(_ symbol: SymbolNode) -> String {
   switch symbol {
-  case .opDecl(let node): return "OpDecl\(node.declKind)"
-  case .opDef(let node): return "\(node.defKind)"
-  default:
-    switch symbol {
-    case .formalParam: return "FormalParam"
-    case .thmOrAssumpDef: return "ThmOrAssumpDef"
-    case .module: return "Module"
-    default: return "Unknown"
-    }
+  case .opDecl(let node): return "\(node.kind)\(node.declKind)"
+  case .opDef(let node): return node.defKind.rawValue
+  case .formalParam(let node): return node.kind
+  case .thmOrAssumpDef(let node): return node.kind
+  case .module(let node): return node.kind
   }
 }
 
 func isSameOrigin(_ symbol: SymbolNode, _ other: SymbolNode) -> Bool {
-  if case .opDef(let left) = symbol, case .opDef(let right) = other {
-    let leftSource = left.source ?? left
-    let rightSource = right.source ?? right
-    if leftSource !== rightSource { return false }
-    guard let module = leftSource.module else { return true }
+  if case .opDef(let symbol) = symbol, case .opDef(let other) = other {
+    let source = symbol.source ?? symbol
+    if source !== (other.source ?? other) { return false }
+    guard let module = source.module else { return true }
     return isParameterFree(module)
   }
-  if case .thmOrAssumpDef(let left) = symbol, case .thmOrAssumpDef(let right) = other {
-    let leftSource = left.source ?? left
-    let rightSource = right.source ?? right
-    return leftSource === rightSource && leftSource.module.map(isParameterFree) == true
+  if case .thmOrAssumpDef(let symbol) = symbol, case .thmOrAssumpDef(let other) = other {
+    let source = symbol.source ?? symbol
+    return source === (other.source ?? other) && isParameterFree(source.module)
   }
   return false
 }
 
 func isParameterFree(_ module: ModuleNode) -> Bool {
-  getDeclarations(module, CONSTANT_DECL_KIND).isEmpty
-    && getDeclarations(module, VARIABLE_DECL_KIND).isEmpty
+  getDeclarations(module, constantDeclKind).count == 0
+    && getDeclarations(module, variableDeclKind).count == 0
+}
+
+final class LabelScope {
+  var labels = OrderedMap<String, LabelNode>()
+  var params: [[FormalParamNode]] = []
+}
+
+final class Recursion {
+  var sectionCount = 0
+  /// `unresolvedCount[level]`; a level that was never set reads as nil through getItem.
+  var unresolvedCount = [0]
+  var unresolvedSum = 0
+
+  /// `unresolvedCount[level] = count`
+  func setUnresolvedCount(_ level: Int, _ count: Int) {
+    while unresolvedCount.count <= level { unresolvedCount.append(0) }
+    unresolvedCount[level] = count
+  }
+}
+
+typealias SelectorResolver = (
+  _ items: [SelectorItem], _ expectedArity: Int, _ isFact: Bool, _ isDef: Bool,
+  _ location: SanyLocation
+) throws -> SelectorResult
+
+final class ModuleGeneration {
+  let version: TlcVersion?
+  let addError: (_ location: SanyMessageLocation?, _ text: String) -> Void
+  let addWarning: (_ location: SanyLocation?, _ text: String) -> Void
+  let getId: () -> Int
+  let builtinsByName: OrderedMap<String, OpDefNode>
+  let externalModules: OrderedMap<String, ModuleNode>
+  let nullApplicationId: Int
+  let file: SourceFile
+  var contexts: [SanyContext]
+  let currentModule: ModuleNode
+  var curLevel = 0
+  let recursion: Recursion
+  var functions: [(name: String, node: OpApplNode)] = []
+  var exceptStack: [OpApplNode] = []
+  var exceptSpecStack: [OpApplNode] = []
+  var labelScopes: [LabelScope] = []
+  let assumeContexts = WeakSet<SanyContext>()
+  var assumeProveState = AssumeProveState(depth: 0, isDeclared: [], goal: nil, goalClause: 0)
+  let assumeProveScopes: WeakMap<AssumeProveNode, AssumeProveScope>
+  let labelGoals: WeakMap<LabelNode, LabelGoal>
+  var recursiveDeclarations: [OpDefNode] = []
+  /// Both are set right after the object is made, because they refer to it.
+  var selectorToNode: SelectorResolver!
+  var generateLet: ((_ expression: Expression) throws -> LetInNode)!
+
+  init(
+    version: TlcVersion?, addError: @escaping (SanyMessageLocation?, String) -> Void,
+    addWarning: @escaping (SanyLocation?, String) -> Void, getId: @escaping () -> Int,
+    builtinsByName: OrderedMap<String, OpDefNode>, externalModules: OrderedMap<String, ModuleNode>,
+    nullApplicationId: Int, file: SourceFile, contexts: [SanyContext], currentModule: ModuleNode,
+    recursion: Recursion, assumeProveScopes: WeakMap<AssumeProveNode, AssumeProveScope>,
+    labelGoals: WeakMap<LabelNode, LabelGoal>
+  ) {
+    self.version = version
+    self.addError = addError
+    self.addWarning = addWarning
+    self.getId = getId
+    self.builtinsByName = builtinsByName
+    self.externalModules = externalModules
+    self.nullApplicationId = nullApplicationId
+    self.file = file
+    self.contexts = contexts
+    self.currentModule = currentModule
+    self.recursion = recursion
+    self.assumeProveScopes = assumeProveScopes
+    self.labelGoals = labelGoals
+  }
 }
 
 func addSymbol(_ generation: ModuleGeneration, _ symbol: SymbolNode) {
-  let binding = resolveSymbol(generation.contexts, name: symbol.name)
-  if let binding, binding == symbol { return }
-  guard let binding else {
+  let location = symbol.location.map { SanyMessageLocation.location($0) }
+  guard let binding = resolveSymbol(generation.contexts, symbol.name) else {
     addToContext(getTopContext(generation.contexts), symbol)
     return
   }
-  let isConflict =
-    isFormalParam(symbol)
-    || getSymbolKind(binding) != getSymbolKind(symbol)
+  if binding == symbol { return }
+  var isConflict =
+    getSymbolKind(binding) != getSymbolKind(symbol)
     || getSymbolArity(binding) != getSymbolArity(symbol)
-  let isBuiltIn: Bool = {
-    if case .opDef(let node) = binding { return node.defKind == .builtIn }
-    return false
-  }()
-  if isBuiltIn && !(isConflict && generation.version == "1.7.4") {
+  if case .formalParam = symbol { isConflict = true }
+  var isBuiltIn = false
+  if case .opDef(let definition) = binding { isBuiltIn = definition.defKind == .builtIn }
+  if isBuiltIn && !(isConflict && generation.version == .v174) {
     generation.addError(
-      symbolMessageLocation(symbol),
-      "Symbol \(symbol.name) is a built-in operator, and cannot be redefined.")
+      location, "Symbol \(symbol.name) is a built-in operator, and cannot be redefined.")
     return
   }
+  let bindingLocation = formatSanyLocation(binding.location.map { .location($0) })
   if isConflict {
     generation.addError(
-      symbolMessageLocation(symbol),
-      "Multiply-defined symbol '\(symbol.name)': this definition or declaration conflicts \nwith the one at \(formatSanyLocation(symbolMessageLocation(binding))).")
+      location,
+      "Multiply-defined symbol '\(symbol.name)': this definition or declaration conflicts \nwith the one at \(bindingLocation)."
+    )
   } else if !isSameOrigin(symbol, binding) {
     generation.addWarning(
-      symbolMessageLocation(symbol),
-      "Multiple declarations or definitions for symbol \(symbol.name).  \nThis duplicates the one at \(formatSanyLocation(symbolMessageLocation(binding))).")
+      symbol.location,
+      "Multiple declarations or definitions for symbol \(symbol.name).  \nThis duplicates the one at \(bindingLocation)."
+    )
   }
 }
 
-func symbolMessageLocation(_ symbol: SymbolNode) -> SanyMessageLocation {
-  switch symbol {
-  case .formalParam(let node):
-    return node.location.map(messageLocation) ?? .unknown
-  case .opDecl(let node): return messageLocation(node.location)
-  case .opDef(let node): return messageLocation(node.location)
-  case .thmOrAssumpDef(let node): return messageLocation(node.location)
-  case .module(let node): return messageLocation(node.location)
-  }
+func pushLabelScope(_ generation: ModuleGeneration) { generation.labelScopes.append(LabelScope()) }
+
+func popLabels(_ generation: ModuleGeneration) -> OrderedMap<String, LabelNode> {
+  generation.labelScopes.popLast()?.labels ?? OrderedMap()
 }
 
-private func isFormalParam(_ symbol: SymbolNode) -> Bool {
-  if case .formalParam = symbol { return true }
-  return false
-}
-
-func messageLocation(_ location: SanyLocation) -> SanyMessageLocation {
-  .location(location)
-}
-
-func pushLabelScope(_ generation: ModuleGeneration) {
-  generation.labelScopes.append(LabelScope())
-}
-
-@discardableResult
-func popLabels(_ generation: ModuleGeneration) -> [String: LabelNode] {
-  generation.labelScopes.popLast()?.labels ?? [:]
-}
-
-func endProof(_ generation: ModuleGeneration, statement: LevelNode) {
+func endProof(_ generation: ModuleGeneration, _ statement: LevelNode) {
   guard case .assumeProve(let node) = statement else { return }
-  generation.scopes.assumeProveScopes[ObjectIdentifier(node)]?.isInProof = false
+  generation.assumeProveScopes.get(node)?.isInProof = false
 }
 
-func locationFromSyntax(_ location: SyntaxSourceLocation) -> SanyLocation {
-  if let range = location.range {
-    return SanyLocation(
-      file: range.module,
-      beginLine: range.start.line,
-      beginColumn: range.start.column,
-      endLine: range.end.line,
-      endColumn: range.end.column)
-  }
-  return SanyLocation(
-    file: "", beginLine: location.line, beginColumn: location.column,
-    endLine: location.line, endColumn: location.column)
+func getLocation(_ file: SourceFile, _ expression: Expression) -> SanyLocation {
+  getSpanLocation(file, getExpressionSpan(file, expression))
 }
 
-
-func getOperandSpan(_ file: SourceFile, _ expression: SyntaxExpression) -> TokenSpan {
-  let range: SourceRange?
-  if let source = expression.location.range {
-    range = SourceRange(
-      module: source.module,
-      start: SourcePosition(line: source.start.line, column: source.start.column),
-      end: SourcePosition(line: source.end.line, column: source.end.column))
-  } else {
-    range = nil
-  }
-  return getParenthesizedSpan(file, getExpressionSpan(file, range))
+func getUnitSpan(_ file: SourceFile, _ location: SourceLocation) -> TokenSpan {
+  if let range = location.range { return getRangeSpan(file, range) }
+  return TokenSpan(start: getTokenIndex(file, location), end: getTokenIndex(file, location))
 }
 
-func getLocation(_ file: SourceFile?, _ expression: SyntaxExpression) -> SanyLocation {
-  locationFromSyntax(expression.location)
+func getUnitLocation(_ file: SourceFile, _ location: SourceLocation) -> SanyLocation {
+  getSpanLocation(file, getUnitSpan(file, location))
 }
 
-func getUnitSpan(_ file: SourceFile?, _ location: SyntaxSourceLocation) -> TokenSpan {
-  guard let range = location.range else {
-    let point = SourcePosition(line: location.line, column: location.column)
-    let index = file.map { getTokenIndex($0, point) } ?? 0
-    return TokenSpan(start: index, end: index)
-  }
-  guard let file else {
-    return TokenSpan(start: 0, end: 0)
-  }
-  return getRangeSpan(file, SourceRange(
-    module: range.module,
-    start: SourcePosition(line: range.start.line, column: range.start.column),
-    end: SourcePosition(line: range.end.line, column: range.end.column)))
-}
-
-func getUnitLocation(_ file: SourceFile?, _ location: SyntaxSourceLocation) -> SanyLocation {
-  guard let file else { return locationFromSyntax(location) }
-  return getSpanLocation(file, getUnitSpan(file, location))
-}
-
-func resolveModule(_ generation: ModuleGeneration, name: String) -> ModuleNode? {
+func resolveModule(_ generation: ModuleGeneration, _ name: String) -> ModuleNode? {
   for context in generation.contexts.reversed() {
     if case .module(let module)? = getContextModule(context, name) { return module }
   }
-  return generation.externalModules[name]
+  return generation.externalModules.get(name)
 }
 
-func getModule(_ generation: ModuleGeneration, name: String) throws -> ModuleNode {
-  guard let module = resolveModule(generation, name: name) else {
-    throw SanyGeneratorError("Could not find module \(name)")
+func getModule(_ generation: ModuleGeneration, _ name: String) throws -> ModuleNode {
+  guard let module = resolveModule(generation, name) else {
+    throw TlaSyntaxError("Could not find module \(name)")
   }
   return module
-}
-
-struct SanyGeneratorError: Error, CustomStringConvertible {
-  let message: String
-  init(_ message: String) { self.message = message }
-  var description: String { message }
 }
 
 func withContext<Result>(
   _ generation: ModuleGeneration, _ context: SanyContext, _ generate: () throws -> Result
 ) rethrows -> Result {
   generation.contexts.append(context)
-  defer { generation.contexts.removeLast() }
-  return try generate()
+  let result = try generate()
+  generation.contexts.removeLast()
+  return result
 }
 
+@discardableResult
 func createFormalParam(
-  _ generation: ModuleGeneration,
-  name: String,
-  arity: Int,
-  location: SanyLocation?,
-  isAdded: Bool
+  _ generation: ModuleGeneration, _ name: String, _ arity: Int, _ location: SanyLocation?,
+  _ isAdded: Bool
 ) -> FormalParamNode {
   let param = FormalParamNode(
-    id: generation.getId(), name: name, arity: arity, location: location)
+    fields: createLevelFields(generation.getId()), name: name, arity: arity, location: location)
   if isAdded { addSymbol(generation, .formalParam(param)) }
   return param
 }
 
+/// A field that is left out has the value TypeScript's createOpDef gives it.
 func createOpDef(
-  _ generation: ModuleGeneration,
-  name: String,
-  location: SanyLocation,
-  params: [FormalParamNode]? = nil,
-  configure: ((OpDefNode) -> Void)? = nil
+  _ generation: ModuleGeneration, name: String, location: SanyLocation,
+  defKind: DefKind = .userDefined, arity: Int? = nil, params: [FormalParamNode] = [],
+  body: ExprNode? = nil, isLocal: Bool = false, module: ModuleNode? = nil,
+  source: OpDefNode? = nil, preComments: [String] = [], isDefined: Bool = true,
+  inRecursive: Bool = false, inRecursiveSection: Bool = false, recursiveSection: Int = -1,
+  letInLevel: Int = 0, labels: OrderedMap<String, LabelNode> = OrderedMap(),
+  step: ProofStepNode? = nil
 ) -> OpDefNode {
-  let node = OpDefNode(
-    id: generation.getId(), name: name, arity: params?.count ?? 0, params: params,
-    body: nil, location: location, module: generation.currentModule)
-  node.defKind = .userDefined
-  node.params = params ?? []
-  node.isLocal = false
-  node.source = nil
-  node.preComments = []
-  node.isDefined = true
-  node.inRecursive = false
-  node.inRecursiveSection = false
-  node.recursiveSection = -1
-  node.letInLevel = 0
-  node.weights = (params ?? []).map { _ in 0 }
-  node.isLeibnizArg = (params ?? []).map { _ in true }
-  node.isLeibniz = true
-  node.opLevelCond = nil
-  node.maxLevels = (params ?? []).map { _ in TEMPORAL_LEVEL }
-  node.minMaxLevel = nil
-  node.labels = [:]
-  node.step = nil
-  configure?(node)
-  return node
+  OpDefNode(
+    fields: createLevelFields(generation.getId()), defKind: defKind, name: name,
+    arity: arity ?? params.count, params: params, body: body, isLocal: isLocal, location: location,
+    module: module ?? generation.currentModule, source: source, preComments: preComments,
+    isDefined: isDefined, inRecursive: inRecursive, inRecursiveSection: inRecursiveSection,
+    recursiveSection: recursiveSection, letInLevel: letInLevel, weights: params.map { _ in 0 },
+    isLeibnizArg: params.map { _ in true }, isLeibniz: true, opLevelCond: nil,
+    maxLevels: params.map { _ in temporalLevel }, minMaxLevel: nil, labels: labels, step: step)
 }
 
 func setRecursionFields(_ generation: ModuleGeneration, _ definition: OpDefNode) {
@@ -339,136 +265,116 @@ func setRecursionFields(_ generation: ModuleGeneration, _ definition: OpDefNode)
   if generation.recursion.unresolvedSum > 0 {
     definition.recursiveSection = generation.recursion.sectionCount
     definition.inRecursiveSection =
-      generation.curLevel < generation.recursion.unresolvedCount.count
-      && generation.recursion.unresolvedCount[generation.curLevel] > 0
+      (getItem(generation.recursion.unresolvedCount, generation.curLevel) ?? 0) > 0
     generation.currentModule.opDefsInRecursiveSection.append(definition)
   }
 }
 
 func createOpAppl(
-  _ generation: ModuleGeneration,
-  operator: SymbolNode,
-  operands: [ExprOrOpArgNode?],
-  location: SanyLocation,
-  binding: OpApplBinding = OpApplBinding(),
-  id: Int? = nil
+  _ generation: ModuleGeneration, _ operator: SymbolNode, _ operands: [ExprOrOpArgNode?],
+  _ location: SanyLocation, _ binding: OpApplBinding = OpApplBinding(), _ id: Int? = nil
 ) -> OpApplNode {
   OpApplNode(
-    id: id ?? generation.getId(),
-    operator: `operator`,
-    operands: operands,
-    unbounded: binding.unbounded,
-    bounded: binding.bounded,
-    tupleOrs: binding.tupleOrs,
-    ranges: binding.ranges,
-    location: location)
+    fields: createLevelFields(id ?? generation.getId()), operator: `operator`, operands: operands,
+    unbounded: binding.unbounded, bounded: binding.bounded, tupleOrs: binding.tupleOrs,
+    ranges: binding.ranges ?? [], location: location)
 }
 
-func createNullNode(_ generation: ModuleGeneration) -> OpApplNode {
+func createNullNode(_ generation: ModuleGeneration) throws -> OpApplNode {
   let node = createOpAppl(
-    generation, operator: .opDef(try! getBuiltin(generation, "$Nop")), operands: [],
-    location: BUILTIN_LOCATION, id: generation.nullApplicationId)
-  node.nullKind = NullKind.null
+    generation, .opDef(try getBuiltin(generation, "$Nop")), [], sanyBuiltinLocation,
+    OpApplBinding(),
+    generation.nullApplicationId)
+  node.nullKind = .null
   return node
 }
 
 func getBuiltin(_ generation: ModuleGeneration, _ name: String) throws -> OpDefNode {
-  guard let builtin = generation.builtinsByName[name] else {
-    throw SanyGeneratorError("SANY has no builtin operator \(name)")
+  guard let builtin = generation.builtinsByName.get(name) else {
+    throw TlaUnsupportedError("SANY has no builtin operator \(name)")
   }
   return builtin
 }
 
 func applyBuiltin(
-  _ generation: ModuleGeneration,
-  name: String,
-  operands: [ExprOrOpArgNode?],
-  location: SanyLocation,
-  binding: OpApplBinding = OpApplBinding()
-) -> OpApplNode {
-  guard let builtin = generation.builtinsByName[name] else {
-    generation.addError(
-      messageLocation(location), "SANY has no builtin operator \(name)")
-    return createNullNode(generation)
+  _ generation: ModuleGeneration, _ name: String, _ operands: [ExprOrOpArgNode?],
+  _ location: SanyLocation, _ binding: OpApplBinding = OpApplBinding()
+) throws -> OpApplNode {
+  createOpAppl(
+    generation, .opDef(try getBuiltin(generation, name)), operands, location, binding)
+}
+
+func createString(_ generation: ModuleGeneration, _ value: String, _ location: SanyLocation)
+  -> ExprNode
+{
+  .string(
+    StringNode(fields: createLevelFields(generation.getId()), value: value, location: location))
+}
+
+func createOpArg(_ generation: ModuleGeneration, _ operator: SymbolNode, _ location: SanyLocation)
+  -> OpArgNode
+{
+  OpArgNode(
+    fields: createLevelFields(generation.getId()), op: `operator`, location: location)
+}
+
+/// Never gives a module.
+func resolveName(_ generation: ModuleGeneration, _ name: String, _ location: SanyLocation) throws
+  -> SymbolNode
+{
+  let symbol = resolveSymbol(generation.contexts, resolveSynonym(name))
+  if let symbol {
+    if case .module = symbol {} else { return symbol }
   }
-  return createOpAppl(
-    generation, operator: .opDef(builtin), operands: operands,
-    location: location, binding: binding)
-}
-
-func createString(
-  _ generation: ModuleGeneration, value: String, location: SanyLocation
-) -> ExprNode {
-  .string(StringNode(id: generation.getId(), value: value, location: location))
-}
-
-func createOpArg(
-  _ generation: ModuleGeneration, operator: SymbolNode, location: SanyLocation
-) -> OpArgNode {
-  OpArgNode(id: generation.getId(), op: `operator`, location: location)
-}
-
-func resolveName(
-  _ generation: ModuleGeneration, name: String, location: SanyLocation
-) throws -> SymbolNode {
-  let symbol = resolveSymbol(generation.contexts, name: Operators.canonical(name))
-  guard let symbol, !isModuleSymbol(symbol) else {
-    throw SanyGeneratorError(
-      "Unknown operator: `\(name)' at line \(location.beginLine), column \(location.beginColumn) of module \(location.file)")
-  }
-  return symbol
-}
-
-private func isModuleSymbol(_ symbol: SymbolNode) -> Bool {
-  if case .module = symbol { return true }
-  return false
+  throw TlaSyntaxError(
+    "Unknown operator: `\(name)' at line \(location.beginLine), column \(location.beginColumn) of module \(location.file)"
+  )
 }
 
 func matchArguments(
-  _ generation: ModuleGeneration,
-  operator: SymbolNode,
-  operands: [ExprOrOpArgNode],
-  location: SanyLocation
+  _ generation: ModuleGeneration, _ operator: SymbolNode, _ operands: [ExprOrOpArgNode],
+  _ location: SanyLocation
 ) {
-  if case .opDecl(let node) = `operator`, node.arity != operands.count {
+  if case .opDecl(let declaration) = `operator`, declaration.arity != operands.count {
     generation.addError(
-      messageLocation(location), "Operator used with the wrong number of arguments.")
+      .location(location), "Operator used with the wrong number of arguments.")
   }
-  if case .opDef(let node) = `operator`, node.defKind == .moduleInstance {
+  guard case .opDef(let definition) = `operator` else { return }
+  if definition.defKind == .moduleInstance {
     generation.addError(
-      messageLocation(location), "Module instance identifier where operator should be.")
+      .location(location), "Module instance identifier where operator should be.")
   }
-  guard case .opDef(let definition) = `operator`, definition.defKind == .userDefined else {
-    return
-  }
+  if definition.defKind != .userDefined { return }
   let params = definition.params ?? []
   if params.count != operands.count {
     generation.addError(
-      messageLocation(location),
-      "Wrong number of arguments (\(operands.count)) given to operator '\(definition.name)', \nwhich requires \(params.count) arguments.")
+      .location(location),
+      "Wrong number of arguments (\(operands.count)) given to operator '\(definition.name)', \nwhich requires \(params.count) arguments."
+    )
     return
   }
-  for (index, param) in params.enumerated() {
-    let operand = operands[index]
-    if param.arity == 0, case .opArg = operand {
-      generation.addError(
-        messageLocation(location),
-        "Operator used in argument number \(index + 1) has incorrect number of arguments.")
-    }
-    let isMatching: Bool = {
-      guard case .opArg(let arg) = operand else { return false }
-      if getSymbolArity(arg.op) != param.arity { return false }
-      if case .opDef(let op) = arg.op,
-        (op.params ?? []).contains(where: { $0.arity > 0 })
-      {
-        return false
+  for index in 0..<params.count {
+    let param = params[index]
+    var isMatching = false
+    if case .opArg(let operand) = operands[index] {
+      if param.arity == 0 {
+        generation.addError(
+          .location(location),
+          "Operator used in argument number \(index + 1) has incorrect number of arguments.")
       }
-      return true
-    }()
+      isMatching = getSymbolArity(operand.op) == param.arity
+      // Deviation from SANY: OpDefNode#matchingOpArgOperand reads as many parameters as a RECURSIVE declaration gives and crashes when the definition has fewer.
+      if case .opDef(let applied) = operand.op,
+        (applied.params ?? []).contains(where: { $0.arity > 0 })
+      {
+        isMatching = false
+      }
+    }
     if param.arity > 0 && !isMatching {
       generation.addError(
-        messageLocation(location),
-        "Argument number \(index + 1) to operator '\(definition.name)' \nshould be a \(param.arity)-parameter operator.")
+        .location(location),
+        "Argument number \(index + 1) to operator '\(definition.name)' \nshould be a \(param.arity)-parameter operator."
+      )
     }
   }
 }

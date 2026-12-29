@@ -1,596 +1,781 @@
-import Foundation
+/// tla-ts src/tlc/value-stream.ts, lines 1-720
 
-/// Reads and writes TLC's binary value stream and gzip-wrapped trace files.
-enum ValueStream {
-  static let tags = (
-    boolean: 0, integer: 1, string: 3, record: 4, set: 5, tuple: 7, function: 9,
-    modelValue: 21, interval: 23, handle: 26
-  )
-  static let unsortedDomain = 2
-  static let streamBufferSize = 8192
+/// An error of zlib with Node's code, such as Z_BUF_ERROR or Z_DATA_ERROR, and Node's message.
+struct ZlibError: Error {
+  let code: String
+  let message: String
+}
 
-  /// A decoded gzip stream and an optional failure encountered after its readable prefix.
-  struct InflatedStream {
-    let data: [UInt8]
-    let failure: EvaluationError?
-  }
+/// The zlib calls of Node that this file uses.
+struct Zlib {
+  /// gzipSync with the options of the TypeScript call at line 641
+  let gzipSync: ([UInt8]) throws -> [UInt8]
+  /// crc32(data, value); value is 0 where the TypeScript passes none
+  let crc32: (_ data: [UInt8], _ value: UInt32) -> UInt32
+  /// inflateRawSync with finishFlush Z_SYNC_FLUSH: gives the output of a truncated prefix too
+  let inflateRawPrefix: ([UInt8]) throws -> [UInt8]
+  /// inflateRawSync with info: true; bytesWritten is engine.bytesWritten, the compressed bytes read
+  let inflateRaw: ([UInt8]) throws -> (output: [UInt8], bytesWritten: Int)
+}
 
-  private static let actionContextPath: [Any] = ["counterexample", "action", "element", 1, "context"]
+nonisolated(unsafe) let zlib = nodeZlib
 
-  private enum Step {
-    case name(String)
-    case index(Int)
+private enum GzipHeader {
+  case header(end: Int)
+  case malformed(message: String)
+  case cutShort
+}
 
-    func equals(_ other: Any) -> Bool {
-      switch self {
-      case .name(let name): return (other as? String) == name
-      case .index(let index): return (other as? Int) == index
-      }
+private enum Member {
+  case complete(output: [UInt8], end: Int)
+  case failed(output: [UInt8], failure: TlaEvaluationError)
+
+  var output: [UInt8] {
+    switch self {
+    case .complete(let output, _), .failed(let output, _): return output
     }
-  }
-
-  private static func innerDepth(_ depth: Int, _ step: Step) -> Int {
-    guard depth >= 0, depth < actionContextPath.count, step.equals(actionContextPath[depth])
-    else { return -1 }
-    return depth + 1
-  }
-
-  static func pickleError(_ value: Value) -> EvaluationError {
-    EvaluationError("ValueOutputStream: Can not pickle the value\n\(value.printed)")
-  }
-
-  static func checkLatinText(_ text: String) throws {
-    if text.unicodeScalars.contains(where: { $0.value > 0xff }) {
-      throw EvaluationError(
-        message: "IOUtils!IOSerialize does not support the characters of \(Value.string(text).printed)",
-        isFromModule: true)
-    }
-  }
-
-  /// Serializes one value into TLC's value stream format.
-  static func serialize(
-    _ value: Value, variableNames: [String] = [],
-    checkText: ((String) throws -> Void)? = nil,
-    createPickleError: ((Value) -> Error)? = nil
-  ) throws -> [UInt8] {
-    let serializer = Serializer(
-      variableNames: variableNames, checkText: checkText,
-      createPickleError: createPickleError ?? { pickleError($0) },
-      modelValues: CheckSession.current.registeredModelValues)
-    try serializer.write(value, depth: 0)
-    return serializer.bytes
-  }
-
-  private final class Serializer {
-    var bytes: [UInt8] = []
-    private let variableNames: [String]
-    private let checkText: ((String) throws -> Void)?
-    private let createPickleError: (Value) -> Error
-    private let modelValues: [ModelValue]
-    private var objectHandles: [ObjectIdentifier: Int] = [:]
-    private var nameHandles: [String: Int] = [:]
-    private var handleCount = 0
-
-    init(
-      variableNames: [String], checkText: ((String) throws -> Void)?,
-      createPickleError: @escaping (Value) -> Error, modelValues: [ModelValue]
-    ) {
-      self.variableNames = variableNames
-      self.checkText = checkText
-      self.createPickleError = createPickleError
-      self.modelValues = modelValues
-      bytes.reserveCapacity(ValueStream.streamBufferSize)
-    }
-
-    private func writeByte(_ byte: UInt8) {
-      bytes.append(byte)
-    }
-
-    private func writeShort(_ short: Int16) {
-      let bits = UInt16(bitPattern: short)
-      bytes.append(UInt8(bits >> 8))
-      bytes.append(UInt8(bits & 0xff))
-    }
-
-    private func writeInt(_ value: Int32) {
-      bytes.append(UInt8((value >> 24) & 0xff))
-      bytes.append(UInt8((value >> 16) & 0xff))
-      bytes.append(UInt8((value >> 8) & 0xff))
-      bytes.append(UInt8(value & 0xff))
-    }
-
-    private func writeNat(_ nat: Int) {
-      if nat > 0x7fff {
-        writeInt(-Int32(nat))
-      } else {
-        writeShort(Int16(nat))
-      }
-    }
-
-    private func writeString(_ text: String) throws {
-      try checkText?(text)
-      writeByte(UInt8(ValueStream.tags.string))
-      writeInt(0)
-      writeInt(Int32(variableNames.firstIndex(of: text) ?? -1))
-      let units = Array(text.utf16)
-      writeInt(Int32(units.count))
-      for unit in units { bytes.append(UInt8(truncatingIfNeeded: unit)) }
-    }
-
-    private func writeHandle(_ index: Int) {
-      writeByte(UInt8(ValueStream.tags.handle))
-      writeNat(index)
-    }
-
-    private func objectIdentifier(of value: Value) -> ObjectIdentifier? {
-      switch value {
-      case .set(let set): return ObjectIdentifier(set)
-      case .tuple(let tuple): return ObjectIdentifier(tuple)
-      case .record(let record): return ObjectIdentifier(record)
-      case .function(let function): return ObjectIdentifier(function)
-      case .lambda(let lambda): return ObjectIdentifier(lambda)
-      case .functionSet(let set): return ObjectIdentifier(set)
-      case .recordSet(let set): return ObjectIdentifier(set)
-      case .tupleSet(let set): return ObjectIdentifier(set)
-      case .powerset(let set): return ObjectIdentifier(set)
-      case .filtered(let set): return ObjectIdentifier(set)
-      case .union(let set): return ObjectIdentifier(set)
-      case .intersection(let set): return ObjectIdentifier(set)
-      case .difference(let set): return ObjectIdentifier(set)
-      case .bigUnion(let set): return ObjectIdentifier(set)
-      default: return nil
-      }
-    }
-
-    func write(_ inner: Value, depth: Int) throws {
-      switch inner {
-      case .bool(let isTrue):
-        writeByte(UInt8(ValueStream.tags.boolean))
-        writeByte(isTrue ? 1 : 0)
-        return
-      case .integer(let number):
-        writeByte(UInt8(ValueStream.tags.integer))
-        writeInt(number)
-        return
-      case .string(let string):
-        handleCount += 1
-        try writeString(string.text)
-        return
-      case .model(let model):
-        writeByte(UInt8(ValueStream.tags.modelValue))
-        let index = modelValues.firstIndex { $0.name.text == model.name.text } ?? -1
-        writeShort(Int16(truncatingIfNeeded: index))
-        return
-      case .interval(let interval):
-        writeByte(UInt8(ValueStream.tags.interval))
-        writeInt(interval.low)
-        writeInt(interval.high)
-        return
-      case .infinite, .operation:
-        throw createPickleError(inner)
-      default:
-        break
-      }
-
-      let identifier = objectIdentifier(of: inner)
-      if let identifier {
-        if let handle = objectHandles[identifier] {
-          writeHandle(handle)
-          return
-        }
-        objectHandles[identifier] = handleCount
-        handleCount += 1
-      }
-
-      switch inner {
-      case .set, .functionSet, .recordSet, .tupleSet, .powerset, .filtered, .union, .intersection,
-        .difference, .bigUnion:
-        let elements = try inner.convertToCachedSet().elements
-        writeByte(UInt8(ValueStream.tags.set))
-        writeInt(Int32(-elements.count))
-        for element in elements {
-          try write(element, depth: ValueStream.innerDepth(depth, .name("element")))
-        }
-      case .tuple(let tuple):
-        writeByte(UInt8(ValueStream.tags.tuple))
-        writeNat(tuple.elements.count)
-        for (index, element) in tuple.elements.enumerated() {
-          try write(element, depth: ValueStream.innerDepth(depth, .index(index)))
-        }
-      case .record(let record):
-        let isContext = depth == ValueStream.actionContextPath.count
-        var fields: [Int] = []
-        for index in record.values.indices {
-          if isContext {
-            if case .operation = record.values[index] { continue }
-          }
-          fields.append(index)
-        }
-        writeByte(UInt8(ValueStream.tags.record))
-        writeInt(Int32(fields.count))
-        for index in fields {
-          let fieldName = record.names[index].text
-          if let handle = nameHandles[fieldName] {
-            writeHandle(handle)
-          } else {
-            nameHandles[fieldName] = handleCount
-            handleCount += 1
-            try writeString(fieldName)
-          }
-          try write(
-            record.values[index], depth: ValueStream.innerDepth(depth, .name(fieldName)))
-        }
-      case .function(let function):
-        try writeFunction(function, depth: depth)
-      case .lambda(let lambda):
-        try writeFunction(try lambda.convert(), depth: depth)
-      default:
-        break
-      }
-    }
-
-    private func writeFunction(_ function: FunctionValue, depth: Int) throws {
-      writeByte(UInt8(ValueStream.tags.function))
-      if let interval = function.interval {
-        writeNat(function.values.count)
-        writeByte(0)
-        writeInt(interval.low)
-        writeInt(interval.high)
-        for element in function.values { try write(element, depth: -1) }
-        return
-      }
-      writeNat(function.values.count)
-      writeByte(UInt8(ValueStream.unsortedDomain))
-      for (key, value) in zip(function.domain, function.values) {
-        try write(key, depth: -1)
-        try write(value, depth: -1)
-      }
-    }
-  }
-
-  /// Decompresses gzip bytes the way Java's GZIPInputStream does, including its
-  /// treatment of concatenated members and trailing bytes.
-  static func gunzipLikeJava(_ bytes: [UInt8], source: String) throws -> InflatedStream {
-    do {
-      return InflatedStream(data: try Gzip.gunzip(bytes, source: source), failure: nil)
-    } catch let error as GzipError {
-      throw EvaluationError(error.message)
-    }
-  }
-
-  /// Compresses bytes into a standard gzip member.
-  static func gzip(_ input: [UInt8]) throws -> [UInt8] {
-    try Gzip.compress(input)
-  }
-
-  /// Deserializes one value from an inflated value stream.
-  static func deserialize(_ stream: InflatedStream, source: String) throws -> Value {
-    try Deserializer(stream: stream, source: source).read()
-  }
-
-  private final class Deserializer {
-    private enum Handle {
-      case name(String)
-      case value(Value)
-    }
-
-    private enum FrameKind {
-      case record
-      case function
-      case interval(low: Int32, high: Int32)
-      case set
-      case tuple
-    }
-
-    private final class Frame {
-      let index: Int
-      let length: Int
-      let kind: FrameKind
-      var names: [String] = []
-      var domain: [Value] = []
-      var values: [Value] = []
-
-      init(index: Int, length: Int, kind: FrameKind) {
-        self.index = index
-        self.length = length
-        self.kind = kind
-      }
-    }
-
-    private let data: [UInt8]
-    private let failure: EvaluationError?
-    private let failureEnd: Int
-    private let source: String
-    private let modelValues: [ModelValue]
-    private var handles: [Handle?] = []
-    private var capacity = 16
-    private var position = 0
-
-    init(stream: InflatedStream, source: String) {
-      data = stream.data
-      failure = stream.failure
-      failureEnd = ValueStream.streamBufferSize
-        * max(0, (stream.data.count + ValueStream.streamBufferSize - 1)
-          / ValueStream.streamBufferSize - 1)
-      self.source = source
-      modelValues = CheckSession.current.registeredModelValues
-    }
-
-    private func cutShort() -> EvaluationError {
-      EvaluationError("The \(source) is cut short.")
-    }
-
-    private func readUnsignedByte() throws -> UInt8 {
-      guard position < data.count else { throw cutShort() }
-      let byte = data[position]
-      position += 1
-      if let failure, position == failureEnd { throw failure }
-      return byte
-    }
-
-    private func readByte() throws -> Int8 {
-      Int8(bitPattern: try readUnsignedByte())
-    }
-
-    private func readShort() throws -> Int16 {
-      let high = Int(try readByte())
-      let low = Int(try readUnsignedByte())
-      return Int16(truncatingIfNeeded: (high << 8) | low)
-    }
-
-    private func readInt() throws -> Int32 {
-      let high = Int(try readShort())
-      let low = Int(UInt16(bitPattern: try readShort()))
-      return Int32(truncatingIfNeeded: (high << 16) | low)
-    }
-
-    private func readNat() throws -> Int {
-      let first = try readShort()
-      if first >= 0 { return Int(first) }
-      let low = UInt32(UInt16(bitPattern: try readShort()))
-      let combined = Int32(
-        bitPattern: (UInt32(bitPattern: Int32(first)) << 16) | low)
-      return Int(-Int(combined))
-    }
-
-    private func checkLength(_ length: Int) throws -> Int {
-      if length < 0 { throw EvaluationError(String(length)) }
-      return length
-    }
-
-    private func getIndex() -> Int {
-      if handles.count >= capacity { capacity = handles.count * 2 }
-      handles.append(nil)
-      return handles.count - 1
-    }
-
-    private func getHandle(_ index: Int) throws -> Handle {
-      if index < 0 || index >= capacity {
-        throw EvaluationError("Index \(index) out of bounds for length \(capacity)")
-      }
-      guard index < handles.count, let handle = handles[index] else {
-        throw EvaluationError("The \(source) refers to value \(index) before it defines that value.")
-      }
-      return handle
-    }
-
-    private func readUniqueString() throws -> InternedString {
-      _ = try readInt()
-      _ = try readInt()
-      let length = try checkLength(Int(try readInt()))
-      var text = ""
-      for _ in 0..<length {
-        let byte = try readUnsignedByte()
-        text.unicodeScalars.append(UnicodeScalar(byte))
-      }
-      return InternedString.get(text)
-    }
-
-    private func classCastError(_ from: String, _ to: String) -> EvaluationError {
-      EvaluationError(
-        "class \(from) cannot be cast to class \(to) (\(from) and \(to) are in unnamed module of loader 'app')"
-      )
-    }
-
-    private func readFieldName() throws -> String {
-      if Int(try readByte()) == ValueStream.tags.handle {
-        let handle = try getHandle(try readNat())
-        switch handle {
-        case .name(let name): return name
-        case .value(let value):
-          throw classCastError(value.javaClassName, "util.UniqueString")
-        }
-      }
-      let index = getIndex()
-      let name = try readUniqueString()
-      handles[index] = .name(name.text)
-      return name.text
-    }
-
-    private func openValue() throws -> Value? {
-      let kind = Int(try readByte())
-      switch kind {
-      case ValueStream.tags.boolean:
-        return .bool(try readByte() != 0)
-      case ValueStream.tags.integer:
-        return .integer(try readInt())
-      case ValueStream.tags.string:
-        let text = try readUniqueString()
-        let value = Value.string(InternedString.get(text.text))
-        handles[getIndex()] = .value(value)
-        return value
-      case ValueStream.tags.modelValue:
-        let index = Int(try readShort())
-        guard index >= 0, index < modelValues.count else {
-          throw EvaluationError("Index \(index) out of bounds for length \(modelValues.count)")
-        }
-        return .model(modelValues[index])
-      case ValueStream.tags.interval:
-        let low = try readInt()
-        let high = try readInt()
-        return .interval(Interval(low, high))
-      case ValueStream.tags.record:
-        let index = getIndex()
-        let length = try checkLength(abs(Int(try readInt())))
-        frames.append(Frame(index: index, length: length, kind: .record))
-        return nil
-      case ValueStream.tags.function:
-        let index = getIndex()
-        let nat = try readNat()
-        let isInterval = try readByte() == 0
-        let length = try checkLength(nat)
-        if !isInterval {
-          frames.append(Frame(index: index, length: length, kind: .function))
-          return nil
-        }
-        let low = try readInt()
-        let high = try readInt()
-        frames.append(
-          Frame(index: index, length: length, kind: .interval(low: low, high: high)))
-        return nil
-      case ValueStream.tags.set:
-        let index = getIndex()
-        let length = try checkLength(abs(Int(try readInt())))
-        frames.append(Frame(index: index, length: length, kind: .set))
-        return nil
-      case ValueStream.tags.tuple:
-        let index = getIndex()
-        let length = try checkLength(try readNat())
-        frames.append(Frame(index: index, length: length, kind: .tuple))
-        return nil
-      case ValueStream.tags.handle:
-        let handle = try getHandle(try readNat())
-        switch handle {
-        case .name:
-          throw classCastError("util.UniqueString", "tlc2.value.IValue")
-        case .value(let value):
-          return value
-        }
-      default:
-        throw EvaluationError(
-          "ValueInputStream: Can not unpickle a value of kind \(kind)")
-      }
-    }
-
-    private func createComposite(_ frame: Frame) throws -> Value {
-      switch frame.kind {
-      case .record:
-        var seen = Set<String>()
-        for name in frame.names {
-          guard seen.insert(name).inserted else {
-            throw EvaluationError("Field name \(name) occurs multiple times in record.")
-          }
-        }
-        let record = RecordValue(
-          names: frame.names.map { InternedString.get($0) }, values: frame.values,
-          isNormalized: false)
-        record.normalize()
-        return .record(record)
-      case .function:
-        let function = FunctionValue(
-          domain: frame.domain, values: frame.values, isNormalized: false)
-        try function.normalize()
-        return .function(function)
-      case .interval(let low, let high):
-        let count = max(Int(high) - Int(low) + 1, 0)
-        guard count == frame.length else {
-          throw EvaluationError(
-            "The \(source) holds a function from \(low)..\(high) with \(frame.length) values.")
-        }
-        return .function(
-          FunctionValue(interval: Interval(low, high), values: frame.values))
-      case .set:
-        let set = EnumeratedSet(frame.values, isNormalized: false)
-        try set.normalize()
-        return .set(set)
-      case .tuple:
-        return .tuple(TupleValue(frame.values))
-      }
-    }
-
-    private func addValue(_ frame: Frame, _ value: Value) {
-      if case .function = frame.kind, frame.domain.count == frame.values.count {
-        frame.domain.append(value)
-      } else {
-        frame.values.append(value)
-      }
-    }
-
-    func read() throws -> Value {
-      if let failure, failureEnd == 0 { throw failure }
-      if let value = try openValue() { return value }
-      while true {
-        let frame = frames[frames.count - 1]
-        if frame.values.count < frame.length {
-          if case .record = frame.kind {
-            frame.names.append(try readFieldName())
-          }
-          if let element = try openValue() { addValue(frame, element) }
-          continue
-        }
-        frames.removeLast()
-        let composite = try createComposite(frame)
-        handles[frame.index] = .value(composite)
-        if frames.isEmpty { return composite }
-        addValue(frames[frames.count - 1], composite)
-      }
-    }
-
-    private var frames: [Frame] = []
   }
 }
 
-extension ValueStream {
-  /// Writes a serialized value, optionally gzip-compressed.
-  static func writeFile(
-    _ value: Value, path: String, compress: Bool, variableNames: [String] = [],
-    checkText: ((String) throws -> Void)? = nil,
-    createPickleError: ((Value) -> Error)? = nil
-  ) throws {
-    let raw = try serialize(
-      value, variableNames: variableNames, checkText: checkText,
-      createPickleError: createPickleError)
-    let bytes = compress ? try gzip(raw) : raw
-    do {
-      try Data(bytes).write(to: URL(fileURLWithPath: path), options: .atomic)
-    } catch {
-      throw EvaluationError(message: fileErrorMessage(path: path, error: error), isFromModule: true)
+private enum Handle {
+  case name(name: TlaString)
+  case value(value: Value)
+}
+
+private struct CompositeFrame {
+  let index: Int
+  let length: Int
+  let values: ValueArray
+}
+
+private final class RecordFrame {
+  let composite: CompositeFrame
+  var names: [TlaString]
+
+  init(_ composite: CompositeFrame, _ names: [TlaString]) {
+    self.composite = composite
+    self.names = names
+  }
+}
+
+private struct FunctionFrame {
+  let composite: CompositeFrame
+  let domain: ValueArray
+}
+
+private struct IntervalFrame {
+  let composite: CompositeFrame
+  let low: Int
+  let high: Int
+}
+
+private typealias ElementFrame = CompositeFrame
+
+private enum Frame {
+  case record(RecordFrame)
+  case function(FunctionFrame)
+  case interval(IntervalFrame)
+  case set(ElementFrame)
+  case tuple(ElementFrame)
+
+  var composite: CompositeFrame {
+    switch self {
+    case .record(let frame): return frame.composite
+    case .function(let frame): return frame.composite
+    case .interval(let frame): return frame.composite
+    case .set(let frame), .tuple(let frame): return frame
     }
   }
+}
 
-  static func readFile(
-    path: String, compress: Bool, sourcePrefix: String = "file "
-  ) throws -> Value {
-    let data: Data
-    do {
-      data = try Data(contentsOf: URL(fileURLWithPath: path))
-    } catch {
-      throw EvaluationError(message: fileErrorMessage(path: path, error: error), isFromModule: true)
+private let gzipMagic = 0x8b1f
+
+private let gzipFlags: (headerCrc: UInt8, extra: UInt8, name: UInt8, comment: UInt8) =
+  (2, 4, 8, 16)
+
+private let gzipBufferSize = 512
+
+private let streamBufferSize = 8192
+
+private let handleTableSize = 16
+
+private let tags = (
+  boolean: 0,
+  integer: 1,
+  string: 3,
+  record: 4,
+  set: 5,
+  tuple: 7,
+  function: 9,
+  modelValue: 21,
+  interval: 23,
+  handle: 26
+)
+
+private let unsortedDomain = 2
+
+private enum ActionContextStep: Equatable {
+  case name(String)
+  case index(Int)
+}
+
+private let actionContextPath: [ActionContextStep] = [
+  .name("counterexample"), .name("action"), .name("element"), .index(1), .name("context"),
+]
+
+private func getInnerDepth(_ depth: Int, _ step: ActionContextStep) -> Int {
+  depth >= 0 && getItem(actionContextPath, depth) == step ? depth + 1 : -1
+}
+
+private struct SerializerOptions {
+  let createPickleError: (Value) throws -> any Error
+  var checkText: ((String) throws -> Void)? = nil
+  let variableNames: [String]
+}
+
+private func serializeValue(_ value: Value, _ options: SerializerOptions) throws -> [UInt8] {
+  var bytes = [UInt8](repeating: 0, count: streamBufferSize)
+  var length = 0
+  let objectHandles = OrderedMap<ValueIdentity, Int>()
+  let nameHandles = OrderedMap<TlaString, Int>()
+  var handleCount = 0
+  let modelValues = getModelValues()
+  func reserveBytes(_ count: Int) {
+    if length + count <= bytes.count { return }
+    var grown = [UInt8](repeating: 0, count: max(bytes.count * 2, length + count))
+    grown.replaceSubrange(0..<bytes.count, with: bytes)
+    bytes = grown
+  }
+  func writeByte(_ byte: Int) {
+    reserveBytes(1)
+    bytes[length] = UInt8(truncatingIfNeeded: byte)
+    length += 1
+  }
+  func writeShort(_ short: Int) {
+    reserveBytes(2)
+    bytes[length] = UInt8(truncatingIfNeeded: short >> 8)
+    length += 1
+    bytes[length] = UInt8(truncatingIfNeeded: short)
+    length += 1
+  }
+  func writeInt(_ int: Int) {
+    reserveBytes(4)
+    bytes[length] = UInt8(truncatingIfNeeded: int >> 24)
+    length += 1
+    bytes[length] = UInt8(truncatingIfNeeded: int >> 16)
+    length += 1
+    bytes[length] = UInt8(truncatingIfNeeded: int >> 8)
+    length += 1
+    bytes[length] = UInt8(truncatingIfNeeded: int)
+    length += 1
+  }
+  func writeNat(_ nat: Int) {
+    nat > 0x7fff ? writeInt(-nat) : writeShort(nat)
+  }
+  func writeString(_ text: TlaString) throws {
+    try options.checkText?(text.text)
+    writeByte(tags.string)
+    writeInt(0)
+    writeInt(options.variableNames.firstIndex { $0.utf16.elementsEqual(text.units) } ?? -1)
+    writeInt(text.length)
+    reserveBytes(text.length)
+    for index in 0..<text.length {
+      bytes[length] = UInt8(truncatingIfNeeded: text.units[index])
+      length += 1
     }
-    let bytes = [UInt8](data)
-    let source = "\(sourcePrefix)\(path)"
-    let stream = compress
-      ? try gunzipLikeJava(bytes, source: source)
-      : InflatedStream(data: bytes, failure: nil)
-    return try deserialize(stream, source: source)
   }
-
-  /// Reads a TLC trace file, or returns the empty record when it does not exist.
-  static func readTraceFile(path: String) throws -> Value {
-    guard FileManager.default.fileExists(atPath: path) else { return emptyRecord() }
-    return try readFile(path: path, compress: true, sourcePrefix: "trace file ")
+  func writeHandle(_ index: Int) {
+    writeByte(tags.handle)
+    writeNat(index)
   }
-
-  private static func emptyRecord() -> Value {
-    .record(RecordValue(names: [], values: [], isNormalized: true))
-  }
-
-  private static func fileErrorMessage(path: String, error: Error) -> String {
-    let nsError = error as NSError
-    let detail = nsError.localizedDescription
-    if nsError.code == NSFileReadNoSuchFileError {
-      return "\(path) (No such file or directory)"
+  func write(_ inner: Value, _ depth: Int = -1) throws {
+    if case .boolean(let boolean) = inner {
+      writeByte(tags.boolean)
+      writeByte(boolean ? 1 : 0)
+      return
     }
-    return detail
+    if case .number(let number) = inner {
+      writeByte(tags.integer)
+      writeInt(number)
+      return
+    }
+    if case .string(let text) = inner {
+      handleCount += 1
+      try writeString(text)
+      return
+    }
+    if case .object(let object) = inner {
+      if object.kind == .modelValue {
+        writeByte(tags.modelValue)
+        writeShort(modelValues.firstIndex { $0 === object } ?? -1)
+        return
+      }
+      if object.kind == .interval {
+        writeByte(tags.interval)
+        writeInt(object.asInterval.low)
+        writeInt(object.asInterval.high)
+        return
+      }
+      if object.kind == .infiniteSet || object.kind == .sequenceSet || object.kind == .operator {
+        throw try options.createPickleError(inner)
+      }
+      let handle = objectHandles.get(ValueIdentity(inner))
+      if let handle {
+        writeHandle(handle)
+        return
+      }
+      let index = handleCount
+      handleCount += 1
+      objectHandles.set(ValueIdentity(inner), index)
+      if isSetValue(inner) {
+        let elements = try convertAndCacheSet(inner).elements
+        writeByte(tags.set)
+        // Deviation from TLC: SetEnumValue#write and FcnRcdValue#write mark sorted elements, but TLC orders strings by their first use, so another run that trusts the mark can miss an element.
+        writeInt(-elements.length)
+        for element in elements { try write(element, getInnerDepth(depth, .name("element"))) }
+        return
+      }
+      let functionValue = try toFiniteFunction(inner)
+      let functionClass = getFunctionClass(inner)
+      if functionClass == .tuple {
+        writeByte(tags.tuple)
+        writeNat(functionValue.range.length)
+        for (index, element) in functionValue.range.enumerated() {
+          try write(element, getInnerDepth(depth, .index(index)))
+        }
+        return
+      }
+      if functionClass == .record {
+        let isContext = depth == actionContextPath.count
+        // Deviation from TLC: _TLCTrace#ioSerialize can't fingerprint an operator a split action binds in its context, so TLC fails _TLCTraceSilent and leaves the trace file empty.
+        let fields = functionValue.domain.enumerated().flatMap { index, _ -> [Int] in
+          let field = functionValue.range[index]
+          return isContext && field.kind == .operator ? [] : [index]
+        }
+        writeByte(tags.record)
+        writeInt(fields.count)
+        for index in fields {
+          let fieldName: TlaString
+          switch functionValue.domain[index] {
+          case .boolean(let value): fieldName = TlaString.get(value ? "true" : "false")
+          case .number(let value): fieldName = TlaString.get(String(value))
+          case .string(let value): fieldName = value
+          case .object: fieldName = TlaString.get("[object Object]")
+          }
+          let nameHandle = nameHandles.get(fieldName)
+          switch nameHandle {
+          case nil:
+            let index = handleCount
+            handleCount += 1
+            nameHandles.set(fieldName, index)
+            try writeString(fieldName)
+          case .some(let nameHandle):
+            writeHandle(nameHandle)
+          }
+          try write(functionValue.range[index], getInnerDepth(depth, .name(fieldName.text)))
+        }
+        return
+      }
+      writeByte(tags.function)
+      writeNat(functionValue.domain.length)
+      let interval = getDomainInterval(functionValue.domain)
+      if let interval {
+        writeByte(0)
+        writeInt(interval.low)
+        writeInt(interval.high)
+        for element in functionValue.range { try write(element) }
+        return
+      }
+      writeByte(unsortedDomain)
+      for (index, key) in functionValue.domain.enumerated() {
+        try write(key)
+        try write(functionValue.range[index])
+      }
+    }
   }
+  try write(value, 0)
+  return Array(bytes.prefix(length))
+}
+
+// Deviation from TLC: GZIPInputStream and BufferedDataInputStream throw an EOFException without a message, so TLC prints its stack trace.
+private func createCutShortError(_ source: String) -> TlaCorruptTraceError {
+  TlaCorruptTraceError("The \(source) is cut short.")
+}
+
+private func readUShort(_ bytes: [UInt8], _ position: Int) -> Int {
+  Int(getItem(bytes, position) ?? 0) | (Int(getItem(bytes, position + 1) ?? 0) << 8)
+}
+
+private func readUInt(_ bytes: [UInt8], _ position: Int) -> Int {
+  readUShort(bytes, position) | (readUShort(bytes, position + 2) << 16)
+}
+
+private func readGzipHeader(_ bytes: [UInt8], _ start: Int) -> GzipHeader {
+  let cutShort = GzipHeader.cutShort
+  if start + 2 > bytes.count { return cutShort }
+  if readUShort(bytes, start) != gzipMagic {
+    return .malformed(message: "Not in GZIP format")
+  }
+  if start + 3 > bytes.count { return cutShort }
+  if bytes[start + 2] != 8 {
+    return .malformed(message: "Unsupported compression method")
+  }
+  if start + 10 > bytes.count { return cutShort }
+  let flags = bytes[start + 3]
+  var end = start + 10
+  if flags & gzipFlags.extra != 0 {
+    if end + 2 > bytes.count { return cutShort }
+    end += 2 + readUShort(bytes, end)
+    if end > bytes.count { return cutShort }
+  }
+  for flag in [gzipFlags.name, gzipFlags.comment] {
+    if flags & flag != 0 {
+      let terminator = bytes[end...].firstIndex(of: 0) ?? -1
+      if terminator == -1 { return cutShort }
+      end = terminator + 1
+    }
+  }
+  if flags & gzipFlags.headerCrc != 0 {
+    if end + 2 > bytes.count { return cutShort }
+    if readUShort(bytes, end) != Int(zlib.crc32(Array(bytes[start..<end]), 0) & 0xffff) {
+      return .malformed(message: "Corrupt GZIP header")
+    }
+    end += 2
+  }
+  return .header(end: end)
+}
+
+private func isZlibError(_ error: Any, _ code: String) -> Bool {
+  (error as? ZlibError)?.code == code
+}
+
+private func inflatePrefix(_ bytes: [UInt8], _ start: Int, _ end: Int) throws -> [UInt8] {
+  try zlib.inflateRawPrefix(Array(bytes[start..<end]))
+}
+
+private func hasDataError(_ bytes: [UInt8], _ start: Int, _ end: Int) throws -> Bool {
+  do {
+    _ = try inflatePrefix(bytes, start, end)
+    return false
+  } catch {
+    if isZlibError(error, "Z_DATA_ERROR") { return true }
+    throw error
+  }
+}
+
+// TLC reads through GZIPInputStream, whose read that meets bad data returns none of it.
+private func getOutputBeforeDataError(
+  _ bytes: [UInt8], _ start: Int, _ bufferStart: Int
+) throws -> [UInt8] {
+  var low = start
+  var high = bytes.count
+  while high - low > 1 {
+    let middle = Int((Double(low + high) / 2).rounded(.down))
+    if try hasDataError(bytes, start, middle) { high = middle } else { low = middle }
+  }
+  let chunkStart = max(
+    start,
+    bufferStart + gzipBufferSize
+      * Int((Double(low - bufferStart) / Double(gzipBufferSize)).rounded(.down))
+  )
+  let chunkOutput = try inflatePrefix(bytes, start, chunkStart).count
+  let output = try inflatePrefix(bytes, start, low)
+  return Array(
+    output.prefix(
+      chunkOutput + streamBufferSize
+        * Int((Double(output.count - chunkOutput) / Double(streamBufferSize)).rounded(.down))
+    )
+  )
+}
+
+private func inflateMember(_ bytes: [UInt8], _ start: Int, _ bufferStart: Int) throws -> Member {
+  do {
+    let member = try zlib.inflateRaw(Array(bytes.dropFirst(start)))
+    return .complete(output: member.output, end: start + member.bytesWritten)
+  } catch let error as ZlibError {
+    if isZlibError(error, "Z_BUF_ERROR") {
+      return .failed(
+        output: try inflatePrefix(bytes, start, bytes.count),
+        failure: TlaEvaluationError("Unexpected end of ZLIB input stream")
+      )
+    }
+    if !isZlibError(error, "Z_DATA_ERROR") { throw error }
+    return .failed(
+      output: try getOutputBeforeDataError(bytes, start, bufferStart),
+      failure: TlaEvaluationError(error.message)
+    )
+  }
+}
+
+private struct ValueStream {
+  let data: [UInt8]
+  let failure: TlaEvaluationError?
+}
+
+private func gunzipLikeJava(_ bytes: [UInt8], _ source: String) throws -> ValueStream {
+  let header = readGzipHeader(bytes, 0)
+  let headerEnd: Int
+  switch header {
+  case .cutShort: throw createCutShortError(source)
+  case .malformed(let message): throw TlaEvaluationError(message)
+  case .header(let end): headerEnd = end
+  }
+  var members: [[UInt8]] = []
+  func finish(_ failure: TlaEvaluationError?) -> ValueStream {
+    var total = 0
+    for member in members { total += member.count }
+    var data = [UInt8](repeating: 0, count: total)
+    var offset = 0
+    for member in members {
+      data.replaceSubrange(offset..<(offset + member.count), with: member)
+      offset += member.count
+    }
+    return ValueStream(data: data, failure: failure)
+  }
+  var start = headerEnd
+  var bufferStart = headerEnd
+  while true {
+    let member = try inflateMember(bytes, start, bufferStart)
+    members.append(member.output)
+    let trailer: Int
+    switch member {
+    case .failed(_, let failure): return finish(failure)
+    case .complete(_, let end): trailer = end
+    }
+    if trailer + 4 > bytes.count { return finish(createCutShortError(source)) }
+    if readUInt(bytes, trailer) != Int(zlib.crc32(member.output, 0)) {
+      return finish(TlaEvaluationError("Corrupt GZIP trailer"))
+    }
+    if trailer + 8 > bytes.count { return finish(createCutShortError(source)) }
+    if readUInt(bytes, trailer + 4) != member.output.count % (1 << 32) {
+      return finish(TlaEvaluationError("Corrupt GZIP trailer"))
+    }
+    let next = readGzipHeader(bytes, trailer + 8)
+    guard case .header(let end) = next else { return finish(nil) }
+    let bufferEnd = min(
+      bytes.count,
+      bufferStart + gzipBufferSize
+        * Int((Double(trailer - bufferStart) / Double(gzipBufferSize)).rounded(.up))
+    )
+    if bufferEnd <= end { bufferStart = end }
+    start = end
+  }
+}
+
+private func deserializeValue(_ stream: ValueStream, _ source: String) throws -> Value {
+  let data = stream.data
+  let failure = stream.failure
+  let failureEnd =
+    streamBufferSize * max(0, Int((Double(data.count) / Double(streamBufferSize)).rounded(.up)) - 1)
+  if let failure, failureEnd == 0 { throw failure }
+  let modelValues = getModelValues()
+  var handles: [Handle?] = []
+  var frames: [Frame] = []
+  var capacity = handleTableSize
+  var position = 0
+  func readUnsignedByte() throws -> UInt8 {
+    if position == data.count { throw createCutShortError(source) }
+    let byte = data[position]
+    position += 1
+    if let failure, position == failureEnd { throw failure }
+    return byte
+  }
+  func readByte() throws -> Int {
+    Int(Int8(bitPattern: try readUnsignedByte()))
+  }
+  func readShort() throws -> Int {
+    try (readByte() << 8) | Int(readUnsignedByte())
+  }
+  func readInt() throws -> Int {
+    try (readShort() << 16) | (readShort() & 0xffff)
+  }
+  func readNat() throws -> Int {
+    let first = try readShort()
+    return first >= 0 ? first : Int(try 0 &- Int32((first << 16) | (readShort() & 0xffff)))
+  }
+  // Deviation from TLC: createFromExternal allocates an array of the length the file gives before it reads the elements, so a length too large for the heap throws an OutOfMemoryError.
+  func checkLength(_ length: Int) throws -> Int {
+    if length < 0 { throw TlaEvaluationError(String(length)) }
+    return length
+  }
+  func getIndex() -> Int {
+    if handles.count >= capacity { capacity = handles.count * 2 }
+    handles.append(nil)
+    return handles.count - 1
+  }
+  func getHandle(_ index: Int) throws -> Handle {
+    if index < 0 || index >= capacity {
+      throw TlaEvaluationError("Index \(index) out of bounds for length \(capacity)")
+    }
+    let handle = getItem(handles, index) ?? nil
+    // Deviation from TLC: HandleTable#getValue gives null for a value it hasn't read, and TLC fails on it later with a NullPointerException.
+    guard let handle else {
+      throw TlaCorruptTraceError(
+        "The \(source) refers to value \(index) before it defines that value."
+      )
+    }
+    return handle
+  }
+  func readUniqueString() throws -> TlaString {
+    _ = try readInt()
+    _ = try readInt()
+    let length = try checkLength(readInt())
+    var text: [UInt16] = []
+    // Deviation from TLC: BufferedDataInputStream#readString sign-extends each byte, so TLC reads a character from U+0080 to U+00FF that its writer kept, such as é, as U+FF80 to U+FFFF.
+    for _ in 0..<length { text.append(UInt16(try readUnsignedByte())) }
+    return rankString(TlaString.get(text))
+  }
+  func readFieldName() throws -> TlaString {
+    if try readByte() == tags.handle {
+      let handle = try getHandle(readNat())
+      switch handle {
+      case .value(let value):
+        throw createClassCastError(
+          "tlc2.value.impl.\(getJavaClassName(value))", "util.UniqueString")
+      case .name(let name):
+        return name
+      }
+    }
+    let index = getIndex()
+    let name = try readUniqueString()
+    handles[index] = .name(name: name)
+    return name
+  }
+  func openValue() throws -> Value? {
+    let kind = try readByte()
+    if kind == tags.boolean { return .boolean(try readByte() != 0) }
+    if kind == tags.integer { return .number(try readInt()) }
+    if kind == tags.string {
+      let text = try readUniqueString()
+      let index = getIndex()
+      handles[index] = .value(value: .string(text))
+      return .string(text)
+    }
+    if kind == tags.modelValue {
+      let index = try readShort()
+      if index < 0 || index >= modelValues.count {
+        throw TlaEvaluationError("Index \(index) out of bounds for length \(modelValues.count)")
+      }
+      return .object(modelValues[index])
+    }
+    if kind == tags.interval { return .object(try IntervalValue(readInt(), readInt())) }
+    if kind == tags.record {
+      let index = getIndex()
+      let length = try checkLength(Int(Int32(truncatingIfNeeded: abs(readInt()))))
+      frames.append(
+        .record(RecordFrame(CompositeFrame(index: index, length: length, values: ValueArray()), []))
+      )
+      return nil
+    }
+    if kind == tags.function {
+      let index = getIndex()
+      let nat = try readNat()
+      let isInterval = try readByte() == 0
+      let length = try checkLength(nat)
+      if !isInterval {
+        frames.append(
+          .function(
+            FunctionFrame(
+              composite: CompositeFrame(index: index, length: length, values: ValueArray()),
+              domain: ValueArray()
+            )))
+        return nil
+      }
+      let low = try readInt()
+      let high = try readInt()
+      frames.append(
+        .interval(
+          IntervalFrame(
+            composite: CompositeFrame(index: index, length: length, values: ValueArray()),
+            low: low,
+            high: high
+          )))
+      return nil
+    }
+    if kind == tags.set {
+      let index = getIndex()
+      let length = try checkLength(Int(Int32(truncatingIfNeeded: abs(readInt()))))
+      frames.append(.set(ElementFrame(index: index, length: length, values: ValueArray())))
+      return nil
+    }
+    if kind == tags.tuple {
+      let index = getIndex()
+      let length = try checkLength(readNat())
+      frames.append(.tuple(ElementFrame(index: index, length: length, values: ValueArray())))
+      return nil
+    }
+    if kind == tags.handle {
+      let handle = try getHandle(readNat())
+      switch handle {
+      case .name:
+        throw createClassCastError("util.UniqueString", "tlc2.value.IValue")
+      case .value(let value):
+        return value
+      }
+    }
+    throw TlaEvaluationError("ValueInputStream: Can not unpickle a value of kind \(kind)")
+  }
+  func createComposite(_ frame: Frame) throws -> Value {
+    if case .record(let frame) = frame {
+      let repeatedName = try getRepeatedKey(ValueArray(frame.names.map(Value.string)))
+      // Deviation from TLC: RecordValue#createFromExternal keeps a repeated field, which TLC prints and fails on only where it first sorts the record, such as to fingerprint it.
+      if case .string(let repeatedName)? = repeatedName {
+        throw TlaCorruptTraceError(
+          "Field name \(repeatedName.text) occurs multiple times in record."
+        )
+      }
+      return .object(
+        try createRecord(
+          frame.names.enumerated().map { offset, name in (name, frame.composite.values[offset]) }
+        ))
+    }
+    if case .function(let frame) = frame {
+      let repeatedKey = try getRepeatedKey(frame.domain)
+      // Deviation from TLC: FcnRcdValue#createFromExternal keeps the keys as written, so TLC fails on a repeated key only where it first sorts a function marked unnormalized, and matches no state with a function marked normalized whose keys repeat or are out of order.
+      if let repeatedKey {
+        throw TlaCorruptTraceError(
+          try
+            "The value\n\(formatValue(repeatedKey))\noccurs multiple times in the function domain."
+        )
+      }
+      return .object(
+        try createFunction(
+          frame.domain.enumerated().map { offset, key in (key, frame.composite.values[offset]) }
+        ))
+    }
+    if case .interval(let frame) = frame {
+      // Deviation from TLC: FcnRcdValue#createFromExternal pairs an interval domain with however many values follow it.
+      if max(frame.high - frame.low + 1, 0) != frame.composite.length {
+        throw TlaCorruptTraceError(
+          "The \(source) holds a function from \(frame.low)..\(frame.high) with \(frame.composite.length) values."
+        )
+      }
+      return .object(
+        createSortedFunction(
+          getDomainOfInterval(IntervalValue(frame.low, frame.high)),
+          frame.composite.values
+        ))
+    }
+    // Deviation from TLC: SetEnumValue#createFromExternal trusts the order of a set marked normalized, so TLC prints one written out of order or with a repeated element as written and matches no state with it.
+    if case .set(let frame) = frame { return .object(try createSet(frame.values)) }
+    return .object(createTuple(frame.composite.values))
+  }
+  func addValue(_ frame: Frame, _ value: Value) {
+    if case .function(let function) = frame,
+      function.domain.length == function.composite.values.length
+    {
+      function.domain.push(value)
+      return
+    }
+    frame.composite.values.push(value)
+  }
+  // Deviation from TLC: ValueInputStream#readExternal recurses into each nested value, so a trace nested 10,000 deep overflows TLC's stack and leaks the StackOverflowError's stack trace.
+  let value = try openValue()
+  if let value { return value }
+  while true {
+    let frame = frames[frames.count - 1]
+    if frame.composite.values.length < frame.composite.length {
+      if case .record(let record) = frame { record.names.append(try readFieldName()) }
+      let element = try openValue()
+      if let element { addValue(frame, element) }
+      continue
+    }
+    _ = frames.popLast()
+    let composite = try createComposite(frame)
+    handles[frame.composite.index] = .value(value: composite)
+    if frames.count == 0 { return composite }
+    addValue(frames[frames.count - 1], composite)
+  }
+}
+
+private func gzip(_ bytes: [UInt8]) throws -> [UInt8] {
+  try zlib.gzipSync(bytes)
+}
+
+private func createPickleError(_ value: Value) throws -> TlaEvaluationError {
+  TlaEvaluationError(
+    try "ValueOutputStream: Can not pickle the value\n\(prettyPrint(try formatValue(value)))"
+  )
+}
+
+private func checkLatinText(_ text: String) throws {
+  // Deviation from TLC: BufferedDataOutputStream#writeString keeps the low byte of each character, so TLC reads back another string.
+  if text.utf16.contains(where: { $0 > 0xff }) {
+    throw TlaUnsupportedError(
+      try
+        "IOUtils!IOSerialize does not support the characters of \(formatValue(.string(TlaString.get(text))))"
+    )
+  }
+}
+
+func createValueFileOperators(_ files: FileSystem) -> [Builtin] {
+  [
+    overrideWithJava(
+      defineOperator("IOSerialize", 3) { args in
+        let isCompressed = try getFlag(getValue(args, 2, "IOSerialize"))
+        let path = try getPath(getValue(args, 1, "IOSerialize"))
+        // Deviation from TLC: IOUtils#ioSerialize opens the file before it converts the value, so a value it can't convert leaves the file cut short.
+        let bytes = try serializeValue(
+          getValue(args, 0, "IOSerialize"),
+          SerializerOptions(
+            createPickleError: createPickleError, checkText: checkLatinText, variableNames: [])
+        )
+        _ = try files.writeFile?(path, isCompressed ? gzip(bytes) : bytes)
+        return .boolean(true)
+      },
+      "public static final tlc2.value.IValue tlc2.overrides.IOUtils.ioSerialize(tlc2.value.IValue,tlc2.value.impl.StringValue,tlc2.value.impl.BoolValue) throws java.io.IOException"
+    ),
+    overrideWithJava(
+      defineOperator("IODeserialize", 2) { args in
+        let isCompressed = try getFlag(getValue(args, 1, "IODeserialize"))
+        let path = try getPath(getValue(args, 0, "IODeserialize"))
+        let bytes = try readBytes(files, path)
+        let source = "file \(path)"
+        return try deserializeValue(
+          isCompressed ? gunzipLikeJava(bytes, source) : ValueStream(data: bytes, failure: nil),
+          source
+        )
+      },
+      "public static final tlc2.value.IValue tlc2.overrides.IOUtils.ioDeserialize(tlc2.value.impl.StringValue,tlc2.value.impl.BoolValue) throws java.io.IOException"
+    ),
+  ]
+}
+
+func createTlcTraceOperators(
+  _ files: FileSystem, _ getVariableNames: @escaping () throws -> [String]
+) -> [Builtin] {
+  [
+    overrideWithJava(
+      defineOperator("_TLCTraceDeserialize", 1) { args in
+        let path = try getPath(getValue(args, 0, "_TLCTraceDeserialize"))
+        let bytes = try files.readFile?(path)
+        let source = "trace file \(path)"
+        switch bytes {
+        case nil:
+          return .object(try createRecord([]))
+        case .some(let bytes):
+          return try deserializeValue(gunzipLikeJava(bytes, source), source)
+        }
+      },
+      "public static final tlc2.value.IValue tlc2.module._TLCTrace.ioDeserialize(tlc2.value.impl.StringValue) throws java.io.IOException"
+    ),
+    overrideWithJava(
+      defineStateOperator("_TLCTraceSerialize", 2) { args, _ in
+        let path = try getPath(getValue(args, 1, "_TLCTraceSerialize"))
+        // Deviation from TLC: _TLCTrace#ioSerialize opens the trace file before it fingerprints the value, so a value it can't fingerprint leaves a 20-byte file.
+        _ = try files.writeFile?(
+          path,
+          gzip(
+            serializeValue(
+              getValue(args, 0, "_TLCTraceSerialize"),
+              SerializerOptions(
+                createPickleError: createUnfingerprintableError, variableNames: getVariableNames())
+            )
+          )
+        )
+        return .boolean(true)
+      },
+      "public static final tlc2.value.IValue tlc2.module._TLCTrace.ioSerialize(tlc2.value.IValue,tlc2.value.impl.StringValue) throws java.io.IOException"
+    ),
+  ]
 }

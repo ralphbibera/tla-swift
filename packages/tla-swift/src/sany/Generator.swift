@@ -1,181 +1,200 @@
-import Foundation
+/// tla-ts src/sany/generator.ts, lines 66-324
 
-struct SanySpecification {
-  var root: ModuleNode
-  var modules: [ModuleNode]
-  var messages: [SanyMessage]
-}
-
-struct SanyParsedSource {
-  var text: String
-  var module: SyntaxModule
-}
-
-struct SanyGenerationOptions {
-  var onAnalyze: ((String) -> Void)? = nil
-  var onModule: ((ModuleNode, [SanyMessage]) -> Void)? = nil
-  var version: String? = nil
-}
-
-
-private func getKindName(_ symbol: SymbolNode) -> String {
+func getKindName(_ symbol: SymbolNode) -> String {
   switch symbol {
   case .opDef, .formalParam: return "definition"
   default: return "declaration"
   }
 }
 
-private func isLocalSymbol(_ symbol: SymbolNode) -> Bool {
-  switch symbol {
-  case .opDef(let node): return node.isLocal
-  case .thmOrAssumpDef(let node): return node.isLocal
-  default: return false
-  }
-}
-
-private func symbolLocation(_ symbol: SymbolNode) -> SanyMessageLocation {
-  symbolMessageLocation(symbol)
-}
-
-private func canMergeSymbol(_ symbol: SymbolNode) -> Bool {
-  guard isLocalSymbol(symbol) else { return true }
-  switch symbol {
-  case .module, .formalParam, .opDecl: return true
+private func isSameKind(_ left: SymbolNode, _ right: SymbolNode) -> Bool {
+  switch (left, right) {
+  case (.formalParam, .formalParam): return true
+  case (.opDecl, .opDecl): return true
+  case (.opDef, .opDef): return true
+  case (.thmOrAssumpDef, .thmOrAssumpDef): return true
+  case (.module, .module): return true
   default: return false
   }
 }
 
 func generateSanySpecification(
-  _ sources: [SanyParsedSource],
-  options: SanyGenerationOptions = SanyGenerationOptions()
-) -> SanySpecification {
-  var messages: [SanyMessage] = []
-  let addError: (SanyMessageLocation, String) -> Void = { location, text in
+  _ sources: [ParsedSource],
+  _ options: SanyGenerationOptions = SanyGenerationOptions()
+) throws -> SanySpecification {
+  let list = SanyMessageList()
+  let addError: (SanyMessageLocation?, String) -> Void = { location, text in
     addSanyMessage(
-      &messages, SanyMessage(location: location, text: text, isWarning: false))
+      &list.items,
+      SanyMessage(location: location, text: text, isWarning: false, code: nil))
   }
-  let addWarning: (SanyMessageLocation, String) -> Void = { location, text in
+  let addWarning: (SanyLocation?, String) -> Void = { location, text in
     addSanyMessage(
-      &messages, SanyMessage(location: location, text: text, isWarning: true))
+      &list.items,
+      SanyMessage(
+        location: location.map { .location($0) }, text: text, isWarning: true, code: nil))
   }
-  var lastId = options.version == "1.7.4" ? -1 : 0
-  let getId: () -> Int = {
+  var lastId = options.version == .v174 ? -1 : 0
+  func getId() -> Int {
     lastId += 1
     return lastId
   }
-  if options.version != "1.7.4" { _ = createBuiltins(getId) }
+  var nullApplicationId = 0
+
+  // SANY creates the builtins twice, in Context's static initializer and in frontEndInitialize.
+  if options.version != .v174 { _ = createBuiltins(getId) }
   let builtins = createBuiltins(getId)
   _ = getId()
-  var builtinsByName: [String: OpDefNode] = [:]
-  for builtin in builtins { builtinsByName[builtin.name] = builtin }
-  var externalModules: [String: ModuleNode] = [:]
-  let scopes = GenerationScopes()
-  var currentNullApplicationId = 0
+  let builtinsByName = OrderedMap<String, OpDefNode>(
+    builtins.map { (key: $0.name, value: $0) })
+  let externalModules = OrderedMap<String, ModuleNode>()
+  let assumeProveScopes = WeakMap<AssumeProveNode, AssumeProveScope>()
+  let labelGoals = WeakMap<LabelNode, LabelGoal>()
 
   func generateModule(
-    _ ast: SyntaxModule,
+    _ ast: Module,
     _ file: SourceFile,
     _ parent: ModuleNode?,
     _ contexts: [SanyContext],
-    recursion initialRecursion: Recursion? = nil
-  ) -> ModuleNode {
+    _ recursion: Recursion = Recursion()
+  ) throws -> ModuleNode {
     let currentModule = ModuleNode(
-      id: getId(), name: ast.name, location: getUnitLocation(file, ast.location),
-      context: getTopContext(contexts))
-    parent?.definitions.append(.symbol(.module(currentModule)))
+      id: getId(),
+      name: ast.name,
+      location: getUnitLocation(file, ast.location),
+      extendees: [],
+      context: getTopContext(contexts),
+      constantDecls: nil,
+      variableDecls: nil,
+      opDefs: nil,
+      thmOrAssDefs: nil,
+      topLevel: [],
+      definitions: [],
+      opDefsInRecursiveSection: [],
+      isLevelChecked: false,
+      levelCorrect: true,
+      argLevelParams: OrderedMap(),
+      levelConstraints: OrderedMap(),
+      argLevelConstraints: OrderedMap(),
+      records: [])
+    if let parent { parent.definitions.append(.module(currentModule)) }
     let generation = ModuleGeneration(
-      version: options.version, builtinsByName: builtinsByName, currentModule: currentModule,
-      addError: addError, addWarning: addWarning, nextId: getId,
-      nullApplicationId: currentNullApplicationId)
-    generation.file = file
-    generation.contexts = contexts
-    generation.externalModules = externalModules
-    generation.scopes = scopes
-    generation.recursion = initialRecursion
-      ?? Recursion(sectionCount: 0, unresolvedCount: [0], unresolvedSum: 0)
-    generation.generateLet = { expression in generateLet(generation, expression) }
-    generation.selectorToNode = createSelectorResolver(SelectorGenerator(
       version: options.version,
-      resolveSymbol: { name in resolveSymbol(generation.contexts, name: name) },
-      resolveSynonym: Operators.canonical,
-      generateExpression: { expression in generateExpression(generation, expression) },
-      generateArgument: { `operator`, index, argument, location in
-        generateArgument(
-          generation, operator: `operator`, index: index, written: argument,
-          operatorLocation: location)
-      },
-      createOpAppl: { `operator`, operands, location in
-        let node = createOpAppl(generation, operator: `operator`, operands: operands, location: location)
-        matchArguments(generation, operator: `operator`, operands: operands, location: location)
-        return node
-      },
-      createOpArg: { `operator`, location in
-        createOpArg(generation, operator: `operator`, location: location)
-      },
-      createFormalParam: { name, arity, location in
-        createFormalParam(generation, name: name, arity: arity, location: location, isAdded: false)
-      },
-      createLambda: { params, body, location in
-        let point = SourcePosition(line: location.beginLine, column: location.beginColumn)
-        let index = getTokenIndex(file, point)
-        return createOpDef(generation, name: "LAMBDA", location: location, params: params) { node in
-          node.body = body
-          node.preComments = getPreComments(file, index)
-        }
-      },
-      copySubstIn: { prefix, body in
-        createSubstIn(
-          generation, kind: "SubstIn", substs: prefix.substs, body: .expr(.expr(body)),
-          instantiatedModule: prefix.instantiatedModule, location: prefix.location,
-          instantiatingModule: prefix.instantiatingModule)
-      },
-      getBuiltin: { name in try! getBuiltin(generation, name) },
-      addError: { location, text in
-        addError(messageLocation(location), text)
-        return createNullNode(generation)
-      },
-      isOutOfLabelScope: { label in
-        guard let goal = generation.scopes.labelGoals[ObjectIdentifier(label)] else { return false }
-        return goal.clause < goal.scope.isDeclaredBefore.count
-          && goal.scope.isDeclaredBefore[goal.clause]
-          && goal.scope.isSuffices == goal.scope.isInProof
-      },
-      isOutOfClauseScope: { assumeProve, position in
-        guard let scope = generation.scopes.assumeProveScopes[ObjectIdentifier(assumeProve)] else {
-          return false
-        }
-        return position - 1 < scope.isDeclaredBefore.count
-          && scope.isDeclaredBefore[position - 1]
-          && (!scope.hasGoal || scope.isSuffices == scope.isInProof)
-      }
-    ))
+      addError: addError,
+      addWarning: addWarning,
+      getId: getId,
+      builtinsByName: builtinsByName,
+      externalModules: externalModules,
+      nullApplicationId: nullApplicationId,
+      file: file,
+      contexts: contexts,
+      currentModule: currentModule,
+      recursion: recursion,
+      assumeProveScopes: assumeProveScopes,
+      labelGoals: labelGoals)
+    generation.generateLet = { [unowned generation] expression in
+      try generateLet(generation, expression)
+    }
+    generation.selectorToNode = createSelectorResolver(
+      SelectorGenerator(
+        version: options.version,
+        resolveSymbol: { [unowned generation] name in
+          resolveSymbol(generation.contexts, name)
+        },
+        resolveSynonym: { resolveSynonym($0) },
+        generateExpression: { [unowned generation] expression in
+          try generateExpression(generation, expression)
+        },
+        generateArgument: { [unowned generation] `operator`, index, argument, location in
+          try generateArgument(generation, `operator`, index, argument, location)
+        },
+        createOpAppl: { [unowned generation] `operator`, operands, location in
+          let node = createOpAppl(generation, `operator`, operands, location)
+          matchArguments(generation, `operator`, operands, location)
+          return node
+        },
+        createOpArg: { [unowned generation] `operator`, location in
+          createOpArg(generation, `operator`, location)
+        },
+        createFormalParam: { [unowned generation] name, arity, location in
+          createFormalParam(generation, name, arity, location, false)
+        },
+        createLambda: { [unowned generation] params, body, location in
+          createOpDef(
+            generation,
+            name: "LAMBDA",
+            location: location,
+            params: params,
+            body: body,
+            preComments: getPreComments(
+              file,
+              getTokenIndex(
+                file, Point(line: location.beginLine, column: location.beginColumn))))
+        },
+        copySubstIn: { [unowned generation] prefix, body in
+          createSubstIn(
+            generation,
+            .substIn,
+            prefix.substs,
+            body.asLevelNode,
+            prefix.instantiatedModule,
+            prefix.location,
+            prefix.instantiatingModule)
+        },
+        getBuiltin: { [unowned generation] name in
+          try getBuiltin(generation, name)
+        },
+        addError: { [unowned generation] location, text in
+          addError(.location(location), text)
+          return try createNullNode(generation)
+        },
+        isOutOfLabelScope: { [unowned generation] label in
+          guard let goal = generation.labelGoals.get(label) else { return false }
+          return (getItem(goal.scope.isDeclaredBefore, goal.clause) ?? false)
+            && goal.scope.isSuffices == goal.scope.isInProof
+        },
+        isOutOfClauseScope: { [unowned generation] assumeProve, position in
+          guard let scope = generation.assumeProveScopes.get(assumeProve) else { return false }
+          return (getItem(scope.isDeclaredBefore, position - 1) ?? false)
+            && (!scope.hasGoal || scope.isSuffices == scope.isInProof)
+        }))
 
     for name in ast.extends {
-      guard let extendee = resolveModule(generation, name: name) else {
-        addError(messageLocation(BUILTIN_LOCATION), "Could not find module \(name)")
-        continue
-      }
+      let extendee = try getModule(generation, name)
       currentModule.extendees.append(extendee)
-      let context = getTopContext(contexts)
+      let context = getTopContext(generation.contexts)
       for symbol in extendee.context.symbols {
-        if !canMergeSymbol(symbol) { continue }
-        let existing: SymbolNode? = {
-          if case .module = symbol { return getContextModule(context, symbol.name) }
-          return getContextSymbol(context, symbol.name)
-        }()
+        var isLocal = false
+        switch symbol {
+        case .opDef(let node): isLocal = node.isLocal
+        case .thmOrAssumpDef(let node): isLocal = node.isLocal
+        default: break
+        }
+        if isLocal { continue }
+        let existing: SymbolNode? =
+          if case .module = symbol {
+            getContextModule(context, symbol.name)
+          } else {
+            getContextSymbol(context, symbol.name)
+          }
         if existing == nil {
           addToContext(context, symbol)
-        } else if let existing, existing != symbol, kindName(existing) != kindName(symbol) {
+        } else if let existing {
+          if existing != symbol && !isSameKind(existing, symbol) {
             addError(
-              symbolLocation(symbol),
-              "The \(getKindName(symbol)) of '\(symbol.name)' conflicts with \nits \(getKindName(existing)) at \(formatSanyLocation(symbolLocation(existing))).")
-        } else if let existing, existing != symbol, !isSameOrigin(existing, symbol) {
+              symbol.location.map { .location($0) },
+              "The \(getKindName(symbol)) of '\(symbol.name)' conflicts with \nits \(getKindName(existing)) at \(formatSanyLocation(existing.location.map { .location($0) }))."
+            )
+          } else if existing != symbol && !isSameOrigin(existing, symbol) {
+            // SANY's Context.mergeExtendContext names the kind of the existing symbol twice.
             addWarning(
-              symbolLocation(symbol),
-              "Warning: the \(getKindName(existing)) of '\(symbol.name)' conflicts with \nits \(getKindName(existing)) at \(formatSanyLocation(symbolLocation(existing))).")
+              symbol.location,
+              "Warning: the \(getKindName(existing)) of '\(symbol.name)' conflicts with \nits \(getKindName(existing)) at \(formatSanyLocation(existing.location.map { .location($0) }))."
+            )
+          }
         }
       }
-      currentModule.topLevel.append(contentsOf: extendee.topLevel)
+      for definition in extendee.topLevel { currentModule.topLevel.append(definition) }
     }
 
     for unit in ast.units {
@@ -183,95 +202,84 @@ func generateSanySpecification(
       case .variables:
         checkRecursiveSection(generation, unit.location, "A VARIABLE declaration")
         for declaration in unit.declarations {
-          _ = createDeclaration(generation, declaration, declKind: VARIABLE_DECL_KIND)
+          createDeclaration(generation, declaration, variableDeclKind)
         }
       case .constants:
         checkRecursiveSection(generation, unit.location, "A declaration")
         for declaration in unit.declarations {
-          _ = createDeclaration(generation, declaration, declKind: CONSTANT_DECL_KIND)
+          createDeclaration(generation, declaration, constantDeclKind)
         }
       case .recursive:
         processRecursive(generation, unit.declarations)
       case .definition:
-        var none: [AnyDefNode]? = nil
         if unit.definition!.kind == .function {
-          processFunction(generation, unit.definition!, &none)
+          try processFunction(generation, unit.definition!, nil)
         } else {
-          processOperator(generation, unit.definition!, &none)
+          try processOperator(generation, unit.definition!, nil)
         }
       case .instance:
         if unit.instance!.name == nil {
-          _ = generateInstance(generation, unit.instance!)
+          _ = try generateInstance(generation, unit.instance!)
         } else {
-          var noneDefs: [AnyDefNode]? = nil
-          var noneInstances: [InstanceNode]? = nil
-          processModuleDefinition(generation, unit.instance!, &noneDefs, &noneInstances)
+          try processModuleDefinition(generation, unit.instance!, nil, nil)
         }
       case .assumption:
         checkRecursiveSection(generation, unit.assumption!.location, "An ASSUME")
-        processAssumption(generation, unit.assumption!)
+        try processAssumption(generation, unit.assumption!)
       case .theorem:
         checkRecursiveSection(generation, unit.theorem!.location, "A THEOREM")
-        processTheorem(generation, unit.theorem!)
+        try processTheorem(generation, unit.theorem!)
       case .use:
         checkRecursiveSection(generation, unit.use!.location, "A USE or HIDE")
-        currentModule.topLevel.append(.useOrHide(generateUseOrHide(generation, unit.use!)))
+        currentModule.topLevel.append(.useOrHide(try generateUseOrHide(generation, unit.use!)))
       case .module:
         checkRecursiveSection(generation, unit.module!.location, "A MODULE ")
-        let inner = generateModule(
-          unit.module!, file, currentModule,
-          contexts + [SanyContext()], recursion: generation.recursion)
-        currentModule.opDefsInRecursiveSection.append(
-          contentsOf: inner.opDefsInRecursiveSection)
-        if let existing = resolveModule(generation, name: inner.name) {
-          addError(
-            messageLocation(inner.location),
-            "Multiply-defined module '\(inner.name)': this definition or declaration conflicts \nwith the one at \(formatSanyLocation(messageLocation(existing.location))).")
-        } else {
-          addToContext(getTopContext(contexts), .module(inner))
+        let inner = try generateModule(
+          unit.module!,
+          file,
+          currentModule,
+          generation.contexts + [createContext()],
+          generation.recursion)
+        for definition in inner.opDefsInRecursiveSection {
+          currentModule.opDefsInRecursiveSection.append(definition)
+        }
+        let binding = resolveModule(generation, inner.name)
+        if binding == nil {
+          addToContext(getTopContext(generation.contexts), .module(inner))
+        } else if let binding {
+          if binding !== inner {
+            addError(
+              .location(inner.location),
+              "Multiply-defined module '\(inner.name)': this definition or declaration conflicts \nwith the one at \(formatSanyLocation(binding.location))."
+            )
+          }
         }
       }
     }
+
     checkForUndefinedRecursiveOps(generation)
-    generation.generateLet = nil
-    generation.selectorToNode = nil
+
     return currentModule
   }
-
-  var modules: [ModuleNode] = []
-  for source in sources {
+  let modules = try sources.map { source in
     let name = source.module.name
     options.onAnalyze?(name)
-    var generatedIds: [Int] = []
-    for _ in 0..<4 { generatedIds.append(getId()) }
-    currentNullApplicationId = generatedIds[1]
-    let context = SanyContext()
+    // SANY's Generator creates nullODN, nullOAN, nullOpArg and nullLabelNode for each module.
+    _ = getId()
+    nullApplicationId = getId()
+    _ = getId()
+    _ = getId()
+    let context = createContext()
     for builtin in builtins.reversed() { addToContext(context, .opDef(builtin)) }
-    let file =
-      (try? createSourceFile(name: name, source: source.text))
-      ?? SourceFile(
-        name: name, source: source.text, characters: Array(source.text), tokens: [],
-        lineOffsets: [0, 0])
-    let module = generateModule(source.module, file, nil, [context])
-    externalModules[name] = module
-    if !messages.contains(where: { !$0.isWarning }) {
-      let check = LevelCheck(messages: messages, isTlc174: options.version == "1.7.4")
-      _ = checkModuleLevels(module, check)
-      messages = check.messages
-    }
-    options.onModule?(module, messages)
-    modules.append(module)
+    let module = try generateModule(
+      source.module,
+      createSourceFile(name: name, source: source.text, sourceTokens: source.tokens),
+      nil,
+      [context])
+    externalModules.set(name, module)
+    try options.onModule?(module, list)
+    return module
   }
   return SanySpecification(
-    root: modules[modules.count - 1], modules: modules, messages: messages)
-}
-
-private func kindName(_ symbol: SymbolNode) -> String {
-  switch symbol {
-  case .opDef: return "OpDef"
-  case .formalParam: return "FormalParam"
-  case .opDecl: return "OpDecl"
-  case .thmOrAssumpDef: return "ThmOrAssumpDef"
-  case .module: return "Module"
-  }
+    root: modules[modules.count - 1], modules: modules, messages: list.items)
 }

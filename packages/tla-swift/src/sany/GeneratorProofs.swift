@@ -1,584 +1,568 @@
-import Foundation
+/// tla-ts src/sany/generator-proofs.ts, lines 85-660
 
-private let newSymbolKinds: [SyntaxSymbolLevel: (declKind: Int, level: Int)] = [
-  .constant: (NEW_CONSTANT_KIND, 0),
-  .variable: (25, 1),
-  .state: (26, 1),
-  .action: (27, 2),
-  .temporal: (28, 3),
-]
-
-private func locationRange(_ location: SyntaxSourceLocation) -> SourceRange? {
-  guard let range = location.range else { return nil }
-  return SourceRange(
-    module: range.module,
-    start: SourcePosition(line: range.start.line, column: range.start.column),
-    end: SourcePosition(line: range.end.line, column: range.end.column))
-}
-
-private func rangeSource(_ range: SyntaxSourceRange) -> SourceRange {
-  SourceRange(
-    module: range.module,
-    start: SourcePosition(line: range.start.line, column: range.start.column),
-    end: SourcePosition(line: range.end.line, column: range.end.column))
-}
-
-private func getFactModules(
-  _ generation: ModuleGeneration, name: String, location: SyntaxSourceLocation
-) -> [FactNode] {
-  if let module = resolveModule(generation, name: name)
-    ?? (name == generation.currentModule.name ? generation.currentModule : nil)
-  {
-    return [.module(module)]
+private func getNewSymbolKind(_ level: SymbolLevel) -> (declKind: Int, level: Int) {
+  switch level {
+  case .constant: return (declKind: newConstantKind, level: 0)
+  case .variable: return (declKind: 25, level: 1)
+  case .state: return (declKind: 26, level: 1)
+  case .action: return (declKind: 27, level: 2)
+  case .temporal: return (declKind: 28, level: 3)
   }
-  let file = generation.file!
-  let point = SourcePosition(line: location.line, column: location.column)
-  let index = getTokenIndex(file, point) + 1
+}
+
+func getFactModules(
+  _ generation: ModuleGeneration, _ name: String, _ location: SourceLocation
+) -> [ModuleNode] {
+  let module =
+    resolveModule(generation, name)
+    ?? (name == generation.currentModule.name ? generation.currentModule : nil)
+  if let module { return [module] }
   generation.addError(
-    messageLocation(getTokenLocation(file, index)),
-    "Module `\(name)' used without being extended or instantiated.")
+    .location(getTokenLocation(generation.file, getTokenIndex(generation.file, location) + 1)),
+    "Module `\(name)' used without being extended or instantiated."
+  )
   return []
 }
 
-private func generateFacts(
-  _ generation: ModuleGeneration, _ facts: [SyntaxFact]
-) -> [FactNode] {
-  var result: [FactNode] = []
+func generateFacts(_ generation: ModuleGeneration, _ facts: [Fact]) throws -> [FactNode] {
+  var nodes: [FactNode] = []
   for fact in facts {
     switch fact {
     case .moduleFact(let name, let location):
-      result.append(contentsOf: getFactModules(generation, name: name, location: location))
+      for module in getFactModules(generation, name, location) { nodes.append(.module(module)) }
     case .expression(let expression):
-      let reference: SyntaxExpression
+      let reference: Expression
       if expression.kind == .exceptAt {
-        let identifier = SyntaxExpression(kind: .identifier, location: expression.location)
+        let identifier = Expression(kind: .identifier, location: expression.location)
         identifier.name = "@"
         reference = identifier
       } else if expression.kind == .operatorReference {
-        let identifier = SyntaxExpression(kind: .identifier, location: expression.location)
+        let identifier = Expression(kind: .identifier, location: expression.location)
         identifier.name = expression.operatorName
         reference = identifier
       } else {
         reference = expression
       }
-      if let items = getSelectorItems(reference), isGeneralId(items) {
-        let node = generateSelector(generation, reference, expectedArity: 0, isFact: true)
-        if case .symbol(.thmOrAssumpDef) = node {
-          generation.addError(
-            messageLocation(getLocation(generation.file!, reference)), "Expected a fact")
-          continue
-        }
-        result.append(factNode(node))
-      } else {
-        result.append(.levelNode(.expr(.expr(generateExpression(generation, expression)))))
+      let items = getSelectorItems(reference)
+      guard let items, isGeneralId(items) else {
+        nodes.append(try generateExpression(generation, expression).asLevelNode.asFactNode)
+        continue
+      }
+      let node = try generateSelector(generation, reference, 0, true, false)
+      switch node {
+      case .thmOrAssumpDef:
+        throw TlaSyntaxError("Expected a fact")
+      case .fact(let factNode):
+        nodes.append(factNode)
       }
     }
   }
-  return result
+  return nodes
 }
 
-private func factNode(_ node: SemanticNode) -> FactNode {
-  switch node {
-  case .levelNode(let level): return .levelNode(level)
-  case .symbol(.opDef(let definition)): return .opDef(definition)
-  case .symbol(.module(let module)): return .module(module)
-  default: return .levelNode(.expr(.expr(.opAppl(createNullNodeDummy))))
-  }
-}
-
-private let createNullNodeDummy: OpApplNode = {
-  let node = OpApplNode(
-    id: 0, operator: .opDef(OpDefNode(
-      id: 0, name: "$Nop", arity: 1, params: [], body: nil, location: BUILTIN_LOCATION)),
-    operands: [], location: BUILTIN_LOCATION)
-  node.nullKind = .null
-  return node
-}()
-
-private func generateDefs(
-  _ generation: ModuleGeneration,
-  _ defs: [SyntaxFact],
-  _ defErrors: [Int: [SyntaxDefEntryError]]?
-) -> [FactNode] {
-  var result: [FactNode] = []
+func generateDefs(
+  _ generation: ModuleGeneration, _ defs: [Fact], _ defErrors: [Int: [DefEntryError]]?
+) throws -> [ProofDefNode] {
+  var nodes: [ProofDefNode] = []
   for (index, fact) in defs.enumerated() {
-    if case .moduleFact(let name, let location) = fact {
-      result.append(contentsOf: getFactModules(generation, name: name, location: location))
-      continue
-    }
-    let errors = defErrors?[index] ?? []
-    for error in errors {
-      generation.addError(messageLocation(error.location), error.message)
-    }
-    if !errors.isEmpty { continue }
-    guard case .expression(let expression) = fact else { continue }
-    let location = getLocation(generation.file, expression)
-    let reference: SyntaxExpression
-    if expression.kind == .operatorReference {
-      let identifier = SyntaxExpression(kind: .identifier, location: expression.location)
-      identifier.name = expression.operatorName
-      reference = identifier
-    } else {
-      reference = expression
-    }
-    let symbol = generateSelector(
-      generation, reference, expectedArity: -1, isFact: false, isDef: true, location: location)
-    let isDefinition: Bool = {
-      switch symbol {
-      case .symbol(.opDef): return true
-      case .symbol(.thmOrAssumpDef(let definition)): return !definition.name.hasPrefix("<")
-      default: return false
+    switch fact {
+    case .moduleFact(let name, let location):
+      for module in getFactModules(generation, name, location) { nodes.append(.module(module)) }
+    case .expression(let expression):
+      let entryErrors = defErrors?[index] ?? []
+      for error in entryErrors {
+        generation.addError(.location(error.location), error.message)
       }
-    }()
-    if !isDefinition {
-      generation.addError(
-        messageLocation(location), "DEF clause entry should describe a defined operator.")
-      continue
+      if entryErrors.count > 0 { continue }
+      let location = getLocation(generation.file, expression)
+      // Deviation from SANY: Generator#genIdToSelector throws an internal error on the arguments of a name after a prefix, as in DEF A!B(1); tla-swift passes them to the selector, which rejects them.
+      let binder: Expression
+      if let entryBinder = getDefEntryBinder(expression) {
+        binder = entryBinder
+      } else if expression.kind == .operatorReference {
+        let identifier = Expression(kind: .identifier, location: expression.location)
+        identifier.name = expression.operatorName
+        binder = identifier
+      } else {
+        binder = expression
+      }
+      let symbol = try generateSelector(generation, binder, -1, false, true, location)
+      let definition: ProofDefNode?
+      switch symbol {
+      case .fact(.opDef(let node)):
+        definition = .opDef(node)
+      case .thmOrAssumpDef(let node) where !node.name.hasPrefix("<"):
+        definition = .thmOrAssumpDef(node)
+      default:
+        definition = nil
+      }
+      if let definition {
+        nodes.append(definition)
+      } else {
+        generation.addError(
+          .location(location), "DEF clause entry should describe a defined operator.")
+      }
     }
-    result.append(factNode(symbol))
   }
-  return result
+  return nodes
 }
 
-private func checkKeywordOnly(
-  _ generation: ModuleGeneration,
-  isOnly: Bool,
-  factCount: Int,
-  defCount: Int,
-  location: SanyLocation
+func checkKeywordOnly(
+  _ generation: ModuleGeneration, _ isOnly: Bool, _ facts: [Fact], _ defs: [Fact],
+  _ location: SanyLocation
 ) {
-  if isOnly || factCount + defCount > 0 { return }
-  generation.addError(messageLocation(location), "Empty BY, USE, or HIDE")
+  if isOnly || facts.count + defs.count > 0 { return }
+  generation.addError(.location(location), "Empty BY, USE, or HIDE")
 }
 
-func generateUseOrHide(
-  _ generation: ModuleGeneration, _ use: SyntaxUseOrHide
-) -> UseOrHideNode {
+func generateUseOrHide(_ generation: ModuleGeneration, _ use: UseOrHide) throws -> UseOrHideNode {
   let location = getUnitLocation(generation.file, use.location)
-  checkKeywordOnly(
-    generation, isOnly: use.isOnly, factCount: use.facts.count, defCount: use.defs.count,
-    location: location)
-  let facts = generateFacts(generation, use.facts)
-  let defs = generateDefs(generation, use.defs, use.defErrors)
-  if facts.isEmpty && defs.isEmpty {
-    generation.addError(messageLocation(location), "Empty USE or HIDE statement.")
+  checkKeywordOnly(generation, use.isOnly, use.facts, use.defs, location)
+  let facts = try generateFacts(generation, use.facts)
+  let defs = try generateDefs(generation, use.defs, use.defErrors)
+  if facts.count + defs.count == 0 {
+    generation.addError(.location(location), "Empty USE or HIDE statement.")
   }
   if use.kind == .hide {
+    // Deviation from SANY: UseOrHideNode#factCheck crashes on a fact whose operator Generator#generateExpression could not resolve, where tla-swift reports it like a null node.
     for fact in facts {
-      guard case .levelNode(.expr(.expr(.opAppl(let app)))) = fact else { continue }
-      if case .thmOrAssumpDef = app.operator { continue }
-      generation.addError(
-        messageLocation(app.location),
-        "The only expression allowed as a fact in a HIDE is \nthe name of a theorem, assumption, or step.")
+      if case .opAppl(let application) = fact {
+        if case .thmOrAssumpDef = application.operator {
+        } else {
+          generation.addError(
+            .location(fact.location),
+            "The only expression allowed as a fact in a HIDE is \nthe name of a theorem, assumption, or step."
+          )
+        }
+      }
     }
   }
   return UseOrHideNode(
-    id: generation.getId(), facts: facts, defs: defs.map { proofDef($0) },
-    isOnly: use.isOnly, isHide: use.kind == .hide, location: location)
+    fields: createLevelFields(generation.getId()),
+    facts: facts,
+    defs: defs,
+    isOnly: use.isOnly,
+    isHide: use.kind == .hide,
+    location: location
+  )
 }
 
-private func proofDef(_ fact: FactNode) -> ProofDefNode {
-  switch fact {
-  case .opDef(let definition): return .opDef(definition)
-  case .levelNode: break
-  case .module(let module): return .module(module)
+func generateNewSymbol(_ generation: ModuleGeneration, _ symbol: NewSymbol) throws -> NewSymbNode {
+  let span = getUnitSpan(generation.file, symbol.location)
+  let set: ExprNode?
+  if let symbolSet = symbol.set {
+    set = try generateExpression(generation, symbolSet)
+  } else {
+    set = nil
   }
-  return .opDef(OpDefNode(id: 0, name: "", location: BUILTIN_LOCATION))
-}
-
-private func generateNewSymbol(
-  _ generation: ModuleGeneration, _ symbol: SyntaxNewSymbol
-) -> NewSymbNode {
-  let file = generation.file!
-  let span = getUnitSpan(file, symbol.location)
-  let set = symbol.set.map { generateExpression(generation, $0) }
-  let nameIndex = findNameOrKeyword(file, span.start, symbol.name)
-  let kind = newSymbolKinds[symbol.level] ?? (NEW_CONSTANT_KIND, 0)
+  let nameIndex = findNameOrKeyword(generation.file, span.start, symbol.name)
+  let kind = getNewSymbolKind(symbol.level)
+  let fields = createLevelFields(generation.getId())
+  fields.levelChecked = 1
+  fields.level = kind.level
   let declaration = OpDeclNode(
-    id: generation.getId(), name: Operators.canonical(symbol.name), arity: symbol.arity,
+    fields: fields,
+    name: resolveSynonym(symbol.name),
+    arity: symbol.arity,
     declKind: kind.declKind,
-    location: getSpanLocation(file, getOperatorSpan(file, start: nameIndex, arity: symbol.arity)),
-    module: generation.currentModule)
-  declaration.levelChecked = 1
-  declaration.level = kind.level
+    location: getSpanLocation(
+      generation.file,
+      getOperatorSpan(generation.file, nameIndex, symbol.arity)
+    ),
+    module: generation.currentModule
+  )
   addSymbol(generation, .opDecl(declaration))
   return NewSymbNode(
-    id: generation.getId(), declaration: declaration, set: set,
-    location: getSpanLocation(file, span))
+    fields: createLevelFields(generation.getId()),
+    declaration: declaration,
+    set: set,
+    location: getSpanLocation(generation.file, span)
+  )
 }
 
-private func generateAssumeProve(
-  _ generation: ModuleGeneration,
-  _ assumeProve: SyntaxAssumeProve,
-  depth: Int,
-  goal: Bool? = nil
-) -> AssumeProveNode {
-  let file = generation.file!
-  let span = getUnitSpan(file, assumeProve.location)
+func generateAssumeProve(
+  _ generation: ModuleGeneration, _ assumeProve: AssumeProve, _ depth: Int,
+  _ isSufficesGoal: Bool? = nil
+) throws -> AssumeProveNode {
+  let span = getUnitSpan(generation.file, assumeProve.location)
   let isBoxed = assumeProve.isBoxed == true
   let assumeLocation = getSpanLocation(
-    file, TokenSpan(start: span.start, end: isBoxed ? span.start + 1 : span.start))
+    generation.file,
+    TokenSpan(start: span.start, end: isBoxed ? span.start + 1 : span.start)
+  )
   if isBoxed != (assumeProve.isProveBoxed == true) {
     generation.addError(
-      messageLocation(assumeLocation),
-      isBoxed ? "[]ASSUME matched by PROVE instead of []PROVE"
-        : "ASSUME matched by []PROVE instead of PROVE")
+      .location(assumeLocation),
+      isBoxed
+        ? "[]ASSUME matched by PROVE instead of []PROVE"
+        : "ASSUME matched by []PROVE instead of PROVE"
+    )
   }
+  // SANY numbers the AssumeProveNode before it generates its clauses.
   let id = generation.getId()
-  if depth > 1 { generation.contexts.append(SanyContext()) }
-  if isBoxed && generation.contexts.contains(where: { $0.isAssumeContext }) {
+  if depth > 1 { generation.contexts.append(createContext()) }
+  if isBoxed && generation.contexts.contains(where: { generation.assumeContexts.has($0) }) {
     generation.addError(
-      messageLocation(assumeLocation),
-      "[]ASSUME used within the scope of an ordinary ASSUME's assumptions")
+      .location(assumeLocation),
+      "[]ASSUME used within the scope of an ordinary ASSUME's assumptions"
+    )
   }
-  if !isBoxed {
-    getTopContext(generation.contexts).isAssumeContext = true
-  }
-  var scope = AssumeProveScope(
-    isDeclaredBefore: [false], hasGoal: goal != nil, isSuffices: goal ?? false,
-    isInProof: true)
-  while generation.assumeProveState.isDeclared.count <= depth {
-    generation.assumeProveState.isDeclared.append(false)
-  }
+  if !isBoxed { generation.assumeContexts.add(getTopContext(generation.contexts)) }
+  let scope = AssumeProveScope(
+    isDeclaredBefore: [false],
+    hasGoal: isSufficesGoal != nil,
+    isSuffices: isSufficesGoal ?? false,
+    isInProof: true
+  )
   generation.assumeProveState.depth = depth
-  generation.assumeProveState.isDeclared[depth] = false
+  generation.assumeProveState.setDeclared(depth, false)
   if depth == 1 {
-    generation.assumeProveState.goal = goal != nil ? scope : nil
+    generation.assumeProveState.goal = isSufficesGoal != nil ? scope : nil
     generation.assumeProveState.goalClause = 0
   }
   var assumptions: [LevelNode] = []
   for (index, assumption) in assumeProve.assumptions.enumerated() {
+    var isNew = false
+    if case .newSymbol = assumption { isNew = true }
     let node: LevelNode
     switch assumption {
-    case .newSymbol(let newSymbol):
-      node = .newSymb(generateNewSymbol(generation, newSymbol))
-    case .assumeProve(let nested):
-      if let label = nested.label {
-        node = .expr(.expr(
-          .label(
-            generateLabel(
-              generation, name: label.name,
-              location: getUnitLocation(file, label.location),
-              generateBody: {
-                .assumeProve(generateAssumeProve(generation, nested, depth: depth + 1))
-              }))))
+    case .assumeProve(let inner):
+      if let label = inner.label {
+        node = try generateLabel(
+          generation,
+          label.name,
+          getUnitLocation(generation.file, label.location),
+          { .assumeProve(try generateAssumeProve(generation, inner, depth + 1)) }
+        ).asLevelNode
       } else {
-        node = .assumeProve(generateAssumeProve(generation, nested, depth: depth + 1))
+        node = .assumeProve(try generateAssumeProve(generation, inner, depth + 1))
       }
+    case .newSymbol(let symbol):
+      node = .newSymb(try generateNewSymbol(generation, symbol))
     case .expression(let expression):
-      node = .expr(.expr(generateExpression(generation, expression)))
+      node = try generateExpression(generation, expression).asLevelNode
     }
     generation.assumeProveState.depth = depth
-    let isNew: Bool = { if case .newSymbol = assumption { return true }; return false }()
-    if isNew { generation.assumeProveState.isDeclared[depth] = true }
+    if isNew { generation.assumeProveState.setDeclared(depth, true) }
     scope.isDeclaredBefore.append(scope.isDeclaredBefore[index] || isNew)
     if depth == 1 { generation.assumeProveState.goalClause += 1 }
     assumptions.append(node)
   }
-  let conclusion = generateExpression(generation, assumeProve.conclusion)
-  if depth > 1 { generation.contexts.removeLast() }
+  let conclusion = try generateExpression(generation, assumeProve.conclusion)
+  if depth > 1 { _ = generation.contexts.popLast() }
   generation.assumeProveState.depth = depth - 1
   if depth == 1 { generation.assumeProveState.goal = nil }
   let node = AssumeProveNode(
-    id: id, assumptions: assumptions, goal: conclusion, isSuffices: scope.isSuffices,
-    isBoxed: isBoxed, location: getSpanLocation(file, span))
-  generation.scopes.assumeProveScopes[ObjectIdentifier(node)] = scope
+    fields: createLevelFields(id),
+    assumptions: assumptions,
+    goal: conclusion,
+    isSuffices: scope.isSuffices,
+    isBoxed: isBoxed,
+    location: getSpanLocation(generation.file, span)
+  )
+  generation.assumeProveScopes.set(node, scope)
   return node
 }
 
-private func createTheoremDefinition(
-  _ generation: ModuleGeneration,
-  id: Int,
-  name: String,
-  body: LevelNode,
-  location: SanyLocation,
-  labels: [String: LabelNode],
-  isTheorem: Bool = true
+func createTheoremDefinition(
+  _ generation: ModuleGeneration, _ id: Int, _ name: String, _ body: LevelNode,
+  _ location: SanyLocation, _ labels: OrderedMap<String, LabelNode>, _ isTheorem: Bool = true
 ) -> ThmOrAssumpDefNode {
-  let node = ThmOrAssumpDefNode(
-    id: id, name: name, isTheorem: isTheorem, body: body, params: [], location: location,
-    module: generation.currentModule)
-  node.labels = labels
-  return node
+  ThmOrAssumpDefNode(
+    fields: createLevelFields(id),
+    name: name,
+    isTheorem: isTheorem,
+    body: body,
+    params: [],
+    isLocal: false,
+    location: location,
+    module: generation.currentModule,
+    source: nil,
+    labels: labels,
+    isLeibnizArg: [],
+    isLeibniz: false,
+    opLevelCond: [],
+    maxLevels: [],
+    weights: [],
+    minMaxLevel: []
+  )
 }
 
-private func generateLeafProof(
-  _ generation: ModuleGeneration, _ proof: SyntaxProof
-) -> LeafProofNode {
-  let file = generation.file!
-  let location = getUnitLocation(file, proof.location)
+func generateLeafProof(_ generation: ModuleGeneration, _ proof: Proof) throws -> LeafProofNode {
+  let location = getUnitLocation(generation.file, proof.location)
   if proof.kind == .by {
-    checkKeywordOnly(
-      generation, isOnly: proof.isOnly, factCount: proof.facts.count,
-      defCount: proof.defs.count, location: location)
+    checkKeywordOnly(generation, proof.isOnly, proof.facts, proof.defs, location)
   }
-  let facts = proof.kind == .by ? generateFacts(generation, proof.facts) : []
-  let defs = proof.kind == .by ? generateDefs(generation, proof.defs, proof.defErrors) : []
+  let facts = proof.kind == .by ? try generateFacts(generation, proof.facts) : []
+  let defs = proof.kind == .by ? try generateDefs(generation, proof.defs, proof.defErrors) : []
+  // The UseOrHideNode SANY makes of a BY proof's facts and definitions.
   if proof.kind == .by { _ = generation.getId() }
-  if proof.kind == .by && facts.isEmpty && defs.isEmpty {
-    generation.addError(messageLocation(location), "Empty BY")
+  if proof.kind == .by && facts.count + defs.count == 0 {
+    generation.addError(.location(location), "Empty BY")
   }
   return LeafProofNode(
-    id: generation.getId(), facts: facts, defs: defs.map { proofDef($0) },
-    isOmitted: proof.kind == .omitted, isOnly: proof.kind == .by && proof.isOnly,
-    location: location)
+    fields: createLevelFields(generation.getId()),
+    facts: facts,
+    defs: defs,
+    isOmitted: proof.kind == .omitted,
+    isOnly: proof.kind == .by && proof.isOnly,
+    location: location
+  )
 }
 
-private func generateStepBody(
-  _ generation: ModuleGeneration,
-  _ body: SyntaxStepBody,
-  _ bodySpan: TokenSpan
-) -> LevelNode? {
-  let file = generation.file!
-  let bodyLocation = getSpanLocation(file, bodySpan)
+func generateStepBody(
+  _ generation: ModuleGeneration, _ body: StepBody, _ bodySpan: TokenSpan
+) throws -> OpApplNode? {
+  let bodyLocation = getSpanLocation(generation.file, bodySpan)
   switch body.kind {
   case .have:
-    return .expr(.expr(.opAppl(applyBuiltin(
-      generation, name: "$Have", operands: [.expr(generateExpression(generation, body.expression!))],
-      location: bodyLocation))))
+    return try applyBuiltin(
+      generation,
+      "$Have",
+      [try generateExpression(generation, body.expression!).asExprOrOpArgNode],
+      bodyLocation
+    )
   case .caseOf:
-    return .expr(.expr(.opAppl(applyBuiltin(
-      generation, name: "$Pfcase",
-      operands: [.expr(generateExpression(generation, body.expression!))],
-      location: bodyLocation))))
+    return try applyBuiltin(
+      generation,
+      "$Pfcase",
+      [try generateExpression(generation, body.expression!).asExprOrOpArgNode],
+      bodyLocation
+    )
   case .witness:
-    return .expr(.expr(.opAppl(applyBuiltin(
-      generation, name: "$Witness",
-      operands: body.expressions.map { .expr(generateExpression(generation, $0)) },
-      location: bodyLocation))))
+    let operands: [ExprOrOpArgNode?] = try body.expressions.map {
+      try generateExpression(generation, $0).asExprOrOpArgNode
+    }
+    return try applyBuiltin(generation, "$Witness", operands, bodyLocation)
   case .qed:
-    return .expr(.expr(.opAppl(applyBuiltin(
-      generation, name: "$Qed", operands: [], location: bodyLocation))))
+    return try applyBuiltin(generation, "$Qed", [], bodyLocation)
   case .take, .pick:
     let isPick = body.kind == .pick
     let name = isPick ? "$Pick" : "$Take"
-    if isPick { generation.contexts.append(SanyContext()) }
-    func getOperands(_ params: [FormalParamNode]) -> [ExprOrOpArgNode] {
-      isPick ? [.expr(generateWithParams(generation, params, body.body!))] : []
+    if isPick { generation.contexts.append(createContext()) }
+    let getOperands: ([FormalParamNode]) throws -> [ExprOrOpArgNode?] = { params in
+      if body.kind == .pick {
+        let operand = try generateWithParams(generation, params, body.body!)
+        return [operand.asExprOrOpArgNode]
+      }
+      return []
     }
-    if !body.bounds.isEmpty {
-      let bounds = generateBounds(generation, body.bounds, searchStart: bodySpan.start)
-      let operands = getOperands(bounds.bounded.flatMap { $0 })
-      return .expr(.expr(.opAppl(applyBuiltin(
-        generation, name: name, operands: operands, location: bodyLocation,
-        binding: OpApplBinding(
-          unbounded: nil, bounded: bounds.bounded, tupleOrs: bounds.tupleOrs,
-          ranges: bounds.ranges)))))
+    if body.bounds.count > 0 {
+      let bounds = try generateBounds(generation, body.bounds, bodySpan.start)
+      let operands = try getOperands(bounds.bounded.flatMap { $0 })
+      return try applyBuiltin(
+        generation, name, operands, bodyLocation,
+        OpApplBinding(bounded: bounds.bounded, tupleOrs: bounds.tupleOrs, ranges: bounds.ranges))
     }
-    let indexes = findNameTokens(file, bodySpan.start, bodySpan.end + 1, body.names)
+    let indexes = findNameTokens(generation.file, bodySpan.start, bodySpan.end + 1, body.names)
     let unbounded = body.names.enumerated().map { index, paramName in
       createFormalParam(
-        generation, name: paramName, arity: 0,
-        location: getTokenLocation(file, index < indexes.count ? indexes[index] : bodySpan.start),
-        isAdded: true)
+        generation, paramName, 0, getTokenLocation(generation.file, indexes[index]), true)
     }
-    let operands = getOperands(unbounded)
-    return .expr(.expr(.opAppl(applyBuiltin(
-      generation, name: name, operands: operands, location: bodyLocation,
-      binding: OpApplBinding(unbounded: unbounded)))))
+    let operands = try getOperands(unbounded)
+    return try applyBuiltin(
+      generation, name, operands, bodyLocation, OpApplBinding(unbounded: unbounded))
   default:
     return nil
   }
 }
 
-private func generateOtherStep(
-  _ generation: ModuleGeneration,
-  _ body: SyntaxStepBody,
-  _ stepSpan: TokenSpan,
-  _ bodySpan: TokenSpan,
-  _ instances: inout [InstanceNode]
-) -> ProofStepNode? {
-  let file = generation.file!
-  if body.kind == .define {
-    var defs: [OpDefNode] = []
-    for item in body.definitions {
-      switch item {
-      case .instance(let instance):
-        var defined: [AnyDefNode]? = []
-        var inst: [InstanceNode]? = instances
-        processModuleDefinition(generation, instance, &defined, &inst)
-        instances = inst ?? []
-      case .definition(let definition):
-        var defined: [AnyDefNode]? = []
-        if definition.kind == .function {
-          processFunction(generation, definition, &defined)
-        } else {
-          processOperator(generation, definition, &defined)
-        }
-        if case .opDef(let node)? = defined?.first { defs.append(node) }
-      }
-    }
-    return .defStep(
-      DefStepNode(
-        id: generation.getId(), defs: defs, location: getSpanLocation(file, bodySpan)))
-  }
-  if body.kind == .useOrHide, let use = body.useOrHide {
-    let node = generateUseOrHide(generation, use)
-    node.location = getSpanLocation(file, stepSpan)
-    return .useOrHide(node)
-  }
-  if body.kind == .instance, let instance = body.instance {
-    return .instance(
-      generateInstance(
-        generation, instance, isTopLevel: false,
-        stepLocation: getSpanLocation(file, bodySpan)))
-  }
-  return nil
-}
-
-private struct AtStep {
-  let `operator`: String
-  let at: SyntaxExpression
-  let right: SyntaxExpression
-}
-
-private func getAtSteps(_ steps: [SyntaxProofStep]) -> [ObjectIdentifier: AtStep] {
-  var atSteps: [ObjectIdentifier: AtStep] = [:]
-  var isPreviousInfix = false
-  for step in steps {
-    let body = step.body
-    guard body.kind == .assertion, case .expression(let statement)? = body.statement else {
-      isPreviousInfix = false
-      continue
-    }
-    if body.isSuffices { continue }
-    let infix: (operator: String, operands: [SyntaxExpression])?
-    if statement.isParenthesized {
-      infix = nil
-    } else if statement.kind == .apply && statement.args.count == 2
-      && statement.argumentsRange == nil
-    {
-      infix = (statement.operatorName ?? "", statement.args)
-    } else if (statement.kind == .and || statement.kind == .or)
-      && statement.isBulleted != true
-    {
-      infix = (
-        statement.kind == .and ? "\\land" : "\\lor", statement.operands
-      )
-    } else {
-      infix = nil
-    }
-    if isPreviousInfix, let infix, infix.operands.count == 2,
-      let left = infix.operands.first, left.kind == .exceptAt, !left.isParenthesized
-    {
-      atSteps[ObjectIdentifier(step)] = AtStep(
-        operator: infix.operator, at: left, right: infix.operands[1])
-    }
-    isPreviousInfix = infix != nil
-  }
-  return atSteps
-}
-
-private func generateProof(
-  _ generation: ModuleGeneration, _ proof: SyntaxProof
-) -> ProofNode {
-  if proof.kind != .steps { return .leafProof(generateLeafProof(generation, proof)) }
-  let file = generation.file!
-  let proofContext = SanyContext()
+func generateProof(_ generation: ModuleGeneration, _ proof: Proof) throws -> ProofNode {
+  if proof.kind != .steps { return .leafProof(try generateLeafProof(generation, proof)) }
+  let proofContext = createContext()
   generation.contexts.append(proofContext)
+  let instances = InstanceList()
   var sufficesContexts: [SanyContext] = []
-  var instances: [InstanceNode] = []
   let atSteps = getAtSteps(proof.steps)
   var previousRight: ExprOrOpArgNode? = nil
+  func generateOtherStep(
+    _ body: StepBody, _ stepSpan: TokenSpan, _ bodySpan: TokenSpan
+  ) throws -> ProofStepNode? {
+    if body.kind == .define {
+      var defs: [OpDefNode] = []
+      for definition in body.definitions {
+        let defined = DefinitionList()
+        switch definition {
+        case .instance(let instance):
+          try processModuleDefinition(generation, instance, defined, instances)
+        case .definition(let definition):
+          if definition.kind == .function {
+            try processFunction(generation, definition, defined)
+          } else {
+            try processOperator(generation, definition, defined)
+          }
+        }
+        let last: AnyDefNode?
+        switch definition {
+        case .instance:
+          last = defined.items.last
+        case .definition:
+          last = getItem(defined.items, 0)
+        }
+        guard let last, case .opDef(let node) = last else {
+          throw TlaSyntaxError("A DEFINE step defines no operator")
+        }
+        defs.append(node)
+      }
+      return .defStep(
+        DefStepNode(
+          fields: createLevelFields(generation.getId()),
+          defs: defs,
+          location: getSpanLocation(generation.file, bodySpan)
+        ))
+    }
+    if body.kind == .useOrHide {
+      let node = try generateUseOrHide(generation, body.useOrHide!)
+      return .useOrHide(
+        UseOrHideNode(
+          fields: node.fields,
+          facts: node.facts,
+          defs: node.defs,
+          isOnly: node.isOnly,
+          isHide: node.isHide,
+          location: getSpanLocation(generation.file, stepSpan)
+        ))
+    }
+    if body.kind == .instance {
+      return .instance(
+        try generateInstance(
+          generation, body.instance!, false, getSpanLocation(generation.file, bodySpan)))
+    }
+    return nil
+  }
   var steps: [ProofStepNode] = []
   for step in proof.steps {
-    let stepSpan = getUnitSpan(file, step.location)
-    let headSpan = getRangeSpan(file, rangeSource(step.head))
+    let stepSpan = getUnitSpan(generation.file, step.location)
+    let headSpan = getRangeSpan(generation.file, step.head)
     let bodySpan = TokenSpan(start: headSpan.start + 1, end: headSpan.end)
-    if let name = step.name, step.token.hasPrefix("<*") || step.token.hasPrefix("<+") {
+    let body = step.body
+    if step.name != nil && (step.token.hasPrefix("<*>") || step.token.hasPrefix("<+>")) {
       generation.addError(
-        messageLocation(getTokenLocation(file, stepSpan.start)),
-        "<*> and <+> cannot be used for a named step.")
+        .location(getTokenLocation(generation.file, stepSpan.start)),
+        "<*> and <+> cannot be used for a named step."
+      )
     }
     if step.name != nil { pushLabelScope(generation) }
-    let definitionId = step.name == nil ? nil : generation.getId()
-    if step.body.kind != .assertion { previousRight = nil }
-    if let other = generateOtherStep(generation, step.body, stepSpan, bodySpan, &instances) {
+    let definitionId: Int? = step.name == nil ? nil : generation.getId()
+    if body.kind != .assertion { previousRight = nil }
+    let otherStep = try generateOtherStep(body, stepSpan, bodySpan)
+    if let otherStep {
       if let name = step.name {
-        let definition = createOpDef(
-          generation, name: name, location: getSpanLocation(file, stepSpan)) { node in
-            node.defKind = .numberedProofStep
-            node.labels = popLabels(generation)
-            node.step = other
-          }
-        addSymbol(generation, .opDef(definition))
+        addSymbol(
+          generation,
+          .opDef(
+            createOpDef(
+              generation,
+              name: name,
+              location: getSpanLocation(generation.file, stepSpan),
+              defKind: .numberedProofStep,
+              labels: popLabels(generation),
+              step: otherStep
+            )))
       }
-      steps.append(other)
+      steps.append(otherStep)
       continue
     }
-    let body = step.body
-    let isAssumeProve: Bool = {
-      if case .assumeProve = body.statement ?? .expression(
-        SyntaxExpression(kind: .number, location: step.location)) { return true }
-      return false
-    }()
-    let isSuffices = body.isSuffices
-    let assumeContext = SanyContext()
-    let stepBody: LevelNode
-    if body.kind == .assertion, let statement = body.statement {
-      switch statement {
-      case .assumeProve(let assume):
-        previousRight = nil
-        let node = withContext(generation, assumeContext) {
-          generateAssumeProve(generation, assume, depth: 1, goal: step.name == nil ? nil : isSuffices)
-        }
-        node.isSuffices = isSuffices
-        stepBody = .assumeProve(node)
-      case .expression(let expression):
-        if isSuffices {
-          stepBody = .expr(.expr(.opAppl(applyBuiltin(
-            generation, name: "$Suffices",
-            operands: [.expr(generateExpression(generation, expression))],
-            location: getSpanLocation(file, bodySpan)))))
-        } else {
-          let atStep = atSteps[ObjectIdentifier(step)]
-          let isAtStep = atStep != nil && previousRight != nil
-          let generated: ExprNode
-          if let atStep, isAtStep, let right = previousRight {
-            let atRight = generateExpression(generation, atStep.right)
-            do {
-              let resolved = try resolveName(
-                generation, name: atStep.operator,
-                location: getLocation(file, expression))
-              let nop = applyBuiltin(
-                generation, name: "$Nop", operands: [right],
-                location: getLocation(file, atStep.at))
-              generated = .opAppl(
-                createOpAppl(
-                  generation, operator: resolved, operands: [.expr(.opAppl(nop)), .expr(atRight)],
-                  location: getLocation(file, expression)))
-            } catch {
-              generation.addError(
-                messageLocation(getLocation(file, expression)), "\(error)")
-              generated = .opAppl(createNullNode(generation))
-            }
-          } else {
-            generated = generateExpression(generation, expression)
-          }
-          if case .opAppl(let application) = generated, application.operands.count > 1 {
-            previousRight = application.operands[1]
-          } else {
-            previousRight = nil
-          }
-          stepBody = .expr(.expr(generated))
-        }
-      }
+    let isAssumeProve: Bool
+    if body.kind == .assertion, let statement = body.statement, case .assumeProve = statement {
+      isAssumeProve = true
     } else {
-      stepBody = generateStepBody(generation, body, bodySpan)!
+      isAssumeProve = false
     }
-    let pickContext = body.kind == .pick ? generation.contexts.popLast() : nil
-    let definition: ThmOrAssumpDefNode? = {
-      guard let name = step.name, let id = definitionId else { return nil }
-      return createTheoremDefinition(
-        generation, id: id, name: name, body: stepBody,
-        location: getTokenLocation(file, stepSpan.start), labels: popLabels(generation))
-    }()
+    if isAssumeProve { previousRight = nil }
+    let isSuffices = body.kind == .assertion && body.isSuffices
+    let assumeContext = createContext()
+    let generateAssertion: (TheoremStatement) throws -> LevelNode = { statement in
+      switch statement {
+      case .assumeProve(let assumeProve):
+        let node = try withContext(
+          generation, assumeContext,
+          {
+            try generateAssumeProve(
+              generation, assumeProve, 1, step.name == nil ? nil : isSuffices)
+          })
+        node.isSuffices = isSuffices
+        return .assumeProve(node)
+      case .expression(let statementExpression):
+        if isSuffices {
+          let expression = try generateExpression(generation, statementExpression)
+          return .opAppl(
+            try applyBuiltin(
+              generation, "$Suffices", [expression.asExprOrOpArgNode],
+              getSpanLocation(generation.file, bodySpan)))
+        }
+        let atStep = atSteps.get(ObjectIdentifier(step))
+        let isAtStep = atStep != nil && previousRight != nil
+        // SANY generates an @ step's right side before the $Nop that stands for its @.
+        let atRight: ExprNode? =
+          isAtStep ? try generateExpression(generation, atStep!.right) : nil
+        let expression: LevelNode
+        if isAtStep {
+          let operatorSymbol = try resolveName(
+            generation, atStep!.operatorName, getLocation(generation.file, statementExpression))
+          let operands: [ExprOrOpArgNode?] = [
+            .opAppl(
+              try applyBuiltin(
+                generation, "$Nop", [previousRight], getLocation(generation.file, atStep!.at))),
+            atRight?.asExprOrOpArgNode,
+          ]
+          expression = .opAppl(
+            try createOpAppl(
+              generation, operatorSymbol, operands,
+              getLocation(generation.file, statementExpression)))
+        } else {
+          expression = try generateExpression(generation, statementExpression).asLevelNode
+        }
+        if case .opAppl(let application) = expression {
+          previousRight = getItem(application.operands, 1) ?? nil
+        } else {
+          previousRight = nil
+        }
+        return expression
+      }
+    }
+    let stepBody: LevelNode
+    if body.kind == .assertion {
+      stepBody = try generateAssertion(body.statement!)
+    } else {
+      guard let application = try generateStepBody(generation, body, bodySpan) else {
+        let kindName: String
+        switch body.kind {
+        case .useOrHide: kindName = body.useOrHide?.kind == .hide ? "Hide" : "Use"
+        case .instance: kindName = "Instance"
+        case .define: kindName = "Define"
+        case .have: kindName = "Have"
+        case .take: kindName = "Take"
+        case .witness: kindName = "Witness"
+        case .pick: kindName = "Pick"
+        case .caseOf: kindName = "Case"
+        case .assertion: kindName = "Assert"
+        case .qed: kindName = "Qed"
+        }
+        throw TlaSyntaxError("Unexpected proof step \(kindName)")
+      }
+      stepBody = .opAppl(application)
+    }
+    let pickContext: SanyContext? = body.kind == .pick ? generation.contexts.popLast() : nil
+    let definition: ThmOrAssumpDefNode?
+    if let name = step.name, let definitionId {
+      definition = createTheoremDefinition(
+        generation,
+        definitionId,
+        name,
+        stepBody,
+        getTokenLocation(generation.file, getTokenIndex(generation.file, step.location)),
+        popLabels(generation)
+      )
+    } else {
+      definition = nil
+    }
     if let definition { addSymbol(generation, .thmOrAssumpDef(definition)) }
     let isScoped = isAssumeProve && !isSuffices
     if isScoped { generation.contexts.append(assumeContext) }
-    let stepProof = step.proof.map { generateProof(generation, $0) }
-    if isScoped { generation.contexts.removeLast() }
-    endProof(generation, statement: stepBody)
+    let stepProof: ProofNode? = try step.proof.map { try generateProof(generation, $0) }
+    if isScoped { _ = generation.contexts.popLast() }
+    endProof(generation, stepBody)
     if isAssumeProve && isSuffices {
       sufficesContexts.append(assumeContext)
       generation.contexts.append(assumeContext)
@@ -587,80 +571,99 @@ private func generateProof(
     steps.append(
       .theorem(
         TheoremNode(
-          id: generation.getId(), definition: definition, body: stepBody, proof: stepProof,
-          isSuffices: isSuffices, location: getSpanLocation(file, stepSpan))))
+          fields: createLevelFields(generation.getId()),
+          definition: definition,
+          body: stepBody,
+          proof: stepProof,
+          isSuffices: isSuffices,
+          location: getSpanLocation(generation.file, stepSpan)
+        )))
   }
   for _ in sufficesContexts {
-    for symbol in generation.contexts.removeLast().symbols {
+    for symbol in generation.contexts.popLast()?.symbols ?? [] {
       addToContext(proofContext, symbol)
     }
   }
-  generation.contexts.removeLast()
+  _ = generation.contexts.popLast()
   return .nonLeafProof(
     NonLeafProofNode(
-      id: generation.getId(), steps: steps, instances: instances, proofLevel: proof.level,
-      location: getUnitLocation(file, proof.location)))
+      fields: createLevelFields(generation.getId()),
+      steps: steps,
+      instances: instances.items,
+      proofLevel: proof.level,
+      location: getUnitLocation(generation.file, proof.location)
+    ))
 }
 
-func processTheorem(_ generation: ModuleGeneration, _ theorem: SyntaxTheorem) {
-  let file = generation.file!
-  let location = getUnitLocation(file, theorem.location)
-  let assumeContext = SanyContext()
+func processTheorem(_ generation: ModuleGeneration, _ theorem: Theorem) throws {
+  let location = getUnitLocation(generation.file, theorem.location)
+  let statement = theorem.statement
+  let assumeContext = createContext()
   if theorem.name != nil { pushLabelScope(generation) }
-  let definitionId = theorem.name == nil ? nil : generation.getId()
-  let isAssumeProve: Bool
-  if case .assumeProve = theorem.statement { isAssumeProve = true } else { isAssumeProve = false }
-  if isAssumeProve { generation.contexts.append(assumeContext) }
+  let definitionId: Int? = theorem.name == nil ? nil : generation.getId()
   let body: LevelNode
-  switch theorem.statement {
-  case .assumeProve(let assume):
+  switch statement {
+  case .assumeProve(let assumeProve):
+    generation.contexts.append(assumeContext)
     body = .assumeProve(
-      generateAssumeProve(
-        generation, assume, depth: 1,
-        goal: theorem.name == nil ? nil : false))
+      try generateAssumeProve(generation, assumeProve, 1, theorem.name == nil ? nil : false))
   case .expression(let expression):
-    body = .expr(.expr(generateExpression(generation, expression)))
+    body = try generateExpression(generation, expression).asLevelNode
   }
-  let definition: ThmOrAssumpDefNode? = {
-    guard let name = theorem.name, let id = definitionId else { return nil }
-    return createTheoremDefinition(
-      generation, id: id, name: name, body: body, location: location,
-      labels: popLabels(generation))
-  }()
+  let definition: ThmOrAssumpDefNode?
+  if theorem.name == nil || definitionId == nil {
+    definition = nil
+  } else {
+    definition = createTheoremDefinition(
+      generation, definitionId!, theorem.name!, body, location, popLabels(generation))
+  }
   if let definition {
-    if isAssumeProve { generation.contexts.removeLast() }
+    if case .assumeProve = statement { _ = generation.contexts.popLast() }
     addSymbol(generation, .thmOrAssumpDef(definition))
-    generation.currentModule.definitions.append(.symbol(.thmOrAssumpDef(definition)))
-    if isAssumeProve { generation.contexts.append(assumeContext) }
+    generation.currentModule.definitions.append(.thmOrAssumpDef(definition))
+    if case .assumeProve = statement { generation.contexts.append(assumeContext) }
   }
-  let proof = theorem.proof.map { generateProof(generation, $0) }
-  if isAssumeProve { generation.contexts.removeLast() }
-  endProof(generation, statement: body)
-  generation.currentModule.topLevel.append(
-    .theorem(
-      TheoremNode(
-        id: generation.getId(), definition: definition, body: body, proof: proof,
-        isSuffices: false, location: location)))
+  let proof: ProofNode? = try theorem.proof.map { try generateProof(generation, $0) }
+  if case .assumeProve = statement { _ = generation.contexts.popLast() }
+  endProof(generation, body)
+  let node = TheoremNode(
+    fields: createLevelFields(generation.getId()),
+    definition: definition,
+    body: body,
+    proof: proof,
+    isSuffices: false,
+    location: location
+  )
+  generation.currentModule.topLevel.append(.theorem(node))
 }
 
-func processAssumption(_ generation: ModuleGeneration, _ assumption: SyntaxAssumption) {
-  let file = generation.file!
-  let location = getUnitLocation(file, assumption.location)
+func processAssumption(_ generation: ModuleGeneration, _ assumption: Assumption) throws {
+  let location = getUnitLocation(generation.file, assumption.location)
   if assumption.name != nil { pushLabelScope(generation) }
-  let expression = generateExpression(generation, assumption.expression)
-  let body: LevelNode = .expr(.expr(expression))
-  let definition: ThmOrAssumpDefNode? = {
-    guard let name = assumption.name else { return nil }
-    return createTheoremDefinition(
-      generation, id: generation.getId(), name: name, body: body, location: location,
-      labels: popLabels(generation), isTheorem: false)
-  }()
+  let body = try generateExpression(generation, assumption.expression)
+  let definition: ThmOrAssumpDefNode?
+  if assumption.name == nil {
+    definition = nil
+  } else {
+    definition = createTheoremDefinition(
+      generation,
+      generation.getId(),
+      assumption.name!,
+      body.asLevelNode,
+      location,
+      popLabels(generation),
+      false
+    )
+  }
   if let definition {
     addSymbol(generation, .thmOrAssumpDef(definition))
-    generation.currentModule.definitions.append(.symbol(.thmOrAssumpDef(definition)))
+    generation.currentModule.definitions.append(.thmOrAssumpDef(definition))
   }
-  generation.currentModule.topLevel.append(
-    .assume(
-      AssumeNode(
-        id: generation.getId(), definition: definition, body: expression, location: location)))
+  let node = AssumeNode(
+    fields: createLevelFields(generation.getId()),
+    definition: definition,
+    body: body,
+    location: location
+  )
+  generation.currentModule.topLevel.append(.assume(node))
 }

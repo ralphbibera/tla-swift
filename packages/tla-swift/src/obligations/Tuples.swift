@@ -1,7 +1,7 @@
-import Foundation
+/// tla-ts src/obligations/tuples.ts
 
 enum TuplyBound {
-  case name(name: String, domain: ObligationBoundDomain)
+  case name(name: String, domain: BoundDomain)
   case tuple(names: [String], domain: Expr)
 }
 
@@ -14,17 +14,15 @@ private func getNamesTuple(_ names: [String]) -> Expr {
 }
 
 private func getEquality(_ left: Expr, _ right: Expr) -> Expr {
-  Expr(.apply(Expr(.internal(.eq)), [left, right]))
+  Expr(.apply(operator: Expr(.internal(.eq)), args: [left, right]))
 }
 
-func getUnbounded(_ names: [String]) -> [ObligationBound] {
-  names.map {
-    ObligationBound(name: $0, level: .constant, domain: .noDomain, location: nil)
-  }
+func getUnbounded(_ names: [String]) -> [ProofBound] {
+  names.map { ProofBound(name: $0, level: .constant, domain: .noDomain) }
 }
 
 private func getFactors(_ domain: Expr?, _ names: [String]) -> [Expr]? {
-  guard let domain, case .product(let factors) = domain.kind, factors.count == names.count else {
+  guard let domain, case .product(let factors) = domain.core, factors.count == names.count else {
     return nil
   }
   return factors
@@ -32,70 +30,56 @@ private func getFactors(_ domain: Expr?, _ names: [String]) -> [Expr]? {
 
 private func getItemDefinitions(_ tuple: String, _ names: [String]) -> [Defn] {
   names.enumerated().map { index, name in
-    Defn(
-      kind: .operator(
-        name,
-        Expr(
-          .fcnApp(
-            getOpaque(tuple),
-            [Expr(.num(String(index + 1), ""))])),
-        false),
-      location: nil)
+    let target = getOpaque(tuple)
+    let args = [Expr(.num(integer: String(index + 1), fraction: ""))]
+    let body = Expr(.fcnApp(function: target, args: args))
+    return Defn(.operator(name: name, body: body, shouldBindSelf: false))
   }
 }
 
-private func getFactorBounds(_ names: [String], _ factors: [Expr]) -> [ObligationBound] {
-  names.enumerated().map { index, name in
-    ObligationBound(
-      name: name, level: .constant, domain: .domain(factors[index]), location: nil)
+private func getFactorBounds(_ names: [String], _ factors: [Expr]) -> [ProofBound] {
+  zip(names, factors).map { name, factor in
+    ProofBound(name: name, level: .constant, domain: .domain(factor))
   }
 }
 
-private func getNamedBound(_ bound: TuplyBound) -> ObligationBound {
-  switch bound {
-  case .name(let name, let domain):
-    return ObligationBound(name: name, level: .constant, domain: domain, location: nil)
-  case .tuple(let names, let domain):
-    return ObligationBound(
-      name: names[0], level: .constant, domain: .domain(domain), location: nil)
-  }
+private func getNamedBound(_ name: String, _ domain: BoundDomain) -> ProofBound {
+  ProofBound(name: name, level: .constant, domain: domain)
 }
 
-func expandQuant(
-  _ quantifier: ObligationQuantifier, _ bounds: [TuplyBound], _ body: Expr
-) -> Expr {
+func expandQuant(_ quantifier: ProofQuantifier, _ bounds: [TuplyBound], _ body: Expr) -> Expr {
   var groups: [[TuplyBound]] = []
   for bound in bounds {
-    if case .name(_, .ditto) = bound, !groups.isEmpty {
-      groups[groups.count - 1].append(bound)
+    if case .name(_, .ditto) = bound {
+      if let last = groups.indices.last { groups[last].append(bound) }
     } else {
       groups.append([bound])
     }
   }
   return groups.reversed().reduce(body) { inner, group in
-    func quantify(_ quantified: [ObligationBound], _ quantifiedBody: Expr) -> Expr {
+    func quantify(_ quantified: [ProofBound], _ quantifiedBody: Expr = inner) -> Expr {
       Expr(
-        .quant(quantifier, quantified, quantifiedBody), location: inner.location,
-        isAtomic: inner.isAtomic)
+        .quant(quantifier, bounds: quantified, body: quantifiedBody),
+        ExprProps(location: inner.location))
     }
-    let first = group[0]
-    if case .name = first {
-      return quantify(group.map(getNamedBound), inner)
+    guard let first = group.first else { return inner }
+    switch first {
+    case .name:
+      return quantify(
+        group.compactMap { bound in
+          if case .name(let name, let domain) = bound { return getNamedBound(name, domain) }
+          return nil
+        })
+    case .tuple(let names, let domain):
+      if let factors = getFactors(domain, names) {
+        return quantify(getFactorBounds(names, factors))
+      }
+      let op = Expr(.internal(quantifier == .exists ? .mem : .notmem))
+      let membership = Expr(.apply(operator: op, args: [getNamesTuple(names), domain]))
+      let unbounded = getUnbounded(names)
+      let list = Expr(.list(quantifier == .exists ? .and : .or, items: [membership, inner]))
+      return quantify(unbounded, list)
     }
-    guard case .tuple(let names, let domain) = first else { return inner }
-    if let factors = getFactors(domain, names) {
-      return quantify(getFactorBounds(names, factors), inner)
-    }
-    let membership = Expr(
-      .apply(
-        Expr(.internal(quantifier == .exists ? .mem : .notmem)),
-        [getNamesTuple(names), domain]))
-    return quantify(
-      getUnbounded(names),
-      Expr(
-        .list(
-          quantifier == .exists ? .and : .or,
-          [membership, inner])))
   }
 }
 
@@ -105,78 +89,68 @@ enum ChooseBinder {
 }
 
 func expandChoose(_ binder: ChooseBinder, _ names: [String], _ body: Expr) -> Expr {
-  let prefix: String
+  let name: String
   let domain: Expr?
   switch binder {
   case .choose(let value):
-    prefix = "choose"; domain = value
+    name = "choose#\(names.first ?? "undefined")"
+    domain = value
   case .setSt(let value):
-    prefix = "setst"; domain = value
+    name = "setst#\(names.first ?? "undefined")"
+    domain = value
   }
-  let name = "\(prefix)#\(names[0])"
+  let expanded: Expr
   if getFactors(domain, names) != nil {
-    let letExpr = Expr(.letExpr(getItemDefinitions(name, names), body))
-    switch binder {
-    case .choose: return Expr(.choose(name, domain, letExpr))
-    case .setSt(let value): return Expr(.setSt(name, value, letExpr))
-    }
+    expanded = Expr(.letIn(definitions: getItemDefinitions(name, names), body: body))
+  } else {
+    let unbounded = getUnbounded(names)
+    let equality = getEquality(getOpaque(name), getNamesTuple(names))
+    let list = Expr(.list(.and, items: [equality, body]))
+    expanded = Expr(.quant(.exists, bounds: unbounded, body: list))
   }
-  let inner = Expr(
-    .quant(
-      .exists, getUnbounded(names),
-      Expr(
-        .list(
-          .and,
-          [getEquality(getOpaque(name), getNamesTuple(names)), body]))))
   switch binder {
-  case .choose: return Expr(.choose(name, domain, inner))
-  case .setSt(let value): return Expr(.setSt(name, value, inner))
+  case .choose(let domain): return Expr(.choose(name: name, domain: domain, body: expanded))
+  case .setSt(let domain): return Expr(.setSt(name: name, domain: domain, body: expanded))
   }
 }
 
 private func expandConstructorBounds(
   _ bounds: [TuplyBound], _ value: Expr, _ isSetOf: Bool
-) -> (bounds: [ObligationBound], value: Expr) {
-  let expanded = bounds.map { bound -> (bounds: [ObligationBound], definitions: [Defn]) in
+) -> (bounds: [ProofBound], value: Expr) {
+  let expanded = bounds.map { bound -> (bounds: [ProofBound], definitions: [Defn]) in
     switch bound {
-    case .name:
-      return ([getNamedBound(bound)], [])
+    case .name(let name, let domain):
+      return (bounds: [getNamedBound(name, domain)], definitions: [])
     case .tuple(let names, let domain):
       let factors = getFactors(domain, names)
       if let factors, isSetOf {
-        return (getFactorBounds(names, factors), [])
+        return (bounds: getFactorBounds(names, factors), definitions: [])
       }
-      let name = "fcn#\(names[0])"
-      let fcnBound = ObligationBound(
-        name: name, level: .constant, domain: .domain(domain), location: nil)
-      if let factors {
-        return ([fcnBound], getItemDefinitions(name, names))
+      let name = "fcn#\(names.first ?? "undefined")"
+      let fcnBound = ProofBound(name: name, level: .constant, domain: .domain(domain))
+      if factors != nil {
+        return (bounds: [fcnBound], definitions: getItemDefinitions(name, names))
       }
       let choice = "choose#\(name)"
-      let choiceDef = Defn(
-        kind: .operator(
-          choice,
-          expandChoose(
-            .choose(domain: nil), names,
-            getEquality(getOpaque(name), getNamesTuple(names))),
-          false),
-        location: nil)
-      return ([fcnBound], [choiceDef] + getItemDefinitions(choice, names))
+      let body = expandChoose(
+        .choose(domain: nil), names, getEquality(getOpaque(name), getNamesTuple(names)))
+      let definition = Defn(.operator(name: choice, body: body, shouldBindSelf: false))
+      return (bounds: [fcnBound], definitions: [definition] + getItemDefinitions(choice, names))
     }
   }
-  let definitions = expanded.flatMap(\.definitions)
+  let definitions = expanded.flatMap { $0.definitions }
   return (
-    expanded.flatMap(\.bounds),
-    definitions.isEmpty ? value : Expr(.letExpr(definitions, value))
+    bounds: expanded.flatMap { $0.bounds },
+    value: definitions.isEmpty ? value : Expr(.letIn(definitions: definitions, body: value))
   )
 }
 
 func expandSetOf(_ element: Expr, _ bounds: [TuplyBound]) -> Expr {
   let expanded = expandConstructorBounds(bounds, element, true)
-  return Expr(.setOf(expanded.value, expanded.bounds))
+  return Expr(.setOf(element: expanded.value, bounds: expanded.bounds))
 }
 
 func expandFcn(_ bounds: [TuplyBound], _ body: Expr) -> Expr {
   let expanded = expandConstructorBounds(bounds, body, false)
-  return Expr(.fcn(expanded.bounds, expanded.value))
+  return Expr(.fcn(bounds: expanded.bounds, body: expanded.value))
 }

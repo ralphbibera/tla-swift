@@ -1,573 +1,605 @@
-import Foundation
-
-final class LatestModulesBox {
-  var modules: [String: Mule]
-  init(_ modules: [String: Mule] = [:]) { self.modules = modules }
-}
-
-struct Pipeline {
+/// tla-ts src/obligations/normalize.ts
+final class Pipeline {
   var anonymizer: Anonymizer
-  var simplify: ([Hyp], Expr, Proof, ObligationTime) throws -> Proof
+  var simplify: ([Hyp], Expr, ObligationProof, Time) throws -> ObligationProof
   var salts: Counter
-  var latestModules: LatestModulesBox
+  var latestModules: OrderedMap<String, Mule>
   var onWarning: Warn
+
+  init(
+    anonymizer: Anonymizer,
+    simplify: @escaping ([Hyp], Expr, ObligationProof, Time) throws -> ObligationProof,
+    salts: Counter, latestModules: OrderedMap<String, Mule>, onWarning: @escaping Warn
+  ) {
+    self.anonymizer = anonymizer
+    self.simplify = simplify
+    self.salts = salts
+    self.latestModules = latestModules
+    self.onWarning = onWarning
+  }
 }
 
 private func lambdifyTheorem(
-  _ pipeline: Pipeline, _ scope: ObligationScope?, _ name: String?, _ sequent: Sequent
-) -> Sequent {
+  _ pipeline: Pipeline, _ scope: ProofScope?, _ name: String?, _ sequent: Sequent
+) throws -> Sequent {
   do {
-    let result = try lambdify(
-      pipeline.anonymizer.expr, pipeline.onWarning, scope, Expr(.sequent(sequent)),
-      .lambdifyAll)
-    guard case .sequent(let lambdified) = result.kind else {
-      throw TlapmBugError()
-    }
-    return lambdified
-  } catch let error as TlaProofError where error.failure != nil {
+    let lambdified = try lambdify(
+      pipeline.anonymizer, pipeline.onWarning, scope, Expr(.sequent(sequent)))
+    guard case .sequent(let inner) = lambdified.core else { throw TlapmBugError() }
+    return inner
+  } catch let error as TlaProofError {
+    guard let failure = error.failure else { throw error }
     let location = sequent.active.location
-    let message = "\(error.failure ?? error.message)\nCould not instantiate the theorem \(name.map { "named: \($0), " } ?? "")at: \(getLocationText(location))"
+    let named = name.map { "named: \($0), " } ?? ""
+    let message =
+      "\(failure)\nCould not instantiate the theorem \(named)at: \(getLocationText(location))"
     pipeline.onWarning(
       ObligationWarning(
         text: "\(getAtPrefix(location))[ERROR]\(message)", channel: .stdout, locus: nil))
-    pipeline.onWarning(
-      ObligationWarning(text: message, channel: .toolboxOnly, locus: nil))
-    return Sequent(context: [], active: getTrue(sequent.active))
-  } catch {
-    obligationFail("\(error)")
+    pipeline.onWarning(ObligationWarning(text: message, channel: .toolboxOnly, locus: nil))
+    return Sequent(context: [], active: getTrue(sequent.active.props))
   }
 }
 
 private func lambdifyUnit(
-  _ pipeline: Pipeline, _ scope: ObligationScope?, _ unit: ModuleUnit
-) throws -> ModuleUnit {
-  switch unit.kind {
-  case .theorem(let name, let sequent, let axiomCount, let proof):
-    return ModuleUnit(
-      kind: .theorem(
-        name: name, sequent: lambdifyTheorem(pipeline, scope, name, sequent),
-        axiomCount: axiomCount, proof: proof),
+  _ pipeline: Pipeline, _ scope: ProofScope?, _ unit: ObligationModuleUnit
+) throws -> ObligationModuleUnit {
+  switch unit.core {
+  case .theorem(let name, let sequent, let count, let proof):
+    let sequent = try lambdifyTheorem(pipeline, scope, name, sequent)
+    return ObligationModuleUnit(
+      core: .theorem(name: name, sequent: sequent, axiomCount: count, proof: proof),
       location: unit.location)
   case .definition(let definition, let whereDefined, let visibility, let isLocal):
-    guard let body = definition.body else { return unit }
-    let lambdified = try lambdify(
-      pipeline.anonymizer.expr, pipeline.onWarning, scope, body, .lambdifyAll)
-    let updated = Defn(
-      kind: .operator(definition.name, lambdified, false), location: definition.location)
-    return ModuleUnit(
-      kind: .definition(
-        definition: updated, whereDefined: whereDefined, visibility: visibility,
+    let core: DefnCore
+    switch definition.core {
+    case .operator(let name, let body, let shouldBindSelf):
+      let body = try lambdify(pipeline.anonymizer, pipeline.onWarning, scope, body)
+      core = .operator(name: name, body: body, shouldBindSelf: shouldBindSelf)
+    case .bpragma(let name, let body, let methods):
+      let body = try lambdify(pipeline.anonymizer, pipeline.onWarning, scope, body)
+      core = .bpragma(name: name, body: body, methods: methods)
+    default: return unit
+    }
+    return ObligationModuleUnit(
+      core: .definition(
+        definition: definition.with(core), whereDefined: whereDefined, visibility: visibility,
         isLocal: isLocal),
-      location: unit.location)
-  default:
-    return unit
+      location: unit.location
+    )
+  default: return unit
   }
 }
 
 private func lambdifyUnits(
-  _ pipeline: Pipeline, _ scope: ObligationScope?, _ units: [ModuleUnit]
-) throws -> (ObligationScope?, [ModuleUnit]) {
-  var current = scope
-  var result: [ModuleUnit] = []
-  for unit in units {
-    if case .submod(let module) = unit.kind {
+  _ pipeline: Pipeline, _ scope: ProofScope?, _ units: [ObligationModuleUnit]
+) throws -> (ProofScope?, [ObligationModuleUnit]) {
+  try mapAccumulate(scope, units) { current, unit in
+    if case .submod(var module) = unit.core {
       let (inner, body) = try lambdifyUnits(pipeline, current, module.body)
-      var copy = module
-      copy.body = body
-      result.append(ModuleUnit(kind: .submod(copy), location: unit.location))
-      current = inner
-      continue
+      module.body = body
+      return (inner, ObligationModuleUnit(core: .submod(module: module), location: unit.location))
     }
     let lambdified = try lambdifyUnit(pipeline, current, unit)
-    current = adjoinAll(current, getUnitHyps(lambdified))
-    result.append(lambdified)
+    return (adjoinAll(current, try getUnitHyps(lambdified)), lambdified)
   }
-  return (current, result)
 }
 
 private func applyParameters(
-  _ units: [ModuleUnit], _ substitutes: [String: Expr]
-) throws -> [ModuleUnit] {
-  var body: [ModuleUnit] = []
+  _ units: [ObligationModuleUnit], _ substitutes: OrderedMap<String, Expr>
+) throws -> [ObligationModuleUnit] {
+  var body: [ObligationModuleUnit] = []
   var outPos: [Int] = []
-  var exprs: [ExprKind?] = []
+  var exprs: [ExprCore?] = []
   var inLen = 0
   var outLen = 0
   var isIdentity = true
   for unit in units {
-    switch unit.kind {
-    case .constants(let declarations):
-      for declaration in declarations {
-        let name = declaration.name
-        guard let substitute = substitutes[name] else {
-          obligationFail("Parameter \(name) has no substitute")
-        }
-        outPos.append(-1)
-        exprs.append(stripProps(substitute).kind)
-        inLen += 1
-        isIdentity = false
-      }
-      continue
-    case .variables(let names):
-      for name in names {
-        guard let substitute = substitutes[name] else {
-          obligationFail("Parameter \(name) has no substitute")
-        }
-        outPos.append(-1)
-        exprs.append(stripProps(substitute).kind)
-        inLen += 1
-        isIdentity = false
-      }
-      continue
+    let names: [String]
+    switch unit.core {
+    case .constants(let declarations): names = declarations.map(\.name)
+    case .variables(let variables): names = variables
     default:
-      break
-    }
-    let sub = Substitution.table(
-      TableSubstitution(
+      let sub = TableSubstitution(
         inLen: inLen, outLen: outLen, outPos: outPos, exprs: exprs,
-        tailDelta: outLen - inLen, isIdentity: isIdentity))
-    let mapped = isIdentity ? unit : (try substituteUnit(sub, unit))
-    body.append(mapped)
-    let count = getHypSize(mapped)
-    for k in 0..<count {
-      outPos.append(outLen + k)
-      exprs.append(nil)
+        tailDelta: outLen &- inLen, isIdentity: isIdentity
+      )
+      let mapped = isIdentity ? unit : try substituteUnit(.table(sub), unit)
+      body.append(mapped)
+      let count = getHypSize(mapped)
+      for k in 0..<count {
+        outPos.append(outLen &+ k)
+        exprs.append(nil)
+      }
+      inLen &+= count
+      outLen &+= count
+      continue
     }
-    inLen += count
-    outLen += count
+    let count = getHypSize(unit)
+    for offset in 0..<count {
+      let name = names[offset]
+      guard let substitute = substitutes.get(name) else {
+        throw TlaProofError("Parameter \(name) has no substitute")
+      }
+      outPos.append(~0)
+      exprs.append(stripProps(substitute))
+      inLen &+= 1
+      isIdentity = false
+    }
   }
   return body
 }
 
-private func getLocalSubstitution(
-  _ count: Int, _ argumentCount: Int, _ location: Locus?
-) -> Substitution {
+private func getLocalSubstitution(_ count: Int, _ argumentCount: Int, _ location: Locus?)
+  -> ObligationSubstitution
+{
   if count == 0 && argumentCount == 0 { return shift(0) }
-  let args = (0..<argumentCount).map { index in
-    Expr(.ix(argumentCount - index), location: location)
+  let args = (0..<argumentCount).map {
+    placeAt(.ix(argumentCount &- $0), ExprProps(location: location))
   }
   return .local(count: count, args: args, location: location)
 }
 
 private func addParameters(_ expression: Expr, _ args: [String]) -> Expr {
-  let params = args.map { ObligationParam(name: $0, shape: 0, location: nil) }
-  if case .lambda(let existing, let body) = expression.kind {
-    return Expr(.lambda(params + existing, body), location: expression.location, isAtomic: expression.isAtomic)
+  let params = args.map { ProofParam(name: $0, shape: 0) }
+  if case .lambda(let existing, let body) = expression.core {
+    return expression.with(.lambda(params: params + existing, body: body))
   }
   return args.isEmpty
-    ? expression
-    : Expr(.lambda(params, expression), location: expression.location, isAtomic: expression.isAtomic)
+    ? expression : placeAt(.lambda(params: params, body: expression), expression.props)
 }
 
 private func localize(
-  _ pipeline: Pipeline, _ units: [ModuleUnit], _ prefix: String,
-  _ instance: InstanceDefinition, _ isLocal: Bool, _ location: Locus?
-) throws -> [ModuleUnit] {
-  func getLocalizedName(_ name: String) -> String {
+  _ pipeline: Pipeline, _ units: [ObligationModuleUnit], _ prefix: String,
+  _ instance: InstanceDefinition,
+  _ isLocal: Bool, _ location: Locus?
+) throws -> [ObligationModuleUnit] {
+  try Localizer(pipeline, units, prefix, instance, isLocal, location).run()
+}
+
+private final class Localizer {
+  private let pipeline: Pipeline
+  private var units: [ObligationModuleUnit]
+  private let prefix: String
+  private let instance: InstanceDefinition
+  private let isLocal: Bool
+  private let location: Locus?
+  private let argumentCount: Int
+  private var body: [ObligationModuleUnit] = []
+  private var size = 0
+  private var isComplained: Bool
+
+  init(
+    _ pipeline: Pipeline, _ units: [ObligationModuleUnit], _ prefix: String,
+    _ instance: InstanceDefinition,
+    _ isLocal: Bool, _ location: Locus?
+  ) {
+    self.pipeline = pipeline
+    self.units = units
+    self.prefix = prefix
+    self.instance = instance
+    self.isLocal = isLocal
+    self.location = location
+    argumentCount = instance.args.count
+    isComplained = argumentCount == 0
+  }
+
+  private func getLocalizedName(_ name: String) -> String {
     prefix.isEmpty ? name : "\(prefix)!\(name)"
   }
-  let argumentCount = instance.args.count
-  var body: [ModuleUnit] = []
-  var size = 0
-  var isComplained = argumentCount == 0
-  func complain(_ text: String) {
+
+  private func complain(_ text: String) {
     if isComplained { return }
     isComplained = true
     pipeline.onWarning(ObligationWarning(text: text, channel: .stderr, locus: nil))
   }
-  var units = units
-  for index in units.indices {
-    let unit = units[index]
-    func localizeExpr(_ expression: Expr) throws -> Expr {
-      addParameters(
-        try substituteExpr(getLocalSubstitution(size, argumentCount, location), expression),
-        instance.args)
-    }
-    switch unit.kind {
-    case .definition(let definition, let whereDefined, let visibility, let unitIsLocal):
-      guard let definitionBody = definition.body else { obligationFail("Module.Elab.localize") }
-      let name = unitIsLocal
-        ? "\(definition.name)$\(getUnique(pipeline.salts))" : definition.name
-      let updated = Defn(
-        kind: .operator(getLocalizedName(name), try localizeExpr(definitionBody), false),
-        location: definition.location)
-      body.append(
-        ModuleUnit(
-          kind: .definition(
-            definition: updated,
-            whereDefined: unitIsLocal ? .builtin : whereDefined,
-            visibility: visibility, isLocal: unitIsLocal || isLocal),
-          location: unit.location))
-      size += 1
-    case .axiom(let name, let expression):
-      complain(
-        "\(getLocusPrefix(location))Instancing produces parametric axioms.\nSuch axioms will be forcibly hidden and cannot be cited.\n(This warning appears at-most once per INSTANCE declaration.)")
-      let updated = ModuleUnit(
-        kind: .axiom(
-          name: name.map(getLocalizedName), expression: try localizeExpr(expression)),
-        location: unit.location)
-      body.append(updated)
-      size += getHypSize(updated)
-    case .theorem(let name, let sequent, let axiomCount, _):
-      complain(
-        "\(getAtPrefix(location))Warning: Instancing produces parametric theorems.\nSuch theorems will be forcibly hidden and cannot be cited.\n(This warning appears at-most once per INSTANCE declaration.)")
-      let expression = try localizeExpr(
-        Expr(exprifySequent(sequent), location: unit.location))
-      let updatedSequent: Sequent
-      if case .sequent(let inner) = expression.kind {
-        updatedSequent = inner
-      } else {
-        updatedSequent = Sequent(context: [], active: expression)
-      }
-      body.append(
-        ModuleUnit(
-          kind: .theorem(
-            name: name.map(getLocalizedName), sequent: updatedSequent,
-            axiomCount: axiomCount,
-            proof: Proof(.omitted(.elsewhere), props: ProofProps(location: unit.location))),
-          location: unit.location))
-      size += 1
-    case .mutate(let mode, let usable):
-      if mode == .use {
-        substituteUnitsInPlace(shift(-usable.facts.count), &units, start: index + 1)
-      }
-    case .submod:
-      continue
-    default:
-      obligationFail("Module.Elab.localize")
-    }
+
+  private func localizeExpr(_ expression: Expr) throws -> Expr {
+    try addParameters(
+      substituteExpr(getLocalSubstitution(size, argumentCount, location), expression), instance.args
+    )
   }
-  return body
+
+  func run() throws -> [ObligationModuleUnit] {
+    for index in units.indices {
+      let unit = units[index]
+      switch unit.core {
+      case .definition(let definition, let whereDefined, let visibility, let unitIsLocal):
+        let core: DefnCore
+        switch definition.core {
+        case .operator(let rawName, let expression, let shouldBindSelf):
+          let name = unitIsLocal ? "\(rawName)$\(getUnique(pipeline.salts))" : rawName
+          core = .operator(
+            name: getLocalizedName(name), body: try localizeExpr(expression),
+            shouldBindSelf: shouldBindSelf)
+        case .bpragma(let rawName, let expression, let methods):
+          let name = unitIsLocal ? "\(rawName)$\(getUnique(pipeline.salts))" : rawName
+          core = .bpragma(
+            name: getLocalizedName(name), body: try localizeExpr(expression), methods: methods)
+        default:
+          throw TlaProofError("Module.Elab.localize")
+        }
+        body.append(
+          ObligationModuleUnit(
+            core: .definition(
+              definition: definition.with(core),
+              whereDefined: unitIsLocal ? .builtin : whereDefined,
+              visibility: visibility, isLocal: unitIsLocal || isLocal
+            ),
+            location: unit.location
+          )
+        )
+        size &+= 1
+      case .axiom(let name, let expression):
+        complain(
+          "\(getLocusPrefix(location))Instancing produces parametric axioms.\nSuch axioms will be forcibly hidden and cannot be cited.\n(This warning appears at-most once per INSTANCE declaration.)"
+        )
+        let axiom = ObligationModuleUnit(
+          core: .axiom(name: name.map(getLocalizedName), expression: try localizeExpr(expression)),
+          location: unit.location
+        )
+        body.append(axiom)
+        size &+= getHypSize(axiom)
+      case .theorem(let name, let sequent, let axiomCount, _):
+        complain(
+          "\(getAtPrefix(location))Warning: Instancing produces parametric theorems.\nSuch theorems will be forcibly hidden and cannot be cited.\n(This warning appears at-most once per INSTANCE declaration.)"
+        )
+        let expression = try localizeExpr(
+          placeAt(exprifySequent(sequent), ExprProps(location: unit.location)))
+        let localized: Sequent
+        if case .sequent(let inner) = expression.core {
+          localized = inner
+        } else {
+          localized = Sequent(context: [], active: expression)
+        }
+        let proof = ObligationProof(.omitted(.elsewhere), ProofProps(location: unit.location))
+        body.append(
+          ObligationModuleUnit(
+            core: .theorem(
+              name: name.map(getLocalizedName), sequent: localized, axiomCount: axiomCount,
+              proof: proof),
+            location: unit.location
+          )
+        )
+        size &+= 1
+      case .mutate(let mode, let usable):
+        if mode == .use {
+          try substituteUnitsInPlace(shift(-usable.facts.count), &units, index + 1)
+        }
+      case .submod:
+        continue
+      default:
+        throw TlaProofError("Module.Elab.localize")
+      }
+    }
+    return body
+  }
 }
 
-private func localizeAxioms(_ units: [ModuleUnit]) throws -> [ModuleUnit] {
-  var body: [ModuleUnit] = []
-  var units = units
+private func localizeAxioms(_ source: [ObligationModuleUnit]) throws -> [ObligationModuleUnit] {
+  var units = source
+  var body: [ObligationModuleUnit] = []
   for index in units.indices {
     let unit = units[index]
-    guard case .axiom(let name, let expression) = unit.kind else {
+    guard case .axiom(let name, let expression) = unit.core else {
       body.append(unit)
       continue
     }
     let location = unit.location
     if let name {
+      let definition = Defn(
+        .operator(name: name, body: expression, shouldBindSelf: false), location)
       body.append(
-        ModuleUnit(
-          kind: .definition(
-            definition: Defn(
-              kind: .operator(name, expression, false), location: location),
-            whereDefined: .proof(.always), visibility: .visible, isLocal: false),
-          location: location))
+        ObligationModuleUnit(
+          core: .definition(
+            definition: definition, whereDefined: .proof(time: .always), visibility: .visible,
+            isLocal: false),
+          location: location
+        )
+      )
     }
-    let hyp = getFact(
-      name == nil
-        ? (try shiftExpr(1, expression))
-        : Expr(.ix(2), location: location),
-      .visible, .always, location)
+    let fact =
+      name == nil ? try shiftExpr(1, expression) : placeAt(.ix(2), ExprProps(location: location))
+    let hyp = getFact(fact, .visible, .always, location)
     var distance = 0
     for offset in (index + 1)..<units.count {
       let next = units[offset]
       let size = distance
-      distance += getHypSize(next)
-      guard case .theorem(let theoremName, let sequent, let axiomCount, let proof) =
-        next.kind else { continue }
-      let substituted = try substituteSequent(shift(1), sequent)
-      let intros = try substituteHyp(shift(size), hyp)
-      units[offset] = ModuleUnit(
-        kind: .theorem(
-          name: theoremName,
-          sequent: Sequent(context: [intros] + substituted.context, active: substituted.active),
-          axiomCount: axiomCount + 1, proof: proof),
-        location: next.location)
+      distance &+= getHypSize(next)
+      guard case .theorem(let name, let original, let count, let proof) = next.core else {
+        continue
+      }
+      let sequent = try substituteSequent(shift(1), original)
+      let context = [try substituteHyp(shift(size), hyp)] + sequent.context
+      units[offset] = ObligationModuleUnit(
+        core: .theorem(
+          name: name, sequent: Sequent(context: context, active: sequent.active),
+          axiomCount: count &+ 1, proof: proof
+        ),
+        location: next.location
+      )
     }
-    substituteUnitsInPlace(shift(-1), &units, start: index + 1)
+    try substituteUnitsInPlace(shift(-1), &units, index + 1)
   }
   return body
 }
 
-private func getParameters(_ module: Mule) -> Set<String> {
-  var result: Set<String> = []
-  for unit in module.body {
-    switch unit.kind {
-    case .constants(let declarations):
-      for declaration in declarations { result.insert(declaration.name) }
-    case .variables(let names):
-      for name in names { result.insert(name) }
-    default:
-      break
-    }
-  }
-  return result
+private func getParameters(_ module: Mule) -> OrderedSet<String> {
+  OrderedSet(
+    module.body.flatMap { unit -> [String] in
+      switch unit.core {
+      case .constants(let declarations): return declarations.map(\.name)
+      case .variables(let names): return names
+      default: return []
+      }
+    })
 }
 
 private func instantiate(
-  _ pipeline: Pipeline, _ modules: [String: Mule], _ scope: ObligationScope?,
+  _ pipeline: Pipeline, _ modules: OrderedMap<String, Mule>, _ scope: ProofScope?,
   _ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String, _ location: Locus?
-) throws -> [ModuleUnit] {
-  guard let module = modules[instance.module] else {
-    obligationBugFail("Module.Elab.anon#defns")
+) throws -> [ObligationModuleUnit] {
+  guard let module = modules.get(instance.module) else {
+    throw TlaProofError("Module \"\(instance.module)\" unknown")
   }
   let parameters = getParameters(module)
   for substitution in instance.substitutions {
-    if !parameters.contains(substitution.name) {
+    if !parameters.has(substitution.name) {
       pipeline.onWarning(
         ObligationWarning(
           text:
             "\(getLocusPrefix(substitution.location))Parameter \(substitution.name) occurs in the statement `INSTANCE \(instance.module) WITH`, and is not declared in the module \(instance.module)\n",
-          channel: .toolbox, locus: nil))
-      obligationBugFail("Module.Elab.instance_substitutes_declared_identifiers")
+          channel: .toolbox, locus: nil
+        )
+      )
+      let failure = "Module.Elab.instance_substitutes_declared_identifiers"
+      throw TlaProofError(failure, failure: failure)
     }
   }
-  let instanceScope = adjoinAll(
-    scope, instance.args.map { getFresh($0, .unknown) })
-  var substitutes: [String: Expr] = [:]
-  for substitution in instance.substitutions {
-    substitutes[substitution.name] = substitution.expression
-  }
-  for name in parameters.sorted(by: compareNames) {
-    if substitutes[name] != nil { continue }
+  let instanceScope = adjoinAll(scope, instance.args.map { getFresh($0, .unknown) })
+  let substitutes = OrderedMap(instance.substitutions.map { (key: $0.name, value: $0.expression) })
+  for name in try ArraySort.sort(parameters.items, compareNames) {
+    if substitutes.has(name) { continue }
     if findNamed(instanceScope, name) == nil {
-      let message = "Required parameter \(name) for module \(instance.module) could not be inferred."
+      let message =
+        "Required parameter \(name) for module \(instance.module) could not be inferred."
       pipeline.onWarning(
         ObligationWarning(
-          text: "\(getLocusPrefix(instance.instanceLocation))\(message)\n",
-          channel: .toolbox, locus: nil))
-      obligationBugFail("Module.Elab.complete_with_statement_params")
+          text: "\(getLocusPrefix(instance.instanceLocation))\(message)\n", channel: .toolbox,
+          locus: nil)
+      )
+      throw TlaProofError(message, failure: "Module.Elab.complete_with_statement_params")
     }
-    substitutes[name] = Expr(.opaque(name), location: location)
+    substitutes.set(name, placeAt(.opaque(name), ExprProps(location: location)))
   }
-  var anonymized: [String: Expr] = [:]
-  for (name, expression) in substitutes {
-    anonymized[name] = try pipeline.anonymizer.expr(instanceScope, expression)
-  }
-  let depthShift = shift((instanceScope?.size ?? 0) - (module.depth ?? 0))
-  var body = module.body.map { unit -> ModuleUnit in
-    if case .theorem(let name, let sequent, let axiomCount, let proof) = unit.kind {
-      return ModuleUnit(
-        kind: .theorem(
-          name: name, sequent: sequent, axiomCount: axiomCount,
-          proof: Proof(.omitted(.implicit), props: ProofProps(location: proof.location))),
-        location: unit.location)
+  let anonymized = try OrderedMap(
+    substitutes.entries.map { entry in
+      (key: entry.key, value: try pipeline.anonymizer.expr(instanceScope, entry.value))
+    })
+  let depthShift = shift((instanceScope?.size ?? 0) &- (module.depth ?? 0))
+  var body = module.body.map { unit in
+    guard case .theorem(let name, let sequent, let count, let proof) = unit.core else {
+      return unit
     }
-    return unit
+    let omitted = ObligationProof(.omitted(.implicit), ProofProps(location: proof.props.location))
+    return ObligationModuleUnit(
+      core: .theorem(name: name, sequent: sequent, axiomCount: count, proof: omitted),
+      location: unit.location)
   }
-  substituteUnitsInPlace(depthShift, &body)
+  try substituteUnitsInPlace(depthShift, &body)
   let (_, lambdified) = try lambdifyUnits(pipeline, instanceScope, body)
   return try localizeAxioms(
-    localize(
-      pipeline, try applyParameters(lambdified, anonymized), prefix, instance, isLocal, location))
+    localize(pipeline, applyParameters(lambdified, anonymized), prefix, instance, isLocal, location)
+  )
 }
 
-func expandInstance(
-  _ pipeline: Pipeline, _ scope: ObligationScope?, _ definition: Defn
-) throws -> [Defn] {
-  guard case .instance(let name, let instance) = definition.kind else { return [] }
-  let moduleName = instance.module
-  if pipeline.latestModules.modules[moduleName] == nil {
+func expandInstance(_ pipeline: Pipeline, _ scope: ProofScope?, _ definition: Defn) throws -> [Defn]
+{
+  guard case .instance(let prefix, let instance) = definition.core else { throw TlapmBugError() }
+  let name = instance.module
+  if !pipeline.latestModules.has(name) {
     pipeline.onWarning(
       ObligationWarning(
-        text: "\(getLocusPrefix(instance.location))Module \(jsonString(moduleName)) unknown\n",
-        channel: .toolbox, locus: nil))
-    obligationBugFail("Module.Elab.anon#defns")
+        text: "\(getLocusPrefix(instance.location))Module \(toJsonText(name)) unknown\n",
+        channel: .toolbox, locus: nil
+      )
+    )
+    throw TlaProofError("Module \(toJsonText(name)) unknown", failure: "Module.Elab.anon#defns")
   }
   var units = try instantiate(
-    pipeline, pipeline.latestModules.modules, scope, instance, true, name, definition.location)
+    pipeline, pipeline.latestModules, scope, instance, true, prefix, definition.location)
   var definitions: [Defn] = []
-  var index = 0
-  while index < units.count {
+  for index in units.indices {
     let unit = units[index]
-    if case .definition(let definition, _, _, _) = unit.kind {
-      definitions.append(definition)
-      index += 1
+    guard case .definition(let definition, _, _, _) = unit.core else {
+      try substituteUnitsInPlace(shift(-getHypSize(unit)), &units, index + 1)
       continue
     }
-    substituteUnitsInPlace(shift(-getHypSize(unit)), &units, start: index + 1)
-    index += 1
+    definitions.append(definition)
   }
   return definitions
 }
 
 func normalize(
-  _ pipeline: Pipeline, _ modules: inout [String: Mule], _ scope: ObligationScope?, _ module: Mule
+  _ pipeline: Pipeline, _ modules: OrderedMap<String, Mule>, _ scope: ProofScope?, _ module: Mule
 ) throws -> Mule {
-  var pipeline = pipeline
-  var body: [ModuleUnit] = []
-  var current = scope
-  func emit(_ unit: ModuleUnit) {
+  try Normalizer(pipeline, modules, scope, module).run()
+}
+
+private final class Normalizer {
+  private let pipeline: Pipeline
+  private let modules: OrderedMap<String, Mule>
+  private let scope: ProofScope?
+  private let module: Mule
+  private var body: [ObligationModuleUnit] = []
+  private var current: ProofScope?
+  private var queue: [(unit: ObligationModuleUnit, isAnonymized: Bool)]
+
+  init(
+    _ pipeline: Pipeline, _ modules: OrderedMap<String, Mule>, _ scope: ProofScope?, _ module: Mule
+  ) {
+    self.pipeline = pipeline
+    self.modules = modules
+    self.scope = scope
+    self.module = module
+    current = scope
+    queue = module.body.map { ($0, false) }
+  }
+
+  private func emit(_ unit: ObligationModuleUnit) throws {
     body.append(unit)
-    current = adjoinAll(current, getUnitHyps(unit))
+    current = adjoinAll(current, try getUnitHyps(unit))
   }
-  func isRedundant(_ name: String?) -> Bool {
-    guard let name else { return false }
-    return findNamed(current, name) != nil
+
+  private func isRedundant(_ name: String?) -> Bool {
+    name.map { findNamed(current, $0) != nil } ?? false
   }
-  struct QueueEntry {
-    var unit: ModuleUnit
-    var isAnonymized: Bool
+
+  private func expand(
+    _ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String, _ index: Int
+  ) throws {
+    let units = try instantiate(
+      pipeline, modules, current, instance, isLocal, prefix, queue[index].unit.location)
+    queue.insert(contentsOf: units.map { ($0, true) }, at: index + 1)
   }
-  var queue = module.body.map { QueueEntry(unit: $0, isAnonymized: false) }
-  var index = 0
-  while index < queue.count {
-    let entry = queue[index]
-    let unit = entry.unit
-    func expand(_ instance: InstanceDefinition, _ isLocal: Bool, _ prefix: String) throws {
-      let units = try instantiate(
-        pipeline, modules, current, instance, isLocal, prefix, unit.location)
-      let inserted = units.map { QueueEntry(unit: $0, isAnonymized: true) }
-      queue.insert(contentsOf: inserted, at: index + 1)
-    }
-    switch unit.kind {
-    case .anoninst(let instance, let isLocal):
-      try expand(instance, isLocal, "")
-      index += 1
-      continue
-    case .definition(let definition, let whereDefined, let visibility, let isLocal):
-      if case .instance(let name, let instance) = definition.kind {
-        try expand(instance, isLocal, name)
-        index += 1
-        continue
-      }
-      let anonymized: Defn
-      if case .recursive = definition.kind {
-        anonymized = definition
-      } else if entry.isAnonymized {
-        anonymized = definition
-      } else {
-        anonymized = try pipeline.anonymizer.defn(current, definition)
-      }
-      let normalizedUnit = ModuleUnit(
-        kind: .definition(
-          definition: anonymized, whereDefined: whereDefined, visibility: visibility,
-          isLocal: isLocal),
-        location: unit.location)
-      if case .recursive = definition.kind {
-        emit(normalizedUnit)
-        index += 1
-        continue
-      }
-      let hyp = getUnitHyps(normalizedUnit)[0]
-      if let found = findNamed(current, definition.name),
-        case .defn(let foundDefinition, _, _, _, _) = found.hyp.kind
-      {
-        let isMerged: Bool
-        if case .recursive = foundDefinition.kind {
-          isMerged = true
-        } else {
-          isMerged = try isEqualHypShifted(hyp, found.hyp, found.depth + 1)
-        }
-        if isMerged {
-          if index + 1 < queue.count && queue[index + 1].isAnonymized {
-            var sub: Substitution = consSubstitution(
-              Expr(.ix(found.depth + 1), location: unit.location), shift(0))
-            var k = index + 1
-            while k < queue.count && queue[k].isAnonymized {
-              let inner = queue[k]
-              let next = bumpBy(getHypSize(inner.unit), sub)
-              queue[k].unit = try substituteUnit(sub, inner.unit)
-              sub = next
-              k += 1
-            }
+
+  func run() throws -> Mule {
+    var index = 0
+    while index < queue.count {
+      let unit = queue[index].unit
+      defer { index += 1 }
+      switch unit.core {
+      case .anoninst(let instance, let isLocal):
+        try expand(instance, isLocal, "", index)
+      case .definition(let definition, let whereDefined, let visibility, let isLocal):
+        try normalizeDefinition(unit, definition, whereDefined, visibility, isLocal, index)
+      case .recursives, .constants, .variables:
+        try emit(unit)
+      case .axiom(let name, let expression):
+        if isRedundant(name) { continue }
+        pipeline.latestModules = modules
+        let expression = try pipeline.anonymizer.expr(current, expression)
+        try emit(
+          ObligationModuleUnit(
+            core: .axiom(name: name, expression: expression), location: unit.location)
+        )
+      case .theorem(let name, let sequent, let count, let proof):
+        try normalizeTheorem(unit, name, sequent, count, proof)
+      case .mutate(let mode, let usable):
+        pipeline.latestModules = modules
+        let usable = try pipeline.anonymizer.usable(current, usable)
+        try emit(
+          ObligationModuleUnit(core: .mutate(mode: mode, usable: usable), location: unit.location))
+        if mode == .hide && module.isImportant {
+          let context = getScopeHyps(current)
+          let hidden = try hideModule(context, usable, pipeline.onWarning)
+          if zip(hidden, context).contains(where: { $0.0 !== $0.1 }) {
+            current = adjoinAll(nil, hidden)
           }
-          index += 1
-          continue
         }
+      case .submod(let submodule):
+        let normalized = try normalize(pipeline, modules, current, submodule)
+        try emit(ObligationModuleUnit(core: .submod(module: normalized), location: unit.location))
       }
-      emit(normalizedUnit)
-      index += 1
-      continue
-    case .recursives, .constants, .variables:
-      emit(unit)
-      index += 1
-      continue
-    case .axiom(let name, let expression):
-      if isRedundant(name) {
-        index += 1
-        continue
-      }
-      pipeline.latestModules.modules = modules
-      emit(
-        ModuleUnit(
-          kind: .axiom(
-            name: name,
-            expression: try pipeline.anonymizer.expr(current, expression)),
-          location: unit.location))
-      index += 1
-      continue
-    case .theorem(let name, let sequent, let axiomCount, let proof):
-      let isDuplicate = isRedundant(name)
-      let newName = isDuplicate ? "(redundant)\(name ?? "")" : name
-      let newProof: Proof =
-        isDuplicate
-        ? Proof(.obvious, props: ProofProps(location: proof.location)) : proof
-      pipeline.latestModules.modules = modules
-      let anonymizedSequent = try pipeline.anonymizer.sequent(current, sequent)
-      let binding = bindTheoremName(newName, anonymizedSequent, unit.location)
-      var bindingHyps = binding.hyps
-      for i in bindingHyps.indices {
-        if case .defn(let d, let w, let v, let l, _) = bindingHyps[i].kind {
-          bindingHyps[i].kind = .defn(
-            definition: d, whereDefined: w, visibility: v, isLocal: l,
-            isConstnessUnset: true)
-        }
-      }
-      let proofScope = adjoinAll(
-        adjoinAll(current, bindingHyps), binding.sequent.context)
-      let anonymized = try pipeline.anonymizer.proof(proofScope, newProof)
-      let proofContext: [Hyp]?
-      if module.isImportant, case .omitted = anonymized.kind {
-        proofContext = nil
-      } else if module.isImportant, case .error = anonymized.kind {
-        proofContext = nil
-      } else if module.isImportant {
-        proofContext = getScopeHyps(proofScope)
-      } else {
-        proofContext = nil
-      }
-      let simplified: Proof
-      if let proofContext {
-        let time = getScopeTime([], proofContext, .always)
-        let inner = try pipeline.simplify(
-          proofContext, binding.sequent.active, anonymized, time)
-        simplified = try checkEnabledAxioms(proofContext, inner, pipeline.onWarning)
-      } else {
-        simplified = anonymized
-      }
-      emit(
-        ModuleUnit(
-          kind: .theorem(
-            name: newName, sequent: anonymizedSequent, axiomCount: axiomCount,
-            proof: simplified),
-          location: unit.location))
-      index += 1
-      continue
-    case .mutate(let mode, let usable):
-      pipeline.latestModules.modules = modules
-      let anonymizedUsable = try pipeline.anonymizer.usable(current, usable)
-      emit(
-        ModuleUnit(
-          kind: .mutate(mode: mode, usable: anonymizedUsable), location: unit.location))
-      if mode == .hide && module.isImportant {
-        let context = getScopeHyps(current)
-        let hidden = hideModule(context, anonymizedUsable, pipeline.onWarning)
-        current = adjoinAll(nil, hidden)
-      }
-      index += 1
-      continue
-    case .submod(let submodule):
-      emit(
-        ModuleUnit(
-          kind: .submod(try normalize(pipeline, &modules, current, submodule)),
-          location: unit.location))
-      index += 1
-      continue
     }
+    var normalized = module
+    normalized.body = body
+    normalized.depth = scope?.size ?? 0
+    if pipeline.latestModules === modules { pipeline.latestModules = modules.copy() }
+    modules.set(module.name, normalized)
+    return normalized
   }
-  var normalized = module
-  normalized.body = body
-  normalized.depth = scope?.size ?? 0
-  if pipeline.latestModules.modules.count == modules.count {
-    pipeline.latestModules.modules = modules
+
+  private func normalizeDefinition(
+    _ unit: ObligationModuleUnit, _ definition: Defn, _ whereDefined: WhereDefined,
+    _ visibility: Visibility,
+    _ isLocal: Bool, _ index: Int
+  ) throws {
+    if case .instance(let name, let instance) = definition.core {
+      try expand(instance, isLocal, name, index)
+      return
+    }
+    let isRecursive: Bool
+    if case .recursive = definition.core { isRecursive = true } else { isRecursive = false }
+    let anonymized =
+      isRecursive || queue[index].isAnonymized
+      ? definition : try pipeline.anonymizer.defn(current, definition)
+    let normalized = ObligationModuleUnit(
+      core: .definition(
+        definition: anonymized, whereDefined: whereDefined, visibility: visibility, isLocal: isLocal
+      ),
+      location: unit.location
+    )
+    if isRecursive {
+      try emit(normalized)
+      return
+    }
+    let hyp = try required(getUnitHyps(normalized).first)
+    if let found = findNamed(current, definition.name), case .defn(let foundDefn) = found.hyp.core {
+      let isMerged: Bool
+      if case .recursive = foundDefn.definition.core {
+        isMerged = true
+      } else {
+        isMerged = try isEqualHypShifted(hyp, found.hyp, found.depth &+ 1)
+      }
+      if isMerged {
+        if index + 1 < queue.count && queue[index + 1].isAnonymized {
+          let expr = placeAt(.ix(found.depth &+ 1), ExprProps(location: unit.location))
+          var sub = consSubstitution(expr, shift(0))
+          var k = index + 1
+          while k < queue.count && queue[k].isAnonymized {
+            let entry = queue[k]
+            let next = bumpBy(getHypSize(entry.unit), sub)
+            queue[k].unit = try substituteUnit(sub, entry.unit)
+            sub = next
+            k += 1
+          }
+        }
+        return
+      }
+    }
+    try emit(normalized)
   }
-  modules[module.name] = normalized
-  return normalized
+
+  private func normalizeTheorem(
+    _ unit: ObligationModuleUnit, _ rawName: String?, _ original: Sequent, _ count: Int,
+    _ rawProof: ObligationProof
+  ) throws {
+    let isDuplicate = isRedundant(rawName)
+    let name = isDuplicate ? rawName.map { "(redundant)\($0)" } : rawName
+    let proof =
+      isDuplicate
+      ? ObligationProof(.obvious, ProofProps(location: rawProof.props.location)) : rawProof
+    pipeline.latestModules = modules
+    let sequent = try pipeline.anonymizer.sequent(current, original)
+    let binding = try bindTheoremName(name, sequent, unit.location)
+    let bindingHyps = binding.hyps.map { hyp in
+      guard case .defn(var definition) = hyp.core else { return hyp }
+      definition.isConstnessUnset = true
+      return hyp.with(.defn(definition))
+    }
+    let proofScope = adjoinAll(adjoinAll(current, bindingHyps), binding.sequent.context)
+    let anonymized = try pipeline.anonymizer.proof(proofScope, proof)
+    let proofContext: [Hyp]?
+    switch anonymized.core {
+    case .omitted, .error: proofContext = nil
+    default: proofContext = module.isImportant ? getScopeHyps(proofScope) : nil
+    }
+    let simplified: ObligationProof
+    if let proofContext {
+      simplified = try checkEnabledAxioms(
+        proofContext,
+        pipeline.simplify(
+          proofContext, binding.sequent.active, anonymized, getScopeTime([], proofContext, .always)),
+        pipeline.onWarning
+      )
+    } else {
+      simplified = anonymized
+    }
+    try emit(
+      ObligationModuleUnit(
+        core: .theorem(name: name, sequent: sequent, axiomCount: count, proof: simplified),
+        location: unit.location)
+    )
+  }
 }

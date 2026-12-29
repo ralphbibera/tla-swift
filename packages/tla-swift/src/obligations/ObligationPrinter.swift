@@ -1,12 +1,12 @@
-import Foundation
+/// tla-ts src/obligations/printer.ts
 
-final class ObligationIdent {
+final class Ident {
   let rep: String
   let salt: Int
   let name: String
-  let prev: ObligationIdent?
+  let prev: Ident?
 
-  init(rep: String, salt: Int, name: String, prev: ObligationIdent?) {
+  init(rep: String, salt: Int, name: String, prev: Ident?) {
     self.rep = rep
     self.salt = salt
     self.name = name
@@ -14,39 +14,76 @@ final class ObligationIdent {
   }
 }
 
-final class ObligationNameEntry {
-  var top: ObligationIdent?
+final class NameEntry {
+  var top: Ident?
   var count: Int
-  init(top: ObligationIdent? = nil, count: Int = 0) {
+  init(top: Ident? = nil, count: Int = 0) {
     self.top = top
     self.count = count
   }
 }
 
 final class ObligationContext {
-  var stack: [ObligationIdent] = []
-  var entries: [String: ObligationNameEntry] = [:]
+  var stack: [Ident] = []
+  let entries = OrderedMap<[UInt16], NameEntry>()
   var emptyCount = 0
   var hasUnderscoreDigit = false
 }
 
-let EMPTY_IDENT = ObligationIdent(rep: "", salt: -1, name: "", prev: nil)
+nonisolated(unsafe) private let emptyIdent = Ident(rep: "", salt: -1, name: "", prev: nil)
 
 private func isUnderscoreDigits(_ text: String) -> Bool {
-  let characters = Array(text)
-  if characters.count < 2 || characters[0] != "_" { return false }
-  return characters.dropFirst().allSatisfy { $0.isNumber }
+  let units = Array(text.utf16)
+  if units.count < 2 || units[0] != 95 { return false }
+  for unit in units.dropFirst() {
+    if unit < 48 || unit > 57 { return false }
+  }
+  return true
 }
 
-func createContext() -> ObligationContext { ObligationContext() }
+private func materializeEmptyIdents(_ context: ObligationContext) {
+  context.hasUnderscoreDigit = true
+  if context.emptyCount == 0 { return }
+  let emptyEntry: NameEntry
+  if let existing = context.entries.get([]) {
+    emptyEntry = existing
+  } else {
+    emptyEntry = NameEntry()
+    context.entries.set([], emptyEntry)
+  }
+  var previous = emptyEntry.top
+  for index in context.stack.indices {
+    if context.stack[index] !== emptyIdent { continue }
+    var salt = previous.map { $0.salt + 1 } ?? 0
+    var key = salt == 0 ? "" : "_\(salt)"
+    var keyEntry = key.isEmpty ? emptyEntry : context.entries.get(Array(key.utf16))
+    while let existing = keyEntry, existing.count > 0 {
+      salt += 1
+      key = "_\(salt)"
+      keyEntry = context.entries.get(Array(key.utf16))
+    }
+    let ident = Ident(rep: "", salt: salt, name: key, prev: previous)
+    context.stack[index] = ident
+    previous = ident
+    if let keyEntry {
+      keyEntry.count += 1
+    } else {
+      context.entries.set(Array(key.utf16), NameEntry(top: nil, count: 1))
+    }
+  }
+  emptyEntry.top = previous
+  context.emptyCount = 0
+}
+
+func obligationPrinterCreateContext() -> ObligationContext { ObligationContext() }
 
 func getBoundName(_ context: ObligationContext, _ index: Int) -> String? {
-  let position = context.stack.count - index
+  let position = context.stack.count &- index
   guard position >= 0, position < context.stack.count else { return nil }
   let ident = context.stack[position]
-  if ident === EMPTY_IDENT {
+  if ident === emptyIdent {
     var salt = 0
-    for current in context.stack.prefix(position) where current === EMPTY_IDENT { salt += 1 }
+    for current in context.stack.prefix(position) where current === emptyIdent { salt += 1 }
     return salt == 0 ? "" : "_\(salt)"
   }
   return ident.name
@@ -54,17 +91,19 @@ func getBoundName(_ context: ObligationContext, _ index: Int) -> String? {
 
 func pushName(_ context: ObligationContext, _ rep: String) -> String {
   if rep.isEmpty && !context.hasUnderscoreDigit {
-    context.stack.append(EMPTY_IDENT)
+    context.stack.append(emptyIdent)
     context.emptyCount += 1
     return ""
   }
-  if !context.hasUnderscoreDigit && rep.count >= 2 && rep.hasPrefix("_") && isUnderscoreDigits(rep) {
+  if !context.hasUnderscoreDigit && rep.utf16.count >= 2 && rep.utf16.first == 95
+    && isUnderscoreDigits(rep)
+  {
     materializeEmptyIdents(context)
   }
-  if let entry = context.entries[rep] {
+  if let entry = context.entries.get(Array(rep.utf16)) {
     let previous = entry.top
     if previous == nil && entry.count == 0 {
-      let ident = ObligationIdent(rep: rep, salt: 0, name: rep, prev: nil)
+      let ident = Ident(rep: rep, salt: 0, name: rep, prev: nil)
       context.stack.append(ident)
       entry.top = ident
       entry.count = 1
@@ -72,99 +111,71 @@ func pushName(_ context: ObligationContext, _ rep: String) -> String {
     }
     var salt = previous.map { $0.salt + 1 } ?? 0
     var key = salt == 0 ? rep : "\(rep)_\(salt)"
-    var keyEntry = key == rep ? entry : context.entries[key]
+    var keyEntry =
+      key.utf16.elementsEqual(rep.utf16) ? entry : context.entries.get(Array(key.utf16))
     while let existing = keyEntry, existing.count > 0 {
       salt += 1
       key = "\(rep)_\(salt)"
-      keyEntry = context.entries[key]
+      keyEntry = context.entries.get(Array(key.utf16))
     }
-    let ident = ObligationIdent(rep: rep, salt: salt, name: key, prev: previous)
+    let ident = Ident(rep: rep, salt: salt, name: key, prev: previous)
     context.stack.append(ident)
     entry.top = ident
     if let keyEntry {
       keyEntry.count += 1
     } else {
-      context.entries[key] = ObligationNameEntry(top: nil, count: 1)
+      context.entries.set(Array(key.utf16), NameEntry(top: nil, count: 1))
     }
     return key
   }
-  let ident = ObligationIdent(rep: rep, salt: 0, name: rep, prev: nil)
+  let ident = Ident(rep: rep, salt: 0, name: rep, prev: nil)
   context.stack.append(ident)
-  context.entries[rep] = ObligationNameEntry(top: ident, count: 1)
+  context.entries.set(Array(rep.utf16), NameEntry(top: ident, count: 1))
   return rep
 }
 
-private func materializeEmptyIdents(_ context: ObligationContext) {
-  context.hasUnderscoreDigit = true
-  if context.emptyCount == 0 { return }
-  let emptyEntry = context.entries[""] ?? ObligationNameEntry()
-  context.entries[""] = emptyEntry
-  var previous = emptyEntry.top
-  for index in context.stack.indices {
-    if context.stack[index] !== EMPTY_IDENT { continue }
-    var salt = previous.map { $0.salt + 1 } ?? 0
-    var key = salt == 0 ? "" : "_\(salt)"
-    var keyEntry = key.isEmpty ? emptyEntry : context.entries[key]
-    while let existing = keyEntry, existing.count > 0 {
-      salt += 1
-      key = "_\(salt)"
-      keyEntry = context.entries[key]
-    }
-    let ident = ObligationIdent(rep: "", salt: salt, name: key, prev: previous)
-    context.stack[index] = ident
-    previous = ident
-    if let keyEntry {
-      keyEntry.count += 1
-    } else {
-      context.entries[key] = ObligationNameEntry(top: nil, count: 1)
-    }
-  }
-  emptyEntry.top = previous
-  context.emptyCount = 0
-}
-
 func popNames(_ context: ObligationContext, _ count: Int) {
-  for _ in 0..<count {
+  for _ in 0..<max(0, count) {
     guard let ident = context.stack.popLast() else { return }
-    if ident === EMPTY_IDENT {
+    if ident === emptyIdent {
       context.emptyCount -= 1
       continue
     }
-    if let repEntry = context.entries[ident.rep] {
+    if let repEntry = context.entries.get(Array(ident.rep.utf16)) {
       repEntry.top = ident.prev
-      if ident.name == ident.rep {
+      if ident.name.utf16.elementsEqual(ident.rep.utf16) {
         repEntry.count -= 1
         continue
       }
     }
-    context.entries[ident.name]?.count -= 1
+    context.entries.get(Array(ident.name.utf16))?.count -= 1
   }
 }
 
 private func withNames<Result>(
-  _ context: ObligationContext, _ names: [String], _ body: ([String]) -> Result
-) -> Result {
+  _ context: ObligationContext, _ names: [String], _ body: ([String]) throws -> Result
+) rethrows -> Result {
   let idents = names.map { pushName(context, $0) }
-  let result = body(idents)
+  let result = try body(idents)
   popNames(context, names.count)
   return result
 }
 
-private enum ObligationAssoc { case left, non, right }
+private enum Assoc { case left, non, right }
 
-private indirect enum ObligationMinimal {
+private indirect enum Minimal {
   case atm(Doc)
   case big(Doc)
-  case op(name: String, doc: Doc, low: Int, high: Int, skeleton: ObligationSkeleton)
+  case op(name: String, doc: Doc, low: Int, high: Int, skeleton: Skeleton)
 }
 
-private indirect enum ObligationSkeleton {
-  case infix(ObligationAssoc, ObligationMinimal, ObligationMinimal)
-  case prefix(ObligationMinimal)
-  case postfix(ObligationMinimal)
+private indirect enum Skeleton {
+  case infix(Assoc, Minimal, Minimal)
+  case prefix(Minimal)
+  case postfix(Minimal)
 }
 
-private func isBelow(_ high: Int, _ expression: ObligationMinimal) -> Bool {
+private func isBelow(_ high: Int, _ expression: Minimal) -> Bool {
   switch expression {
   case .atm: return true
   case .op(_, _, let low, _, _): return high < low
@@ -172,28 +183,27 @@ private func isBelow(_ high: Int, _ expression: ObligationMinimal) -> Bool {
   }
 }
 
-private let docLParen = format("(")
-private let docRParen = format(")")
-private let docOpenH = format("@[<h>")
-private let docOpenB0 = format("@[<b0>")
-private let docClose = format("@]")
+nonisolated(unsafe) private let docLParen = format("(")
+nonisolated(unsafe) private let docRParen = format(")")
+nonisolated(unsafe) private let docOpenH = format("@[<h>")
+nonisolated(unsafe) private let docOpenB0 = format("@[<b0>")
+nonisolated(unsafe) private let docClose = format("@]")
 
 private func withParens(_ doc: Doc) -> Doc {
-  .group([docLParen, doc, docRParen])
+  [.doc(docLParen), .doc(doc), .doc(docRParen)]
 }
 
-private func printOperand(_ operand: ObligationMinimal, _ isBare: Bool) -> Doc {
+private func printOperand(_ operand: Minimal, _ isBare: Bool) -> Doc {
   isBare ? printMinimal(operand) : withParens(printMinimal(operand))
 }
 
-private func printMinimal(_ expression: ObligationMinimal) -> Doc {
-  guard case .op(let name, let doc, let low, let high, let skeleton) = expression else {
+private func printMinimal(_ expression: Minimal) -> Doc {
+  guard case .op(let name, let doc, _, let high, let skeleton) = expression else {
     switch expression {
     case .atm(let doc), .big(let doc): return doc
-    default: return .group([])
+    default: return []
     }
   }
-  _ = name; _ = low
   switch skeleton {
   case .prefix(let operand), .postfix(let operand):
     let sameKind: Bool
@@ -202,12 +212,14 @@ private func printMinimal(_ expression: ObligationMinimal) -> Doc {
       case (.prefix, .prefix), (.postfix, .postfix): sameKind = true
       default: sameKind = false
       }
-    } else { sameKind = false }
+    } else {
+      sameKind = false
+    }
     let operandDoc = printOperand(operand, isBelow(high, operand) || sameKind)
     if case .prefix = skeleton {
-      return .group([docOpenH, doc, operandDoc, docClose])
+      return [.doc(docOpenH), .doc(doc), .doc(operandDoc), .doc(docClose)]
     }
-    return .group([docOpenH, operandDoc, doc, docClose])
+    return [.doc(docOpenH), .doc(operandDoc), .doc(doc), .doc(docClose)]
   case .infix(let assoc, let left, let right):
     let leftSame = { () -> Bool in
       if case .op(let leftName, _, _, _, _) = left, leftName == name, assoc == .left { return true }
@@ -215,21 +227,24 @@ private func printMinimal(_ expression: ObligationMinimal) -> Doc {
     }()
     let rightSame = { () -> Bool in
       if assoc == .right, case .op(_, _, _, _, .infix(let innerAssoc, _, _)) = right,
-        innerAssoc == .right { return true }
+        innerAssoc == .right
+      {
+        return true
+      }
       return false
     }()
-    return .group([
-      docOpenB0, printOperand(left, isBelow(high, left) || leftSame), doc,
-      printOperand(right, isBelow(high, right) || rightSame), docClose,
-    ])
+    return [
+      .doc(docOpenB0), .doc(printOperand(left, isBelow(high, left) || leftSame)), .doc(doc),
+      .doc(printOperand(right, isBelow(high, right) || rightSame)), .doc(docClose),
+    ]
   }
 }
 
-private func createAtom(_ doc: Doc) -> ObligationMinimal { .atm(doc) }
-private func createBig(_ doc: Doc) -> ObligationMinimal { .big(doc) }
+private func createAtom(_ doc: Doc) -> Minimal { .atm(doc) }
+private func createBig(_ doc: Doc) -> Minimal { .big(doc) }
 
 private func isWith(_ expression: Expr) -> Bool {
-  switch expression.kind {
+  switch expression.core {
   case .lambda(_, let body): return isWith(body)
   case .sequent(let sequent): return isWith(sequent.active)
   case .with: return true
@@ -243,77 +258,69 @@ struct PrinterOptions {
   var isTemporal: Bool = false
 }
 
-func formatObligationOptions(
-  isShowingHidden: Bool = false, isShowingAllDefinitions: Bool = false, isTemporal: Bool = false
-) -> PrinterOptions {
-  PrinterOptions(
-    isShowingHidden: isShowingHidden, isShowingAllDefinitions: isShowingAllDefinitions,
-    isTemporal: isTemporal)
-}
-
 private func isElided(_ hyp: Hyp, _ options: PrinterOptions) -> Bool {
   if options.isShowingHidden { return false }
-  switch hyp.kind {
-  case .defn(let definition, let whereDefined, let visibility, _, _):
+  switch hyp.core {
+  case .defn(let hyp):
     if options.isShowingAllDefinitions { return false }
     let isUser: Bool
-    if case .user = whereDefined { isUser = true } else { isUser = false }
-    if visibility == .hidden || !isUser { return true }
-    if case .operator(_, let body, _) = definition.kind { return isWith(body) }
+    if case .user = hyp.whereDefined { isUser = true } else { isUser = false }
+    if hyp.visibility == .hidden || !isUser { return true }
+    if case .operator(_, let body, _) = hyp.definition.core { return isWith(body) }
     return false
-  case .fact(let expression, let visibility, _, _):
-    return visibility == .hidden || isWith(expression)
+  case .fact(let hyp):
+    return hyp.visibility == .hidden || isWith(hyp.expression)
   default: return false
   }
 }
 
 private func printShape(_ shape: Shape) -> Doc {
-  if shape == 0 { return .group([]) }
+  if shape == 0 { return [] }
   return format(
     "@[<hov1>(%a)@]",
-    formatDelimited(Array(repeating: "_", count: shape), { text($0) }))
+    formatDelimited(Array(repeating: "_", count: max(0, shape)), { text($0) }))
 }
 
-private func printParam(_ param: ObligationParam) -> Doc {
+private func printParam(_ param: ProofParam) -> Doc {
   format("%s%a", param.name, printShape(param.shape))
 }
 
-private let obligationLevelNames: [ObligationLevel: String] = [
+private let levelNames: [ProofLevel: String] = [
   .constant: "CONSTANT", .state: "STATE", .action: "ACTION", .temporal: "TEMPORAL",
   .unknown: "UNKNOWN",
 ]
 
-final class ObligationPrinter {
+private final class Printer {
   let context: ObligationContext
   let hyps: [Hyp]
   let options: PrinterOptions
 
   init(_ hyps: [Hyp], _ options: PrinterOptions = PrinterOptions()) {
-    self.context = createContext()
+    self.context = obligationPrinterCreateContext()
     self.hyps = hyps
     self.options = options
   }
 
-  fileprivate func printExpr(_ expression: Expr) -> Doc {
-    printMinimal(formatExpr(expression))
+  fileprivate func printExpr(_ expression: Expr) throws -> Doc {
+    try printMinimal(formatExpr(expression))
   }
 
-  func printLambda(_ params: [ObligationParam], _ body: Expr) -> Doc {
-    withNames(context, params.map(\.name)) { _ in
-      format(
+  func printLambda(_ params: [ProofParam], _ body: Expr) throws -> Doc {
+    try withNames(context, params.map(\.name)) { _ in
+      try format(
         "@[<b2>LAMBDA @[<hv0>%a@] :@ %a@]",
         formatDelimited(params, printParam), printExpr(body))
     }
   }
 
   func formatBounds<Result>(
-    _ bounds: [ObligationBound], _ body: (Doc) -> Result
-  ) -> Result {
-    let domains = bounds.map { bound -> Doc? in
-      if case .domain(let expression) = bound.domain { return printExpr(expression) }
+    _ bounds: [ProofBound], _ body: (Doc) throws -> Result
+  ) throws -> Result {
+    let domains = try bounds.map { bound -> Doc? in
+      if case .domain(let expression) = bound.domain { return try printExpr(expression) }
       return nil
     }
-    return withNames(context, bounds.map(\.name)) { names in
+    return try withNames(context, bounds.map(\.name)) { names in
       var chunks: [(names: [String], index: Int)] = []
       for index in bounds.indices {
         let bound = bounds[index]
@@ -323,19 +330,21 @@ final class ObligationPrinter {
           chunks.append((names: [names[index]], index: index))
         }
       }
-      let boundsDoc = formatDelimited(chunks, { chunk in
-        let namesDoc = formatDelimited(chunk.names, text)
-        switch bounds[chunk.index].domain {
-        case .noDomain: return namesDoc
-        case .ditto: return format("@[<hov0>%a@ \\in ??????@]", namesDoc)
-        case .domain: return format("@[<hov0>%a@ \\in %a@]", namesDoc, domains[chunk.index] ?? .group([]))
-        }
-      })
-      return body(boundsDoc)
+      let boundsDoc = formatDelimited(
+        chunks,
+        { chunk in
+          let namesDoc = formatDelimited(chunk.names, text)
+          switch bounds[chunk.index].domain {
+          case .noDomain: return namesDoc
+          case .ditto: return format("@[<hov0>%a@ \\in ??????@]", namesDoc)
+          case .domain: return format("@[<hov0>%a@ \\in %a@]", namesDoc, domains[chunk.index] ?? [])
+          }
+        })
+      return try body(boundsDoc)
     }
   }
 
-  func printSelector(_ selector: ObligationSelector) -> Doc {
+  func printSelector(_ selector: ProofSelector) throws -> Doc {
     switch selector {
     case .down: return format(":")
     case .left: return format("<<")
@@ -343,55 +352,55 @@ final class ObligationPrinter {
     case .at: return text("@")
     case .number(let value): return text(String(value))
     case .instance(let args):
-      return format("@[<b1>(%a)@]", formatDelimited(args, printExpr))
+      return format("@[<b1>(%a)@]", try formatDelimited(args, printExpr))
     case .label(let label, let args):
       if args.isEmpty { return text(label) }
       return format(
-        "@[<b2>%s@,@[<b1>(%a)@]@]", label, formatDelimited(args, printExpr))
+        "@[<b2>%s@,@[<b1>(%a)@]@]", label, try formatDelimited(args, printExpr))
     }
   }
 
-  func printSelectors(_ selectors: [ObligationSelector]) -> Doc {
-    if selectors.isEmpty { return .group([]) }
-    return .group([format("!"), formatDelimited(selectors, printSelector, separator: format("!"))])
+  func printSelectors(_ selectors: [ProofSelector]) throws -> Doc {
+    if selectors.isEmpty { return [] }
+    return [.doc(format("!")), .doc(try formatDelimited(selectors, printSelector, format("!")))]
   }
 
   func getIndexName(_ index: Int) -> String {
-    if index < 0 { return "#$$\(abs(index))" }
+    if index < 0 { return "#$$\(index.magnitude)" }
     if index == 0 { return "#$0" }
-    if index <= context.stack.count { return getBoundName(context, index) ?? "" }
+    if index <= context.stack.count, let name = getBoundName(context, index) { return name }
     let hypIndex = hyps.count - (index - context.stack.count)
     if hypIndex >= 0 && hypIndex < hyps.count {
       return getHypName(hyps[hypIndex]) ?? "??? FACT ???"
     }
-    return "#$$\(index)"
+    return "#$\(index)"
   }
 
-  fileprivate func formatApply(_ operatorExpression: Expr, _ args: [Expr]) -> ObligationMinimal {
-    if case .lambda(let params, let body) = operatorExpression.kind {
-      return .op(
+  fileprivate func formatApply(_ operatorExpression: Expr, _ args: [Expr]) throws -> Minimal {
+    if case .lambda(let params, let body) = operatorExpression.core {
+      return try .op(
         name: " ", doc: format("@ "), low: 20, high: 20,
         skeleton: .infix(
           .left, createBig(printLambda(params, body)),
           createAtom(format("(%a)", formatDelimited(args, printExpr)))))
     }
-    if case .bang = operatorExpression.kind {
+    if case .bang = operatorExpression.core {
       return args.isEmpty
-        ? formatExpr(operatorExpression)
-        : createAtom(
+        ? try formatExpr(operatorExpression)
+        : try createAtom(
           format(
             "@[<b2>%a@[<b1>(%a)@]@]", printExpr(operatorExpression),
             formatDelimited(args, printExpr)))
     }
-    if case .internal(let builtin) = operatorExpression.kind, args.count == 1 {
-      if builtin == .boxFalse || builtin == .unprimable { return formatExpr(args[0]) }
+    if case .internal(let builtin) = operatorExpression.core, args.count == 1 {
+      if builtin == .boxFalse || builtin == .unprimable { return try formatExpr(args[0]) }
       if builtin == .irregular {
-        return createAtom(
+        return try createAtom(
           format("@[<h>@<1>%s%a@<1>%s@]", "<[", printExpr(args[0]), "]>"))
       }
     }
     let form: ObligationOperator
-    switch operatorExpression.kind {
+    switch operatorExpression.core {
     case .ix(let index):
       form = lookupOperator(getIndexName(index))
     case .opaque(let name):
@@ -401,182 +410,189 @@ final class ObligationPrinter {
     case .internal(let builtin):
       form = getStandardForm(builtin)
     default:
-      obligationFail("Cannot print this operator")
+      throw TlaProofError("Cannot print this operator")
     }
-    func getOperation(_ doc: Doc, _ skeleton: ObligationSkeleton) -> ObligationMinimal {
+    func getOperation(_ doc: Doc, _ skeleton: Skeleton) -> Minimal {
       .op(name: form.name, doc: doc, low: form.low, high: form.high, skeleton: skeleton)
     }
     if args.isEmpty { return createAtom(text(form.name)) }
     if form.fixity == .nonfix {
-      return createAtom(
+      return try createAtom(
         format("@[<b2>%s@[<b1>(%a)@]@]", form.name, formatDelimited(args, printExpr)))
     }
     if form.fixity == .prefix && args.count == 1 {
-      let lastIsLetter = form.name.last?.isLetter ?? false
-      return getOperation(
+      let last = form.name.utf16.last ?? 0
+      let lastIsLetter = (65...90).contains(last) || (97...122).contains(last)
+      return try getOperation(
         lastIsLetter ? format("%s@ ", form.name) : text(form.name),
         .prefix(formatExpr(args[0])))
     }
     if form.fixity == .postfix && args.count == 1 {
-      return getOperation(text(form.name), .postfix(formatExpr(args[0])))
+      return try getOperation(text(form.name), .postfix(formatExpr(args[0])))
     }
     if (form.fixity == .infixLeft || form.fixity == .infixNon || form.fixity == .infixRight)
       && args.count == 2
     {
-      let assoc: ObligationAssoc =
+      let assoc: Assoc =
         form.fixity == .infixLeft ? .left : form.fixity == .infixRight ? .right : .non
       let doc = form.name == ".." ? text(form.name) : format("@ %s ", form.name)
-      return getOperation(
+      return try getOperation(
         doc, .infix(assoc, formatExpr(args[0]), formatExpr(args[1])))
     }
-    obligationFail("Arity mismatch for operator \(form.name)")
+    throw TlaProofError("Arity mismatch for operator \(form.name)")
   }
 
-  fileprivate func formatExpr(_ expression: Expr) -> ObligationMinimal {
-    switch expression.kind {
+  fileprivate func formatExpr(_ expression: Expr) throws -> Minimal {
+    switch expression.core {
     case .ix, .opaque, .internal:
-      return formatApply(expression, [])
+      return try formatApply(expression, [])
     case .lambda(let params, let body):
-      return createBig(printLambda(params, body))
+      return try createBig(printLambda(params, body))
     case .bang(let innerExpr, let selectors):
-      return createAtom(.group([printExpr(innerExpr), printSelectors(selectors)]))
+      return try createAtom([.doc(printExpr(innerExpr)), .doc(printSelectors(selectors))])
     case .apply(let op, let args):
-      return formatApply(op, args)
+      return try formatApply(op, args)
     case .sequent(let sequent):
-      return createBig(printSequent(sequent))
+      return try createBig(printSequent(sequent))
     case .with(let innerExpr, _):
-      return formatExpr(innerExpr)
-    case .ifExpr(let condition, let consequent, let alternative):
-      return createBig(
+      return try formatExpr(innerExpr)
+    case .ifThenElse(let condition, let consequent, let alternative):
+      return try createBig(
         format(
           "@[<hv2>@[<b2>IF@ %a@]@ @[<b2>THEN %a@]@ @[<b2>ELSE %a@]@]",
           printExpr(condition), printExpr(consequent), printExpr(alternative)))
     case .list(let bullet, let items):
       if bullet == .refs && items.isEmpty { return createAtom(format("TRUE")) }
-      if bullet == .refs && items.count == 1 { return formatExpr(items[0]) }
+      if bullet == .refs && items.count == 1 { return try formatExpr(items[0]) }
       let marker = bullet == .or ? "\\/" : "/\\"
-      return createBig(
+      return try createBig(
         format(
           "@[<v0>%a@]",
           formatDelimited(
-            items, { item in format("@[<h>%s %a@]", marker, printExpr(item)) },
-            separator: format("@,"))))
-    case .letExpr(let definitions, let body):
-      let definitionsDoc = formatDelimited(
-        definitions, printDefinition, separator: format("@,"))
-      let bodyDoc = printExpr(body)
+            items, { item in try format("@[<h>%s %a@]", marker, printExpr(item)) },
+            format("@,"))))
+    case .letIn(let definitions, let body):
+      let definitionsDoc = try formatDelimited(
+        definitions, printDefinition, format("@,"))
+      let bodyDoc = try printExpr(body)
       popNames(context, definitions.count)
-      return createBig(
-        .group([
-          format("@[<hv0>LET @[<v0>"), definitionsDoc, format("@]@\nIN  %a@]", bodyDoc),
-        ]))
+      return try createBig(
+        [
+          .doc(format("@[<hv0>LET @[<v0>")), .doc(definitionsDoc),
+          .doc(format("@]@\nIN  %a@]", bodyDoc)),
+        ])
     case .quant(let quantifier, let bounds, let body):
-      return formatBounds(bounds) { boundsDoc in
-        createBig(
+      return try formatBounds(bounds) { boundsDoc in
+        try createBig(
           format(
             "@[<b3>%s @[<b0>%a@] :@ %a@]",
             quantifier == .forall ? "\\A" : "\\E", boundsDoc, printExpr(body)))
       }
     case .tquant(let quantifier, let names, let body):
-      return withNames(context, names) { names in
-        createBig(
+      return try withNames(context, names) { names in
+        try createBig(
           format(
             "@[<b4>%s @[<b0>%a@] : %a@]",
             quantifier == .forall ? "\\AA" : "\\EE", formatDelimited(names, text),
             printExpr(body)))
       }
     case .choose(let name, let domain, let body):
-      let domainDoc = domain.map(printExpr)
-      return withNames(context, [name]) { names in
+      let domainDoc = try domain.map(printExpr)
+      return try withNames(context, [name]) { names in
         if let domainDoc {
-          return createBig(
+          return try createBig(
             format(
               "@[<b2>CHOOSE @[<b2>%s \\in@ %a@] :@ %a@]", names[0], domainDoc,
               printExpr(body)))
         }
-        return createBig(format("@[<b2>CHOOSE %s :@ %a@]", names[0], printExpr(body)))
+        return try createBig(format("@[<b2>CHOOSE %s :@ %a@]", names[0], printExpr(body)))
       }
     case .setSt(let name, let domain, let body):
-      let domainDoc = printExpr(domain)
-      return withNames(context, [name]) { names in
-        createAtom(
+      let domainDoc = try printExpr(domain)
+      return try withNames(context, [name]) { names in
+        try createAtom(
           format(
             "@[<b3>{@[<b2>%s \\in@ %a@] :@ %a}@]", names[0], domainDoc, printExpr(body)))
       }
     case .setOf(let element, let bounds):
-      return formatBounds(bounds) { boundsDoc in
-        createAtom(format("@[<b3>{%a :@ %a}@]", printExpr(element), boundsDoc))
+      return try formatBounds(bounds) { boundsDoc in
+        try createAtom(format("@[<b3>{%a :@ %a}@]", printExpr(element), boundsDoc))
       }
     case .setEnum(let elements):
-      return createAtom(
+      return try createAtom(
         format("@[<h>{@[<b0>%a@]}@]", formatDelimited(elements, printExpr)))
     case .arrow(let domain, let range):
-      return createAtom(
+      return try createAtom(
         format("@[<b3>[%a ->@ %a]@]", printExpr(domain), printExpr(range)))
     case .fcn(let bounds, let body):
-      return formatBounds(bounds) { boundsDoc in
-        createAtom(format("@[<b3>[%a |->@ %a]@]", boundsDoc, printExpr(body)))
+      return try formatBounds(bounds) { boundsDoc in
+        try createAtom(format("@[<b3>[%a |->@ %a]@]", boundsDoc, printExpr(body)))
       }
     case .fcnApp(let function, let args):
-      let target = formatExpr(function)
+      let target = try formatExpr(function)
       let isAtomic: Bool
       if case .atm = target { isAtomic = true } else { isAtomic = false }
-      return createAtom(
+      return try createAtom(
         format(
           "@[<h>%s%a%s@[<b1>[%a]@]@]",
           isAtomic ? "" : "(", printMinimal(target), isAtomic ? "" : ")",
           formatDelimited(args, printExpr)))
     case .product(let factors):
-      if factors.count == 1 { return formatExpr(factors[0]) }
-      if factors.isEmpty { obligationFail("Expr.Fmt.fmt_expr: PRODUCT []") }
-      let rest = Expr(
-        .product(Array(factors.dropFirst())), location: expression.location,
-        isAtomic: expression.isAtomic)
-      return .op(
+      if factors.count == 1 { return try formatExpr(factors[0]) }
+      if factors.isEmpty { throw TlaProofError("Expr.Fmt.fmt_expr: PRODUCT []") }
+      let rest = expression.with(.product(Array(factors.dropFirst())))
+      return try .op(
         name: "\\X", doc: format("@ \\X "), low: 10, high: 13,
         skeleton: .infix(.right, formatExpr(factors[0]), formatExpr(rest)))
     case .tuple(let elements):
-      return createAtom(format("@[<b2><<%a>>@]", formatDelimited(elements, printExpr)))
+      return try createAtom(format("@[<b2><<%a>>@]", formatDelimited(elements, printExpr)))
     case .rect(let fields):
-      return printFields(fields, separator: ":")
+      return try printFields(fields, ":")
     case .record(let fields):
-      return printFields(fields, separator: "|->")
+      return try printFields(fields, "|->")
     case .except(let function, let specs):
-      return createAtom(
+      return try createAtom(
         format(
           "@[<b3>[%a EXCEPT@ @[<v0>%a@]]@]", printExpr(function),
-          formatDelimited(specs, { spec in
-            let trail = spec.trail.map { point -> Doc in
-              switch point {
-              case .dot(let field): return format(".%s", field)
-              case .apply(let expression): return format("[%a]", printExpr(expression))
+          formatDelimited(
+            specs,
+            { spec in
+              let trail = try spec.trail.map { point -> Doc in
+                switch point {
+                case .dot(let field): return format(".%s", field)
+                case .apply(let expression): return try format("[%a]", printExpr(expression))
+                }
               }
-            }
-            return format("!@[<h>%a = %a@]", Doc.group(trail), printExpr(spec.value))
-          })))
+              return try format(
+                "!@[<h>%a = %a@]", trail.map { DocEntry.doc($0) }, printExpr(spec.value))
+            })))
     case .dot(let innerExpr, let field):
-      return .op(
+      return try .op(
         name: ".", doc: format("."), low: 16, high: 16,
         skeleton: .infix(.left, formatExpr(innerExpr), createAtom(text(field))))
     case .sub(let modal, let action, let subscriptExpr):
-      return printSub(expression: expression, modal: modal, action: action, subscript: subscriptExpr, isTsub: false)
+      return try printSub(
+        expression: expression, modal: modal, action: action, subscript: subscriptExpr,
+        isTsub: false)
     case .tsub(let modal, let action, let subscriptExpr):
-      return printSub(expression: expression, modal: modal, action: action, subscript: subscriptExpr, isTsub: true)
+      return try printSub(
+        expression: expression, modal: modal, action: action, subscript: subscriptExpr, isTsub: true
+      )
     case .fair(let fairness, let subscriptExpr, let action):
-      return createBig(
+      return try createBig(
         format(
           "@[<h>%s_%a (%a)@]", fairness == .weak ? "WF" : "SF",
           withParens(printExpr(subscriptExpr)), printExpr(action)))
-    case .caseExpr(let arms, let other):
-      return createBig(
+    case .caseOf(let arms, let other):
+      return try createBig(
         format(
           "@[<v2>CASE %a%a@]",
           formatDelimited(
             arms,
             { arm in
-              format("@[<b2>%a ->@ %a@]", printExpr(arm.condition), printExpr(arm.body))
-            }, separator: format("@,[] ")),
-          other.map { format("@,[] @[<b2>OTHER ->@ %a@]", printExpr($0)) } ?? .group([])))
+              try format("@[<b2>%a ->@ %a@]", printExpr(arm.condition), printExpr(arm.body))
+            }, format("@,[] ")),
+          other.map { try format("@,[] @[<b2>OTHER ->@ %a@]", printExpr($0)) } ?? []))
     case .string(let value):
       return createAtom(format("\"%s\"", value))
     case .num(let integer, let fraction):
@@ -584,39 +600,41 @@ final class ObligationPrinter {
     case .at:
       return createAtom(text("@"))
     case .parens(let innerExpr, let form):
-      return formatParens(innerExpr, form)
+      return try formatParens(innerExpr, form)
     }
   }
 
-  private func printFields(_ fields: [ObligationField], separator: String) -> ObligationMinimal {
-    createAtom(
+  private func printFields(_ fields: [ProofField], _ separator: String) throws -> Minimal {
+    try createAtom(
       format(
         "@[<b1>[%a]@]",
-        formatDelimited(fields, { field in
-          format("@[<h>%s \(separator) %a@]", field.name, printExpr(field.value))
-        })))
+        formatDelimited(
+          fields,
+          { field in
+            try format("@[<h>%s \(separator) %a@]", field.name, printExpr(field.value))
+          })))
   }
 
   private func printSub(
-    expression: Expr, modal: ObligationModal, action: Expr, subscript subscriptExpr: Expr,
+    expression: Expr, modal: Modal, action: Expr, subscript subscriptExpr: Expr,
     isTsub: Bool
-  ) -> ObligationMinimal {
+  ) throws -> Minimal {
     let isBox = modal == .box
     let open: String
     if !isTsub { open = isBox ? "[" : "<<" } else { open = isBox ? "[][" : "<><<" }
-    return createAtom(
+    return try createAtom(
       format(
         "@[<h>%s@[<b2>%a@]%s%a@]", open, printExpr(action), isBox ? "]_" : ">>_",
         printExpr(subscriptExpr)))
   }
 
-  private func formatParens(_ innerExpr: Expr, _ form: ObligationParenForm) -> ObligationMinimal {
-    if case .syntax = form { return formatExpr(innerExpr) }
+  private func formatParens(_ innerExpr: Expr, _ form: ParenForm) throws -> Minimal {
     let label: String
     let names: [String]
     switch form {
     case .nlabel(let name, let list, _):
-      label = name; names = list
+      label = name
+      names = list
     case .xlabel(let name, let indices):
       label = name
       names = indices.map { entry in
@@ -626,9 +644,9 @@ final class ObligationPrinter {
         return "¶\(entry.index)"
       }
     case .syntax:
-      return formatExpr(innerExpr)
+      return try formatExpr(innerExpr)
     }
-    let inner = formatExpr(innerExpr)
+    let inner = try formatExpr(innerExpr)
     if names.isEmpty {
       let pattern: String
       if case .op = inner { pattern = "%s::(%a)" } else { pattern = "%s::%a" }
@@ -644,43 +662,45 @@ final class ObligationPrinter {
     return createAtom(format(pattern, label, namesDoc, printMinimal(inner)))
   }
 
-  func printDefinition(_ definition: Defn) -> Doc {
-    switch definition.kind {
+  func printDefinition(_ definition: Defn) throws -> Doc {
+    switch definition.core {
     case .operator(let name, let body, _):
-      return printDefinitionValue(name, body)
-    case .bpragma(let name, let body, let pragmas):
-      _ = pragmas
-      return printDefinitionValue(name, body)
+      return try printDefinitionValue(name, body)
+    case .bpragma(let name, let body, _):
+      return try printDefinitionValue(name, body)
     case .instance(let name, let instance):
-      return printInstanceDefinition(name, instance)
+      return try printInstanceDefinition(name, instance)
     case .recursive(let name, let shape):
       return format("@[<b2>NEW CONSTANT %s%a@]", pushName(context, name), printShape(shape))
     }
   }
 
-  private func printDefinitionValue(_ name: String, _ body: Expr) -> Doc {
-    if case .lambda(let params, let lambdaBody) = body.kind {
-      let bodyDoc = withNames(context, params.map(\.name)) { _ in printExpr(lambdaBody) }
+  private func printDefinitionValue(_ name: String, _ body: Expr) throws -> Doc {
+    if case .lambda(let params, let lambdaBody) = body.core {
+      let bodyDoc = try withNames(context, params.map(\.name)) { _ in try printExpr(lambdaBody) }
       let printedName = pushName(context, name)
       return format(
         "@[<b2>%s@[<b1>(%a)@] ==@ %a@]", printedName,
         formatDelimited(params, printParam), bodyDoc)
     }
-    let bodyDoc = printExpr(body)
+    let bodyDoc = try printExpr(body)
     return format("@[<b2>%s ==@ %a@]", pushName(context, name), bodyDoc)
   }
 
-  private func printInstanceDefinition(_ name: String, _ instance: InstanceDefinition) -> Doc {
-    let substitutionsDoc = withNames(context, instance.args) { args in
-      let doc = format(
+  private func printInstanceDefinition(_ name: String, _ instance: InstanceDefinition) throws -> Doc
+  {
+    let substitutionsDoc = try withNames(context, instance.args) { args in
+      let doc = try format(
         "@[<b2>INSTANCE %s%a@]", instance.module,
         instance.substitutions.isEmpty
-          ? .group([])
+          ? []
           : format(
             "@ WITH@ %a",
-            formatDelimited(instance.substitutions, { entry in
-              format("@[<b2>%s <- %a@]", entry.name, printExpr(entry.expression))
-            })))
+            formatDelimited(
+              instance.substitutions,
+              { entry in
+                try format("@[<b2>%s <- %a@]", entry.name, printExpr(entry.expression))
+              })))
       return (doc: doc, args: args)
     }
     let printedName = pushName(context, name)
@@ -691,46 +711,49 @@ final class ObligationPrinter {
     return format("@[<b2>%a == %a@]", head, substitutionsDoc.doc)
   }
 
-  func printHyp(_ hyp: Hyp) -> Doc {
-    switch hyp.kind {
-    case .fresh(let name, let shape, let level, let domain, let domainVisibility):
-      let domainDoc = domainVisibility == .visible ? domain.map(printExpr) : nil
-      let printedName = pushName(context, name)
-      return .group([
-        format("NEW %s %s%a", obligationLevelNames[level] ?? "UNKNOWN", printedName, printShape(shape)),
-        domainDoc.map { format(" \\in %a", $0) } ?? .group([]),
-      ])
+  func printHyp(_ hyp: Hyp) throws -> Doc {
+    switch hyp.core {
+    case .fresh(let fresh):
+      let domainDoc = try fresh.domainVisibility == .visible ? fresh.domain.map(printExpr) : nil
+      let printedName = pushName(context, fresh.name)
+      return [
+        .doc(
+          format(
+            "NEW %s %s%a", levelNames[fresh.level] ?? "UNKNOWN", printedName,
+            printShape(fresh.shape))),
+        .doc(domainDoc.map { format(" \\in %a", $0) } ?? []),
+      ]
     case .flex(let name):
       return format("NEW VARIABLE %s", pushName(context, name))
-    case .defn(let definition, let whereDefined, _, _, _):
+    case .defn(let defn):
       let origin: Doc
-      switch whereDefined {
+      switch defn.whereDefined {
       case .builtin: origin = format("(* builtin *)@\n")
       case .proof: origin = format("(* from proof *)@\n")
-      case .user: origin = .group([])
+      case .user: origin = []
       }
-      return .group([
-        options.isShowingAllDefinitions ? origin : .group([]),
-        printDefinition(definition),
-      ])
-    case .fact(let expression, _, let time, _):
-      let doc = format(
-        "@[<h>%a %s@]", printExpr(expression),
-        options.isTemporal && time == .now ? "(* non-[] *)" : "")
+      return [
+        .doc(options.isShowingAllDefinitions ? origin : []),
+        .doc(try printDefinition(defn.definition)),
+      ]
+    case .fact(let fact):
+      let doc = try format(
+        "@[<h>%a %s@]", printExpr(fact.expression),
+        options.isTemporal && fact.time == .now ? "(* non-[] *)" : "")
       _ = pushName(context, "")
       return doc
     }
   }
 
-  func printSequent(_ sequent: Sequent, isTopLevel: Bool = false) -> Doc {
+  func printSequent(_ sequent: Sequent, _ isTopLevel: Bool = false) throws -> Doc {
     let hyps = sequent.context
-    if hyps.isEmpty { return printExpr(sequent.active) }
+    if hyps.isEmpty { return try printExpr(sequent.active) }
     var hypDocs: [Doc] = []
     let showHidden = options.isShowingHidden
     for hyp in hyps {
-      if !showHidden, case .fact(_, let visibility, _, _) = hyp.kind, visibility == .hidden {
+      if !showHidden, case .fact(let fact) = hyp.core, fact.visibility == .hidden {
         if !context.hasUnderscoreDigit {
-          context.stack.append(EMPTY_IDENT)
+          context.stack.append(emptyIdent)
           context.emptyCount += 1
         } else {
           _ = pushName(context, "")
@@ -742,40 +765,53 @@ final class ObligationPrinter {
         continue
       }
       let isHidden: Bool
-      switch hyp.kind {
-      case .defn(_, _, let visibility, _, _), .fact(_, let visibility, _, _):
-        isHidden = visibility == .hidden
+      switch hyp.core {
+      case .defn(let defn): isHidden = defn.visibility == .hidden
+      case .fact(let fact): isHidden = fact.visibility == .hidden
       default:
         isHidden = false
       }
-      hypDocs.append(.group([
-        showHidden && isHidden ? format("(* hidden *)@\n") : .group([]),
-        printHyp(hyp),
-      ]))
+      hypDocs.append([
+        .doc(showHidden && isHidden ? format("(* hidden *)@\n") : []),
+        .doc(try printHyp(hyp)),
+      ])
     }
-    let activeDoc = printExpr(sequent.active)
+    let activeDoc = try printExpr(sequent.active)
     if !isTopLevel { popNames(context, hyps.count) }
     if hypDocs.isEmpty { return activeDoc }
-    return .group([
-      format("@[<v0>ASSUME @[<v0>"),
-      formatDelimited(hypDocs, { $0 }),
-      format("@]@\nPROVE  %a@]", activeDoc),
-    ])
+    return [
+      .doc(format("@[<v0>ASSUME @[<v0>")),
+      .doc(formatDelimited(hypDocs, { $0 })),
+      .doc(format("@]@\nPROVE  %a@]", activeDoc)),
+    ]
   }
 }
 
-func createPrinter(_ hyps: [Hyp], _ options: PrinterOptions = PrinterOptions()) -> ObligationPrinter {
-  ObligationPrinter(hyps, options)
+private func createPrinter(_ hyps: [Hyp], _ options: PrinterOptions = PrinterOptions()) -> Printer {
+  Printer(hyps, options)
 }
 
-func printExpression(_ hyps: [Hyp], _ expression: Expr) -> Doc {
-  createPrinter(hyps).printExpr(expression)
+func printExpression(_ hyps: [Hyp], _ expression: Expr) throws -> Doc {
+  try createPrinter(hyps).printExpr(expression)
 }
 
-func printSequent(_ sequent: Sequent, _ options: PrinterOptions = PrinterOptions()) -> Doc {
-  createPrinter([], options).printSequent(sequent, isTopLevel: true)
+func printSequent(_ sequent: Sequent, _ options: PrinterOptions = PrinterOptions()) throws -> Doc {
+  try createPrinter([], options).printSequent(sequent, true)
 }
 
-func formatObligation(_ sequent: Sequent, _ options: PrinterOptions = PrinterOptions()) -> String {
-  renderDoc(format("@[<b0>%a@]", printSequent(sequent, options))).trimmingCharacters(in: .newlines)
+func formatObligation(_ sequent: Sequent, _ options: PrinterOptions = PrinterOptions()) throws
+  -> String
+{
+  let rendered = renderDoc(try format("@[<b0>%a@]", printSequent(sequent, options)))
+  let units = Array(rendered.utf16)
+  var end = units.count
+  while end > 0 {
+    switch units[end - 1] {
+    case 9...13, 32, 160, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+      end -= 1
+    default:
+      return String(decoding: units[..<end], as: UTF16.self)
+    }
+  }
+  return ""
 }

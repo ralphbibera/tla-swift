@@ -1,20 +1,22 @@
+/// tla-ts src/prover/results.ts
 import Foundation
 
 enum ProofAttempt {
   case decided(
-    method: ProofMethod, verdict: Verdict, ending: ProcessEnding, timeUsedMs: Double, proof: String?,
+    method: Method, verdict: Verdict, ending: ProcessEnding, timeUsedMs: Double, proof: String?,
     note: String?, errorOutput: String)
-  case error(method: ProofMethod)
-  case refused(method: ProofMethod, reason: String)
-  case unencoded(method: ProofMethod, reason: String)
-  case unavailable(method: ProofMethod, warning: String, shipped: String)
-  case skipped(method: ProofMethod, reason: String)
-  case missing(method: ProofMethod, reason: String, hint: String)
-  case cached(method: ProofMethod, isProved: Bool, reason: String?)
-  case stored(method: ProofMethod, isLegacy: Bool, isProved: Bool, reason: String?)
-  case reused(method: ProofMethod, isProved: Bool, reason: String?, shipped: String?)
+  case error(method: Method)
+  case refused(method: Method, reason: String)
+  case unencoded(method: Method, reason: String)
+  // Cooper's method, which tlapm warns it no longer has.
+  case unavailable(method: Method, warning: String, shipped: String)
+  case skipped(method: Method, reason: String)
+  case missing(method: Method, reason: String, hint: String)
+  case cached(method: Method, isProved: Bool, reason: String?)
+  case stored(method: Method, isLegacy: Bool, isProved: Bool, reason: String?)
+  case reused(method: Method, isProved: Bool, reason: String?, shipped: String?)
 
-  var method: ProofMethod {
+  var method: Method {
     switch self {
     case .decided(let method, _, _, _, _, _, _), .error(let method),
       .refused(let method, _), .unencoded(let method, _),
@@ -64,7 +66,14 @@ enum ProofAttempt {
   }
 }
 
-typealias ResultTable = [String: [String: ProofAttempt]]
+typealias ResultTable = OrderedMap<String, OrderedMap<Prover, ProofAttempt>>
+
+struct ObligationResultsOptions {
+  var fingerprint: ProofFingerprint
+  var isFingerprinted: Bool
+  var table: ResultTable
+  var cache: ProofCache?
+}
 
 func isProvedAttempt(_ attempt: ProofAttempt) -> Bool {
   attempt.isProved
@@ -77,16 +86,14 @@ func getFailureReason(_ attempt: ProofAttempt) -> String? {
 final class ObligationResults {
   let fingerprint: ProofFingerprint
   let isFingerprinted: Bool
-  var table: ResultTable
+  let table: ResultTable
   let cache: ProofCache?
 
-  init(
-    fingerprint: ProofFingerprint, isFingerprinted: Bool, table: ResultTable, cache: ProofCache?
-  ) {
-    self.fingerprint = fingerprint
-    self.isFingerprinted = isFingerprinted
-    self.table = table
-    self.cache = cache
+  init(_ options: ObligationResultsOptions) {
+    self.fingerprint = options.fingerprint
+    self.isFingerprinted = options.isFingerprinted
+    self.table = options.table
+    self.cache = options.cache
   }
 
   private func findByKey<Result>(
@@ -97,26 +104,26 @@ final class ObligationResults {
     return find(failureKey)
   }
 
-  private func findCached(_ method: ProofMethod) -> ProofAttempt? {
+  private func findCached(_ method: Method) -> ProofAttempt? {
     let found = findByKey { key in cache?.find(key, method) }
     guard let found else { return nil }
     return .cached(method: method, isProved: found.failure == nil, reason: found.failure)
   }
 
   @discardableResult
-  private func addAttempts(_ key: String) -> [String: ProofAttempt] {
-    if let attempts = table[key] { return attempts }
-    let attempts: [String: ProofAttempt] = [:]
-    table[key] = attempts
+  private func addAttempts(_ key: String) -> OrderedMap<Prover, ProofAttempt> {
+    if let attempts = table.get(key) { return attempts }
+    let attempts = OrderedMap<Prover, ProofAttempt>()
+    table.set(key, attempts)
     return attempts
   }
 
-  func find(_ method: ProofMethod) -> ProofAttempt? {
+  func find(_ method: Method) -> ProofAttempt? {
     if !isFingerprinted {
-      table.removeValue(forKey: fingerprint.key)
-      if let failureKey = fingerprint.failureKey { table.removeValue(forKey: failureKey) }
+      table.delete(fingerprint.key)
+      if let failureKey = fingerprint.failureKey { table.delete(failureKey) }
     }
-    let prior = findByKey { key in table[key]?[method.prover] }
+    let prior = findByKey { key in table.get(key)?.get(method.prover) }
     if case .stored(_, let isLegacy, let isProved, _)? = prior, isLegacy {
       if fingerprint.legacyResults == .none
         || (fingerprint.legacyResults == .failures && isProved)
@@ -128,12 +135,10 @@ final class ObligationResults {
     return findCached(method)
   }
 
-  func add(_ attempt: ProofAttempt, failure: String?) {
+  func add(_ attempt: ProofAttempt, _ failure: String?) {
     guard attempt.isStored else { return }
     let key = attempt.isProved ? fingerprint.key : (fingerprint.failureKey ?? fingerprint.key)
-    var attempts = addAttempts(key)
-    attempts[attempt.method.prover] = attempt
-    table[key] = attempts
+    addAttempts(key).set(attempt.method.prover, attempt)
     if case .decided(let method, _, let ending, _, _, _, _) = attempt, ending != .cutOff {
       cache?.add(key, method, failure)
     }
@@ -144,9 +149,6 @@ final class ObligationResults {
   }
 }
 
-func openObligationResults(
-  fingerprint: ProofFingerprint, isFingerprinted: Bool, table: ResultTable, cache: ProofCache?
-) -> ObligationResults {
-  ObligationResults(
-    fingerprint: fingerprint, isFingerprinted: isFingerprinted, table: table, cache: cache)
+func openObligationResults(_ options: ObligationResultsOptions) -> ObligationResults {
+  ObligationResults(options)
 }
