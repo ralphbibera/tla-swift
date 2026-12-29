@@ -525,7 +525,7 @@ extension StateSearch {
   func forEachActionSuccessor(
     _ next: Expression, _ state: ValueArray,
     _ onUnsatisfied: ((ValueArray, Expression, SpecAction?) throws -> Void)?,
-    _ onSuccessor: (Successor, SpecAction?) throws -> Bool
+    _ onSuccessor: @escaping (Successor, SpecAction?) throws -> Bool
   ) throws -> Int {
     if let coverage {
       var successorCount = 0
@@ -593,7 +593,7 @@ extension StateSearch {
       }
       : nil
     let successorCount = try forEachActionSuccessor(next, state, writeUnsatisfied) {
-      successor, action in
+      [self] successor, action in
       do {
         outcome = try visitSuccessor(index, successor, liveSuccessors, sourceState, action)
       } catch {

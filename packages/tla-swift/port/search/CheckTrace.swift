@@ -285,7 +285,8 @@ final class TraceBuilder {
     self.context = context
     config = context.config
     options = context.options
-    environment = context.environment
+    let environment = context.environment
+    self.environment = environment
     runtime = environment.runtime
     coverage = environment.coverage
     search = context.search

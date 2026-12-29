@@ -338,7 +338,6 @@ private let ranges: [(module: String, names: [String: [Int]])] = [
   ),
 ]
 
-
 func getStandardModule(_ name: String) -> String? {
   ranges.first { $0.names[name] != nil }?.module
 }
