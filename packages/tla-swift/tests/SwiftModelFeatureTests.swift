@@ -11,8 +11,7 @@ final class SwiftModelFeatureTests: XCTestCase {
       """
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Check")
     XCTAssertTrue(try contract.translate().config.contains("INVARIANT sample"))
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(
       transcript.contains("4 states generated, 3 distinct states found"), transcript)
@@ -26,8 +25,7 @@ final class SwiftModelFeatureTests: XCTestCase {
       func sample() -> Int { return items[count] }
       """
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "CheckFail")
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 12, transcript)
     XCTAssertTrue(transcript.contains("Invariant sample is violated."), transcript)
     XCTAssertTrue(transcript.contains("State 3: <increment"), transcript)
@@ -43,8 +41,7 @@ final class SwiftModelFeatureTests: XCTestCase {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "ParamInv")
     let module = try contract.translate().module
     XCTAssertTrue(module.contains("\\A value \\in -3..3 :"), module)
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(
       transcript.contains("4 states generated, 3 distinct states found"), transcript)
@@ -57,8 +54,7 @@ final class SwiftModelFeatureTests: XCTestCase {
       func small(value: Int) -> Bool { return value - count < 1 }
       """
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "ParamInvBad")
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 12, transcript)
     XCTAssertTrue(transcript.contains("Invariant small is violated"), transcript)
   }
@@ -87,11 +83,47 @@ final class SwiftModelFeatureTests: XCTestCase {
     let contract = try SwiftMultiFileCompiler.compile(paths: [model.path, code.path])
     XCTAssertEqual(contract.name, "Model")
     XCTAssertTrue(try contract.translate().config.contains("INVARIANT small"))
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(
       transcript.contains("2 states generated, 2 distinct states found"), transcript)
+  }
+
+  private func runContractCheck(_ contract: Contract) throws -> (Int32, String) {
+    let result = try contract.check()
+    var lines: [String] = []
+    if let failure = result.failure {
+      lines.append(failure.message)
+      if let initial = failure.initialState {
+        lines.append(try formatState(initial))
+      }
+      for (index, step) in failure.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if let violation = result.violation {
+      switch result.status {
+      case .invariantViolation:
+        lines.append("Invariant \(violation.name) is violated.")
+      case .deadlock:
+        lines.append("Error: Deadlock reached.")
+      case .livenessViolation:
+        lines.append("Action property \(violation.name) is violated.")
+      default:
+        lines.append("\(result.status.rawValue): \(violation.name)")
+      }
+      for (index, step) in violation.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if result.status == .success {
+      lines.append("Model checking completed. No error has been found.")
+    }
+    lines.append(
+      "\(result.generatedStates) states generated, \(result.distinctStates) distinct states found, \(result.queuedStates) states left on queue."
+    )
+    let status = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
+    return (status, lines.joined(separator: "\n"))
   }
 
   func testMultiFileReportsStateChangingHelperActions() throws {

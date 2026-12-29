@@ -85,8 +85,7 @@ final class SwiftExampleParityTests: XCTestCase {
       let source = try String(contentsOf: path, encoding: .utf8)
       let moduleName = path.deletingPathExtension().lastPathComponent
       let contract = try SwiftSourceCompiler.compile(source: source, moduleName: moduleName)
-      var transcript = ""
-      let status = try contract.check(reporter: Reporter { transcript += $0 })
+      let (status, transcript) = try runContractCheck(contract)
       if let expected = example.status {
         XCTAssertEqual(status, expected, "\(example.name):\n\(transcript)")
       }
@@ -107,18 +106,52 @@ final class SwiftExampleParityTests: XCTestCase {
       let contract = try SwiftSourceCompiler.compile(source: source, moduleName: moduleName)
       for expanded in [1, 3, 8, 21] where expanded <= example.distinct {
         var calls = 0
-        var options = CheckOptions()
-        options.clock = {
+        let clock = Clock {
           calls += 1
           return calls > expanded ? 100_000 : 0
         }
-        var transcript = ""
-        let status = try contract.check(
-          reporter: Reporter { transcript += $0 }, options: options)
+        let (status, transcript) = try runContractCheck(contract, clock: clock)
         if let expected = example.status {
           XCTAssertEqual(status, expected, "\(example.name) after \(expanded):\n\(transcript)")
         }
       }
     }
+  }
+
+  private func runContractCheck(
+    _ contract: Contract,
+    clock: Clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
+  ) throws -> (Int32, String) {
+    let result = try contract.check(clock: clock)
+    var lines: [String] = []
+    if let failure = result.failure {
+      lines.append(failure.message)
+      for (index, step) in failure.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if let violation = result.violation {
+      switch result.status {
+      case .invariantViolation:
+        lines.append("Invariant \(violation.name) is violated.")
+      case .deadlock:
+        lines.append("Error: Deadlock reached.")
+      case .livenessViolation:
+        lines.append("Action property \(violation.name) is violated.")
+      default:
+        lines.append("\(result.status.rawValue): \(violation.name)")
+      }
+      for (index, step) in violation.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if result.status == .success {
+      lines.append("Model checking completed. No error has been found.")
+    }
+    lines.append(
+      "\(result.generatedStates) states generated, \(result.distinctStates) distinct states found, \(result.queuedStates) states left on queue."
+    )
+    let status = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
+    return (status, lines.joined(separator: "\n"))
   }
 }

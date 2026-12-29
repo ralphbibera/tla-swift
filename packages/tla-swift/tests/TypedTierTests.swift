@@ -3,7 +3,42 @@ import XCTest
 @testable import TLA
 
 final class TypedTierTests: XCTestCase {
-  private func run(_ definitions: String, config: String = "INIT Init\nNEXT Next") -> (Int32, String) {
+  private func runSource(
+    _ source: String, config: String = "INIT Init\nNEXT Next"
+  ) -> (Int32, String) {
+    var printed = ""
+    var options = CheckOptions(source: .text(source), config: .text(config))
+    options.loadModule = { $0 == "M" ? source : nil }
+    options.onPrint = { printed += $0 + "\n" }
+    do {
+      let result = try checkSequentially(options, 0, Clock { 0 })
+      var lines: [String] = []
+      if !printed.isEmpty { lines.append(printed) }
+      if let failure = result.failure {
+        lines.append(failure.message)
+      } else if let violation = result.violation {
+        if result.status == .postconditionViolation {
+          lines.append(violation.message ?? "Postcondition \(violation.name) is false.")
+        } else {
+          lines.append("\(result.status.rawValue): \(violation.name)")
+        }
+      } else if result.status == .success {
+        lines.append("Model checking completed. No error has been found.")
+      }
+      lines.append(
+        "\(result.generatedStates) states generated, \(result.distinctStates) distinct states found, \(result.queuedStates) states left on queue."
+      )
+      lines.append("The depth of the complete state graph search is \(result.depth).")
+      let code = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
+      return (code, lines.joined(separator: "\n"))
+    } catch {
+      return (255, "\(error)\n\(printed)")
+    }
+  }
+
+  private func run(_ definitions: String, config: String = "INIT Init\nNEXT Next") -> (
+    Int32, String
+  ) {
     let source = """
       ---- MODULE M ----
       EXTENDS Integers
@@ -11,13 +46,7 @@ final class TypedTierTests: XCTestCase {
       \(definitions)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let options = CheckOptions()
-    let code = ModelChecker.run(
-      module: "M", config: config, options: options, reporter: reporter
-    ) { $0 == "M" ? source : nil }
-    return (code, output)
+    return runSource(source, config: config)
   }
 
   func testDuplicateAssignmentIsEquality() {
@@ -76,12 +105,7 @@ final class TypedTierTests: XCTestCase {
       Bound == count <= 2
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
     XCTAssertEqual(code, 12)
   }
 
@@ -98,12 +122,7 @@ final class TypedTierTests: XCTestCase {
       Bound == y <= 1
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
     XCTAssertEqual(code, 12)
   }
 
@@ -119,12 +138,8 @@ final class TypedTierTests: XCTestCase {
       Bound == y /= "c"
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCONSTANT M = m1",
-      options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(
+      source, config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCONSTANT M = m1")
     XCTAssertEqual(code, 0)
   }
 
@@ -142,12 +157,7 @@ final class TypedTierTests: XCTestCase {
       Bound == r.a <= 1
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
     XCTAssertEqual(code, 12)
   }
 
@@ -166,12 +176,7 @@ final class TypedTierTests: XCTestCase {
                /\\ f[1] <= 1
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
     XCTAssertEqual(code, 12)
   }
 
@@ -192,12 +197,8 @@ final class TypedTierTests: XCTestCase {
                /\\ n <= 2
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCHECK_DEADLOCK FALSE", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(
+      source, config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCHECK_DEADLOCK FALSE")
     XCTAssertEqual(code, 0)
   }
 
@@ -215,12 +216,7 @@ final class TypedTierTests: XCTestCase {
                /\\ f[1] \\in 0..1
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Bound", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
     XCTAssertEqual(code, 0)
   }
 
@@ -239,25 +235,9 @@ final class TypedTierTests: XCTestCase {
       Spec == Init /\\ [][Next]_vars
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: "SPECIFICATION Spec", options: CheckOptions(),
-      reporter: reporter
-    ) { $0 == "M" ? source : nil }
+    let (code, output) = runSource(source, config: "SPECIFICATION Spec")
     XCTAssertEqual(code, 0)
     XCTAssertTrue(output.contains("16 states generated, 8 distinct states found"), output)
-  }
-
-  private func runSource(
-    _ source: String, config: String = "INIT Init\nNEXT Next"
-  ) -> (Int32, String) {
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = ModelChecker.run(
-      module: "M", config: config, options: CheckOptions(), reporter: reporter
-    ) { $0 == "M" ? source : nil }
-    return (code, output)
   }
 
   func testPrintTInAssumptionIsEvaluatedOnce() {

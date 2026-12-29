@@ -14,11 +14,20 @@ final class SetOperationsTests: XCTestCase {
       \(body)
       ====
       """
-    let result = ModelChecker.run(
-      module: "SetOpsTest", config: "INIT Init\nNEXT Next", options: .init(),
-      reporter: Reporter { output += $0 }
-    ) { $0 == "SetOpsTest" ? source : nil }
-    return (result, output)
+    var printed = ""
+    var options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next"))
+    options.loadModule = { $0 == "SetOpsTest" ? source : nil }
+    options.onPrint = { printed += $0 + "\n" }
+    let clock = Clock { 0 }
+    do {
+      let result = try checkSequentially(options, 0, clock)
+      let code = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
+      let output = [result.failure?.message ?? result.violation?.message ?? "", printed].joined(
+        separator: "\n")
+      return (code, output)
+    } catch {
+      return (255, "\(error)\n\(printed)")
+    }
   }
 
   func testMembershipInNonEnumerableUnionReportsError() {
@@ -41,14 +50,17 @@ final class SetOperationsTests: XCTestCase {
   func testSetFilterVisitsElementsInTLCNormalizedOrder() {
     let result = run("ASSUME {y \\in {3, 1, 2} : PrintT(y)} = {1, 2, 3}")
     XCTAssertEqual(result.code, 0, result.output)
-    let visits = result.output.components(separatedBy: "\n").filter { $0 == "1" || $0 == "2" || $0 == "3" }
+    let visits = result.output.components(separatedBy: "\n").filter {
+      $0 == "1" || $0 == "2" || $0 == "3"
+    }
     XCTAssertEqual(visits, ["1", "2", "3"], result.output)
   }
 
   func testMixedSetSubsetRaisesComparisonError() {
     let result = run("ASSUME {1, \"a\"} \\subseteq {1}")
     XCTAssertNotEqual(result.code, 0)
-    XCTAssertTrue(result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
+    XCTAssertTrue(
+      result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
   }
 
   func testUnionedMixedLiteralRaisesComparisonError() {
@@ -62,13 +74,15 @@ final class SetOperationsTests: XCTestCase {
   func testMixedSetMembershipErrorNormalizesPrintedSet() {
     let result = run("ASSUME {1, \"a\"} \\in Int")
     XCTAssertNotEqual(result.code, 0)
-    XCTAssertTrue(result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
+    XCTAssertTrue(
+      result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
   }
 
   func testMixedSetEqualityErrorNormalizesPrintedSet() {
     let result = run("ASSUME Int = {1, \"a\"}")
     XCTAssertNotEqual(result.code, 0)
-    XCTAssertTrue(result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
+    XCTAssertTrue(
+      result.output.contains("Attempted to compare string \"a\" with non-string"), result.output)
   }
 
   func testUnionReadsTheEnumeratedSideBeforeAnyIsTested() {

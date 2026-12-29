@@ -34,8 +34,7 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertFalse(output.config.contains("INVARIANT ModuleTypes"))
     XCTAssertTrue(output.config.contains("CHECK_DEADLOCK FALSE"))
 
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(transcript.contains("No error has been found."), transcript)
   }
@@ -83,8 +82,7 @@ final class SwiftSourceTests: XCTestCase {
       }
       """
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Race")
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 12, transcript)
     XCTAssertTrue(transcript.contains("Invariant writesReflectValue is violated."), transcript)
   }
@@ -171,7 +169,8 @@ final class SwiftSourceTests: XCTestCase {
       "var x: Int = 0\n/// @noDeadlock\nfunc step() { x = 1 }\n",
       line: 2, column: 5,
       message:
-        "Remove @noDeadlock: export an action that only calls exit(), so the model may stop in any state")
+        "Remove @noDeadlock: export an action that only calls exit(), so the model may stop in any state"
+    )
     assertError(
       "var x: Int = 0\n/// @postcondition\nfunc step() { x = 1 }\n",
       line: 2, column: 5,
@@ -183,7 +182,6 @@ final class SwiftSourceTests: XCTestCase {
       "var x: Int = 0\n/// @fair extra\nfunc step() { x = 1 }\n",
       line: 2, column: 5, message: "doc tag @fair takes no argument")
   }
-
 
   func testPrivateHelpersInlineWithReturnValues() throws {
     let passing = """
@@ -239,8 +237,8 @@ final class SwiftSourceTests: XCTestCase {
       """
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "IgnoredTag")
     XCTAssertFalse(try contract.translate().config.contains("INVARIANT increment"))
-    var transcript = ""
-    XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 0, transcript)
+    let (status, transcript) = try runContractCheck(contract)
+    XCTAssertEqual(status, 0, transcript)
   }
 
   func testLeadsToProperty() throws {
@@ -509,7 +507,8 @@ final class SwiftSourceTests: XCTestCase {
       ====
       """
     try abstractSource.write(
-      to: directory.appendingPathComponent("AbstractCounter.tla"), atomically: true, encoding: .utf8)
+      to: directory.appendingPathComponent("AbstractCounter.tla"), atomically: true, encoding: .utf8
+    )
 
     let passingSource = """
       var count: Int = 0
@@ -524,9 +523,10 @@ final class SwiftSourceTests: XCTestCase {
     let contract = try SwiftSourceCompiler.compile(file: passingFile)
     let moduleText = try contract.translate().module
     XCTAssertTrue(moduleText.contains("RefinementMap1 == [count |-> count]"), moduleText)
-    XCTAssertTrue(moduleText.contains("INSTANCE AbstractCounter WITH count <- RefinementMap1.count"), moduleText)
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    XCTAssertTrue(
+      moduleText.contains("INSTANCE AbstractCounter WITH count <- RefinementMap1.count"), moduleText
+    )
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
 
     let failingSource = """
@@ -540,9 +540,7 @@ final class SwiftSourceTests: XCTestCase {
     let failingFile = directory.appendingPathComponent("ConcreteFails.swift")
     try failingSource.write(to: failingFile, atomically: true, encoding: .utf8)
     let failingContract = try SwiftSourceCompiler.compile(file: failingFile)
-    var failingTranscript = ""
-    let failingStatus = try failingContract.check(
-      reporter: Reporter { failingTranscript += $0 })
+    let (failingStatus, failingTranscript) = try runContractCheck(failingContract)
     XCTAssertEqual(failingStatus, 13, failingTranscript)
   }
 
@@ -553,11 +551,11 @@ final class SwiftSourceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = directory.appendingPathComponent("Counter.tla.swift")
     try """
-      var count: Int = 0
-      func step() { count += 1 }
-      /// @always
-      func small() -> Bool { return count < 2 }
-      """.write(to: file, atomically: true, encoding: .utf8)
+    var count: Int = 0
+    func step() { count += 1 }
+    /// @always
+    func small() -> Bool { return count < 2 }
+    """.write(to: file, atomically: true, encoding: .utf8)
     let contract = try SwiftSourceCompiler.compile(file: file)
     XCTAssertTrue(try contract.translate().module.contains("---- MODULE Counter ----"))
   }
@@ -1098,10 +1096,11 @@ final class SwiftSourceTests: XCTestCase {
 
     let failing = passing.replacingOccurrences(
       of: "if self.count < 2 { self.count += 1 }",
-      with: "if self.count < 3 { self.count += 1 }")
-      .replacingOccurrences(
-        of: "func atMostTwo() -> Bool { return counter.count <= 2 }",
-        with: "func atMostTwo() -> Bool { return counter.count <= 1 }")
+      with: "if self.count < 3 { self.count += 1 }"
+    )
+    .replacingOccurrences(
+      of: "func atMostTwo() -> Bool { return counter.count <= 2 }",
+      with: "func atMostTwo() -> Bool { return counter.count <= 1 }")
     XCTAssertEqual(try check(failing, module: "ProtocolFail").1, 12)
 
     let existential = """
@@ -1173,7 +1172,8 @@ final class SwiftSourceTests: XCTestCase {
       """
     let (_, status, transcript, moduleText) = try check(source, module: "EmptyDict")
     XCTAssertEqual(status, 0, transcript)
-    XCTAssertTrue(moduleText.contains("table = [dictionaryKey \\in {} |-> dictionaryKey]"), moduleText)
+    XCTAssertTrue(
+      moduleText.contains("table = [dictionaryKey \\in {} |-> dictionaryKey]"), moduleText)
   }
 
   func testDictionaryReadMissingKeyIsNull() throws {
@@ -1408,9 +1408,45 @@ final class SwiftSourceTests: XCTestCase {
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     return (contract, status, transcript, moduleText)
+  }
+
+  private func runContractCheck(_ contract: Contract) throws -> (Int32, String) {
+    let result = try contract.check()
+    var lines: [String] = []
+    if let failure = result.failure {
+      lines.append(failure.message)
+      if let initial = failure.initialState {
+        lines.append(try formatState(initial))
+      }
+      for (index, step) in failure.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if let violation = result.violation {
+      switch result.status {
+      case .invariantViolation:
+        lines.append("Invariant \(violation.name) is violated.")
+      case .deadlock:
+        lines.append("Error: Deadlock reached.")
+      case .livenessViolation:
+        lines.append("Action property \(violation.name) is violated.")
+      default:
+        lines.append("\(result.status.rawValue): \(violation.name)")
+      }
+      for (index, step) in violation.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if result.status == .success {
+      lines.append("Model checking completed. No error has been found.")
+    }
+    lines.append(
+      "\(result.generatedStates) states generated, \(result.distinctStates) distinct states found, \(result.queuedStates) states left on queue."
+    )
+    let status = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
+    return (status, lines.joined(separator: "\n"))
   }
 
   func testEventuallyPropertyAndFairness() throws {
@@ -1427,7 +1463,8 @@ final class SwiftSourceTests: XCTestCase {
     let (contract, status, transcript, moduleText) = try check(passing, module: "Eventually")
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(moduleText.contains("reachesThree == <>((count = 3))"), moduleText)
-    XCTAssertTrue(moduleText.contains("Spec == Init /\\ [][Next]_vars /\\ WF_vars(increment)"), moduleText)
+    XCTAssertTrue(
+      moduleText.contains("Spec == Init /\\ [][Next]_vars /\\ WF_vars(increment)"), moduleText)
     let config = try contract.translate().config
     XCTAssertTrue(config.contains("SPECIFICATION Spec"), config)
     XCTAssertTrue(config.contains("PROPERTY reachesThree"), config)
@@ -1759,8 +1796,6 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertTrue(arrayModule.contains("Len(swiftLoopState_items)"), arrayModule)
   }
 
-
-
   func testStrideReversedAndIndicesLoops() throws {
     let strideSource = """
       var total: Int = 0
@@ -1788,7 +1823,7 @@ final class SwiftSourceTests: XCTestCase {
       """
     let (_, reversedStatus, reversedTranscript, reversedModule) = try check(
       reversedSource, module: "ReversedLoop")
-        XCTAssertEqual(reversedStatus, 0, reversedTranscript)
+    XCTAssertEqual(reversedStatus, 0, reversedTranscript)
     XCTAssertTrue(reversedModule.contains("swiftLoopIndex < 1"), reversedModule)
 
     let indicesSource = """
@@ -1927,10 +1962,15 @@ final class SwiftSourceTests: XCTestCase {
     let (contract, status, transcript, _) = try check(source, module: "BoundNotes")
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(transcript.contains("No error has been found."), transcript)
-    XCTAssertTrue(contract.notes.contains("TLA-swift calls step with numbers in -3..3"), contract.notes.description)
-    XCTAssertTrue(contract.notes.contains("TLA-swift checked for x numbers in -3..3"), contract.notes.description)
     XCTAssertTrue(
-      contract.notes.contains("TLA-swift checked for xs numbers in -3..3 and arrays up to length 3"),
+      contract.notes.contains("TLA-swift calls step with numbers in -3..3"),
+      contract.notes.description)
+    XCTAssertTrue(
+      contract.notes.contains("TLA-swift checked for x numbers in -3..3"),
+      contract.notes.description)
+    XCTAssertTrue(
+      contract.notes.contains(
+        "TLA-swift checked for xs numbers in -3..3 and arrays up to length 3"),
       contract.notes.description)
   }
 
@@ -1971,7 +2011,8 @@ final class SwiftSourceTests: XCTestCase {
     XCTAssertEqual(wideContract.skippedFunctions.map(\.name), ["check"])
     XCTAssertEqual(
       wideContract.skippedFunctions[0].reason,
-      "its parameter 'wide' takes values TLA-swift can't list: Wide isn't finite: it has 1,048,576 values with numbers as 0..1, more than the 1,000,000 TLA-swift lists")
+      "its parameter 'wide' takes values TLA-swift can't list: Wide isn't finite: it has 1,048,576 values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
+    )
   }
 
   func testTruncatingDivisionAndOverflow() throws {
@@ -2015,11 +2056,11 @@ final class SwiftSourceTests: XCTestCase {
       }
       """
     var contract = try SwiftSourceCompiler.compile(source: source, moduleName: "DeadlockOption")
-    var transcript = ""
-    XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 0, transcript)
+    let (initialStatus, initialTranscript) = try runContractCheck(contract)
+    XCTAssertEqual(initialStatus, 0, initialTranscript)
     contract.checksDeadlock = true
-    transcript = ""
-    XCTAssertEqual(try contract.check(reporter: Reporter { transcript += $0 }), 11, transcript)
+    let (deadlockStatus, deadlockTranscript) = try runContractCheck(contract)
+    XCTAssertEqual(deadlockStatus, 11, deadlockTranscript)
   }
 
   func testStateIsNotLimitedToInitialDomainList() throws {
@@ -2427,7 +2468,9 @@ final class SwiftSourceTests: XCTestCase {
       """
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "Noisy")
     let output = try contract.translate()
-    XCTAssertTrue(contract.notes.contains("TLA-swift ignores print and logging calls"), contract.notes.description)
+    XCTAssertTrue(
+      contract.notes.contains("TLA-swift ignores print and logging calls"),
+      contract.notes.description)
     XCTAssertTrue(
       output.module.contains("name \\in {\"\", \"a\", \"b\"}"), output.module)
     XCTAssertTrue(output.module.contains("box' = [box EXCEPT !.count"), output.module)
@@ -2701,7 +2744,8 @@ final class SwiftSourceTests: XCTestCase {
   }
 
   func testTaggedStateChangingBoolIsNeverAnAction() {
-    let message = "function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state"
+    let message =
+      "function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state"
     let tagged = [
       "/// @always", "/// @eventually", "/// @alwaysEventually", "/// @eventuallyAlways",
       "/// @constraint", "/// @actionConstraint", "/// @view", "/// @refines ./Abstract.tla",
@@ -2728,7 +2772,9 @@ final class SwiftSourceTests: XCTestCase {
       """
     assertError(
       source, line: 4, column: 6,
-      message: "function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state")
+      message:
+        "function 'small' returns Bool and changes state; use a Void action or an invariant that changes no state"
+    )
   }
 
   func testUntaggedStateChangingBoolRemainsAnAction() throws {
@@ -3502,7 +3548,8 @@ final class SwiftSourceTests: XCTestCase {
       """
     let (_, status, transcript, _) = try check(source, module: "CollectionLoop")
     XCTAssertEqual(status, 0, transcript)
-    let wrongBound = source.replacingOccurrences(of: "return total <= 50", with: "return total <= 49")
+    let wrongBound = source.replacingOccurrences(
+      of: "return total <= 50", with: "return total <= 49")
     let (_, wrongStatus, wrongTranscript, _) = try check(wrongBound, module: "CollectionLoopBad")
     XCTAssertEqual(wrongStatus, 12, wrongTranscript)
   }
@@ -3530,8 +3577,14 @@ final class SwiftSourceTests: XCTestCase {
 
   func testAsyncUnsupportedConcurrencyFormsExplainRefusal() throws {
     let cases: [(String, String)] = [
-      ("func go() async { await withTaskGroup(of: Void.self) { group in } }", "withTaskGroup is not supported"),
-      ("func one() async {}\nfunc go() async { for await x in one() {} }", "for await is not supported"),
+      (
+        "func go() async { await withTaskGroup(of: Void.self) { group in } }",
+        "withTaskGroup is not supported"
+      ),
+      (
+        "func one() async {}\nfunc go() async { for await x in one() {} }",
+        "for await is not supported"
+      ),
       ("func go() async { Task { } }", "Task closures support one awaited call"),
     ]
     for (source, expected) in cases {

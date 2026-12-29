@@ -48,7 +48,9 @@ final class SwiftProofModuleTests: XCTestCase {
     try FileManager.default.removeItem(at: directory)
   }
 
-  private func run(_ arguments: [String]) -> (status: Int, stdout: String, stderr: String) {
+  private func run(_ arguments: [String]) async throws -> (
+    status: Int, stdout: String, stderr: String
+  ) {
     let previous = FileManager.default.currentDirectoryPath
     FileManager.default.changeCurrentDirectoryPath(directory.path)
     defer { FileManager.default.changeCurrentDirectoryPath(previous) }
@@ -58,7 +60,7 @@ final class SwiftProofModuleTests: XCTestCase {
     let errFD = dup(STDERR_FILENO)
     dup2(outPipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
     dup2(errPipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
-    let status = runTlapm(arguments)
+    let status = try await runTlapm(arguments)
     fflush(stdout)
     fflush(stderr)
     dup2(outFD, STDOUT_FILENO)
@@ -118,23 +120,23 @@ final class SwiftProofModuleTests: XCTestCase {
   }
 
   private func requireTLAPMSolvers() throws {
-    try requireSolver(.z3)
-    try requireSolver(.ls4)
-    try requireSolver(.zenon)
+    try requireSolver("z3")
+    try requireSolver("ls4")
+    try requireSolver("zenon")
   }
 
-  func testDepositProvesWithEngine() throws {
+  func testDepositProvesWithEngine() async throws {
     try requireTLAPMSolvers()
     let swift = directory.appendingPathComponent("deposit.swift")
     try depositSource.write(to: swift, atomically: true, encoding: .utf8)
-    let result = run([
+    let result = try await run([
       "--strict", "--toolbox", "0", "0", "--threads", "1", "--cache-dir", ".cache", "deposit.swift",
     ])
     XCTAssertEqual(result.status, 0, result.stderr)
     XCTAssertTrue(result.stderr.contains("[INFO]: All 16 obligations proved."), result.stderr)
   }
 
-  func testWithdrawWithoutGuardFails() throws {
+  func testWithdrawWithoutGuardFails() async throws {
     try requireTLAPMSolvers()
     let source = """
       var balance = 0
@@ -147,24 +149,25 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let swift = directory.appendingPathComponent("withdraw.swift")
     try source.write(to: swift, atomically: true, encoding: .utf8)
-    let result = run(["--threads", "1", "--cache-dir", ".cache", "withdraw.swift"])
+    let result = try await run(["--threads", "1", "--cache-dir", ".cache", "withdraw.swift"])
     XCTAssertEqual(result.status, 3, result.stderr)
     XCTAssertTrue(result.stderr.contains("[ERROR]: 1/16 obligations failed."), result.stderr)
   }
 
-  func testBrokenProofReportsSwiftSource() throws {
+  func testBrokenProofReportsSwiftSource() async throws {
     try requireTLAPMSolvers()
     let swift = directory.appendingPathComponent("broken.swift")
     try brokenSource.write(to: swift, atomically: true, encoding: .utf8)
-    let result = run(["--threads", "1", "--cache-dir", ".cache", "broken.swift"])
+    let result = try await run(["--threads", "1", "--cache-dir", ".cache", "broken.swift"])
     XCTAssertEqual(result.status, 3, result.stderr)
     XCTAssertTrue(
       result.stderr.contains(
-        "broken.swift:3: action 'deposit' can break invariant 'isSolvent' (declared at broken.swift:7)"),
+        "broken.swift:3: action 'deposit' can break invariant 'isSolvent' (declared at broken.swift:7)"
+      ),
       result.stderr)
   }
 
-  func testInitialInvariantFailureReportsSwiftSource() throws {
+  func testInitialInvariantFailureReportsSwiftSource() async throws {
     try requireTLAPMSolvers()
     let source = """
       var flag: Bool = false
@@ -177,17 +180,17 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let swift = directory.appendingPathComponent("initial.swift")
     try source.write(to: swift, atomically: true, encoding: .utf8)
-    let result = run(["--threads", "1", "--cache-dir", ".cache", "initial.swift"])
+    let result = try await run(["--threads", "1", "--cache-dir", ".cache", "initial.swift"])
     XCTAssertEqual(result.status, 3, result.stderr)
     XCTAssertTrue(
       result.stderr.contains(
         "initial.swift:7: invariant 'isOn' can fail in the initial state"), result.stderr)
   }
 
-  func testDepositObligations() throws {
+  func testDepositObligations() async throws {
     let swift = directory.appendingPathComponent("deposit.swift")
     try depositSource.write(to: swift, atomically: true, encoding: .utf8)
-    let result = run(["-N", "--toolbox", "1", "9999", "--printallobs", "deposit.swift"])
+    let result = try await run(["-N", "--toolbox", "1", "9999", "--printallobs", "deposit.swift"])
     XCTAssertEqual(result.status, 0, result.stderr)
     XCTAssertEqual(
       result.stderr.components(separatedBy: "@!!id:").count - 1, 16, result.stderr)
@@ -196,14 +199,14 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(result.stderr.contains("@!!count:16"), result.stderr)
   }
 
-  func testBrokenDepositDropsGuard() throws {
+  func testBrokenDepositDropsGuard() async throws {
     let module = try SwiftProofModule.module(source: brokenSource, moduleName: "broken")
     XCTAssertTrue(module.contains("deposit(amount) == balance' = (balance + amount)"), module)
     XCTAssertTrue(
       module.contains("<2>1. ASSUME NEW amount \\in Int, deposit(amount) PROVE Inv'"), module)
     let swift = directory.appendingPathComponent("broken.swift")
     try brokenSource.write(to: swift, atomically: true, encoding: .utf8)
-    let result = run(["-N", "--toolbox", "1", "9999", "--printallobs", "broken.swift"])
+    let result = try await run(["-N", "--toolbox", "1", "9999", "--printallobs", "broken.swift"])
     XCTAssertEqual(result.status, 0, result.stderr)
     XCTAssertTrue(result.stderr.contains("PROVE  <2>1"), result.stderr)
     XCTAssertTrue(result.stderr.contains("NEW CONSTANT amount \\in Int"), result.stderr)
@@ -218,8 +221,10 @@ final class SwiftProofModuleTests: XCTestCase {
       startedSource + "\n\nfunc isStarted() -> Bool { return x >= 0 }\n"
     let proved = try SwiftProofModule.module(source: withStarted, moduleName: "started")
     XCTAssertTrue(proved.contains("isStarted == (x >= 0)"), proved)
-    XCTAssertTrue(proved.contains("Inv == /\\ TypeOK\n       /\\ isPositive\n       /\\ isStarted"), proved)
-    XCTAssertTrue(proved.contains("THEOREM Spec => []isPositive BY Invariance, PTL DEF Inv"), proved)
+    XCTAssertTrue(
+      proved.contains("Inv == /\\ TypeOK\n       /\\ isPositive\n       /\\ isStarted"), proved)
+    XCTAssertTrue(
+      proved.contains("THEOREM Spec => []isPositive BY Invariance, PTL DEF Inv"), proved)
     XCTAssertTrue(proved.contains("THEOREM Spec => []isStarted BY Invariance, PTL DEF Inv"), proved)
   }
 
@@ -234,7 +239,8 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("ready = FALSE"), module)
     XCTAssertTrue(module.contains("Init == /\\ count \\in Int\n        /\\ ready = FALSE"), module)
     XCTAssertTrue(module.contains("Next == UNCHANGED vars"), module)
-    XCTAssertTrue(module.contains("TypeOK == /\\ count \\in Int\n          /\\ ready \\in BOOLEAN"), module)
+    XCTAssertTrue(
+      module.contains("TypeOK == /\\ count \\in Int\n          /\\ ready \\in BOOLEAN"), module)
   }
 
   func testValueReturningActionIsProved() throws {
@@ -251,9 +257,10 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("Next == bump"), module)
   }
 
-  func testNoStateMessage() throws {
+  func testNoStateMessage() async throws {
     let swift = directory.appendingPathComponent("NoState.swift")
-    try "func isReady() -> Bool { return true }\n".write(to: swift, atomically: true, encoding: .utf8)
+    try "func isReady() -> Bool { return true }\n".write(
+      to: swift, atomically: true, encoding: .utf8)
     XCTAssertThrowsError(try SwiftProofModule.module(file: swift)) { error in
       XCTAssertEqual(
         error as? SwiftSourceError,
@@ -261,11 +268,12 @@ final class SwiftProofModuleTests: XCTestCase {
           "tla-swift finds no state to prove: declare the state with a top-level var", line: 1,
           column: 1))
     }
-    let result = run(["-N", "--toolbox", "1", "9999", "NoState.swift"])
+    let result = try await run(["-N", "--toolbox", "1", "9999", "NoState.swift"])
     XCTAssertEqual(result.status, 1)
     XCTAssertTrue(
       result.stderr.contains(
-        "NoState.swift:1:1: tla-swift finds no state to prove: declare the state with a top-level var"),
+        "NoState.swift:1:1: tla-swift finds no state to prove: declare the state with a top-level var"
+      ),
       result.stderr)
   }
 
@@ -283,10 +291,10 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(module.contains("TypeOK == account \\in [balance: Int]"), module)
   }
 
-  func testUnknownTypeMessage() throws {
+  func testUnknownTypeMessage() async throws {
     let swift = directory.appendingPathComponent("bad.swift")
     try "var thing: Widget = 0\n".write(to: swift, atomically: true, encoding: .utf8)
-    let result = run(["-N", "--toolbox", "1", "9999", "bad.swift"])
+    let result = try await run(["-N", "--toolbox", "1", "9999", "bad.swift"])
     XCTAssertEqual(result.status, 1)
     XCTAssertTrue(result.stderr.contains("bad.swift:1:5:"), result.stderr)
   }
@@ -299,10 +307,14 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(output.module.contains("deposit(amount) =="), output.module)
     let module = try SwiftProofModule.module(file: file)
     XCTAssertTrue(module.hasPrefix("---- MODULE deposit ----"), module)
-    let loader = ModuleLoader { name in
-      name == "deposit" ? module : (StandardModules.read(name) ?? TLAPM_LIBRARY[name])
+    let loader: ModuleLoader = { name in
+      name == "deposit" ? module : (getStandardModule(name) ?? tlapmLibrary[name])
     }
-    XCTAssertNoThrow(try loader.load("deposit"))
+    XCTAssertNoThrow(
+      try createEnvironment(
+        try parseConfig("", .master),
+        EnvironmentOptions(
+          source: .text(module), loadModule: loader, print: { _ in }, files: FileSystem())))
   }
 
   func testIntOverflowNote() throws {
@@ -419,7 +431,8 @@ final class SwiftProofModuleTests: XCTestCase {
       module)
     XCTAssertTrue(
       module.contains(
-        "bump(key) == counts' = ([TlaSwiftDictKey \\in DOMAIN counts \\cup {key} |-> IF TlaSwiftDictKey = key THEN 1 ELSE counts[TlaSwiftDictKey]])"),
+        "bump(key) == counts' = ([TlaSwiftDictKey \\in DOMAIN counts \\cup {key} |-> IF TlaSwiftDictKey = key THEN 1 ELSE counts[TlaSwiftDictKey]])"
+      ),
       module)
     XCTAssertTrue(
       module.contains(
@@ -459,7 +472,8 @@ final class SwiftProofModuleTests: XCTestCase {
     let module = try SwiftProofModule.module(source: source, moduleName: "counter")
     XCTAssertFalse(module.contains("next =="), module)
     XCTAssertTrue(module.contains("increment == (count < 3) /\\ count' = (count + 1)"), module)
-    XCTAssertTrue(module.contains("THEOREM Spec => []atMostThree BY Invariance, PTL DEF Inv"), module)
+    XCTAssertTrue(
+      module.contains("THEOREM Spec => []atMostThree BY Invariance, PTL DEF Inv"), module)
   }
 
   func testThrowPreservesState() throws {
@@ -562,7 +576,7 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(badModule.contains("isNil == (name = Null)"), badModule)
   }
 
-  func testOptionalStringNilCollisionProvesWithEngine() throws {
+  func testOptionalStringNilCollisionProvesWithEngine() async throws {
     try requireTLAPMSolvers()
     let good = """
       var name: String? = "Nil"
@@ -575,12 +589,13 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let goodFile = directory.appendingPathComponent("namegood.swift")
     try good.write(to: goodFile, atomically: true, encoding: .utf8)
-    let goodResult = run([
+    let goodResult = try await run([
       "--strict", "--toolbox", "0", "0", "--threads", "1", "--cache-dir", ".cache",
       "namegood.swift",
     ])
     XCTAssertEqual(goodResult.status, 0, goodResult.stderr)
-    XCTAssertTrue(goodResult.stderr.contains("[INFO]: All 22 obligations proved."), goodResult.stderr)
+    XCTAssertTrue(
+      goodResult.stderr.contains("[INFO]: All 22 obligations proved."), goodResult.stderr)
 
     let bad = """
       var name: String? = "Nil"
@@ -593,7 +608,7 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let badFile = directory.appendingPathComponent("namebad.swift")
     try bad.write(to: badFile, atomically: true, encoding: .utf8)
-    let badResult = run(["--threads", "1", "--cache-dir", ".cache", "namebad.swift"])
+    let badResult = try await run(["--threads", "1", "--cache-dir", ".cache", "namebad.swift"])
     XCTAssertEqual(badResult.status, 3, badResult.stderr)
     XCTAssertTrue(badResult.stderr.contains("[ERROR]: 2/22 obligations failed."), badResult.stderr)
   }
@@ -618,11 +633,12 @@ final class SwiftProofModuleTests: XCTestCase {
     let module = try SwiftProofModule.module(source: source, moduleName: "phase")
     XCTAssertTrue(
       module.contains(
-        "TypeOK == /\\ phase \\in ([tag: {\"idle\"}] \\cup [tag: {\"retrying\"}, attempts: Int] \\cup [tag: {\"done\"}])"),
+        "TypeOK == /\\ phase \\in ([tag: {\"idle\"}] \\cup [tag: {\"retrying\"}, attempts: Int] \\cup [tag: {\"done\"}])"
+      ),
       module)
   }
 
-  func testFeatureProofsWithEngine() throws {
+  func testFeatureProofsWithEngine() async throws {
     try requireTLAPMSolvers()
     let associated = """
       enum Phase {
@@ -689,7 +705,7 @@ final class SwiftProofModuleTests: XCTestCase {
     ] {
       let file = directory.appendingPathComponent("\(name).swift")
       try source.write(to: file, atomically: true, encoding: .utf8)
-      let result = run([
+      let result = try await run([
         "--strict", "--toolbox", "0", "0", "--threads", "1", "--cache-dir", ".cache",
         "\(name).swift",
       ])
@@ -748,7 +764,8 @@ final class SwiftProofModuleTests: XCTestCase {
     let module = try SwiftProofModule.module(source: source, moduleName: "count")
     XCTAssertTrue(
       module.contains(
-        "increment == count' = (IF ((IF (~(count < 10)) THEN 3 ELSE 0) = 0) THEN (count + 1) ELSE (IF (~(count < 10)) THEN count ELSE 0))"),
+        "increment == count' = (IF ((IF (~(count < 10)) THEN 3 ELSE 0) = 0) THEN (count + 1) ELSE (IF (~(count < 10)) THEN count ELSE 0))"
+      ),
       module)
   }
 
@@ -792,7 +809,8 @@ final class SwiftProofModuleTests: XCTestCase {
     let containsModule = try SwiftProofModule.module(source: containsSource, moduleName: "contains")
     XCTAssertTrue(
       containsModule.contains(
-        "search == found' = ((FALSE) \\/ (\\E swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : (swiftLoopElement = 5))) /\\ UNCHANGED items"),
+        "search == found' = ((FALSE) \\/ (\\E swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : (swiftLoopElement = 5))) /\\ UNCHANGED items"
+      ),
       containsModule)
     let allSource = """
       var ok = true
@@ -812,7 +830,8 @@ final class SwiftProofModuleTests: XCTestCase {
     let allModule = try SwiftProofModule.module(source: allSource, moduleName: "all")
     XCTAssertTrue(
       allModule.contains(
-        "check == ok' = ((TRUE) /\\ (\\A swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : ~((swiftLoopElement < 0)))) /\\ UNCHANGED items"),
+        "check == ok' = ((TRUE) /\\ (\\A swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : ~((swiftLoopElement < 0)))) /\\ UNCHANGED items"
+      ),
       allModule)
   }
 
@@ -842,7 +861,9 @@ final class SwiftProofModuleTests: XCTestCase {
     XCTAssertTrue(
       module.contains("total' = (0 + (2) * (Len(items)))"), module)
     XCTAssertTrue(
-      module.contains("tags' = (tags \\cup { swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : (swiftLoopElement > 0) })"),
+      module.contains(
+        "tags' = (tags \\cup { swiftLoopElement \\in { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) } : (swiftLoopElement > 0) })"
+      ),
       module)
     XCTAssertTrue(module.contains("out' = (out \\o (items))"), module)
 
@@ -863,7 +884,9 @@ final class SwiftProofModuleTests: XCTestCase {
     let rangeModule = try SwiftProofModule.module(source: range, moduleName: "fill")
     XCTAssertTrue(rangeModule.contains("(IF (limit) > (0) THEN (limit) - (0) ELSE 0)"), rangeModule)
     XCTAssertTrue(
-      rangeModule.contains("[swiftLoopIndex \\in 1..(IF (limit) > (0) THEN (limit) - (0) ELSE 0) |-> (0) + (swiftLoopIndex - 1)]"),
+      rangeModule.contains(
+        "[swiftLoopIndex \\in 1..(IF (limit) > (0) THEN (limit) - (0) ELSE 0) |-> (0) + (swiftLoopIndex - 1)]"
+      ),
       rangeModule)
   }
 
@@ -882,7 +905,8 @@ final class SwiftProofModuleTests: XCTestCase {
       """
     let module = try SwiftProofModule.module(source: source, moduleName: "remove")
     XCTAssertTrue(
-      module.contains("tags' = (tags \\ { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) })"),
+      module.contains(
+        "tags' = (tags \\ { (items)[swiftLoopIndex] : swiftLoopIndex \\in DOMAIN (items) })"),
       module)
   }
 
@@ -905,7 +929,8 @@ final class SwiftProofModuleTests: XCTestCase {
       guard let sourceError = error as? SwiftSourceError else {
         return XCTFail("expected SwiftSourceError, got \(error)")
       }
-      XCTAssertTrue(sourceError.message.contains("tla-swift can't prove this loop"), sourceError.message)
+      XCTAssertTrue(
+        sourceError.message.contains("tla-swift can't prove this loop"), sourceError.message)
       XCTAssertGreaterThan(sourceError.line, 1)
     }
   }

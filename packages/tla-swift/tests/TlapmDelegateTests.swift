@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class TlapmDelegateTests: XCTestCase {
@@ -8,11 +9,11 @@ final class TlapmDelegateTests: XCTestCase {
     defer { if let oldPath { setenv("PATH", oldPath, 1) } }
     await XCTAssertThrowsErrorAsync(
       try await proveWithTlapm(
-        TlapmRequest(obligations: [], modules: [:], rootName: "M"))
+        TlapmRequest(obligations: [], modules: OrderedMap(), rootName: "M"))
     ) { error in
       XCTAssertTrue(error is TlaMissingBackendError)
       XCTAssertTrue("\(error)".contains("tlapm is not installed"))
-      XCTAssertTrue("\(error)".contains(TLAPS_WEBSITE))
+      XCTAssertTrue("\(error)".contains(tlapsWebsite))
     }
   }
 }

@@ -1,88 +1,111 @@
 import XCTest
+
 @testable import TLA
 
 final class SubexpressionsTests: XCTestCase {
   func testTrailingOperandSelectorSplitsQualifiedName() {
-    let location = Location(
-      module: "Sub", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 10)
-    let parts = [
-      NamePart(name: "L", arguments: [], location: location),
-      NamePart(name: "G", arguments: [], location: location),
-      NamePart(name: "1", arguments: [], location: location),
-    ]
-    let selection = Subexpressions.trailingOperand(parts)
-    XCTAssertEqual(selection?.base.map(\.name), ["L", "G"])
-    XCTAssertEqual(selection?.index, 1)
+    let selectors = getNameSelectors("L!G!1", [], nil)
+    XCTAssertEqual(selectors.count, 3)
+    XCTAssertEqual(selectors[0].kind, .name)
+    XCTAssertEqual(selectors[0].name, "L")
+    XCTAssertEqual(selectors[1].kind, .name)
+    XCTAssertEqual(selectors[1].name, "G")
+    XCTAssertEqual(selectors[2].kind, .operand)
+    if case .number(let number)? = selectors[2].operand {
+      XCTAssertEqual(number, 1)
+    } else {
+      XCTFail("Expected operand number 1")
+    }
   }
 
   func testOperandSelectionPreservesSubstitutionWrapper() {
-    let location = Location(
-      module: "Sub", beginLine: 2, beginColumn: 1, endLine: 2, endColumn: 5)
-    let first = Expression(.numeral, [], at: location)
-    let second = Expression(.numeral, [], at: location)
-    let body = Expression(.apply, [first, second], at: location)
-    let wrapper = Expression(.substitution, [body], at: location)
-    let selected = Subexpressions.operand(of: wrapper, index: 1)
-    XCTAssertEqual(selected?.operation, .substitution)
-    XCTAssertTrue(selected?.arguments.first === first)
+    let location = Point(line: 2, column: 1)
+    let first = Expression(kind: .number, location: location)
+    let second = Expression(kind: .number, location: location)
+    let body = Expression(kind: .apply, location: location)
+    body.args = [first, second]
+    let frame = Expression(kind: .letIn, location: location)
+    let wrapped = withSubstitutionFrames(body, [frame])
+    let operands = getOperands(wrapped)
+    XCTAssertTrue(operands?.first === first)
+    XCTAssertTrue(substitutionFrames.get(wrapped)?.first === frame)
   }
 }
 
 final class SubexpressionResolutionTests: XCTestCase {
-  private func load(_ body: String) throws -> TLA.Module {
-    try ModuleLoader { name in
-      name == "M" ? "---- MODULE M ----\n\(body)\n====" : StandardModules.read(name)
-    }.load("M")
+  private func loadEnv(_ modules: [String: String], root: String = "M") throws -> Specification {
+    let source = modules[root] ?? ""
+    let loader: ModuleLoader = { name in modules[name] }
+    return try createEnvironment(
+      try parseConfig("", .master),
+      EnvironmentOptions(
+        source: .text(source), loadModule: loader, print: { _ in }, files: FileSystem()))
   }
 
-  private func evaluate(_ module: TLA.Module, _ name: String) throws -> Value {
-    guard let definition = module.definitions.first(where: { $0.name == name })?.definition else {
+  private func load(_ body: String) throws -> Specification {
+    try loadEnv(["M": "---- MODULE M ----\n\(body)\n===="])
+  }
+
+  private func hasDefinition(_ spec: Specification, _ name: String) -> Bool {
+    guard let key = spec.environment.rootKeys.get(name) else { return false }
+    return spec.environment.definitions.get(key) != nil
+  }
+
+  private func evaluate(_ spec: Specification, _ name: String) throws -> Value {
+    guard let key = spec.environment.rootKeys.get(name),
+      let definition = spec.environment.definitions.get(key)
+    else {
       XCTFail("Missing definition \(name)")
-      return .bool(false)
+      return .boolean(false)
     }
-    return try Evaluator().evaluate(definition.body)
+    return try TLA.evaluate(
+      definition.body,
+      Context(environment: spec.environment, scope: nil, state: emptyState, next: nil))
   }
 
   func testOperandOfParameterizedDefinition() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       EXTENDS Naturals
       Op(a) == a + 1
       Test == Op(5)!1 = 5 /\\ Op(5)!2 = 1
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testSelectionBecomesOperatorArgument() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       EXTENDS Naturals
       Ap(F(_), x) == F(x)
       Op(a) == a + 1
       Test == Ap(Op!1, 7) = 7
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testSelectionWrapsPreviousSelection() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       EXTENDS Naturals
       Base == <<{7, 8}, 9>>
       Op == Base!1
       P == Op!1
       """)
-    let value = try evaluate(module, "P")
-    let expected = Value.set(
-      EnumeratedSet([.integer(7), .integer(8)], isNormalized: true))
-    XCTAssertTrue(try value.isEqual(to: expected))
+    let value = try evaluate(spec, "P")
+    let expected = Value.object(try createSet(ValueArray([.number(7), .number(8)])))
+    XCTAssertTrue(try isEqualLikeTlc(value, expected))
   }
 
   func testSelectionThroughParameterizedInstance() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       EXTENDS Naturals
       ---- MODULE I ----
       CONSTANT c
@@ -91,14 +114,15 @@ final class SubexpressionResolutionTests: XCTestCase {
       M(a) == INSTANCE I WITH c <- a
       Test == M(7)!Op!1 = 7
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testSelectedOperatorArgumentsUseEndingArity() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       EXTENDS Naturals
       Ap(F(_)) == F(5)
       Ap2(F(_, _)) == F(1, 2)
@@ -120,114 +144,103 @@ final class SubexpressionResolutionTests: XCTestCase {
               /\\ Ap2(J!E25!1) = 3
               /\\ ConstH(P!T) = 1
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testLetInstancePrecedesFollowingDefinition() throws {
-    let module = try ModuleLoader { name in
-      switch name {
-      case "M":
-        return """
-          ---- MODULE M ----
-          EXTENDS Naturals
-          G == LET J == INSTANCE N WITH v <- 0
-                   RECURSIVE W(_)
-                   W(k) == IF k = 0 THEN J!L(0) ELSE W(k - 1)
-               IN W(1)
-          ====
-          """
-      case "N":
-        return """
-          ---- MODULE N ----
-          EXTENDS Naturals
-          VARIABLE v
-          RECURSIVE R(_)
-          R(n) == IF n = 0 THEN TRUE ELSE R(n - 1)
-          L(n) == TRUE
-          ====
-          """
-      default:
-        return StandardModules.read(name)
-      }
-    }.load("M")
-    guard case .bool(let result) = try evaluate(module, "G") else {
+    let spec = try loadEnv([
+      "M": """
+      ---- MODULE M ----
+      EXTENDS Naturals
+      G == LET J == INSTANCE N WITH v <- 0
+               RECURSIVE W(_)
+               W(k) == IF k = 0 THEN J!L(0) ELSE W(k - 1)
+           IN W(1)
+      ====
+      """,
+      "N": """
+      ---- MODULE N ----
+      EXTENDS Naturals
+      VARIABLE v
+      RECURSIVE R(_)
+      R(n) == IF n = 0 THEN TRUE ELSE R(n - 1)
+      L(n) == TRUE
+      ====
+      """,
+    ])
+    guard case .boolean(let result) = try evaluate(spec, "G") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testAssumeProveTheoremWithNewThroughInstance() throws {
-    let modules = [
+    let spec = try loadEnv([
       "Base": """
-        ---- MODULE Base ----
-        CONSTANT c
-        THEOREM Foo == ASSUME NEW y PROVE y = c
-        ====
-        """,
+      ---- MODULE Base ----
+      CONSTANT c
+      THEOREM Foo == ASSUME NEW y PROVE y = c
+      ====
+      """,
       "M": """
-        ---- MODULE M ----
-        ---- MODULE Base ----
-        CONSTANT c
-        THEOREM Foo == ASSUME NEW y PROVE y = c
-        ====
-        I == INSTANCE Base WITH c <- 1
-        J(p) == INSTANCE Base WITH c <- p
-        Op(G(_)) == 1
-        X == I!Foo
-        Y == J(1)!Foo
-        Z == Op(J!Foo)
-        INSTANCE Base WITH c <- 1
-        W == Foo
-        ====
-        """,
-    ]
-    let module = try ModuleLoader { name in
-      modules[name] ?? StandardModules.read(name)
-    }.load("M")
-    XCTAssertNotNil(module.definitions.first { $0.name == "X" })
-    XCTAssertNotNil(module.definitions.first { $0.name == "W" })
+      ---- MODULE M ----
+      ---- MODULE Base ----
+      CONSTANT c
+      THEOREM Foo == ASSUME NEW y PROVE y = c
+      ====
+      I == INSTANCE Base WITH c <- 1
+      J(p) == INSTANCE Base WITH c <- p
+      Op(G(_)) == 1
+      X == I!Foo
+      Y == J(1)!Foo
+      Z == Op(J!Foo)
+      INSTANCE Base WITH c <- 1
+      W == Foo
+      ====
+      """,
+    ])
+    XCTAssertTrue(hasDefinition(spec, "X"))
+    XCTAssertTrue(hasDefinition(spec, "W"))
   }
 
   func testNestedAssumeProveLabels() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       THEOREM T == ASSUME a :: ASSUME 1 = 1 PROVE 2 = 2 PROVE TRUE
       X == T!a!2
       """)
-    guard case .bool(let result) = try evaluate(module, "X") else {
+    guard case .boolean(let result) = try evaluate(spec, "X") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testSelectionKeepsWrapperOperand() throws {
-    let modules = [
+    let spec = try loadEnv([
       "Base": """
-        ---- MODULE Base ----
-        THEOREM Thm == ASSUME TRUE PROVE l2 :: 1 = 2
-        THEOREM T3 == ASSUME TRUE PROVE Thm!l2
-        ====
-        """,
+      ---- MODULE Base ----
+      THEOREM Thm == ASSUME TRUE PROVE l2 :: 1 = 2
+      THEOREM T3 == ASSUME TRUE PROVE Thm!l2
+      ====
+      """,
       "M": """
-        ---- MODULE M ----
-        ---- MODULE Base ----
-        THEOREM Thm == ASSUME TRUE PROVE l2 :: 1 = 2
-        THEOREM T3 == ASSUME TRUE PROVE Thm!l2
-        ====
-        I == INSTANCE Base
-        X == I!T3!2!1!1
-        INSTANCE Base
-        Y == T3!2!1!2
-        ====
-        """,
-    ]
-    let module = try ModuleLoader { name in
-      modules[name] ?? StandardModules.read(name)
-    }.load("M")
-    guard case .integer(let x) = try evaluate(module, "X"),
-      case .integer(let y) = try evaluate(module, "Y")
+      ---- MODULE M ----
+      ---- MODULE Base ----
+      THEOREM Thm == ASSUME TRUE PROVE l2 :: 1 = 2
+      THEOREM T3 == ASSUME TRUE PROVE Thm!l2
+      ====
+      I == INSTANCE Base
+      X == I!T3!2!1!1
+      INSTANCE Base
+      Y == T3!2!1!2
+      ====
+      """,
+    ])
+    guard case .number(let x) = try evaluate(spec, "X"),
+      case .number(let y) = try evaluate(spec, "Y")
     else {
       return XCTFail("Expected integers")
     }
@@ -236,29 +249,24 @@ final class SubexpressionResolutionTests: XCTestCase {
   }
 
   func testImplicitParameterSubstitutesPlainConstant() throws {
-    let module = try ModuleLoader { name in
-      switch name {
-      case "M":
-        return """
-          ---- MODULE M ----
-          P(X(_)) == INSTANCE N
-          ====
-          """
-      case "N":
-        return """
-          ---- MODULE N ----
-          CONSTANT X
-          ====
-          """
-      default:
-        return StandardModules.read(name)
-      }
-    }.load("M")
-    XCTAssertNotNil(module.definitions.first { $0.name == "P" })
+    let spec = try loadEnv([
+      "M": """
+      ---- MODULE M ----
+      P(X(_)) == INSTANCE N
+      ====
+      """,
+      "N": """
+      ---- MODULE N ----
+      CONSTANT X
+      ====
+      """,
+    ])
+    XCTAssertTrue(hasDefinition(spec, "P"))
   }
 
   func testNestedModuleInstanceInsideInnerModule() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       ---- MODULE Inner ----
       ---- MODULE Nested ----
       J == 1
@@ -267,80 +275,80 @@ final class SubexpressionResolutionTests: XCTestCase {
       ====
       F == LET N == INSTANCE Inner IN N!K
       """)
-    XCTAssertNotNil(module.definitions.first { $0.name == "F" })
+    XCTAssertTrue(hasDefinition(spec, "F"))
   }
 
   func testFieldSelectorBeforeFollowingDefinitionParses() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       r == [a |-> 1]
       F == r.THEOREM
       G == [r EXCEPT !.AXIOM = 1]
       H == r.DOMAIN
       I == 1
       """)
-    XCTAssertNotNil(module.definitions.first { $0.name == "H" })
+    XCTAssertTrue(hasDefinition(spec, "H"))
   }
 
   func testSubstitutionFollowedByLemmaParses() throws {
-    let module = try ModuleLoader { name in
-      switch name {
-      case "M":
-        return """
-          ---- MODULE M ----
-          EXTENDS Integers
-          ---- MODULE Inner ----
-          CONSTANT G(_, _)
-          ====
-          I == INSTANCE Inner WITH G <- -
-          LEMMA TRUE
-          ====
-          """
-      default:
-        return StandardModules.read(name)
-      }
-    }.load("M")
-    XCTAssertNotNil(module.definitions.first { $0.name == "I" })
+    let spec = try loadEnv([
+      "M": """
+      ---- MODULE M ----
+      EXTENDS Integers
+      ---- MODULE Inner ----
+      CONSTANT G(_, _)
+      ====
+      I == INSTANCE Inner WITH G <- -
+      LEMMA TRUE
+      ====
+      """
+    ])
+    XCTAssertTrue(hasDefinition(spec, "I"))
   }
 
   func testQuantifierBoundAndBodySelection() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       Op == \\A x \\in {1} : x = 2
       Test == Op!1 = {1} /\\ Op!(2) /\\ ~Op!(1)
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testAssumeProveTheoremClauseSelection() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       THEOREM T == ASSUME 1 = 1 PROVE 2 = 2
       Test == T!1 /\\ T!2
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testRecordSelectFieldOperand() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       Op == [a |-> 1].a
       Test == Op!1 = [a |-> 1] /\\ Op!2 = "a"
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
   }
 
   func testLabelSelectionBindsParameter() throws {
-    let module = try load("""
+    let spec = try load(
+      """
       Op == \\A x \\in {1} : l(x):: x = 1
       Test == Op!l(1) /\\ ~Op!l(2)
       """)
-    guard case .bool(let result) = try evaluate(module, "Test") else {
+    guard case .boolean(let result) = try evaluate(spec, "Test") else {
       return XCTFail("Expected a boolean")
     }
     XCTAssertTrue(result)
@@ -351,7 +359,8 @@ final class SubexpressionResolutionTests: XCTestCase {
       try load("Op == \\A x \\in {1} : l:: TRUE")
     ) { error in
       XCTAssertTrue(
-        (error as? SemanticError)?.message.contains("must contain formal parameter `x'.") == true,
+        ((error as? TlaError).map { try? $0.message } ?? nil)?
+          .contains("must contain formal parameter `x'.") == true,
         "Unexpected error: \(error)")
     }
   }
@@ -359,15 +368,17 @@ final class SubexpressionResolutionTests: XCTestCase {
   func testDuplicateRecordFieldsRejected() {
     XCTAssertThrowsError(try load("Test == [a |-> 1, a |-> 2].a")) { error in
       XCTAssertTrue(
-        (error as? SemanticError)?.message == "Non-unique fields in constructor.",
+        ((error as? TlaError).map { try? $0.message } ?? nil)
+          == "Non-unique fields in constructor.",
         "Unexpected error: \(error)")
     }
   }
 
   private func lintRecordFields(_ source: String) throws -> [SanyMessage] {
-    let module = try parse(source, .sany)
-    let generated = generateSanySpecification([
-      SanyParsedSource(text: source, module: module)
+    let tokens = try tokenize(source)
+    let module = try parse(source, .sany, sourceTokens: tokens)
+    let generated = try generateSanySpecification([
+      ParsedSource(text: source, module: module, tokens: tokens)
     ])
     return generated.modules.filter { $0.name == "M" }.flatMap(lintSanyModule)
   }
@@ -384,6 +395,4 @@ final class SubexpressionResolutionTests: XCTestCase {
       "---- MODULE M ----\nx == 1\nTest == [x : {2}] = {[x |-> 2]}\n====")
     XCTAssertEqual(warnings.count, 2)
   }
-
-
 }

@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class TlapmLibraryTests: XCTestCase {
@@ -17,9 +18,9 @@ final class TlapmLibraryTests: XCTestCase {
       "SequenceTheorems": "6257dde1d492f465e3ed43171c8937c3",
       "WellFoundedInduction": "2a44b055e55cd52a28883cc174a68361",
     ]
-    XCTAssertEqual(Set(TLAPM_LIBRARY.keys), Set(expected.keys))
+    XCTAssertEqual(Set(tlapmLibrary.keys), Set(expected.keys))
     for (name, digest) in expected {
-      let source = TLAPM_LIBRARY[name]
+      let source = tlapmLibrary[name]
       XCTAssertNotNil(source, name)
       XCTAssertEqual(getMd5(source ?? ""), digest, name)
     }

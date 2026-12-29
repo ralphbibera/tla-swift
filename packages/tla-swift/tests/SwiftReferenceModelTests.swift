@@ -150,8 +150,7 @@ final class SwiftReferenceModelTests: XCTestCase {
     XCTAssertTrue(
       contract.notes.contains { $0.contains("at most 3 instances") },
       contract.notes.joined(separator: "\n"))
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(
       transcript.contains("7 states generated, 6 distinct states found"), transcript)
@@ -381,8 +380,44 @@ final class SwiftReferenceModelTests: XCTestCase {
   private func check(_ source: String, module: String) throws -> (Contract, Int32, String, String) {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: module)
     let moduleText = try contract.translate().module
-    var transcript = ""
-    let status = try contract.check(reporter: Reporter { transcript += $0 })
+    let (status, transcript) = try runContractCheck(contract)
     return (contract, status, transcript, moduleText)
+  }
+
+  private func runContractCheck(_ contract: Contract) throws -> (Int32, String) {
+    let result = try contract.check()
+    var lines: [String] = []
+    if let failure = result.failure {
+      lines.append(failure.message)
+      if let initial = failure.initialState {
+        lines.append(try formatState(initial))
+      }
+      for (index, step) in failure.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if let violation = result.violation {
+      switch result.status {
+      case .invariantViolation:
+        lines.append("Invariant \(violation.name) is violated.")
+      case .deadlock:
+        lines.append("Error: Deadlock reached.")
+      case .livenessViolation:
+        lines.append("Action property \(violation.name) is violated.")
+      default:
+        lines.append("\(result.status.rawValue): \(violation.name)")
+      }
+      for (index, step) in violation.trace.enumerated() {
+        lines.append("State \(index + 1): <\(step.label ?? step.action ?? "Initial predicate")>")
+        lines.append(try step.text ?? formatState(step.state))
+      }
+    } else if result.status == .success {
+      lines.append("Model checking completed. No error has been found.")
+    }
+    lines.append(
+      "\(result.generatedStates) states generated, \(result.distinctStates) distinct states found, \(result.queuedStates) states left on queue."
+    )
+    let status = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
+    return (status, lines.joined(separator: "\n"))
   }
 }

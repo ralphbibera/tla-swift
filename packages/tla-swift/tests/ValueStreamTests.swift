@@ -1,80 +1,114 @@
 import XCTest
+
 @testable import TLA
 
 final class ValueStreamTests: XCTestCase {
-  private func withSession<T>(_ body: () throws -> T) rethrows -> T {
-    try CheckSession.$current.withValue(CheckSession(reporter: Reporter { _ in })) {
-      try body()
+  private func makeOps() -> (
+    store: () -> [String: [UInt8]],
+    setBytes: (String, [UInt8]) -> Void,
+    serialize: (Value, String, Bool) throws -> Void,
+    deserialize: (String, Bool) throws -> Value
+  ) {
+    var filesMap: [String: [UInt8]] = [:]
+    var files = FileSystem()
+    files.readFile = { path in filesMap[path] }
+    files.writeFile = { path, bytes in filesMap[path] = bytes }
+    let operators = createValueFileOperators(files)
+    guard let serOp = operators.first(where: { $0.name == "IOSerialize" }),
+      let deserOp = operators.first(where: { $0.name == "IODeserialize" })
+    else {
+      XCTFail("Missing IOSerialize/IODeserialize operators")
+      return (
+        store: { filesMap },
+        setBytes: { _, _ in },
+        serialize: { _, _, _ in throw TlaEvaluationError("Missing IOSerialize") },
+        deserialize: { _, _ in throw TlaEvaluationError("Missing IODeserialize") }
+      )
     }
+    return (
+      store: { filesMap },
+      setBytes: { path, bytes in filesMap[path] = bytes },
+      serialize: { value, path, compressed in
+        _ = try serOp.evaluate(
+          ValueArray([value, .string(TlaString.get(path)), .boolean(compressed)]), nil)
+      },
+      deserialize: { path, compressed in
+        try deserOp.evaluate(
+          ValueArray([.string(TlaString.get(path)), .boolean(compressed)]), nil)
+      }
+    )
   }
 
-  private func bytes(_ hex: String) -> [UInt8] {
+  private func bytes(_ hex: String) throws -> [UInt8] {
     let compact = hex.replacingOccurrences(of: " ", with: "")
     var result: [UInt8] = []
     var index = compact.startIndex
     while index < compact.endIndex {
       let next = compact.index(index, offsetBy: 2)
-      result.append(UInt8(compact[index..<next], radix: 16)!)
+      guard let byte = UInt8(compact[index..<next], radix: 16) else {
+        throw TlaEvaluationError("Invalid hex byte")
+      }
+      result.append(byte)
       index = next
     }
     return result
   }
 
-  private func deserialize(_ bytes: [UInt8]) throws -> Value {
-    try ValueStream.deserialize(ValueStream.InflatedStream(data: bytes, failure: nil), source: "file value")
-  }
-
   func testReadsTlcBytes() throws {
-    try withSession {
-      XCTAssertEqual(try deserialize(bytes("01 00000007")).description, "7")
-      XCTAssertEqual(
-        try deserialize(bytes("05 fffffffd 01 00000003 01 00000001 01 00000002")).description,
-        "{1, 2, 3}")
-      XCTAssertEqual(
-        try deserialize(
-          bytes("09 0002 02 01 00000001 01 00000002 01 00000005 01 00000006")
-        ).description, "(1 :> 2 @@ 5 :> 6)")
-      XCTAssertEqual(
-        try deserialize(
-          bytes("09 0002 00 00000001 00000002 01 00000002 01 00000004")
-        ).description, "<<2, 4>>")
-    }
+    _ = resetStringOrder()
+    let ops = makeOps()
+    ops.setBytes("seven", try bytes("01 00000007"))
+    XCTAssertEqual(try formatValue(try ops.deserialize("seven", false)), "7")
+    ops.setBytes("set", try bytes("05 fffffffd 01 00000003 01 00000001 01 00000002"))
+    XCTAssertEqual(try formatValue(try ops.deserialize("set", false)), "{1, 2, 3}")
+    ops.setBytes("fn", try bytes("09 0002 02 01 00000001 01 00000002 01 00000005 01 00000006"))
+    XCTAssertEqual(try formatValue(try ops.deserialize("fn", false)), "(1 :> 2 @@ 5 :> 6)")
+    ops.setBytes("tuple", try bytes("09 0002 00 00000001 00000002 01 00000002 01 00000004"))
+    XCTAssertEqual(try formatValue(try ops.deserialize("tuple", false)), "<<2, 4>>")
   }
 
   func testRoundTripsValuesAndGzip() throws {
-    try withSession {
-      let value = Value.tuple(TupleValue([
-        .bool(true), .integer(-5), .string("abc"),
-        .set(EnumeratedSet([.integer(3), .integer(1)], isNormalized: false)),
-        .interval(Interval(1, 3)),
-        .record(RecordValue(
-          names: [InternedString.get("b"), InternedString.get("a")],
-          values: [.integer(1), .string("z")], isNormalized: false)),
-        .function(FunctionValue(domain: [.integer(5)], values: [.integer(2)], isNormalized: true)),
-        .emptySet,
-      ]))
-      let raw = try ValueStream.serialize(value)
-      XCTAssertEqual(try deserialize(raw).description, value.description)
-      let compressed = try ValueStream.gzip(raw)
-      let inflated = try ValueStream.gunzipLikeJava(compressed, source: "file value")
-      XCTAssertNil(inflated.failure)
-      XCTAssertEqual(try ValueStream.deserialize(inflated, source: "file value").description, value.description)
-    }
+    _ = resetStringOrder()
+    let ops = makeOps()
+    let value = Value.object(
+      createTuple(
+        ValueArray([
+          .boolean(true),
+          .number(-5),
+          .string(TlaString.get("abc")),
+          .object(try createSet(ValueArray([.number(3), .number(1)]))),
+          .object(IntervalValue(1, 3)),
+          .object(
+            try createRecord([
+              (TlaString.get("b"), .number(1)),
+              (TlaString.get("a"), .string(TlaString.get("z"))),
+            ])),
+          .object(try createFunction([(.number(5), .number(2))])),
+          .object(emptySet),
+        ])))
+    let expected = try formatValue(value)
+    try ops.serialize(value, "raw", false)
+    XCTAssertEqual(try formatValue(try ops.deserialize("raw", false)), expected)
+    try ops.serialize(value, "gz", true)
+    XCTAssertEqual(try formatValue(try ops.deserialize("gz", true)), expected)
   }
 
   func testMalformedInputReportsCutShortAndGzipErrors() throws {
-    try withSession {
-      XCTAssertThrowsError(try deserialize(bytes("01 0000"))) { error in
-        XCTAssertEqual((error as? EvaluationError)?.message, "The file value is cut short.")
-      }
-      XCTAssertThrowsError(try ValueStream.gunzipLikeJava(bytes("01 00000007"), source: "file seven")) { error in
-        XCTAssertEqual((error as? EvaluationError)?.message, "Not in GZIP format")
-      }
-      let gz = try ValueStream.gzip(bytes("01 00000007"))
-      let trailing = gz + [1, 2, 3]
-      let stream = try ValueStream.gunzipLikeJava(trailing, source: "file value")
-      XCTAssertNil(stream.failure)
-      XCTAssertEqual(try ValueStream.deserialize(stream, source: "file value").description, "7")
+    _ = resetStringOrder()
+    let ops = makeOps()
+    ops.setBytes("value", try bytes("01 0000"))
+    XCTAssertThrowsError(try ops.deserialize("value", false)) { error in
+      XCTAssertEqual(
+        (error as? TlaEvaluationError).map { try? $0.message } ?? nil,
+        "The file value is cut short.")
     }
+    ops.setBytes("seven", try bytes("01 00000007"))
+    XCTAssertThrowsError(try ops.deserialize("seven", true)) { error in
+      XCTAssertEqual(
+        (error as? TlaEvaluationError).map { try? $0.message } ?? nil, "Not in GZIP format")
+    }
+    let gz = try zlib.gzipSync(try bytes("01 00000007"))
+    ops.setBytes("trailing", gz + [1, 2, 3])
+    XCTAssertEqual(try formatValue(try ops.deserialize("trailing", true)), "7")
   }
 }
