@@ -5,6 +5,8 @@ import Foundation
   import Darwin
 #elseif canImport(Glibc)
   import Glibc
+#elseif canImport(Musl)
+  import Musl
 #endif
 
 typealias TlapmCacheFingerprintTable = OrderedMap<String, [OcamlValue]>
@@ -318,7 +320,7 @@ private func encodeTable(_ table: TlapmCacheFingerprintTable) -> OcamlValue {
       ]))
 }
 
-private func pad(_ value: Int) -> String {
+private func padTwoDigits(_ value: Int) -> String {
   value < 10 ? "0\(value)" : String(value)
 }
 
@@ -394,7 +396,7 @@ func saveHistory(_ path: String, _ sources: OrderedSet<String>) throws {
   let components = Calendar(identifier: .gregorian).dateComponents(
     [.year, .month, .day, .hour, .minute, .second], from: Date())
   let stamp =
-    "\(components.year ?? 1970)-\(pad(components.month ?? 1))-\(pad(components.day ?? 1))_\(pad(components.hour ?? 0))_\(pad(components.minute ?? 0))_\(pad(components.second ?? 0))"
+    "\(components.year ?? 1970)-\(padTwoDigits(components.month ?? 1))-\(padTwoDigits(components.day ?? 1))_\(padTwoDigits(components.hour ?? 0))_\(padTwoDigits(components.minute ?? 0))_\(padTwoDigits(components.second ?? 0))"
   let directory = joinPath("\(path).history", stamp)
   let manager = FileManager.default
   try manager.createDirectory(atPath: directory, withIntermediateDirectories: true)

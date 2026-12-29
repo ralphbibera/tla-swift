@@ -69,7 +69,10 @@ private final class GroupRecordReader {
 private func writeBytes(_ fd: Int32, _ bytes: [UInt8]) {
   guard !bytes.isEmpty else { return }
   let handle = fd == 1 ? FileHandle.standardOutput : FileHandle.standardError
-  handle.write(Data(bytes))
+  do {
+    try handle.write(contentsOf: Data(bytes))
+  } catch {
+  }
 }
 
 private func flushGroupHeldOutput(_ held: GroupHeldOutput) {

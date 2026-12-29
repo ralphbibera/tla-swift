@@ -70,7 +70,8 @@ func chainRecursiveOperatorsFirst(
   return scope
 }
 
-nonisolated(unsafe) private var lastScopeFrame = 0
+// Each worker thread gets its own monotonically increasing frame counter.
+private let lastScopeFrame = ThreadLocalUInt()
 
 /// In tla-ts an operator of a LET holds the scope that holds the operator. Swift never frees such a pair, so the closure
 /// gets its scope in lookupScope instead. Only a LET with a RECURSIVE operator beside a definition without parameters
@@ -83,8 +84,9 @@ func bindDefinitions(
   let isSelfHeld =
     hasRecursive
     && definitions.contains { !($0.kind == .operatorDef && $0.params.count > 0) }
-  lastScopeFrame += 1
-  let frame = lastScopeFrame
+  let frameValue = lastScopeFrame.get() &+ 1
+  lastScopeFrame.set(frameValue)
+  let frame = Int(bitPattern: frameValue)
   var nodes: [Scope] = []
   nodes.reserveCapacity(definitions.count)
   for index in 0..<definitions.count {

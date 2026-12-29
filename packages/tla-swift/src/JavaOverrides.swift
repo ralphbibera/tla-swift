@@ -143,7 +143,8 @@ private func createReader(_ bytes: [UInt8]) -> JavaClassReader {
   JavaClassReader(bytes)
 }
 
-private let primitiveTypes = OrderedMap<String, String>([
+// Read-only lookup table initialized once at startup.
+nonisolated(unsafe) private let primitiveTypes = OrderedMap<String, String>([
   (key: "B", value: "byte"),
   (key: "C", value: "char"),
   (key: "D", value: "double"),

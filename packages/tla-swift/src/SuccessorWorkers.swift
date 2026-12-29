@@ -7,6 +7,8 @@ import Foundation
   import Darwin
 #elseif canImport(Glibc)
   import Glibc
+#elseif canImport(Musl)
+  import Musl
 #endif
 
 private let successorWindowPerWorker = 16
@@ -40,7 +42,7 @@ func getClaimLimit(_ costs: [Double], _ index: Int, _ window: Int, _ waiting: In
 }
 
 func getThreadTime() -> Double {
-  #if canImport(Darwin) || canImport(Glibc)
+  #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
     var spec = timespec(tv_sec: 0, tv_nsec: 0)
     if clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec) == 0 {
       return Double(spec.tv_sec) * 1_000_000 + Double(spec.tv_nsec) / 1_000

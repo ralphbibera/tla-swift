@@ -4,6 +4,8 @@
   import Darwin
 #elseif canImport(Glibc)
   import Glibc
+#elseif canImport(Musl)
+  import Musl
 #endif
 
 struct KeptEvaluation {
@@ -82,7 +84,7 @@ private enum ScopeRelease {
       let status = pthread_key_create(&value) { pointer in
         Unmanaged<Buffer>.fromOpaque(pointer).release()
       }
-    #elseif canImport(Glibc)
+    #else
       let status = pthread_key_create(&value) { pointer in
         guard let pointer else { return }
         Unmanaged<Buffer>.fromOpaque(pointer).release()

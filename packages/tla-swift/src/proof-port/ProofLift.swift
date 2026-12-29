@@ -22,7 +22,7 @@ private final class ProofLiftContext {
 
 private func liftZeroLocation() -> SourceLocation { Point(line: 0, column: 0) }
 
-private func getApplication(_ op: String, _ args: [Expression]) -> Expression {
+private func getLiftApplication(_ op: String, _ args: [Expression]) -> Expression {
   if args.isEmpty {
     let ident = Expression(kind: .identifier, location: liftZeroLocation())
     ident.name = op
@@ -191,8 +191,8 @@ private func nameUpdates(
     }
   }
   let params = proofExprGetExpressionReferences(expression).items.filter { locals.has($0) }
-  let application = getApplication(
-    "JsUpdate_\(named.count + 1)", params.map { getApplication($0, []) })
+  let application = getLiftApplication(
+    "JsUpdate_\(named.count + 1)", params.map { getLiftApplication($0, []) })
   named.append(
     NamedUpdate(
       application: try printLiftExpression(application),
@@ -260,7 +260,7 @@ private func createPart(
     context.known.set(text, opName)
   }
   context.parts.set(opName, createOperatorDefinition(opName, params, body))
-  return getApplication(opName, argEntries.map(\.value))
+  return getLiftApplication(opName, argEntries.map(\.value))
 }
 
 private func liftExpression(

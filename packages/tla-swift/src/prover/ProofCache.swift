@@ -193,8 +193,7 @@ final class ProofCache: @unchecked Sendable {
   private var isDirectoryCreated = false
 
   private func warn(_ action: String, _ error: any Error) {
-    let message = "tla-swift can't \(action) \(path): \(error)\n"
-    FileHandle.standardError.write(Data(message.utf8))
+    writeStderr("tla-swift can't \(action) \(path): \(error)\n")
   }
 
   init(directory: String, solvers: SolverLookups) {
@@ -218,8 +217,7 @@ final class ProofCache: @unchecked Sendable {
     do {
       loaded = try readProofCacheResults(path)
     } catch {
-      let message = "tla-swift can't read \(path): \(error)\n"
-      FileHandle.standardError.write(Data(message.utf8))
+      writeStderr("tla-swift can't read \(path): \(error)\n")
     }
     self.results = loaded
   }

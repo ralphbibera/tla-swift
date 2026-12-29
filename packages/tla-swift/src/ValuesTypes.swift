@@ -8,7 +8,7 @@ enum ValueKind: UInt8 {
   /// The name of the kind in tla-ts, such as "SetOperation".
   var name: String {
     let name = String(describing: self)
-    return name.prefix(1).uppercased() + name.dropFirst()
+    return String(name.prefix(1)).uppercased() + name.dropFirst()
   }
 }
 

@@ -40,7 +40,7 @@ func addSizes(_ left: Int, _ right: Int) -> Int {
   return isOverflow ? Int.max : sum
 }
 
-let emptyChargedEnumerator = ChargedEnumerator(next: { false }, reset: {})
+var emptyChargedEnumerator: ChargedEnumerator { ChargedEnumerator(next: { false }, reset: {}) }
 
 /// `{ ...result, costNode: undefined }`
 func copyWithoutCostNode(_ value: Value) -> Value {

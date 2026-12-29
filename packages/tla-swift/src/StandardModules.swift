@@ -45,7 +45,12 @@ private func isSubset(_ left: Value, _ right: Value) throws -> Bool {
   return try !someStreamedElement(left) { element in try !isElementOf(element, right) }
 }
 
+// Single-threaded cache; getBooleanSet() returns a fresh SetValue when isEngineMultiThreaded() is true.
 nonisolated(unsafe) private let booleanSet: SetValue = createBooleanSet()
+
+private func getBooleanSet() -> SetValue {
+  isEngineMultiThreaded() ? createBooleanSet() : booleanSet
+}
 
 private func createBooleanSet() -> SetValue {
   let set = createSortedSet(ValueArray([.boolean(false), .boolean(true)]))
@@ -116,7 +121,7 @@ nonisolated(unsafe) let coreOperators: [Builtin] =
   [
     defineConstant("TRUE", .boolean(true)),
     defineConstant("FALSE", .boolean(false)),
-    defineConstant("BOOLEAN", .object(booleanSet)),
+    defineConstant("BOOLEAN", .object(getBooleanSet())),
     overrideWithJava(
       defineConstant("STRING", .object(InfiniteSetValue(.string))),
       "public static tlc2.value.impl.Value tlc2.module.Strings.STRING()"
