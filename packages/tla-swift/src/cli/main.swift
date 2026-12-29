@@ -1,3 +1,3 @@
 import TLA
 
-TLA.runMain()
+runMain()
