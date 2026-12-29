@@ -493,7 +493,13 @@ final class PcalTests: XCTestCase {
       \* END TRANSLATION
       ====
       """#
-    let report = try getSanyReport("W", { $0 == "W" ? source : nil }).analyze()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-pcal-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("W.tla")
+    try source.write(to: fileURL, atomically: true, encoding: .utf8)
+    let report = try getSanyReport(fileURL.path, { _ in nil }).analyze()
     let output = report.text
     XCTAssertTrue(
       output.contains("Warnings (1) during syntax parsing of W:"), output)

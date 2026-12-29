@@ -26,8 +26,8 @@ final class TraceExportTests: XCTestCase {
     try config.write(to: cfgURL, atomically: true, encoding: .utf8)
     var args = ["-workers", "1", "-cleanup"] + extraArgs
     let jsonURL = dumpJsonName.map { directory.appendingPathComponent($0) }
-    if let jsonName = dumpJsonName {
-      args += ["-dumpTrace", "json", jsonName]
+    if let jsonURL {
+      args += ["-dumpTrace", "json", jsonURL.path]
     }
     args += ["-config", cfgURL.path, specURL.path]
     let exitCode = try checkSpecs(
@@ -214,7 +214,7 @@ final class TraceExportTests: XCTestCase {
       VARIABLES z, a
       Init == z = 1 /\\ a = "quote\\"slash\\\\"
       Next == UNCHANGED <<z, a>>
-      AlwaysFail == FALSE
+      AlwaysFail == z # 1
       ====
       """
     let config = """
@@ -483,7 +483,7 @@ final class TraceExportTests: XCTestCase {
     try writer.writeInitialState(s0)
     try writer.writeSuccessor(s0, s1, false, nil)
     try writer.close()
-    XCTAssertTrue(output.contains("2 [label=\"/\\ x = 1\",tooltip=\"/\\ x = 1\\n/\\ y = 10\"];\n"))
+    XCTAssertTrue(output.contains("2 [label=\"/\\\\ x = 1\",tooltip=\"/\\\\ x = 1\\n/\\\\ y = 10\"];\n"))
   }
 
   func testDOTStrictSuppressesDuplicateEdgesAndColorizeAddsLegend() throws {

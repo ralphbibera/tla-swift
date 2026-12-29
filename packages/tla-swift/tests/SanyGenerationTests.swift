@@ -24,7 +24,9 @@ final class SanyGenerationTests: XCTestCase {
       argLevelConstraints: OrderedMap(), records: [])
   }
 
-  private func generation(_ source: String = "1") throws -> (ModuleGeneration, Messages) {
+  private func generation(_ source: String = "---- MODULE M ----\nV == 1\n====\n") throws -> (
+    ModuleGeneration, Messages
+  ) {
     let messages = Messages()
     var nextId = 0
     let location = SanyLocation(file: "M", beginLine: 1, beginColumn: 1, endLine: 1, endColumn: 1)
@@ -84,7 +86,7 @@ final class SanyGenerationTests: XCTestCase {
   }
 
   func testDefEntryRejectsOneHeir() throws {
-    let file = try createSourceFile(name: "M", source: "1")
+    let file = try createSourceFile(name: "M", source: "---- MODULE M ----\nV == 1\n====\n")
     let module = try parseModule("---- MODULE M ----\nV == 1\n====\n")
     let expression = module.definitions[0].body
     let errors = getDefEntryErrors(file, expression)
@@ -92,8 +94,8 @@ final class SanyGenerationTests: XCTestCase {
   }
 
   func testLetBuildsContextAndRestoresLevel() throws {
-    let (generation, _) = try generation("LET IN 1")
-    let module = try parseModule("---- MODULE M ----\nV == LET x == 1 IN x\n====\n")
+    let (generation, _) = try generation("---- MODULE M ----\nV == LET x == 1 IN 1\n====\n")
+    let module = try parseModule("---- MODULE M ----\nV == LET x == 1 IN 1\n====\n")
     let expression = module.definitions[0].body
     expression.definitions = []
     let node = try generateLet(generation, expression)
@@ -110,7 +112,7 @@ final class SanyGenerationTests: XCTestCase {
   }
 
   func testGenerateNumberExpression() throws {
-    let (generation, _) = try generation("42")
+    let (generation, _) = try generation("---- MODULE M ----\nV == 42\n====\n")
     let module = try parseModule("---- MODULE M ----\nV == 42\n====\n")
     let node = try generateExpression(generation, module.definitions[0].body)
     guard case .numeral(let numeral) = node else {
@@ -202,7 +204,9 @@ final class SanyGenerationTests: XCTestCase {
       """
     let parsed = try parseSanySpecification(source) { _ in nil }
     let specification = try generateSpec(parsed)
-    let levelErrors = specification.messages.filter {
+    let levelCheck = SanyLevelCheck(messages: SanyMessageList(), isTlc174: false)
+    _ = checkSanyModuleLevels(specification.root, levelCheck)
+    let levelErrors = (specification.messages + levelCheck.messages.items).filter {
       $0.text.contains("Level error in applying operator =")
     }
     XCTAssertEqual(levelErrors.count, 2, formatMessages(specification.messages))
@@ -240,7 +244,7 @@ final class SanyGenerationTests: XCTestCase {
       guard let fatal = error as? TlaSanyFatalError else {
         return XCTFail("Expected TlaSanyFatalError, got \(error)")
       }
-      XCTAssertEqual(fatal.location, "In module M")
+      XCTAssertEqual(fatal.location, "M")
       XCTAssertEqual(
         (try? fatal.message) ?? "",
         "Cannot find source file for module Missing imported in module M.")
@@ -254,7 +258,13 @@ final class SanyGenerationTests: XCTestCase {
       R == [foo |-> 1]
       ====
       """
-    let report = try getSanyReport("W", { $0 == "W" ? source : nil }).analyze()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-sany-warn-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fileURL = directory.appendingPathComponent("W.tla")
+    try source.write(to: fileURL, atomically: true, encoding: .utf8)
+    let report = try getSanyReport(fileURL.path, { _ in nil }).analyze()
     XCTAssertFalse(report.isFailed)
     XCTAssertTrue(report.text.contains("The field name \"foo\""), report.text)
   }
@@ -488,9 +498,10 @@ final class SanyGenerationTests: XCTestCase {
     ]
     XCTAssertThrowsError(try parseSanySpecification(modules["M"]!) { modules[$0] }) { error in
       XCTAssertTrue(error is TlaSanyFatalError)
+      let message = (error as? TlaError).flatMap { try? $0.message } ?? ""
       XCTAssertTrue(
-        "\(error)".contains("Circular dependency among .tla files; dependency cycle is:"))
-      XCTAssertTrue("\(error)".contains("M.tla --> N.tla --> M.tla"))
+        message.contains("Circular dependency among .tla files; dependency cycle is:"), message)
+      XCTAssertTrue(message.contains("M.tla --> N.tla --> M.tla"), message)
     }
   }
 }

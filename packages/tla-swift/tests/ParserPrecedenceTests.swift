@@ -14,8 +14,9 @@ final class ParserPrecedenceTests: XCTestCase {
 
   private func assertConflict(_ expression: String, file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertThrowsError(try parseBody(expression), file: file, line: line) { error in
+      let message = (error as? TlaError).flatMap { try? $0.message } ?? "\(error)"
       XCTAssertTrue(
-        "\(error)".contains("Precedence conflict"), "Unexpected error: \(error)", file: file, line: line)
+        message.contains("Precedence conflict"), "Unexpected error: \(message)", file: file, line: line)
     }
   }
 

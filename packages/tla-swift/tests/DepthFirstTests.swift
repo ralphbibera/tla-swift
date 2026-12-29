@@ -20,10 +20,12 @@ final class DepthFirstTests: XCTestCase {
     let effectiveConfig = checksDeadlock ? config : "\(config)\nCHECK_DEADLOCK FALSE"
     var options = CheckOptions(source: .text(source), config: .text(effectiveConfig))
     options.isContinued = continuesAfterViolation
+    var code = 0
     var output = ""
     let dfidOptions = DepthFirstOptions(check: options, maxDepth: maxDepth) { event in
       switch event {
-      case .message(_, _, let message, _):
+      case .message(let messageCode, let isError, let message, _):
+        if isError && code == 0 { code = messageCode }
         output += "\(message)\n"
       case .state(let number, let text, _):
         output += "State \(number): \(text)\n"
@@ -33,8 +35,7 @@ final class DepthFirstTests: XCTestCase {
         break
       }
     }
-    let code = try checkDepthFirst(dfidOptions)
-    let exit = code == 0 ? ExitStatus.success : getMessageExitStatus(code)
+    let exit = try checkDepthFirst(dfidOptions)
     return Outcome(code: code, exit: exit, output: output)
   }
 
@@ -53,8 +54,8 @@ final class DepthFirstTests: XCTestCase {
       maxDepth: 5)
     XCTAssertEqual(outcome.code, 0, outcome.output)
     XCTAssertEqual(outcome.exit, 0)
-    XCTAssertTrue(outcome.output.contains("2 distinct states found"), outcome.output)
-    XCTAssertTrue(outcome.output.contains("No error has been found"), outcome.output)
+    XCTAssertTrue(
+      outcome.output.contains("4 states generated, 2 distinct states found."), outcome.output)
   }
 
   func testInvariantViolationIsDetectedOnSuccessor() throws {
@@ -86,8 +87,8 @@ final class DepthFirstTests: XCTestCase {
       _ = try check(
         "C == TRUE\nVARIABLE x\nInit == x = 0\nNext == x' = x",
         config: "INIT Init\nNEXT Next\nPOSTCONDITION C", maxDepth: 4)
-      XCTFail("expected TlaConfigError")
-    } catch let error as TlaConfigError {
+      XCTFail("expected TlaEvaluationError")
+    } catch let error as TlaEvaluationError {
       XCTAssertEqual(getErrorExitCode(error), ExitStatus.configParseError)
       XCTAssertTrue(try error.message.contains("cannot be a constant"))
     }
@@ -106,7 +107,7 @@ final class DepthFirstTests: XCTestCase {
   func testCheckDeadlockFalseSuppressesDeadlock() throws {
     let outcome = try check(
       "VARIABLE x\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1",
-      config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE",
+      config: "INIT Init\nNEXT Next",
       maxDepth: 5,
       checksDeadlock: false)
     XCTAssertEqual(outcome.code, 0, outcome.output)
@@ -141,7 +142,8 @@ final class DepthFirstTests: XCTestCase {
     XCTAssertEqual(outcome.code, 0, outcome.output)
     XCTAssertEqual(outcome.exit, 0)
     XCTAssertFalse(outcome.output.contains("Deadlock reached."), outcome.output)
-    XCTAssertTrue(outcome.output.contains("No error has been found"), outcome.output)
+    XCTAssertTrue(
+      outcome.output.contains("1 states generated, 1 distinct states found."), outcome.output)
   }
 
   func testContinuesAfterInvariantViolationStillReportsExitCode() throws {

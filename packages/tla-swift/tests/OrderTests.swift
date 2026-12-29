@@ -30,7 +30,7 @@ final class OrderTests: XCTestCase {
     let source = """
       ---- MODULE M ----
       EXTENDS TLC
-      CONSTANT mv = mv
+      CONSTANT mv
       Test == PrintT({"b", "a", mv})
       ====
       """

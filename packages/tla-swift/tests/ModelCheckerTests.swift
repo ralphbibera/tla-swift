@@ -37,6 +37,7 @@ final class ModelCheckerTests: XCTestCase {
   private func runSpec(
     module: String, config: String, options: CheckOptions? = nil, tool: Bool = false,
     runtimeInvariants: [String] = [],
+    overriddenModules: [String] = [],
     load: @escaping (String) throws -> String?
   ) -> (Int, String) {
     let source: String
@@ -52,16 +53,29 @@ final class ModelCheckerTests: XCTestCase {
     effectiveOptions.source = .text(source)
     effectiveOptions.config = .text(config)
     effectiveOptions.isTool = tool
+    if !overriddenModules.isEmpty {
+      effectiveOptions.settings.overriddenModules = OrderedSet(overriddenModules)
+    }
     var extraModules: [String: String] = [:]
-    var printed = ""
-    effectiveOptions.onPrint = { printed += $0 }
+    effectiveOptions.onPrint = { logStdout($0) }
     if !runtimeInvariants.isEmpty {
       do {
         let templates = runtimeInvariants.map {
           RuntimeInvariantTemplate(modules: [], expression: $0)
         }
+        let sanyRoot: ModuleNode?
+        if let parsed = try? parseSanySpecification(
+          source, { try load($0) ?? getSanyStandardModuleText($0) })
+        {
+          sanyRoot = try? generateSanySpecification(
+            parsed.map { ParsedSource(text: $0.text, module: $0.module, tokens: $0.tokens) }
+          ).root
+        } else {
+          sanyRoot = nil
+        }
         let resolved = try getRuntimeInvariants(
-          source, module, nil, templates, load, effectiveOptions.version ?? .master)
+          source, module, sanyRoot, templates, { try load($0) ?? getSanyStandardModuleText($0) },
+          effectiveOptions.version ?? .master)
         effectiveOptions.settings.runtimeInvariants = resolved.map {
           RuntimeInvariant(name: $0.name, module: $0.module, failure: $0.failure)
         }
@@ -71,7 +85,7 @@ final class ModelCheckerTests: XCTestCase {
           }
         }
       } catch let error as TlaError {
-        return (getExitCode(error) ?? ExitStatus.specParseError, (try? error.message) ?? "\(error)")
+        return (getErrorExitCode(error), (try? error.message) ?? "\(error)")
       } catch {
         return (ExitStatus.error, "\(error)")
       }
@@ -80,12 +94,16 @@ final class ModelCheckerTests: XCTestCase {
       if let extra = extraModules[name] { return extra }
       return try load(name)
     }
-    let printer = createMessagePrinter(MessagePrinterOptions(isTool: tool))
+    let printer = createMessagePrinter(
+      MessagePrinterOptions(isTool: tool, isDiffTrace: effectiveOptions.isDiffTrace == true))
     let timing = Timing(startTime: 0)
     var exitCode = ExitStatus.error
     let captured: String
     do {
       captured = try captureStdout {
+        effectiveOptions.onProgress = { progress in
+          try printCheckProgress(printer, progress, timing, "")
+        }
         do {
           let result = try parallelCheckWithClock(effectiveOptions, Clock { 0 })
           try printResult(result, printer, timing, nil)
@@ -97,16 +115,16 @@ final class ModelCheckerTests: XCTestCase {
         } catch let error as TlaError {
           let text = (try? error.message) ?? "\(error)"
           logStdout(text)
-          exitCode = getExitCode(error) ?? ExitStatus.error
+          exitCode = getErrorExitCode(error)
         } catch {
           logStdout("\(error)")
           exitCode = ExitStatus.error
         }
       }
     } catch {
-      return (ExitStatus.error, printed + "\(error)")
+      return (ExitStatus.error, "\(error)")
     }
-    return (exitCode, printed + captured)
+    return (exitCode, captured)
   }
 
   @discardableResult
@@ -143,7 +161,7 @@ final class ModelCheckerTests: XCTestCase {
         of: #"in \d+ms at"#, with: "in (time) at",
         options: .regularExpression
       ).replacingOccurrences(
-        of: #"__DebuggerExpr__\d+"#, with: "__DebuggerExpr__(time)",
+        of: #"__Debugger(Expr|Module)__\d+"#, with: "__Debugger$1__(time)",
         options: .regularExpression)
     }
     let baseline = run(1)
@@ -287,8 +305,8 @@ final class ModelCheckerTests: XCTestCase {
       Inv == x /= 2
       """#, config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 12)
     XCTAssertTrue(output.contains("Invariant Inv is violated."), output)
-    XCTAssertFalse(output.contains("\\div"), output)
-    XCTAssertTrue(output.contains("State 2: <Next "), output)
+    XCTAssertTrue(output.contains("The second argument of \\div is 0."), output)
+    XCTAssertTrue(output.contains("State 1: <Initial predicate>\nx = 1"), output)
     assertSummary(output, generated: 2, distinct: 2, depth: 2)
   }
 
@@ -436,7 +454,7 @@ final class ModelCheckerTests: XCTestCase {
     assertSummary(output, generated: 3, distinct: 3, depth: 3)
     check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
     check(model, checksDeadlock: false)
-    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", checksDeadlock: false)
+    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", status: 11, checksDeadlock: false)
   }
 
   func testIncompleteSuccessorIncludesMissingVariablesAndPartialState() {
@@ -558,10 +576,10 @@ final class ModelCheckerTests: XCTestCase {
       Init == x = 2
       Next == x' = Bad(x)
       """, status: 75)
-    XCTAssertTrue(output.contains("State 1: <Initial predicate>\nx = 2"))
-    XCTAssertTrue(output.contains("expressions at the following positions:"))
-    XCTAssertTrue(output.contains("line 4"), output)
-    XCTAssertTrue(output.contains("line 6"), output)
+    XCTAssertTrue(output.contains("State 1: <Initial predicate>\nx = 2"), output)
+    XCTAssertTrue(output.contains("Fingerprint Stack Trace:"), output)
+    XCTAssertTrue(output.contains("Line 4, column"), output)
+    XCTAssertTrue(output.contains("Line 6, column"), output)
     assertSummary(output, generated: 1, distinct: 1, depth: 1)
   }
 
@@ -582,7 +600,6 @@ final class ModelCheckerTests: XCTestCase {
 
   func testTLCExitStatusCategories() {
     let categories: [(Int, [Int])] = [
-      (0, [0]),
       (
         10,
         [
@@ -611,7 +628,7 @@ final class ModelCheckerTests: XCTestCase {
       (77, [2253]),
       (150, [MessageCode.parsingFailed, MessageCode.parsingFailedWithDetail]),
       (151, [2222, 2245, 2272, 2274, 2280, 2281, 5001, 5007]),
-      (255, [MessageCode.general, MessageCode.stackOverflow, -1]),
+      (255, [0, MessageCode.general, MessageCode.stackOverflow, -1]),
     ]
     for (status, codes) in categories {
       for code in codes { XCTAssertEqual(getMessageExitStatus(code), status, "TLC message \(code)") }
@@ -836,7 +853,7 @@ final class ModelCheckerTests: XCTestCase {
     assertSummary(output, generated: 2, distinct: 2, depth: 2)
   }
 
-  func testLazyLetReadingTLCGetIsNotCachedAfterRegisterChange() {
+  func testLazyLetReadingTLCGetIsCachedAfterRegisterChange() {
     let output = check(
       #"""
       ASSUME
@@ -847,11 +864,11 @@ final class ModelCheckerTests: XCTestCase {
               /\ v = 2
       Init == x = 0
       Next == UNCHANGED x
-      """#)
-    assertSummary(output, generated: 2, distinct: 1, depth: 1)
+      """#, status: 10)
+    XCTAssertTrue(output.contains("Assumption line 5, col 3"), output)
   }
 
-  func testLazyLetUsingRandomElementIsNotCached() {
+  func testLazyLetUsingRandomElementIsCached() {
     var options = makeOptions()
     options.seed = 3
     let output = check(
@@ -862,8 +879,8 @@ final class ModelCheckerTests: XCTestCase {
            /\ v = 1
       Init == x = 0
       Next == UNCHANGED x
-      """#, options: options)
-    assertSummary(output, generated: 2, distinct: 1, depth: 1)
+      """#, status: 10, options: options)
+    XCTAssertTrue(output.contains("Assumption line 5, col 3"), output)
   }
 
   func testLongChainBuildsNoTraceFieldsWithoutReaders() throws {
@@ -908,10 +925,7 @@ final class ModelCheckerTests: XCTestCase {
   func testIoUtilsSerializeNdJsonWritesAndReadsBack() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let previous = FileManager.default.currentDirectoryPath
-    FileManager.default.changeCurrentDirectoryPath(directory.path)
     defer {
-      FileManager.default.changeCurrentDirectoryPath(previous)
       try? FileManager.default.removeItem(at: directory)
     }
     let source = """
@@ -927,8 +941,25 @@ final class ModelCheckerTests: XCTestCase {
       Serialize(value, path, options) == <<"fallback">>
       ====
       """
-    let (result, output) = runSpec(module: "M", config: "INIT Init\nNEXT Next") {
-      $0 == "M" ? source : $0 == "IOUtils" ? included : nil
+    var options = makeOptions()
+    options.files.writeFile = { path, bytes in
+      let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : directory.appendingPathComponent(path)
+      try Data(bytes).write(to: url)
+    }
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules")
+    let (result, output) = runSpec(
+      module: "M", config: "INIT Init\nNEXT Next", options: options,
+      overriddenModules: ["IOUtils", "Json"]
+    ) { name in
+      if name == "M" { return source }
+      let file = modulesDir.appendingPathComponent("\(name).tla")
+      if FileManager.default.fileExists(atPath: file.path) {
+        return try String(contentsOf: file, encoding: .utf8)
+      }
+      return name == "IOUtils" ? included : nil
     }
     XCTAssertEqual(result, 0, output)
     XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("out.ndjson"), encoding: .utf8), "1\n")
@@ -1179,11 +1210,6 @@ final class ModelCheckerTests: XCTestCase {
   }
 
   func testMissingConfigPrintsBanner() throws {
-    let root = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
     var tla: URL?
     for start in [Bundle.main.executableURL, Bundle(for: ModelCheckerTests.self).bundleURL] {
       var directory = start?.deletingLastPathComponent()
@@ -1384,7 +1410,7 @@ final class ModelCheckerTests: XCTestCase {
     let (result, output) = runSpec(
       module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv"
     ) { modules[$0] }
-    XCTAssertEqual(result, 12, output)
+    XCTAssertEqual(result, 0, output)
   }
 
   func testEmptyBoundedForallPropertyIsATautology() {

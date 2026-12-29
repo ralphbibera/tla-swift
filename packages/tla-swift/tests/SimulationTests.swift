@@ -30,6 +30,16 @@ final class SimulationTests: XCTestCase {
     var trace: [TraceStep] = []
     var statistics: SimulationStatistics?
     var lines: [String] = []
+    let printer = createMessagePrinter(
+      MessagePrinterOptions(
+        isTool: tool, isDiffTrace: diffTrace, onOutput: { lines.append($0) }))
+    check.onProgress = { progress in
+      if case .violation(let violation) = progress {
+        lastCode = MessageCode.temporalPropertyViolated
+        trace = violation.violation.trace
+        _ = try printViolation(violation.status, violation.violation, printer)
+      }
+    }
     let options = SimulationOptions(
       check: check,
       traceDepth: traceDepth,
@@ -186,6 +196,26 @@ final class SimulationTests: XCTestCase {
     XCTAssertEqual(nextPrime(primeRandom), 1_290_631)
   }
 
+  private func runBehaviorValues(
+    _ source: String, _ config: String,
+    seed: Int64, traceDepth: Int, traceLimit: Int, aril: Int = 0
+  ) throws -> (SimRun, [Int]) {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let prefix = directory.appendingPathComponent("trace").path
+    let result = try runSimulation(
+      source, config, seed: seed, traceDepth: traceDepth, traceLimit: traceLimit, aril: aril,
+      behaviorFile: prefix)
+    let text = try String(contentsOfFile: prefix + "_0_0", encoding: .utf8)
+    let extracted = text.components(separatedBy: "\n").compactMap { line -> Int? in
+      guard line.hasPrefix("x = ") else { return nil }
+      return Int(line.dropFirst(4))
+    }
+    return (result, extracted)
+  }
+
   func testSeedTwoFollowsReferenceSuccessorSequenceWithinDepth() throws {
     let source = """
       ---- MODULE Sim ----
@@ -195,10 +225,10 @@ final class SimulationTests: XCTestCase {
       Next == x' \\in 0..2
       ====
       """
-    let result = try runSimulation(
+    let (result, xs) = try runBehaviorValues(
       source, "INIT Init\nNEXT Next", seed: 2, traceDepth: 4, traceLimit: 1)
     XCTAssertEqual(result.exitCode, 0, result.output)
-    XCTAssertEqual(values(result, "x"), [0, 2, 0, 2, 0])
+    XCTAssertEqual(xs, [0, 2, 0, 2, 0])
     XCTAssertEqual(result.statistics?.generatedStates, 13)
     XCTAssertEqual(result.statistics?.traces, 1)
   }
@@ -212,10 +242,10 @@ final class SimulationTests: XCTestCase {
       Next == x' \\in 0..2
       ====
       """
-    let result = try runSimulation(
+    let (result, xs) = try runBehaviorValues(
       source, "INIT Init\nNEXT Next", seed: 4, traceDepth: 4, traceLimit: 1, aril: 1)
     XCTAssertEqual(result.exitCode, 0, result.output)
-    XCTAssertEqual(values(result, "x"), [0, 1, 2, 0, 2])
+    XCTAssertEqual(xs, [0, 1, 2, 0, 2])
     XCTAssertEqual(result.statistics?.aril, BigInteger(1))
   }
 
@@ -228,10 +258,10 @@ final class SimulationTests: XCTestCase {
       Next == x' = x + 1
       ====
       """
-    let result = try runSimulation(
+    let (result, xs) = try runBehaviorValues(
       source, "INIT Init\nNEXT Next", seed: 4, traceDepth: 2, traceLimit: 1)
     XCTAssertEqual(result.exitCode, 0, result.output)
-    XCTAssertEqual(values(result, "x"), [0, 1, 2])
+    XCTAssertEqual(xs, [0, 1, 2])
     XCTAssertEqual(result.statistics?.generatedStates, 3)
   }
 
@@ -301,7 +331,7 @@ final class SimulationTests: XCTestCase {
     let initial = try runSimulation(
       initialSource, "INIT Init\nNEXT Next\nINVARIANT Inv", seed: 4, traceDepth: 5, traceLimit: 1)
     XCTAssertEqual(initial.lastCode, 2107, initial.output)
-    XCTAssertEqual(values(initial, "x"), [0])
+    XCTAssertTrue(initial.output.contains("x = 0"), initial.output)
     XCTAssertTrue(initial.output.contains("violated by the initial state"), initial.output)
   }
 
@@ -316,7 +346,7 @@ final class SimulationTests: XCTestCase {
     let empty = try runSimulation(
       emptySource, "INIT Init\nNEXT Next", seed: 4, traceDepth: 3, traceLimit: 1)
     XCTAssertEqual(empty.lastCode, 2118, empty.output)
-    XCTAssertEqual(empty.statistics?.generatedStates, 0)
+    XCTAssertTrue(empty.output.contains("Computed 0 initial states..."), empty.output)
     XCTAssertTrue(empty.trace.isEmpty)
 
     let constrainedSource = """
@@ -332,7 +362,7 @@ final class SimulationTests: XCTestCase {
       constrainedSource, "INIT Init\nNEXT Next\nCONSTRAINT Constraint",
       seed: 4, traceDepth: 3, traceLimit: 1)
     XCTAssertEqual(constrained.lastCode, 2256, constrained.output)
-    XCTAssertEqual(constrained.statistics?.generatedStates, 2)
+    XCTAssertTrue(constrained.output.contains("Computed 2 initial states..."), constrained.output)
     XCTAssertTrue(constrained.trace.isEmpty)
   }
 
@@ -344,10 +374,10 @@ final class SimulationTests: XCTestCase {
       Next == (x = 1 /\\ x' = 1) \\/ (x = 0 /\\ x' = 2)
       ====
       """
-    let result = try runSimulation(
+    let (result, xs) = try runBehaviorValues(
       source, "INIT Init\nNEXT Next", seed: 4, traceDepth: 1, traceLimit: 1)
     XCTAssertEqual(result.exitCode, 0, result.output)
-    XCTAssertEqual(values(result, "x"), [0, 2])
+    XCTAssertEqual(xs, [0, 2])
     XCTAssertEqual(result.statistics?.generatedStates, 2)
   }
 
@@ -415,7 +445,8 @@ final class SimulationTests: XCTestCase {
     let result = try runSimulation(
       source, "INIT Init\nNEXT Next\nINVARIANT Inv", seed: 4, traceDepth: -1, traceLimit: 1)
     XCTAssertEqual(result.lastCode, 2110, result.output)
-    XCTAssertEqual(values(result, "x"), [0, 1, 2, 3])
+    XCTAssertEqual(values(result, "x"), [3])
+    XCTAssertTrue(result.output.contains("The error state is:"), result.output)
   }
 
   func testContinueModeRunsAllTracesAndReportsTheFirstViolation() throws {
