@@ -125,7 +125,8 @@ struct CreatedCheckEnvironment {
 }
 
 func createCheckEnvironment(
-  _ config: ModelConfig, _ options: EnvironmentSettings, _ print: @escaping (String) -> Void
+  _ config: ModelConfig, _ options: EnvironmentSettings, _ print: @escaping (String) -> Void,
+  shouldResetStringOrder: Bool = true
 ) throws -> CreatedCheckEnvironment {
   let order = try createTlcOrder(options.source, options.loadModule)
   func getOperatorModules(_ kind: ModuleOperatorKind) -> [String] {
@@ -137,12 +138,16 @@ func createCheckEnvironment(
     getOperatorModules(.postcondition)
     + (options.traceSpec?.traceFile == nil ? [] : ["_TLCTrace"])
     + getOperatorModules(.constraint) + getOperatorModules(.view)
-  try order.collectStringOrder(config, runtimeModules, rootExtendees, resetStringOrder())
-  setValueOptions(
-    ValueOptions(
-      version: options.version, maxSetSize: options.maxSetSize,
-      isLazyValueExpanded: options.isLazyValueExpanded, isViewPrinted: options.isViewPrinted))
-  setFingerprintPolynomial(options.fingerprintPolynomial ?? 0)
+  if shouldResetStringOrder {
+    try order.collectStringOrder(config, runtimeModules, rootExtendees, resetStringOrder())
+    setValueOptions(
+      ValueOptions(
+        version: options.version, maxSetSize: options.maxSetSize,
+        isLazyValueExpanded: options.isLazyValueExpanded, isViewPrinted: options.isViewPrinted))
+    setFingerprintPolynomial(options.fingerprintPolynomial ?? 0)
+  } else {
+    try order.collectStringOrder(config, runtimeModules, rootExtendees) { _ in }
+  }
   let specification = try createEnvironment(
     config,
     EnvironmentOptions(

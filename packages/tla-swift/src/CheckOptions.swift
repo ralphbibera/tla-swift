@@ -97,6 +97,8 @@ struct CheckOptions {
   var version: TlcVersion?
   var onProgress: ((_ progress: CheckProgress) throws -> Void)?
   var settings = CliSettings()
+  var referenceTrace: SwiftReferenceTrace?
+  var swiftAsyncTrace: SwiftAsyncTrace?
 
   init(source: ModuleSource, config: Config) {
     self.source = source

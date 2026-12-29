@@ -263,6 +263,87 @@ func copyLazyParts(_ value: Value) -> Value {
   }
 }
 
+private func getContractRecordPairs(_ value: Value) -> [(String, Value)]? {
+  guard case .object(let object) = value, object.kind == .function else { return nil }
+  let function = object.asFunction
+  guard function.functionClass == .record else { return nil }
+  let pairs = getWrittenPairs(function)
+  var result: [(String, Value)] = []
+  result.reserveCapacity(pairs.count)
+  for (key, item) in pairs {
+    guard case .string(let name) = key else { return nil }
+    result.append((name.text, item))
+  }
+  return result
+}
+
+private func formatSwiftAsyncState(_ state: StateRecord, _ trace: SwiftAsyncTrace) throws
+  -> String
+{
+  var fields: [(String, Value)] = []
+  for index in 0..<state.names.count {
+    let name = state.names[index].text
+    let value = state.values[index]
+    if trace.frameVariables.contains(name) || trace.hiddenVariables.contains(name)
+      || name.hasPrefix("asyncFrame_")
+    {
+      continue
+    }
+    if let pairs = getContractRecordPairs(value) {
+      for (label, item) in pairs {
+        fields.append(("\(name).\(label)", item))
+      }
+    } else {
+      fields.append((name, value))
+    }
+  }
+  for frame in trace.frames {
+    guard let frameIndex = state.names.firstIndex(where: { $0.text == frame.variable }),
+      let pairs = getContractRecordPairs(state.values[frameIndex])
+    else { continue }
+    var map: [String: Value] = [:]
+    for (field, item) in pairs { map[field] = item }
+    guard case .number(let phase)? = map["state"], phase != 0 else { continue }
+    for (field, name, defaultPrinted) in frame.locals where !name.hasPrefix("__") {
+      if let value = map[field], prettyPrint(try formatValue(value)) != defaultPrinted {
+        fields.append(("\(frame.displayName) (call \(frame.callNumber)).\(name)", value))
+      }
+    }
+  }
+  let prefix = fields.count == 1 ? "" : "/\\ "
+  return try fields.map { "\(prefix)\($0.0) = \(prettyPrint(try formatValue($0.1)))\n" }.joined()
+}
+
+private func getSwiftAsyncLabel(_ step: TraceStep, _ trace: SwiftAsyncTrace) -> String? {
+  if let name = step.action, let label = trace.actionLabels[name] { return label }
+  if let rawLabel = step.label {
+    let head = rawLabel.split(separator: " ").first.map(String.init)
+    if let head, let label = trace.actionLabels[head] { return label }
+  }
+  return nil
+}
+
+func applyContractTraceFormatting(_ steps: [TraceStep], _ options: CheckOptions) throws {
+  let referenceTrace = options.referenceTrace
+  let swiftAsyncTrace = options.swiftAsyncTrace
+  guard referenceTrace != nil || swiftAsyncTrace != nil else { return }
+  for step in steps {
+    if let swiftAsyncTrace {
+      if let customLabel = getSwiftAsyncLabel(step, swiftAsyncTrace) {
+        step.label = customLabel
+      }
+      step.text = try formatSwiftAsyncState(step.state, swiftAsyncTrace)
+    } else if let referenceTrace {
+      let fields = (0..<step.state.names.count).map {
+        (step.state.names[$0].text, step.state.values[$0])
+      }
+      if let formatted = try referenceTrace.format(fields) {
+        step.text = formatted
+      }
+    }
+  }
+}
+
 func createTraceBuilder(_ context: TraceContext) throws -> TraceBuilder {
   TraceBuilder(context)
 }
@@ -598,9 +679,15 @@ final class TraceBuilder {
       : path.map { position in Successor(state: states[position], action: actions[position]) }
     var options = traceOptions
     options.isSearchPath = isSearchPath
-    guard let lastSuccessor else { return try toTrace(steps, path, options) }
-    options.known = 2
-    return try toTrace(steps + [lastSuccessor], path, options)
+    let behavior: Behavior
+    if let lastSuccessor {
+      options.known = 2
+      behavior = try toTrace(steps + [lastSuccessor], path, options)
+    } else {
+      behavior = try toTrace(steps, path, options)
+    }
+    try applyContractTraceFormatting(behavior.trace, self.options)
+    return behavior
   }
 
   // TLC's SetOfRcdsValue#toString sizes each component as it prints the state, which -coverage counts.
@@ -655,12 +742,14 @@ final class TraceBuilder {
       let step = TraceStep(
         action: nil, label: nil, state: record, text: getChargedText(record),
         aliasOutput: aliasOutput)
+      try applyContractTraceFormatting([step], options)
       return Behavior(trace: [step], traceOutput: traceOutput)
     }
     let aliased = try getAliasState(alias, state, state, 1) { [state] }
     let traced = TraceStep(
       action: nil, label: nil, state: record, text: getChargedText(record),
       aliasOutput: aliasOutput)
+    try applyContractTraceFormatting([traced], options)
     context.tracedSteps.set(traced, TracedStep(state: record, action: nil, alias: aliased.result))
     return Behavior(trace: [traced], traceOutput: traceOutput + aliased.lines)
   }
@@ -676,6 +765,7 @@ final class TraceBuilder {
       action: step.action, label: step.label, state: aliased?.result ?? state,
       output: step.output,
       aliasOutput: aliased.flatMap { $0.lines.isEmpty ? nil : $0.lines })
+    try applyContractTraceFormatting([traceStep], options)
     context.tracedSteps.set(traceStep, TracedStep(state: state, action: action))
     return traceStep
   }

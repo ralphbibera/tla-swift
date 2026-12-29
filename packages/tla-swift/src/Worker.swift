@@ -256,10 +256,14 @@ func spawnWorkers<Incoming, Outgoing>(
         incoming: toWorker.port2,
         outgoing: toParent.port1,
         isTerminated: { handle.isTerminated })
+      let workerStackSize = max(stackSize, defaultWorkerStackSize)
       let thread = Thread {
+        configureEngineStackLimit(
+          stackSize: workerStackSize, guardMargin: UInt(workerStackSize) / 2)
         Thread.current.threadDictionary[parentPortKey] = toWorker.port2
         defer {
           Thread.current.threadDictionary.removeObject(forKey: parentPortKey)
+          resetEngineStackLimit()
           handle.markDone()
         }
         do {
@@ -268,7 +272,7 @@ func spawnWorkers<Incoming, Outgoing>(
           onError(error)
         }
       }
-      thread.stackSize = max(stackSize, defaultWorkerStackSize)
+      thread.stackSize = workerStackSize
       workers.append(handle)
       thread.start()
     }

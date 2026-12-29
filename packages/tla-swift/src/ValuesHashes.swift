@@ -1,4 +1,8 @@
 /// tla-ts src/values.ts, lines 9708 to 10129 and 10477 to 10499, without the pages of JavaScript programs.
+import Foundation
+
+// Leaf lock guarding TlaString hash and fingerprint caches when isEngineMultiThreaded() is true.
+private let stringCacheLock = NSLock()
 
 @inline(__always) func finalizeHash(_ hash: Int32) -> Int32 {
   let first = imul(hash ^ shiftUnsigned(hash, 16), hex(0x85eb_ca6b))
@@ -9,6 +13,9 @@
 func combineHash(_ hash: Int32, _ value: Int32) -> Int32 { imul(hash ^ value, 0x0100_0193) }
 
 func hashString(_ value: TlaString) -> Int32 {
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { stringCacheLock.lock() }
+  defer { if shouldLock { stringCacheLock.unlock() } }
   if value.hasHash { return value.hash }
   var hash = hashSeed
   for unit in value.units { hash = imul(hash ^ Int32(unit), 0x0100_0193) }
@@ -119,7 +126,10 @@ func fingerprintValue(_ value: Value) throws {
     if object.kind == .infiniteSet || object.kind == .sequenceSet {
       throw try createUnfingerprintableError(value)
     }
-    if object.kind == .set { object.flags |= valueNormalized }
+    if object.kind == .set {
+      if isEngineMultiThreaded() && object === emptySet { return }
+      object.flags |= valueNormalized
+    }
     if object.kind == .set || object.kind == .function {
       let hash = object.kind == .set ? object.asSet.hash : object.asFunction.hash
       if hash != 0 && hash != unfingerprintableHash { return }
@@ -199,6 +209,7 @@ func getValueHash(_ value: Value) throws -> Int32 {
   case .object(let object):
     if object.kind == .set {
       let set = object.asSet
+      if isEngineMultiThreaded() && set === emptySet { return setHashSeed }
       // TLC sorts a set in place as it fingerprints it, also a union that inherited its hash, so every lookup marks it.
       set.flags |= valueNormalized
       if set.hash == 0 {
@@ -249,6 +260,9 @@ let tupleKeyFingerprints = (0..<tupleKeyLimit).map {
 let tupleKeyFingerprintMuls = tupleKeyFingerprints.map { imul($0, 0x1656_67b1) }
 
 func fingerprintString(_ value: TlaString) -> Int32 {
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { stringCacheLock.lock() }
+  defer { if shouldLock { stringCacheLock.unlock() } }
   if value.hasFingerprint { return value.fingerprint }
   var hash = hex(0x9747_b28c)
   for unit in value.units { hash = imul(hash ^ Int32(unit), 0x5bd1_e995) }
@@ -351,6 +365,7 @@ func getValueFingerprint(_ value: Value) throws -> Int32 {
   case .object(let object):
     if object.kind == .set {
       let set = object.asSet
+      if isEngineMultiThreaded() && set === emptySet { return setFingerprintSeed }
       if set.fingerprint == 0 { set.fingerprint = try computeValueFingerprint(set) }
       return set.fingerprint
     }

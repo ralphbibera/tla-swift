@@ -74,7 +74,16 @@ func checkSequentially(_ options: CheckOptions, _ startedAt: Double, _ clock: Cl
   // Deviation from TLC: it returns without closing the writers after a failed assumption or initial state, which loses what they buffered.
   try livenessDump?.close()
   try stateWriter?.close()
-  return try result.get()
+  let checked = try result.get()
+  if options.referenceTrace != nil || options.swiftAsyncTrace != nil {
+    if let trace = checked.violation?.trace {
+      try applyContractTraceFormatting(trace, options)
+    }
+    if let trace = checked.additionalViolation?.trace {
+      try applyContractTraceFormatting(trace, options)
+    }
+  }
+  return checked
 }
 
 let periodicStart: Double = 3000

@@ -394,7 +394,10 @@ final class SpecCheckSession {
         return status
       }
       let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
-      let result = try checkSequentially(options, Double(timing.startTime), clock)
+      let result =
+        (options.workers ?? 1) > 1
+        ? try parallelCheckWithClock(options, clock)
+        : try checkSequentially(options, Double(timing.startTime), clock)
       try printResult(result, printer, timing, endlessCounter)
       try printFinished()
       try writeTraceExplorationSpec(result.traceSpec)

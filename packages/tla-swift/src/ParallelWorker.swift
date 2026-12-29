@@ -68,8 +68,8 @@ private func executeParallelWorker(
   var workerOptions = start.options
   workerOptions.loadModule = { name in start.modules.get(name) ?? nil }
   workerOptions.loadClass = { name in start.classes.get(name) ?? nil }
-  let created = try createCheckEnvironment(start.config, workerOptions) { _ in }
-  freezeStringOrder()
+  let created = try createCheckEnvironment(
+    start.config, workerOptions, { _ in }, shouldResetStringOrder: false)
   let specification = created.specification
   let environment = specification.environment
   try evaluateStartupDefinitions(specification.startupModules, environment)

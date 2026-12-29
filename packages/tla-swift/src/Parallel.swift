@@ -388,112 +388,120 @@ private func checkWithWorkers(
   if statistics.distinctStates == 0 { return try createSuccess() }
   statistics.queuedStates = statistics.distinctStates
 
-  let barrier = ParallelBarrier()
-  barrier.prepare(expectedReports: workerCount)
-  let slots = (0..<workerCount).map { _ in ParallelWorkerSlot() }
-  let listeners: [(ParallelWorkerMessage) -> Void] = (0..<workerCount).map { _ in
-    { message in barrier.record(message) }
-  }
-  let workers = try spawnWorkers(
-    listeners,
-    { error in barrier.recordError(error) }
-  ) { (context: WorkerContext<ParallelCoordinatorMessage, ParallelWorkerMessage>) in
-    runParallelWorker(context)
-  }
-
-  var peerChannels: [MessageChannel<[ValueArray]>] = []
-  var workerPorts = [[Port<[ValueArray]>?]](
-    repeating: [Port<[ValueArray]>?](repeating: nil, count: workerCount),
-    count: workerCount)
-  for index in 0..<workerCount {
-    for peer in (index + 1)..<workerCount {
-      let channel = MessageChannel<[ValueArray]>()
-      peerChannels.append(channel)
-      workerPorts[index][peer] = channel.port1
-      workerPorts[peer][index] = channel.port2
+  var abort: ParallelAbortMessage?
+  do {
+    let barrier = ParallelBarrier()
+    barrier.prepare(expectedReports: workerCount)
+    let slots = (0..<workerCount).map { _ in ParallelWorkerSlot() }
+    let listeners: [(ParallelWorkerMessage) -> Void] = (0..<workerCount).map { _ in
+      { message in barrier.record(message) }
     }
-  }
-
-  defer {
-    for worker in workers {
-      worker.postMessage(ParallelCoordinatorMessage.stop)
-    }
-    for channel in peerChannels { channel.close() }
-    for slot in slots { slot.wakeAll() }
-    for worker in workers { worker.terminate() }
-  }
-
-  let reportProgress: ((Date) throws -> Date?)? = report.map { onProgress in
-    { _ in
-      var generated = 0
-      var added = 0
-      var expanded = 0
-      for slot in slots {
-        let counts = slot.loadCounts()
-        generated += Int(counts.generated)
-        added += Int(counts.added)
-        expanded += Int(counts.expanded)
+    var workers: [WorkerHandle] = []
+    var peerChannels: [MessageChannel<[ValueArray]>] = []
+    emptySet.flags |= valueNormalized | valueSelfCompared
+    emptySet.hash = setHashSeed
+    emptySet.fingerprint = setFingerprintSeed
+    setEngineMultiThreaded(true)
+    defer {
+      for worker in workers {
+        worker.postMessage(ParallelCoordinatorMessage.stop)
       }
-      try onProgress(
-        .progress(
-          statistics: SearchStatistics(
-            generatedStates: statistics.generatedStates + generated,
-            distinctStates: statistics.distinctStates + added,
-            // TLC reports progress while each worker expands a state that has left the queue.
-            queuedStates: max(statistics.queuedStates + added - expanded - workerCount, 0),
-            depth: added > 0 ? statistics.depth + 1 : statistics.depth,
-            coverage: nil)))
-      return Date(timeIntervalSinceNow: progressInterval / 1000.0)
+      for channel in peerChannels { channel.close() }
+      for slot in slots { slot.wakeAll() }
+      for worker in workers { worker.terminate() }
+      setEngineMultiThreaded(false)
     }
-  }
+    workers = try spawnWorkers(
+      listeners,
+      { error in barrier.recordError(error) }
+    ) { (context: WorkerContext<ParallelCoordinatorMessage, ParallelWorkerMessage>) in
+      runParallelWorker(context)
+    }
 
-  for index in 0..<workerCount {
-    let start = ParallelStartMessage(
-      options: options,
-      config: config,
-      runtimeInvariants: specification.runtimeInvariants,
-      modules: modules,
-      classes: classes,
-      index: index,
-      ports: workerPorts[index],
-      frontier: frontiers[index],
-      fingerprints: getSharedFingerprintBuffers(sharedFingerprints),
-      slots: slots)
-    workers[index].postMessage(ParallelCoordinatorMessage.start(start))
-  }
+    var workerPorts = [[Port<[ValueArray]>?]](
+      repeating: [Port<[ValueArray]>?](repeating: nil, count: workerCount),
+      count: workerCount)
+    for index in 0..<workerCount {
+      for peer in (index + 1)..<workerCount {
+        let channel = MessageChannel<[ValueArray]>()
+        peerChannels.append(channel)
+        workerPorts[index][peer] = channel.port1
+        workerPorts[peer][index] = channel.port2
+      }
+    }
 
-  var abort = try barrier.wait(onProgress: reportProgress)
-  while abort == nil {
-    for slot in slots { slot.resetLevelCounters() }
-    barrier.prepare(expectedReports: workerCount - barrier.levelCount())
-    for worker in workers { worker.postMessage(ParallelCoordinatorMessage.level) }
+    let reportProgress: ((Date) throws -> Date?)? = report.map { onProgress in
+      { _ in
+        var generated = 0
+        var added = 0
+        var expanded = 0
+        for slot in slots {
+          let counts = slot.loadCounts()
+          generated += Int(counts.generated)
+          added += Int(counts.added)
+          expanded += Int(counts.expanded)
+        }
+        try onProgress(
+          .progress(
+            statistics: SearchStatistics(
+              generatedStates: statistics.generatedStates + generated,
+              distinctStates: statistics.distinctStates + added,
+              // TLC reports progress while each worker expands a state that has left the queue.
+              queuedStates: max(statistics.queuedStates + added - expanded - workerCount, 0),
+              depth: added > 0 ? statistics.depth + 1 : statistics.depth,
+              coverage: nil)))
+        return Date(timeIntervalSinceNow: progressInterval / 1000.0)
+      }
+    }
+
+    for index in 0..<workerCount {
+      let start = ParallelStartMessage(
+        options: options,
+        config: config,
+        runtimeInvariants: specification.runtimeInvariants,
+        modules: modules,
+        classes: classes,
+        index: index,
+        ports: workerPorts[index],
+        frontier: frontiers[index],
+        fingerprints: getSharedFingerprintBuffers(sharedFingerprints),
+        slots: slots)
+      workers[index].postMessage(ParallelCoordinatorMessage.start(start))
+    }
+
     abort = try barrier.wait(onProgress: reportProgress)
-    while abort == nil && barrier.levelCount() < workerCount {
-      sharedFingerprints = growSharedFingerprints(sharedFingerprints)
+    while abort == nil {
+      for slot in slots { slot.resetLevelCounters() }
       barrier.prepare(expectedReports: workerCount - barrier.levelCount())
-      let resize = ParallelCoordinatorMessage.resize(
-        fingerprints: getSharedFingerprintBuffers(sharedFingerprints))
-      for worker in workers { worker.postMessage(resize) }
+      for worker in workers { worker.postMessage(ParallelCoordinatorMessage.level) }
       abort = try barrier.wait(onProgress: reportProgress)
-    }
-    if abort != nil { break }
-    let levels = barrier.takeLevels(workerCount: workerCount)
-    var added = 0
-    var generated = 0
-    for message in levels {
-      added += message.added
-      generated += message.generated
-      let count = min(message.outDegrees.count, statistics.outDegrees.count)
-      for degree in 0..<count {
-        statistics.outDegrees[degree] += message.outDegrees[degree]
+      while abort == nil && barrier.levelCount() < workerCount {
+        sharedFingerprints = growSharedFingerprints(sharedFingerprints)
+        barrier.prepare(expectedReports: workerCount - barrier.levelCount())
+        let resize = ParallelCoordinatorMessage.resize(
+          fingerprints: getSharedFingerprintBuffers(sharedFingerprints))
+        for worker in workers { worker.postMessage(resize) }
+        abort = try barrier.wait(onProgress: reportProgress)
       }
-      tlcFingerprints.append(message.fingerprints)
+      if abort != nil { break }
+      let levels = barrier.takeLevels(workerCount: workerCount)
+      var added = 0
+      var generated = 0
+      for message in levels {
+        added += message.added
+        generated += message.generated
+        let count = min(message.outDegrees.count, statistics.outDegrees.count)
+        for degree in 0..<count {
+          statistics.outDegrees[degree] += message.outDegrees[degree]
+        }
+        tlcFingerprints.append(message.fingerprints)
+      }
+      statistics.generatedStates += generated
+      statistics.distinctStates += added
+      statistics.queuedStates = added
+      if added == 0 { break }
+      statistics.depth += 1
     }
-    statistics.generatedStates += generated
-    statistics.distinctStates += added
-    statistics.queuedStates = added
-    if added == 0 { break }
-    statistics.depth += 1
   }
 
   if let abort {
