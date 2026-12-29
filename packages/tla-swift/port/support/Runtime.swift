@@ -61,7 +61,7 @@ final class CheckerRuntime: WorkerRegisters {
   var isSeen: (ValueArray) throws -> Bool = { _ in false }
   var markExplored: ((ValueArray) throws -> Void)?
   var getSuccessorAction: (ValueArray, ValueArray) throws -> SpecAction? = { _, _ in nil }
-  var toRecord: (State) throws -> OrderedMap<String, Value> = { _ in OrderedMap() }
+  var toRecord: (State) throws -> StateRecord = { _ in StateRecord(names: [], values: []) }
   var generatedStates = 0
   var distinctStates = 0
   var initialStates = 0

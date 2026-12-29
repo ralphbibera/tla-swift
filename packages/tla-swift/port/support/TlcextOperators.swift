@@ -30,9 +30,8 @@ private func getFields(_ record: OrderedMap<String, Value>) -> [(TlaString, Valu
   record.entries.map { (TlaString.get($0.key), $0.value) }
 }
 
-private func toStateRecord(_ record: OrderedMap<String, Value>) -> StateRecord {
-  let fields = getFields(record)
-  return StateRecord(names: fields.map { $0.0 }, values: fields.map { $0.1 })
+private func getFields(_ record: StateRecord) -> [(TlaString, Value)] {
+  Array(zip(record.names, record.values))
 }
 
 private func createCounterExampleRecord(
@@ -56,7 +55,7 @@ struct CounterExampleLoop {
 }
 
 func createCounterExample(
-  _ runtime: CheckerRuntime, _ stateRecords: [OrderedMap<String, Value>], _ actions: [Value],
+  _ runtime: CheckerRuntime, _ stateRecords: [StateRecord], _ actions: [Value],
   _ loop: CounterExampleLoop?, _ isConsole: Bool = true
 ) throws -> FunctionValue {
   let states = try stateRecords.enumerated().map { index, state -> Value in
@@ -345,13 +344,13 @@ private func askToExtend(_ runtime: CheckerRuntime, _ state: State, _ next: Stat
     let first = answer.utf16.first.map { UnicodeScalar($0).map(Character.init) ?? " " }
     if answer.utf16.allSatisfy({ $0 <= 0x20 }) || first == "y" || first == "Y" { return true }
     if first == "s" {
-      let from = trimEnd(try formatState(toStateRecord(runtime.toRecord(state))))
-      let to = trimEnd(try formatState(toStateRecord(runtime.toRecord(next))))
+      let from = trimEnd(try formatState(runtime.toRecord(state)))
+      let to = trimEnd(try formatState(runtime.toRecord(next)))
       printOverride("\(from)\n~>\n\(to)")
     } else if first == "d" {
       printOverride(
         try formatState(
-          toStateRecord(runtime.toRecord(next)), toStateRecord(runtime.toRecord(state))))
+          runtime.toRecord(next), runtime.toRecord(state)))
     } else if first == "e" {
       if let markExplored = runtime.markExplored {
         try markExplored(next)
