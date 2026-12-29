@@ -33,10 +33,16 @@ struct ThreadLocalUInt: @unchecked Sendable {
   }
 }
 
-private func releaseThreadLocalObject(_ pointer: UnsafeMutableRawPointer?) {
-  guard let pointer else { return }
-  Unmanaged<AnyObject>.fromOpaque(pointer).release()
-}
+#if canImport(Darwin)
+  private func releaseThreadLocalObject(_ pointer: UnsafeMutableRawPointer) {
+    Unmanaged<AnyObject>.fromOpaque(pointer).release()
+  }
+#else
+  private func releaseThreadLocalObject(_ pointer: UnsafeMutableRawPointer?) {
+    guard let pointer else { return }
+    Unmanaged<AnyObject>.fromOpaque(pointer).release()
+  }
+#endif
 
 final class ThreadLocalObject<Box: AnyObject>: @unchecked Sendable {
   // Each thread owns an independent Box instance released on thread exit; key and make are immutable.

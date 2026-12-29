@@ -122,6 +122,7 @@ private func checkGroup(
   process.standardOutput = FileHandle.standardOutput
   process.standardError = stderrPipe
   var stderrBytes: [UInt8] = []
+  var groupExitCodes: [Int] = []
   let reader = GroupRecordReader { kind, value, bytes in
     if kind == recordReleaseKind && group.count == 1 { held.isHeld = false }
     if kind == recordClearKind { held.writes.removeAll() }
@@ -131,7 +132,7 @@ private func checkGroup(
     if kind == recordCheckedKind {
       flushGroupHeldOutput(held)
       held = GroupHeldOutput()
-      exitCodes.append(value)
+      groupExitCodes.append(value)
       checked += 1
     }
     if kind <= 2 {
@@ -169,6 +170,7 @@ private func checkGroup(
   stderrBytes.append(contentsOf: remainingErr)
   if !remainingRecords.isEmpty { reader.push(Array(remainingRecords)) }
   drainLock.unlock()
+  exitCodes.append(contentsOf: groupExitCodes)
   let stderrText = String(decoding: stderrBytes, as: UTF8.self)
   if isOutOfHeap
     || (process.terminationReason == .uncaughtSignal

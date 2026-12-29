@@ -1,6 +1,14 @@
 /// tla-ts src/worker.ts
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
+#endif
+
 let checkStackMb = 8
 
 private let parentPortKey = "tla.worker.parentPort"
@@ -184,7 +192,7 @@ func getWorkerThreads() -> WorkerThreads? { WorkerThreads() }
 
 func isWorkerSupported() -> Bool { true }
 
-enum WorkerError: Error, CustomStringConvertible {
+enum WorkerThreadError: Error, CustomStringConvertible {
   case missingWorkerEntry
   case invalidMessageType
 
@@ -213,7 +221,7 @@ func spawnWorkers<Message>(
   _ listeners: [(Message) -> Void],
   _ onError: @escaping (any Error) -> Void
 ) throws -> [WorkerHandle] {
-  throw WorkerError.missingWorkerEntry
+  throw WorkerThreadError.missingWorkerEntry
 }
 
 func spawnWorkers<Incoming, Outgoing>(
@@ -237,7 +245,7 @@ func spawnWorkers<Incoming, Outgoing>(
           if let typed = message as? Incoming {
             toWorker.port1.postMessage(typed)
           } else {
-            onError(WorkerError.invalidMessageType)
+            onError(WorkerThreadError.invalidMessageType)
           }
         },
         closeChannels: {
@@ -276,7 +284,7 @@ func getParentPort<Message>() -> Port<Message>? {
 }
 
 func createBreak() throws -> () throws -> Void {
-  { Thread.yield() }
+  { _ = sched_yield() }
 }
 
 private let entryKeys = ["mainModule"]

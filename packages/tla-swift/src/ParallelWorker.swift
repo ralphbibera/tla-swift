@@ -16,7 +16,7 @@ private enum ExpandOutcome {
   case failed
 }
 
-private final class Expansion {
+private final class ParallelExpansion {
   var states: [ValueArray]
   var origin = 0
   var end: Int
@@ -95,7 +95,7 @@ private func executeParallelWorker(
   }
   let takeBreak = try createBreak()
 
-  func answerRequest(_ expansion: Expansion, _ nextRequest: Int32) {
+  func answerRequest(_ expansion: ParallelExpansion, _ nextRequest: Int32) {
     let request = mySlot.loadRequest()
     let thief = Int(request) - 1
     let given = max(0, (expansion.end - expansion.origin - 1) / 2)
@@ -113,18 +113,20 @@ private func executeParallelWorker(
     mySlot.storeRequest(nextRequest)
   }
 
-  func lockRequests(_ expansion: Expansion) {
+  func lockRequests(_ expansion: ParallelExpansion) {
     mySlot.storeRemaining(0)
     if mySlot.compareExchangeRequest(expected: 0, desired: lockedRequest) == 0 { return }
     answerRequest(expansion, lockedRequest)
   }
 
-  func unlockRequests(_ expansion: Expansion) {
+  func unlockRequests(_ expansion: ParallelExpansion) {
     mySlot.storeRemaining(Int32(max(0, expansion.end - expansion.origin)))
     mySlot.storeRequest(0)
   }
 
-  func acceptSuccessor(_ expansion: Expansion, _ state: ValueArray, _ successor: ValueArray) throws
+  func acceptSuccessor(
+    _ expansion: ParallelExpansion, _ state: ValueArray, _ successor: ValueArray
+  ) throws
     -> Bool
   {
     if try search.findViolatedActionProperty(state, successor) != nil { return false }
@@ -153,7 +155,7 @@ private func executeParallelWorker(
     return true
   }
 
-  func expand(_ expansion: Expansion) throws -> ExpandOutcome {
+  func expand(_ expansion: ParallelExpansion) throws -> ExpandOutcome {
     while expansion.origin < expansion.end {
       if context.isTerminated() { return .failed }
       if nowMs() >= expansion.breakAt { return .yielded }
@@ -201,7 +203,7 @@ private func executeParallelWorker(
     return .done
   }
 
-  func steal(_ expansion: Expansion) throws -> Bool {
+  func steal(_ expansion: ParallelExpansion) throws -> Bool {
     var skipped = [Bool](repeating: false, count: start.ports.count)
     while !context.isTerminated() {
       var victim: Int?
@@ -242,7 +244,7 @@ private func executeParallelWorker(
     return false
   }
 
-  func publishCounts(_ expansion: Expansion) {
+  func publishCounts(_ expansion: ParallelExpansion) {
     let expanded = expansion.outDegrees.reduce(0, +)
     mySlot.publishCounts(
       generated: Int64(expansion.generated),
@@ -251,7 +253,7 @@ private func executeParallelWorker(
   }
 
   func runLevel() throws -> ParallelWorkerMessage {
-    let expansion = Expansion(
+    let expansion = ParallelExpansion(
       states: frontier,
       breakAt: nowMs() + breakIntervalMs,
       canonicalize: createCanonicalizer())

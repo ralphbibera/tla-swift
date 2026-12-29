@@ -292,8 +292,7 @@ private func checkWithWorkers(
   guard let initExpression = search.spec.`init`, search.spec.next != nil else {
     return try fallBack(nil)
   }
-  if !search.properties.liveness.isEmpty || description.isNextOverlapping || (try search.isImpure())
-  {
+  if try !search.properties.liveness.isEmpty || description.isNextOverlapping || search.isImpure() {
     return try fallBack(nil)
   }
 
