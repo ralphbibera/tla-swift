@@ -10,7 +10,7 @@ extension LevelAnalyzer {
     return foreign
   }
 
-  func localizeParams(_ params: OrderedSet<String>, _ scope: Scope) -> OrderedSet<String> {
+  func localizeParams(_ params: OrderedSet<String>, _ scope: LevelScope) -> OrderedSet<String> {
     var local: OrderedSet<String>?
     for param in params {
       guard let foreign = foreignParams.get(param) else { continue }
@@ -24,7 +24,7 @@ extension LevelAnalyzer {
     return local ?? params
   }
 
-  func localize(_ levels: OperatorLevels, _ scope: Scope) -> OperatorLevels {
+  func localize(_ levels: OperatorLevels, _ scope: LevelScope) -> OperatorLevels {
     if foreignParams.size == 0 { return levels }
     let params = localizeParams(levels.params, scope)
     let allParams = localizeParams(levels.allParams, scope)
@@ -44,7 +44,7 @@ extension LevelAnalyzer {
     return localized
   }
 
-  func resolve(_ name: String, _ scope: Scope) throws -> Resolved {
+  func resolve(_ name: String, _ scope: LevelScope) throws -> Resolved {
     let entry = scope.get(name)
     if let entry, entry.kind == .formal {
       return .declared(name: name, level: entry.level, arity: entry.arity)

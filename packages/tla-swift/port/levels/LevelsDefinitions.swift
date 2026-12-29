@@ -7,9 +7,9 @@ extension LevelAnalyzer {
     let data: LevelData
     switch statement {
     case .assumeProve(let assumeProve):
-      data = try analyzeAssumeProve(assumeProve, Scope(), self)
+      data = try analyzeAssumeProve(assumeProve, LevelScope(), self)
     case .expression(let expression):
-      data = try analyze(expression, Scope())
+      data = try analyze(expression, LevelScope())
     }
     statementLevels.set(statement.object, data)
     return data
@@ -21,10 +21,10 @@ extension LevelAnalyzer {
     {
       return prepared
     }
-    return try analyzeDefinition(definition, Scope())
+    return try analyzeDefinition(definition, LevelScope())
   }
 
-  func analyzeDefinition(_ definition: Definition, _ scope: Scope) throws -> OperatorLevels {
+  func analyzeDefinition(_ definition: Definition, _ scope: LevelScope) throws -> OperatorLevels {
     let members = context.recursiveSections.get(definition)
     if let members { try checkRecursiveSection(members) }
     let cached = definitionLevels.get(definition)
@@ -73,7 +73,7 @@ extension LevelAnalyzer {
     return merged
   }
 
-  func isClosedName(_ name: String, _ bound: [String], _ scope: Scope) -> Bool {
+  func isClosedName(_ name: String, _ bound: [String], _ scope: LevelScope) -> Bool {
     if bound.contains(name) { return true }
     let entry = scope.get(name)
     if let entry { return entry.kind == .formal }
@@ -81,7 +81,7 @@ extension LevelAnalyzer {
       || (context.getDefinition(name) == nil && coreSignatures.has(name))
   }
 
-  func isClosed(_ expression: Expression, _ bound: [String], _ scope: Scope) -> Bool {
+  func isClosed(_ expression: Expression, _ bound: [String], _ scope: LevelScope) -> Bool {
     switch expression.kind {
     case .identifier:
       return isClosedName(expression.name!, bound, scope)
@@ -292,7 +292,7 @@ extension LevelAnalyzer {
   }
 
   func getOperatorLevels(_ name: String) throws -> OperatorLevels? {
-    if case .defined(let levels) = try resolve(name, Scope()) { return levels }
+    if case .defined(let levels) = try resolve(name, LevelScope()) { return levels }
     return nil
   }
 }

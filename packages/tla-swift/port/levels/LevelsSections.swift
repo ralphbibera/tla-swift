@@ -1,20 +1,20 @@
 /// tla-ts src/levels.ts, lines 690-965
 
 func getRecursiveSections(
-  _ base: Scope, _ root: RecursiveRoot, _ hasRecursiveLet: Bool = true,
+  _ base: LevelScope, _ root: RecursiveRoot, _ hasRecursiveLet: Bool = true,
   _ getInstanceSymbols: @escaping (_ instance: Instance) throws -> [Definition] = { _ in [] }
 ) throws -> [RecursiveSection] {
   var sections: [RecursiveSection] = []
   var pending: [Int: Set<String>] = [:]
   var frames: [ScopeFrame] = []
-  var scopes: [Scope?] = []
+  var scopes: [LevelScope?] = []
   var pendingCount = 0
   var depth = 0
 
-  func getScope() -> Scope {
+  func getScope() -> LevelScope {
     var start = frames.count
     while start > 0 && scopes[start - 1] == nil { start -= 1 }
-    var scope: Scope = start > 0 ? scopes[start - 1]! : base
+    var scope: LevelScope = start > 0 ? scopes[start - 1]! : base
     for index in start..<frames.count {
       switch frames[index] {
       case .bound(let names, let binder):

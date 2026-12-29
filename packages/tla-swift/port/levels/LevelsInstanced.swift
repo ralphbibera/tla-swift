@@ -1,7 +1,7 @@
 /// tla-ts src/levels.ts, lines 2176-2380
 
 extension LevelAnalyzer {
-  func analyzeInstanced(_ definition: Definition, _ copy: InstanceCopy, _ scope: Scope) throws
+  func analyzeInstanced(_ definition: Definition, _ copy: InstanceCopy, _ scope: LevelScope) throws
     -> OperatorLevels
   {
     let instanced = try context.instances.getInstanced(copy)
@@ -67,7 +67,7 @@ extension LevelAnalyzer {
     return toOperatorLevels(definition.name, formals, data)
   }
 
-  func getGoalInstanced(_ names: [String], _ scope: Scope) -> Instanced? {
+  func getGoalInstanced(_ names: [String], _ scope: LevelScope) -> Instanced? {
     var definition: Definition? = nil
     for index in 0..<names.count {
       if definition != nil { break }
@@ -87,7 +87,7 @@ extension LevelAnalyzer {
   }
 
   func analyzeSelected(
-    _ selection: Expression, _ names: [String], _ args: [Expression], _ scope: Scope
+    _ selection: Expression, _ names: [String], _ args: [Expression], _ scope: LevelScope
   ) throws -> LevelData {
     guard let instanced = getGoalInstanced(names, scope) else {
       return try analyzeGoalSelection(selection, toOperands(args, scope), scope)
@@ -113,7 +113,7 @@ extension LevelAnalyzer {
     return Instanced(definition: selected.definition, copy: copy, params: selected.params)
   }
 
-  func analyzeSubstituted(_ target: Expression, _ instanced: Instanced, _ scope: Scope) throws
+  func analyzeSubstituted(_ target: Expression, _ instanced: Instanced, _ scope: LevelScope) throws
     -> LevelData
   {
     let copy = instanced.copy
@@ -170,7 +170,7 @@ extension LevelAnalyzer {
   }
 
   func findOriginal(
-    _ expression: Expression, _ target: Expression, _ scope: Scope, _ instanced: Instanced?
+    _ expression: Expression, _ target: Expression, _ scope: LevelScope, _ instanced: Instanced?
   ) throws -> FoundOriginal? {
     if expression.location === target.location
       && (expression.kind != .lambda || target.kind == .lambda)
@@ -197,7 +197,7 @@ extension LevelAnalyzer {
   }
 
   func findInDefinition(
-    _ definition: Definition, _ target: Expression, _ scope: Scope, _ instanced: Instanced?
+    _ definition: Definition, _ target: Expression, _ scope: LevelScope, _ instanced: Instanced?
   ) throws -> FoundOriginal? {
     let copy = letCopies.get(definition) ?? context.instances.getCopy(definition)
     return try findOriginal(
@@ -208,7 +208,7 @@ extension LevelAnalyzer {
   }
 
   func analyzeOriginal(_ definition: Definition, _ target: Expression) throws -> LevelData {
-    let found = try findInDefinition(definition, target, Scope(), nil)
+    let found = try findInDefinition(definition, target, LevelScope(), nil)
     guard let found else {
       let original: Expression? =
         target.kind == .letIn && target.location.range == nil

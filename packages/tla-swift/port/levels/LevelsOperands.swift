@@ -1,7 +1,7 @@
 /// tla-ts src/levels.ts, lines 1404-1536
 
 extension LevelAnalyzer {
-  func toOperand(_ expression: Expression, _ scope: Scope) throws -> Operand {
+  func toOperand(_ expression: Expression, _ scope: LevelScope) throws -> Operand {
     if expression.kind == .lambda {
       let operatorLevels =
         try lambdaLevels.get(expression)
@@ -41,12 +41,13 @@ extension LevelAnalyzer {
     return .value(try analyze(expression, scope))
   }
 
-  func toOperands(_ expressions: [Expression], _ scope: Scope) throws -> [Operand] {
+  func toOperands(_ expressions: [Expression], _ scope: LevelScope) throws -> [Operand] {
     try expressions.map { try toOperand($0, scope) }
   }
 
   // SANY level-checks a goal's clause with the goal, so selecting it in the proof reports nothing new.
-  func analyzeGoalSelection(_ selection: Expression, _ operands: [Operand], _ scope: Scope) throws
+  func analyzeGoalSelection(_ selection: Expression, _ operands: [Operand], _ scope: LevelScope)
+    throws
     -> LevelData
   {
     let reported = errors.count
@@ -61,7 +62,7 @@ extension LevelAnalyzer {
   }
 
   func applyBuiltin(
-    _ operatorLevels: OperatorLevels, _ expressions: [Expression], _ scope: Scope,
+    _ operatorLevels: OperatorLevels, _ expressions: [Expression], _ scope: LevelScope,
     _ bounds: [Bound] = [], _ bound: [String]? = nil
   ) throws -> LevelData {
     let bound = bound ?? getBoundNames(bounds)
@@ -89,7 +90,7 @@ extension LevelAnalyzer {
   }
 
   func applyResolved(
-    _ resolved: Resolved, _ operands: [Operand], _ reference: Expression, _ scope: Scope
+    _ resolved: Resolved, _ operands: [Operand], _ reference: Expression, _ scope: LevelScope
   ) throws -> LevelData {
     switch resolved {
     case .defined(let operatorLevels):

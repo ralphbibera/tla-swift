@@ -11,6 +11,9 @@ final class Builtin {
   var isActionLevel = false
   var isLazy = false
   var isReplacedBodyAnalyzed = false
+  var evaluateLazy: ((_ args: [Expression], _ context: Context) throws -> Value)?
+  var kept: KeptEvaluation?
+  var evaluateValues: ((_ args: ValueArray, _ context: Context) throws -> Value?)?
   var signature: String?
 
   init(
@@ -35,6 +38,9 @@ final class Builtin {
     copy.isActionLevel = isActionLevel
     copy.isLazy = isLazy
     copy.isReplacedBodyAnalyzed = isReplacedBodyAnalyzed
+    copy.evaluateLazy = evaluateLazy
+    copy.kept = kept
+    copy.evaluateValues = evaluateValues
     copy.signature = signature
     return copy
   }

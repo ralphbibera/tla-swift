@@ -5,7 +5,7 @@ func addRecursiveSections(
   _ getInstanceSymbols: @escaping (_ instance: Instance) throws -> [Definition]
 ) throws -> [RecursiveSection] {
   let sections = try getRecursiveSections(
-    Scope(), .units(module.units), module.hasRecursiveLet, getInstanceSymbols)
+    LevelScope(), .units(module.units), module.hasRecursiveLet, getInstanceSymbols)
   for section in sections {
     for member in section.members.items {
       recursiveSections.set(member.definition, section.members)
@@ -42,7 +42,7 @@ func checkModuleLevels(
   func getSubstitutesChecks(_ substitutesCheck: SubstitutesCheck) -> [SemanticUnit] {
     instances.filter { $0.substitutesCheck == substitutesCheck }.map { instance in
       createCheck(instance.location) {
-        _ = try analyzer.getSubstitutes(instance.substitutes, Scope())
+        _ = try analyzer.getSubstitutes(instance.substitutes, LevelScope())
       }
     }
   }
@@ -69,7 +69,7 @@ func checkModuleLevels(
             createCheck(definition.location) {
               levels.items[position] =
                 try (resolvedLevels?.get(definition) ?? nil)
-                ?? analyzer.analyzeDefinition(definition, Scope())
+                ?? analyzer.analyzeDefinition(definition, LevelScope())
             }
           ]
         } + getSubstitutesChecks(.definition),
@@ -106,14 +106,14 @@ func checkModuleLevels(
               })
           }
           + module.uses.map { use in
-            createCheck(use.location) { _ = try proofs.getFactData(use.facts, Scope()) }
+            createCheck(use.location) { _ = try proofs.getFactData(use.facts, LevelScope()) }
           }
           + instances.map { instance in
             SemanticUnit(
               location: instance.location,
               check: { reported, _ in
                 if instance.substitutesCheck == .instance {
-                  _ = try analyzer.getSubstitutes(instance.substitutes, Scope())
+                  _ = try analyzer.getSubstitutes(instance.substitutes, LevelScope())
                 }
                 let errors = splice(&analyzer.errors, 0)
                 reported.push(contentsOf: errors + (try instance.check()))

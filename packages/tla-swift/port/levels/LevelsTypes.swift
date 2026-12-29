@@ -186,7 +186,7 @@ struct Instanced {
 
 struct FoundOriginal {
   let expression: Expression
-  let scope: Scope
+  let scope: LevelScope
   let instanced: Instanced?
 }
 
@@ -219,7 +219,7 @@ struct InstanceLevels {
   let getInstanced: (_ copy: InstanceCopy) throws -> InstancedDefinition
   let getOriginal: (_ copy: InstanceCopy, _ target: Expression) throws -> LevelData
   let checkInstantiation:
-    (_ instance: Instance, _ instancer: String, _ scope: Scope) throws -> [SanyError]
+    (_ instance: Instance, _ instancer: String, _ scope: LevelScope) throws -> [SanyError]
   let getInstanceDefinitions: (_ instance: Instance) throws -> [Definition]
   let getSubstitutes: (_ instance: Instance) throws -> InstanceSubstitutes?
   let getModuleLevels: (_ module: String) throws -> ModuleLevels
@@ -257,7 +257,7 @@ final class ScopeEntry {
   var level = 0
   var binder: AnyObject?
   var definition: Definition?
-  var scope: Scope?
+  var scope: LevelScope?
   var operands: [Operand] = []
 
   /// `{ kind: "Formal", arity, level, binder }`
@@ -269,7 +269,7 @@ final class ScopeEntry {
   }
 
   /// `{ kind: "Let", definition, scope }`
-  init(definition: Definition, scope: Scope) {
+  init(definition: Definition, scope: LevelScope) {
     kind = .letIn
     self.definition = definition
     self.scope = scope
@@ -298,7 +298,7 @@ struct ConstantLocal {
 
 let maximumConstantNames = 30
 
-typealias Scope = OrderedMap<String, ScopeEntry>
+typealias LevelScope = OrderedMap<String, ScopeEntry>
 
 enum Resolved {
   case declared(name: String, level: Int, arity: Int)
@@ -308,7 +308,7 @@ enum Resolved {
 
 struct SectionMember {
   let definition: Definition
-  let scope: Scope
+  let scope: LevelScope
   let isRechecked: Bool
 }
 

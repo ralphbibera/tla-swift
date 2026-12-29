@@ -2,7 +2,7 @@
 
 extension LevelAnalyzer {
   func getInstanceArgParams(
-    _ instance: LetInstance, _ scope: Scope
+    _ instance: LetInstance, _ scope: LevelScope
   ) throws -> [(key: String, value: ArgumentParam)] {
     let operands = try getSubstitutes(instance, scope)
     func getParams(_ param: String) -> [String] {
@@ -37,9 +37,9 @@ extension LevelAnalyzer {
   }
 
   func enterLet(
-    _ expression: Expression, _ scope: Scope
+    _ expression: Expression, _ scope: LevelScope
   ) throws -> (
-    instances: [LetInstance], inner: Scope,
+    instances: [LetInstance], inner: LevelScope,
     instanceUnits: [(location: SourceLocation, definitions: [Definition])]
   ) {
     let instances = try (expression.instances ?? []).compactMap {
@@ -65,7 +65,7 @@ extension LevelAnalyzer {
     return (instances: instances, inner: inner, instanceUnits: instanceUnits)
   }
 
-  func analyzeLet(_ expression: Expression, _ scope: Scope) throws -> LevelData {
+  func analyzeLet(_ expression: Expression, _ scope: LevelScope) throws -> LevelData {
     let entered = try enterLet(expression, scope)
     if expression.recursive != nil {
       for section in try getRecursiveSections(scope, .letIn(expression)) {
@@ -186,7 +186,7 @@ extension LevelAnalyzer {
     return reportSince(start, range, try getData())
   }
 
-  func analyze(_ expression: Expression, _ scope: Scope) throws -> LevelData {
+  func analyze(_ expression: Expression, _ scope: LevelScope) throws -> LevelData {
     let start = messages.count
     let labels = labelChecks
     let data = reportSince(

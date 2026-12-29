@@ -18,9 +18,14 @@ final class TrackedWeakMap<Key: AnyObject, Item> {
 
 nonisolated(unsafe) let substitutionFrames = TrackedWeakMap<Expression, [Expression]>()
 
-struct Substitution {
+final class Substitution {
   let frame: Expression
   let replacement: Expression
+
+  init(frame: Expression, replacement: Expression) {
+    self.frame = frame
+    self.replacement = replacement
+  }
 }
 
 nonisolated(unsafe) let frameSubstitutions = WeakMap<Expression, () -> [Substitution]>()

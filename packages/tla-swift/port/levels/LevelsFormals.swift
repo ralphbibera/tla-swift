@@ -1,6 +1,8 @@
 /// tla-ts src/levels.ts, lines 519-662
 
-func bindFormals(_ scope: Scope, _ formals: [OperatorParam], _ binder: AnyObject? = nil) -> Scope {
+func bindFormals(_ scope: LevelScope, _ formals: [OperatorParam], _ binder: AnyObject? = nil)
+  -> LevelScope
+{
   if formals.count == 0 { return scope }
   let inner = scope.copy()
   for formal in formals {
@@ -116,7 +118,7 @@ func toOperatorLevels(_ name: String, _ formals: [OperatorParam], _ data: LevelD
 }
 
 @discardableResult
-func addInstanceDefinitions(_ instances: InstanceLevels, _ instance: Instance, _ scope: Scope)
+func addInstanceDefinitions(_ instances: InstanceLevels, _ instance: Instance, _ scope: LevelScope)
   throws
   -> [Definition]
 {
@@ -127,7 +129,7 @@ func addInstanceDefinitions(_ instances: InstanceLevels, _ instance: Instance, _
   return definitions
 }
 
-func createLetScope(_ expression: Expression, _ scope: Scope) -> Scope {
+func createLetScope(_ expression: Expression, _ scope: LevelScope) -> LevelScope {
   let inner = scope.copy()
   for definition in expression.definitions {
     inner.set(definition.name, ScopeEntry(definition: definition, scope: inner))

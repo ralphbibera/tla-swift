@@ -15,7 +15,7 @@ func constrainConstants(_ data: LevelData, _ analyzer: LevelAnalyzer) {
 }
 
 func analyzeAssumeProve(
-  _ assumeProve: AssumeProve, _ scope: Scope, _ analyzer: LevelAnalyzer
+  _ assumeProve: AssumeProve, _ scope: LevelScope, _ analyzer: LevelAnalyzer
 ) throws -> LevelData {
   let inner = scope.copy()
   var parts: [LevelData] = []
@@ -60,14 +60,14 @@ func analyzeAssumeProve(
 
 func analyzeAssumption(_ expression: Expression, _ analyzer: LevelAnalyzer) throws -> LevelData {
   let data = createData()
-  mergeLevels(data, try analyzer.analyze(expression, Scope()))
+  mergeLevels(data, try analyzer.analyze(expression, LevelScope()))
   // Deviation from SANY: AssumeNode#levelCheck passes its own empty level fields, so it never constrains the constants.
   constrainConstants(data, analyzer)
   return data
 }
 
 @discardableResult
-func addNewSymbols(_ statement: TheoremStatement, _ scope: Scope) -> Scope {
+func addNewSymbols(_ statement: TheoremStatement, _ scope: LevelScope) -> LevelScope {
   guard case .assumeProve(let assumeProve) = statement else { return scope }
   for assumption in assumeProve.assumptions {
     guard case .newSymbol(let symbol) = assumption else { continue }
@@ -89,7 +89,7 @@ final class ProofChecker {
     self.instancer = instancer
   }
 
-  func getData(_ expressions: [Expression], _ scope: Scope) throws -> LevelData {
+  func getData(_ expressions: [Expression], _ scope: LevelScope) throws -> LevelData {
     let data = createData()
     for expression in expressions {
       mergeLevels(data, try analyzer.analyze(expression, scope))
@@ -97,7 +97,7 @@ final class ProofChecker {
     return data
   }
 
-  func getStepData(_ step: ProofStep, _ scope: Scope) throws -> LevelData {
+  func getStepData(_ step: ProofStep, _ scope: LevelScope) throws -> LevelData {
     let body = step.body
     if body.kind == .have || body.kind == .caseOf {
       return try getData([body.expression!], scope)
@@ -124,7 +124,7 @@ final class ProofChecker {
     }
   }
 
-  func getFactData(_ facts: [Fact], _ scope: Scope) throws -> LevelData {
+  func getFactData(_ facts: [Fact], _ scope: LevelScope) throws -> LevelData {
     try getData(
       facts.compactMap { fact in
         if case .expression(let expression) = fact { return expression } else { return nil }
@@ -158,7 +158,9 @@ final class ProofChecker {
     }
   }
 
-  func checkProof(_ proof: Proof?, _ scope: Scope, _ data: LevelData? = nil) throws -> [SanyError] {
+  func checkProof(_ proof: Proof?, _ scope: LevelScope, _ data: LevelData? = nil) throws
+    -> [SanyError]
+  {
     func merge(_ part: LevelData) {
       if let data { mergeLevels(data, part) }
     }
@@ -251,7 +253,7 @@ final class ProofChecker {
   func checkTheoremProof(_ theorem: Theorem, _ data: LevelData? = nil) throws -> [SanyError] {
     try checkProof(
       theorem.proof,
-      addNewSymbols(theorem.statement, Scope()),
+      addNewSymbols(theorem.statement, LevelScope()),
       data)
   }
 

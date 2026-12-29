@@ -2,14 +2,14 @@
 
 extension LevelAnalyzer {
   func analyzeOperator(
-    _ name: String, _ formals: [OperatorParam], _ body: Expression, _ scope: Scope,
+    _ name: String, _ formals: [OperatorParam], _ body: Expression, _ scope: LevelScope,
     _ binder: AnyObject
   ) throws -> OperatorLevels {
     toOperatorLevels(name, formals, try analyze(body, bindFormals(scope, formals, binder)))
   }
 
   func getSubstitutes(
-    _ instance: InstanceSubstitutes, _ scope: Scope
+    _ instance: InstanceSubstitutes, _ scope: LevelScope
   ) throws -> OrderedMap<String, Operand> {
     if let cached = substitutes.get(instance.substitutions) { return cached }
     let inner = bindFormals(scope, instance.params)
@@ -149,7 +149,7 @@ extension LevelAnalyzer {
   }
 
   func analyzeInstance(
-    _ innerSubstitutes: InstanceSubstitutes, _ instanced: ModuleLevels, _ scope: Scope
+    _ innerSubstitutes: InstanceSubstitutes, _ instanced: ModuleLevels, _ scope: LevelScope
   ) throws -> LevelData {
     let operands = try getSubstitutes(innerSubstitutes, scope)
     let substituted = createData()

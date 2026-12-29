@@ -1,7 +1,7 @@
 /// tla-ts src/levels.ts, lines 252-445
 
-func createBoundScope(_ bindings: [(name: String, definition: Definition?)]) -> Scope {
-  var scope = Scope()
+func createBoundScope(_ bindings: [(name: String, definition: Definition?)]) -> LevelScope {
+  var scope = LevelScope()
   for binding in bindings {
     let outer = scope
     let inner = outer.copy()

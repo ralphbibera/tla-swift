@@ -522,6 +522,8 @@ final class OperatorValue: ConvertibleSetValue {
   let javaClass: JavaClass
   /// Only for `.methodValue`.
   let signature: String
+  /// Set for the operators that need the context of their caller.
+  var callIn: ((_ args: ValueArray, _ caller: Context) throws -> Value)?
 
   init(
     name: String, arity: Int, javaClass: JavaClass, signature: String = "",

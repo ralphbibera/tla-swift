@@ -1,7 +1,7 @@
 /// tla-ts src/levels.ts, lines 1712-1986
 
 extension LevelAnalyzer {
-  func analyzeNode(_ expression: Expression, _ scope: Scope) throws -> LevelData {
+  func analyzeNode(_ expression: Expression, _ scope: LevelScope) throws -> LevelData {
     switch expression.kind {
     case .number, .decimal, .string:
       return createData()
