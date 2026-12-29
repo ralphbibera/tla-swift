@@ -102,6 +102,39 @@ func resetEngineStackLimit() {
   engineStackLimit = 0
 }
 
+func withThreadStackLimit<T>(_ body: () throws -> T) rethrows -> T {
+  if engineStackLimit != 0 { return try body() }
+  var stackLow: UInt = 0
+  var stackSize: UInt = 0
+  #if canImport(Darwin)
+    let thread = pthread_self()
+    let stackTop = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+    stackSize = UInt(pthread_get_stacksize_np(thread))
+    stackLow = stackTop > stackSize ? stackTop - stackSize : 0
+  #elseif canImport(Glibc) || canImport(Musl)
+    var attributes = pthread_attr_t()
+    if pthread_getattr_np(pthread_self(), &attributes) == 0 {
+      var address: UnsafeMutableRawPointer?
+      var size = 0
+      if pthread_attr_getstack(&attributes, &address, &size) == 0, let address, size > 0 {
+        stackLow = UInt(bitPattern: address)
+        stackSize = UInt(size)
+      }
+      pthread_attr_destroy(&attributes)
+    }
+  #endif
+  var marker: UInt8 = 0
+  let currentAddress = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+  let guardMargin = min(UInt(1024 * 1024), stackSize / 4)
+  let limit = stackLow + guardMargin
+  if stackLow > 0 && stackSize > guardMargin && limit < currentAddress {
+    engineStackLimit = limit
+    defer { engineStackLimit = 0 }
+    return try body()
+  }
+  return try body()
+}
+
 @inline(__always)
 func checkEngineStack() throws {
   var marker: UInt8 = 0

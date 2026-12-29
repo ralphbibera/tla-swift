@@ -238,9 +238,12 @@ final class Expr {
 
   deinit {
     guard hasExprChildren(core) else { return }
-    let old = core
-    core = .at(isExcept: false)
-    drainObligationAst(exprCore: old)
+    var exprs: [Expr] = []
+    var defns: [Defn] = []
+    var hyps: [Hyp] = []
+    var sequents: [Sequent] = []
+    detachExprChildren(&core, &exprs, &defns, &sequents)
+    drainObligationAst(&exprs, &defns, &hyps, &sequents)
   }
 
   var location: Locus? { props.location }
@@ -282,9 +285,12 @@ final class Defn {
 
   deinit {
     guard hasDefnChildren(core) else { return }
-    let old = core
-    core = .recursive(name: "", shape: 0)
-    drainObligationAst(defnCore: old)
+    var exprs: [Expr] = []
+    var defns: [Defn] = []
+    var hyps: [Hyp] = []
+    var sequents: [Sequent] = []
+    detachDefnChildren(&core, &exprs)
+    drainObligationAst(&exprs, &defns, &hyps, &sequents)
   }
 
   var name: String {
@@ -355,9 +361,12 @@ final class Hyp {
 
   deinit {
     guard hasHypChildren(core) else { return }
-    let old = core
-    core = .flex(name: "")
-    drainObligationAst(hypCore: old)
+    var exprs: [Expr] = []
+    var defns: [Defn] = []
+    var hyps: [Hyp] = []
+    var sequents: [Sequent] = []
+    detachHypChildren(&core, &exprs, &defns)
+    drainObligationAst(&exprs, &defns, &hyps, &sequents)
   }
 
   func with(_ core: HypCore) -> Hyp { Hyp(core, location) }
@@ -373,13 +382,13 @@ final class Sequent {
   }
 
   deinit {
-    let oldContext = context
-    let oldActive = active
-    context = []
-    active = Expr(.at(isExcept: false))
-    if !oldContext.isEmpty || hasExprChildren(oldActive.core) {
-      drainObligationAst(expr: oldActive, context: oldContext)
-    }
+    if context.isEmpty && !hasExprChildren(active.core) { return }
+    var exprs: [Expr] = []
+    var defns: [Defn] = []
+    var hyps: [Hyp] = []
+    var sequents: [Sequent] = []
+    detachSequentChildren(&context, &active, &exprs, &hyps)
+    drainObligationAst(&exprs, &defns, &hyps, &sequents)
   }
 }
 
@@ -508,43 +517,57 @@ private func appendHypChildren(_ core: HypCore, _ exprs: inout [Expr], _ defns: 
   }
 }
 
-private func drainObligationAst(
-  exprCore: ExprCore? = nil, defnCore: DefnCore? = nil, hypCore: HypCore? = nil,
-  expr: Expr? = nil, context: [Hyp]? = nil
+private func detachExprChildren(
+  _ core: inout ExprCore, _ exprs: inout [Expr], _ defns: inout [Defn],
+  _ sequents: inout [Sequent]
 ) {
-  var exprs: [Expr] = []
-  var defns: [Defn] = []
-  var hyps: [Hyp] = []
-  var sequents: [Sequent] = []
-  if let exprCore { appendExprChildren(exprCore, &exprs, &defns, &sequents) }
-  if let defnCore { appendDefnChildren(defnCore, &exprs) }
-  if let hypCore { appendHypChildren(hypCore, &exprs, &defns) }
-  if let expr { exprs.append(expr) }
-  if let context { hyps.append(contentsOf: context) }
+  let old = core
+  core = .at(isExcept: false)
+  appendExprChildren(old, &exprs, &defns, &sequents)
+}
+
+private func detachDefnChildren(_ core: inout DefnCore, _ exprs: inout [Expr]) {
+  let old = core
+  core = .recursive(name: "", shape: 0)
+  appendDefnChildren(old, &exprs)
+}
+
+private func detachHypChildren(
+  _ core: inout HypCore, _ exprs: inout [Expr], _ defns: inout [Defn]
+) {
+  let old = core
+  core = .flex(name: "")
+  appendHypChildren(old, &exprs, &defns)
+}
+
+private func detachSequentChildren(
+  _ context: inout [Hyp], _ active: inout Expr, _ exprs: inout [Expr], _ hyps: inout [Hyp]
+) {
+  let oldContext = context
+  let oldActive = active
+  context = []
+  active = Expr(.at(isExcept: false))
+  hyps.append(contentsOf: oldContext)
+  exprs.append(oldActive)
+}
+
+private func drainObligationAst(
+  _ exprs: inout [Expr], _ defns: inout [Defn], _ hyps: inout [Hyp],
+  _ sequents: inout [Sequent]
+) {
   while !exprs.isEmpty || !defns.isEmpty || !hyps.isEmpty || !sequents.isEmpty {
     if var current = exprs.popLast() {
       guard isKnownUniquelyReferenced(&current) else { continue }
-      let old = current.core
-      current.core = .at(isExcept: false)
-      appendExprChildren(old, &exprs, &defns, &sequents)
+      detachExprChildren(&current.core, &exprs, &defns, &sequents)
     } else if var current = defns.popLast() {
       guard isKnownUniquelyReferenced(&current) else { continue }
-      let old = current.core
-      current.core = .recursive(name: "", shape: 0)
-      appendDefnChildren(old, &exprs)
+      detachDefnChildren(&current.core, &exprs)
     } else if var current = hyps.popLast() {
       guard isKnownUniquelyReferenced(&current) else { continue }
-      let old = current.core
-      current.core = .flex(name: "")
-      appendHypChildren(old, &exprs, &defns)
+      detachHypChildren(&current.core, &exprs, &defns)
     } else if var current = sequents.popLast() {
       guard isKnownUniquelyReferenced(&current) else { continue }
-      let oldContext = current.context
-      let oldActive = current.active
-      current.context = []
-      current.active = Expr(.at(isExcept: false))
-      hyps.append(contentsOf: oldContext)
-      exprs.append(oldActive)
+      detachSequentChildren(&current.context, &current.active, &exprs, &hyps)
     }
   }
 }

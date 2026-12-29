@@ -53,37 +53,39 @@ let stopReplay = StopReplayError()
 func checkSequentially(_ options: CheckOptions, _ startedAt: Double, _ clock: Clock) throws
   -> CheckResult
 {
-  let writeFile = getDumpWriteFile(options.files)
-  let dumpWriter = try options.dump.map {
-    try createStateWriter($0, writeFile, options.version)
-  }
-  let stateWriter = options.stateGraph.map { createGraphWriter($0, dumpWriter) } ?? dumpWriter
-  let livenessDump: LivenessDump?
-  if let dump = options.dump, dump.dot == true {
-    livenessDump = createLivenessDump(dump, writeFile, options.version)
-  } else {
-    livenessDump = nil
-  }
-  let result = Result {
-    do {
-      return try searchStates(options, stateWriter, livenessDump, startedAt, clock)
-    } catch {
-      throw isStackOverflow(error) ? createStackOverflowError() : error
+  try withThreadStackLimit {
+    let writeFile = getDumpWriteFile(options.files)
+    let dumpWriter = try options.dump.map {
+      try createStateWriter($0, writeFile, options.version)
     }
-  }
-  // Deviation from TLC: it returns without closing the writers after a failed assumption or initial state, which loses what they buffered.
-  try livenessDump?.close()
-  try stateWriter?.close()
-  let checked = try result.get()
-  if options.referenceTrace != nil || options.swiftAsyncTrace != nil {
-    if let trace = checked.violation?.trace {
-      try applyContractTraceFormatting(trace, options)
+    let stateWriter = options.stateGraph.map { createGraphWriter($0, dumpWriter) } ?? dumpWriter
+    let livenessDump: LivenessDump?
+    if let dump = options.dump, dump.dot == true {
+      livenessDump = createLivenessDump(dump, writeFile, options.version)
+    } else {
+      livenessDump = nil
     }
-    if let trace = checked.additionalViolation?.trace {
-      try applyContractTraceFormatting(trace, options)
+    let result = Result {
+      do {
+        return try searchStates(options, stateWriter, livenessDump, startedAt, clock)
+      } catch {
+        throw isStackOverflow(error) ? createStackOverflowError() : error
+      }
     }
+    // Deviation from TLC: it returns without closing the writers after a failed assumption or initial state, which loses what they buffered.
+    try livenessDump?.close()
+    try stateWriter?.close()
+    let checked = try result.get()
+    if options.referenceTrace != nil || options.swiftAsyncTrace != nil {
+      if let trace = checked.violation?.trace {
+        try applyContractTraceFormatting(trace, options)
+      }
+      if let trace = checked.additionalViolation?.trace {
+        try applyContractTraceFormatting(trace, options)
+      }
+    }
+    return checked
   }
-  return checked
 }
 
 let periodicStart: Double = 3000

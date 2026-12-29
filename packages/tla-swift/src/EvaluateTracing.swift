@@ -116,6 +116,7 @@ func traceEvaluator(
   _ callStack: CallStack
 ) -> Evaluator {
   { context in
+    try checkEngineStack()
     callStack.expressions.append(expression)
     let outerChildStart = callStack.childStart
     let childStart = callStack.childExpressions.count

@@ -81,7 +81,9 @@ private func getUnexpectedMessage(_ cause: String, _ error: TlaEvaluationError) 
 
 // Deviation from TLC: DFIDWorker picks the next initial state and successor with an unseeded generator, so tla-swift picks the first one.
 func checkDepthFirst(_ options: DepthFirstOptions) throws -> Int {
-  try DepthFirstChecker(options).run()
+  try withThreadStackLimit {
+    try DepthFirstChecker(options).run()
+  }
 }
 
 private final class DepthFirstChecker {

@@ -251,7 +251,9 @@ final class Scheduler {
 }
 
 func simulate(_ options: SimulationOptions) throws -> Int {
-  try Simulation(options).run()
+  try withThreadStackLimit {
+    try Simulation(options).run()
+  }
 }
 
 final class Simulation {
