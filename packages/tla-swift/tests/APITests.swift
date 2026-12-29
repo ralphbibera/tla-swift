@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class APITests: XCTestCase {
@@ -60,10 +61,18 @@ final class APITests: XCTestCase {
   func testCoverageIsReturnedWhenRequested() throws {
     let spec = try TLA.compile(
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
-    var options = CheckOptions()
-    options.coverage = 0
-    let result = TLA.check(spec, options: options)
-    XCTAssertNotNil(result.coverage)
+    var apiOptions = TLA.CheckOptions()
+    apiOptions.coverage = 0
+    let apiResult = TLA.check(spec, options: apiOptions)
+    XCTAssertEqual(apiResult.status, .invariantViolation)
+    XCTAssertEqual(apiResult.violation?.name, "Small")
+    XCTAssertEqual(apiResult.distinctStates, 4)
+
+    var engineOptions = CheckOptions(source: .text(spec.source), config: .text(spec.config))
+    engineOptions.coverage = 0
+    let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
+    let engineResult = try checkSequentially(engineOptions, clock.now(), clock)
+    XCTAssertNotNil(engineResult.coverage)
   }
 
   func testParseModuleAndConfig() throws {
@@ -91,7 +100,7 @@ final class APITests: XCTestCase {
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
     let lock = NSLock()
     var sawViolation = false
-    var options = CheckOptions()
+    var options = TLA.CheckOptions()
     options.onProgress = { progress in
       if progress.kind == .violation, progress.violation?.name == "Small" {
         lock.lock()
@@ -105,17 +114,23 @@ final class APITests: XCTestCase {
     XCTAssertThrowsError(
       try TLA.compile(source: "---- MODULE Bad ----\nInit ==\n====\n", fileName: "Bad.tla")
     ) { error in
-      XCTAssertTrue(error is TlaSyntaxError)
+      guard case .syntax? = error as? TLA.ApiError else {
+        return XCTFail("expected TLA.ApiError.syntax, got \(error)")
+      }
     }
     XCTAssertThrowsError(
       try TLA.compile(source: counterSource, fileName: "CounterApi.tla", config: "INIT")
     ) { error in
-      XCTAssertTrue(error is TlaConfigError)
+      guard case .config? = error as? TLA.ApiError else {
+        return XCTFail("expected TLA.ApiError.config, got \(error)")
+      }
     }
     XCTAssertThrowsError(
       try TLA.compile(source: "let x = 1", fileName: "counter.ts")
     ) { error in
-      XCTAssertTrue(error is TlaUnsupportedError)
+      guard case .unsupported? = error as? TLA.ApiError else {
+        return XCTFail("expected TLA.ApiError.unsupported, got \(error)")
+      }
     }
   }
 
@@ -123,7 +138,7 @@ final class APITests: XCTestCase {
     let spec = try TLA.compile(
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
     let lock = NSLock()
-    var results: [CheckResult] = []
+    var results: [TLA.CheckResult] = []
     let group = DispatchGroup()
     for _ in 0..<8 {
       group.enter()
@@ -161,7 +176,7 @@ final class APITests: XCTestCase {
             lock.lock()
             unexpected.append("parsed an invalid module")
             lock.unlock()
-          } catch is TlaSyntaxError {
+          } catch TLA.ApiError.syntax {
           } catch {
             lock.lock()
             unexpected.append("\(error)")
@@ -178,7 +193,7 @@ final class APITests: XCTestCase {
 }
 
 final class APIErrorTests: XCTestCase {
-  private func check(_ source: String, _ config: String) throws -> CheckResult {
+  private func check(_ source: String, _ config: String) throws -> TLA.CheckResult {
     let spec = try TLA.compile(source: source, fileName: "ErrorApi.tla", config: config)
     return TLA.check(spec)
   }
@@ -280,14 +295,18 @@ final class APIErrorTests: XCTestCase {
     XCTAssertThrowsError(
       try TLA.compile(source: "---- MODULE Bad ----\nInit ==\n====\n", fileName: "Bad.tla")
     ) { error in
-      XCTAssertTrue(error is TlaSyntaxError)
+      guard case .syntax? = error as? TLA.ApiError else {
+        return XCTFail("expected TLA.ApiError.syntax, got \(error)")
+      }
     }
     XCTAssertThrowsError(
       try TLA.compile(
         source: "---- MODULE Bad ----\nVARIABLE x\nInit == x = 0\n====\n",
         fileName: "Bad.tla", config: "INIT")
     ) { error in
-      XCTAssertTrue(error is TlaConfigError)
+      guard case .config? = error as? TLA.ApiError else {
+        return XCTFail("expected TLA.ApiError.config, got \(error)")
+      }
     }
   }
 }
