@@ -310,7 +310,7 @@ final class Simulation {
     output = options.onSimulation
     clock = options.clock?.now ?? { floor(Date().timeIntervalSince1970 * 1000) }
     onPrint = options.check.onPrint ?? logStdout
-    capture = try createOutputCapture(onPrint)
+    capture = createOutputCapture(onPrint)
     var check = options.check
     check.onPrint = capture.print
     let seed = check.seed ?? 0
@@ -565,22 +565,8 @@ final class Simulation {
   func collectInitial() throws -> Int? {
     let generated: [State]
     do {
-      if let covered {
-        var collected: [State] = []
-        let addGenerated: (State) throws -> Bool = { state in
-          if collected.count == getSetBound() { throw TlaTooManyStatesError() }
-          collected.append(state)
-          return false
-        }
-        try replayInitialStates(
-          covered.inits.map {
-            ReplayAction(expression: $0.action.expression, scope: $0.action.scope, node: $0.node)
-          },
-          environment, { _ = try addGenerated($0) }, { try addGenerated($0.slice()) })
-        generated = collected
-      } else {
-        generated = try collectInitialStates(search.spec, environment, initActions)
-      }
+      generated = try collectInitialStates(
+        search.spec, environment, initActions, coveredInits: covered?.inits)
     } catch {
       return try reportInitialException(error, nil)
     }

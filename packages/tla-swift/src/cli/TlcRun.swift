@@ -136,9 +136,7 @@ final class SpecCheckSession {
       )
     }
     let sanyLoader =
-      try reportMissingFile.map {
-        try reportMissingModules174(loadModule, $0) ?? loadModule
-      } ?? loadModule
+      reportMissingFile.map { reportMissingModules174(loadModule, $0) } ?? loadModule
     var rootExtendees: [String] = []
     rootExtendees.append(contentsOf: getOperatorModules(.postcondition))
     if traceSpec?.traceFile != nil { rootExtendees.append("_TLCTrace") }

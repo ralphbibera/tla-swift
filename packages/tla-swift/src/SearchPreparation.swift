@@ -366,7 +366,8 @@ func addActionCoverage(
 }
 
 func collectInitialStates(
-  _ spec: SearchSpecification, _ environment: Environment, _ replayInits: [SpecAction]?
+  _ spec: SearchSpecification, _ environment: Environment, _ replayInits: [SpecAction]?,
+  coveredInits: [CoveredAction]? = nil
 )
   throws -> [State]
 {
@@ -376,12 +377,19 @@ func collectInitialStates(
     generated.append(state)
     return false
   }
-  let initial = spec.`init`
-  if let replayInits {
+  let actions: [ReplayAction]? =
+    coveredInits.map {
+      $0.map {
+        ReplayAction(expression: $0.action.expression, scope: $0.action.scope, node: $0.node)
+      }
+    }
+    ?? replayInits.map {
+      $0.map { ReplayAction(expression: $0.expression, scope: $0.scope) }
+    }
+  if let actions {
     try replayInitialStates(
-      replayInits.map { ReplayAction(expression: $0.expression, scope: $0.scope) },
-      environment, { _ = try addGenerated($0) }, { try addGenerated($0.slice()) })
-  } else if let initial {
+      actions, environment, { _ = try addGenerated($0) }, { try addGenerated($0.slice()) })
+  } else if let initial = spec.`init` {
     try forEachInitialState(
       initial, environment, addGenerated, spec.scope, spec.initPredicates, addGenerated)
   }

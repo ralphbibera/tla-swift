@@ -207,23 +207,8 @@ private final class DepthFirstChecker {
   }
 
   func computeInitialStates() throws -> Int {
-    let generated: [State]
-    if let covered {
-      var collected: [State] = []
-      let addGenerated: (State) throws -> Bool = { state in
-        if collected.count == getSetBound() { throw TlaTooManyStatesError() }
-        collected.append(state)
-        return false
-      }
-      try replayInitialStates(
-        covered.inits.map {
-          ReplayAction(expression: $0.action.expression, scope: $0.action.scope, node: $0.node)
-        },
-        environment, { _ = try addGenerated($0) }, { try addGenerated($0.slice()) })
-      generated = collected
-    } else {
-      generated = try collectInitialStates(search.spec, environment, nil)
-    }
+    let generated = try collectInitialStates(
+      search.spec, environment, nil, coveredInits: covered?.inits)
     generatedCount = generated.count
     for state in generated {
       if !isComplete(state) {
@@ -638,9 +623,9 @@ private final class DepthFirstChecker {
             getFingerprint: { _ in 0 }, getLevel: { _ in 0 },
             forEachActionSuccessors: { _, _, _ in return () })
           // TLC opens the liveness dump, which it never closes, before it refuses to check liveness.
-          let writer = try options.check.dump.flatMap { dump in
+          let writer = options.check.dump.flatMap { dump in
             dump.dot == true
-              ? try createLivenessDump(
+              ? createLivenessDump(
                 dump, getDumpWriteFile(options.check.files), options.check.version
               )
               .createWriter : nil

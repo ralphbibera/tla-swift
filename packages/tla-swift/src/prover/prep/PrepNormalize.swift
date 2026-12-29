@@ -356,7 +356,7 @@ func expandEnabledCdot(
     }
     return try implicationToEnabled(sequent, locus, onWarning)
   }
-  let anonymizer = try createAnonymizer(
+  let anonymizer = createAnonymizer(
     { throw TlapmBugError() }, { _, _ in throw TlapmBugError() }, { _ in })
   let expression = Expr(.sequent(sequent))
   let result =

@@ -60,7 +60,7 @@ func checkSequentially(_ options: CheckOptions, _ startedAt: Double, _ clock: Cl
   let stateWriter = options.stateGraph.map { createGraphWriter($0, dumpWriter) } ?? dumpWriter
   let livenessDump: LivenessDump?
   if let dump = options.dump, dump.dot == true {
-    livenessDump = try createLivenessDump(dump, writeFile, options.version)
+    livenessDump = createLivenessDump(dump, writeFile, options.version)
   } else {
     livenessDump = nil
   }
@@ -180,14 +180,14 @@ final class StateSearch {
     self.clock = clock
     let config = try getModelConfig(options)
     self.config = config
-    let output = try createOutputCapture(options.onPrint ?? logStdout)
+    let output = createOutputCapture(options.onPrint ?? logStdout)
     self.output = output
     let created = try createCheckEnvironment(config, options, output.print)
     let specification = created.specification
     self.specification = specification
     specification.environment.runtime.pause = options.onPause
     try reportStartup(specification, config, options.onProgress)
-    try output.captureMessages(specification.environment.runtime, options.settings.errorCodes ?? [])
+    output.captureMessages(specification.environment.runtime, options.settings.errorCodes ?? [])
     let environment = getCoverageEnvironment(
       specification.environment, options.coverage == nil ? nil : 0)
     self.environment = environment
@@ -195,7 +195,7 @@ final class StateSearch {
     let runtime = environment.runtime
     self.runtime = runtime
     is174 = runtime.version == .v174
-    getTraceSpec = try createTraceSpecWriter(
+    getTraceSpec = createTraceSpecWriter(
       options.traceSpec, specification.rootName, config, environment)
     let search = try createSearch(
       config, environment, created, options.onProgress, specification.moduleOperators,
@@ -430,7 +430,7 @@ final class StateSearch {
   }
 
   func runTrial(_ counter: StateCounter, _ first: Int, _ next: Expression) throws -> CounterProof {
-    var tried = OrderedMap<ObjectIdentifier, OrderedMap<String, [Value]>>()
+    let tried = OrderedMap<ObjectIdentifier, OrderedMap<String, [Value]>>()
     let calls = nextActions.filter { action in
       let key = ObjectIdentifier(action.expression)
       var isUntried = !tried.has(key)

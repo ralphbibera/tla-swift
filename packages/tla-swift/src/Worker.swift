@@ -232,55 +232,50 @@ func spawnWorkers<Incoming, Outgoing>(
 ) throws -> [WorkerHandle] {
   var workers: [WorkerHandle] = []
   workers.reserveCapacity(listeners.count)
-  do {
-    for onMessage in listeners {
-      let toWorker = MessageChannel<Incoming>()
-      let toParent = MessageChannel<Outgoing>()
-      _ = toParent.port2.addEventListener("message") { event in
-        onMessage(event.data)
-      }
-      toParent.port2.start()
-      let handle = WorkerHandle(
-        sendMessage: { message in
-          if let typed = message as? Incoming {
-            toWorker.port1.postMessage(typed)
-          } else {
-            onError(WorkerThreadError.invalidMessageType)
-          }
-        },
-        closeChannels: {
-          toWorker.close()
-          toParent.close()
-        })
-      let context = WorkerContext(
-        incoming: toWorker.port2,
-        outgoing: toParent.port1,
-        isTerminated: { handle.isTerminated })
-      let workerStackSize = max(stackSize, defaultWorkerStackSize)
-      let thread = Thread {
-        configureEngineStackLimit(
-          stackSize: workerStackSize, guardMargin: UInt(workerStackSize) / 2)
-        Thread.current.threadDictionary[parentPortKey] = toWorker.port2
-        defer {
-          Thread.current.threadDictionary.removeObject(forKey: parentPortKey)
-          resetEngineStackLimit()
-          handle.markDone()
-        }
-        do {
-          try entry(context)
-        } catch {
-          onError(error)
-        }
-      }
-      thread.stackSize = workerStackSize
-      workers.append(handle)
-      thread.start()
+  for onMessage in listeners {
+    let toWorker = MessageChannel<Incoming>()
+    let toParent = MessageChannel<Outgoing>()
+    _ = toParent.port2.addEventListener("message") { event in
+      onMessage(event.data)
     }
-    return workers
-  } catch {
-    for worker in workers { worker.terminate() }
-    throw error
+    toParent.port2.start()
+    let handle = WorkerHandle(
+      sendMessage: { message in
+        if let typed = message as? Incoming {
+          toWorker.port1.postMessage(typed)
+        } else {
+          onError(WorkerThreadError.invalidMessageType)
+        }
+      },
+      closeChannels: {
+        toWorker.close()
+        toParent.close()
+      })
+    let context = WorkerContext(
+      incoming: toWorker.port2,
+      outgoing: toParent.port1,
+      isTerminated: { handle.isTerminated })
+    let workerStackSize = max(stackSize, defaultWorkerStackSize)
+    let thread = Thread {
+      configureEngineStackLimit(
+        stackSize: workerStackSize, guardMargin: UInt(workerStackSize) / 2)
+      Thread.current.threadDictionary[parentPortKey] = toWorker.port2
+      defer {
+        Thread.current.threadDictionary.removeObject(forKey: parentPortKey)
+        resetEngineStackLimit()
+        handle.markDone()
+      }
+      do {
+        try entry(context)
+      } catch {
+        onError(error)
+      }
+    }
+    thread.stackSize = workerStackSize
+    workers.append(handle)
+    thread.start()
   }
+  return workers
 }
 
 func getParentPort<Message>() -> Port<Message>? {

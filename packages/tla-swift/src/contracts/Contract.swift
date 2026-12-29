@@ -826,7 +826,7 @@ public struct Contract {
       let args: String = action.parameters.map(\.name).joined(separator: ", ")
       return "\\E " + bounds.joined(separator: ", ") + " : \(action.name)(\(args))"
     }
-    let domainAssignments: [String] = try variables.compactMap { (key: String) -> String? in
+    let domainAssignments: [String] = variables.compactMap { (key: String) -> String? in
       guard let domain = initialDomains[key] else { return nil }
       return "\(key) \\in \(domain)"
     }
@@ -841,7 +841,7 @@ public struct Contract {
       assignments.append("\(key) = \(value.text)")
     }
     let and = " /\\ "
-    var extensions = ["Integers", "Sequences", "FiniteSets", "TLC"]
+    let extensions = ["Integers", "Sequences", "FiniteSets", "TLC"]
     var header = "---- MODULE \(name) ----\nEXTENDS " + extensions.joined(separator: ", ")
     if !modelValues.isEmpty {
       header += "\nCONSTANTS " + modelValues.joined(separator: ", ")
