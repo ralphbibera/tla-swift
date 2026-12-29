@@ -207,7 +207,23 @@ private final class DepthFirstChecker {
   }
 
   func computeInitialStates() throws -> Int {
-    let generated = try collectInitialStates(search.spec, environment, covered?.inits.map(\.action))
+    let generated: [State]
+    if let covered {
+      var collected: [State] = []
+      let addGenerated: (State) throws -> Bool = { state in
+        if collected.count == getSetBound() { throw TlaTooManyStatesError() }
+        collected.append(state)
+        return false
+      }
+      try replayInitialStates(
+        covered.inits.map {
+          ReplayAction(expression: $0.action.expression, scope: $0.action.scope, node: $0.node)
+        },
+        environment, { _ = try addGenerated($0) }, { try addGenerated($0.slice()) })
+      generated = collected
+    } else {
+      generated = try collectInitialStates(search.spec, environment, nil)
+    }
     generatedCount = generated.count
     for state in generated {
       if !isComplete(state) {

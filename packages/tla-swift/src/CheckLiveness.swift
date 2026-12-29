@@ -284,7 +284,7 @@ extension StateSearch {
     return try reportViolation(
       .propertyViolation,
       Violation(
-        name: traced.properties[0], properties: traced.properties,
+        name: traced.properties.first ?? "", properties: traced.properties,
         trace: traced.behavior.trace, traceOutput: traced.behavior.traceOutput,
         trailingOutput: traced.behavior.trailingOutput,
         traceFailure: traced.behavior.traceFailure))
@@ -398,7 +398,7 @@ extension StateSearch {
           ViolationProgress(
             status: .propertyViolation,
             violation: Violation(
-              name: properties[0], properties: properties, trace: trace,
+              name: properties.first ?? "", properties: properties, trace: trace,
               traceOutput: traceOutput, loopStart: nil))))
       throw try toLivenessFailure(error)
     }
@@ -426,7 +426,7 @@ extension StateSearch {
     return try reportViolation(
       .livenessViolation,
       Violation(
-        name: properties[0], properties: properties, trace: trace,
+        name: properties.first ?? "", properties: properties, trace: trace,
         traceOutput: loop.lines, loopStart: loopStart,
         loopLabel: try loop.result.map {
           try getActionLabel($0, ActionLabel(version: options.version))
