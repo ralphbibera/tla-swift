@@ -21,6 +21,7 @@ func compileQuantifier(_ expression: Expression, _ environment: Environment) thr
   if expression.bounds.count == 1 && bound.pattern.kind == .name {
     let name = bound.pattern.name!
     let set = try getEvaluator(bound.set, environment)
+    let isUniform = isUniformPredicate(bound.pattern, expression.body!, environment)
     return { context in
       let elements = try getQuantifierElements(
         set(context), bound.set, environment.runtime.version)
@@ -44,20 +45,32 @@ func compileQuantifier(_ expression: Expression, _ environment: Environment) thr
         }
         isFound = matched
       case .interval(let interval):
-        var element = interval.low
-        var matched = false
-        while element <= interval.high {
-          if try expectBooleanBody(
-            body(withScope(context, bindValue(context.scope, name, .number(element)))),
-            expression,
-            context.environment) != isForall
-          {
-            matched = true
-            break
+        if isUniform {
+          if interval.low <= interval.high {
+            isFound =
+              try expectBooleanBody(
+                body(withScope(context, bindValue(context.scope, name, .number(interval.low)))),
+                expression,
+                context.environment) != isForall
+          } else {
+            isFound = false
           }
-          element += 1
+        } else {
+          var element = interval.low
+          var matched = false
+          while element <= interval.high {
+            if try expectBooleanBody(
+              body(withScope(context, bindValue(context.scope, name, .number(element)))),
+              expression,
+              context.environment) != isForall
+            {
+              matched = true
+              break
+            }
+            element += 1
+          }
+          isFound = matched
         }
-        isFound = matched
       case .subsets(let subsets):
         isFound = try someSubset(
           subsets.base, subsets.smallest, subsets.largest,
