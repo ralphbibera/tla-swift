@@ -321,12 +321,14 @@ private func visitFunctionApplication(
     try bindLazyArguments(lambda, expression, argument, isMember)
   }
   // TLC's getNextStates uses the function's cost model, unlike getInitStates and enabled.
-  return try visit(
-    replay,
-    lambda.body,
-    items,
-    bound,
-    partial,
-    replay.isInit || replay.isEnabled ? node : getLazyFunctionNode(lambda.value)
-  )
+  let costNode: Int
+  if replay.isInit || replay.isEnabled {
+    costNode = node
+  } else {
+    guard let lazyValue = lambda.value else {
+      throw TlaEvaluationError("LazyFunctionValue was released")
+    }
+    costNode = getLazyFunctionNode(lazyValue)
+  }
+  return try visit(replay, lambda.body, items, bound, partial, costNode)
 }
