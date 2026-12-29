@@ -1,4 +1,20 @@
-/// The types that check.ts shares with the files it calls.
+/// tla-ts src/check.ts
+
+struct StateDump {
+  var path: String
+  var dot: Bool?
+  var colorize: Bool?
+  var actionLabels: Bool?
+  var snapshot: Bool?
+  var constrained: Bool?
+  var stuttering: Bool?
+  var strict: Bool?
+  /// TLC's -difftrace, which labels a successor with the variables its step changes.
+  var isDiffTrace: Bool?
+  /// The most characters a DOT dump keeps before the check stops with TlaDumpLimitError.
+  var maxLength: Int?
+}
+
 struct InitialStatesProgress {
   let count: Int
 }
@@ -20,6 +36,11 @@ struct ViolationProgress {
   let violation: Violation
 }
 
+struct EndlessCounter {
+  let name: String
+  let isCountingUp: Bool
+}
+
 enum OutputLine {
   case text(String)
   case initialStatesProgress(InitialStatesProgress)
@@ -27,6 +48,34 @@ enum OutputLine {
   case warning(EvaluationWarning)
   case exception(FailureMessage)
   case violation(ViolationProgress)
+}
+
+enum CheckProgress {
+  case parsed
+  case constantLevelInvariant(name: String)
+  case stateLevelProperty(name: String)
+  case livenessInitializing(isSymmetric: Bool, isConstrained: Bool)
+  case livenessPrepared(branches: Int)
+  case initialStatesStarted
+  case initialStatesProgress(InitialStatesProgress)
+  case initialStatesComputed(initialStates: InitialStates)
+  case progress(statistics: SearchStatistics)
+  case livenessStarted(branches: Int, isComplete: Bool, states: Int, statistics: SearchStatistics)
+  case livenessFinished
+  case livenessSkipped(statistics: SearchStatistics)
+  case endlessCounter(EndlessCounter)
+  case warning(EvaluationWarning)
+  case violation(ViolationProgress)
+  case failure(failure: EvaluationFailure)
+  case javaOverride(JavaOverride)
+}
+
+struct SearchStatistics {
+  var generatedStates: Int
+  var distinctStates: Int
+  var queuedStates: Int
+  var depth: Int
+  var coverage: CoverageReport?
 }
 
 enum CheckStatus: String {
@@ -41,7 +90,7 @@ enum CheckStatus: String {
   case error
 }
 
-struct TraceStep {
+final class TraceStep {
   var action: String?
   /// TLC's name, parameters and location for the action that took this step.
   var label: String?
@@ -52,6 +101,18 @@ struct TraceStep {
   var output: [OutputLine]?
   /// What the ALIAS and VIEW print as TLC evaluates them right before it prints this step.
   var aliasOutput: [OutputLine]?
+
+  init(
+    action: String?, label: String?, state: StateRecord, text: String? = nil,
+    output: [OutputLine]? = nil, aliasOutput: [OutputLine]? = nil
+  ) {
+    self.action = action
+    self.label = label
+    self.state = state
+    self.text = text
+    self.output = output
+    self.aliasOutput = aliasOutput
+  }
 }
 
 struct Violation {
@@ -91,6 +152,112 @@ struct TraceFailure {
   let toolMessage: String
   /// What the spec prints as TLC rebuilds the step it then fails to print.
   let output: [OutputLine]
+}
+
+enum FailureStatistics: String {
+  case omitted, first
+}
+
+struct Clock {
+  var now: () -> Double
+}
+
+struct EvaluationFailure {
+  var code: Int
+  var message: String
+  var toolMessage: String
+  var trace: [TraceStep]
+  var traceOutput: [OutputLine]?
+  var initialState: StateRecord?
+  var exitCode: Int
+  /// The expressions TLC was evaluating, outermost first, when its replay finds them.
+  var callStack: [Expression]?
+  /// The expressions a failed liveness check was evaluating, which TLC prints before the error.
+  var liveCallStack: [Expression]?
+  var fingerprint: FingerprintFailure?
+  /// How TLC reports failing again as it prints the trace, since it can't fingerprint the state.
+  var traceFailure: TraceFailure?
+  /// A POSTCONDITION that is false or fails after the trace, which TLC checks as it prints one.
+  var postcondition: Postcondition?
+  /// What the spec prints after the trace and the postconditions, as TLC adds the state to the behavior graph and replays the error for its call stack.
+  var trailingOutput: [OutputLine]?
+  /// Where TLC prints the statistics, which otherwise follow the error: "omitted" for an illegal initial state, "first" for a StackOverflowError or an OutOfMemoryError in a final POSTCONDITION.
+  var statistics: FailureStatistics?
+}
+
+struct InitialStates {
+  var generated: Int
+  var distinct: Int
+}
+
+struct CheckResult {
+  var status: CheckStatus
+  var violation: Violation?
+  var failure: EvaluationFailure?
+  var generatedStates: Int
+  var distinctStates: Int
+  /// Above 0 after a success that a proof about an endless counter ended, which counts only the states before it.
+  var queuedStates: Int
+  var depth: Int
+  /// Once TLC computed all the initial states without a violation or an error.
+  var initialStates: InitialStates?
+  /// How many expanded states found each number of new states, when TLC prints the outdegree.
+  var outDegrees: [Int]?
+  /// The smallest distance between two fingerprints, when TLC estimates a collision from them.
+  var fingerprintDistance: Int64?
+  /// A temporal property TLC finds violated as it adds the state it stopped at to the behavior graph, reported after.
+  var additionalViolation: Violation?
+  /// Where TLC's worker fails to add the state to the behavior graph after it reports a violation.
+  var liveCallStack: [Expression]?
+  /// The outdegrees when TLC's workers stop on a violation that TLC 1.7.4 reports as a success.
+  var violationOutDegrees: [Int]?
+  var traceSpec: String?
+  var coverage: CoverageReport?
+}
+
+enum FailedLiveState {
+  case checked(callStack: [Expression]?)
+  case overflowed
+}
+
+enum LiveStateReport {
+  case added(additional: Violation?)
+  case failed(callStack: [Expression]?)
+  case continued(failure: CheckResult)
+}
+
+struct CounterExampleOptions {
+  let isConsole: Bool
+}
+
+final class PeriodicWork {
+  var at: Double
+  var checkedCounts: [Int]
+  var runtimeRatio: Double
+  var coverageCount: Double
+
+  init(at: Double, checkedCounts: [Int], runtimeRatio: Double, coverageCount: Double) {
+    self.at = at
+    self.checkedCounts = checkedCounts
+    self.runtimeRatio = runtimeRatio
+    self.coverageCount = coverageCount
+  }
+}
+
+final class IdleWorker: WorkerRegisters {
+  var registers: OrderedMap<Int, Value>
+  var namedRegisters: OrderedMap<String, Value>
+  var possibleCounts: OrderedMap<String, Int>
+
+  init(
+    registers: OrderedMap<Int, Value>,
+    namedRegisters: OrderedMap<String, Value>,
+    possibleCounts: OrderedMap<String, Int>
+  ) {
+    self.registers = registers
+    self.namedRegisters = namedRegisters
+    self.possibleCounts = possibleCounts
+  }
 }
 
 /// From check-failure.ts.
