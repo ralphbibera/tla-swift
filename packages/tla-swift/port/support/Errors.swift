@@ -207,6 +207,14 @@ final class TlaDumpLimitError: TlaError, @unchecked Sendable {
   }
 }
 
+final class TlaCounterProofError: TlaError, @unchecked Sendable {
+  init() {
+    super.init(
+      "tla-swift found a fault with a counter unknown that no real state has. Please report this program at https://github.com/ralphbibera/tla-swift/issues"
+    )
+  }
+}
+
 final class TlaDumpSizeError: TlaError, @unchecked Sendable {
   init(_ limit: Int) { super.init("tla-swift can't write a dump longer than \(limit) bytes") }
 }
