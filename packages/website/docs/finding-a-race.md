@@ -71,19 +71,6 @@ The `read` and `write` functions are the actions. The early `return` lines say w
 ```
 
 ```text
-Parsing file /Deposit.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module Deposit
-Linting of module Deposit
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.
@@ -426,19 +413,6 @@ func neverTwo() -> Bool { return balance < 2 }
 Running `.build/debug/tla DepositCheck.swift` fails with:
 
 ```text
-Parsing file /DepositCheck.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module DepositCheck
-Linting of module DepositCheck
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.

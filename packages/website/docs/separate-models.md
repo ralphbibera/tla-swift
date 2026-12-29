@@ -388,19 +388,6 @@ func cleanMeansSaved() -> Bool { return isDirty || saved == draft }
 Here `pending = -1` stands for "no save in flight". You can also declare `var pending: Int? = nil` and use `if pending == nil`; optionals are supported. Running `.build/debug/tla save.swift` finds an edit that lands while the save is pending:
 
 ```text
-Parsing file /save.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module save
-Linting of module save
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.

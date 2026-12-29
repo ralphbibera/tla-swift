@@ -78,11 +78,6 @@ CHECK_DEADLOCK FALSE
 ```
 
 ```text
-Parsing file /Counter.tla
-Parsing file Naturals.tla
-Semantic processing of module Naturals
-Semantic processing of module Counter
-Linting of module Counter
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.

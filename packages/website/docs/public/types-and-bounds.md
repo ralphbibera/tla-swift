@@ -153,19 +153,6 @@ CONSTANT Null = Null
 INIT Init
 NEXT Next
 CHECK_DEADLOCK FALSE
-Parsing file /DomainsFrame.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module DomainsFrame
-Linting of module DomainsFrame
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.
@@ -202,19 +189,6 @@ func noOverdraft() -> Bool { return alice >= 0 && bob >= 0 }
 Running `.build/debug/tla Wide.swift`, the run now fails in one step:
 
 ```text
-Parsing file /Wide.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module Wide
-Linting of module Wide
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.

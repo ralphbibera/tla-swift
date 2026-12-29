@@ -32,19 +32,6 @@ Save it as `Oversell.swift` and run it:
 ```
 
 ```text
-Parsing file /Oversell.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module Oversell
-Linting of module Oversell
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.

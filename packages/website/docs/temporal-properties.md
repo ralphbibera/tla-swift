@@ -132,19 +132,6 @@ func delivers() -> Bool { return isSent }
 Running `.build/debug/tla Weak.swift` gives:
 
 ```text
-Parsing file /Weak.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module Weak
-Linting of module Weak
 Starting... (<time>)
 Implied-temporal checking--satisfiability problem has 1 branches.
 Computing initial states...
@@ -528,19 +515,6 @@ func zero() -> Bool { return count == 0 }
 Running `.build/debug/tla symmetric_fail.swift` gives exit status 12 and the error:
 
 ```text
-Parsing file /symmetric_fail.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module symmetric_fail
-Linting of module symmetric_fail
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.

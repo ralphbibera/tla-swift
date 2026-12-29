@@ -210,19 +210,6 @@ func keepsTotal() -> Bool { return alice + bob == 4 }
 Running `.build/debug/tla bank2.swift` gives:
 
 ```text
-Parsing file /bank2.swift
-Parsing file Integers.tla
-Parsing file Naturals.tla
-Parsing file Sequences.tla
-Parsing file FiniteSets.tla
-Parsing file TLC.tla
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module bank2
-Linting of module bank2
 Starting... (<time>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <time>.
