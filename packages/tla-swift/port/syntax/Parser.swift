@@ -11,7 +11,7 @@ private struct Precedence {
   let high: Int
 }
 
-private struct InfixOperator {
+struct InfixOperator {
   let text: String
   let low: Int
   let high: Int
@@ -109,7 +109,7 @@ private let relations = [
   "\\asymp", "\\doteq", "\\propto", "\\ll", "\\gg", "|-", "-|", "|=", "=|", ":=", "::=",
 ]
 
-private let infixOperators: [String: InfixOperator] = {
+let infixOperators: [String: InfixOperator] = {
   var entries: [(String, InfixOperator)] = [
     createInfix("=>", 1, 1, false),
     createInfix("<=>", 2, 2, false),
