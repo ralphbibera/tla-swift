@@ -63,7 +63,7 @@ private let namedExamples: [(page: String, prefix: String, file: String)] = [
 ]
 
 private let snippetPrefixes = [
-  "import TLA", "dependencies: [", "let result = try TLA.prove", "let module = try TLA.parseModule",
+  "import TLA", "dependencies: [", "let result = try await TLA.prove", "let module = try TLA.parseModule",
   "var config = try TLA.parseConfig", "// Deviation",
 ]
 
@@ -115,7 +115,7 @@ func configName(in prose: String) throws -> String? {
 
 func exitCodes(in prose: String, subject: String) throws -> Set<Int32> {
   let status = try Pattern(
-    #"\b(?:exit(?:s|ed)?\s+(?:with\s+)?(?:status\s+)?|exit code is|exit status is|status is)\d+"#)
+    #"\b(?:exit(?:s|ed)?\s+(?:with\s+)?(?:status\s+)?|exit code is\s+|exit status is\s+|status is\s+)\d+"#)
   let general = try Pattern(
     #"\b(?:command|run|it|the exit code|the exit status)\b"#, ignoringCase: true)
   let number = try Pattern(#"\b(\d{1,3})\b"#)
@@ -400,7 +400,10 @@ struct DocsChecker {
     let libraries = paths.filter { $0.lastPathComponent.hasPrefix("libTLA.") && !isDirectory($0) }
     let link =
       libraries.isEmpty
-      ? paths.filter { $0.pathExtension == "o" && $0.pathComponents.contains("TLA.build") }
+      ? paths.filter {
+        $0.pathExtension == "o"
+          && $0.pathComponents.contains { $0 == "TLA.build" || $0 == "TLA-t.build" }
+      }
         .map(\.path).sorted()
       : parents(libraries).flatMap { ["-L", $0] } + ["-lTLA"]
     if link.isEmpty { return [] }
