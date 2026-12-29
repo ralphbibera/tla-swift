@@ -4,20 +4,26 @@ private final class LateExpansion {
   let node: Int
   var actions: [Int] = []
   var successors: [Int] = []
-  var seenSuccessors = Set<Int>()
+  var seenSuccessors: Set<Int>?
   var selfPosition = -1
   var actionBatches: [[UInt8]] = []
   var stepCount = 1
 
   init(_ node: Int) { self.node = node }
 
-  func hasSuccessor(_ target: Int) -> Bool { seenSuccessors.contains(target) }
+  func hasSuccessor(_ target: Int) -> Bool {
+    seenSuccessors?.contains(target) ?? successors.contains(target)
+  }
 
   func pushSuccessor(_ target: Int, _ action: Int) {
     if target == node && selfPosition == -1 { selfPosition = successors.count }
     successors.append(target)
     actions.append(action)
-    seenSuccessors.insert(target)
+    if seenSuccessors != nil {
+      seenSuccessors!.insert(target)
+    } else if successors.count == 16 {
+      seenSuccessors = Set(successors)
+    }
   }
 }
 
@@ -128,7 +134,7 @@ extension LiveGraph {
       setStateResults(behavior, node)
       var successors: [Int] = []
       var actions: [Int] = []
-      var seenSuccessors = Set<Int>()
+      var seenSuccessors: Set<Int>?
       var selfPosition = -1
       for (position, successor) in set.enumerated() {
         try fingerprintSuccessor(source, successor.state)
@@ -138,12 +144,18 @@ extension LiveGraph {
         for next in tableau.nodes[behavior.nodeTableaux.data[node]].successors {
           if consistency[next * set.count + position] == 0 { continue }
           let existing = getNodeId(behavior, successor.index, next)
-          if let existing, seenSuccessors.contains(existing) { continue }
+          if let existing, seenSuccessors?.contains(existing) ?? successors.contains(existing) {
+            continue
+          }
           let target = existing ?? recordNode(behavior, successor.index, next)
           if target == node && selfPosition == -1 { selfPosition = successors.count }
           successors.append(target)
           actions.append(position)
-          seenSuccessors.insert(target)
+          if seenSuccessors != nil {
+            seenSuccessors!.insert(target)
+          } else if successors.count == 16 {
+            seenSuccessors = Set(successors)
+          }
           try writeSuccessor(
             behavior, source, behavior.nodeTableaux.data[node], successor, next, actionResults,
             position * behavior.checks.actions.count, false, false)
@@ -174,11 +186,24 @@ extension LiveGraph {
     var successors: [Int] = []
     var actions: [Int] = []
     var selfPosition = -1
-    var seen = Set<Int>()
+    if plainSeenStamp == Int32.max {
+      for slot in plainSeenStamps.indices { plainSeenStamps[slot] = 0 }
+      plainSeenStamp = 1
+    } else {
+      plainSeenStamp += 1
+    }
+    let stamp = plainSeenStamp
     for (position, successor) in set.enumerated() {
       let target = successor.index
-      if isWritten(behavior, target) && seen.contains(target) { continue }
-      seen.insert(target)
+      if target >= plainSeenStamps.count {
+        var size = max(1024, plainSeenStamps.count * 2)
+        while size <= target { size *= 2 }
+        var grown = [Int32](repeating: 0, count: size)
+        grown.replaceSubrange(0..<plainSeenStamps.count, with: plainSeenStamps)
+        plainSeenStamps = grown
+      }
+      if isWritten(behavior, target) && plainSeenStamps[target] == stamp { continue }
+      plainSeenStamps[target] = stamp
       if target == index && selfPosition == -1 { selfPosition = successors.count }
       successors.append(target)
       actions.append(position)

@@ -567,17 +567,23 @@ private struct Particle {
 
 private func createTermIds(_ getTermKey: @escaping GetTermKey) -> (LiveExpression) -> Int {
   let ids = OrderedMap<String, Int>()
+  var idByRef: [ObjectIdentifier: (id: Int, ref: AnyObject)] = [:]
   return { term in
+    let reference = term.reference
+    let refId = ObjectIdentifier(reference)
+    if let known = idByRef[refId], known.ref === reference { return known.id }
     let key = getTermKey(term)
     let id = ids.get(key) ?? ids.size
     if id == ids.size { ids.set(key, id) }
+    idByRef[refId] = (id, reference)
     return id
   }
 }
 
 private func hasBit(_ bits: [Int], _ id: Int) -> Bool {
-  ((UInt32(truncatingIfNeeded: getItem(bits, Int(UInt32(truncatingIfNeeded: id) >> 5)) ?? 0)
-    >> (id & 31)) & 1) == 1
+  let word = Int(UInt32(truncatingIfNeeded: id) >> 5)
+  guard word < bits.count else { return false }
+  return ((UInt32(truncatingIfNeeded: bits[word]) >> (id & 31)) & 1) == 1
 }
 
 private func setBit(_ bits: inout [Int], _ id: Int) {
@@ -585,15 +591,15 @@ private func setBit(_ bits: inout [Int], _ id: Int) {
   bits[Int(UInt32(truncatingIfNeeded: id) >> 5)] |= Int(Int32(1) << (id & 31))
 }
 
-private func getParticleKey(_ particle: Particle) -> String {
+private func getParticleKey(_ particle: Particle) -> [Int] {
   var end = particle.bits.count
   while end > 0 && particle.bits[end - 1] == 0 { end -= 1 }
-  return Array(particle.bits.prefix(end)).map { String($0) }.joined(separator: ",")
+  return Array(particle.bits.prefix(end))
 }
 
 private func unionParticles(_ left: [Particle], _ right: [Particle]) -> [Particle] {
-  let rightKeys = OrderedSet(right.map(getParticleKey))
-  return left.filter { particle in !rightKeys.has(getParticleKey(particle)) } + right
+  let rightKeys = Set(right.map(getParticleKey))
+  return left.filter { particle in !rightKeys.contains(getParticleKey(particle)) } + right
 }
 
 private func getParticleClosure(
@@ -643,8 +649,8 @@ private func getParticleClosure(
 
   func expandBeta(_ particle: Particle) -> [Particle] {
     for term in particle.terms {
-      let parts = getItem(betaOf, getId(term)) ?? nil
-      guard let parts else { continue }
+      let id = getId(term)
+      guard id < betaOf.count, let parts = betaOf[id] else { continue }
       if hasBit(particle.bits, parts.firstId) || hasBit(particle.bits, parts.secondId) { continue }
       return unionParticles(
         expand(extend(particle, parts.first)),
@@ -669,8 +675,8 @@ private func getParticleClosure(
     var index = 0
     while index < expanded.terms.count {
       defer { index += 1 }
-      let parts = getItem(alphaOf, getId(expanded.terms[index])) ?? nil
-      guard let parts else { continue }
+      let id = getId(expanded.terms[index])
+      guard id < alphaOf.count, let parts = alphaOf[id] else { continue }
       if !hasBit(expanded.bits, parts.firstId) { push(parts.first) }
       if !hasBit(expanded.bits, parts.secondId) { push(parts.second) }
     }
@@ -713,12 +719,12 @@ private func createTableau(
   let particles = try getParticleClosure([formula], getId)
   var nodes = particles.map { particle in createTableauNode(particle.terms) }
   let initialCount = nodes.count
-  let indices = OrderedMap<String, Int>()
+  var indices: [[Int]: Int] = [:]
   for index in 0..<particles.count {
     let particle = particles[index]
 
     let key = getParticleKey(particle)
-    if !indices.has(key) { indices.set(key, index) }
+    if indices[key] == nil { indices[key] = index }
   }
   var index = 0
   while index < nodes.count {
@@ -728,9 +734,9 @@ private func createTableau(
     }
     for particle in try getParticleClosure(implied, getId) {
       let key = getParticleKey(particle)
-      let existing = indices.get(key)
+      let existing = indices[key]
       if existing == nil {
-        indices.set(key, nodes.count)
+        indices[key] = nodes.count
         nodes.append(createTableauNode(particle.terms))
       }
       nodes[index].successors.append(existing ?? nodes.count - 1)

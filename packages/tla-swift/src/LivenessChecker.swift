@@ -81,8 +81,8 @@ final class LivenessChecker {
       try graph.addState(index, state, successors, replay != nil)
     }
     expansion.isTaken = false
-    expansion.firstSteps.removeAll()
-    expansion.indexes.removeAll()
+    expansion.firstSteps.removeAll(keepingCapacity: true)
+    expansion.indexes.removeAll(keepingCapacity: true)
     return result
   }
 
@@ -164,8 +164,8 @@ private final class LivenessCheckerExpansion {
     if self.state === state { return }
     self.state = state
     hasFailedStep = false
-    enabled = [UInt8](repeating: 0, count: enabled.count)
-    stepCounts.removeAll()
+    for position in enabled.indices { enabled[position] = 0 }
+    stepCounts.removeAll(keepingCapacity: true)
   }
 
   func holds(_ position: Int, _ state: State, _ next: State) throws -> Bool {
@@ -330,6 +330,9 @@ final class LivenessCheckerBehaviorGraph<StateType> {
   let storedNodes = createNodeLists()
   let pendingNodes = createNodeLists()
   let nextSiblings = createPool(createNodes)
+  var scannedState = noNode
+  var lastScanned = noNode
+  var scannedNodes: [Int]
   let isDone = createPool { [UInt8](repeating: 0, count: $0) }
   var stateCount = 0
   var errorNode: Int?
@@ -343,6 +346,7 @@ final class LivenessCheckerBehaviorGraph<StateType> {
     self.checks = checks
     self.actionIds = actionIds
     self.fulfillments = fulfillments
+    scannedNodes = createNodes(solution.tableau?.nodes.count ?? 0)
     stateResults = [Int32](repeating: 0, count: (solution.stateChecks.count + 31) >> 5)
   }
 }

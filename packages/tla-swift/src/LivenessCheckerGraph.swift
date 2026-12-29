@@ -18,6 +18,8 @@ final class LiveGraph<StateType: AnyObject>: PeriodicGraph {
   var behaviors: [LivenessCheckerBehaviorGraph<StateType>] = []
 
   // TLC iterates in the slot order of a SetOfStates, a hash set whose capacity grows with use.
+  var plainSeenStamps: [Int32] = []
+  var plainSeenStamp: Int32 = 0
   var successorSlots: [Int] = []
   var storedSuccessors: [LiveSuccessor<StateType>]?
   var storedOwn: LiveSuccessor<StateType>?
@@ -188,13 +190,23 @@ final class LiveGraph<StateType: AnyObject>: PeriodicGraph {
     _ behavior: LivenessCheckerBehaviorGraph<StateType>, _ state: Int, _ tableauNode: Int
   ) -> Int? {
     if behavior.solution.tableau == nil { return state }
+    let known = behavior.scannedNodes[tableauNode]
+    if known != noNode && behavior.nodeStates.data[known] == state { return known }
+    if behavior.scannedState != state {
+      behavior.scannedState = state
+      behavior.lastScanned = noNode
+    }
     let tableaux = behavior.nodeTableaux.data
     let siblings = behavior.nextSiblings.data
-    var node = getFirstNode(behavior, state)
+    var last = behavior.lastScanned
+    var node = last == noNode ? getFirstNode(behavior, state) : siblings[last]
     while node != noNode {
+      last = node
+      behavior.scannedNodes[tableaux[node]] = node
       if tableaux[node] == tableauNode { break }
       node = siblings[node]
     }
+    behavior.lastScanned = last
     return node == noNode ? nil : node
   }
 
@@ -301,7 +313,11 @@ final class LiveGraph<StateType: AnyObject>: PeriodicGraph {
       } ?? false)
     if !isSameList {
       let capacity = successorCapacity * capacityMultiplier
-      successorSlots = [Int](repeating: 0, count: capacity)
+      if successorSlots.count == capacity {
+        for slot in successorSlots.indices { successorSlots[slot] = 0 }
+      } else {
+        successorSlots = [Int](repeating: 0, count: capacity)
+      }
       storedCount = 0
       distinctCount = 0
     }
@@ -359,7 +375,7 @@ final class LivenessCheckerCompiler<StateType> {
 
   func holdsStepAtom(_ position: Int, _ state: StateType, _ next: StateType) throws -> Bool {
     if !isStepEvaluated {
-      stepResults = [Int8](repeating: -1, count: stepResults.count)
+      for index in stepResults.indices { stepResults[index] = -1 }
       try evaluation.holdsStep?(state, next, &stepResults)
       isStepEvaluated = true
     }
