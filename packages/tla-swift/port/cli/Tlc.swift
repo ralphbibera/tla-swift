@@ -1,0 +1,650 @@
+/// tla-ts src/cli/tlc.ts
+import Foundation
+
+let tlcExitCodes: [CheckStatus: Int] = [
+  .success: ExitStatus.success,
+  .assumptionViolation: ExitStatus.assumptionViolation,
+  .deadlock: ExitStatus.deadlock,
+  .invariantViolation: ExitStatus.safetyViolation,
+  .propertyViolation: ExitStatus.safetyViolation,
+  .livenessViolation: ExitStatus.livenessViolation,
+  .postconditionViolation: ExitStatus.assumptionViolation,
+  .periodicViolation: ExitStatus.assumptionViolation,
+  .error: ExitStatus.error,
+]
+
+func getStateDump(_ dump: DumpArgument, _ isDiffTrace: Bool) -> StateDump {
+  guard let format = dump.dotFormat else {
+    return StateDump(path: dump.path)
+  }
+  return StateDump(
+    path: dump.path,
+    dot: true,
+    colorize: format.contains("colorize"),
+    actionLabels: format.contains("actionlabels"),
+    snapshot: format.contains("snapshot"),
+    constrained: format.contains("constrained"),
+    stuttering: format.contains("stuttering"),
+    strict: format.contains("strict"),
+    isDiffTrace: isDiffTrace
+  )
+}
+
+// Deviation from TLC: Java names the directory by a random unsigned long, and tla-swift by what the directory holds, so that each run of a spec prints the same files.
+func getTemporaryName(_ contents: String) throws -> String {
+  String(try getTlcFingerprint([.string(.get(contents))]))
+}
+
+func tlcIsAbsolute(_ path: String) -> Bool {
+  path.hasPrefix("/")
+}
+
+func tlcDirname(_ path: String) -> String {
+  if path.isEmpty { return "." }
+  if !path.contains("/") { return "." }
+  var trimmed = path
+  while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+  guard let slash = trimmed.lastIndex(of: "/") else { return "." }
+  if slash == trimmed.startIndex { return "/" }
+  return String(trimmed[..<slash])
+}
+
+func tlcBasename(_ path: String, _ suffix: String? = nil) -> String {
+  var trimmed = path
+  while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+  let base: String
+  if let slash = trimmed.lastIndex(of: "/") {
+    base =
+      slash == trimmed.index(before: trimmed.endIndex)
+      ? "/" : String(trimmed[trimmed.index(after: slash)...])
+  } else {
+    base = trimmed
+  }
+  if let suffix, base.hasSuffix(suffix), base != suffix {
+    return String(base.dropLast(suffix.count))
+  }
+  return base
+}
+
+func tlcDropTlaSuffix(_ path: String) -> String {
+  path.hasSuffix(".tla") ? String(path.dropLast(4)) : path
+}
+
+func tlcReplaceTlaExtension(_ path: String, _ replacement: String) -> String {
+  path.hasSuffix(".tla") ? "\(path.dropLast(4))\(replacement)" : path
+}
+
+private func tlcRelativePath(_ from: String, _ to: String) -> String {
+  let fromParts = from.split(separator: "/").map(String.init)
+  let toParts = to.split(separator: "/").map(String.init)
+  var common = 0
+  while common < fromParts.count && common < toParts.count && fromParts[common] == toParts[common] {
+    common += 1
+  }
+  let up = Array(repeating: "..", count: fromParts.count - common)
+  let down = Array(toParts[common...])
+  return (up + down).joined(separator: "/")
+}
+
+func tlcRealpath(_ path: String) throws -> String {
+  guard let resolved = realpath(path, nil) else {
+    let code = errno
+    throw TlaFileError(path, tlcErrnoCode(code), String(cString: strerror(code)))
+  }
+  defer { free(resolved) }
+  return String(cString: resolved)
+}
+
+func tlcReadBytes(_ path: String) throws -> [UInt8] {
+  do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    return Array(data)
+  } catch {
+    throw toPosixFileError(path, error)
+  }
+}
+
+func tlcReadUtf8File(_ path: String) throws -> String {
+  String(decoding: try tlcReadBytes(path), as: UTF8.self)
+}
+
+private func tlcErrnoCode(_ code: Int32) -> String {
+  switch code {
+  case ENOENT: return "ENOENT"
+  case ENOTDIR: return "ENOTDIR"
+  case EISDIR: return "EISDIR"
+  case EACCES: return "EACCES"
+  default: return "ERR_\(code)"
+  }
+}
+
+private func toPosixFileError(_ path: String, _ error: any Error) -> any Error {
+  let nsError = error as NSError
+  let code: String
+  if nsError.domain == NSPOSIXErrorDomain {
+    code = tlcErrnoCode(Int32(nsError.code))
+  } else if nsError.domain == NSCocoaErrorDomain {
+    switch nsError.code {
+    case NSFileReadNoSuchFileError, NSFileNoSuchFileError:
+      code = "ENOENT"
+    case NSFileReadNoPermissionError, NSFileWriteNoPermissionError:
+      code = "EACCES"
+    default:
+      return error
+    }
+  } else {
+    return error
+  }
+  let reason = javaFileErrors[code] ?? nsError.localizedDescription
+  return TlaFileError(path, code, reason)
+}
+
+// TLC creates the metadir before it parses, and prints the real path of each file it extracts there.
+private func getRealPath(_ path: String) throws -> String {
+  let resolved = tlcOutputResolvePath(path)
+  var existing = resolved
+  while !FileManager.default.fileExists(atPath: existing) {
+    let parent = tlcDirname(existing)
+    if parent == existing { break }
+    existing = parent
+  }
+  return tlcOutputJoinPath(try tlcRealpath(existing), tlcRelativePath(existing, resolved))
+}
+
+private func getLocatedPath(_ path: String) -> String {
+  getJavaPath(tlcIsAbsolute(path) ? path : "\(FileManager.default.currentDirectoryPath)/\(path)")
+}
+
+private func isUnreservedFileUriScalar(_ scalar: Unicode.Scalar) -> Bool {
+  let value = scalar.value
+  if value > 0x7f {
+    let properties = scalar.properties
+    if properties.generalCategory == .control
+      || properties.generalCategory == .format
+      || properties.generalCategory == .spaceSeparator
+      || properties.generalCategory == .lineSeparator
+      || properties.generalCategory == .paragraphSeparator
+    {
+      return false
+    }
+    return true
+  }
+  if (value >= 0x30 && value <= 0x39)
+    || (value >= 0x41 && value <= 0x5a)
+    || (value >= 0x61 && value <= 0x7a)
+  {
+    return true
+  }
+  switch value {
+  case 0x5f, 0x2d, 0x2e, 0x21, 0x7e, 0x2a, 0x27, 0x28, 0x29, 0x3a, 0x40, 0x26, 0x3d, 0x2b, 0x24,
+    0x2c, 0x3b, 0x2f:
+    return true
+  default:
+    return false
+  }
+}
+
+private let uriHexDigits = Array("0123456789ABCDEF".utf8)
+
+private func getFileUri(_ path: String) -> String {
+  var result = "file:"
+  for scalar in path.unicodeScalars {
+    if isUnreservedFileUriScalar(scalar) {
+      result.unicodeScalars.append(scalar)
+    } else {
+      for byte in String(scalar).utf8 {
+        result.append("%")
+        result.append(Character(UnicodeScalar(uriHexDigits[Int(byte >> 4)])))
+        result.append(Character(UnicodeScalar(uriHexDigits[Int(byte & 0x0f)])))
+      }
+    }
+  }
+  return result
+}
+
+func getLibraryDirectoryName(_ specPath: String) throws -> String {
+  "tlc-\(try getTemporaryName(tlcOutputResolvePath(specPath)))"
+}
+
+func createFileDescriber(
+  _ specPath: String,
+  _ directories: [String],
+  _ java: JavaProperties,
+  _ temporary: String,
+  _ metadir: String?,
+  _ version: TlcVersion
+) throws -> (_ name: String, _ origin: SanyModuleOrigin) throws -> String {
+  let temporaryDirectory = try getRealPath(temporary)
+  let libraryDirectory = tlcOutputJoinPath(
+    temporaryDirectory, try getLibraryDirectoryName(specPath))
+  let jar = getToolsJar(java)
+  let rootName = tlcBasename(specPath, ".tla")
+  let rootPath = getLocatedPath(specPath)
+  func describeLocatedFile(_ path: String) throws -> String {
+    let realPath = try tlcRealpath(path)
+    return realPath == path || version == .v174
+      ? realPath
+      : "\(realPath) (\(getFileUri(path)))"
+  }
+  return { name, origin in
+    let fileName = "\(name).tla"
+    func describeCopy(_ url: String) -> String {
+      version == .v174
+        ? tlcOutputJoinPath(temporaryDirectory, fileName)
+        : "\(tlcOutputJoinPath(libraryDirectory, fileName)) (\(url)\(fileName))"
+    }
+    if origin == .file {
+      let found = name == rootName ? nil : try findModule(directories, java, name)
+      if case .jarEntry(let foundJar, _)? = found {
+        return describeCopy(getJarUrl(foundJar))
+      }
+      if case .classPathFile? = found, version == .v174 {
+        return tlcOutputJoinPath(temporaryDirectory, fileName)
+      }
+      let located: String
+      if name == rootName {
+        located = rootPath
+      } else if case .file(let path)? = found {
+        located = getLocatedPath(path)
+      } else if case .classPathFile(let path)? = found {
+        located = getLocatedPath(path)
+      } else {
+        located = getLocatedPath(specPath)
+      }
+      return try describeLocatedFile(located)
+    }
+    if version == .v174 { return tlcOutputJoinPath(temporaryDirectory, fileName) }
+    if origin == .rootFile {
+      let directory = try metadir.map(getRealPath) ?? temporaryDirectory
+      let root = try tlcRealpath(specPath)
+      return
+        "\(tlcOutputJoinPath(tlcOutputJoinPath(directory, try getTemporaryName("\(root) \(name)")), fileName)) (\(rootPath))"
+    }
+    return jar.map { describeCopy(getStandardModulesUrl($0)) }
+      ?? tlcOutputJoinPath(libraryDirectory, fileName)
+  }
+}
+
+private func isEmbeddedConfigStart(_ line: String, _ name: String) -> Bool {
+  let bytes = Array(line.utf8)
+  var index = 0
+  while index < bytes.count && bytes[index] == UInt8(ascii: "-") { index += 1 }
+  if index < 4 { return false }
+  func isSpace(_ byte: UInt8) -> Bool {
+    byte == 0x20 || byte == 0x09 || byte == 0x0b || byte == 0x0c
+  }
+  while index < bytes.count && isSpace(bytes[index]) { index += 1 }
+  let keyword = Array("CONFIG".utf8)
+  guard index + keyword.count <= bytes.count,
+    bytes[index..<(index + keyword.count)].elementsEqual(keyword)
+  else { return false }
+  index += keyword.count
+  let spaceStart = index
+  while index < bytes.count && isSpace(bytes[index]) { index += 1 }
+  if index == spaceStart { return false }
+  let nameBytes = Array(name.utf8)
+  guard index + nameBytes.count <= bytes.count,
+    bytes[index..<(index + nameBytes.count)].elementsEqual(nameBytes)
+  else { return false }
+  index += nameBytes.count
+  while index < bytes.count && isSpace(bytes[index]) { index += 1 }
+  let dashStart = index
+  while index < bytes.count && bytes[index] == UInt8(ascii: "-") { index += 1 }
+  return index - dashStart >= 4 && index == bytes.count
+}
+
+func getEmbeddedConfig(_ contents: String, _ name: String) -> String {
+  let section = getMonolithSection(contents) { line in
+    isEmbeddedConfigStart(line, name)
+  }
+  guard let section else { return "\n" }
+  let end = section.isEnded ? max(1, section.lines.count - 1) : section.lines.count
+  let slice = section.lines.count > 1 ? Array(section.lines[1..<end]) : []
+  let trimmed = String(
+    decoding: trimJava(Array(slice.joined(separator: "\n").utf16)), as: UTF16.self)
+  return "\(trimmed)\n"
+}
+
+func resolveJavaPath(_ directory: String, _ name: String) -> String {
+  directory.hasSuffix("/") ? "\(directory)\(name)" : "\(directory)/\(name)"
+}
+
+func getTraceSpecLocation(
+  _ args: TlcArguments,
+  _ version: TlcVersion,
+  _ mainFile: String,
+  _ startTime: Int
+) -> (directory: String, module: String, traceFile: String?)? {
+  getTraceSpecLocation(
+    isTraceSpecForced: args.isTraceSpecForced,
+    isTraceSpecDisabled: args.isTraceSpecDisabled,
+    isTool: args.isTool,
+    isContinued: args.isContinued,
+    traceSpecPath: args.traceSpecPath,
+    isTraceBinaryDisabled: args.isTraceBinaryDisabled,
+    version: version,
+    mainFile: mainFile,
+    startTime: startTime
+  )
+}
+
+func getTraceSpecLocation(
+  _ args: SeededArguments,
+  _ version: TlcVersion,
+  _ mainFile: String,
+  _ startTime: Int
+) -> (directory: String, module: String, traceFile: String?)? {
+  getTraceSpecLocation(
+    isTraceSpecForced: args.isTraceSpecForced,
+    isTraceSpecDisabled: args.isTraceSpecDisabled,
+    isTool: args.isTool,
+    isContinued: args.isContinued,
+    traceSpecPath: args.traceSpecPath,
+    isTraceBinaryDisabled: args.isTraceBinaryDisabled,
+    version: version,
+    mainFile: mainFile,
+    startTime: startTime
+  )
+}
+
+private func getTraceSpecLocation(
+  isTraceSpecForced: Bool,
+  isTraceSpecDisabled: Bool,
+  isTool: Bool,
+  isContinued: Bool,
+  traceSpecPath: String?,
+  isTraceBinaryDisabled: Bool,
+  version: TlcVersion,
+  mainFile: String,
+  startTime: Int
+) -> (directory: String, module: String, traceFile: String?)? {
+  let isGenerated =
+    version != .v174
+    && (isTraceSpecForced
+      || (!isTraceSpecDisabled
+        && !isTool
+        && !isContinued
+        && !tlcBasename(mainFile).contains("_TTrace")))
+  if !isGenerated { return nil }
+  let module = "\(tlcBasename(mainFile))_TTrace_\(startTime / 1000)"
+  let location: (directory: String, module: String)
+  if let output = traceSpecPath {
+    if output.lowercased().hasSuffix(".tla") {
+      let base = tlcBasename(output)
+      location = (
+        directory: tlcDirname(getJavaPath(output)),
+        module: tlcDropTlaSuffix(base)
+      )
+    } else {
+      location = (directory: getJavaPath(output), module: module)
+    }
+  } else {
+    location = (directory: tlcDirname(getJavaPath(mainFile)), module: module)
+  }
+  return (
+    directory: location.directory,
+    module: location.module,
+    traceFile: isTraceBinaryDisabled
+      ? nil
+      : resolveJavaPath(location.directory, "\(location.module).bin")
+  )
+}
+
+private let javaFileErrors: [String: String] = [
+  "ENOENT": "No such file or directory",
+  "ENOTDIR": "Not a directory",
+  "EISDIR": "Is a directory",
+  "EACCES": "Permission denied",
+]
+
+private func toJavaFileError(_ path: String, _ error: any Error) -> any Error {
+  toPosixFileError(path, error)
+}
+
+func readJavaFile(_ path: String) throws -> [UInt8]? {
+  do {
+    return try tlcReadBytes(path)
+  } catch {
+    if let fileError = error as? TlaFileError, fileError.code == "ENOENT" {
+      return nil
+    }
+    throw toJavaFileError(path, error)
+  }
+}
+
+func writeJavaFile(_ path: String, _ content: [UInt8]) throws {
+  do {
+    try Data(content).write(to: URL(fileURLWithPath: path))
+  } catch {
+    throw toJavaFileError(path, error)
+  }
+}
+
+func appendJavaFile(_ path: String, _ content: String) throws {
+  let bytes = Data(content.utf8)
+  do {
+    if FileManager.default.fileExists(atPath: path) {
+      let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+      defer { try? handle.close() }
+      try handle.seekToEnd()
+      try handle.write(contentsOf: bytes)
+    } else {
+      try bytes.write(to: URL(fileURLWithPath: path))
+    }
+  } catch {
+    throw toJavaFileError(path, error)
+  }
+}
+
+// Java's File#mkdirs reports a failure only through its result, which TLC ignores.
+func makeJavaDirectory(_ path: String) throws {
+  do {
+    try FileManager.default.createDirectory(
+      atPath: path, withIntermediateDirectories: true, attributes: nil)
+  } catch {
+    if !(toPosixFileError(path, error) is TlaFileError) { throw error }
+  }
+}
+
+// Deviation from TLC: FileUtil#makeMetaDir creates the metadir on every run and dies with an uncaught TLCRuntimeException when it can't, where tla-swift writes no states and creates it only for a ${metadir} dump.
+func createMetadir(_ args: TlcArguments) throws -> String {
+  let now = Date()
+  let calendar = Calendar(identifier: .gregorian)
+  let parts = calendar.dateComponents(
+    [.year, .month, .day, .hour, .minute, .second, .nanosecond], from: now)
+  let milliseconds = (parts.nanosecond ?? 0) / 1_000_000
+  let name =
+    "\(zeroPad((parts.year ?? 0) % 100))-\(zeroPad(parts.month ?? 0))-\(zeroPad(parts.day ?? 0))-\(zeroPad(parts.hour ?? 0))-\(zeroPad(parts.minute ?? 0))-\(zeroPad(parts.second ?? 0)).\(zeroPad(milliseconds, 3))"
+  let directory = tlcOutputJoinPath(args.metadir ?? "states", name)
+  try FileManager.default.createDirectory(
+    atPath: directory, withIntermediateDirectories: true, attributes: nil)
+  return directory
+}
+
+func readStandardInputLine() -> String? {
+  var bytes: [UInt8] = []
+  var byte: UInt8 = 0
+  var isRead = false
+  while read(0, &byte, 1) == 1 {
+    isRead = true
+    if byte == 0x0a { break }
+    bytes.append(byte)
+  }
+  guard isRead else { return nil }
+  if bytes.last == 0x0d { bytes.removeLast() }
+  return String(decoding: bytes, as: UTF8.self)
+}
+
+func formatSanyErrors(_ error: TlaSyntaxError, _ specName: String) throws -> String {
+  let isFatal = error is TlaSanyFatalError
+  let message = try error.message
+  if !isFatal && error.failure == nil {
+    return "Semantic errors:\n\n*** Errors: 1\n\n\(message)\n\n"
+  }
+  let report: String
+  if !isFatal {
+    report = "In module \(specName)\n\nCould not parse module \(specName) from file \(specName).tla"
+  } else if let fatal = error as? TlaSanyFatalError, let location = fatal.location {
+    report = "In module \(location)\n\n\(message)"
+  } else {
+    report = "Unknown location\n\n\(message)"
+  }
+  let parseError = error.failure != nil ? "***Parse Error***\n\(message)\n\n" : ""
+  return
+    "\(parseError)\nFatal errors while parsing TLA+ spec in file \(specName)\n\n\(report)\n*** Errors: 1\n\n\(report)\n\n\n"
+}
+
+func createMissingFilePrinter174(_ specPath: String, _ java: JavaProperties) -> (String) -> Void {
+  let jar = getToolsJar(java)
+  let specDirectory: String
+  if let lastSlash = specPath.lastIndex(of: "/") {
+    specDirectory = String(specPath[...lastSlash])
+  } else {
+    specDirectory = ""
+  }
+  let isRelativeToDirectory = !tlcIsAbsolute(specPath) && !specDirectory.isEmpty
+  let libraries = (isRelativeToDirectory ? [specDirectory] : java.libraries).map(toLibraryPath)
+  let lastDirectory =
+    !libraries.isEmpty
+    ? libraries[libraries.count - 1]
+    : tlcIsAbsolute(specPath) ? specDirectory : ""
+  return { fileName in
+    printMissingFile174("\(lastDirectory)\(fileName)", libraries, jar)
+  }
+}
+
+func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
+  let version = java.tlcVersion ?? .master
+  let parsedResult = try parseTlcArguments(args)
+  let parsed: TlcArguments
+  switch parsedResult {
+  case .usage:
+    tlcOutputWriteStdout("\(try getTlcUsage())\n")
+    return 1
+  case .error(let error):
+    if error.kind == .uncaught {
+      tlcOutputWriteStderr("Exception in thread \"main\" \(error.error)\n")
+      return 1
+    }
+    return try printCommandLineError(error.isTool, version, error.error)
+  case .arguments(let arguments):
+    parsed = arguments
+  }
+  var dump = parsed.dump.map { getStateDump($0, parsed.isDiffTrace) }
+  if let dumpPath = dump?.path, dumpPath.hasPrefix("${metadir}") {
+    dump?.path = dumpPath.replacingOccurrences(
+      of: "${metadir}", with: try createMetadir(parsed))
+  }
+  if let dumpPath = dump?.path {
+    do {
+      let header = dump.map { $0.dot == true ? getDotHeader($0, version) : "" } ?? ""
+      try Data(header.utf8).write(to: URL(fileURLWithPath: dumpPath))
+    } catch {
+      if !(toPosixFileError(dumpPath, error) is TlaFileError) { throw error }
+      tlcOutputWriteStdout("Error: Unable to write to file \(dumpPath)\n")
+      return try printCommandLineError(
+        parsed.isTool,
+        version,
+        "Error: Given file name \(dumpPath) for dumping states invalid."
+      )
+    }
+  }
+  let isConfigured = parsed.configPath != nil
+  if isConfigured && parsed.specs.count > 1 {
+    return try printCommandLineError(
+      parsed.isTool,
+      version,
+      "Error: more than one input files: \(tlcDropTlaSuffix(parsed.specs[0])) and \(parsed.specs[1])"
+    )
+  }
+  let inputs = try getInputPaths(parsed.specs)
+  let specPaths = try inputs.compactMap { input -> String? in
+    let hasTlaOrCfg = input.path.hasSuffix(".tla") || input.path.hasSuffix(".cfg")
+    let path: String
+    if input.isGlobbed || hasTlaOrCfg || (try isProgram(input.path)) {
+      path =
+        input.path.hasSuffix(".cfg")
+        ? "\(input.path.dropLast(4)).tla" : input.path
+    } else {
+      path = "\(input.path).tla"
+    }
+    if try isProgram(path) { return path }
+    guard path.hasSuffix(".tla") else { return nil }
+    if input.isGlobbed && !isConfigured {
+      let cfgPath = tlcReplaceTlaExtension(path, ".cfg")
+      if !FileManager.default.fileExists(atPath: cfgPath) { return nil }
+    }
+    return path
+  }
+  if specPaths.isEmpty {
+    return try printCommandLineError(
+      parsed.isTool, version, "Error: Missing input TLA+ module.")
+  }
+  if isConfigured && specPaths.count > 1 {
+    tlcOutputWriteStderr("Error: -config applies to one specification, but several were given.\n")
+    return 1
+  }
+  func findSpec(_ path: String) -> String {
+    if FileManager.default.fileExists(atPath: path) || tlcIsAbsolute(path) {
+      return path
+    }
+    return java.libraries
+      .map { directory in resolveModulePath(directory, path) }
+      .first { FileManager.default.fileExists(atPath: $0) } ?? path
+  }
+  let paths = OrderedSet(specPaths.map(findSpec)).items
+  var exitCodes: [Int] = []
+  let userFile = parsed.userFile
+  for (index, path) in paths.enumerated() {
+    if index > 0 { tlcOutputWriteStdout("\n") }
+    let printer = createMessagePrinter(
+      MessagePrinterOptions(
+        isTool: parsed.isTool,
+        isWarningEnabled: parsed.isWarningEnabled,
+        isDiffTrace: parsed.isDiffTrace,
+        version: version,
+        suppressedCodes: parsed.suppressedCodes,
+        errorCodes: parsed.errorCodes,
+        onOutput: { text in
+          if let userFile {
+            try? appendJavaFile(userFile, "\(text)\n")
+          } else {
+            tlcOutputWriteStdout("\(text)\n")
+          }
+        }
+      )
+    )
+    let exitCode = try reportErrors(
+      {
+        let isTypeScript = try isProgram(path)
+        if paths.count > 1 {
+          tlcOutputWriteStdout(
+            isTypeScript
+              ? "Checking \(tlcBasename(path))\n"
+              : "Checking \(tlcBasename(path)) with \(tlcBasename(path, ".tla")).cfg\n"
+          )
+        }
+        if try isService(path),
+          parsed.mode != .modelCheck || parsed.dfidDepth != nil
+        {
+          throw TlaUnsupportedError(
+            "tla-swift can't check a service's calls in simulation or depth-first search: it compares them with the whole state graph"
+          )
+        }
+        if isTypeScript {
+          throw TlaUnsupportedError("Swift program input")
+        }
+        try printWelcome(printer)
+        do {
+          return try checkSpec(path, drawSeeds(parsed, 1), dump, java, printer)
+        } catch {
+          if !isStackOverflow(error) { throw error }
+          throw createStackOverflowError()
+        }
+      },
+      printer
+    )
+    exitCodes.append(exitCode)
+  }
+  return exitCodes.first { $0 != ExitStatus.success } ?? ExitStatus.success
+}

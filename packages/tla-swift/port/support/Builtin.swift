@@ -67,8 +67,9 @@ extension ValueArray {
     return items[index]
   }
 
-  /// `state[index] = value`, where the value can be undefined.
+  /// `state[index] = value`, where the value can be undefined. A JavaScript array grows on a write past its end.
   @inline(__always) func setAssigned(_ index: Int, _ value: Value?) {
+    while index >= items.count { items.append(.object(unassigned)) }
     items[index] = value ?? .object(unassigned)
   }
 }

@@ -61,7 +61,7 @@ struct ParsedSanySource {
 struct SanyParseOptions {
   var rootFileName: String? = nil
   var rootFilePath: String? = nil
-  var onParse: ((_ name: String) -> Void)? = nil
+  var onParse: ((_ name: String) throws -> Void)? = nil
   var version: TlcVersion? = nil
   var rootExtendees: [String]? = nil
   var parsedSources: OrderedMap<String, ParsedSource>? = nil

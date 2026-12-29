@@ -295,7 +295,7 @@ func parseSanySpecification(
       throw TlaMissingModuleError(
         name, importer, options.version == .v174 ? nil : importer)
     }
-    options.onParse?(name)
+    try options.onParse?(name)
     let parsed = try parseSource(name, text!)
     let module = parsed.module
     if module.name != name {

@@ -427,6 +427,8 @@ class TlaProofError: TlaError, @unchecked Sendable {
   }
 }
 
+final class TlaMissingBackendError: TlaError, @unchecked Sendable {}
+
 final class TlapmBugError: TlaProofError, @unchecked Sendable {
   init(_ exception: String = "Assert_failure") {
     super.init("Oops, this seems to be a bug in TLAPM.", exception: exception)
