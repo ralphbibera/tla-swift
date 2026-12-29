@@ -1,4 +1,5 @@
-/// tla-ts src/fingerprints.ts, up to markSeenState.
+/// tla-ts src/fingerprints.ts, up to markSeenState, plus SharedFingerprints.
+import Foundation
 
 private let empty: Int32 = 0
 private let initialCapacity = 1 << 12
@@ -216,4 +217,166 @@ func markSeenState(_ table: StateTable, _ hash: Int32, _ index: Int) {
     }
   }
   insertSeenState(table, hash, toInt32(index + 1))
+}
+
+private let initialSharedCapacity = 1 << 16
+private let sharedShardCount = 64
+private let sharedShardMask = sharedShardCount - 1
+private let sharedWriting: Int32 = 1
+private let sharedUsedBatch = 64
+
+final class SharedUsedBatch {
+  var count = 0
+
+  init() {}
+}
+
+final class SharedUsedCounter: @unchecked Sendable {
+  // Guarded by lock so multiple worker threads accumulate distinct-state counts safely.
+  private let lock = NSLock()
+  private var value = 0
+
+  func add(_ delta: Int) {
+    lock.lock()
+    value += delta
+    lock.unlock()
+  }
+
+  func load() -> Int {
+    lock.lock()
+    let current = value
+    lock.unlock()
+    return current
+  }
+}
+
+final class SharedFingerprintShard: @unchecked Sendable {
+  // Each shard owns its own lock and open-addressed slot array to minimize contention.
+  private let lock = NSLock()
+  private var slots: [Int32]
+
+  init(slotCount: Int) {
+    slots = [Int32](repeating: 0, count: slotCount * 2)
+  }
+
+  var slotCount: Int { slots.count / 2 }
+
+  func insert(_ first: Int32, _ second: Int32) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    let mask = (slots.count >> 1) - 1
+    var index = Int(UInt32(bitPattern: first)) & mask
+    while true {
+      let base = index << 1
+      let stored = slots[base]
+      if stored == first && slots[base + 1] == second { return false }
+      if stored == empty {
+        slots[base] = first
+        slots[base + 1] = second
+        return true
+      }
+      index = (index + 1) & mask
+    }
+  }
+
+  func grown() -> SharedFingerprintShard {
+    lock.lock()
+    let old = slots
+    lock.unlock()
+    let next = SharedFingerprintShard(slotCount: old.count)
+    let mask = (next.slots.count >> 1) - 1
+    var offset = 0
+    while offset < old.count {
+      let first = old[offset]
+      if first != empty && first != sharedWriting {
+        var index = Int(UInt32(bitPattern: first)) & mask
+        while next.slots[index << 1] != empty {
+          index = (index + 1) & mask
+        }
+        let base = index << 1
+        next.slots[base] = first
+        next.slots[base + 1] = old[offset + 1]
+      }
+      offset += 2
+    }
+    return next
+  }
+}
+
+final class SharedFingerprintBuffers: @unchecked Sendable {
+  // Immutable after creation; each shard and counter synchronizes its own state.
+  let shards: [SharedFingerprintShard]
+  let used: SharedUsedCounter
+  let capacity: Int
+
+  init(shards: [SharedFingerprintShard], used: SharedUsedCounter, capacity: Int) {
+    self.shards = shards
+    self.used = used
+    self.capacity = capacity
+  }
+}
+
+final class SharedFingerprints: @unchecked Sendable {
+  // Immutable wrapper over sharded thread-safe storage.
+  let buffers: SharedFingerprintBuffers
+
+  init(_ buffers: SharedFingerprintBuffers) {
+    self.buffers = buffers
+  }
+
+  var capacity: Int { buffers.capacity }
+}
+
+func createSharedFingerprints() -> SharedFingerprints {
+  let perShard = initialSharedCapacity / sharedShardCount
+  let shards = (0..<sharedShardCount).map { _ in SharedFingerprintShard(slotCount: perShard) }
+  let used = SharedUsedCounter()
+  return SharedFingerprints(
+    SharedFingerprintBuffers(shards: shards, used: used, capacity: initialSharedCapacity))
+}
+
+@discardableResult
+func insertSharedFingerprint(
+  _ table: SharedFingerprints, _ first: Int32, _ second: Int32, _ batch: SharedUsedBatch? = nil
+) -> Bool {
+  let keyFirst: Int32 = first == empty || first == sharedWriting ? 2 : first
+  let shardIndex = Int(UInt32(bitPattern: keyFirst) >> 26) & sharedShardMask
+  if !table.buffers.shards[shardIndex].insert(keyFirst, second) { return false }
+  if let batch {
+    batch.count += 1
+    if batch.count >= sharedUsedBatch {
+      table.buffers.used.add(batch.count)
+      batch.count = 0
+    }
+  } else {
+    table.buffers.used.add(1)
+  }
+  return true
+}
+
+func flushSharedFingerprints(_ table: SharedFingerprints, _ batch: SharedUsedBatch) {
+  if batch.count == 0 { return }
+  table.buffers.used.add(batch.count)
+  batch.count = 0
+}
+
+func isSharedFingerprintsFull(_ table: SharedFingerprints, _ pending: Int = 0) -> Bool {
+  (table.buffers.used.load() + pending) * 2 >= table.capacity
+}
+
+func getSharedFingerprintBuffers(_ table: SharedFingerprints) -> SharedFingerprintBuffers {
+  table.buffers
+}
+
+func createSharedFingerprintsFromBuffers(_ buffers: SharedFingerprintBuffers) -> SharedFingerprints
+{
+  SharedFingerprints(buffers)
+}
+
+func growSharedFingerprints(_ table: SharedFingerprints) -> SharedFingerprints {
+  let grownShards = table.buffers.shards.map { $0.grown() }
+  let grownCapacity = table.capacity * 2
+  return SharedFingerprints(
+    SharedFingerprintBuffers(shards: grownShards, used: table.buffers.used, capacity: grownCapacity)
+  )
 }
