@@ -1,10 +1,11 @@
 import XCTest
+
 @testable import TLA
 
 final class DepthFirstTests: XCTestCase {
   private struct Outcome {
     let code: Int
-    let exit: Int32
+    let exit: Int
     let output: String
   }
 
@@ -16,18 +17,32 @@ final class DepthFirstTests: XCTestCase {
     continuesAfterViolation: Bool = false
   ) throws -> Outcome {
     let source = "---- MODULE DfidCase ----\nEXTENDS Naturals\n\(body)\n====\n"
-    let loader = ModuleLoader { name in
-      name == "DfidCase" ? source : StandardModules.read(name)
-    }
-    let module = try loader.load("DfidCase")
-    let specification = try Specification(module: module, config: try Config.parse(config))
-    var options = CheckOptions()
-    options.checksDeadlock = checksDeadlock
-    options.continuesAfterViolation = continuesAfterViolation
+    let effectiveConfig = checksDeadlock ? config : "\(config)\nCHECK_DEADLOCK FALSE"
+    var options = CheckOptions(source: .text(source), config: .text(effectiveConfig))
+    options.isContinued = continuesAfterViolation
     var output = ""
-    let reporter = Reporter { output += $0 }
-    let code = DepthFirstChecker(specification, options, reporter, maxDepth: maxDepth).run()
-    return Outcome(code: code, exit: ExitStatus.get(for: code), output: output)
+    let dfidOptions = DepthFirstOptions(check: options, maxDepth: maxDepth) { event in
+      switch event {
+      case .message(_, _, let message, _):
+        output += "\(message)\n"
+      case .state(let number, let text, _):
+        output += "State \(number): \(text)\n"
+      case .success(_, let actual):
+        output += "based on the actual fingerprints:  val = \(self.formatProbability(actual))\n"
+      case .nestedExpressions, .coverage, .traceSpec:
+        break
+      }
+    }
+    let code = try checkDepthFirst(dfidOptions)
+    let exit = code == 0 ? ExitStatus.success : getMessageExitStatus(code)
+    return Outcome(code: code, exit: exit, output: output)
+  }
+
+  private func formatProbability(_ value: Double) -> String {
+    if value == 0 { return "0.0" }
+    let text = String(format: "%.1E", value)
+    return text.replacingOccurrences(of: "E-0", with: "E-").replacingOccurrences(
+      of: "E+0", with: "E+")
   }
 
   func testInvariantHoldsAndCyclicSpecSucceeds() throws {
@@ -47,7 +62,7 @@ final class DepthFirstTests: XCTestCase {
       "VARIABLE x\nInit == x = 0\nNext == x' = x + 1\nInv == x < 2",
       config: "INIT Init\nNEXT Next\nINVARIANT Inv",
       maxDepth: 4)
-    XCTAssertEqual(outcome.code, Code.invariantViolatedBehavior, outcome.output)
+    XCTAssertEqual(outcome.code, MessageCode.invariantViolatedBehavior, outcome.output)
     XCTAssertEqual(outcome.exit, 12)
     XCTAssertTrue(outcome.output.contains("Invariant Inv is violated."), outcome.output)
     XCTAssertTrue(outcome.output.contains("The behavior up to this point is:"), outcome.output)
@@ -59,7 +74,7 @@ final class DepthFirstTests: XCTestCase {
       "VARIABLE x\nInit == x = 0\nNext == x' = x + 1\nInv == x < 0",
       config: "INIT Init\nNEXT Next\nINVARIANT Inv",
       maxDepth: 2)
-    XCTAssertEqual(outcome.code, Code.invariantViolatedInitial, outcome.output)
+    XCTAssertEqual(outcome.code, MessageCode.invariantViolatedInitial, outcome.output)
     XCTAssertEqual(outcome.exit, 12)
     XCTAssertTrue(
       outcome.output.contains("Invariant Inv is violated by the initial state"), outcome.output)
@@ -67,19 +82,22 @@ final class DepthFirstTests: XCTestCase {
   }
 
   func testConstantPostconditionIsRejected() throws {
-    let outcome = try check(
-      "C == TRUE\nVARIABLE x\nInit == x = 0\nNext == x' = x",
-      config: "INIT Init\nNEXT Next\nPOSTCONDITION C", maxDepth: 4)
-    XCTAssertEqual(outcome.code, Code.configIdMustNotBeConstant, outcome.output)
-    XCTAssertEqual(outcome.exit, 151)
-    XCTAssertTrue(outcome.output.contains("cannot be a constant"), outcome.output)
+    do {
+      _ = try check(
+        "C == TRUE\nVARIABLE x\nInit == x = 0\nNext == x' = x",
+        config: "INIT Init\nNEXT Next\nPOSTCONDITION C", maxDepth: 4)
+      XCTFail("expected TlaConfigError")
+    } catch let error as TlaConfigError {
+      XCTAssertEqual(getErrorExitCode(error), ExitStatus.configParseError)
+      XCTAssertTrue(try error.message.contains("cannot be a constant"))
+    }
   }
 
   func testDeadlockIsDetectedOnceTheLeafIsDeepEnough() throws {
     let outcome = try check(
       "VARIABLE x\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1",
       maxDepth: 4)
-    XCTAssertEqual(outcome.code, Code.deadlockReached, outcome.output)
+    XCTAssertEqual(outcome.code, MessageCode.deadlockReached, outcome.output)
     XCTAssertEqual(outcome.exit, 11)
     XCTAssertTrue(outcome.output.contains("Deadlock reached."), outcome.output)
     XCTAssertTrue(outcome.output.contains("The behavior up to this point is:"), outcome.output)
@@ -107,7 +125,7 @@ final class DepthFirstTests: XCTestCase {
     let outcome = try check(
       "VARIABLES x, y\nInit == x = 3\nNext == x' = x /\\ y' = y",
       maxDepth: 2)
-    XCTAssertEqual(outcome.code, Code.stateNotCompletelySpecifiedInitial, outcome.output)
+    XCTAssertEqual(outcome.code, MessageCode.initialStateIncomplete, outcome.output)
     XCTAssertEqual(outcome.exit, 255)
     XCTAssertTrue(
       outcome.output.contains("State is not completely specified by the initial predicate"),

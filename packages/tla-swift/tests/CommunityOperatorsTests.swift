@@ -1,9 +1,33 @@
+import Foundation
 import XCTest
 
 @testable import TLA
 
 final class CommunityOperatorsTests: XCTestCase {
-  private func evaluate(_ expression: String, extends: String) -> (Int32, String) {
+  private func captureStdout(_ body: () throws -> Int) throws -> (Int, String) {
+    fflush(stdout)
+    let pipe = Pipe()
+    let saved = dup(STDOUT_FILENO)
+    dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+    let status: Int
+    do {
+      status = try body()
+    } catch {
+      fflush(stdout)
+      dup2(saved, STDOUT_FILENO)
+      close(saved)
+      try? pipe.fileHandleForWriting.close()
+      throw error
+    }
+    fflush(stdout)
+    dup2(saved, STDOUT_FILENO)
+    close(saved)
+    try? pipe.fileHandleForWriting.close()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    return (status, String(decoding: data, as: UTF8.self))
+  }
+
+  private func evaluate(_ expression: String, extends: String) -> (Int, String) {
     let modules = extends.contains("TLC") ? extends : "\(extends), TLC"
     let source = """
       ---- MODULE M ----
@@ -11,11 +35,23 @@ final class CommunityOperatorsTests: XCTestCase {
       ASSUME PrintT(\(expression))
       ====
       """
-    var output = ""
-    let result = ModelChecker.run(
-      module: "M", config: "", options: .init(), reporter: Reporter { output += $0 }
-    ) { $0 == "M" ? source : nil }
-    return (result, output)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "community-tests-\(UUID().uuidString)")
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      let specPath = dir.appendingPathComponent("M.tla").path
+      let cfgPath = dir.appendingPathComponent("M.cfg").path
+      try source.write(toFile: specPath, atomically: true, encoding: .utf8)
+      try "".write(toFile: cfgPath, atomically: true, encoding: .utf8)
+      let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path])
+      return try captureStdout {
+        try checkSpecs(["-config", cfgPath, specPath], java)
+      }
+    } catch {
+      XCTFail("\(expression): \(error)")
+      return (-1, "\(error)")
+    }
   }
 
   func testBitwiseOperatorsUseJavaIntSemantics() {
@@ -108,10 +144,14 @@ final class CommunityOperatorsTests: XCTestCase {
       extends: "IOUtils")
     XCTAssertEqual(status, 0, output)
     XCTAssertTrue(output.contains("<<-17, 42, TRUE>>"), output)
-    let module = try? ModuleLoader { StandardModules.read($0) }.load("IOUtils")
-    let definitions = module?.definitions.compactMap { $0.definition }
-    XCTAssertNotNil(definitions?.first { $0.name == "atoi" }?.builtin)
-    XCTAssertNil(definitions?.first { $0.name == "IOExec" }?.builtin)
+    let spec = try? createEnvironment(
+      try parseConfig(""),
+      EnvironmentOptions(
+        source: .text("---- MODULE M ----\nEXTENDS IOUtils\n===="),
+        print: { _ in },
+        files: FileSystem()))
+    XCTAssertNotNil(spec?.environment.builtins.get("atoi"))
+    XCTAssertNil(spec?.environment.builtins.get("IOExec"))
   }
 
   func testMixedSetLiteralErrorsInsideBuiltinOverrides() {
@@ -120,7 +160,8 @@ final class CommunityOperatorsTests: XCTestCase {
     XCTAssertEqual(bagStatus, 10, bagOutput)
     XCTAssertTrue(
       bagOutput.contains(
-        "public static tlc2.value.impl.IntValue tlc2.module.Bags.BagCardinality(tlc2.value.impl.Value)")
+        "public static tlc2.value.impl.IntValue tlc2.module.Bags.BagCardinality(tlc2.value.impl.Value)"
+      )
         && bagOutput.contains("Attempted to compare string \"a\" with non-string:"),
       bagOutput)
     let (appendStatus, appendOutput) = evaluate(

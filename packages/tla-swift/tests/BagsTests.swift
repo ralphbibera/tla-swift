@@ -1,42 +1,59 @@
+import Foundation
 import XCTest
+
 @testable import TLA
 
 final class BagsTests: XCTestCase {
-  private func bag(_ pairs: [(Int32, Int32)], isNormalized: Bool = true) -> Value {
-    function(pairs.map { (Value.integer($0.0), Value.integer($0.1)) }, isNormalized: isNormalized)
+  private let emptyBag: Value = .object(createSortedFunction(ValueArray(), ValueArray()))
+
+  private func bag(_ pairs: [(Int, Int)], isNormalized: Bool = true) -> Value {
+    function(pairs.map { (Value.number($0.0), Value.number($0.1)) }, isNormalized: isNormalized)
   }
 
   private func function(_ pairs: [(Value, Value)], isNormalized: Bool = true) -> Value {
-    .function(
-      FunctionValue(
-        domain: pairs.map { $0.0 }, values: pairs.map { $0.1 }, isNormalized: isNormalized))
+    let domain = ValueArray(pairs.map(\.0))
+    let range = ValueArray(pairs.map(\.1))
+    return .object(
+      isNormalized ? createSortedFunction(domain, range) : createUnsortedFunction(domain, range))
+  }
+
+  private func set(_ elements: [Value], isNormalized: Bool = true) -> Value {
+    let array = ValueArray(elements)
+    return .object(isNormalized ? createSortedSet(array) : SetValue(array))
   }
 
   private func apply(_ name: String, _ arguments: [Value]) throws -> Value {
-    guard let builtin = Bags.builtin(named: name) else {
+    guard let builtin = bagsOperators.first(where: { $0.name == name }) else {
       XCTFail("Missing Bags operator \(name)")
-      return .bool(false)
+      return .boolean(false)
     }
-    return try builtin(BuiltinArguments(arguments))
+    return try builtin.evaluate(ValueArray(arguments), nil)
   }
 
   private func assertValue(
     _ actual: Value, _ expected: Value, file: StaticString = #filePath, line: UInt = #line
   ) throws {
-    let isEqual = try actual.isEqual(to: expected)
-    XCTAssertTrue(isEqual, "\(actual.printed) != \(expected.printed)", file: file, line: line)
+    let isEqual = try isEqualLikeTlc(actual, expected)
+    if !isEqual {
+      XCTFail("\(try formatValue(actual)) != \(try formatValue(expected))", file: file, line: line)
+    }
   }
 
   private func caught(
     _ expression: @autoclosure () throws -> Value, file: StaticString = #filePath,
     line: UInt = #line
-  ) -> EvaluationError? {
+  ) -> String? {
     do {
       _ = try expression()
       XCTFail("Expected an error", file: file, line: line)
       return nil
-    } catch let error as EvaluationError {
-      return error
+    } catch let error as TlaEvaluationError {
+      do {
+        return try error.message
+      } catch {
+        XCTFail("Unexpected message error \(error)", file: file, line: line)
+        return nil
+      }
     } catch {
       XCTFail("Unexpected error \(error)", file: file, line: line)
       return nil
@@ -44,34 +61,47 @@ final class BagsTests: XCTestCase {
   }
 
   private func constantOperator(_ result: Value) -> Value {
-    let parameter = Symbol("x", .parameter, at: .unknown)
-    let definition = OperatorDefinition(
-      name: "Map", parameters: [parameter], body: Expression(.name, at: .unknown),
-      location: .unknown, module: "Test", isLocal: false)
-    definition.builtin = { _ in result }
-    return .operation(
-      OperatorValue(
-        definition: definition,
-        closure: Closure(
-          Evaluator(), Expression(.name, at: .unknown), nil, nil, nil, [])))
+    .object(OperatorValue(name: "Map", arity: 1, javaClass: .opLambdaValue) { _ in result })
+  }
+
+  private func captureStdout(_ body: () throws -> Int) throws -> (Int, String) {
+    fflush(stdout)
+    let pipe = Pipe()
+    let saved = dup(STDOUT_FILENO)
+    dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+    let status: Int
+    do {
+      status = try body()
+    } catch {
+      fflush(stdout)
+      dup2(saved, STDOUT_FILENO)
+      close(saved)
+      try? pipe.fileHandleForWriting.close()
+      throw error
+    }
+    fflush(stdout)
+    dup2(saved, STDOUT_FILENO)
+    close(saved)
+    try? pipe.fileHandleForWriting.close()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    return (status, String(decoding: data, as: UTF8.self))
   }
 
   func testEmptyBagAndEmptyCases() throws {
     let empty = try apply("EmptyBag", [])
-    try assertValue(empty, Bags.emptyBag)
-    try assertValue(try apply("SetToBag", [.emptySet]), empty)
-    try assertValue(try apply("BagUnion", [.emptySet]), empty)
-    try assertValue(try apply("BagToSet", [empty]), .emptySet)
-    try assertValue(try apply("IsABag", [empty]), .bool(true))
-    try assertValue(try apply("BagCardinality", [empty]), .integer(0))
-    try assertValue(try apply("BagIn", [.integer(1), empty]), .bool(false))
-    try assertValue(try apply("CopiesIn", [.integer(1), empty]), .integer(0))
+    try assertValue(empty, emptyBag)
+    try assertValue(try apply("SetToBag", [.object(emptySet)]), empty)
+    try assertValue(try apply("BagUnion", [.object(emptySet)]), empty)
+    try assertValue(try apply("BagToSet", [empty]), .object(emptySet))
+    try assertValue(try apply("IsABag", [empty]), .boolean(true))
+    try assertValue(try apply("BagCardinality", [empty]), .number(0))
+    try assertValue(try apply("BagIn", [.number(1), empty]), .boolean(false))
+    try assertValue(try apply("CopiesIn", [.number(1), empty]), .number(0))
     try assertValue(try apply("\\oplus", [empty, empty]), empty)
     try assertValue(try apply("\\ominus", [empty, empty]), empty)
 
     let only = bag([(1, 2)])
-    let set = Value.set(EnumeratedSet([only], isNormalized: true))
-    try assertValue(try apply("BagUnion", [set]), only)
+    try assertValue(try apply("BagUnion", [set([only])]), only)
   }
 
   func testMultiplicitiesAndCardinality() throws {
@@ -80,193 +110,179 @@ final class BagsTests: XCTestCase {
     let sum = try apply("\\oplus", [left, right])
     let expected = bag([(1, 5), (2, 1), (3, 1)])
     try assertValue(sum, expected)
-    try assertValue(try apply("CopiesIn", [.integer(1), sum]), .integer(5))
-    try assertValue(try apply("CopiesIn", [.integer(2), sum]), .integer(1))
-    try assertValue(try apply("CopiesIn", [.integer(4), sum]), .integer(0))
-    try assertValue(try apply("BagIn", [.integer(1), sum]), .bool(true))
-    try assertValue(try apply("BagIn", [.integer(4), sum]), .bool(false))
-    try assertValue(try apply("BagCardinality", [sum]), .integer(7))
+    try assertValue(try apply("CopiesIn", [.number(1), sum]), .number(5))
+    try assertValue(try apply("CopiesIn", [.number(2), sum]), .number(1))
+    try assertValue(try apply("CopiesIn", [.number(4), sum]), .number(0))
+    try assertValue(try apply("BagIn", [.number(1), sum]), .boolean(true))
+    try assertValue(try apply("BagIn", [.number(4), sum]), .boolean(false))
+    try assertValue(try apply("BagCardinality", [sum]), .number(7))
 
     let difference = try apply("\\ominus", [left, right])
     try assertValue(difference, bag([(2, 1)]))
-    try assertValue(try apply("\\ominus", [left, left]), Bags.emptyBag)
+    try assertValue(try apply("\\ominus", [left, left]), emptyBag)
     try assertValue(try apply("\\ominus", [left, bag([(1, 5)])]), bag([(2, 1)]))
-    try assertValue(try apply("\\ominus", [Bags.emptyBag, left]), Bags.emptyBag)
+    try assertValue(try apply("\\ominus", [emptyBag, left]), emptyBag)
   }
 
   func testBagUnionAddsCountsAndDeduplicatesTheSet() throws {
     let one = bag([(1, 2)])
     let two = bag([(1, 3), (2, 4)])
-    let sumSet = Value.set(EnumeratedSet([one, two], isNormalized: false))
+    let sumSet = set([one, two], isNormalized: false)
     try assertValue(try apply("BagUnion", [sumSet]), bag([(1, 5), (2, 4)]))
 
-    let duplicateSet = Value.set(EnumeratedSet([one, one], isNormalized: false))
+    let duplicateSet = set([one, one], isNormalized: false)
     try assertValue(try apply("BagUnion", [duplicateSet]), one)
 
-    let singleNonBag = Value.set(EnumeratedSet([.integer(1)], isNormalized: true))
-    try assertValue(try apply("BagUnion", [singleNonBag]), .integer(1))
+    let singleNonBag = set([.number(1)])
+    try assertValue(try apply("BagUnion", [singleNonBag]), .number(1))
   }
 
   func testBagToSetAndSetToBagNormalizeDomains() throws {
     let unsorted = bag([(3, 1), (1, 1), (2, 1)], isNormalized: false)
-    let sortedSet = Value.set(
-      EnumeratedSet([.integer(1), .integer(2), .integer(3)], isNormalized: true))
+    let sortedSet = set([.number(1), .number(2), .number(3)])
     try assertValue(try apply("BagToSet", [unsorted]), sortedSet)
 
-    let repeatedSet = Value.set(
-      EnumeratedSet([.integer(3), .integer(1), .integer(2), .integer(2)], isNormalized: false))
+    let repeatedSet = set([.number(3), .number(1), .number(2), .number(2)], isNormalized: false)
     try assertValue(try apply("SetToBag", [repeatedSet]), bag([(1, 1), (2, 1), (3, 1)]))
 
-    let tuple: Value = .tuple(TupleValue([.integer(7), .integer(8)]))
-    try assertValue(try apply("BagToSet", [tuple]), .interval(Interval(1, 2)))
+    let tuple: Value = .object(createTuple(ValueArray([.number(7), .number(8)])))
+    try assertValue(try apply("BagToSet", [tuple]), .object(IntervalValue(1, 2)))
   }
 
   func testBagSubsetRelationUsesMultiplicity() throws {
     let small = bag([(1, 1), (2, 1)])
     let large = bag([(1, 2), (2, 1), (3, 4)])
-    try assertValue(try apply("\\sqsubseteq", [small, large]), .bool(true))
-    try assertValue(try apply("\\sqsubseteq", [large, small]), .bool(false))
-    try assertValue(try apply("\\sqsubseteq", [large, large]), .bool(true))
-    try assertValue(try apply("\\sqsubseteq", [Bags.emptyBag, large]), .bool(true))
-    try assertValue(try apply("\\sqsubseteq", [small, Bags.emptyBag]), .bool(false))
+    try assertValue(try apply("\\sqsubseteq", [small, large]), .boolean(true))
+    try assertValue(try apply("\\sqsubseteq", [large, small]), .boolean(false))
+    try assertValue(try apply("\\sqsubseteq", [large, large]), .boolean(true))
+    try assertValue(try apply("\\sqsubseteq", [emptyBag, large]), .boolean(true))
+    try assertValue(try apply("\\sqsubseteq", [small, emptyBag]), .boolean(false))
   }
 
   func testBagOfAllFoldsCounts() throws {
     let source = bag([(1, 2), (2, 3)])
-    let allTrue = constantOperator(.bool(true))
+    let allTrue = constantOperator(.boolean(true))
     let folded = try apply("BagOfAll", [allTrue, source])
-    let expected = function([(.bool(true), .integer(5))])
+    let expected = function([(.boolean(true), .number(5))])
     try assertValue(folded, expected)
 
-    let identity = constantOperator(.integer(1))
+    let identity = constantOperator(.number(1))
     let identityValue = try apply("BagOfAll", [identity, source])
-    try assertValue(identityValue, function([(.integer(1), .integer(5))]))
+    try assertValue(identityValue, function([(.number(1), .number(5))]))
 
-    try assertValue(try apply("BagOfAll", [allTrue, Bags.emptyBag]), Bags.emptyBag)
+    try assertValue(try apply("BagOfAll", [allTrue, emptyBag]), emptyBag)
   }
 
   func testIsABagRejectsNonBags() throws {
     let valid = bag([(1, 2)])
-    let zero = function([(.integer(1), .integer(0))])
-    let negative = function([(.integer(1), .integer(-1))])
-    let nonInteger = function([(.integer(1), .string("many"))])
-    try assertValue(try apply("IsABag", [valid]), .bool(true))
-    try assertValue(try apply("IsABag", [zero]), .bool(false))
-    try assertValue(try apply("IsABag", [negative]), .bool(false))
-    try assertValue(try apply("IsABag", [nonInteger]), .bool(false))
-    try assertValue(try apply("IsABag", [.integer(1)]), .bool(false))
-    try assertValue(try apply("IsABag", [.bool(true)]), .bool(false))
+    let zero = function([(.number(1), .number(0))])
+    let negative = function([(.number(1), .number(-1))])
+    let nonInteger = function([(.number(1), .string(TlaString.get("many")))])
+    try assertValue(try apply("IsABag", [valid]), .boolean(true))
+    try assertValue(try apply("IsABag", [zero]), .boolean(false))
+    try assertValue(try apply("IsABag", [negative]), .boolean(false))
+    try assertValue(try apply("IsABag", [nonInteger]), .boolean(false))
+    try assertValue(try apply("IsABag", [.number(1)]), .boolean(false))
+    try assertValue(try apply("IsABag", [.boolean(true)]), .boolean(false))
   }
 
   func testBagInAndCopiesInValidateOnlyTheMatchedCount() throws {
-    let odd = function([(.integer(1), .string("many"))])
-    try assertValue(try apply("BagIn", [.integer(2), odd]), .bool(false))
-    try assertValue(try apply("CopiesIn", [.integer(2), odd]), .integer(0))
+    let odd = function([(.number(1), .string(TlaString.get("many")))])
+    try assertValue(try apply("BagIn", [.number(2), odd]), .boolean(false))
+    try assertValue(try apply("CopiesIn", [.number(2), odd]), .number(0))
 
-    let bagInError = caught(try apply("BagIn", [.integer(1), odd]))
-    XCTAssertEqual(bagInError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(bagInError?.parameters?[0], "second")
-    XCTAssertEqual(bagInError?.parameters?[1], "BagIn")
-    XCTAssertEqual(bagInError?.parameters?[2], "bag")
+    let bagInError = caught(try apply("BagIn", [.number(1), odd])) ?? ""
+    XCTAssertTrue(bagInError.contains("The second argument of BagIn should be a bag"), bagInError)
 
-    let copiesError = caught(try apply("CopiesIn", [.integer(1), odd]))
-    XCTAssertEqual(copiesError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(copiesError?.parameters?[1], "CopiesIn")
+    let copiesError = caught(try apply("CopiesIn", [.number(1), odd])) ?? ""
+    XCTAssertTrue(
+      copiesError.contains("The second argument of CopiesIn should be a bag"), copiesError)
   }
 
   func testWrongValueErrors() throws {
-    let cardinalityError = caught(try apply("BagCardinality", [.integer(1)]))
-    XCTAssertEqual(cardinalityError?.code, Code.moduleApplyingToWrongValue)
-    XCTAssertEqual(cardinalityError?.parameters?[0], "BagCardinality")
-    XCTAssertEqual(cardinalityError?.parameters?[1], "a function with a finite domain")
+    let cardinalityError = caught(try apply("BagCardinality", [.number(1)])) ?? ""
+    XCTAssertTrue(cardinalityError.contains("Applying BagCardinality"), cardinalityError)
+    XCTAssertTrue(cardinalityError.contains("a function with a finite domain"), cardinalityError)
 
-    let invalidBagError = caught(try apply("BagCardinality", [bag([(1, 0)])]))
-    XCTAssertEqual(invalidBagError?.code, Code.moduleApplyingToWrongValue)
-    XCTAssertEqual(invalidBagError?.parameters?[1], "a bag")
+    let invalidBagError = caught(try apply("BagCardinality", [bag([(1, 0)])])) ?? ""
+    XCTAssertTrue(invalidBagError.contains("Applying BagCardinality"), invalidBagError)
+    XCTAssertTrue(invalidBagError.contains("a bag"), invalidBagError)
 
-    let toSetError = caught(try apply("BagToSet", [.integer(1)]))
-    XCTAssertEqual(toSetError?.code, Code.moduleApplyingToWrongValue)
-    XCTAssertEqual(toSetError?.parameters?[0], "BagToSet")
+    let toSetError = caught(try apply("BagToSet", [.number(1)])) ?? ""
+    XCTAssertTrue(toSetError.contains("Applying BagToSet"), toSetError)
 
-    let fromSetError = caught(try apply("SetToBag", [.integer(1)]))
-    XCTAssertEqual(fromSetError?.code, Code.moduleApplyingToWrongValue)
-    XCTAssertEqual(fromSetError?.parameters?[0], "BagToSet")
+    let fromSetError = caught(try apply("SetToBag", [.number(1)])) ?? ""
+    XCTAssertTrue(fromSetError.contains("Applying BagToSet"), fromSetError)
 
-    let subsetError = caught(try apply("\\sqsubseteq", [.integer(1), bag([(1, 1)])]))
-    XCTAssertEqual(subsetError?.code, Code.moduleApplyingToWrongValue)
-    XCTAssertEqual(subsetError?.parameters?[0], "\\sqsubseteq")
+    let subsetError = caught(try apply("\\sqsubseteq", [.number(1), bag([(1, 1)])])) ?? ""
+    XCTAssertTrue(subsetError.contains("Applying \\sqsubseteq"), subsetError)
   }
 
   func testBagOperatorArgumentErrors() throws {
     let positive = bag([(1, 1)])
     let notABag = bag([(1, 0)])
 
-    let cupError = caught(try apply("\\oplus", [notABag, positive]))
-    XCTAssertEqual(cupError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(cupError?.parameters?[0], "first")
-    XCTAssertEqual(cupError?.parameters?[1], "(+)")
-    XCTAssertEqual(cupError?.parameters?[2], "bag")
+    let cupError = caught(try apply("\\oplus", [notABag, positive])) ?? ""
+    XCTAssertTrue(cupError.contains("The first argument of (+) should be a bag"), cupError)
 
-    let cupSecondError = caught(try apply("\\oplus", [positive, .integer(1)]))
-    XCTAssertEqual(cupSecondError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(cupSecondError?.parameters?[0], "second")
+    let cupSecondError = caught(try apply("\\oplus", [positive, .number(1)])) ?? ""
+    XCTAssertTrue(
+      cupSecondError.contains("The second argument of (+) should be a bag"), cupSecondError)
 
-    let diffError = caught(try apply("\\ominus", [.integer(1), positive]))
-    XCTAssertEqual(diffError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(diffError?.parameters?[0], "first")
-    XCTAssertEqual(diffError?.parameters?[1], "(-)")
+    let diffError = caught(try apply("\\ominus", [.number(1), positive])) ?? ""
+    XCTAssertTrue(diffError.contains("The first argument of (-) should be a bag"), diffError)
 
-    let diffSecondError = caught(try apply("\\ominus", [positive, .integer(1)]))
-    XCTAssertEqual(diffSecondError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(diffSecondError?.parameters?[0], "second")
+    let diffSecondError = caught(try apply("\\ominus", [positive, .number(1)])) ?? ""
+    XCTAssertTrue(
+      diffSecondError.contains("The second argument of (-) should be a bag"), diffSecondError)
 
-    let unionError = caught(
-      try apply(
-        "BagUnion",
-        [Value.set(EnumeratedSet([.integer(1), .integer(2)], isNormalized: true))]))
-    XCTAssertEqual(unionError?.code, Code.moduleBagUnion1)
+    let unionError =
+      caught(
+        try apply("BagUnion", [set([.number(1), .number(2)])])) ?? ""
+    XCTAssertTrue(unionError.contains("Attempted to apply BagUnion"), unionError)
 
-    let bagOfAllSecondError = caught(
-      try apply("BagOfAll", [constantOperator(.bool(true)), .integer(1)]))
-    XCTAssertEqual(bagOfAllSecondError?.code, Code.moduleArgumentError)
-    XCTAssertEqual(bagOfAllSecondError?.parameters?[0], "second")
-    XCTAssertEqual(bagOfAllSecondError?.parameters?[1], "BagOfAll")
+    let bagOfAllSecondError =
+      caught(
+        try apply("BagOfAll", [constantOperator(.boolean(true)), .number(1)])) ?? ""
+    XCTAssertTrue(
+      bagOfAllSecondError.contains("The second argument of BagOfAll should be a bag"),
+      bagOfAllSecondError)
 
-    let bagOfAllFirstError = caught(
-      try apply("BagOfAll", [.integer(1), positive]))
-    XCTAssertEqual(bagOfAllFirstError?.code, Code.moduleArgumentErrorAn)
+    let bagOfAllFirstError =
+      caught(
+        try apply("BagOfAll", [.number(1), positive])) ?? ""
+    XCTAssertTrue(
+      bagOfAllFirstError.contains("The first argument of BagOfAll should be an"), bagOfAllFirstError
+    )
   }
 
   func testBagDiffValidatesCountsOnlyWhenKeysMatch() throws {
     let left = bag([(1, 1)])
-    let unmatchedOddRight = function([(.integer(2), .string("many"))])
+    let unmatchedOddRight = function([(.number(2), .string(TlaString.get("many")))])
     try assertValue(try apply("\\ominus", [left, unmatchedOddRight]), left)
 
-    let matchedOddRight = function([(.integer(1), .string("many"))])
-    let error = caught(try apply("\\ominus", [left, matchedOddRight]))
-    XCTAssertEqual(error?.code, Code.moduleArgumentError)
-    XCTAssertEqual(error?.parameters?[0], "second")
+    let matchedOddRight = function([(.number(1), .string(TlaString.get("many")))])
+    let error = caught(try apply("\\ominus", [left, matchedOddRight])) ?? ""
+    XCTAssertTrue(error.contains("The second argument of (-) should be a bag"), error)
   }
 
   func testOverflowErrors() throws {
-    let large = bag([(1, Int32.max)])
+    let large = bag([(1, Int(Int32.max))])
     let one = bag([(1, 1)])
-    let cupError = caught(try apply("\\oplus", [large, one]))
-    XCTAssertEqual(cupError?.code, Code.moduleOverflow)
-    XCTAssertEqual(cupError?.parameters?[0], "\(Int32.max)+1")
+    let cupError = caught(try apply("\\oplus", [large, one])) ?? ""
+    XCTAssertTrue(cupError.contains("Overflow when computing \(Int32.max)+1"), cupError)
 
-    let cardinalityError = caught(try apply("BagCardinality", [bag([(1, Int32.max), (2, Int32.max)])]))
-    XCTAssertEqual(cardinalityError?.code, Code.moduleOverflow)
+    let cardinalityError =
+      caught(
+        try apply("BagCardinality", [bag([(1, Int(Int32.max)), (2, Int(Int32.max))])])) ?? ""
+    XCTAssertTrue(cardinalityError.contains("Overflow when computing"), cardinalityError)
 
-    let negative = bag([(1, Int32.min)])
-    let diffError = caught(try apply("\\ominus", [negative, one]))
-    XCTAssertEqual(diffError?.code, Code.moduleOverflow)
-    XCTAssertEqual(diffError?.parameters?[0], "\(Int32.min)-1")
+    let negative = bag([(1, Int(Int32.min))])
+    let diffError = caught(try apply("\\ominus", [negative, one])) ?? ""
+    XCTAssertTrue(diffError.contains("Overflow when computing \(Int32.min)-1"), diffError)
   }
 
-
-  func testIsABagOfFunctionOverInfiniteSetReportsCardinalityError() {
-    var output = ""
+  func testIsABagOfFunctionOverInfiniteSetReportsCardinalityError() throws {
     let source = """
       ---- MODULE BagsInfiniteFunction ----
       EXTENDS Bags, TLC, Naturals
@@ -274,46 +290,48 @@ final class BagsTests: XCTestCase {
       ASSUME Test
       ====
       """
-    let result = ModelChecker.run(
-      module: "BagsInfiniteFunction", config: "", options: .init(),
-      reporter: Reporter { output += $0 }
-    ) { name in name == "BagsInfiniteFunction" ? source : nil }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "bags-tests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let specPath = dir.appendingPathComponent("BagsInfiniteFunction.tla").path
+    let cfgPath = dir.appendingPathComponent("BagsInfiniteFunction.cfg").path
+    try source.write(toFile: specPath, atomically: true, encoding: .utf8)
+    try "".write(toFile: cfgPath, atomically: true, encoding: .utf8)
+    let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path])
+    let (result, output) = try captureStdout {
+      try checkSpecs(["-config", cfgPath, specPath], java)
+    }
     XCTAssertEqual(result, 10, output)
     XCTAssertTrue(
       output.contains("Attempted to compute the number of elements in the overridden value Nat."),
       output)
   }
 
-  func testBuiltinsInstallOnTheBagsModuleOnly() {
+  func testBuiltinsInstallOnTheBagsModuleOnly() throws {
     let names = [
       "EmptyBag", "IsABag", "BagCardinality", "BagIn", "CopiesIn", "\\oplus", "\\ominus",
       "BagUnion", "\\sqsubseteq", "BagOfAll", "BagToSet", "SetToBag",
     ]
-    let module = Module(name: "Bags")
+    let installedNames = Set(bagsOperators.map(\.name))
     for name in names {
-      let symbol = Symbol(name, .definition, arity: 2, at: .unknown)
-      let definition = OperatorDefinition(
-        name: name, parameters: [], body: Expression(.name, at: .unknown), location: .unknown,
-        module: "Bags", isLocal: false)
-      symbol.definition = definition
-      module.definitions.append(symbol)
+      XCTAssertTrue(installedNames.contains(name), "Missing \(name)")
     }
-    let foreign = Symbol("BagIn", .definition, arity: 2, at: .unknown)
-    let foreignDefinition = OperatorDefinition(
-      name: "BagIn", parameters: [], body: Expression(.name, at: .unknown), location: .unknown,
-      module: "Other", isLocal: false)
-    foreign.definition = foreignDefinition
-    module.definitions.append(foreign)
-
-    Bags.addBuiltins(to: module)
-    for symbol in module.definitions where symbol.definition?.module == "Bags" {
-      XCTAssertNotNil(Bags.builtin(named: symbol.name))
-      XCTAssertNotNil(symbol.definition?.builtin)
+    let withBags = try createEnvironment(
+      try parseConfig(""),
+      EnvironmentOptions(
+        source: .text("---- MODULE M ----\nEXTENDS Bags\n===="),
+        print: { _ in },
+        files: FileSystem()))
+    for name in names {
+      XCTAssertNotNil(withBags.environment.builtins.get(name), "Missing builtin \(name)")
     }
-    XCTAssertNil(foreignDefinition.builtin)
-
-    let other = Module(name: "Other")
-    Bags.addBuiltins(to: other)
-    XCTAssertTrue(other.definitions.isEmpty)
+    let withoutBags = try createEnvironment(
+      try parseConfig(""),
+      EnvironmentOptions(
+        source: .text("---- MODULE Other ----\nBagIn(a, b) == a = b\n===="),
+        print: { _ in },
+        files: FileSystem()))
+    XCTAssertNil(withoutBags.environment.builtins.get("BagIn"))
   }
 }

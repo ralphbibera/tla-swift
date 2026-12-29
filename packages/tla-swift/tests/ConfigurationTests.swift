@@ -1,28 +1,42 @@
 import XCTest
+
 @testable import TLA
 
 final class ConfigurationTests: XCTestCase {
   func testUnderscoredKeywordsAndDuplicates() throws {
-    let parsed = try Config.parse(
+    let parsed = try parseConfig(
       "INIT Init\nNEXT Next\n_PERIODIC P\n_RL_REWARD R\n_POSSIBLE Q\n")
-    XCTAssertEqual(parsed["_PERIODIC"], "P")
-    XCTAssertEqual(parsed["_RL_REWARD"], "R")
-    XCTAssertEqual(parsed.names["POSSIBLE"], ["Q"])
-    XCTAssertThrowsError(try Config.parse("_PERIODIC P\n_PERIODIC Q\n")) { error in
-      XCTAssertEqual((error as? ConfigError)?.code, Code.cfgTwiceKeyword)
+    XCTAssertEqual(parsed.periodic, "P")
+    XCTAssertEqual(parsed.rlReward, "R")
+    XCTAssertEqual(parsed.possible, ["Q"])
+    do {
+      _ = try parseConfig("_PERIODIC P\n_PERIODIC Q\n")
+      XCTFail("expected duplicate keyword error")
+    } catch let error as TlaConfigError {
+      XCTAssertTrue(try error.message.contains("The keyword _PERIODIC appeared twice."))
     }
-    XCTAssertThrowsError(try Config.parse("_PERIODIC\n")) { error in
-      XCTAssertEqual((error as? ConfigError)?.code, Code.cfgMissingId)
+    do {
+      _ = try parseConfig("_PERIODIC\n")
+      XCTFail("expected missing identifier error")
+    } catch let error as TlaConfigError {
+      XCTAssertTrue(
+        try error.message.contains("The keyword _PERIODIC was not followed by an identifier."))
     }
   }
 
   func testStringsKeepQuotesForNamesAndRejectEscapes() throws {
-    let parsed = try Config.parse("CONSTANT S = \"hello\"\n")
-    XCTAssertEqual(parsed.constants.first?.value.description, "\"hello\"")
-    let named = try Config.parse("INIT \"Init\"\n")
-    XCTAssertEqual(named["INIT"], "\"Init\"")
-    XCTAssertThrowsError(try Config.parse("CONSTANT S = \"a\\tb\"\n")) { error in
-      XCTAssertEqual((error as? ConfigError)?.code, Code.cfgLexicalError)
+    let parsed = try parseConfig("CONSTANT S = \"hello\"\n")
+    guard case .string(let value)? = parsed.constants.first?.value else {
+      return XCTFail("expected string constant")
+    }
+    XCTAssertEqual(value, "hello")
+    let named = try parseConfig("INIT \"Init\"\n")
+    XCTAssertEqual(named.`init`, "\"Init\"")
+    do {
+      _ = try parseConfig("CONSTANT S = \"a\\tb\"\n")
+      XCTFail("expected escape error")
+    } catch let error as TlaConfigError {
+      XCTAssertTrue(try error.message.contains("escape sequences are not supported"))
     }
   }
 
@@ -37,18 +51,21 @@ final class ConfigurationTests: XCTestCase {
       NEXT Next
       ====
       """
-    let extracted = EmbeddedConfig.extract(source: source, name: "Sample")
-    let parsed = try Config.parse(extracted)
-    XCTAssertEqual(parsed["INIT"], "Init")
-    XCTAssertEqual(parsed["NEXT"], "Next")
-    XCTAssertEqual(EmbeddedConfig.extract(source: source, name: "Other"), "")
+    let extracted = getEmbeddedConfig(source, "Sample")
+    let parsed = try parseConfig(extracted)
+    XCTAssertEqual(parsed.`init`, "Init")
+    XCTAssertEqual(parsed.next, "Next")
+    XCTAssertEqual(getEmbeddedConfig(source, "Other"), "\n")
   }
 
-  func testRadixNumberIsAnUnexpectedParseFailure() {
-    XCTAssertThrowsError(try Config.parse("CONSTANT N = \\hFF\n")) { error in
-      let message = (error as? ConfigError)?.parameters.first ?? ""
-      XCTAssertTrue(message.contains("NumberFormatException"))
-      XCTAssertTrue(message.contains("\\hFF"))
+  func testRadixNumberIsAnUnexpectedParseFailure() throws {
+    do {
+      _ = try parseConfig("CONSTANT N = \\hFF\n")
+      XCTFail("expected NumberFormatException")
+    } catch let error as TlaConfigError {
+      let message = try error.message
+      XCTAssertTrue(message.contains("NumberFormatException"), message)
+      XCTAssertTrue(message.contains("\\hFF"), message)
     }
   }
 }

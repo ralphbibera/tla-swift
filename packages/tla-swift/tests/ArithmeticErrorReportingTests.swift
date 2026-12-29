@@ -1,10 +1,35 @@
+import Foundation
 import XCTest
+
 @testable import TLA
 
 final class ArithmeticErrorReportingTests: XCTestCase {
+  private func captureStdout(_ body: () throws -> Int) throws -> (Int, String) {
+    fflush(stdout)
+    let pipe = Pipe()
+    let saved = dup(STDOUT_FILENO)
+    dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+    let status: Int
+    do {
+      status = try body()
+    } catch {
+      fflush(stdout)
+      dup2(saved, STDOUT_FILENO)
+      close(saved)
+      try? pipe.fileHandleForWriting.close()
+      throw error
+    }
+    fflush(stdout)
+    dup2(saved, STDOUT_FILENO)
+    close(saved)
+    try? pipe.fileHandleForWriting.close()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    return (status, String(decoding: data, as: UTF8.self))
+  }
+
   private func check(
-    _ extends: String, _ body: String, config: String, status: Int32, tool: Bool = false,
-    maxSetSize: Int32? = nil
+    _ extends: String, _ body: String, config: String, status: Int, tool: Bool = false,
+    maxSetSize: Int? = nil
   ) -> String {
     let source = """
       ---- MODULE M ----
@@ -12,16 +37,29 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       \(body)
       ====
       """
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    reporter.isToolMode = tool
-    var options = CheckOptions()
-    if let maxSetSize { options.maxSetSize = maxSetSize }
-    let result = ModelChecker.run(module: "M", config: config, options: options, reporter: reporter) {
-      $0 == "M" ? source : nil
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "arith-tests-\(UUID().uuidString)")
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      let specPath = dir.appendingPathComponent("M.tla").path
+      let cfgPath = dir.appendingPathComponent("M.cfg").path
+      try source.write(toFile: specPath, atomically: true, encoding: .utf8)
+      try config.write(toFile: cfgPath, atomically: true, encoding: .utf8)
+      var args = ["-config", cfgPath]
+      if tool { args.append("-tool") }
+      if let maxSetSize { args += ["-maxSetSize", String(maxSetSize)] }
+      args.append(specPath)
+      let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path])
+      let (result, output) = try captureStdout {
+        try checkSpecs(args, java)
+      }
+      XCTAssertEqual(result, status, "\(body)\n\(output)")
+      return output
+    } catch {
+      XCTFail("\(body): \(error)")
+      return ""
     }
-    XCTAssertEqual(result, status, "\(body)\n\(output)")
-    return output
   }
 
   func testIntegersOverridesInheritedNaturalsOperators() {
@@ -125,7 +163,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
 
   func testEmptySetEqualityWithInfiniteSetReportsSetComparisonError() {
     let output = check("Integers", "ASSUME {} = Int", config: "", status: 10)
-    XCTAssertTrue(output.contains("Attempted to check equality of the set {} with the value:"), output)
+    XCTAssertTrue(
+      output.contains("Attempted to check equality of the set {} with the value:"), output)
     XCTAssertTrue(output.contains("Int"), output)
   }
 
@@ -153,7 +192,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
   func testLazyLambdaApplicationKeepsDomainUnnormalized() {
     let output = check(
       "Integers, Bags", "ASSUME [x \\in {1, 2} |-> x][SetToBag({1})] = 1", config: "", status: 10)
-    XCTAssertTrue(output.contains("Attempted to check equality of integer 1 with non-integer:"), output)
+    XCTAssertTrue(
+      output.contains("Attempted to check equality of integer 1 with non-integer:"), output)
     XCTAssertTrue(output.contains("<<1>>"), output)
   }
 
@@ -161,7 +201,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     let scalar = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
       "ASSUME PrintT([f : (<<1, 2>>), g : (1)])", config: "", status: 10)
-    XCTAssertTrue(scalar.contains("Attempted to compute the number of elements in the integer 1."), scalar)
+    XCTAssertTrue(
+      scalar.contains("Attempted to compute the number of elements in the integer 1."), scalar)
     let mixed = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
       #"ASSUME PrintT([f : ({}), g : ({1, "a"})])"#, config: "", status: 10)
@@ -173,7 +214,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       "Integers, Sequences, FiniteSets, Bags, TLC",
       "ASSUME PrintT([f : (<<1, 2>>), g : (FALSE)])", config: "", status: 10)
     XCTAssertTrue(
-      boolean.contains("Attempted to compute the number of elements in the boolean FALSE."), boolean)
+      boolean.contains("Attempted to compute the number of elements in the boolean FALSE."), boolean
+    )
     let empty = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
       "ASSUME PrintT([f : ({}), g : (FALSE)])", config: "", status: 0)
@@ -191,19 +233,22 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     let tuple = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
       "ASSUME PrintT((SetToBag({1}))[<<1, 2>>])", config: "", status: 10)
-    XCTAssertTrue(tuple.contains("Attempted to check equality of integer 1 with non-integer:"), tuple)
+    XCTAssertTrue(
+      tuple.contains("Attempted to check equality of integer 1 with non-integer:"), tuple)
     let multi = check(
       "Integers, Sequences, FiniteSets, Bags, TLC",
       #"ASSUME PrintT(([x \in {1}, y \in {2} |-> x + y])[<<1, "a", {TRUE}>>])"#,
       config: "", status: 10)
-    XCTAssertTrue(multi.contains("Attempted to check equality of integer 2 with non-integer:"), multi)
+    XCTAssertTrue(
+      multi.contains("Attempted to check equality of integer 2 with non-integer:"), multi)
   }
 
   func testSetEmptinessNormalizesMixedSets() {
     let equality = check("Integers", #"ASSUME {} = {1, "a"}"#, config: "", status: 10)
     XCTAssertTrue(equality.contains("Attempted to compare string \"a\" with non-string:"), equality)
     let quantifier = check("Integers", #"ASSUME \E e \in {1, "a"} : TRUE"#, config: "", status: 10)
-    XCTAssertTrue(quantifier.contains("Attempted to compare string \"a\" with non-string:"), quantifier)
+    XCTAssertTrue(
+      quantifier.contains("Attempted to compare string \"a\" with non-string:"), quantifier)
   }
 
   func testNonEnumerableQuantifierBoundPrintsItsValue() {
@@ -226,12 +271,14 @@ final class ArithmeticErrorReportingTests: XCTestCase {
     let mixed = check(extends, #"ASSUME PrintT(Nat \X {1, "a"})"#, config: "", status: 10)
     XCTAssertTrue(mixed.contains("Attempted to compare string \"a\" with non-string:\n1"), mixed)
     let bag = check(extends, "ASSUME PrintT(SetToBag({1}) \\X FALSE)", config: "", status: 10)
-    XCTAssertTrue(bag.contains("Attempted to compute the number of elements in the boolean FALSE."), bag)
+    XCTAssertTrue(
+      bag.contains("Attempted to compute the number of elements in the boolean FALSE."), bag)
     let tuple = check(extends, "ASSUME PrintT(<<1, 2>> \\X {})", config: "", status: 10)
     XCTAssertTrue(tuple.contains("Shouldn't call isEmpty() on value <<1, 2>>"), tuple)
     let emptyTuple = check(extends, "ASSUME PrintT(<<>> \\X FALSE)", config: "", status: 10)
     XCTAssertTrue(emptyTuple.contains("Shouldn't call isEmpty() on value <<>>"), emptyTuple)
-    let overflowFactor = check(extends, "ASSUME PrintT((SUBSET (1..40)) \\X {})", config: "", status: 10)
+    let overflowFactor = check(
+      extends, "ASSUME PrintT((SUBSET (1..40)) \\X {})", config: "", status: 10)
     XCTAssertTrue(
       overflowFactor.contains("Overflow when computing the number of elements in:\nSUBSET (1..40)"),
       overflowFactor)
@@ -317,7 +364,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       "ASSUME ((1 :> 2) @@ (\"a\" :> 3))[1] = 2",
       config: "", status: 10)
     XCTAssertTrue(output.contains("CombineFcn"), output)
-    XCTAssertTrue(output.contains("Attempted to check equality of string \"a\" with non-string:"), output)
+    XCTAssertTrue(
+      output.contains("Attempted to check equality of string \"a\" with non-string:"), output)
   }
 
   func testPrintTReportsFunctionDomainEnumerationError() {
@@ -400,7 +448,8 @@ final class ArithmeticErrorReportingTests: XCTestCase {
       Inv == \\A r \\in [a : 1..4, b : 1..4] : r.a > 0
       """,
       config: "INIT Init\nNEXT Next\nINVARIANT Inv", status: 75, maxSetSize: 10)
-    XCTAssertTrue(output.contains("Attempted to construct a set with too many elements (>10)."), output)
+    XCTAssertTrue(
+      output.contains("Attempted to construct a set with too many elements (>10)."), output)
   }
 
   func testNonBooleanConstantAsInvariantFailsAtInitialState() {

@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class FindSolversTests: XCTestCase {
@@ -11,7 +12,8 @@ final class FindSolversTests: XCTestCase {
   }
 
   func testFindsTlapmAndBackendDirectory() throws {
-    let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("tla--find-solver-\(UUID().uuidString)")
+    let root = (NSTemporaryDirectory() as NSString).appendingPathComponent(
+      "tla--find-solver-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(atPath: root) }
     let bin = (root as NSString).appendingPathComponent("bin")
     let tlapm = (bin as NSString).appendingPathComponent("tlapm")
@@ -24,7 +26,8 @@ final class FindSolversTests: XCTestCase {
   }
 
   func testFindsSolversInBackendAndPathDirectories() throws {
-    let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("tla--find-solver-\(UUID().uuidString)")
+    let root = (NSTemporaryDirectory() as NSString).appendingPathComponent(
+      "tla--find-solver-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(atPath: root) }
     let bin = (root as NSString).appendingPathComponent("bin")
     let pathDir = (root as NSString).appendingPathComponent("path")
@@ -36,14 +39,23 @@ final class FindSolversTests: XCTestCase {
     try makeExecutable(zenon)
 
     let lookups = findSolvers(["PATH": "\(bin):\(pathDir)"])
-    XCTAssertEqual(lookups[.z3]?.kind, "installed")
-    XCTAssertEqual(lookups[.z3]?.paths, [z3])
-    XCTAssertEqual(lookups[.zenon]?.kind, "installed")
-    XCTAssertEqual(lookups[.zenon]?.paths, [zenon])
-    XCTAssertEqual(lookups[.cvc5]?.kind, "missing")
-    XCTAssertEqual(lookups[.cvc5]?.executable, "cvc5")
-    let searchPath = lookups[.cvc5]?.searchPath ?? ""
-    XCTAssertTrue(searchPath.hasPrefix((backends as NSString).appendingPathComponent("bin")))
-    XCTAssertTrue(searchPath.contains(pathDir))
+    if case .installed(let foundZ3) = lookups["z3"] {
+      XCTAssertEqual(foundZ3.paths, [z3])
+    } else {
+      XCTFail("expected installed z3")
+    }
+    if case .installed(let foundZenon) = lookups["zenon"] {
+      XCTAssertEqual(foundZenon.paths, [zenon])
+    } else {
+      XCTFail("expected installed zenon")
+    }
+    if case .missing(let missingCvc5) = lookups["cvc5"] {
+      XCTAssertEqual(missingCvc5.executable, "cvc5")
+      XCTAssertTrue(
+        missingCvc5.searchPath.hasPrefix((backends as NSString).appendingPathComponent("bin")))
+      XCTAssertTrue(missingCvc5.searchPath.contains(pathDir))
+    } else {
+      XCTFail("expected missing cvc5")
+    }
   }
 }

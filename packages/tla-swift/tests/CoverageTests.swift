@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 
 @testable import TLA
@@ -12,30 +13,60 @@ final class CoverageTests: XCTestCase {
     ====
     """
 
-  private func run(
-    coverage: Int?, config: String = "INIT Init\nNEXT Next", source: String? = nil
-  ) -> (Int32, String) {
-    var options = CheckOptions()
-    options.coverage = coverage
-    var output = ""
-    let reporter = Reporter { output += $0 }
-    reporter.isToolMode = true
-    let text = source ?? self.source
-    let result = ModelChecker.run(
-      module: "Coverage", config: config, options: options, reporter: reporter
-    ) { $0 == "Coverage" ? text : nil }
-    return (result, output)
+  private func captureStdout(_ body: () throws -> Int) throws -> (Int, String) {
+    fflush(stdout)
+    let pipe = Pipe()
+    let saved = dup(STDOUT_FILENO)
+    dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+    let status: Int
+    do {
+      status = try body()
+    } catch {
+      fflush(stdout)
+      dup2(saved, STDOUT_FILENO)
+      close(saved)
+      try? pipe.fileHandleForWriting.close()
+      throw error
+    }
+    fflush(stdout)
+    dup2(saved, STDOUT_FILENO)
+    close(saved)
+    try? pipe.fileHandleForWriting.close()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    return (status, String(decoding: data, as: UTF8.self))
   }
 
-  func testCoverageOffPrintsNoReport() {
-    let (status, output) = run(coverage: nil)
+  private func run(
+    coverage: Double?, config: String = "INIT Init\nNEXT Next", source: String? = nil
+  ) throws -> (Int, String) {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "coverage-tests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let specPath = dir.appendingPathComponent("Coverage.tla").path
+    let cfgPath = dir.appendingPathComponent("Coverage.cfg").path
+    try (source ?? self.source).write(toFile: specPath, atomically: true, encoding: .utf8)
+    try config.write(toFile: cfgPath, atomically: true, encoding: .utf8)
+    var args = ["-tool", "-config", cfgPath]
+    if let coverage {
+      args += ["-coverage", String(Int(coverage))]
+    }
+    args.append(specPath)
+    let java = JavaProperties(systemProperties: OrderedMap(), libraries: [dir.path])
+    return try captureStdout {
+      try checkSpecs(args, java)
+    }
+  }
+
+  func testCoverageOffPrintsNoReport() throws {
+    let (status, output) = try run(coverage: nil)
     XCTAssertEqual(status, 0, output)
     XCTAssertFalse(output.contains("coverage statistics"), output)
     XCTAssertFalse(output.contains("End of statistics."), output)
   }
 
-  func testCoverageReportsInitNextAndVariableCounts() {
-    let (status, output) = run(coverage: 1)
+  func testCoverageReportsInitNextAndVariableCounts() throws {
+    let (status, output) = try run(coverage: 1)
     XCTAssertEqual(status, 0, output)
     XCTAssertTrue(output.contains("The coverage statistics at"), output)
     XCTAssertTrue(
@@ -51,7 +82,7 @@ final class CoverageTests: XCTestCase {
     XCTAssertTrue(output.contains("End of statistics."), output)
   }
 
-  func testViolationReplayDoesNotDoubleCoverageCounts() {
+  func testViolationReplayDoesNotDoubleCoverageCounts() throws {
     let source = """
       ---- MODULE Coverage ----
       EXTENDS Naturals
@@ -61,7 +92,7 @@ final class CoverageTests: XCTestCase {
       Inv == x = 0
       ====
       """
-    let (status, output) = run(
+    let (status, output) = try run(
       coverage: 1, config: "INIT Init\nNEXT Next\nINVARIANT Inv", source: source)
     XCTAssertEqual(status, 12, output)
     XCTAssertTrue(
@@ -72,26 +103,36 @@ final class CoverageTests: XCTestCase {
       output.contains("  |line 5, col 14 to line 5, col 24 of module Coverage: 3"), output)
   }
 
-  func testLegacyFormatterOmitsVariablesAndConstraints() {
+  func testLegacyFormatterOmitsVariablesAndConstraints() throws {
     let report = CoverageReport(
       variables: [CoverageVariable(label: "x line 1", distinct: 2)],
       relations: [
         CoverageRelationReport(
-          kind: .initial, label: "Init line 1", distinct: 1, generated: 1,
+          kind: .`init`, label: "Init line 1", distinct: 1, generated: 1,
           expressions: [
             CoverageExpression(location: "line 2", depth: 0, count: 1, cost: 0)
           ]),
         CoverageRelationReport(
           kind: .constraint, label: "C line 3", distinct: 2, generated: 2, expressions: []),
       ])
-    let current = CoverageOutputFormatter(timestamp: "2026-01-01 00:00:00").messages(for: report)
-    XCTAssertEqual(current.first?.code, Code.coverageStart)
-    XCTAssertTrue(current.contains(CoverageMessage(code: Code.coverageVar, text: "<x line 1>: 2")))
-    XCTAssertTrue(current.contains(CoverageMessage(code: Code.coverageConstraint, text: "<C line 3>: 2:2")))
-    let legacy = CoverageOutputFormatter(
-      timestamp: "2026-01-01 00:00:00", version: .v174
-    ).messages(for: report)
-    XCTAssertFalse(legacy.contains { $0.code == Code.coverageVar })
-    XCTAssertFalse(legacy.contains { $0.code == Code.coverageConstraint })
+    let currentPrinter = createMessagePrinter(
+      MessagePrinterOptions(isTool: true, version: .master))
+    let (_, current) = try captureStdout {
+      try printCoverage(currentPrinter, report, tlcOutputNowMs())
+      return 0
+    }
+    XCTAssertTrue(current.contains("STARTMSG \(MessageCode.coverageStart):"), current)
+    XCTAssertTrue(current.contains("STARTMSG \(MessageCode.coverageVariable):"), current)
+    XCTAssertTrue(current.contains("<x line 1>: 2"), current)
+    XCTAssertTrue(current.contains("STARTMSG \(MessageCode.coverageConstraint):"), current)
+    XCTAssertTrue(current.contains("<C line 3>: 2:2"), current)
+    let legacyPrinter = createMessagePrinter(
+      MessagePrinterOptions(isTool: true, version: .v174))
+    let (_, legacy) = try captureStdout {
+      try printCoverage(legacyPrinter, report, tlcOutputNowMs())
+      return 0
+    }
+    XCTAssertFalse(legacy.contains("STARTMSG \(MessageCode.coverageVariable):"), legacy)
+    XCTAssertFalse(legacy.contains("STARTMSG \(MessageCode.coverageConstraint):"), legacy)
   }
 }

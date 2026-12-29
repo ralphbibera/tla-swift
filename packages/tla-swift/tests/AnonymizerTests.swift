@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class AnonymizerTests: XCTestCase {
@@ -7,36 +8,40 @@ final class AnonymizerTests: XCTestCase {
       { "_a1" },
       { _, _ in [] },
       { _ in },
-      isRecursionOpaque: isRecursionOpaque)
+      AnonymizerOptions(isRecursionOpaque: isRecursionOpaque))
   }
 
-  private func definitionScope(_ name: String, _ body: Expr, whereDefined: ObligationWhereDefined = .user)
-    -> ObligationScope
+  private func definitionScope(_ name: String, _ body: Expr, whereDefined: WhereDefined = .user)
+    -> ProofScope
   {
     adjoin(
       nil,
       getDefinitionHyp(
-        Defn(kind: .operator(name, body, false)), whereDefined, .visible, false, nil))
+        Defn(.operator(name: name, body: body, shouldBindSelf: false)), whereDefined, .visible,
+        false, nil))
   }
 
   func testAnonymizesOperatorApplication() throws {
     let scope = definitionScope("F", Expr(.ix(1)))
-    let expression = Expr(.apply(Expr(.opaque("F")), [Expr(.string("x"))]))
+    let expression = Expr(.apply(operator: Expr(.opaque("F")), args: [Expr(.string("x"))]))
     let mapped = try makeAnonymizer().expr(scope, expression)
-    guard case .apply(let operatorExpr, let args) = mapped.kind else {
+    guard case .apply(let operatorExpr, let args) = mapped.core else {
       return XCTFail("expected apply")
     }
-    guard case .ix(let index) = operatorExpr.kind else { return XCTFail("expected ix") }
+    guard case .ix(let index) = operatorExpr.core else { return XCTFail("expected ix") }
     XCTAssertEqual(index, 1)
     XCTAssertEqual(args.count, 1)
-    guard case .string(let text) = args[0].kind else { return XCTFail("expected string") }
+    guard case .string(let text) = args[0].core else { return XCTFail("expected string") }
     XCTAssertEqual(text, "x")
   }
 
-  func testUnknownOperatorThrows() {
+  func testUnknownOperatorThrows() throws {
     let expression = Expr(.opaque("Missing"))
-    XCTAssertThrowsError(try makeAnonymizer().expr(nil, expression)) { error in
-      XCTAssertEqual((error as? TlaProofError)?.message, "Operator \"Missing\" not found")
+    do {
+      _ = try makeAnonymizer().expr(nil, expression)
+      XCTFail("expected TlaProofError")
+    } catch let error as TlaProofError {
+      XCTAssertEqual(try error.message, "Operator \"Missing\" not found")
     }
   }
 
@@ -44,14 +49,16 @@ final class AnonymizerTests: XCTestCase {
     let scope = adjoin(
       nil,
       getDefinitionHyp(
-        Defn(kind: .recursive("R", 0)), .user, .visible, false, nil))
+        Defn(.recursive(name: "R", shape: 0)), .user, .visible, false, nil))
     let expression = Expr(.opaque("R"))
-    XCTAssertThrowsError(try makeAnonymizer().expr(scope, expression)) { error in
-      XCTAssertEqual(
-        (error as? TlaProofError)?.message, "Recursive operators not supported by TLAPS")
+    do {
+      _ = try makeAnonymizer().expr(scope, expression)
+      XCTFail("expected TlaProofError")
+    } catch let error as TlaProofError {
+      XCTAssertEqual(try error.message, "Recursive operators not supported by TLAPS")
     }
     let mapped = try makeAnonymizer(isRecursionOpaque: true).expr(scope, expression)
-    guard case .ix(let index) = mapped.kind else { return XCTFail("expected ix") }
+    guard case .ix(let index) = mapped.core else { return XCTFail("expected ix") }
     XCTAssertEqual(index, 1)
   }
 }
