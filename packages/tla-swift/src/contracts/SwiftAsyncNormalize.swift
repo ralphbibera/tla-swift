@@ -30,10 +30,11 @@ enum SwiftAsyncNormalize {
       }
     }
     let hasAsyncClassParameter = program.functions.contains { function in
-      function.isAsync && function.parameters.contains { parameter in
-        if case .named(let name) = parameter.type, classNames.contains(name) { return true }
-        return false
-      }
+      function.isAsync
+        && function.parameters.contains { parameter in
+          if case .named(let name) = parameter.type, classNames.contains(name) { return true }
+          return false
+        }
     }
     if hasAsyncClassParameter {
       for variable in program.variables {
@@ -100,7 +101,9 @@ enum SwiftAsyncNormalize {
         SwiftSourceFunction(
           name: "TlaSwiftAsyncContract", genericParameters: [], genericConstraints: [:],
           parameters: [], returnType: .bool,
-          body: [.returnExpression(.not(.variable("TlaSwiftAsyncContractFailed")), line: 1, column: 1)],
+          body: [
+            .returnExpression(.not(.variable("TlaSwiftAsyncContractFailed")), line: 1, column: 1)
+          ],
           tag: SwiftSourceTag(name: "always", comment: "", line: 1, column: 1), isPrivate: false,
           line: 1, column: 1))
     }
@@ -239,10 +242,11 @@ private final class Rewriter {
         if field == "count" { return .int }
         return nil
       case .optional(let inner):
-        return typeOf(.member(.variable("_"), field)) ?? {
-          _ = inner
-          return nil
-        }()
+        return typeOf(.member(.variable("_"), field))
+          ?? {
+            _ = inner
+            return nil
+          }()
       case .named(let typeName):
         if let declaration = program.structs.first(where: { $0.name == typeName }) {
           return declaration.fields.first(where: { $0.name == field })?.type
@@ -395,7 +399,8 @@ private final class Rewriter {
       return containsAwait(base) || (initial.map(containsAwait) ?? false) || containsAwait(body)
     case .arraySlice(let base, let lower, let upper, _):
       return containsAwait(base) || containsAwait(lower) || containsAwait(upper)
-    case .arrayUpdate(let base, let index, let value), .arrayInsertAt(let base, let index, let value):
+    case .arrayUpdate(let base, let index, let value),
+      .arrayInsertAt(let base, let index, let value):
       return containsAwait(base) || containsAwait(index) || containsAwait(value)
     case .arrayRemoveAt(let base, let index):
       return containsAwait(base) || containsAwait(index)
@@ -455,7 +460,8 @@ private final class Rewriter {
       return false
     case .arraySlice(let base, let lower, let upper, _):
       return hasAsyncLetRead(base) || hasAsyncLetRead(lower) || hasAsyncLetRead(upper)
-    case .arrayUpdate(let base, let index, let value), .arrayInsertAt(let base, let index, let value):
+    case .arrayUpdate(let base, let index, let value),
+      .arrayInsertAt(let base, let index, let value):
       return hasAsyncLetRead(base) || hasAsyncLetRead(index) || hasAsyncLetRead(value)
     case .arrayRemoveAt(let base, let index):
       return hasAsyncLetRead(base) || hasAsyncLetRead(index)
@@ -529,10 +535,11 @@ private final class Rewriter {
       if case .awaitExpression(.tuple(let elements)) = value, name == "_" {
         var result: [SwiftSourceStatement] = []
         for element in elements {
-          result.append(contentsOf: normalizeStatement(
-            .bind(
-              name: "_", declaredType: nil, value: .awaitExpression(element), line: line,
-              column: column)))
+          result.append(
+            contentsOf: normalizeStatement(
+              .bind(
+                name: "_", declaredType: nil, value: .awaitExpression(element), line: line,
+                column: column)))
         }
         return result
       }
@@ -556,7 +563,9 @@ private final class Rewriter {
                 base: base, path: [setter.field], operator: "=", value: args[0].value, line: line,
                 column: column))
           } else {
-            prefix.append(.methodStatement(base: base, method: method, arguments: args, line: line, column: column))
+            prefix.append(
+              .methodStatement(
+                base: base, method: method, arguments: args, line: line, column: column))
           }
         default:
           break
@@ -591,7 +600,8 @@ private final class Rewriter {
           base: base, index: simpleIndex, operator: operation, value: simpleValue, line: line,
           column: column)
       ]
-    case .fieldSubscriptStatement(let base, let path, let index, let operation, let value,
+    case .fieldSubscriptStatement(
+      let base, let path, let index, let operation, let value,
       let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simpleIndex = lower(index, line: line, column: column, prefix: &prefix)
@@ -633,26 +643,44 @@ private final class Rewriter {
     case .branch(let condition, let then, let otherwise, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(condition, line: line, column: column, prefix: &prefix)
+      let savedAwaited = awaitedLets
+      let normalizedThen = normalizeStatements(then)
+      let thenAwaited = awaitedLets
+      awaitedLets = savedAwaited
+      let normalizedOtherwise = normalizeStatements(otherwise)
+      awaitedLets = thenAwaited.intersection(awaitedLets)
       return prefix + [
         .branch(
-          condition: simple, then: normalizeStatements(then),
-          otherwise: normalizeStatements(otherwise), line: line, column: column)
+          condition: simple, then: normalizedThen,
+          otherwise: normalizedOtherwise, line: line, column: column)
       ]
     case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(value, line: line, column: column, prefix: &prefix)
+      let savedAwaited = awaitedLets
+      let normalizedThen = normalizeStatements(then)
+      let thenAwaited = awaitedLets
+      awaitedLets = savedAwaited
+      let normalizedOtherwise = normalizeStatements(otherwise)
+      awaitedLets = thenAwaited.intersection(awaitedLets)
       return prefix + [
         .optionalBranch(
-          name: name, value: simple, then: normalizeStatements(then),
-          otherwise: normalizeStatements(otherwise), line: line, column: column)
+          name: name, value: simple, then: normalizedThen,
+          otherwise: normalizedOtherwise, line: line, column: column)
       ]
     case .caseBranch(let pattern, let value, let then, let otherwise, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(value, line: line, column: column, prefix: &prefix)
+      let savedAwaited = awaitedLets
+      let normalizedThen = normalizeStatements(then)
+      let thenAwaited = awaitedLets
+      awaitedLets = savedAwaited
+      let normalizedOtherwise = normalizeStatements(otherwise)
+      awaitedLets = thenAwaited.intersection(awaitedLets)
       return prefix + [
         .caseBranch(
-          pattern: pattern, value: simple, then: normalizeStatements(then),
-          otherwise: normalizeStatements(otherwise), line: line, column: column)
+          pattern: pattern, value: simple, then: normalizedThen,
+          otherwise: normalizedOtherwise, line: line, column: column)
       ]
     case .guardCondition(let condition, let line, let column):
       var prefix: [SwiftSourceStatement] = []
@@ -710,14 +738,16 @@ private final class Rewriter {
       var bodyStatements = normalizeStatements(body)
       bodyStatements.append(
         .whileLoop(
-          condition: .boolean(true), body: prefix + [
+          condition: .boolean(true),
+          body: prefix + [
             .branch(
               condition: simple,
               then: [.breakStatement(label: nil, line: line, column: column)],
               otherwise: [], line: line, column: column)
           ], line: line, column: column))
       return bodyStatements
-    case .forLoop(let variable, let lowerBound, let upper, let inclusive, let body, let line,
+    case .forLoop(
+      let variable, let lowerBound, let upper, let inclusive, let body, let line,
       let column):
       var prefix: [SwiftSourceStatement] = []
       let simpleLower = lower(lowerBound, line: line, column: column, prefix: &prefix)
@@ -730,9 +760,10 @@ private final class Rewriter {
     case .forEachLoop(let variable, let collection, let body, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(collection, line: line, column: column, prefix: &prefix)
-      guard let rewritten = rewriteForEach(
-        variable: variable, collection: simple, body: body, line: line, column: column,
-        label: nil)
+      guard
+        let rewritten = rewriteForEach(
+          variable: variable, collection: simple, body: body, line: line, column: column,
+          label: nil)
       else {
         return prefix + [
           .forEachLoop(
@@ -744,8 +775,9 @@ private final class Rewriter {
     case .tupleForEachLoop(let names, let collection, let body, let line, let column):
       var prefix: [SwiftSourceStatement] = []
       let simple = lower(collection, line: line, column: column, prefix: &prefix)
-      guard let rewritten = rewriteTupleForEach(
-        names: names, collection: simple, body: body, line: line, column: column, label: nil)
+      guard
+        let rewritten = rewriteTupleForEach(
+          names: names, collection: simple, body: body, line: line, column: column, label: nil)
       else {
         return prefix + [
           .tupleForEachLoop(
@@ -827,13 +859,19 @@ private final class Rewriter {
       }
       let normalized = normalizeStatements([content])
       if normalized.count == 1, case .whileLoop = normalized[0] {
-        return [.labeledStatement(label: label, statement: normalized[0], line: line, column: column)]
+        return [
+          .labeledStatement(label: label, statement: normalized[0], line: line, column: column)
+        ]
       }
       if normalized.count == 1, case .repeatWhile = normalized[0] {
-        return [.labeledStatement(label: label, statement: normalized[0], line: line, column: column)]
+        return [
+          .labeledStatement(label: label, statement: normalized[0], line: line, column: column)
+        ]
       }
       if normalized.count == 1, case .forLoop = normalized[0] {
-        return [.labeledStatement(label: label, statement: normalized[0], line: line, column: column)]
+        return [
+          .labeledStatement(label: label, statement: normalized[0], line: line, column: column)
+        ]
       }
       return [.labeledStatement(label: label, statement: content, line: line, column: column)]
     case .returnVoid, .breakStatement, .continueStatement:
@@ -865,11 +903,13 @@ private final class Rewriter {
       localTypes[index] = .int
       localTypes[variable] = .int
       let inner = normalizeStatements(body)
-      let loopBody: [SwiftSourceStatement] = [
-        .bind(name: variable, declaredType: .int, value: .variable(index), line: line, column: column),
-        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
-        stepMarker(line, column),
-      ] + inner
+      let loopBody: [SwiftSourceStatement] =
+        [
+          .bind(
+            name: variable, declaredType: .int, value: .variable(index), line: line, column: column),
+          .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+          stepMarker(line, column),
+        ] + inner
       _ = read
       let loop = SwiftSourceStatement.whileLoop(
         condition: .binary("<", .variable(index), .member(.variable(array), "count")),
@@ -892,16 +932,18 @@ private final class Rewriter {
       localTypes[index] = .int
       localTypes[variable] = element
       let inner = normalizeStatements(body)
-      let loopBody: [SwiftSourceStatement] = [
-        .bind(name: variable, declaredType: element, value: read, line: line, column: column),
-        stepMarker(line, column),
-        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
-      ] + inner
+      let loopBody: [SwiftSourceStatement] =
+        [
+          .bind(name: variable, declaredType: element, value: read, line: line, column: column),
+          stepMarker(line, column),
+          .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+        ] + inner
       let loop = SwiftSourceStatement.whileLoop(
         condition: .binary("<", .variable(index), .member(.variable(array), "count")),
         body: loopBody, line: line, column: column)
       return [
-        .bind(name: array, declaredType: .array(element), value: collection, line: line, column: column),
+        .bind(
+          name: array, declaredType: .array(element), value: collection, line: line, column: column),
         stepMarker(line, column),
         .bind(name: index, declaredType: .int, value: .integer(0), line: line, column: column),
         stepMarker(line, column),
@@ -918,11 +960,12 @@ private final class Rewriter {
       localTypes[index] = .int
       localTypes[variable] = element
       let inner = normalizeStatements(body)
-      let loopBody: [SwiftSourceStatement] = [
-        .bind(name: variable, declaredType: element, value: read, line: line, column: column),
-        stepMarker(line, column),
-        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
-      ] + inner
+      let loopBody: [SwiftSourceStatement] =
+        [
+          .bind(name: variable, declaredType: element, value: read, line: line, column: column),
+          stepMarker(line, column),
+          .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+        ] + inner
       let loop = SwiftSourceStatement.whileLoop(
         condition: .binary("<", .variable(index), .member(.variable(array), "count")),
         body: loopBody, line: line, column: column)
@@ -941,19 +984,21 @@ private final class Rewriter {
         operation: .map, base: .member(.variable(dictionary), "keys"), initial: nil, kind: .set,
         parameters: ["__dictKey"], body: .variable("__dictKey"))
       let keyRead = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
-      let valueRead = SwiftSourceExpr.forceUnwrap(SwiftSourceExpr.dictionaryRead(.variable(dictionary), keyRead))
+      let valueRead = SwiftSourceExpr.forceUnwrap(
+        SwiftSourceExpr.dictionaryRead(.variable(dictionary), keyRead))
       localTypes[dictionary] = .dictionary(keyType, valueType)
       localTypes[array] = .array(keyType)
       localTypes[index] = .int
       localTypes[variable] = .tuple([keyType, valueType])
       let inner = normalizeStatements(body)
-      let loopBody: [SwiftSourceStatement] = [
-        .bind(
-          name: variable, declaredType: .tuple([keyType, valueType]),
-          value: .tuple([keyRead, valueRead]), line: line, column: column),
-        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
-        stepMarker(line, column),
-      ] + inner
+      let loopBody: [SwiftSourceStatement] =
+        [
+          .bind(
+            name: variable, declaredType: .tuple([keyType, valueType]),
+            value: .tuple([keyRead, valueRead]), line: line, column: column),
+          .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+          stepMarker(line, column),
+        ] + inner
       let loop = SwiftSourceStatement.whileLoop(
         condition: .binary("<", .variable(index), .member(.variable(array), "count")),
         body: loopBody, line: line, column: column)
@@ -986,13 +1031,15 @@ private final class Rewriter {
       localTypes[names[0]] = .int
       localTypes[names[1]] = element
       let inner = normalizeStatements(body)
-      let loopBody: [SwiftSourceStatement] = [
-        .bind(name: names[0], declaredType: .int, value: .variable(index), line: line, column: column),
-        stepMarker(line, column),
-        .bind(name: names[1], declaredType: element, value: read, line: line, column: column),
-        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
-        stepMarker(line, column),
-      ] + inner
+      let loopBody: [SwiftSourceStatement] =
+        [
+          .bind(
+            name: names[0], declaredType: .int, value: .variable(index), line: line, column: column),
+          stepMarker(line, column),
+          .bind(name: names[1], declaredType: element, value: read, line: line, column: column),
+          .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+          stepMarker(line, column),
+        ] + inner
       let loop = SwiftSourceStatement.whileLoop(
         condition: .binary("<", .variable(index), .member(.variable(array), "count")),
         body: loopBody, line: line, column: column)
@@ -1012,20 +1059,23 @@ private final class Rewriter {
         operation: .map, base: .member(.variable(dictionary), "keys"), initial: nil, kind: .set,
         parameters: ["__dictKey"], body: .variable("__dictKey"))
       let keyRead = SwiftSourceExpr.subscriptAccess(.variable(array), .variable(index))
-      let valueRead = SwiftSourceExpr.forceUnwrap(SwiftSourceExpr.dictionaryRead(.variable(dictionary), keyRead))
+      let valueRead = SwiftSourceExpr.forceUnwrap(
+        SwiftSourceExpr.dictionaryRead(.variable(dictionary), keyRead))
       localTypes[dictionary] = .dictionary(keyType, valueType)
       localTypes[array] = .array(keyType)
       localTypes[index] = .int
       localTypes[names[0]] = keyType
       localTypes[names[1]] = valueType
       let inner = normalizeStatements(body)
-      let loopBody: [SwiftSourceStatement] = [
-        .bind(name: names[0], declaredType: keyType, value: keyRead, line: line, column: column),
-        stepMarker(line, column),
-        .bind(name: names[1], declaredType: valueType, value: valueRead, line: line, column: column),
-        .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
-        stepMarker(line, column),
-      ] + inner
+      let loopBody: [SwiftSourceStatement] =
+        [
+          .bind(name: names[0], declaredType: keyType, value: keyRead, line: line, column: column),
+          stepMarker(line, column),
+          .bind(
+            name: names[1], declaredType: valueType, value: valueRead, line: line, column: column),
+          .assign(name: index, operator: "+=", value: .integer(1), line: line, column: column),
+          stepMarker(line, column),
+        ] + inner
       let loop = SwiftSourceStatement.whileLoop(
         condition: .binary("<", .variable(index), .member(.variable(array), "count")),
         body: loopBody, line: line, column: column)
@@ -1093,7 +1143,8 @@ private final class Rewriter {
       _ = otherwisePrefix
       prefix.append(
         .branch(
-          condition: test, then: [.assign(name: result, operator: "=", value: then, line: line, column: column)],
+          condition: test,
+          then: [.assign(name: result, operator: "=", value: then, line: line, column: column)],
           otherwise: [
             .assign(name: result, operator: "=", value: otherwise, line: line, column: column)
           ], line: line, column: column))
