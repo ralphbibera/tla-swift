@@ -31,7 +31,7 @@ private func replaceFirst(_ replacement: [UInt16], _ search: [UInt16], _ text: [
   -> [UInt16]
 {
   guard let index = findText(search, text, 0) else { return text }
-  return text[..<index] + replacement + text[(index + search.count)...]
+  return Array(text[..<index]) + replacement + Array(text[(index + search.count)...])
 }
 
 private func replaceAll(_ replacement: [UInt16], _ search: [UInt16], _ text: [UInt16])

@@ -158,14 +158,19 @@ func lintSanyModule(_ module: ModuleNode) -> [SanyMessage] {
 }
 
 func getSymbolNames(_ module: Module) -> [String] {
-  module.constants.map(\.name)
-    + module.variables.map(\.name)
-    + module.definitions.map(\.name)
-    + module.instances.compactMap(\.name)
-    + module.assumptions.compactMap(\.name)
-    + module.theorems.compactMap(\.name)
-    + getRecursiveNames(module)
-    + module.modules.flatMap { inner in [inner.name] + getSymbolNames(inner) }
+  var names: [String] = []
+  names.append(contentsOf: module.constants.map(\.name))
+  names.append(contentsOf: module.variables.map(\.name))
+  names.append(contentsOf: module.definitions.map(\.name))
+  names.append(contentsOf: module.instances.compactMap(\.name))
+  names.append(contentsOf: module.assumptions.compactMap(\.name))
+  names.append(contentsOf: module.theorems.compactMap(\.name))
+  names.append(contentsOf: getRecursiveNames(module))
+  for inner in module.modules {
+    names.append(inner.name)
+    names.append(contentsOf: getSymbolNames(inner))
+  }
+  return names
 }
 
 func getRecordFields(_ module: Module) -> [String] {
