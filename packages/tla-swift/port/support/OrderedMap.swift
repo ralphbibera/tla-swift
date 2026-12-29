@@ -24,6 +24,12 @@ final class OrderedMap<Key: Hashable, Item> {
     entries.append((key, value))
   }
 
+  func delete(_ key: Key) {
+    guard let position = positions.removeValue(forKey: key) else { return }
+    entries.remove(at: position)
+    for index in position..<entries.count { positions[entries[index].key] = index }
+  }
+
   /// `new Map(map)`
   func copy() -> OrderedMap { OrderedMap(entries) }
 }

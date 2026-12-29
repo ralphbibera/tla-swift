@@ -26,7 +26,7 @@ private let nestedFirstChildKinds: Set<String> = [
   "N_FcnAppl", "N_RecordComponent",
 ]
 
-private func getExpressionSpan(_ file: SourceFile, _ expression: Expression)
+func getExpressionSpan(_ file: SourceFile, _ expression: Expression)
   -> TokenSpan
 {
   if let range = expression.location.range {
@@ -46,7 +46,7 @@ private func isParenthesized(_ file: SourceFile, _ span: TokenSpan) -> Bool {
   isToken(file, span.start, "(") && getMatchingIndex(file, span.start) == span.end
 }
 
-private func getOperandSpan(_ file: SourceFile, _ expression: Expression) -> TokenSpan {
+func getOperandSpan(_ file: SourceFile, _ expression: Expression) -> TokenSpan {
   getParenthesizedSpan(file, getExpressionSpan(file, expression))
 }
 

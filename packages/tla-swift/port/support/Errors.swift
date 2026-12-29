@@ -353,6 +353,8 @@ final class TlaIllegalStateError: TlaEvaluationError, @unchecked Sendable {
 
 class TlaUnsupportedError: TlaError, @unchecked Sendable {}
 
+final class TlaInvariantError: TlaError, @unchecked Sendable {}
+
 final class TlaJavaException: TlaUnsupportedError, @unchecked Sendable {
   let unwound: String
 
@@ -369,4 +371,15 @@ func getErrorExitCode(_ error: TlaError) -> Int {
       : error is TlaConfigError
         ? ExitStatus.configParseError
         : error is TlaEvaluationError ? ExitStatus.specEvaluationFailure : ExitStatus.error)
+}
+
+final class TlaWithheldValueError: TlaError, @unchecked Sendable {
+  let definition: String
+
+  init(_ definition: String) {
+    self.definition = definition
+    super.init(
+      "tla-swift didn't send the startup value of \(definition) to the workers, and a worker read it"
+    )
+  }
 }
