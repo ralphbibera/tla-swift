@@ -543,7 +543,7 @@ typealias SetConverter = (Value, Bool?) throws -> SetValue
 /// (element, set)
 typealias MemberTest = (Value, Value) throws -> Bool
 
-final class ChargeTable {
+class ChargeTable {
   let values = WeakMap<ObjectValue, Int>()
   var secondary: [Int] = []
   var costModels: [ValueCostModel] = []
