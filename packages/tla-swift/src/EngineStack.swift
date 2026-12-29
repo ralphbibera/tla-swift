@@ -88,9 +88,13 @@ var engineStackLimit: UInt {
 }
 
 func configureEngineStackLimit(stackSize: Int, guardMargin: UInt) {
+  guard stackSize > 0, UInt(stackSize) > guardMargin else {
+    engineStackLimit = 0
+    return
+  }
   var top: UInt8 = 0
   let topAddress = withUnsafeMutablePointer(to: &top) { UInt(bitPattern: $0) }
-  let usable = UInt(stackSize) > guardMargin ? UInt(stackSize) - guardMargin : 0
+  let usable = UInt(stackSize) - guardMargin
   engineStackLimit = topAddress > usable ? topAddress - usable : 0
 }
 

@@ -304,6 +304,9 @@ public enum TLA {
     value.text
   }
 
+  // Single-threaded engine checks share process-global registries when isEngineMultiThreaded() is false.
+  private static let apiCheckLock = NSLock()
+
   public static func check(
     _ spec: CompiledSpec, options: CheckOptions = CheckOptions()
   ) -> CheckResult {
@@ -318,8 +321,29 @@ public enum TLA {
     }
     let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
     do {
-      let result = try checkSequentially(engineOptions, clock.now(), clock)
-      return convertResult(result)
+      apiCheckLock.lock()
+      let converted: CheckResult
+      do {
+        let result = try checkSequentially(engineOptions, clock.now(), clock)
+        converted = convertResult(result)
+      } catch {
+        apiCheckLock.unlock()
+        throw error
+      }
+      apiCheckLock.unlock()
+      if let onProgress, options.isContinued != true, let violation = converted.violation {
+        onProgress(
+          CheckProgress(
+            kind: .violation,
+            generatedStates: converted.generatedStates,
+            distinctStates: converted.distinctStates,
+            queuedStates: converted.queuedStates,
+            depth: converted.depth,
+            violation: violation
+          )
+        )
+      }
+      return converted
     } catch let error as TlaError {
       let message = describeEngineError(error)
       let exitCode = getErrorExitCode(error)

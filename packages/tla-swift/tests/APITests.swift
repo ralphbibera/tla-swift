@@ -258,9 +258,9 @@ final class APIErrorTests: XCTestCase {
       ====
       """
     let result = try check(source, "INIT Init\nNEXT Next\n")
-    XCTAssertEqual(result.status, .error)
-    XCTAssertNil(result.violation)
-    XCTAssertEqual(result.failure?.message, "The second argument of \\div is 0.")
+    XCTAssertEqual(result.status, .assumptionViolation)
+    XCTAssertNil(result.failure)
+    XCTAssertEqual(result.violation?.message, "The second argument of \\div is 0.")
   }
 
   func testCheckReportsFailureForConfigurationSemanticError() throws {

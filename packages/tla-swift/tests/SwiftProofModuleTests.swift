@@ -60,6 +60,19 @@ final class SwiftProofModuleTests: XCTestCase {
     let errFD = dup(STDERR_FILENO)
     dup2(outPipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
     dup2(errPipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+    var restored = false
+    defer {
+      if !restored {
+        fflush(stdout)
+        fflush(stderr)
+        dup2(outFD, STDOUT_FILENO)
+        dup2(errFD, STDERR_FILENO)
+        close(outFD)
+        close(errFD)
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+      }
+    }
     let status = try await runTlapm(arguments)
     fflush(stdout)
     fflush(stderr)
@@ -69,6 +82,7 @@ final class SwiftProofModuleTests: XCTestCase {
     close(errFD)
     try? outPipe.fileHandleForWriting.close()
     try? errPipe.fileHandleForWriting.close()
+    restored = true
     let stdout = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     let stderr = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     return (status, stdout, stderr)
