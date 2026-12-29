@@ -121,14 +121,21 @@ lamp = "on"
 | --- | --- | --- |
 | 0 | The check completed with no error | A passing Swift file or TLA+ module |
 | 1 | A command-line usage error | Missing input file, unknown option, `-dfid x`, `-h` |
+| 10 | Assumption, postcondition, or periodic violation | A failing `ASSUME` or `POSTCONDITION` |
 | 11 | Deadlock reached | A state with no outgoing action |
-| 12 | Invariant violated | A Swift `@always` function or a `.cfg` `INVARIANT` returns false |
-| 13 | Temporal property violated | A Swift `@eventually` function or a `.cfg` `PROPERTY` fails |
+| 12 | Invariant or safety property violated | A Swift `@always` function or a `.cfg` `INVARIANT` returns false |
+| 13 | Liveness (temporal) property violated | A Swift `@eventually` function or a `.cfg` `PROPERTY` fails |
+| 14 | Assertion violated | `Assert(FALSE, "msg")` in a spec |
+| 75 | Spec evaluation failure | No next-state action, every exported Swift function skipped, or `tla same` refusal |
+| 76 | Safety evaluation failure | Error evaluating an invariant or safety property |
+| 77 | Liveness evaluation failure | Error evaluating a temporal property |
 | 150 | The module could not be read or had semantic errors | Missing `.tla` file, unknown operator |
 | 151 | The configuration could not be read | Missing `.cfg` file |
 | 255 | A Swift source error or unsupported option combination | `Param.swift:3:16: function parameters are not supported for properties yet` |
 
 Model-checking output and usage errors are printed to standard output; some read failures are written to standard error.
+
+`tla tlapm` uses exit status `0` when all obligations are proved, `1` for an unsupported option or missing input file, `2` for a usage error, and `3` for unproved obligations or prover failure. With `--strict`, it uses `10` for failed obligations, `11` for incomplete proofs, and `12` for an empty target.
 
 
 ## Translating Swift to TLA+

@@ -10,10 +10,14 @@ A run that finds no violation exits with status 0. Every failure has its own sta
 | --- | --- |
 | 0 | The run finished and found no violation |
 | 1 | The command line was wrong, such as an unknown option or no input file |
+| 10 | An assumption, postcondition, or periodic check failed |
 | 11 | A deadlock was reached in a TLA+ module |
-| 12 | An invariant returned `false` |
-| 13 | A temporal property was violated |
-| 75 | The configuration has no next-state action |
+| 12 | An invariant or safety property returned `false` |
+| 13 | A liveness (temporal) property was violated |
+| 14 | An `Assert` failed |
+| 75 | Spec evaluation failure (for example, the configuration has no next-state action) |
+| 76 | Safety evaluation failure (error evaluating an invariant or safety property) |
+| 77 | Liveness evaluation failure (error evaluating a temporal property) |
 | 150 | A TLA+ module could not be read or had semantic errors |
 | 151 | A TLA+ configuration could not be read |
 | 255 | A Swift source error, or an evaluation error during the search |

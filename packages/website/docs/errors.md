@@ -1,39 +1,41 @@
 # Errors
 
-The `TLA` library exports five error classes. This page says when the API throws each one, with an example for each.
+The public `TLA` API throws `TLA.ApiError`, and the CLI reports failures with exit codes and formatted messages. This page describes each error case and exit code.
 
-## The classes
+## `TLA.ApiError`
 
-Every class extends `TlaError`, which conforms to Swift's `Error`. Each error has a `message` and an optional source `location`.
+`TLA.compile`, `TLA.parseModule`, `TLA.parseConfig`, and `TLA.prove` throw `TLA.ApiError`, which conforms to `Error`, `Equatable`, `CustomStringConvertible`, and `LocalizedError`. Both `description` and `errorDescription` return the message string.
 
-| Error | Thrown when |
+| Case | Thrown when |
 | --- | --- |
-| `TlaError` | Any of the errors below |
-| `TlaSyntaxError` | The module does not parse |
-| `TlaConfigError` | The configuration is invalid |
-| `TlaEvaluationError` | Evaluating the spec fails |
-| `TlaUnsupportedError` | The source or call uses something TLA-swift cannot do |
+| `.syntax(String, line: Int?, column: Int?)` | The TLA+ module or Swift source does not parse |
+| `.config(String)` | The configuration is invalid |
+| `.unsupported(String)` | The source file uses an unsupported language (such as JS or TS) |
+| `.general(String)` | A contract error, prover failure, or other engine error occurs |
 
-Catch `TlaError` to handle all of them:
+Handle cases with a `switch` or pattern match:
 
 ```swift
 import TLA
 
 do {
   let spec = try TLA.compile(source: source, fileName: "Counter.tla", config: config)
-  _ = TLA.check(spec)
-} catch let error as TlaConfigError {
-  print("Fix the configuration:", error.message)
-} catch let error as TlaError {
-  print(error.message)
+  let result = TLA.check(spec)
+  if result.status == .error, let failure = result.failure {
+    print(failure.message)
+  }
+} catch TLA.ApiError.config(let message) {
+  print("Fix the configuration:", message)
+} catch let error as TLA.ApiError {
+  print(error.description)
 } catch {
   throw error
 }
 ```
 
-## `TlaSyntaxError`
+## `.syntax`
 
-`TLA.parseModule` and `TLA.compile` throw a `TlaSyntaxError` for a module that does not parse. A definition without a body gives:
+`TLA.parseModule` and `TLA.compile` throw `TLA.ApiError.syntax` for a module that does not parse. A definition without a body gives:
 
 ```tla
 ---- MODULE Bad ----
@@ -48,40 +50,44 @@ Was expecting "Expression or Instance"
 Encountered "Beginning of definition" at line 3, column 9 and token "=="
 ```
 
-A `.swift` file with invalid syntax throws a `TlaSyntaxError` carrying the line and column the translator rejected. A module that parses but fails semantic analysis is reported by `TLA.check` as a result whose status is `.error`.
+A `.swift` file with invalid syntax also throws `TLA.ApiError.syntax` carrying the `line` and `column` the translator rejected. A module that parses but fails semantic analysis is reported by `TLA.check` as a `CheckResult` with `status == .error`.
 
-## `TlaConfigError`
+## `.config`
 
-`TLA.parseConfig` and `TLA.compile` throw a `TlaConfigError` for text that is not a TLC configuration. A line the configuration reader cannot parse gives:
+`TLA.parseConfig` and `TLA.compile` throw `TLA.ApiError.config` for text that is not a TLC configuration. A line the configuration reader cannot parse gives:
 
 ```text
 TLC found an error in the configuration file at line 1
 It was expecting TRUE or FALSE, but did not find it.
 ```
 
-A configuration that names a definition the module does not have is a semantic check result rather than a configuration parse error; the checker reports it with status `.error`.
+A configuration that names a definition the module does not have is a semantic check result rather than a configuration parse error; `TLA.check` reports it with `status == .error`.
 
-## `TlaEvaluationError`
+## Check and evaluation failures
 
-`TlaEvaluationError` represents an evaluation that cannot start the search. A configuration with `INIT Init` and no `NEXT` gives:
+`TLA.check` does not throw. When evaluation cannot start or fails during the search, it returns a `CheckResult` with `status == .error`, and `result.failure?.message` holds the text. A configuration with `INIT Init` and no `NEXT` gives:
 
 ```text
 No next state actions defined to generate successor states from.
 ```
 
-An evaluation that fails during the search does not throw. `TLA.check` returns a result with the status `.error`, and `result.failure?.message` holds the text. Dividing by zero in `Next` gives a failure whose message is:
+Dividing by zero in `Next` gives a failure whose message is:
 
 ```text
 The second argument of \div is 0.
 ```
 
-## `TlaUnsupportedError`
+## `.unsupported` and `.general`
 
-`TLA.compile` throws a `TlaUnsupportedError` for a source it cannot compile, such as a `.ts` file today. `TLA.prove` also uses it when a proof backend is unsupported.
+`TLA.compile` throws `TLA.ApiError.unsupported` for a source file it cannot compile, such as a `.ts` or `.js` file. `TLA.compile` throws `TLA.ApiError.general` for a `ContractError` or other engine error, and `TLA.prove` throws `TLA.ApiError.general` when proving fails.
+
+## Internal engine error classes
+
+Inside the package, `src/Errors.swift` defines `internal` classes inheriting from `TlaError`: `TlaSyntaxError`, `TlaConfigError`, `TlaEvaluationError`, and `TlaUnsupportedError`. They are not `public`; `TLA.compile`, `TLA.parseModule`, `TLA.parseConfig`, and `TLA.prove` translate them into `TLA.ApiError`, and `TLA.check` turns them into `CheckResult` failures. Unlike `TLA.ApiError.description`, `TlaError.message` is a throwing property (`get throws`), and only `TlaSanyFatalError` carries `location: String?` (while `TlaSyntaxError` carries `failure: SyntaxFailure?` and `sany: SanyReport?`).
 
 ## Errors with other names
 
-The lower-level entry points still throw their own errors. `SwiftSourceCompiler.compile` throws `SwiftSourceError` with `message`, `line` and `column`, and `Contract.translate()` throws `ContractError`. The `tla` command reports those errors with the file path and exits with status 255.
+The lower-level public entry points throw their own errors. `SwiftSourceCompiler.compile` throws `SwiftSourceError` with `message`, `line` and `column`, `SwiftMultiFileCompiler.compile` throws `SwiftSourceFileError` or `SwiftSourceError`, and `Contract.translate()` throws `ContractError`. The `tla` command reports those errors with the file path and exits with status 255.
 
 ## Swift source mistakes
 
@@ -113,11 +119,15 @@ The `tla` command reports every error as an exit status:
 
 | Error | Exit code |
 | --- | ---: |
-| Usage error, such as an unknown option | 1 |
+| Usage error, such as an unknown option or missing input file | 1 |
+| Assumption, postcondition, or periodic violation | 10 |
 | Deadlock reached | 11 |
-| Invariant violated | 12 |
-| Temporal property violated | 13 |
-| No next-state action | 75 |
+| Invariant or safety property violated | 12 |
+| Liveness (temporal) property violated | 13 |
+| Assertion (`Assert`) violated | 14 |
+| Spec evaluation failure (for example, no next-state action) | 75 |
+| Safety evaluation failure (error evaluating an invariant or safety property) | 76 |
+| Liveness evaluation failure (error evaluating a temporal property) | 77 |
 | TLA+ parse or semantic error, or unreadable module | 150 |
 | TLA+ configuration could not be read | 151 |
 | A Swift source error, or an evaluation error during the search | 255 |

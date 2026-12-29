@@ -112,10 +112,10 @@ Finished in 00s at <time>
 | Parameter | Description |
 | --- | --- |
 | `source` | The text of the TLA+ module or Swift file |
-| `fileName` | The path of the file. A `.swift` suffix compiles it as Swift; any other suffix is TLA+ |
+| `fileName` | The path of the file. A `.swift` suffix compiles it as Swift; JavaScript and TypeScript suffixes are rejected; any other suffix is TLA+ |
 | `config` | The TLC configuration for a TLA+ module or an override for a Swift file |
 
-`compile` throws `TlaSyntaxError` for a malformed module, `TlaConfigError` for a malformed configuration, and `TlaUnsupportedError` for a source file that is neither Swift nor TLA+. It does not throw for semantic errors the checker finds later.
+`compile` throws `TLA.ApiError`: `.syntax` (with optional `line` and `column`) for a malformed Swift or TLA+ module, `.config` for a malformed configuration, `.unsupported` for a TypeScript or JavaScript source file, and `.general` for `ContractError` or other engine errors. It does not throw for semantic errors the checker finds later.
 
 | `CompiledSpec` field | Description |
 | --- | --- |
@@ -126,36 +126,36 @@ Finished in 00s at <time>
 
 ## `check`
 
-`TLA.check(_:options:)` model checks a `CompiledSpec` and returns a `CheckResult`. Each call runs in its own `CheckSession`, so independent checks can run at the same time in one process.
+`TLA.check(_:options:)` model checks a `CompiledSpec` and returns a `CheckResult`. It does not throw; invalid modules, configuration errors, and evaluation failures are returned with status `.error` and a `failure` value. Independent checks can run at the same time in one process.
 
 | Option | Description |
 | --- | --- |
-| `checksDeadlock` | Whether a state with no outgoing action is a failure. Defaults to `true` |
-| `continuesAfterViolation` | TLC's `-continue`: keep checking after a violation |
-| `seed` | Seed for the randomization operators |
-| `depthFirstDepth` | TLC's `-dfid`: check depth first to this depth |
+| `seed` | Seed for the randomization operators (`Int64?`) |
+| `workers` | Number of worker threads (`Int?`) |
+| `livenessCheck` | TLC's `-lncheck`: `.default`, `.final`, or `.off` |
 | `fingerprintPolynomial` | TLC's `-fp`: polynomial index for fingerprints |
+| `isLazyValueExpanded` | False for TLC's `-terse`, printing lazy values without enumerating them |
+| `isViewPrinted` | TLC's `-view`: print each state as the configuration's `VIEW` |
+| `isDiffTrace` | TLC's `-difftrace`: print only changed variables in traces |
+| `maxSetSize` | TLC's `-maxSetSize`: maximum elements enumerated into a set |
+| `isTool` | TLC's `-tool`: format error messages for TLC tooling |
+| `isContinued` | TLC's `-continue`: keep checking after a violation |
 | `coverage` | TLC's `-coverage`, in minutes |
-| `lnCheck` | TLC's `-lncheck`: liveness check mode |
-| `isSimulation`, `simulationDepth`, `simulationTraceCount` | Simulation mode settings |
-| `dumpPath`, `dumpIsDot` | TLC's `-dump` settings |
-| `diffTrace` | Print only changed variables in traces |
-| `onPrint` | Receives each line the check prints. Defaults to not printing |
-| `onProgress` | Receives a `CheckProgress` event as the check runs |
+| `onPrint` | `@Sendable` callback receiving each line the check prints |
+| `onProgress` | `@Sendable` callback receiving a `CheckProgress` event as the check runs |
 
-`CheckOptions` has more fields for TLC's other options. Each one carries a one-line comment in `Check.swift`.
+The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift` holds additional fields used by the CLI, including `dump: StateDump?` for TLC's `-dump`. Deadlock checking is configured with `CHECK_DEADLOCK` in the `.cfg` file (or `Contract.checksDeadlock` for Swift contracts).
 
 | `CheckResult` field | Description |
 | --- | --- |
 | `status` | A `CheckStatus`, listed below |
 | `violation` | The `Violation`, or `nil` |
-| `failure` | An `EvaluationFailure` when evaluating the spec failed during the search, or `nil` |
+| `failure` | An `EvaluationFailure` when checking or evaluation failed, or `nil` |
 | `generatedStates` | The number of states generated |
 | `distinctStates` | The number of distinct states found |
 | `queuedStates` | The number of states left on the queue |
 | `depth` | The depth of the search |
-| `initialStates` | The number of initial states computed, when the check computed them |
-| `coverage` | The `CoverageReport` when `coverage` was requested, or `nil` |
+| `initialStates` | An `InitialStates?` value (`generated` and `distinct`), when computed |
 
 `CheckStatus` is one of these strings:
 
@@ -169,39 +169,38 @@ Finished in 00s at <time>
 - `deadlock`
 - `error`
 
-A `Violation` has a `name`, a `trace` and a `loopStart`. Each `TraceStep` of the trace has these fields:
+A `Violation` has a `name`, a `trace`, a `loopStart`, and an optional `message`. Each `TraceStep` of the trace has these fields:
 
 | `TraceStep` field | Description |
 | --- | --- |
 | `action` | The name of the action that took the step, or `nil` for the initial state |
 | `label` | TLC's name, parameters and location for the action |
-| `location` | Where the action was written |
 | `state` | The value of each variable after the step |
 
 A state value is a `TlaValue`; `TLA.formatValue(_:)` turns it into TLA+ text.
 
 ## `prove`
 
-`TLA.prove` checks the proofs of a TLA+ module and returns a `ProveResult`. It runs the provers installed on your machine, and [Proving TLA+](/proving) shows how to install them.
+`TLA.prove(_:options:)` is an `async throws` function that checks the proofs of a `CompiledSpec` and returns a `ProveResult`. It runs the provers installed on your machine, and [Proving TLA+](/proving) shows how to install them.
 
 ```swift
-let result = try TLA.prove(spec)
+let result = try await TLA.prove(spec)
 print(result.missingProofCount, result.omittedProofCount)
 for obligation in result.obligations {
   print(obligation.status.rawValue, obligation.text)
 }
 ```
 
-| Option | Description |
+| `ProveOptions` field | Description |
 | --- | --- |
 | `workers` | How many provers run at once. Defaults to the number of cores |
-| `backends` | The provers for a step that names none, or `"tlapm"` to run an installed tlapm. Defaults to SMT, Zenon, then Isabelle |
-| `cache` | The directory that keeps results for the next run. Defaults to `.tla-proofs` |
-| `onObligation` | Receives each obligation as soon as it is decided |
+| `cacheDirectory` | Directory that keeps results for the next run. When `nil` and `isCacheDisabled` is `false`, `TLA.prove` defaults to `.tla-proofs`; the `tla tlapm` CLI defaults to `.tlacache` (overridable via `--cache-dir` or `TLAPM_CACHE_DIR`) |
+| `isCacheDisabled` | Set to `true` to skip reading and writing the proof cache. Defaults to `false` |
+| `onObligation` | `@Sendable` callback receiving each `ProofObligation` as soon as it is decided |
 
-A `ProveResult` has three fields: `obligations`, `missingProofCount` and `omittedProofCount`. Each obligation has an `id`, a `location`, a `text` and a `status`.
+A `ProveResult` has three fields: `obligations`, `missingProofCount` and `omittedProofCount`. Each `ProofObligation` has `id`, `location`, `text`, `status`, `prover: String?`, and `reason: String?`.
 
-| `status` | Extra field |
+| `status` | Populated optional field |
 | --- | --- |
 | `proved` | `prover`, the backend that proved it |
 | `trivial` | None |
@@ -239,6 +238,15 @@ config.invariants.append("TypeOK")
 
 ## Errors
 
-The functions throw the classes `TlaError`, `TlaSyntaxError`, `TlaConfigError`, `TlaEvaluationError` and `TlaUnsupportedError`. Each has a `message` and an optional source location. `check` throws when the module or configuration is invalid. When evaluation fails during the search, it returns a result with the status `error` and an `EvaluationFailure`.
+The `TLA` facade throws `TLA.ApiError`, an enum with four cases:
 
-The lower-level `SwiftSourceCompiler`, `Contract`, `ModelChecker`, `Reporter` and `CheckOptions` entry points remain available for programs that need TLC's printed output or direct control of a translation.
+- `.syntax(String, line: Int? = nil, column: Int? = nil)` — malformed TLA+ or Swift source
+- `.config(String)` — invalid TLC configuration
+- `.unsupported(String)` — unsupported source file (such as JavaScript or TypeScript)
+- `.general(String)` — other engine, contract, or prover errors
+
+`TLA.ApiError` conforms to `Error`, `Equatable`, `CustomStringConvertible`, and `LocalizedError`; both `description` and `errorDescription` return the error message. `TLA.check` does not throw: invalid modules, configuration errors, and evaluation failures return a `CheckResult` with `status: .error` and an `EvaluationFailure`.
+
+The internal engine error classes (`TlaError`, `TlaSyntaxError`, `TlaConfigError`, `TlaEvaluationError`, and `TlaUnsupportedError` in `src/Errors.swift`) are not `public`.
+
+The lower-level public entry points `SwiftSourceCompiler`, `SwiftMultiFileCompiler`, `SwiftProofModule`, `Contract`, and `SameCommand` remain available for direct translation, proof-module generation, and function comparison.

@@ -46,7 +46,7 @@ dependencies: [
 ]
 ```
 
-The package exports the `TLA` library: `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`, with the lower-level `ModelChecker`, `SwiftSourceCompiler` and contract types still available. [API](/api) documents each one.
+The package exports the `TLA` library: `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`, along with the lower-level `SwiftSourceCompiler`, `SwiftMultiFileCompiler`, `SwiftProofModule`, `Contract`, and `SameCommand` entry points. [API](/api) documents each one.
 
 ```swift
 import TLA

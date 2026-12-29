@@ -69,7 +69,7 @@ Pass a Swift file or a TLA+ spec:
 .build/debug/tla Counter.tla
 ```
 
-For a TLA+ spec, TLA-swift reads `Counter.cfg` from the same folder and takes TLC's options. `tla tlapm` checks proofs with an installed TLAPS. [Proving](https://ralphbibera.github.io/tla-swift/proving) shows the status.
+For a TLA+ spec, TLA-swift reads `Counter.cfg` from the same folder and takes TLC's options. `tla tlapm` runs the proof manager in process using installed provers (Z3, Zenon, Isabelle, LS4), without needing an installed TLAPS. [Proving](https://ralphbibera.github.io/tla-swift/proving) shows the status.
 
 Separate model files and imports are covered in [Separate models](https://ralphbibera.github.io/tla-swift/separate-models).
 

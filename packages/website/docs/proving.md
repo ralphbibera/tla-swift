@@ -127,7 +127,7 @@ The proof treats `Int` as an unbounded integer, so it does not prove that no `In
 
 ## Obligation statuses
 
-`TLA.prove` returns a `ProveResult` with one `ProofObligation` for each obligation. Its `status` is `proved`, `trivial`, `failed` or `unsupported`, and the [API](/api) documents the fields. The `tla tlapm` command prints the text and exit code of the run.
+`TLA.prove` is an `async throws` function (`try await TLA.prove(spec)`) that returns a `ProveResult` with one `ProofObligation` for each obligation. Its `status` is `proved`, `trivial`, `failed` or `unsupported`, and the [API](/api) documents the fields. When `ProveOptions.cacheDirectory` is `nil` and `isCacheDisabled` is `false`, `TLA.prove` caches results in `.tla-proofs`, whereas the `tla tlapm` CLI defaults to `.tlacache` (overridable via `--cache-dir` or `TLAPM_CACHE_DIR`). The `tla tlapm` command prints the text and exit code of the run.
 
 ## Backends
 
