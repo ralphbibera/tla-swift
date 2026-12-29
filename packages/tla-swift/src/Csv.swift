@@ -170,7 +170,7 @@ private func csvRead(_ files: FileSystem, _ args: ValueArray) throws -> Value {
   for line in lines {
     // Deviation from TLC: Java's split drops the empty cells that end a row, and TLC crashes when it reads a missing cell, where tla-ts keeps "" for an empty cell and leaves out the field of a missing one.
     let cells = splitLine(line, pattern).prefix(names.count)
-    let fields: [(TlaString, Value)] = try cells.enumerated().map { index, cell in
+    let fields: [(TlaString, Value)] = cells.enumerated().map { index, cell in
       (names[index], .string(rankString(TlaString.get(cell))))
     }
     rows.push(.object(try createTlcRecord(fields)))

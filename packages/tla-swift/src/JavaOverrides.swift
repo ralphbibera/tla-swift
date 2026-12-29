@@ -64,7 +64,7 @@ private let poolTag = (
   float: UInt8(4),
   long: UInt8(5),
   double: UInt8(6),
-  `class`: UInt8(7),
+  class: UInt8(7),
   string: UInt8(8),
   methodHandle: UInt8(15),
   methodType: UInt8(16),

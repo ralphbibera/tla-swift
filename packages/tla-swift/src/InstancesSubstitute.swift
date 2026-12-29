@@ -5,7 +5,7 @@ func substituteExpression(
 ) -> Expression {
   if hasNoOperands(expression) { return expression }
   func recurse(_ node: Expression) -> Expression { substitute(node, rewrite, bound) }
-  if expression.kind == .selection && bound.allSatisfy { $0.key == $0.value } {
+  if expression.kind == .selection && bound.allSatisfy({ $0.key == $0.value }) {
     let selected = expression.expression!
     let substituted = rewrite.selections.get(selected) ?? recurse(selected)
     rewrite.selections.set(selected, substituted)

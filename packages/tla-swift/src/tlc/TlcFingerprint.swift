@@ -1,4 +1,5 @@
 /// tla-ts src/tlc/fingerprint.ts, without its tables and caches for 32-bit numbers.
+import Foundation
 
 // TLC's FP64.Polys, the irreducible polynomials that -fp picks from.
 private let polynomials: [UInt64] = [
@@ -139,9 +140,18 @@ let fingerprintPolynomialCount = polynomials.count
 
 private let polynomialByte = 0x80
 
+// Leaf lock guarding slices and activePolynomialIndex when isEngineMultiThreaded() is true.
+private let fingerprintLock = NSLock()
 /// How each byte changes a fingerprint, for the byte itself and with one to three bytes after it.
 nonisolated(unsafe) private var slices: [[UInt64]] = createSlices(0)
 nonisolated(unsafe) private var activePolynomialIndex = 0
+
+private func currentFingerprintSlices() -> [[UInt64]] {
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { fingerprintLock.lock() }
+  defer { if shouldLock { fingerprintLock.unlock() } }
+  return slices
+}
 
 private func createSlices(_ index: Int) -> [[UInt64]] {
   let polynomial = polynomials[index]
@@ -166,9 +176,14 @@ private func createSlices(_ index: Int) -> [[UInt64]] {
   return slices
 }
 
-func getFingerprintPolynomial() -> UInt64 { slices[0][polynomialByte] }
+func getFingerprintPolynomial() -> UInt64 {
+  currentFingerprintSlices()[0][polynomialByte]
+}
 
 func setFingerprintPolynomial(_ index: Int) {
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { fingerprintLock.lock() }
+  defer { if shouldLock { fingerprintLock.unlock() } }
   if index == activePolynomialIndex { return }
   activePolynomialIndex = index
   slices = createSlices(index)
@@ -278,14 +293,17 @@ private func toFingerprintedSet(_ value: ObjectValue) throws -> SetValue {
 }
 
 func getTlcFingerprint(_ state: ValueArray) throws -> UInt64 {
-  var fingerprint = FingerprintExtension(getFingerprintPolynomial(), slices)
+  let activeSlices = currentFingerprintSlices()
+  var fingerprint = FingerprintExtension(activeSlices[0][polynomialByte], activeSlices)
   for value in state { try fingerprint.extendValue(value) }
   return fingerprint.fingerprint
 }
 
 func getTlcFingerprints(_ states: [ValueArray], _ order: [Int]) throws -> [UInt64] {
-  try states.map { state in
-    var fingerprint = FingerprintExtension(getFingerprintPolynomial(), slices)
+  let activeSlices = currentFingerprintSlices()
+  let seed = activeSlices[0][polynomialByte]
+  return try states.map { state in
+    var fingerprint = FingerprintExtension(seed, activeSlices)
     for index in order { try fingerprint.extendValue(state[index]) }
     return fingerprint.fingerprint
   }

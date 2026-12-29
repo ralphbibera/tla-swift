@@ -365,7 +365,8 @@ private struct SameProofEngine {
     case .unsat:
       if arrayLoopFlag.isBounded {
         return .cannotTell(
-          "they do the same for every array of up to 3 elements, but it found no proof for longer ones")
+          "they do the same for every array of up to 3 elements, but it found no proof for longer ones"
+        )
       }
       return .same
     case .sat(let model):
@@ -379,7 +380,8 @@ private struct SameProofEngine {
           if let kind = symbols[index].integerType, !kind.isSigned,
             case .signed(let number) = value
           {
-            guard let converted = UInt64(exactly: number), kind.contains(.unsigned(converted)) else {
+            guard let converted = UInt64(exactly: number), kind.contains(.unsigned(converted))
+            else {
               return .cannotTell("the solver returned an out-of-range unsigned input")
             }
             input.append(.int(.unsigned(converted)))
@@ -593,7 +595,8 @@ private struct SameProofEngine {
             throw SameProofRefusal("it doesn't model this dictionary update in a proof yet")
           }
           let updated = SameTerm.raw(
-            "(store \(oldBase.value.smt()) \(arrayStoredValue(key).smt()) \(arrayStoredValue(newValue).smt()))")
+            "(store \(oldBase.value.smt()) \(arrayStoredValue(key).smt()) \(arrayStoredValue(newValue).smt()))"
+          )
           environment[base] = SameSymbolicValue(
             sort: oldBase.sort, value: updated,
             trap: SameTerm.disjunction([oldBase.trap, key.trap, newValue.trap]))
@@ -638,13 +641,14 @@ private struct SameProofEngine {
         if inclusive {
           end = high
         } else {
-          if high == Int.min { end = high; } else { end = high - 1 }
+          if high == Int.min { end = high } else { end = high - 1 }
         }
         if low <= end {
           let (difference, overflow) = end.subtractingReportingOverflow(low)
           if overflow || difference >= 64 {
             throw SameProofRefusal(
-              "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+              "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound"
+            )
           }
         }
         var expanded: [SwiftSourceStatement] = []
@@ -761,7 +765,8 @@ private struct SameProofEngine {
           values[fieldName] = value
         }
         for (index, field) in declaration.fields.enumerated() {
-          let value = values[field.name]
+          let value =
+            values[field.name]
             ?? SameSymbolicValue(sort: .int, value: .integer("0"), trap: .falseTerm)
           storage = arrayStore(
             storage, at: .integer(String(index)), value: arrayStoredValue(value))
@@ -836,7 +841,7 @@ private struct SameProofEngine {
           value: arrayReadValue(selected, sort: elementSort),
           trap: receiver.trap)
       }
-      if case .array(let elementSort) = receiver.sort {
+      if case .array = receiver.sort {
         if name == "count" {
           return SameSymbolicValue(
             sort: .int, value: arrayLength(receiver.value), trap: receiver.trap)
@@ -1013,7 +1018,7 @@ private struct SameProofEngine {
     case .arrayRemoveAt, .arrayConcat, .stringLength, .stringHasPrefix, .stringHasSuffix,
       .stringConcat:
       throw SameProofRefusal("it doesn't model this expression yet")
-    case .dictionaryKeys, .dictionaryValues:
+    case .dictionaryKeys:
       throw SameProofRefusal("it doesn't model dictionary key or value views")
     case .arrayHead(let base):
       return try arraySubscript(
@@ -1057,7 +1062,8 @@ private struct SameProofEngine {
         throw SameProofRefusal("it doesn't model this dictionary update")
       }
       let updated = SameTerm.raw(
-        "(store \(receiver.value.smt()) \(arrayStoredValue(keyValue).smt()) \(arrayStoredValue(newValue).smt()))")
+        "(store \(receiver.value.smt()) \(arrayStoredValue(keyValue).smt()) \(arrayStoredValue(newValue).smt()))"
+      )
       return SameSymbolicValue(
         sort: receiver.sort,
         value: updated,
@@ -1072,7 +1078,8 @@ private struct SameProofEngine {
     environment: [String: SameSymbolicValue], program: SwiftSourceProgram, stack: [String]
   ) throws -> (name: String, result: SameSymbolicValue) {
     guard case .array(.int) = receiver.sort else {
-      throw SameProofRefusal("it doesn't model this closure over these array elements in a proof yet")
+      throw SameProofRefusal(
+        "it doesn't model this closure over these array elements in a proof yet")
     }
     guard parameters.count == 1 else {
       throw SameProofRefusal("it doesn't model this closure arity in a proof yet")
@@ -1191,7 +1198,8 @@ private struct SameProofEngine {
         throw SameProofRefusal("it doesn't model a dictionary with mixed types")
       }
       dictionary = SameTerm.raw(
-        "(store \(dictionary.smt()) \(arrayStoredValue(key).smt()) \(arrayStoredValue(value).smt()))")
+        "(store \(dictionary.smt()) \(arrayStoredValue(key).smt()) \(arrayStoredValue(value).smt()))"
+      )
     }
     return SameSymbolicValue(
       sort: .dictionary(keySort, valueSort), value: dictionary, trap: trap)

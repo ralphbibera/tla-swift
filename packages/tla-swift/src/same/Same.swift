@@ -102,18 +102,20 @@ public enum SameCommand {
           stdout: "same: \(leftLabel) and \(rightLabel) do the same for every input\n",
           stderr: "", status: 0)
       case .different(let given, let leftOutcome, let rightOutcome):
-        let stdout = [
-          "different: \(leftLabel) and \(rightLabel) differ for (\(given))",
-          "  \(leftLabel) \(describe(leftOutcome))",
-          "  \(rightLabel) \(describe(rightOutcome))",
-        ].joined(separator: "\n") + "\n"
+        let stdout =
+          [
+            "different: \(leftLabel) and \(rightLabel) differ for (\(given))",
+            "  \(leftLabel) \(describe(leftOutcome))",
+            "  \(rightLabel) \(describe(rightOutcome))",
+          ].joined(separator: "\n") + "\n"
         return SameCommandOutput(stdout: stdout, stderr: "", status: 12)
       case .cannotTell(let message):
         return SameCommandOutput(
           stdout: "", stderr: "TlaComparisonError: \(message)\n", status: 75)
       }
     } catch let error as SameCommandError {
-      return SameCommandOutput(stdout: "", stderr: "\(error.kind): \(error.message)\n", status: error.status)
+      return SameCommandOutput(
+        stdout: "", stderr: "\(error.kind): \(error.message)\n", status: error.status)
     } catch {
       return SameCommandOutput(
         stdout: "", stderr: "TlaSwiftError: \(error)\n", status: 255)
@@ -157,7 +159,8 @@ public enum SameCommand {
       program = try SwiftSourceParser.parse(source)
     } catch let error as SwiftSourceError {
       throw CannotTell(
-        "it doesn't model the Swift in \(reference.path): \(error.message) at \(error.line):\(error.column)")
+        "it doesn't model the Swift in \(reference.path): \(error.message) at \(error.line):\(error.column)"
+      )
     } catch {
       throw CannotTell("it doesn't model the Swift in \(reference.path): \(error)")
     }
@@ -185,7 +188,8 @@ public enum SameCommand {
 
       if leftFunction.parameters.count != rightFunction.parameters.count {
         return .cannotTell(
-          "\(subject): \(leftLabel) takes \(leftFunction.parameters.count) parameters and \(rightLabel) takes \(rightFunction.parameters.count)")
+          "\(subject): \(leftLabel) takes \(leftFunction.parameters.count) parameters and \(rightLabel) takes \(rightFunction.parameters.count)"
+        )
       }
       let literals = integerLiterals(in: leftFunction) + integerLiterals(in: rightFunction)
       var domains: [[SameValue]] = []
@@ -255,11 +259,13 @@ public enum SameCommand {
             right: rightOutcome)
         }
         return .cannotTell(
-          "\(subject): the solver found \(input.map(format).joined(separator: ", ")) but both functions do the same there")
+          "\(subject): the solver found \(input.map(format).joined(separator: ", ")) but both functions do the same there"
+        )
       case .cannotTell(let reason):
         let noDifference = "no difference was found for \(testedDescription(types: types))"
         return .cannotTell(
-          "tla-swift can't tell whether \(leftLabel) and \(rightLabel) are the same: \(noDifference), but that is not every input; \(reason)")
+          "tla-swift can't tell whether \(leftLabel) and \(rightLabel) are the same: \(noDifference), but that is not every input; \(reason)"
+        )
       }
     } catch let error as CannotTell {
       return .cannotTell("\(subject): \(error.message)")
@@ -268,13 +274,22 @@ public enum SameCommand {
 
   private static func testedDescription(types: [SwiftSourceType]) -> String {
     var parts: [String] = []
-    if types.contains(where: { if case .int = $0 { return true }; return false }) {
+    if types.contains(where: {
+      if case .int = $0 { return true }
+      return false
+    }) {
       parts.append("Int from -3 to 3")
     }
-    if types.contains(where: { if case .string = $0 { return true }; return false }) {
+    if types.contains(where: {
+      if case .string = $0 { return true }
+      return false
+    }) {
       parts.append("String in \"\", \"a\", and \"b\"")
     }
-    if types.contains(where: { if case .bool = $0 { return true }; return false }) {
+    if types.contains(where: {
+      if case .bool = $0 { return true }
+      return false
+    }) {
       parts.append("Bool")
     }
     return parts.isEmpty ? "the inputs" : parts.joined(separator: ", ")
@@ -703,13 +718,15 @@ public enum SameCommand {
     case .string(let text): return quote(text)
     case .array(let elements): return "[" + elements.map(format).joined(separator: ", ") + "]"
     case .record(let fields):
-      return "(" + fields.keys.sorted().map { "\($0): \(format(fields[$0]!))" }.joined(
-        separator: ", ") + ")"
+      return "("
+        + fields.keys.sorted().map { "\($0): \(format(fields[$0]!))" }.joined(
+          separator: ", ") + ")"
     case .tuple(let elements):
       return "(" + elements.map(format).joined(separator: ", ") + ")"
     case .dictionary(let entries):
-      return "[" + entries.keys.sorted().map { "\($0): \(format(entries[$0]!))" }.joined(
-        separator: ", ") + "]"
+      return "["
+        + entries.keys.sorted().map { "\($0): \(format(entries[$0]!))" }.joined(
+          separator: ", ") + "]"
     case .none: return "nil"
     case .void: return "undefined"
     }
@@ -864,7 +881,8 @@ private struct SameValidator {
         try validateExpression(value, variables: variables, program: program, stack: stack)
       case .call(let name, let arguments, _, _):
         for argument in arguments {
-          try validateExpression(argument.value, variables: variables, program: program, stack: stack)
+          try validateExpression(
+            argument.value, variables: variables, program: program, stack: stack)
         }
       }
     }
@@ -916,15 +934,17 @@ private struct SameValidator {
         throw CannotTell("it doesn't model the call \(name)")
       }
       guard arguments.count == target.parameters.count else {
-        throw CannotTell("it doesn't model the call \(name), which takes a different number of arguments")
+        throw CannotTell(
+          "it doesn't model the call \(name), which takes a different number of arguments")
       }
       for argument in arguments {
         try validateExpression(
           argument.value, variables: variables, program: program, stack: stack)
       }
       try validateFunction(target, program: program, expectedReturn: true, stack: stack)
-    case .member(let base, let name):
-      if case .variable(let typeName) = base, program.enums.contains(where: { $0.name == typeName }) {
+    case .member(let base, _):
+      if case .variable(let typeName) = base, program.enums.contains(where: { $0.name == typeName })
+      {
         return
       }
       try validateExpression(base, variables: variables, program: program, stack: stack)
@@ -963,15 +983,12 @@ private struct SameValidator {
       if supported.contains(name) {
         try validateExpression(base, variables: variables, program: program, stack: stack)
         for argument in arguments {
-          try validateExpression(argument.value, variables: variables, program: program, stack: stack)
+          try validateExpression(
+            argument.value, variables: variables, program: program, stack: stack)
         }
         return
       }
       throw CannotTell("it doesn't model the method call \(name)")
-    case .closure:
-      return
-    case .collectionClosure:
-      return
     case .subscriptAccess(let base, let index):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(index, variables: variables, program: program, stack: stack)
@@ -1022,7 +1039,7 @@ private struct SameValidator {
       try validateExpression(value, variables: variables, program: program, stack: stack)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
-    case .setConversion(let base, _), .dictionaryValues(let base):
+    case .setConversion(let base, _):
       try validateExpression(base, variables: variables, program: program, stack: stack)
     case .setUnion, .setIntersection, .setSubtracting, .setSubset:
       throw CannotTell("it doesn't model set algebra")
@@ -1175,13 +1192,18 @@ private struct SameEvaluator {
         if inclusive {
           end = upperValue
         } else {
-          if upperValue == Int.min { environment.removeValue(forKey: variable); continue }
+          if upperValue == Int.min {
+            environment.removeValue(forKey: variable)
+            continue
+          }
           end = upperValue - 1
         }
         if lowerValue <= end {
           let (difference, overflow) = end.subtractingReportingOverflow(lowerValue)
           if overflow || difference >= 64 {
-            throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+            throw CannotTell(
+              "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound"
+            )
           }
         }
         var value = lowerValue
@@ -1202,7 +1224,9 @@ private struct SameEvaluator {
           throw CannotTell("it doesn't model a loop over this value")
         }
         if elements.count > 64 {
-          throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+          throw CannotTell(
+            "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound"
+          )
         }
         for element in elements {
           environment[variable] = element
@@ -1220,7 +1244,9 @@ private struct SameEvaluator {
           }
           if !passed { break }
           if iterations == 64 {
-            throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+            throw CannotTell(
+              "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound"
+            )
           }
           iterations += 1
           let result = try execute(body, environment: &environment, stack: stack)
@@ -1231,7 +1257,9 @@ private struct SameEvaluator {
         var iterations = 0
         while true {
           if iterations == 64 {
-            throw CannotTell("it doesn't model a loop that runs more than 64 times unless it counts to a literal bound")
+            throw CannotTell(
+              "it doesn't model a loop that runs more than 64 times unless it counts to a literal bound"
+            )
           }
           iterations += 1
           let result = try execute(body, environment: &environment, stack: stack)
@@ -1481,11 +1509,15 @@ private struct SameEvaluator {
           if case .closure = arguments[0].value {
             var found = false
             for element in elements {
-              guard case .bool(let result) = try evaluateClosure(
-                arguments[0].value, arguments: [element], environment: environment,
-                stack: stack)
+              guard
+                case .bool(let result) = try evaluateClosure(
+                  arguments[0].value, arguments: [element], environment: environment,
+                  stack: stack)
               else { throw CannotTell("it doesn't model a closure that is not a predicate") }
-              if result { found = true; break }
+              if result {
+                found = true
+                break
+              }
             }
             return .bool(found)
           }
@@ -1498,9 +1530,10 @@ private struct SameEvaluator {
             throw CannotTell("it doesn't model the method call allSatisfy")
           }
           for element in elements {
-            guard case .bool(let passed) = try evaluateClosure(
-              arguments[0].value, arguments: [element], environment: environment,
-              stack: stack)
+            guard
+              case .bool(let passed) = try evaluateClosure(
+                arguments[0].value, arguments: [element], environment: environment,
+                stack: stack)
             else { throw CannotTell("it doesn't model a closure that is not a predicate") }
             if !passed { return .bool(false) }
           }
@@ -1525,9 +1558,10 @@ private struct SameEvaluator {
           }
           var kept: [SameValue] = []
           for element in elements {
-            guard case .bool(let keep) = try evaluateClosure(
-              arguments[0].value, arguments: [element], environment: environment,
-              stack: stack)
+            guard
+              case .bool(let keep) = try evaluateClosure(
+                arguments[0].value, arguments: [element], environment: environment,
+                stack: stack)
             else { throw CannotTell("it doesn't model a closure that is not a predicate") }
             if keep { kept.append(element) }
           }
@@ -1633,8 +1667,9 @@ private struct SameEvaluator {
       default: throw CannotTell("it doesn't model this collection property")
       }
     case .arrayAppend(let base, let value):
-      guard case .array(let elements) = try evaluate(
-        base, environment: environment, stack: stack)
+      guard
+        case .array(let elements) = try evaluate(
+          base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model appending to this value") }
       return .array(elements + [try evaluate(value, environment: environment, stack: stack)])
     case .arrayInsertAt:
@@ -1675,38 +1710,43 @@ private struct SameEvaluator {
       else { throw SameTrap() }
       return last
     case .arrayTail(let base):
-      guard case .array(let elements) = try evaluate(
-        base, environment: environment, stack: stack), !elements.isEmpty
+      guard
+        case .array(let elements) = try evaluate(
+          base, environment: environment, stack: stack), !elements.isEmpty
       else { throw SameTrap() }
       return .array(Array(elements.dropFirst()))
     case .arrayDropLast(let base):
-      guard case .array(let elements) = try evaluate(
-        base, environment: environment, stack: stack), !elements.isEmpty
+      guard
+        case .array(let elements) = try evaluate(
+          base, environment: environment, stack: stack), !elements.isEmpty
       else { throw SameTrap() }
       return .array(Array(elements.dropLast()))
     case .arrayUpdate(let base, let index, let value):
-      guard case .array(var elements) = try evaluate(
-        base, environment: environment, stack: stack)
+      guard
+        case .array(var elements) = try evaluate(
+          base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model updating this value") }
       let position = try arrayIndex(try evaluate(index, environment: environment, stack: stack))
       guard elements.indices.contains(position) else { throw SameTrap() }
       elements[position] = try evaluate(value, environment: environment, stack: stack)
       return .array(elements)
     case .arrayContains(let base, let value):
-      guard case .array(let elements) = try evaluate(
-        base, environment: environment, stack: stack)
+      guard
+        case .array(let elements) = try evaluate(
+          base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model membership on this value") }
       return .bool(elements.contains(try evaluate(value, environment: environment, stack: stack)))
     case .dictionaryUpdate(let base, let key, let value):
-      guard case .dictionary(var entries) = try evaluate(
-        base, environment: environment, stack: stack)
+      guard
+        case .dictionary(var entries) = try evaluate(
+          base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model updating this value") }
       entries[try dictionaryKey(try evaluate(key, environment: environment, stack: stack))] =
         try evaluate(value, environment: environment, stack: stack)
       return .dictionary(entries)
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
-    case .setConversion, .dictionaryValues, .setUnion, .setIntersection,
+    case .setConversion, .setUnion, .setIntersection,
       .setSubtracting, .setSubset, .arraySlice, .arrayPrefix, .arraySuffix:
       throw CannotTell("it doesn't model Set conversion yet")
     }
@@ -1749,33 +1789,37 @@ private struct SameEvaluator {
     case .filter:
       var kept: [SameValue] = []
       for element in elements {
-        guard case .bool(let keep) = try evaluateClosure(
-          .closure(parameters: parameters, body: body), arguments: [element],
-          environment: environment, stack: stack)
+        guard
+          case .bool(let keep) = try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack)
         else { throw CannotTell("it doesn't model a closure that is not a predicate") }
         if keep { kept.append(element) }
       }
       return .array(kept)
     case .contains:
       for element in elements {
-        guard case .bool(let found) = try evaluateClosure(
-          .closure(parameters: parameters, body: body), arguments: [element],
-          environment: environment, stack: stack)
+        guard
+          case .bool(let found) = try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack)
         else { throw CannotTell("it doesn't model a closure that is not a predicate") }
         if found { return .bool(true) }
       }
       return .bool(false)
     case .allSatisfy:
       for element in elements {
-        guard case .bool(let passed) = try evaluateClosure(
-          .closure(parameters: parameters, body: body), arguments: [element],
-          environment: environment, stack: stack)
+        guard
+          case .bool(let passed) = try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack)
         else { throw CannotTell("it doesn't model a closure that is not a predicate") }
         if !passed { return .bool(false) }
       }
       return .bool(true)
     case .reduce:
-      var total = try initial.map { try evaluate($0, environment: environment, stack: stack) }
+      var total =
+        try initial.map { try evaluate($0, environment: environment, stack: stack) }
         ?? .int(.signed(0))
       for element in elements {
         total = try evaluateClosure(
@@ -1785,9 +1829,10 @@ private struct SameEvaluator {
       return total
     case .first:
       for element in elements {
-        guard case .bool(let found) = try evaluateClosure(
-          .closure(parameters: parameters, body: body), arguments: [element],
-          environment: environment, stack: stack)
+        guard
+          case .bool(let found) = try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack)
         else { throw CannotTell("it doesn't model a closure that is not a predicate") }
         if found { return element }
       }
@@ -1797,18 +1842,20 @@ private struct SameEvaluator {
     case .count:
       var matched = 0
       for element in elements {
-        guard case .bool(let pass) = try evaluateClosure(
-          .closure(parameters: parameters, body: body), arguments: [element],
-          environment: environment, stack: stack)
+        guard
+          case .bool(let pass) = try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack)
         else { throw CannotTell("it doesn't model a closure that is not a predicate") }
         if pass { matched += 1 }
       }
       return .int(.signed(Int64(matched)))
     case .firstIndex:
       for (index, element) in elements.enumerated() {
-        guard case .bool(let found) = try evaluateClosure(
-          .closure(parameters: parameters, body: body), arguments: [element],
-          environment: environment, stack: stack)
+        guard
+          case .bool(let found) = try evaluateClosure(
+            .closure(parameters: parameters, body: body), arguments: [element],
+            environment: environment, stack: stack)
         else { throw CannotTell("it doesn't model a closure that is not a predicate") }
         if found { return .int(.signed(Int64(index))) }
       }
@@ -1974,19 +2021,20 @@ private struct SameEvaluator {
     switch (left, right) {
     case (.int, .int), (.bool, .bool), (.string, .string), (.void, .void),
       (.array, .array), (.record, .record), (.tuple, .tuple), (.dictionary, .dictionary),
-      (.none, .none): return true
+      (.none, .none):
+      return true
     default: return false
     }
   }
 }
 
-private extension SameValue {
-  var arrayFirst: SameValue? {
+extension SameValue {
+  fileprivate var arrayFirst: SameValue? {
     guard case .array(let elements) = self else { return nil }
     return elements.first
   }
 
-  var arrayLast: SameValue? {
+  fileprivate var arrayLast: SameValue? {
     guard case .array(let elements) = self else { return nil }
     return elements.last
   }
