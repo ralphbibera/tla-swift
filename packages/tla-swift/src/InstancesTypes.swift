@@ -1,17 +1,32 @@
 /// tla-ts src/instances.ts, lines 39-59, 457-511 and 742: the types and tables
+import Foundation
 
 nonisolated(unsafe) let contextualApplications = WeakSet<Expression>()
 
 final class TrackedWeakMap<Key: AnyObject, Item> {
+  private let lock = NSLock()
   private let entries = WeakMap<Key, Item>()
-  private(set) var isEmpty = true
+  private var _isEmpty = true
+
+  var isEmpty: Bool {
+    if !isEngineMultiThreaded() { return _isEmpty }
+    lock.lock()
+    defer { lock.unlock() }
+    return _isEmpty
+  }
 
   func get(_ key: Key) -> Item? { entries.get(key) }
 
   func has(_ key: Key) -> Bool { entries.has(key) }
 
   func set(_ key: Key, _ item: Item) {
-    isEmpty = false
+    if isEngineMultiThreaded() {
+      lock.lock()
+      _isEmpty = false
+      lock.unlock()
+    } else {
+      _isEmpty = false
+    }
     entries.set(key, item)
   }
 }

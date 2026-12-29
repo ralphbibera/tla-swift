@@ -186,7 +186,7 @@ func expandTemporal(
     let theorem = getTheoremReference(expression, expression.operatorName!)
     if let theorem { return getLeaf(theorem) }
   }
-  let context = getConstantContext(environment, scope)
+  let context = getLivenessConstantContext(environment, scope)
   if expression.kind == .apply && environment.runtime.version != .v174 {
     let `operator` = resolveApplyOperator(expression, context)
     let name = expression.operatorName ?? ""
@@ -216,7 +216,7 @@ func expandTemporal(
     if case .closure(let closure)? = `operator` {
       if untracedExpressions.has(closure.body) && closure.body.kind == .apply {
         let resolved = resolveApplyOperator(
-          closure.body, getConstantContext(environment, closure.scope))
+          closure.body, getLivenessConstantContext(environment, closure.scope))
         if case .closure? = resolved {
           isOverridden = false
         } else {

@@ -152,13 +152,17 @@ func getUnrolledElements(_ bounds: [Bound], _ context: Context) throws -> [Bound
   }
 }
 
+func getLivenessConstantContext(_ environment: Environment, _ scope: Scope?) -> Context {
+  Context(environment: environment, scope: scope, state: emptyState, next: nil)
+}
+
 // TLC takes a formula apart through a LET without binding its definitions, so it evaluates an impure one again at each reference.
 func bindLetDefinitions(_ expression: Expression, _ scope: Scope?, _ environment: Environment)
   throws -> Scope?
 {
   let bound = bindDefinitions(
     expression.definitions,
-    getConstantContext(environment, scope),
+    getLivenessConstantContext(environment, scope),
     getReevaluatedDefinitions(expression.definitions, environment),
     getLetSites(expression.definitions)
   )

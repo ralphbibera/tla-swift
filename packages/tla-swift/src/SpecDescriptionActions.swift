@@ -10,6 +10,7 @@ func getActions(
   _ description: SpecDescription,
   _ definition: Definition? = nil
 ) throws {
+  try checkEngineStack()
   // TLC keeps the actions it added before an exception and adds the call after them.
   func splitCall(_ split: () throws -> Void, _ getAction: () throws -> SpecAction) throws {
     let count = description.actions.count

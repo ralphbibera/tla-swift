@@ -3,6 +3,7 @@
 func findCallActions(
   _ expression: Expression, _ scope: Scope?, _ actions: [SpecAction], _ environment: Environment
 ) throws -> [SpecAction] {
+  try checkEngineStack()
   if expression.kind == .or {
     let operands = try expression.operands.map { operand in
       try findCallActions(operand, scope, actions, environment)
@@ -99,6 +100,7 @@ func describeSpecification(
   func recurse(
     _ inner: Expression, _ innerScope: Scope?, _ innerFrames: [Expression]
   ) throws {
+    try checkEngineStack()
     try describeSpecification(
       inner,
       innerScope,
@@ -273,6 +275,7 @@ func describeProperty(
   func recurse(
     _ inner: Expression, _ innerScope: Scope?, _ innerFrame: Expression?
   ) throws {
+    try checkEngineStack()
     try describeProperty(configName, inner, innerScope, environment, description, innerFrame)
   }
   let createImplied: (Expression) -> SpecAction = { implied in

@@ -32,7 +32,7 @@ extension LiveConverter {
       level == constantLevel && !is174
       ? try getLevelBound(expression, scope, environment) : level
     if atomLevel == constantLevel {
-      let value = try evaluate(expression, getConstantContext(environment, scope))
+      let value = try evaluate(expression, getLivenessConstantContext(environment, scope))
       guard case .boolean(let truth) = value else {
         throw TlaEvaluationError(
           "TLC expected a boolean value, but did not find one. \(describeNode(expression))"
@@ -84,9 +84,10 @@ extension LiveConverter {
   private func convertCall(
     _ expression: Expression, _ scope: Scope?
   ) throws -> LiveExpression {
+    try checkEngineStack()
     let name =
       expression.kind == .identifier ? expression.name! : expression.operatorName!
-    let context = getConstantContext(environment, scope)
+    let context = getLivenessConstantContext(environment, scope)
     let binding =
       isLocallyResolved(expression) || getDefinition(name, environment) == nil
       ? lookupScope(scope, name)
@@ -194,7 +195,7 @@ extension LiveConverter {
     let isForall = expression.kind == .forall
     do {
       _ = try forEachBinding(
-        expression.bounds, getConstantContext(environment, scope)
+        expression.bounds, getLivenessConstantContext(environment, scope)
       ) { boundScope in
         operands.append(try convert(expression.body!, boundScope))
         return false
@@ -299,7 +300,7 @@ extension LiveConverter {
     _ condition: Expression, _ scope: Scope?
   ) throws -> Value? {
     do {
-      return try evaluate(condition, getConstantContext(environment, scope))
+      return try evaluate(condition, getLivenessConstantContext(environment, scope))
     } catch {
       guard let evaluationError = error as? TlaEvaluationError,
         !(evaluationError is TlaStackOverflowError)
@@ -316,6 +317,7 @@ extension LiveConverter {
   func convert(
     _ expression: Expression, _ scope: Scope?
   ) throws -> LiveExpression {
+    try checkEngineStack()
     let level = try getLevel(expression, scope, environment)
     switch expression.kind {
     case .label:

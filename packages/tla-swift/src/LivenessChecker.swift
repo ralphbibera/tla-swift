@@ -536,13 +536,13 @@ private final class ReplayedSuccessorSet {
   func isSameReplayed(_ state: State, _ stored: State) throws -> Bool {
     let outerSets = setTrace.sets
     for index in order {
-      let value = state[index]
-      setTrace.sets = ValueArray([value])
+      let receivers = ValueArray([state[index]])
+      setTrace.sets = receivers
       defer { setTrace.sets = outerSets }
       do {
-        if try !isEqualLikeTlc(value, stored[index]) { return false }
+        if try !isEqualLikeTlc(state[index], stored[index]) { return false }
       } catch {
-        let sources = getValueSources(callStack, [value])
+        let sources = getValueSources(callStack, receivers.items)
         if !sources.isEmpty && isFingerprintedError(error), let error = error as? TlaError {
           callStack.expressions.removeAll()
           callStack.isFrozen = true
@@ -765,7 +765,7 @@ func getStepTakers(
     else { continue }
     let called = try findCallActions(actionAtom.expression, actionAtom.scope, actions, environment)
     guard let enabledPosition = liveAtoms.firstIndex(of: .enabled(enabled)),
-      try !called.contains(where: { try isEnabledUnlikeSteps($0.expression, environment) })
+      !called.contains(where: { isEnabledUnlikeSteps($0.expression, environment) })
     else { continue }
     takers[enabledPosition] = called
     if let first = called.first, isMembershipStep(first.expression, environment),
