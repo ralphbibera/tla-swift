@@ -28,7 +28,9 @@ func getArgumentTuple(_ expression: Expression) -> Expression {
 func bindLazyArguments(
   _ lambda: LazyFunction, _ expression: Expression, _ argument: Value, _ isMember: MemberTest
 ) throws -> Scope? {
-  let value = lambda.value
+  guard let value = lambda.value else {
+    throw TlaEvaluationError("LazyFunctionValue was released")
+  }
   func describeArgument(_ ordinal: String, _ element: Value, _ problem: String) throws -> String {
     "In applying the function\n\(prettyPrint(try formatValue(.object(value)))),\nthe \(ordinal) is:\n\(prettyPrint(try formatValue(element)))\(problem).\n\(describeRange(expression.function!))"
   }
@@ -38,7 +40,7 @@ func bindLazyArguments(
       throw TlaEvaluationError(
         try describeArgument("first argument", argument, "which is not in its domain"))
     }
-    return try bindArgument(bounds, lambda.scope, argument, value)
+    return try bindArgument(bounds, try lambda.scope, argument, value)
   }
   let elements = try getSequenceElements(argument)
   let domains = getParameterDomains(bounds, value.domain) ?? ValueArray()
@@ -82,7 +84,7 @@ func bindLazyArguments(
   if elements.length > bounds.count { throw try createListError() }
   return try bindArgument(
     bounds,
-    lambda.scope,
+    try lambda.scope,
     components === elements
       ? .object(toBoundTuple(argument, elements)) : .object(createTuple(components)),
     value)
@@ -235,7 +237,10 @@ func getRecursiveEvaluator(_ definition: Definition, _ environment: Environment)
         selfName: definition.name,
         construction: nil,
         context: context))
-    functionValue.rebind = { [unowned functionValue] tracing in
+    functionValue.rebind = { [weak functionValue] tracing in
+      guard let functionValue else {
+        throw TlaEvaluationError("LazyFunctionValue was released")
+      }
       var copy = context
       copy.environment = tracing
       let rebound = try createRecursiveFunction(copy, functionValue.domain)

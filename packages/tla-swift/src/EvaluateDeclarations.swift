@@ -69,7 +69,7 @@ struct BoundScopes {
 
 struct LazyFunction {
   /// The value holds this lambda, so it is alive whenever the lambda is read.
-  unowned let value: LazyFunctionValue
+  weak var value: LazyFunctionValue?
   let bounds: [Bound]
   let body: Expression
   /// The scope without the function's own name, which would make the function hold itself.
@@ -79,8 +79,11 @@ struct LazyFunction {
   let context: Context
 
   var scope: Scope? {
-    guard let selfName else { return outerScope }
-    return bindSelf(outerScope, selfName, .object(value))
+    get throws {
+      guard let selfName else { return outerScope }
+      guard let value else { throw TlaEvaluationError("LazyFunctionValue was released") }
+      return bindSelf(outerScope, selfName, .object(value))
+    }
   }
 }
 
@@ -92,7 +95,7 @@ final class KeptLazyFunctionValue: LazyFunctionValue {
   var rebind: ((_ environment: Environment) throws -> Value)?
 
   private final class SelfReference {
-    unowned var value: KeptLazyFunctionValue!
+    weak var value: KeptLazyFunctionValue?
   }
 
   init(
@@ -102,7 +105,10 @@ final class KeptLazyFunctionValue: LazyFunctionValue {
     self.applySelf = applySelf
     let reference = SelfReference()
     super.init(domain, isApplicationObserved: isApplicationObserved) { argument, isKeepLazy in
-      try applySelf(argument, reference.value, isKeepLazy)
+      guard let value = reference.value else {
+        throw TlaEvaluationError("KeptLazyFunctionValue was released")
+      }
+      return try applySelf(argument, value, isKeepLazy)
     }
     reference.value = self
   }
