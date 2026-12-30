@@ -138,6 +138,17 @@ private let polynomials: [UInt64] = [
 
 let fingerprintPolynomialCount = polynomials.count
 
+func getFingerprintPolynomialValue(at index: Int) -> UInt64 {
+  polynomials[index]
+}
+
+func getActiveFingerprintPolynomialIndex() -> Int {
+  let shouldLock = isEngineMultiThreaded()
+  if shouldLock { fingerprintLock.lock() }
+  defer { if shouldLock { fingerprintLock.unlock() } }
+  return activePolynomialIndex
+}
+
 private let polynomialByte = 0x80
 
 // Leaf lock guarding slices and activePolynomialIndex when isEngineMultiThreaded() is true.

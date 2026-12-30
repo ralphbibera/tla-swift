@@ -356,6 +356,11 @@ private func checkWithWorkers(
   if try findAssumptionViolation(specification.assumptions, environment) != nil {
     return try fallBack(nil)
   }
+  if let typed = try runTypedParallelIfEligible(
+    options: attemptOptions, config: config, search: search, workers: workerCount)
+  {
+    return typed
+  }
   guard let initExpression = search.spec.`init`, search.spec.next != nil else {
     return try fallBack(nil)
   }

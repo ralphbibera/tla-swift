@@ -144,6 +144,8 @@ final class StateSearch {
   var stepActions: [SpecAction?] = []
   var depths: [Int] = []
   var hasExcludedState = false
+  var didEmitInitialStatesStarted = false
+  var didEmitInitialStatesComputed = false
   let seenStates: StateTable
   var exploredStates: [ValueArray] = []
   let exploredFingerprintStates = StateList()
@@ -242,14 +244,19 @@ final class StateSearch {
     if let assumptionViolation = try findViolatedAssumption() {
       return try createResult(.assumptionViolation, assumptionViolation)
     }
-    try options.onProgress?(.initialStatesStarted)
+    if let typed = try runTypedTierIfEligible(search: self) { return typed }
+    if !didEmitInitialStatesStarted {
+      try options.onProgress?(.initialStatesStarted)
+    }
 
     isPeriodic = liveness != nil && (options.livenessCheck ?? .default) == .default
     if let initialOutcome = try runInitialStates() { return initialOutcome }
 
     computedInitialStates = InitialStates(
       generated: runtime.initialStates, distinct: runtime.distinctStates)
-    try options.onProgress?(.initialStatesComputed(initialStates: computedInitialStates!))
+    if !didEmitInitialStatesComputed {
+      try options.onProgress?(.initialStatesComputed(initialStates: computedInitialStates!))
+    }
 
     guard let next = search.spec.next else {
       if !states.isEmpty {
