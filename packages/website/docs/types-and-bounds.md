@@ -8,7 +8,8 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 
 | Swift type | Values | Count |
 | --- | --- | --- |
-| `Int` | The integers from -3 to 3 | 7 |
+| `Int`, `Int8`–`Int64` | The integers from -3 to 3 | 7 |
+| `UInt`, `UInt8`–`UInt64` | The integers from 0 to 3 | 4 |
 | `Bool` | `true` and `false` | 2 |
 | `String` | The string literals in the file, or `""`, `"a"` and `"b"` when the file has none | 3 |
 | `[T]` | Every array of `T` values up to 3 long | 15 for `[Bool]` |
@@ -117,13 +118,10 @@ TlaSwiftShiftRight(TlaSwiftArgA, TlaSwiftArgN) == IF TlaSwiftArgN < 0 THEN TlaSw
 _TlaSwiftKeep(TlaSwiftArgA) == (TlaSwiftArgA = TlaSwiftArgA)
 
 _TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
-  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET DOMAIN _TlaSwiftSeq] ==
-        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
-        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
-             IN _TlaSwiftOp(
-                  _TlaSwiftSeq[_TlaSwiftX],
-                  _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
-  IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+  LET _TlaSwiftIter[_TlaSwiftI \in 0..Len(_TlaSwiftSeq)] ==
+        IF _TlaSwiftI = 0 THEN _TlaSwiftBase
+        ELSE _TlaSwiftOp(_TlaSwiftSeq[_TlaSwiftI], _TlaSwiftIter[_TlaSwiftI - 1])
+  IN _TlaSwiftIter[Len(_TlaSwiftSeq)]
 _TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
   LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET _TlaSwiftSet] ==
         IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
@@ -198,7 +196,7 @@ State 1: <Initial predicate>
 /\ alice = 1
 /\ bob = 1
 
-State 2: <transfer(-3) line 65, col 21 to line 65, col 93 of module Wide>
+State 2: <transfer(-3) line 62, col 21 to line 62, col 93 of module Wide>
 /\ alice = 4
 /\ bob = -2
 
@@ -241,7 +239,7 @@ The depth of the complete state graph search is 2.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
 ```
 
-## Types TLA-ts can't list
+## Types TLA-swift can't list
 
 When an exported action takes a parameter whose type has no finite list of values, TLA-swift skips that action and checks the rest of the file:
 
@@ -305,17 +303,25 @@ These are the common Swift standard library members TLA-swift models. A refused 
 
 | Type | Supported | Refused |
 | --- | --- | --- |
-| `Array` | `append(_:)`, `append(contentsOf:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst()`, `removeLast()`, `popLast()`, `removeAll()`, `removeAll(where:)`, `swapAt(_:_:)`, `first`, `last`, `count`, `isEmpty`, `contains`, `firstIndex(where:)`, `map`, `filter`, `reduce`, `allSatisfy`, `sorted`, `+` | `prefix`, `suffix`, `dropFirst`, `dropLast`, replacing slices |
-| `Set` | `insert` as a statement or returning `(inserted, memberAfterInsert)`, `remove` as a statement or returning the removed value, `contains`, `union`, `intersection`, `subtracting`, `symmetricDifference`, `isSubset`, `isSuperset`, `count`, `isEmpty` | `formUnion`, `formIntersection`, `update(with:)` |
-| `Dictionary` | subscript reads and writes, `dict[key, default: value]`, `keys`, `values`, `count`, `isEmpty`, `contains(where:)`, `allSatisfy`, `map`, `filter`, `reduce` | `updateValue(_:forKey:)`, `removeValue(forKey:)`, `mapValues`, `for (key, value) in dict` |
-| `String` | `count`, `isEmpty`, `hasPrefix`, `hasSuffix`, `+`, `==`, `!=` | string interpolation, indexing, slicing, case conversion |
-| `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `&+`, `&-`, `&*` (modeled as ordinary integer arithmetic) | `quotientAndRemainder`, `clamped(to:)` |
-| `Optional` | `?.` member reads, `??`, `nil` comparisons, `if let`, `guard let` | `map`, `flatMap` |
-| `Enum` | explicit pattern matching and `switch` | raw-value ordering, `CaseIterable.allCases` |
+| `Array` | `append(_:)`, `append(contentsOf:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst()`, `removeLast()`, `popLast()`, `removeAll()`, `removeAll(where:)`, `swapAt(_:_:)`, `prefix`, `suffix`, `dropFirst`, `dropLast`, `first`, `last`, `count`, `isEmpty`, `contains`, `firstIndex(where:)`, `map`, `filter`, `reduce`, `allSatisfy`, `sorted`, `+` | replacing slices |
+| `Set` | `insert` as a statement or returning `(inserted, memberAfterInsert)`, `remove` as a statement or returning the removed value, `formUnion`, `formIntersection`, `subtract`, `formSymmetricDifference`, `update(with:)`, `contains`, `union`, `intersection`, `subtracting`, `symmetricDifference`, `isSubset`, `isSuperset`, `count`, `isEmpty` | — |
+| `Dictionary` | subscript reads and writes, `dict[key, default: value]`, `updateValue(_:forKey:)`, `removeValue(forKey:)`, `mapValues`, `for (key, value) in dict`, `keys`, `values`, `count`, `isEmpty`, `contains(where:)`, `allSatisfy`, `map`, `filter`, `reduce` | — |
+| `String` | `count`, `isEmpty`, `hasPrefix`, `hasSuffix`, interpolation for scalar/unit-enum values, `+`, `==`, `!=` | indexing, slicing, case conversion |
+| `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `&+`, `&-`, `&*` (modeled as ordinary integer arithmetic) | `clamped(to:)` |
+| `Optional` | `?.` member reads, `??`, `nil` comparisons, `if let`, `guard let`, `map`, `flatMap` | — |
+| `Enum` | explicit pattern matching, `switch`, `CaseIterable.allCases` | raw-value ordering |
 
 ## Changing the bounds
 
-The command has no flag that changes the range of `Int` or the array length. `Int` ranges from -3 to 3, and an array holds at most 3 elements. A `String` uses the string literals written in the file; a file with no string literals falls back to `""`, `"a"` and `"b"`. To reach other values, model them as separate flags, as a `Bool` for each case you care about.
+By default, signed integers range from -3 to 3, unsigned integers range from 0 to 3, and arrays/sets/dictionaries hold at most 3 elements. A `String` uses the string literals written in the file; a file with no string literals falls back to `""`, `"a"` and `"b"`.
+
+Use doc-comment bound tags on exported actions or invariants to override those defaults for all matching parameters or for one named parameter:
+
+- `/// @range(lo...hi)` or `/// @range(lo..<hi)` (optionally `name: lo...hi`): sets an integer parameter's range (span up to 1,000,000).
+- `/// @values(v1, v2, ...)` (optionally `name: ...`): sets an explicit list of integer or string literals (cannot mix ints and strings).
+- `/// @maxLength(n)` (optionally `name: n`): overrides the max length for arrays, sets, and dictionaries (`0` to `16`).
+
+Bound tags compose with property and fairness tags on the same declaration, such as `/// @fair` together with `/// @range(0...5)`.
 
 ## A result outside its declared type
 

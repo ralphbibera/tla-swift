@@ -44,13 +44,13 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 65, col 14 to line 65, col 41 of module counter>
+State 2: <increment line 62, col 14 to line 62, col 41 of module counter>
 count = 1
 
-State 3: <increment line 65, col 14 to line 65, col 41 of module counter>
+State 3: <increment line 62, col 14 to line 62, col 41 of module counter>
 count = 2
 
-State 4: <increment line 65, col 14 to line 65, col 41 of module counter>
+State 4: <increment line 62, col 14 to line 62, col 41 of module counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.
@@ -152,10 +152,10 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 balance = 2
 
-State 2: <withdraw(1) line 65, col 21 to line 65, col 86 of module bank>
+State 2: <withdraw(1) line 62, col 21 to line 62, col 86 of module bank>
 balance = 1
 
-State 3: <withdraw(2) line 65, col 21 to line 65, col 86 of module bank>
+State 3: <withdraw(2) line 62, col 21 to line 62, col 86 of module bank>
 balance = -1
 ```
 

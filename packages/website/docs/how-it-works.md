@@ -72,13 +72,10 @@ TlaSwiftShiftRight(TlaSwiftArgA, TlaSwiftArgN) == IF TlaSwiftArgN < 0 THEN TlaSw
 _TlaSwiftKeep(TlaSwiftArgA) == (TlaSwiftArgA = TlaSwiftArgA)
 
 _TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
-  LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET DOMAIN _TlaSwiftSeq] ==
-        IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
-        ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \in _TlaSwiftSubset : TRUE
-             IN _TlaSwiftOp(
-                  _TlaSwiftSeq[_TlaSwiftX],
-                  _TlaSwiftIter[_TlaSwiftSubset \ {_TlaSwiftX}])
-  IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+  LET _TlaSwiftIter[_TlaSwiftI \in 0..Len(_TlaSwiftSeq)] ==
+        IF _TlaSwiftI = 0 THEN _TlaSwiftBase
+        ELSE _TlaSwiftOp(_TlaSwiftSeq[_TlaSwiftI], _TlaSwiftIter[_TlaSwiftI - 1])
+  IN _TlaSwiftIter[Len(_TlaSwiftSeq)]
 _TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
   LET _TlaSwiftIter[_TlaSwiftSubset \in SUBSET _TlaSwiftSet] ==
         IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
@@ -146,13 +143,13 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 65, col 14 to line 65, col 41 of module Counter>
+State 2: <increment line 62, col 14 to line 62, col 41 of module Counter>
 count = 1
 
-State 3: <increment line 65, col 14 to line 65, col 41 of module Counter>
+State 3: <increment line 62, col 14 to line 62, col 41 of module Counter>
 count = 2
 
-State 4: <increment line 65, col 14 to line 65, col 41 of module Counter>
+State 4: <increment line 62, col 14 to line 62, col 41 of module Counter>
 count = 3
 
 4 states generated, 4 distinct states found, 0 states left on queue.

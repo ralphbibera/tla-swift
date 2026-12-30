@@ -20,7 +20,7 @@ The check command takes one or more input files. A quoted glob expands to every 
 tla same <file>:<function> <file>:<function>
 ```
 
-`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (from a complete domain such as `Bool`, enums, or finite structs, or from an SMT solver for integer, Bool, String, array, struct, tuple, dictionary, and optional expressions with `if`, `guard`, `switch`, local `let`, mutable locals, helper calls, thrown outcomes, and collection closures). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. When Z3 is missing, an input that needs it is also answered `cannot tell` with exit status 75 and a message naming the missing Z3. Every integer literal in the functions and one below and above it are also tried. Overflow and division traps are compared, so two functions are the same only if they trap on the same inputs. Counted `for` loops with literal bounds unroll up to 64 iterations; loops over arrays are compared only up to 3 elements and refuse to claim an unconditional `same` for longer arrays; `while` loops are refused. Filter and reduce closures are compared over concrete literal arrays; map, contains(where:), and allSatisfy also have array proofs.
+`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (from a complete domain such as `Bool`, enums, or finite structs, or from an SMT solver for integer, Bool, String, array, struct, tuple, dictionary, and optional expressions with `if`, `guard`, `switch`, local `let`, mutable locals, helper calls, thrown outcomes, and collection closures). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. When Z3 is missing, an input that needs it is also answered `cannot tell` with exit status 75 and a message naming the missing Z3. Every integer literal in the functions and one below and above it are also tried. Inputs are streamed without allocating the full Cartesian product in memory. Overflow and division traps are compared, so two functions are the same only if they trap on the same inputs; wrapping arithmetic (`&+`, `&-`, `&*`) and `inout` parameters are refused. Counted `for` loops with literal bounds unroll up to 64 iterations; loops over arrays are compared only up to 3 elements and refuse to claim an unconditional `same` for longer arrays; `while` loops are refused. Filter and reduce closures are compared over concrete literal arrays; map, contains(where:), and allSatisfy also have array proofs.
 
 Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a refusal (`cannot tell`), and 255 for a malformed reference or a missing function.
 
@@ -32,6 +32,7 @@ Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a r
 | `Lamp.tla` | The TLA+ module is checked with `Lamp.cfg` in the same directory, or with `-config` |
 | `Lamp.cfg` | The same as `Lamp.tla`; a `.cfg` suffix is replaced with `.tla` |
 | `Lamp` | The same as `Lamp.tla`; `.tla` is appended when there is no suffix |
+| `Models/` | All `.swift` files inside the directory (recursively, skipping dotfiles and dot-directories) are compiled together as one module, in sorted order |
 | `"models/*.swift"` | Each matching `.swift` file is compiled together as one module, in sorted order |
 | `"models/*.tla"` | Each matching `.tla` file with a sibling `.cfg` is checked in sorted order |
 
@@ -49,12 +50,14 @@ These options change how the check runs:
 | `-deadlock` | Disable deadlock checking. Overrides the configuration |
 | `-continue` | Continue after an invariant violation instead of stopping |
 | `-nowarning` | Suppress warnings |
-| `-dfid <depth>` | Check depth first, up to the given maximum depth |
+| `-inv <expr>` | Check an extra runtime invariant expression (supported on both `.tla` and `.swift` inputs) |
+| `-simulate` / `-generate` | Run random simulation / trace generation (supported on both `.tla` and `.swift` inputs) |
+| `-dfid <depth>` | Check depth first, up to the given maximum depth (supported on both `.tla` and `.swift` inputs) |
 | `-dump <file>` | Write the reached states to a file |
 | `-fp <n>` | Choose the fingerprint polynomial by index |
 | `-checkTypes` | Accepted for compatibility; Swift's static types are checked when a Swift file is translated |
 
-The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-inv`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet; `-checkTypes` checks Swift's declared return and parameter types when the file is translated. `-checkpoint` with a positive interval and `-recover` with an existing checkpoint are rejected as tla-ts rejects them. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
+The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet; `-checkTypes` checks Swift's declared return and parameter types when the file is translated. `-checkpoint` with a positive interval and `-recover` with an existing checkpoint are rejected as tla-ts rejects them. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
 
 ## Examples
 

@@ -108,7 +108,6 @@ File "/path/to/deposit.tla", line 35, characters 29-30:
 [ERROR]: Could not prove or check:
 File "/path/to/deposit.tla", line 1, character 1 to line 37, character 4:
 [ERROR]: 2/16 obligations failed.
-deposit.swift:3: action 'deposit' can break invariant 'isSolvent' (declared at deposit.swift:8)
 ```
 
 With LS4 installed as well, the same command proves the 16 obligations and exits 0.

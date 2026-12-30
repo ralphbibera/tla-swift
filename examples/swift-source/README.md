@@ -53,7 +53,7 @@ State 1: <Initial predicate>
 /\ leftRead = 0
 /\ rightRead = 0
 
-State 2: <beginLeft line 65, col 14 to line 65, col 202 of module Race>
+State 2: <beginLeft line 62, col 14 to line 62, col 202 of module Race>
 /\ rightPending = FALSE
 /\ rightBegan = FALSE
 /\ leftPending = TRUE
@@ -63,7 +63,7 @@ State 2: <beginLeft line 65, col 14 to line 65, col 202 of module Race>
 /\ leftRead = 0
 /\ rightRead = 0
 
-State 3: <beginRight line 67, col 15 to line 67, col 204 of module Race>
+State 3: <beginRight line 64, col 15 to line 64, col 204 of module Race>
 /\ rightPending = TRUE
 /\ rightBegan = TRUE
 /\ leftPending = TRUE
@@ -73,7 +73,7 @@ State 3: <beginRight line 67, col 15 to line 67, col 204 of module Race>
 /\ leftRead = 0
 /\ rightRead = 0
 
-State 4: <commitLeft line 69, col 15 to line 69, col 226 of module Race>
+State 4: <commitLeft line 66, col 15 to line 66, col 226 of module Race>
 /\ rightPending = TRUE
 /\ rightBegan = TRUE
 /\ leftPending = FALSE
@@ -83,7 +83,7 @@ State 4: <commitLeft line 69, col 15 to line 69, col 226 of module Race>
 /\ leftRead = 0
 /\ rightRead = 0
 
-State 5: <commitRight line 71, col 16 to line 71, col 229 of module Race>
+State 5: <commitRight line 68, col 16 to line 68, col 229 of module Race>
 /\ rightPending = FALSE
 /\ rightBegan = TRUE
 /\ leftPending = FALSE
@@ -118,7 +118,7 @@ State 1: <Initial predicate>
 /\ checking = 2
 /\ savings = 2
 
-State 2: <transferToSavings(-3) line 65, col 30 to line 65, col 119 of module BankTransfer>
+State 2: <transferToSavings(-3) line 62, col 30 to line 62, col 119 of module BankTransfer>
 /\ checking = 5
 /\ savings = -1
 

@@ -65,7 +65,9 @@ function looksComplete(block) {
 }
 
 function commandFromProse(prose) {
-  const matches = [...prose.matchAll(/`((?:\.build\/debug\/)?tla\s[^`\s][^`]*)`/g)].map((m) => m[1].trim());
+  const matches = [...prose.matchAll(/`((?:\.build\/debug\/)?tla\s[^`\s][^`]*)`/g)]
+    .map((m) => m[1].trim())
+    .filter((cmd) => !/^tla\s+tlapm$/.test(cmd));
   if (!matches.length) return null;
   return matches[matches.length - 1];
 }
@@ -75,7 +77,8 @@ function normalize(text, tempDir) {
     .replaceAll(tempDir, "")
     .replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/g, "<time>")
     .replace(/ at \(<time>\)/g, " at <time>")
-    .replace(/in \d+ms at <time>/g, "in <time>")
+    .replace(/in \d+(?:ms|s) at <time>/g, "in <time>")
+    .replace(/File ".*\/([\w.+-]+\.tla)"/g, 'File "/path/to/$1"')
     .split("\n")
     .map((line) => line.trimEnd());
 }
@@ -178,6 +181,12 @@ for (const file of docs) {
           break;
         }
       }
+    }
+    const reported = expected[0].match(/^Error: ([A-Za-z0-9_.-]+\.swift):\d+:\d+/);
+    if (reported && !(reported[1] in env)) {
+      skipped++;
+      if (process.env.LIST_SKIPPED) console.log(`SKIP ${file}: ${expected[0]}`);
+      continue;
     }
     const normalizedCommand = command.replace(/`/g, "");
     const actual = run(normalizedCommand, env);

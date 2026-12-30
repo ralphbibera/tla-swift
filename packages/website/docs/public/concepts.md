@@ -116,7 +116,7 @@ Error: The following behavior constitutes a counter-example:
 State 1: <Initial predicate>
 count = 0
 
-State 2: <increment line 65, col 14 to line 65, col 52 of module ReachesTwo>
+State 2: <increment line 62, col 14 to line 62, col 52 of module ReachesTwo>
 count = 1
 
 State 3: Stuttering

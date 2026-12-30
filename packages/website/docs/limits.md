@@ -23,7 +23,7 @@ func belowFive() -> Bool { return level < 5 }
 50 states generated, 7 distinct states found, 0 states left on queue.
 ```
 
-The 7 states are the levels from -3 to 3 because the parameter and initial value are chosen from the `Int` list. A state variable with an initial value is not limited to that list: if an action computes a value outside it, the state holds that value and the run continues. There is no literal-union type and no flag to widen the range for a parameter yet: an `Int` parameter always takes -3 to 3.
+The 7 states are the levels from -3 to 3 because the parameter and initial value are chosen from the `Int` list. A state variable with an initial value is not limited to that list: if an action computes a value outside it, the state holds that value and the run continues. To widen or narrow a parameter's finite domain, attach `/// @range(lo...hi)`, `/// @values(...)`, or `/// @maxLength(n)` to the function.
 
 A pass means no violation exists within the values TLA-swift tried. [Types and bounds](/types-and-bounds) lists those values. Keep the boundary values of your code inside the range you model.
 
@@ -75,7 +75,7 @@ func increment() {
 }
 ```
 
-Running `.build/debug/tla endless.swift` computes `count = 0`, then `1`, `2`, `3`, and keeps going; it does not finish on its own. Stop it and give every action that grows the state a guard:
+When an unguarded Swift counter grows without bound and no invariant or guard depends on it, TLA-swift detects the endless counter after 1,000 generated states and stops with an endless-counter proof note instead of running forever. Other unbounded state still needs a guard:
 
 ```swift
 var count: Int = 0
@@ -219,7 +219,7 @@ State 1: <Initial predicate>
 /\ alice = 2
 /\ bob = 2
 
-State 2: <transfer line 65, col 13 to line 65, col 67 of module bank2>
+State 2: <transfer line 62, col 13 to line 62, col 67 of module bank2>
 /\ alice = 1
 /\ bob = 2
 
