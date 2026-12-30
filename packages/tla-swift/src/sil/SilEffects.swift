@@ -67,6 +67,12 @@ func silElements(_ type: String) -> String? {
   return nil
 }
 
+private func isArrayBackedCollection(_ type: String) -> Bool {
+  let base = type.hasPrefix("ReversedCollection<") && type.hasSuffix(">")
+    ? String(type.dropFirst("ReversedCollection<".count).dropLast()) : type
+  return isArrayType(base) || base.hasPrefix("ArraySlice<")
+}
+
 private let sequenceNextEffect = SilEffect(
   result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
   writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
@@ -90,9 +96,12 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSayxSicig":
     return SilEffect(
       trap: "$0 < 0 \\/ $0 >= Len($1)", message: "Index out of range", result: "$1[$0 + 1]")
-  case "@$sSlsE5first7ElementQzSgvg" where isArrayType(type):
+  case "@$sSlsE5first7ElementQzSgvg" where isArrayBackedCollection(type):
     return SilEffect(
       result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])")
+  case "@$sSKsE4last7ElementQzSgvg" where isArrayBackedCollection(type):
+    return SilEffect(
+      result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0[Len($0)]])")
   case "@$ss3absyxxSLRzs13SignedNumericRzlF" where isSignedIntegerType(type):
     return SilEffect(result: "(IF $0 < 0 THEN -$0 ELSE $0)")
   case "@$sSa6appendyyxnF": return SilEffect(writes: [1: "Append($1, $0)"])
