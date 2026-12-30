@@ -34,9 +34,12 @@ private func tossSubsets(
     }
     pick += 1
   }
+  let rawCapacity = (Double(picks) * probability).rounded(.towardZero)
+  let initialCapacity =
+    rawCapacity.isFinite && rawCapacity >= Double(Int.min) && rawCapacity <= Double(Int.max)
+    ? Int(rawCapacity) : 0
   let order = getHashMapOrder(
-    fingerprints, { getLongHash(Int64(bitPattern: $0)) },
-    Int((Double(picks) * probability).rounded(.towardZero)))
+    fingerprints, { getLongHash(Int64(bitPattern: $0)) }, initialCapacity)
   let ordered = ValueArray()
   for fingerprint in order {
     if let subset = subsets[fingerprint] { ordered.push(subset) }

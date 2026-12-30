@@ -169,4 +169,56 @@ final class RegressionClusterTests: XCTestCase {
       XCTAssertEqual(reports.count, 2)
     }
   }
+
+  private func captureStdout(_ body: () throws -> Int) throws -> (Int, String) {
+    var stdoutPipe: [Int32] = [0, 0]
+    guard pipe(&stdoutPipe) == 0 else {
+      return (try body(), "")
+    }
+    let savedStdout = dup(STDOUT_FILENO)
+    fflush(stdout)
+    dup2(stdoutPipe[1], STDOUT_FILENO)
+    close(stdoutPipe[1])
+    let result = Result { try body() }
+    fflush(stdout)
+    dup2(savedStdout, STDOUT_FILENO)
+    close(savedStdout)
+    let data = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    return (try result.get(), String(decoding: data, as: UTF8.self))
+  }
+
+  func testRandomSubsetSetHandlesNaNProbability() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-nan-subset-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let specPath = tempDir.appendingPathComponent("NaNRandomSubset.tla").path
+    let cfgPath = tempDir.appendingPathComponent("NaNRandomSubset.cfg").path
+    let randomizationPath = tempDir.appendingPathComponent("Randomization.tla").path
+    let randomizationSource = """
+      ---- MODULE Randomization ----
+      RandomSubsetSet(k, p, S) == "replaced by tlc2.module.Randomization"
+      ====
+      """
+    let source = """
+      ---- MODULE NaNRandomSubset ----
+      EXTENDS Randomization
+      ASSUME RandomSubsetSet(1, "NaN", {1}) \\subseteq {{}, {1}}
+      ====
+      """
+    try writeJavaFile(randomizationPath, Array(randomizationSource.utf8))
+    try writeJavaFile(specPath, Array(source.utf8))
+    try writeJavaFile(cfgPath, [])
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules").path
+    let java = JavaProperties(
+      systemProperties: OrderedMap(), libraries: [tempDir.path, modulesDir])
+    let (exitCode, _) = try captureStdout {
+      try checkSpecs(["-config", cfgPath, specPath], java)
+    }
+    XCTAssertEqual(exitCode, 0)
+  }
+
 }
