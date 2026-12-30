@@ -168,6 +168,7 @@ final class SilTranslator {
   }
 
   var scheduler = SilAsync()
+  var rules: Set<String> = []
   let module: SilModule
   private(set) var usesLocks = false
   private(set) var usesUnmanaged = false
@@ -600,7 +601,7 @@ final class SilTranslator {
     }
 
     func run() throws {
-      blocks = try function.splitSuspensions()
+      blocks = try function.splitSuspensions(isRule: owner.rules.contains(function.symbol))
       guard let entry = blocks.first else { throw fail("has no body") }
       var count = -1
       while count != finishing.count {
@@ -2215,6 +2216,10 @@ final class SilTranslator {
       let operation = parts[0]
       func width(_ text: String) -> Int? {
         text == "Word" ? 64 : Int(text.replacingOccurrences(of: "Int", with: ""))
+      }
+      if name == "initializeDefaultActor" {
+        symbols[instruction.results.first ?? -1] = .nothing
+        return
       }
       if name == "strideof" {
         // Positions in memory are counted in elements, not in bytes.

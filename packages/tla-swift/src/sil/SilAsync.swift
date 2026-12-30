@@ -11,14 +11,14 @@ private func isAsyncType(_ type: String) -> Bool {
 extension SilFunction {
   var isAsync: Bool { isAsyncType(type) }
 
-  func splitSuspensions() throws -> [SilBlock] {
+  func splitSuspensions(isRule: Bool) throws -> [SilBlock] {
     guard isAsync else { return blocks }
     var parts: [SilBlock] = []
     for block in blocks {
       var part = SilBlock(label: block.label, parameters: block.parameters)
       for instruction in block.instructions {
         if instruction.name == "hop_to_executor" {
-          if part.instructions.isEmpty
+          if isRule || part.instructions.isEmpty
             || (parts.isEmpty
               && !part.instructions.contains(where: {
                 ["apply", "store", "load", "copy_addr", "builtin"].contains($0.name)
@@ -33,6 +33,10 @@ extension SilFunction {
           else {
             part.instructions.append(instruction)
             continue
+          }
+          if isRule {
+            throw SilError(
+              description: "\(name): awaiting an async function in a rule is not translated yet")
           }
           guard instruction.name == "apply", instruction.results.count <= 1 else {
             throw SilError(

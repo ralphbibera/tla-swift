@@ -764,10 +764,18 @@ func makeSilModel(
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
   let candidates = callableFunctions(module)
   let rules = try ruleNames.map { name -> SilFunction in
-    guard let rule = candidates.first(where: { shortName($0) == name && !$0.name.contains(".") })
+    let matches = candidates.filter { shortName($0) == name }
+    if let topLevel = matches.first(where: { !$0.name.contains(".") }) { return topLevel }
+    guard matches.count == 1, let rule = matches.first,
+      let owner = rule.name.split(separator: ".").first,
+      module.nominals[String(owner)]?.kind == .object,
+      SilTranslator.parameterTypes(rule.type).count == 1,
+      rule.type.contains("@convention(method)")
     else {
       throw SilError(
-        description: "the rule \(name) must be a top-level function that is not private")
+        description:
+          "the rule \(name) must be a non-private top-level function or a method of a class or actor"
+      )
     }
     return rule
   }
@@ -813,19 +821,34 @@ func makeSilModel(
         "the rule \(rule.name) must take the state, or the states before and after a call")
   }
   let stateName = stateType.map { String($0.prefix { $0 != "<" }) }
-  let nominal = stateName.flatMap { module.nominals[$0] }
-  let isClass = nominal?.isFinalClass == true
-  if let stateName, nominal?.kind == .object, !isClass {
-    throw SilError(description: "the state \(stateName) must be a final class")
+  let isObject = stateType.flatMap { module.nominals[$0] }?.kind == .object
+  let isActor = stateType.flatMap { module.nominals[$0] }?.isActor == true
+  if isActor, driver != nil {
+    throw SilError(description: "generic actor state is not translated yet")
   }
-  var own = callableFunctions(module)
-  if isClass, let stateName, driver == nil {
-    own = own.filter { initializedType($0.name) != stateName }.map { function in
-      guard function.name.hasPrefix(stateName + ".__allocating_init(") else { return function }
-      return function.renamed(
-        function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init("))
+  if isObject, let stateName, let nominal = module.nominals[stateName], !isActor {
+    guard !module.nominals.declared.contains(where: { $0.value.superclass == stateName }),
+      nominal.superclass.flatMap({ module.nominals[$0] })?.kind != .object
+    else { throw SilError(description: "class inheritance for \(stateName) is not translated yet") }
+    for symbol in module.order {
+      guard let function = module.functions[symbol], !function.isLibrary,
+        function.lines.contains(where: { $0.contains("class_method ") })
+      else { continue }
+      function.blocks = function.blocks.map { block in
+        var resolved = block
+        resolved.instructions = block.instructions.map { instruction in
+          guard instruction.name == "class_method",
+            let method = silBetween(instruction.text, "#", " :"),
+            let target = nominal.methods[method]
+          else { return instruction }
+          return SilInstruction(
+            results: instruction.results, name: "function_ref", text: target, isTupleResult: false)
+        }
+        return resolved
+      }
     }
   }
+  var own = callableFunctions(module)
   var leftOut = driver?.leftOut ?? []
   if let driver, let stateName {
     // The driver calls the functions of a generic state.
@@ -843,7 +866,8 @@ func makeSilModel(
     own.removeAll { function in
       guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<")
       else { return false }
-      return !module.publicNames.contains(silWithoutArguments(function.name))
+      let name = function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+      return !module.publicNames.contains(silWithoutArguments(name))
     }
   }
 
@@ -853,7 +877,7 @@ func makeSilModel(
     let types = parameters(function)
     if let stateType, let stateName {
       guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<"),
-        initializedType(function.name) == nil, let last = types.last, last.isInout || isClass,
+        initializedType(function.name) == nil, let last = types.last, last.isInout || isObject,
         last.type.prefix(while: { $0 != "<" }) == stateName
       else { continue }
       if isGeneric(function) || last.type != stateType {
@@ -880,7 +904,7 @@ func makeSilModel(
   }
   let settable = module.order.compactMap { module.functions[$0] }.compactMap {
     function -> String? in
-    guard let stateName, !function.isPrivate, function.name.hasPrefix(stateName + "."),
+    guard !isActor, let stateName, !function.isPrivate, function.name.hasPrefix(stateName + "."),
       function.name.hasSuffix(".setter")
     else { return nil }
     let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
@@ -900,7 +924,13 @@ func makeSilModel(
   var starts: [SilFunction] = []
   var uncoveredStarts: [String] = []
   if let stateType, let stateName {
-    starts = own.filter { initializedType($0.name) == stateName && returnedType($0) == stateType }
+    starts = own.filter { function in
+      let isInit =
+        isObject && driver == nil
+        ? function.name.hasPrefix(stateName + ".__allocating_init(")
+        : initializedType(function.name) == stateName
+      return isInit && returnedType(function) == stateType
+    }
     guard !starts.isEmpty || module.nominals[stateType]?.kind == .enumeration else {
       throw SilMissingInit(type: stateType)
     }
@@ -1037,11 +1067,12 @@ func makeSilModel(
     in: module, translator)
   let hasGlobals = stateType == nil || !globals.isEmpty
   let hasHeap = (called + globals.map(\.function)).contains { translator.usesHeap($0.symbol) }
+  translator.rules = Set(rules.map(\.symbol))
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
 
   let isScheduled = translator.scheduler.hasSuspensions
-  if isScheduled, stateType != nil {
+  if isScheduled, stateType != nil, !isObject {
     throw SilError(description: "await with a value type as state is not translated yet")
   }
   let pools = values.pools.sorted { $0.value < $1.value }
@@ -1174,8 +1205,10 @@ func makeSilModel(
     var updates = [
       isScheduled ? #"done.k \in {"ret", "throw", "await"}"# : #"done.k \in {"ret", "throw"}"#
     ]
-    if stateType != nil, let last = function.blocks.first?.parameters.last {
-      updates.append(isClass ? "state' = state" : "state' = done.c\(last.id)")
+    if isObject {
+      updates.append("state' = state")
+    } else if stateType != nil, let last = function.blocks.first?.parameters.last {
+      updates.append("state' = done.c\(last.id)")
     }
     if isScheduled {
       if hasGlobals { updates.append(#"G' = IF "g" \in DOMAIN done THEN done.g ELSE G"#) }

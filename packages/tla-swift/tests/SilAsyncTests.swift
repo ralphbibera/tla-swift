@@ -37,4 +37,42 @@ final class SilAsyncTests: XCTestCase {
     let fixed = source.replacingOccurrences(of: "count = next", with: "count += 1")
     XCTAssertEqual(try check(fixed).status, .success)
   }
+
+  func testActorRechecksAfterAwait() throws {
+    let source = """
+      actor Cache {
+        var loads = 0
+        private func fetch() async {}
+        func load() async {
+          if loads > 0 { return }
+          await fetch()
+          loads += 1
+        }
+        /// @always
+        func once() -> Bool { loads <= 1 }
+      }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "once")
+    let fixed = source.replacingOccurrences(of: "loads += 1", with: "if loads == 0 { loads += 1 }")
+    XCTAssertEqual(try check(fixed).status, .success)
+  }
+
+  func testReferenceStateSharesOneHeapAcrossCalls() throws {
+    for (kind, isolation) in [("actor", "isolated "), ("class", "")] {
+      let source = """
+        \(kind) Store {
+          var total = 0
+          func update() async {
+            let previous = total
+            await Task.yield()
+            total += 1
+            if total != previous + 1 { total = -1 }
+          }
+        }
+        /// @always
+        func valid(_ store: \(isolation)Store) -> Bool { store.total >= 0 }
+        """
+      XCTAssertEqual(try check(source).violation?.name, "valid")
+    }
+  }
 }

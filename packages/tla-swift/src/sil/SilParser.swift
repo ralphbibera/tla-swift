@@ -103,6 +103,8 @@ struct SilNominal {
   /// For a class, the first type it inherits from, which can also be a protocol.
   var superclass: String?
   var isFinalClass = false
+  var isActor = false
+  var methods: [String: String] = [:]
   var cases: [(name: String, payload: String?)] = []
   /// Fields that code outside the file can't set.
   var protectedFields: Set<String> = []
@@ -309,6 +311,7 @@ func parseSil(_ source: String) throws -> SilModule {
   var function: SilFunction?
   var global: SilGlobal?
   var isInHeader = true
+  var table: String?
   for raw in source.split(separator: "\n", omittingEmptySubsequences: true) {
     if let current = function {
       if raw.hasPrefix("}") {
@@ -331,6 +334,19 @@ func parseSil(_ source: String) throws -> SilModule {
     }
     let line = withoutComment(String(raw))
     if line.isEmpty { continue }
+    if line.hasPrefix("sil_vtable "), let type = line.split(separator: " ").dropLast().last {
+      table = String(type)
+      continue
+    }
+    if let type = table {
+      if line == "}" {
+        table = nil
+      } else if let method = silBetween(line, "#", ":"), let marker = line.range(of: " : @") {
+        let target = line[line.index(before: marker.upperBound)...].prefix { !$0.isWhitespace }
+        module.nominals[type]?.methods[method] = String(target)
+      }
+      continue
+    }
     if raw.hasPrefix("sil_global ") {
       isInHeader = false
       guard let at = line.range(of: "@"), let colon = line.range(of: " : $") else { continue }
@@ -420,6 +436,7 @@ func parseSil(_ source: String) throws -> SilModule {
         var nominal = SilNominal(kind: kind, name: full)
         nominal.isFinalClass =
           word == "class " && line[..<range.lowerBound].split(separator: " ").contains("final")
+        nominal.isActor = word == "actor "
         let after = line[range.upperBound...].dropFirst(name.count)
         if after.hasPrefix("<"), let clause = silGenericClause(String(after)) {
           nominal.generics = clause
