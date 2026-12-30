@@ -67,6 +67,15 @@ final class ScriptsTests: XCTestCase {
     )
     XCTAssertEqual(try missingLines(expected: "Finished in 0s at (<time>)", actual: actual), [])
     XCTAssertEqual(try missingLines(expected: "two\n\none", actual: actual), ["one"])
+    func step(_ name: String, _ line: Int, _ module: String) -> String {
+      "State 2: <\(name) line \(line), col 3 to line \(line), col 9 of module \(module)>"
+    }
+    let compiled = step("pay", 7, "Program")
+    XCTAssertEqual(try missingLines(expected: step("pay", 9, "Program"), actual: compiled), [])
+    XCTAssertEqual(
+      try missingLines(expected: step("fail", 7, "Program"), actual: compiled).count, 1)
+    XCTAssertEqual(
+      try missingLines(expected: step("pay", 9, "Lamp"), actual: step("pay", 7, "Lamp")).count, 1)
   }
 
   func testExitCodesComeFromSentencesAboutTheCommand() throws {

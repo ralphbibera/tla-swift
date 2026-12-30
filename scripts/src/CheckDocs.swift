@@ -77,6 +77,11 @@ func normalizedOutput(_ text: String) throws -> [String] {
       try Pattern(#"Finished checking temporal properties in \d+(?:ms|s) at"#),
       "Finished checking temporal properties in 0ms at"
     ),
+    // The lines of a module made from compiled Swift depend on the version of the compiler.
+    (
+      try Pattern(#"line \d+, col \d+ to line \d+, col \d+ of module Program>"#),
+      "<place> of module Program>"
+    ),
     (try Pattern(#"Parsing file /.*/([\w.+-]+\.(?:swift|tla|cfg))"#), "Parsing file /$1"),
     (try Pattern(#"File ".*/([\w.+-]+\.tla)""#), #"File "/path/to/$1""#),
   ]
