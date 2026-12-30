@@ -610,7 +610,8 @@ final class SilTranslator {
         guard text.hasPrefix("utf8 ") else { throw fail("string literal \(text)") }
         let literal = String(text.dropFirst(5))
         guard literal.utf8.allSatisfy({ $0 < 0x80 }), !literal.contains("\\u") else {
-          symbols[id] = .unsupported("the string \(literal) is not ASCII")
+          output += "IF TRUE THEN Assert(FALSE, \"tla-swift can't model this Swift string literal\") ELSE\n  "
+          symbols[id] = .constant("\"\"")
           return
         }
         owner.literals.insert(literal)
