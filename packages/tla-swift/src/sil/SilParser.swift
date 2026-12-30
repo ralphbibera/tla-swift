@@ -300,6 +300,25 @@ func parseSil(_ source: String) throws -> SilModule {
     let level = raw.prefix { $0 == " " }.count / 2
     if level < scope.count { scope.removeLast(scope.count - level) }
     if level > scope.count || line == "}" { continue }
+    let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
+    if line.contains("@_hasStorage"), !line.contains(" static ") {
+      let marker = line.contains(" let ") ? " let " : " var "
+      if let range = line.range(of: marker), let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex) {
+        var type = String(line[colon.upperBound...]).components(separatedBy: " { ")[0]
+        if type.hasSuffix(" {") { type.removeLast(2) }
+        let name = String(line[range.upperBound..<colon.lowerBound])
+        module.nominals[owner]?.fields.append((name, type))
+        let modifiers = line[..<range.lowerBound].split(separator: " ")
+        if marker == " let "
+          || !Set(modifiers).isDisjoint(with: ["private", "fileprivate", "private(set)", "fileprivate(set)"])
+        {
+          module.nominals[owner]?.protectedFields.insert(name)
+        }
+      }
+      // The accessors of a property with observers are listed on lines of their own.
+      if line.hasSuffix("{") { scope.append("") }
+      continue
+    }
     if line.hasSuffix("{") {
       var name = ""
       for (word, kind) in [
@@ -321,21 +340,7 @@ func parseSil(_ source: String) throws -> SilModule {
       scope.append(name)
       continue
     }
-    let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
-    if line.contains("@_hasStorage"), !line.contains(" static ") {
-      let marker = line.contains(" let ") ? " let " : " var "
-      if let range = line.range(of: marker), let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex) {
-        let type = String(line[colon.upperBound...]).components(separatedBy: " { ")[0]
-        let name = String(line[range.upperBound..<colon.lowerBound])
-        module.nominals[owner]?.fields.append((name, type))
-        let modifiers = line[..<range.lowerBound].split(separator: " ")
-        if marker == " let "
-          || !Set(modifiers).isDisjoint(with: ["private", "fileprivate", "private(set)", "fileprivate(set)"])
-        {
-          module.nominals[owner]?.protectedFields.insert(name)
-        }
-      }
-    } else if line.hasPrefix("case ") || line.hasPrefix("indirect case ") {
+    if line.hasPrefix("case ") || line.hasPrefix("indirect case ") {
       let text = String(line[(line.range(of: "case ")?.upperBound ?? line.startIndex)...])
       for item in silSplit(text) {
         let name = String(item.prefix { $0 != "(" && $0 != " " })
