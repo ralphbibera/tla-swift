@@ -152,15 +152,15 @@ Exit status: `0`.
 
 ## `AsyncCache.swift`
 
-A Swift `actor` checks `hasEntry`, suspends at `await fetchFromNetwork()`, and then records the load. Two concurrent calls pass the guard before either sets `hasEntry = true`, violating `loadsAtMostOnce`. Output:
+A Swift `actor` checks `hasEntry`, suspends at `await fetchFromNetwork()`, and then records the load. Two concurrent calls pass the guard before either sets `hasEntry = true`, violating `cache_loadsAtMostOnce`. Output:
 
 ```text
 TLA-swift checked for at most 2 calls of each async function at the same time
 TLA-swift checked for cache numbers in -3..3
-Starting... (2026-12-30 12:54:48)
+Starting... (2026-12-30 13:23:56)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-30 12:54:48.
-Error: Invariant loadsAtMostOnce is violated.
+Finished computing initial states: 1 distinct state generated at 2026-12-30 13:23:56.
+Error: Invariant cache_loadsAtMostOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
 /\ cache.hasEntry = FALSE
@@ -192,7 +192,7 @@ State 7: <load (call 2) continues after the await in line 9>
 
 39 states generated, 25 distinct states found, 5 states left on queue.
 The depth of the complete state graph search is 7.
-Finished in 00s at (2026-12-30 12:54:48)
+Finished in 00s at (2026-12-30 13:23:56)
 ```
 
 Exit status: `12`.
@@ -241,8 +241,13 @@ File "/path/to/ProvableLedger.tla", line 43, characters 10-11:
 File "/path/to/ProvableLedger.tla", line 1, character 1 to line 49, character 4:
 [ERROR]: 3/22 obligations failed.
 There were backend errors processing module `"ProvableLedger"`.
-examples/swift-source/ProvableLedger.swift:9: action 'withdraw' can break invariant 'nonNegativeBalance' (declared at examples/swift-source/ProvableLedger.swift:16)
-examples/swift-source/ProvableLedger.swift:9: action 'withdraw' can break invariant 'totalsNonNegative' (declared at examples/swift-source/ProvableLedger.swift:21)
+ tlapm ending abnormally with Failure("backend errors: there are unproved obligations")
+Raised at Stdlib.failwith in file "stdlib.ml", line 29, characters 17-33
+Called from Tlapm_lib.process_module in file "src/tlapm_lib.ml", lines 492-493, characters 12-37
+Called from Tlapm_lib.main.f in file "src/tlapm_lib.ml", line 640, characters 23-43
+Called from Stdlib__List.fold_left in file "list.ml", line 125, characters 24-34
+Called from Tlapm_lib.main in file "src/tlapm_lib.ml", line 643, characters 13-40
+Called from Tlapm_lib.init in file "src/tlapm_lib.ml", line 659, characters 8-59
 ```
 
-Exit status: `3` (missing LS4 for the 3 `PTL` obligations; all 19 Z3 obligations passed). The two `action 'withdraw' can break invariant` lines are emitted when the `PTL` theorem fails, even though the action-step obligations themselves were proved by Z3. Install TLAPS so `ptl_to_trp` and `ls4` are on `PATH` to discharge all 22 obligations. Note also that `tla tlapm` models `Int` as unbounded integers, so it does not prove absence of `Int` overflow at runtime.
+Exit status: `3` (missing LS4 for the 3 `PTL` obligations; all 19 Z3 obligations passed). Install TLAPS so `ptl_to_trp` and `ls4` are on `PATH` to discharge all 22 obligations. Note also that `tla tlapm` models `Int` as unbounded integers, so it does not prove absence of `Int` overflow at runtime.
