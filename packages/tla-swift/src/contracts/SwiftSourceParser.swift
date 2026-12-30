@@ -235,6 +235,7 @@ struct SwiftSourceParser {
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
   private var suppressTrailingClosures = false
   private var suppressRangeOperators = false
+  private var uncaughtTries = 0
   private static let keywords: Set<String> = [
     "if", "else", "guard", "let", "var", "func", "return", "for", "while", "repeat",
     "switch", "case", "default", "do", "catch", "defer", "break", "continue", "throw",
@@ -1585,10 +1586,20 @@ struct SwiftSourceParser {
   private mutating func parseBlock() throws -> [SwiftSourceStatement] {
     try expectSymbol("{")
     var statements: [SwiftSourceStatement] = []
-    var deferred: [[SwiftSourceStatement]] = []
+    var deferred: [(start: Int, body: [SwiftSourceStatement])] = []
+    var firstDefer: (token: SwiftSourceToken, uncaughtTries: Int)?
     while true {
       if matchSymbol("}") {
-        for block in deferred.reversed() { statements.append(contentsOf: block) }
+        if let firstDefer, uncaughtTries > firstDefer.uncaughtTries {
+          throw error(
+            "a throwing call after 'defer' is not supported; handle its error with do/catch",
+            at: firstDefer.token)
+        }
+        for block in deferred.reversed() {
+          statements.replaceSubrange(
+            block.start...,
+            with: SwiftDefer.running(block.body, after: Array(statements[block.start...])))
+        }
         return statements
       }
       if current.kind == .endOfFile {
@@ -1600,8 +1611,9 @@ struct SwiftSourceParser {
       }
       if matchSymbol(";") { continue }
       if isKeyword("defer") {
-        advance()
-        deferred.append(try parseBlock())
+        let token = advance()
+        if firstDefer == nil { firstDefer = (token, uncaughtTries) }
+        deferred.append((statements.count, try parseBlock()))
         continue
       }
       statements.append(try parseStatement())
@@ -1655,7 +1667,9 @@ struct SwiftSourceParser {
       return .throwStatement(value, line: token.line, column: token.column)
     case "do":
       let token = advance()
+      let outerTries = uncaughtTries
       let tryBody = try parseBlock()
+      uncaughtTries = outerTries
       guard isKeyword("catch") else {
         throw error("do must be followed by catch", at: current)
       }
@@ -1668,6 +1682,7 @@ struct SwiftSourceParser {
         tryBody: tryBody, catchBody: catchBody, line: token.line, column: token.column)
     case "try":
       advance()
+      uncaughtTries += 1
       if matchSymbol("!") { return try parseStatement() }
       if matchSymbol("?") {
         throw error(
@@ -2353,6 +2368,7 @@ struct SwiftSourceParser {
     }
     if isKeyword("try") {
       advance()
+      uncaughtTries += 1
       return try parseUnary()
     }
     if matchSymbol("!") {
