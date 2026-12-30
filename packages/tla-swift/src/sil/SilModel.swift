@@ -684,15 +684,15 @@ private func quantify(_ names: [String], _ domains: [SilDomain]) -> String {
     + " : "
 }
 
-private struct SilStart {
+struct SilStart {
   let field: String
   let function: SilFunction
 }
 
-private func staticStart(_ global: SilGlobal) -> String { "@init \(global.symbol)" }
+func staticStart(_ global: SilGlobal) -> String { "@init \(global.symbol)" }
 
 /// Makes a function of each first value that the compiler computed itself.
-private func addStaticStarts(to module: inout SilModule) {
+func addStaticStarts(to module: inout SilModule) {
   for global in module.globals where !global.initializer.isEmpty {
     var block = SilBlock(label: "bb0", parameters: [])
     block.instructions = global.initializer
@@ -709,7 +709,7 @@ private func addStaticStarts(to module: inout SilModule) {
 
 /// The functions that give global variables their first values. Swift runs one when its variable
 /// is first used, so a variable comes after those that its value needs.
-private func findGlobalStarts(
+func findGlobalStarts(
   _ wanted: Set<String>?, in module: SilModule, _ translator: SilTranslator
 ) throws -> [SilStart] {
   var starts: [SilStart] = []

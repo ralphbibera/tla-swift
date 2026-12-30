@@ -288,10 +288,19 @@ private func compilePrograms(_ files: [String]) throws -> (
       )
     }
   }
-  if let file = swiftFiles.first {
-    throw TlaUnsupportedError("tla-swift can't prove Swift files yet: \(file)")
+  for file in swiftFiles {
+    let url = URL(fileURLWithPath: file)
+    let stem = url.deletingPathExtension().lastPathComponent
+    let base = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
+    do {
+      let source = try makeSilProof(url, name: base)
+      let path = url.deletingLastPathComponent().appendingPathComponent("\(base).tla").path
+      programs.set(file, TlapmModuleSource(file: path, path: file, source: source))
+    } catch {
+      throw TlaUnsupportedError("\(file): \(error)")
+    }
   }
-  return (programs, false)
+  return (programs, !swiftFiles.isEmpty)
 }
 
 private func createModuleReader(
@@ -887,6 +896,10 @@ func runTlapm(_ args: [String]) async throws -> Int {
     )
   do {
     compiled = try compilePrograms(files)
+  }
+  if compiled.isCompiled {
+    printStderr(
+      "Note: Swift proofs cover completed calls. They do not prove that calls never trap.")
   }
   let readModule = createModuleReader(files, parsed, compiled.programs)
   let inputPaths = OrderedMap<String, String>()

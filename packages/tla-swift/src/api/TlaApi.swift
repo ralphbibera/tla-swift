@@ -39,7 +39,8 @@ public enum TLA {
     public let config: String
     public let fileName: String
 
-    let isSwift: Bool
+    let swiftSource: String?
+    var isSwift: Bool { swiftSource != nil }
     let externalModules: [String: String]
 
     init(
@@ -47,14 +48,14 @@ public enum TLA {
       source: String,
       config: String,
       fileName: String,
-      isSwift: Bool,
+      swiftSource: String?,
       externalModules: [String: String] = [:]
     ) {
       self.name = name
       self.source = source
       self.config = config
       self.fileName = fileName
-      self.isSwift = isSwift
+      self.swiftSource = swiftSource
       self.externalModules = externalModules
     }
   }
@@ -212,21 +213,15 @@ public enum TLA {
   ) throws -> CompiledSpec {
     let url = URL(fileURLWithPath: fileName)
     let ext = url.pathExtension.lowercased()
-    let stem = url.deletingPathExtension().lastPathComponent
-    let moduleName = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     if ext == "swift" {
-      let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("tla-api-\(UUID().uuidString)", isDirectory: true)
       do {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent(url.lastPathComponent)
-        try Data(source.utf8).write(to: file)
-        let model = try compileSil([file.path], calls: silDefaultCalls)
+        let model = try withSwiftFile(source, url) { file in
+          try compileSil([file.path], calls: silDefaultCalls)
+        }
         if let config { _ = try parseConfig(config) }
         return CompiledSpec(
           name: "Program", source: model.module, config: config ?? model.config,
-          fileName: fileName, isSwift: true,
+          fileName: fileName, swiftSource: source,
           externalModules: [silLibraryModuleName: silLibraryModule])
       } catch let error as SilError {
         throw ApiError.general(error.description)
@@ -248,7 +243,7 @@ public enum TLA {
       source: source,
       config: config ?? "",
       fileName: fileName,
-      isSwift: false
+      swiftSource: nil
     )
   }
 
@@ -385,8 +380,16 @@ public enum TLA {
   public static func prove(
     _ spec: CompiledSpec, options: ProveOptions = ProveOptions()
   ) async throws -> ProveResult {
-    if spec.isSwift { throw ApiError.unsupported("tla-swift can't prove Swift files yet") }
     var engineOptions = engineMakeProveOptions(spec, options)
+    if let source = spec.swiftSource {
+      do {
+        engineOptions.source = try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
+          try makeSilProof($0, name: spec.name)
+        }
+      } catch {
+        throw ApiError.unsupported(String(describing: error))
+      }
+    }
     if let onObligation = options.onObligation {
       engineOptions.onObligation = { obligation in
         onObligation(convertObligation(obligation))
@@ -612,4 +615,20 @@ private func convertObligation(_ obligation: ProofObligation) -> TLA.ProofObliga
     prover: obligation.prover,
     reason: obligation.reason
   )
+}
+
+private func withSwiftFile<Result>(_ source: String, _ url: URL, _ body: (URL) throws -> Result)
+  throws -> Result
+{
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+    "tla-api-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer {
+    do { try FileManager.default.removeItem(at: directory) } catch {
+      logStderr("Could not remove \(directory.path): \(error)")
+    }
+  }
+  let file = directory.appendingPathComponent(url.lastPathComponent)
+  try Data(source.utf8).write(to: file)
+  return try body(file)
 }
