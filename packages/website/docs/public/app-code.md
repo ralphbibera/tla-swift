@@ -75,16 +75,16 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
 
-State 2: <pay line 265, col 3 to line 266, col 21 of module Program>
+State 2: <pay line 278, col 3 to line 279, col 21 of module Program>
 state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
 
-State 3: <finish line 270, col 3 to line 271, col 21 of module Program>
+State 3: <finish line 283, col 3 to line 284, col 21 of module Program>
 state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
 
-State 4: <pay line 265, col 3 to line 266, col 21 of module Program>
+State 4: <pay line 278, col 3 to line 279, col 21 of module Program>
 state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
 
-State 5: <finish line 270, col 3 to line 271, col 21 of module Program>
+State 5: <finish line 283, col 3 to line 284, col 21 of module Program>
 state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
 ```
 
