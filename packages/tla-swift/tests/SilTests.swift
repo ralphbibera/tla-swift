@@ -112,4 +112,18 @@ final class SilTests: XCTestCase {
     let notes = try compileSil([file.path], calls: 3).notes.joined(separator: "\n")
     XCTAssertTrue(notes.contains("code outside that sets open directly"), notes)
   }
+
+  func testRuleWithTwoStatesComparesBeforeAndAfter() throws {
+    let source = """
+      struct Clock {
+        private(set) var time = 0
+        mutating func set(_ value: Int) { if value >= time { time = value } }
+      }
+      /// @always
+      func ruleHolds(_ before: Clock, _ after: Clock) -> Bool { return after.time >= before.time }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    let broken = try check(source.replacingOccurrences(of: "if value >= time { time = value }", with: "time = value"))
+    XCTAssertEqual(broken.violation?.name, "ruleHolds")
+  }
 }

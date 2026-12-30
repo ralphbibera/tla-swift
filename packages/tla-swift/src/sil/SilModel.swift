@@ -693,6 +693,11 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
   for rule in rules where parameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
   }
+  /// A rule that takes the state twice compares the states before and after each call.
+  func comparesStates(_ rule: SilFunction) -> Bool { parameters(rule).count == 2 }
+  for rule in rules where parameters(rule).contains(where: { $0.type != stateType }) || parameters(rule).count > 2 {
+    throw SilError(description: "the rule \(rule.name) must take the state, or the states before and after a call")
+  }
   let stateName = stateType.map { String($0.prefix { $0 != "<" }) }
   if let stateType { bindGenericType(stateType, in: &module) }
   let own = callableFunctions(module)
@@ -952,7 +957,14 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
   if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }
   body.append("Next ==\n  \\/ " + steps.joined(separator: "\n  \\/ "))
   for rule in rules {
-    body.append("\(shortName(rule)) == \(try call(rule, stateType == nil ? [] : ["state"])).r")
+    if comparesStates(rule) {
+      if translator.usesHeap(rule.symbol) {
+        throw SilError(description: "\(rule.name) compares states that hold class instances, which is not translated yet")
+      }
+      body.append("\(shortName(rule)) == [][\(try call(rule, ["state", "state'"])).r]_state")
+    } else {
+      body.append("\(shortName(rule)) == \(try call(rule, stateType == nil ? [] : ["state"])).r")
+    }
   }
   body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)")
 
@@ -967,7 +979,7 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
     + "\n\n====\n"
   let config =
     "INIT Init\nNEXT Next\nCONSTRAINT SilWithinCalls\nCHECK_DEADLOCK FALSE\n"
-    + rules.map { "INVARIANT \(shortName($0))\n" }.joined()
+    + rules.map { "\(comparesStates($0) ? "PROPERTY" : "INVARIANT") \(shortName($0))\n" }.joined()
 
   let fields = module.globals.map { translator.globalField($0.symbol) }
     .filter { field in globals.contains { $0.field == field } }
