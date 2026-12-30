@@ -54,7 +54,7 @@ private let silNone = "SilNone == [t |-> \"none\"]"
 
 private let wholeNumberTypes: Set<String> = ["Double", "Float", "CGFloat", "TimeInterval", "Date"]
 
-private func removeAttributes(_ type: String) -> (type: String, isInout: Bool) {
+func removeAttributes(_ type: String) -> (type: String, isInout: Bool) {
   var text = type
   var isInout = false
   while text.hasPrefix("@"), let space = text.firstIndex(of: " ") {
@@ -84,7 +84,7 @@ private func findOutsideBrackets(_ mark: String, in text: String) -> Range<Strin
   return nil
 }
 
-private func isGeneric(_ function: SilFunction) -> Bool {
+func isGeneric(_ function: SilFunction) -> Bool {
   !splitGenericClause(function.type).names.isEmpty
 }
 
@@ -104,7 +104,7 @@ private func resultTypes(_ function: SilFunction) -> [String] {
   return parts.filter { !$0.hasPrefix("@error") }
 }
 
-private func returnedType(_ function: SilFunction) -> String {
+func returnedType(_ function: SilFunction) -> String {
   let types = resultTypes(function)
   return types.count == 1 ? removeAttributes(types[0]).type : "(\(types.joined(separator: ", ")))"
 }
@@ -192,7 +192,7 @@ func silArguments(_ type: String) -> [String] {
 }
 
 /// Functions that code outside the file can call.
-private func callableFunctions(_ module: SilModule) -> [SilFunction] {
+func callableFunctions(_ module: SilModule) -> [SilFunction] {
   module.order.compactMap { module.functions[$0] }.filter { function in
     !function.isPrivate && !isSilCopy(function.symbol) && !function.isLibrary
       && !function.isGlobalAccessor && !function.isForeign
@@ -206,7 +206,7 @@ private func callableFunctions(_ module: SilModule) -> [SilFunction] {
   }
 }
 
-private func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
+func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
   var seen: Set<String> = []
   var found: [SilFunction] = []
   var pending = roots

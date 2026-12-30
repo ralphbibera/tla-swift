@@ -54,6 +54,7 @@ private func waitForAsync<Value>(_ run: @escaping @Sendable () async throws -> V
 }
 
 private func run(_ args: [String]) throws -> Int {
+  if args.first == "same" { return runSame(Array(args.dropFirst())) }
   if args.first == "tlapm" {
     return try reportErrors { try waitForAsync { try await runTlapm(Array(args.dropFirst())) } }
   }

@@ -200,3 +200,18 @@ func write(_ model: SilModel, to directory: String) throws {
     try Data(text.utf8).write(to: folder.appendingPathComponent(name))
   }
 }
+
+func readSilProgram(_ path: String) throws -> SilModule {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer {
+    do { try FileManager.default.removeItem(at: directory) } catch {
+      logStderr("Could not remove \(directory.path): \(error)")
+    }
+  }
+  do {
+    return try emitSil(SilBuild(module: "Program", sources: [path], flags: []), in: directory)
+  } catch let error as SilCompileError {
+    throw error.asSilError
+  }
+}

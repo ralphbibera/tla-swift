@@ -24,7 +24,7 @@ private func canonicalSymbol(_ symbol: String) -> String {
 }
 
 /// The parser reads numbers as Doubles, which are exact up to 2^53.
-private func silInteger(_ value: Int) -> String {
+func silInteger(_ value: Int) -> String {
   if value.magnitude <= 1 << 53 { return value < 0 ? "(\(value))" : "\(value)" }
   return "((\(value >> 32)) * 4294967296 + \(value & 0xffff_ffff))"
 }
@@ -178,7 +178,10 @@ final class SilTranslator {
   /// Functions with a precondition that is checked before they change anything.
   fileprivate(set) var guarded: Set<String> = []
 
-  init(_ module: SilModule) {
+  private let prefix: String
+
+  init(_ module: SilModule, prefix: String = "") {
+    self.prefix = prefix
     self.module = module
   }
 
@@ -376,7 +379,8 @@ final class SilTranslator {
   private func operatorName(_ symbol: String, _ version: Version) -> String {
     let key = symbol + version.key
     if let name = names[key] { return name }
-    let name = "F\(names.count + 1)_\(Self.identifier(module.functions[symbol]?.name ?? "f"))"
+    let name =
+      "\(prefix)F\(names.count + 1)_\(Self.identifier(module.functions[symbol]?.name ?? "f"))"
     names[key] = name
     queue.append((symbol, version))
     return name
@@ -520,25 +524,6 @@ final class SilTranslator {
       SilError(description: "\(function.name): \(message)")
     }
 
-    func targets(_ block: SilBlock) -> [String] {
-      guard let last = block.instructions.last,
-        [
-          "br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield",
-          "checked_cast_br",
-        ]
-        .contains(last.name)
-      else { return [] }
-      if last.name == "yield" {
-        return silBetween(last.text + ",", "resume ", ",").map { [$0] } ?? []
-      }
-      var found: [String] = []
-      let blocks = Set(function.blocks.map(\.label))
-      for word in last.text.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(
-        String.init)
-      where blocks.contains(word) && !found.contains(word) { found.append(word) }
-      return found
-    }
-
     func findLiveValues() {
       var uses: [String: Set<Int>] = [:]
       var defined: [String: Set<Int>] = [:]
@@ -559,7 +544,7 @@ final class SilTranslator {
         isChanged = false
         for block in function.blocks.reversed() {
           var values = uses[block.label] ?? []
-          for target in targets(block) {
+          for target in function.targets(block) {
             values.formUnion((live[target] ?? []).subtracting(defined[block.label] ?? []))
           }
           if values != live[block.label] {
@@ -611,7 +596,7 @@ final class SilTranslator {
         count = finishing.count
         for block in function.blocks {
           if ["return", "throw", "throw_addr"].contains(block.instructions.last?.name ?? "")
-            || targets(block).contains(where: finishing.contains)
+            || function.targets(block).contains(where: finishing.contains)
           {
             finishing.insert(block.label)
           }
@@ -670,7 +655,7 @@ final class SilTranslator {
       var order: [SilBlock] = []
       func visit(_ block: SilBlock) {
         guard seen.insert(block.label).inserted else { return }
-        for target in targets(block) {
+        for target in function.targets(block) {
           if let next = function.blocks.first(where: { $0.label == target }) { visit(next) }
         }
         order.append(block)
@@ -708,7 +693,8 @@ final class SilTranslator {
       var count = 0
       while count != before.count {
         count = before.count
-        for other in function.blocks where targets(other).contains(where: before.contains) {
+        for other in function.blocks where function.targets(other).contains(where: before.contains)
+        {
           before.insert(other.label)
         }
       }
@@ -2335,4 +2321,38 @@ final class SilTranslator {
     "strong_release", "end_access", "dealloc_stack", "destroy_addr", "destroy_value", "end_borrow",
     "alloc_global", "fix_lifetime", "dealloc_existential_box", "dealloc_box", "set_deallocating",
   ]
+}
+
+extension SilFunction {
+  fileprivate func targets(_ block: SilBlock) -> [String] {
+    guard let last = block.instructions.last,
+      [
+        "br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield",
+        "checked_cast_br",
+      ]
+      .contains(last.name)
+    else { return [] }
+    if last.name == "yield" {
+      return silBetween(last.text + ",", "resume ", ",").map { [$0] } ?? []
+    }
+    var found: [String] = []
+    let blocks = Set(blocks.map(\.label))
+    for word in last.text.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(
+      String.init)
+    where blocks.contains(word) && !found.contains(word) { found.append(word) }
+    return found
+  }
+
+  func requireAcyclicBlocks() throws {
+    var remaining = Set(blocks.map(\.label))
+    while !remaining.isEmpty {
+      let start = remaining.count
+      for block in blocks.reversed() where remaining.contains(block.label) {
+        if remaining.isDisjoint(with: targets(block)) { remaining.remove(block.label) }
+      }
+      guard remaining.count < start else {
+        throw SilError(description: "loops in \(name) are not translated yet")
+      }
+    }
+  }
 }
