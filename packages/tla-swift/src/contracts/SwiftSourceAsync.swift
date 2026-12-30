@@ -904,7 +904,7 @@ enum SwiftSourceAsync {
             locals: functionLocalTypes.sorted(by: { $0.key < $1.key }).map { name, type in
               let printed: String
               switch type {
-              case .int: printed = "0"
+              case .int, .uint: printed = "0"
               case .bool: printed = "FALSE"
               case .string: printed = "\"\""
               default: printed = ""
@@ -2530,7 +2530,7 @@ enum SwiftSourceAsync {
     for type: SwiftSourceType, program: SwiftSourceProgram
   ) -> SwiftSourceExpr {
     switch type {
-    case .int: return .integer(0)
+    case .int, .uint: return .integer(0)
     case .bool: return .boolean(false)
     case .string: return .string("")
     case .optional: return .nilLiteral

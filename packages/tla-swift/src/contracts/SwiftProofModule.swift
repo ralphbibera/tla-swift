@@ -374,7 +374,7 @@ public enum SwiftProofModule {
       return .function(
         parameters.map { substituteGenericType($0, mapping) },
         substituteGenericType(result, mapping))
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return type
     }
   }
@@ -391,6 +391,7 @@ public enum SwiftProofModule {
   private static func domain(of type: SwiftSourceType, in program: SwiftSourceProgram) -> String? {
     switch type {
     case .int: return "Int"
+    case .uint: return "UInt"
     case .bool: return "BOOLEAN"
     case .string: return "STRING"
     case .named(let name):

@@ -40,7 +40,7 @@ enum SwiftReferenceModel {
       return parameters.contains {
         containsClassReference($0, classes: classes, structs: structs, visited: visited)
       } || containsClassReference(result, classes: classes, structs: structs, visited: visited)
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return false
     }
   }
@@ -80,7 +80,7 @@ enum SwiftReferenceModel {
         collectClassReferences(parameter, classes: classes, structs: structs, into: &result, visited: visited)
       }
       collectClassReferences(returnType, classes: classes, structs: structs, into: &result, visited: visited)
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       break
     }
   }

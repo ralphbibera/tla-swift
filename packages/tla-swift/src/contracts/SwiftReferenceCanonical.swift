@@ -31,7 +31,7 @@ enum SwiftReferenceCanonical {
       return parameters.contains {
         containsReference($0, classes: classes, structs: structs, visited: visited)
       } || containsReference(result, classes: classes, structs: structs, visited: visited)
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return false
     }
   }
@@ -90,7 +90,7 @@ enum SwiftReferenceCanonical {
           structs: structs, depth: depth)
       }.filter { $0 != "<<>>" }
       return parts.isEmpty ? "<<>>" : parts.joined(separator: " \\o ")
-    case .set, .function, .int, .bool, .string:
+    case .set, .function, .int, .uint, .bool, .string:
       return "<<>>"
     }
   }
@@ -141,7 +141,7 @@ enum SwiftReferenceCanonical {
       return "[\(values.joined(separator: ", "))]"
     case .set, .function:
       return expression
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return expression
     }
   }

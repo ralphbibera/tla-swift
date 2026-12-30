@@ -889,6 +889,7 @@ public enum SwiftSourceCompiler {
         || tagName == "actionConstraint"
       let hasValueTag = tagName.map { SwiftSourceTags.valueTags.contains($0) } ?? false
       let mutatingBool = function.returnType == .bool && containsStateMutation(function.body)
+      let functionBounds = try parseParameterBounds(for: function, in: program)
       if (function.returnType == .bool || isPropertyTag) && !(mutatingBool && !hasValueTag) {
         if containsStateMutation(function.body) {
           throw SwiftSourceError(
@@ -896,10 +897,15 @@ public enum SwiftSourceCompiler {
             line: function.line, column: function.column)
         }
         let usesPreviousState =
-          (tagName == "always" || tagName == "actionConstraint") && !function.parameters.isEmpty
-        if !function.parameters.isEmpty && !usesPreviousState && tagName == nil {
+          (tagName == "always" || tagName == "actionConstraint")
+          && !function.parameters.isEmpty
+          && functionBounds.isEmpty
+        if !function.parameters.isEmpty && !usesPreviousState
+          && (tagName == nil || tagName == "always")
+        {
           let listed = try listedCheckParameters(
-            function, in: program, initialEnvironment: initialEnvironment)
+            function, in: program, initialEnvironment: initialEnvironment,
+            bounds: functionBounds)
           if let unlistable = listed.reason {
             skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
             continue
@@ -981,7 +987,8 @@ public enum SwiftSourceCompiler {
         }
         let propertyDomains = try function.parameters.map {
           try domain(
-            of: $0.type, in: program, line: function.line, column: function.column)
+            of: $0.type, in: program, line: function.line, column: function.column,
+            bounds: functionBounds.forParameter($0.name))
         }
         func appendTemporal(
           _ operatorName: ContractTemporalOperator, _ condition: ContractExpression
@@ -1061,7 +1068,8 @@ public enum SwiftSourceCompiler {
         && !containsThrow(function.body)
       {
         let listed = try listedCheckParameters(
-          function, in: program, initialEnvironment: initialEnvironment)
+          function, in: program, initialEnvironment: initialEnvironment,
+          bounds: functionBounds)
         if let unlistable = listed.reason {
           skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
           continue
@@ -1122,14 +1130,15 @@ public enum SwiftSourceCompiler {
         var statements = function.body
         if case .returnExpression = statements.last { statements.removeLast() }
         let listed = try listedCheckParameters(
-          function, in: program, initialEnvironment: initialEnvironment)
+          function, in: program, initialEnvironment: initialEnvironment,
+          bounds: functionBounds)
         if let unlistable = listed.reason {
           skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
           continue
         }
         let action = try compileAction(
           function, statements: statements, initialEnvironment: initialEnvironment,
-          program: program, parameterRungs: listed.rungs)
+          program: program, parameterRungs: listed.rungs, bounds: functionBounds)
         actions.append(action)
         switch tagName {
         case "fair":
@@ -1144,23 +1153,29 @@ public enum SwiftSourceCompiler {
         var parameterRungs: [String: Int] = [:]
         var argumentLists = 1
         for parameter in function.parameters {
+          let parameterBounds = functionBounds.forParameter(parameter.name)
           do {
             _ = try domain(
-              of: parameter.type, in: program, line: function.line, column: function.column)
+              of: parameter.type, in: program, line: function.line, column: function.column,
+              bounds: parameterBounds)
           } catch let error as SwiftSourceError {
             unlistable =
               "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
             break
           }
-          guard let rung = narrowingRung(for: parameter.type, in: program) else {
-            let count = valueCount(of: parameter.type, in: program, rung: 2) ?? 0
+          guard let rung = narrowingRung(
+            for: parameter.type, in: program, bounds: parameterBounds)
+          else {
+            let count = valueCount(
+              of: parameter.type, in: program, rung: 2, bounds: parameterBounds) ?? 0
             unlistable =
               "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(parameter.type.name) isn't finite: it has \(groupedNumber(count)) values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
             break
           }
           parameterRungs[parameter.name] = rung
           argumentLists = cappedProduct(
-            argumentLists, valueCount(of: parameter.type, in: program, rung: rung) ?? 1)
+            argumentLists,
+            valueCount(of: parameter.type, in: program, rung: rung, bounds: parameterBounds) ?? 1)
         }
         if unlistable == nil, argumentLists > listLimit {
           unlistable =
@@ -1173,10 +1188,12 @@ public enum SwiftSourceCompiler {
         }
         let assumptions = function.parameters.compactMap { parameter -> String? in
           guard let rung = parameterRungs[parameter.name] else { return nil }
-          if rung > 0 {
+          let parameterBounds = functionBounds.forParameter(parameter.name)
+          if rung > 0 && parameterBounds.isEmpty {
             return narrowingAssumption(for: parameter.type, in: program, rung: rung)
           }
-          return boundDescription(for: parameter.type, in: program, rung: rung)
+          return boundDescription(
+            for: parameter.type, in: program, rung: rung, bounds: parameterBounds)
         }
         for assumption in assumptions {
           if let index = notes.firstIndex(where: {
@@ -1191,7 +1208,7 @@ public enum SwiftSourceCompiler {
         }
         let action = try compileAction(
           function, statements: function.body, initialEnvironment: initialEnvironment,
-          program: program, parameterRungs: parameterRungs)
+          program: program, parameterRungs: parameterRungs, bounds: functionBounds)
         actions.append(action)
         switch tagName {
         case "fair":
@@ -1264,7 +1281,7 @@ public enum SwiftSourceCompiler {
 
   private static func listedCheckParameters(
     _ function: SwiftSourceFunction, in program: SwiftSourceProgram,
-    initialEnvironment: Environment
+    initialEnvironment: Environment, bounds: ParameterBounds = ParameterBounds()
   ) throws -> (parameters: [ContractActionParameter], rungs: [String: Int], reason: String?) {
     var names: [String: SwiftSourceType] = [:]
     for parameter in function.parameters {
@@ -1284,6 +1301,7 @@ public enum SwiftSourceCompiler {
     var rungs: [String: Int] = [:]
     var argumentLists = 1
     for parameter in function.parameters {
+      let parameterBounds = bounds.forParameter(parameter.name)
       if case .named(let className) = parameter.type,
         initialEnvironment.referenceClasses.contains(className),
         let heapName = initialEnvironment.heapVariables[className]
@@ -1295,15 +1313,19 @@ public enum SwiftSourceCompiler {
       }
       do {
         _ = try domain(
-          of: parameter.type, in: program, line: function.line, column: function.column)
+          of: parameter.type, in: program, line: function.line, column: function.column,
+          bounds: parameterBounds)
       } catch let error as SwiftSourceError {
         return (
           [], [:],
           "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
         )
       }
-      guard let rung = narrowingRung(for: parameter.type, in: program) else {
-        let count = valueCount(of: parameter.type, in: program, rung: 2) ?? 0
+      guard let rung = narrowingRung(
+        for: parameter.type, in: program, bounds: parameterBounds)
+      else {
+        let count = valueCount(
+          of: parameter.type, in: program, rung: 2, bounds: parameterBounds) ?? 0
         return (
           [], [:],
           "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(parameter.type.name) isn't finite: it has \(groupedNumber(count)) values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
@@ -1311,13 +1333,14 @@ public enum SwiftSourceCompiler {
       }
       rungs[parameter.name] = rung
       argumentLists = cappedProduct(
-        argumentLists, valueCount(of: parameter.type, in: program, rung: rung) ?? 1)
+        argumentLists,
+        valueCount(of: parameter.type, in: program, rung: rung, bounds: parameterBounds) ?? 1)
       parameters.append(
         ContractActionParameter(
           parameter.name,
           domain: try domain(
             of: parameter.type, in: program, line: function.line, column: function.column,
-            rung: rung)))
+            rung: rung, bounds: parameterBounds)))
     }
     if argumentLists > listLimit {
       return (
@@ -1917,7 +1940,7 @@ public enum SwiftSourceCompiler {
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
     initialEnvironment: Environment, program: SwiftSourceProgram,
-    parameterRungs: [String: Int]
+    parameterRungs: [String: Int], bounds: ParameterBounds = ParameterBounds()
   ) throws -> ContractAction {
     var environment = initialEnvironment
     var actionParameters: [ContractActionParameter] = []
@@ -1942,7 +1965,8 @@ public enum SwiftSourceCompiler {
       } else {
         parameterDomain = try domain(
           of: parameter.type, in: program, line: function.line, column: function.column,
-          rung: parameterRungs[parameter.name] ?? 0)
+          rung: parameterRungs[parameter.name] ?? 0,
+          bounds: bounds.forParameter(parameter.name))
       }
       actionParameters.append(
         ContractActionParameter(parameter.name, domain: parameterDomain))
@@ -2109,7 +2133,7 @@ public enum SwiftSourceCompiler {
           let valueText = try resolveText(value, expected: targetType)
           switch operation {
           case "+=":
-            guard targetType == .int else {
+            guard targetType.isInteger else {
               throw refuse("only an Int state variable can be added to in a summarized loop")
             }
             guard condition == nil else {
@@ -2124,7 +2148,7 @@ public enum SwiftSourceCompiler {
             }
             record(name, .add(valueText))
           case "-=":
-            guard targetType == .int else {
+            guard targetType.isInteger else {
               throw refuse("only an Int state variable can be subtracted from in a summarized loop")
             }
             guard condition == nil else {
@@ -2765,7 +2789,7 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         } else {
-          guard variableType == .int, valueType == .int else {
+          guard variableType.isInteger, valueType == variableType else {
             throw SwiftSourceError(
               "operator '\(operation)' requires Int operands, found \(variableType.name) and \(valueType.name)",
               line: line, column: column)
@@ -2838,7 +2862,7 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
         } else {
-          guard targetType == .int, valueType == .int else {
+          guard targetType.isInteger, valueType == targetType else {
             throw SwiftSourceError(
               "operator '\(operation)' requires Int operands, found \(targetType.name) and \(valueType.name)",
               line: line, column: column)
@@ -3053,7 +3077,7 @@ public enum SwiftSourceCompiler {
             index, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
             helpers: environment.helpers, line: line, column: column,
             enums: environment.enums, structs: environment.structs, expected: .int)
-          guard indexType == .int else {
+          guard indexType.isInteger else {
             throw SwiftSourceError(
               "array subscript must be Int, found \(indexType.name)", line: line, column: column)
           }
@@ -3068,7 +3092,7 @@ public enum SwiftSourceCompiler {
                 line: line, column: column)
             }
           } else {
-            guard elementType == .int, valueType == .int else {
+            guard elementType.isInteger, valueType == elementType else {
               throw SwiftSourceError(
                 "operator '\(operation)' requires Int operands, found \(elementType.name) and \(valueType.name)",
                 line: line, column: column)
@@ -3108,7 +3132,7 @@ public enum SwiftSourceCompiler {
                 line: line, column: column)
             }
           } else {
-            guard valueType == .int, assignedType == .int else {
+            guard valueType.isInteger, assignedType == valueType else {
               throw SwiftSourceError(
                 "operator '\(operation)' requires Int operands, found \(valueType.name) and \(assignedType.name)",
                 line: line, column: column)
@@ -3169,7 +3193,7 @@ public enum SwiftSourceCompiler {
             index, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
             helpers: environment.helpers, line: line, column: column,
             enums: environment.enums, structs: environment.structs, expected: .int)
-          guard indexType == .int else {
+          guard indexType.isInteger else {
             throw SwiftSourceError(
               "array subscript must be Int, found \(indexType.name)", line: line, column: column)
           }
@@ -3184,7 +3208,7 @@ public enum SwiftSourceCompiler {
                 line: line, column: column)
             }
           } else {
-            guard elementType == .int, valueType == .int else {
+            guard elementType.isInteger, valueType == elementType else {
               throw SwiftSourceError(
                 "operator '\(operation)' requires Int operands, found \(elementType.name) and \(valueType.name)",
                 line: line, column: column)
@@ -3223,7 +3247,7 @@ public enum SwiftSourceCompiler {
                 line: line, column: column)
             }
           } else {
-            guard valueType == .int, assignedType == .int else {
+            guard valueType.isInteger, assignedType == valueType else {
               throw SwiftSourceError(
                 "operator '\(operation)' requires Int operands, found \(valueType.name) and \(assignedType.name)",
                 line: line, column: column)
@@ -3383,7 +3407,7 @@ public enum SwiftSourceCompiler {
               localTypes: environment.localTypes, helpers: environment.helpers, line: line,
               column: column, enums: environment.enums, structs: environment.structs,
               expected: .int)
-            guard indexType == .int else {
+            guard indexType.isInteger else {
               throw SwiftSourceError(
                 "remove index must be Int, found \(indexType.name)", line: line, column: column)
             }
@@ -3402,7 +3426,7 @@ public enum SwiftSourceCompiler {
                 localTypes: environment.localTypes, helpers: environment.helpers, line: line,
                 column: column, enums: environment.enums, structs: environment.structs,
                 expected: .int)
-              guard type == .int else {
+              guard type.isInteger else {
                 throw SwiftSourceError(
                   "swapAt index must be Int, found \(type.name)", line: line, column: column)
               }
@@ -3449,7 +3473,7 @@ public enum SwiftSourceCompiler {
               localTypes: environment.localTypes, helpers: environment.helpers, line: line,
               column: column, enums: environment.enums, structs: environment.structs,
               expected: .int)
-            guard indexType == .int else {
+            guard indexType.isInteger else {
               throw SwiftSourceError(
                 "insert index must be Int, found \(indexType.name)", line: line, column: column)
             }
@@ -3619,7 +3643,7 @@ public enum SwiftSourceCompiler {
               localTypes: environment.localTypes, helpers: environment.helpers, line: line,
               column: column, enums: environment.enums, structs: environment.structs,
               expected: .int)
-            guard indexType == .int else {
+            guard indexType.isInteger else {
               throw SwiftSourceError(
                 "remove index must be Int, found \(indexType.name)", line: line, column: column)
             }
@@ -3938,7 +3962,7 @@ public enum SwiftSourceCompiler {
               localTypes: environment.localTypes, helpers: environment.helpers, line: line,
               column: column, enums: environment.enums, structs: environment.structs,
               expected: .int)
-            guard type == .int else {
+            guard type.isInteger else {
               throw SwiftSourceError(
                 "stride \(role) must be Int, found \(type.name)", line: line, column: column)
             }
@@ -4231,7 +4255,7 @@ public enum SwiftSourceCompiler {
           upper, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
           helpers: environment.helpers, line: line, column: column, enums: environment.enums,
           structs: environment.structs, expected: .int)
-        guard lowerType == .int, upperType == .int else {
+        guard lowerType.isInteger, upperType.isInteger else {
           throw SwiftSourceError(
             "for loop bounds must be Int", line: line, column: column)
         }
@@ -4443,7 +4467,7 @@ public enum SwiftSourceCompiler {
   ) throws -> SwiftSourceType {
     switch expression {
     case .integer:
-      return .int
+      return expected == .uint ? .uint : .int
     case .boolean:
       return .bool
     case .string:
@@ -4685,7 +4709,7 @@ public enum SwiftSourceCompiler {
             let boundType = try expressionType(
               bound, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
               column: column, enums: enums, structs: structs, expected: .int)
-            guard boundType == .int else {
+            guard boundType.isInteger else {
               throw SwiftSourceError(
                 "array slice bound must be Int, found \(boundType.name)", line: line,
                 column: column)
@@ -4696,7 +4720,7 @@ public enum SwiftSourceCompiler {
         let indexType = try expressionType(
           index, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
           column: column, enums: enums, structs: structs, expected: .int)
-        guard indexType == .int else {
+        guard indexType.isInteger else {
           throw SwiftSourceError(
             "array subscript must be Int, found \(indexType.name)", line: line, column: column)
         }
@@ -4803,7 +4827,7 @@ public enum SwiftSourceCompiler {
           let argumentType = try expressionType(
             arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
             line: line, column: column, enums: enums, structs: structs, expected: .int)
-          guard argumentType == .int else {
+          guard argumentType.isInteger else {
             throw SwiftSourceError(
               "argument for '\(method)' must be Int, found \(argumentType.name)", line: line,
               column: column)
@@ -4973,7 +4997,7 @@ public enum SwiftSourceCompiler {
         }
         throw SwiftSourceError(
           "String has no method '\(method)'", line: line, column: column)
-      case .int:
+      case .int, .uint:
         if method == "isMultiple" {
           guard arguments.count == 1 else {
             throw SwiftSourceError(
@@ -4981,16 +5005,16 @@ public enum SwiftSourceCompiler {
           }
           let argumentType = try expressionType(
             arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
-            line: line, column: column, enums: enums, structs: structs, expected: .int)
-          guard argumentType == .int else {
+            line: line, column: column, enums: enums, structs: structs, expected: baseType)
+          guard argumentType == baseType else {
             throw SwiftSourceError(
-              "argument for 'isMultiple' has type \(argumentType.name), expected Int",
+              "argument for 'isMultiple' has type \(argumentType.name), expected \(baseType.name)",
               line: line, column: column)
           }
           return .bool
         }
         throw SwiftSourceError(
-          "Int has no method '\(method)'", line: line, column: column)
+          "\(baseType.name) has no method '\(method)'", line: line, column: column)
       default:
         throw SwiftSourceError(
           "type \(baseType.name) has no method '\(method)'", line: line, column: column)
@@ -5113,13 +5137,13 @@ public enum SwiftSourceCompiler {
           column: column, enums: enums, structs: structs, expected: .int)
         let rightType = try expressionType(
           rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-          column: column, enums: enums, structs: structs, expected: .int)
-        guard leftType == .int, rightType == .int else {
+          column: column, enums: enums, structs: structs, expected: leftType)
+        guard leftType.isInteger, rightType.isInteger else {
           throw SwiftSourceError(
             "range bounds must be Int, found \(leftType.name) and \(rightType.name)", line: line,
             column: column)
         }
-        return .array(.int)
+        return .array(leftType)
       }
       if operation == "==" || operation == "!=" {
         if case .nilLiteral = lhs {
@@ -5145,24 +5169,30 @@ public enum SwiftSourceCompiler {
           return .bool
         }
       }
-      let left = try expressionType(
+      let leftInitial = try expressionType(
         lhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
       let right = try expressionType(
         rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
-        column: column, enums: enums, structs: structs)
+        column: column, enums: enums, structs: structs, expected: leftInitial)
+      let left: SwiftSourceType
+      if case .integer = lhs, right == .uint {
+        left = .uint
+      } else {
+        left = leftInitial
+      }
       if operation == "+" {
         if left == .string, right == .string { return .string }
         if case .array(let leftElement) = left, left == right { return .array(leftElement) }
       }
       switch operation {
       case "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>":
-        guard left == .int, right == .int else {
+        guard left.isInteger, right == left else {
           throw SwiftSourceError(
             "operator '\(operation)' requires Int operands, found \(left.name) and \(right.name)",
             line: line, column: column)
         }
-        return .int
+        return left
       case "==", "!=", "===", "!==":
         guard left == right || isAssignable(left, to: right) || isAssignable(right, to: left) else {
           throw SwiftSourceError(
@@ -5171,7 +5201,7 @@ public enum SwiftSourceCompiler {
         }
         return .bool
       case "<", "<=", ">", ">=":
-        guard left == .int, right == .int else {
+        guard left.isInteger, right == left else {
           throw SwiftSourceError(
             "operator '\(operation)' requires Int operands, found \(left.name) and \(right.name)",
             line: line, column: column)
@@ -5595,7 +5625,7 @@ public enum SwiftSourceCompiler {
 
   private static func placeholderValue(for type: SwiftSourceType) -> SwiftSourceExpr {
     switch type {
-    case .int: return .integer(0)
+    case .int, .uint: return .integer(0)
     case .bool: return .boolean(false)
     case .string: return .string("")
     case .array, .set, .dictionary: return .arrayLiteral([])
@@ -7771,21 +7801,21 @@ public enum SwiftSourceCompiler {
         }
         throw SwiftSourceError(
           "String has no method '\(method)'", line: line, column: column)
-      case .int:
+      case .int, .uint:
         if method == "isMultiple" {
           guard arguments.count == 1 else {
             throw SwiftSourceError(
               "method 'isMultiple' takes 1 argument", line: line, column: column)
           }
           let resolvedBase = try resolve(
-            base, in: &environment, line: line, column: column, depth: depth, expected: .int)
+            base, in: &environment, line: line, column: column, depth: depth, expected: baseType)
           let argument = try resolve(
             arguments[0].value, in: &environment, line: line, column: column, depth: depth,
-            expected: .int)
+            expected: baseType)
           return .binary("==", .binary("%", resolvedBase, argument), .integer(0))
         }
         throw SwiftSourceError(
-          "Int has no method '\(method)'", line: line, column: column)
+          "\(baseType.name) has no method '\(method)'", line: line, column: column)
       default:
         throw SwiftSourceError(
           "type \(baseType.name) has no method '\(method)'", line: line, column: column)
@@ -8868,7 +8898,7 @@ public enum SwiftSourceCompiler {
         if let match = protocolTypeName(parameter, protocols: protocols) { return match }
       }
       return protocolTypeName(result, protocols: protocols)
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return nil
     }
   }
@@ -8891,7 +8921,7 @@ public enum SwiftSourceCompiler {
       case .function(let parameters, let result):
         parameters.forEach(addType)
         addType(result)
-      case .int, .bool, .string:
+      case .int, .uint, .bool, .string:
         break
       }
     }
@@ -9006,7 +9036,8 @@ public enum SwiftSourceCompiler {
       return .named(value)
     }
     switch value {
-    case "Int": return .int
+    case "Int", "Int8", "Int16", "Int32", "Int64": return .int
+    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return .uint
     case "Bool": return .bool
     case "String": return .string
     default: return .named(value)
@@ -9044,7 +9075,7 @@ public enum SwiftSourceCompiler {
     case .function(let parameters, let result):
       return .function(
         parameters.map { substituteType($0, mapping) }, substituteType(result, mapping))
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return type
     }
   }
@@ -9118,6 +9149,11 @@ public enum SwiftSourceCompiler {
     case .int:
       return [
         "Equatable", "Comparable", "Hashable", "Numeric", "SignedNumeric",
+        "BinaryInteger", "CustomStringConvertible",
+      ].contains(protocolName)
+    case .uint:
+      return [
+        "Equatable", "Comparable", "Hashable", "Numeric", "UnsignedInteger",
         "BinaryInteger", "CustomStringConvertible",
       ].contains(protocolName)
     case .bool:
@@ -9233,7 +9269,8 @@ public enum SwiftSourceCompiler {
       },
       returnType: function.returnType.map { substituteType($0, mapping) },
       body: substituteStatementTypes(function.body, mapping),
-      tag: function.tag, isPrivate: function.isPrivate, line: function.line,
+      tag: function.tag, boundTags: function.boundTags, isPrivate: function.isPrivate,
+      line: function.line,
       column: function.column)
   }
 
@@ -9329,10 +9366,244 @@ public enum SwiftSourceCompiler {
     return false
   }
 
+  private struct ParameterBounds {
+    var range: SwiftSourceRangeBound?
+    var intValues: SwiftSourceValueSet?
+    var stringValues: SwiftSourceValueSet?
+    var maxLength: Int?
+    var namedRange: [String: SwiftSourceRangeBound] = [:]
+    var namedIntValues: [String: SwiftSourceValueSet] = [:]
+    var namedStringValues: [String: SwiftSourceValueSet] = [:]
+    var namedMaxLength: [String: Int] = [:]
+
+    var isEmpty: Bool {
+      range == nil && intValues == nil && stringValues == nil && maxLength == nil
+        && namedRange.isEmpty && namedIntValues.isEmpty && namedStringValues.isEmpty
+        && namedMaxLength.isEmpty
+    }
+
+    func forParameter(_ name: String) -> ParameterBounds {
+      let resolvedRange: SwiftSourceRangeBound?
+      let resolvedIntValues: SwiftSourceValueSet?
+      if let values = namedIntValues[name] {
+        resolvedIntValues = values
+        resolvedRange = nil
+      } else if let bound = namedRange[name] {
+        resolvedRange = bound
+        resolvedIntValues = nil
+      } else {
+        resolvedRange = range
+        resolvedIntValues = intValues
+      }
+      return ParameterBounds(
+        range: resolvedRange,
+        intValues: resolvedIntValues,
+        stringValues: namedStringValues[name] ?? stringValues,
+        maxLength: namedMaxLength[name] ?? maxLength)
+    }
+  }
+
+  private static func parseParameterBounds(
+    for function: SwiftSourceFunction, in program: SwiftSourceProgram
+  ) throws -> ParameterBounds {
+    var bounds = ParameterBounds()
+    guard !function.boundTags.isEmpty else { return bounds }
+    let parameterTypes = Dictionary(
+      uniqueKeysWithValues: function.parameters.map { ($0.name, $0.type) })
+    func containsMatching(
+      _ type: SwiftSourceType, seen: Set<String> = [], _ predicate: (SwiftSourceType) -> Bool
+    ) -> Bool {
+      if predicate(type) { return true }
+      switch type {
+      case .optional(let inner), .array(let inner), .set(let inner):
+        return containsMatching(inner, seen: seen, predicate)
+      case .dictionary(let key, let value):
+        return containsMatching(key, seen: seen, predicate)
+          || containsMatching(value, seen: seen, predicate)
+      case .tuple(let elements):
+        return elements.contains { containsMatching($0, seen: seen, predicate) }
+      case .labeledTuple(let fields):
+        return fields.contains { containsMatching($0.type, seen: seen, predicate) }
+      case .named(let name):
+        guard !seen.contains(name),
+          let declaration = program.structs.first(where: { $0.name == name })
+        else { return false }
+        var next = seen
+        next.insert(name)
+        return declaration.fields.contains { containsMatching($0.type, seen: next, predicate) }
+      default:
+        return false
+      }
+    }
+    func containsInteger(_ type: SwiftSourceType) -> Bool {
+      containsMatching(type) { $0.isInteger }
+    }
+    func containsString(_ type: SwiftSourceType) -> Bool {
+      containsMatching(type) { $0 == .string }
+    }
+    func containsCollection(_ type: SwiftSourceType) -> Bool {
+      containsMatching(type) {
+        switch $0 {
+        case .array, .set, .dictionary: return true
+        default: return false
+        }
+      }
+    }
+    func validateUnsigned(
+      _ parameterName: String, _ parameterType: SwiftSourceType, _ spec: SwiftSourceBoundSpec,
+      tag: SwiftSourceTag
+    ) throws {
+      guard parameterType == .uint else { return }
+      switch spec {
+      case .range(let range) where range.lower < 0:
+        throw SwiftSourceError(
+          "@\(tag.name) lower bound \(range.lower) must be non-negative for unsigned parameter '\(parameterName)'",
+          line: tag.line, column: tag.column)
+      case .values(.integers(let values)) where values.contains(where: { $0 < 0 }):
+        throw SwiftSourceError(
+          "@\(tag.name) values must be non-negative for unsigned parameter '\(parameterName)'",
+          line: tag.line, column: tag.column)
+      default:
+        break
+      }
+    }
+    for tag in function.boundTags {
+      let parsed = try SwiftSourceTags.parseBound(tag)
+      if let parameterName = parsed.parameter {
+        guard let parameterType = parameterTypes[parameterName] else {
+          throw SwiftSourceError(
+            "doc tag @\(tag.name) names unknown parameter '\(parameterName)'",
+            line: tag.line, column: tag.column)
+        }
+        switch parsed.spec {
+        case .range(let range):
+          guard containsInteger(parameterType) else {
+            throw SwiftSourceError(
+              "doc tag @range does not apply to parameter '\(parameterName)' of type \(parameterType.name)",
+              line: tag.line, column: tag.column)
+          }
+          guard bounds.namedRange[parameterName] == nil,
+            bounds.namedIntValues[parameterName] == nil
+          else {
+            throw SwiftSourceError(
+              "duplicate integer bound for parameter '\(parameterName)'",
+              line: tag.line, column: tag.column)
+          }
+          try validateUnsigned(parameterName, parameterType, parsed.spec, tag: tag)
+          bounds.namedRange[parameterName] = range
+        case .values(let values):
+          switch values {
+          case .integers:
+            guard containsInteger(parameterType) else {
+              throw SwiftSourceError(
+                "doc tag @values with integers does not apply to parameter '\(parameterName)' of type \(parameterType.name)",
+                line: tag.line, column: tag.column)
+            }
+            guard bounds.namedRange[parameterName] == nil,
+              bounds.namedIntValues[parameterName] == nil
+            else {
+              throw SwiftSourceError(
+                "duplicate integer bound for parameter '\(parameterName)'",
+                line: tag.line, column: tag.column)
+            }
+            try validateUnsigned(parameterName, parameterType, parsed.spec, tag: tag)
+            bounds.namedIntValues[parameterName] = values
+          case .strings:
+            guard containsString(parameterType) else {
+              throw SwiftSourceError(
+                "doc tag @values with strings does not apply to parameter '\(parameterName)' of type \(parameterType.name)",
+                line: tag.line, column: tag.column)
+            }
+            guard bounds.namedStringValues[parameterName] == nil else {
+              throw SwiftSourceError(
+                "duplicate @values bound for parameter '\(parameterName)'",
+                line: tag.line, column: tag.column)
+            }
+            bounds.namedStringValues[parameterName] = values
+          }
+        case .maxLength(let length):
+          guard containsCollection(parameterType) else {
+            throw SwiftSourceError(
+              "doc tag @maxLength does not apply to parameter '\(parameterName)' of type \(parameterType.name)",
+              line: tag.line, column: tag.column)
+          }
+          guard bounds.namedMaxLength[parameterName] == nil else {
+            throw SwiftSourceError(
+              "duplicate @maxLength bound for parameter '\(parameterName)'",
+              line: tag.line, column: tag.column)
+          }
+          bounds.namedMaxLength[parameterName] = length
+        }
+      } else {
+        switch parsed.spec {
+        case .range(let range):
+          guard function.parameters.contains(where: { containsInteger($0.type) }) else {
+            throw SwiftSourceError(
+              "doc tag @range does not match any integer parameter of '\(function.name)'",
+              line: tag.line, column: tag.column)
+          }
+          guard bounds.range == nil, bounds.intValues == nil else {
+            throw SwiftSourceError(
+              "duplicate integer bound on '\(function.name)'",
+              line: tag.line, column: tag.column)
+          }
+          for parameter in function.parameters {
+            try validateUnsigned(parameter.name, parameter.type, parsed.spec, tag: tag)
+          }
+          bounds.range = range
+        case .values(let values):
+          switch values {
+          case .integers:
+            guard function.parameters.contains(where: { containsInteger($0.type) }) else {
+              throw SwiftSourceError(
+                "doc tag @values with integers does not match any integer parameter of '\(function.name)'",
+                line: tag.line, column: tag.column)
+            }
+            guard bounds.range == nil, bounds.intValues == nil else {
+              throw SwiftSourceError(
+                "duplicate integer bound on '\(function.name)'",
+                line: tag.line, column: tag.column)
+            }
+            for parameter in function.parameters {
+              try validateUnsigned(parameter.name, parameter.type, parsed.spec, tag: tag)
+            }
+            bounds.intValues = values
+          case .strings:
+            guard function.parameters.contains(where: { containsString($0.type) }) else {
+              throw SwiftSourceError(
+                "doc tag @values with strings does not match any String parameter of '\(function.name)'",
+                line: tag.line, column: tag.column)
+            }
+            guard bounds.stringValues == nil else {
+              throw SwiftSourceError(
+                "duplicate @values bound on '\(function.name)'",
+                line: tag.line, column: tag.column)
+            }
+            bounds.stringValues = values
+          }
+        case .maxLength(let length):
+          guard function.parameters.contains(where: { containsCollection($0.type) }) else {
+            throw SwiftSourceError(
+              "doc tag @maxLength does not match any collection parameter of '\(function.name)'",
+              line: tag.line, column: tag.column)
+          }
+          guard bounds.maxLength == nil else {
+            throw SwiftSourceError(
+              "duplicate @maxLength bound on '\(function.name)'",
+              line: tag.line, column: tag.column)
+          }
+          bounds.maxLength = length
+        }
+      }
+    }
+    return bounds
+  }
+
   private static let listLimit = 1_000_000
   private static let countCap = 1_000_000_000
   private static let stringDomainValues = ["", "a", "b"]
   private static let numberRungs = ["-3..3", "-1..1", "0..1"]
+  private static let unsignedNumberRungs = ["0..3", "0..1", "0..1"]
   private static let arrayLengthRungs = [3, 2, 1]
 
   private static func cappedProduct(_ lhs: Int, _ rhs: Int) -> Int {
@@ -9355,48 +9626,94 @@ public enum SwiftSourceCompiler {
     return result
   }
 
+  private static func cappedChoose(_ n: Int, _ k: Int) -> Int {
+    if k < 0 || k > n { return 0 }
+    let r = min(k, n - k)
+    var result = 1
+    for i in 0..<r {
+      let factor = n - i
+      result = cappedProduct(result, factor) / (i + 1)
+    }
+    return min(countCap, result)
+  }
+
   private static func valueCount(
-    of type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int
+    of type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int,
+    bounds: ParameterBounds = ParameterBounds()
   ) -> Int? {
     switch type {
     case .bool:
       return 2
     case .int:
+      if let values = bounds.intValues { return values.count }
+      if let range = bounds.range { return range.count }
       return [7, 3, 2][rung]
+    case .uint:
+      if let values = bounds.intValues { return values.count }
+      if let range = bounds.range { return range.count }
+      return [4, 2, 2][rung]
     case .string:
+      if let values = bounds.stringValues { return values.count }
       return 3
     case .optional(let inner):
-      guard let count = valueCount(of: inner, in: program, rung: rung) else { return nil }
+      guard let count = valueCount(of: inner, in: program, rung: rung, bounds: bounds) else {
+        return nil
+      }
       return cappedSum(count, 1)
     case .array(let element):
-      guard let count = valueCount(of: element, in: program, rung: rung) else { return nil }
-      let maxLength = arrayLengthRungs[rung]
+      guard let count = valueCount(of: element, in: program, rung: rung, bounds: bounds) else {
+        return nil
+      }
+      let maxLength = bounds.maxLength ?? arrayLengthRungs[rung]
       var total = 1
       var power = 1
-      for _ in 1...maxLength {
-        power = cappedProduct(power, count)
-        total = cappedSum(total, power)
+      if maxLength >= 1 {
+        for _ in 1...maxLength {
+          power = cappedProduct(power, count)
+          total = cappedSum(total, power)
+        }
       }
       return total
     case .set(let element):
-      guard let count = valueCount(of: element, in: program, rung: rung) else { return nil }
+      guard let count = valueCount(of: element, in: program, rung: rung, bounds: bounds) else {
+        return nil
+      }
+      if let maxLength = bounds.maxLength {
+        let limit = min(maxLength, count)
+        var total = 0
+        for size in 0...limit { total = cappedSum(total, cappedChoose(count, size)) }
+        return total
+      }
       return cappedPower(2, count)
     case .dictionary(let key, let value):
-      guard let keyCount = valueCount(of: key, in: program, rung: rung),
-        let valueCount = valueCount(of: value, in: program, rung: rung)
+      guard let keyCount = valueCount(of: key, in: program, rung: rung, bounds: bounds),
+        let valueCount = valueCount(of: value, in: program, rung: rung, bounds: bounds)
       else { return nil }
+      if let maxLength = bounds.maxLength {
+        let limit = min(maxLength, keyCount)
+        var total = 0
+        for size in 0...limit {
+          total = cappedSum(
+            total, cappedProduct(cappedChoose(keyCount, size), cappedPower(valueCount, size)))
+        }
+        return total
+      }
       return cappedPower(cappedSum(1, valueCount), keyCount)
     case .tuple(let elements):
       var total = 1
       for element in elements {
-        guard let count = valueCount(of: element, in: program, rung: rung) else { return nil }
+        guard let count = valueCount(of: element, in: program, rung: rung, bounds: bounds) else {
+          return nil
+        }
         total = cappedProduct(total, count)
       }
       return total
     case .labeledTuple(let fields):
       var total = 1
       for field in fields {
-        guard let count = valueCount(of: field.type, in: program, rung: rung) else { return nil }
+        guard let count = valueCount(of: field.type, in: program, rung: rung, bounds: bounds) else {
+          return nil
+        }
         total = cappedProduct(total, count)
       }
       return total
@@ -9458,10 +9775,13 @@ public enum SwiftSourceCompiler {
   }
 
   private static func narrowingRung(
-    for type: SwiftSourceType, in program: SwiftSourceProgram
+    for type: SwiftSourceType, in program: SwiftSourceProgram,
+    bounds: ParameterBounds = ParameterBounds()
   ) -> Int? {
     for rung in numberRungs.indices {
-      if let count = valueCount(of: type, in: program, rung: rung), count <= listLimit {
+      if let count = valueCount(of: type, in: program, rung: rung, bounds: bounds),
+        count <= listLimit
+      {
         return rung
       }
     }
@@ -9469,23 +9789,34 @@ public enum SwiftSourceCompiler {
   }
 
   private static func boundDescription(
-    for type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int
+    for type: SwiftSourceType, in program: SwiftSourceProgram, rung: Int,
+    bounds: ParameterBounds = ParameterBounds()
   ) -> String? {
     var hasNumbers = false
+    var hasUnsigned = false
+    var hasStrings = false
     var hasArrays = false
+    var hasSets = false
+    var hasDictionaries = false
     var seen = Set<String>()
     func visit(_ type: SwiftSourceType) {
       switch type {
       case .int:
         hasNumbers = true
+      case .uint:
+        hasUnsigned = true
+      case .string:
+        hasStrings = true
       case .optional(let inner):
         visit(inner)
       case .array(let element):
         hasArrays = true
         visit(element)
       case .set(let element):
+        hasSets = true
         visit(element)
       case .dictionary(let key, let value):
+        hasDictionaries = true
         visit(key)
         visit(value)
       case .tuple(let elements):
@@ -9503,8 +9834,29 @@ public enum SwiftSourceCompiler {
     }
     visit(type)
     var parts: [String] = []
-    if hasNumbers { parts.append("numbers in \(numberRungs[rung])") }
-    if hasArrays { parts.append("arrays up to length \(arrayLengthRungs[rung])") }
+    if hasNumbers || hasUnsigned {
+      if let values = bounds.intValues {
+        parts.append("numbers in \(values.tlaDomain)")
+      } else if let range = bounds.range {
+        parts.append("numbers in \(range.tlaDomain)")
+      } else if hasNumbers {
+        parts.append("numbers in \(numberRungs[rung])")
+      } else if hasUnsigned {
+        parts.append("numbers in \(unsignedNumberRungs[rung])")
+      }
+    }
+    if hasStrings, let values = bounds.stringValues {
+      parts.append("strings in \(values.tlaDomain)")
+    }
+    if hasArrays {
+      parts.append("arrays up to length \(bounds.maxLength ?? arrayLengthRungs[rung])")
+    }
+    if hasSets, let maxLength = bounds.maxLength {
+      parts.append("sets up to length \(maxLength)")
+    }
+    if hasDictionaries, let maxLength = bounds.maxLength {
+      parts.append("dictionaries up to length \(maxLength)")
+    }
     return parts.isEmpty ? nil : parts.joined(separator: " and ")
   }
 
@@ -9553,7 +9905,7 @@ public enum SwiftSourceCompiler {
       return declaration.fields.contains {
         containsArray($0.type, in: program, seen: next)
       }
-    case .bool, .int, .string:
+    case .bool, .int, .uint, .string:
       return false
     }
   }
@@ -9675,7 +10027,7 @@ public enum SwiftSourceCompiler {
     _ type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int
   ) throws {
     switch type {
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return
     case .named(let name):
       let base = name.split(separator: "<", maxSplits: 1).first.map(String.init) ?? name
@@ -9714,7 +10066,7 @@ public enum SwiftSourceCompiler {
 
   private static func domain(
     of type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int,
-    avoiding: Set<String> = [], rung: Int = 0
+    avoiding: Set<String> = [], rung: Int = 0, bounds: ParameterBounds = ParameterBounds()
   ) throws -> String {
     let used =
       avoiding
@@ -9727,8 +10079,15 @@ public enum SwiftSourceCompiler {
     case .bool:
       return "BOOLEAN"
     case .int:
+      if let values = bounds.intValues { return values.tlaDomain }
+      if let range = bounds.range { return range.tlaDomain }
       return numberRungs[rung]
+    case .uint:
+      if let values = bounds.intValues { return values.tlaDomain }
+      if let range = bounds.range { return range.tlaDomain }
+      return unsignedNumberRungs[rung]
     case .string:
+      if let values = bounds.stringValues { return values.tlaDomain }
       return "{"
         + stringDomainValues.map { ContractExpression(stringLiteral: $0).tlaText }.joined(
           separator: ", ") + "}"
@@ -9737,38 +10096,52 @@ public enum SwiftSourceCompiler {
         "function type \(type.name) is not a finite state domain", line: line, column: column)
     case .optional(let inner):
       let value = try domain(
-        of: inner, in: program, line: line, column: column, avoiding: used, rung: rung)
+        of: inner, in: program, line: line, column: column, avoiding: used, rung: rung,
+        bounds: bounds)
       return "((\(value)) \\cup {Null})"
     case .array(let element):
       let length = freshName("n", avoiding: used)
       let value = try domain(
         of: element, in: program, line: line, column: column, avoiding: used.union([length]),
-        rung: rung)
-      return "UNION {[1..\(length) -> (\(value))] : \(length) \\in 0..\(arrayLengthRungs[rung])}"
+        rung: rung, bounds: bounds)
+      let maxLength = bounds.maxLength ?? arrayLengthRungs[rung]
+      return "UNION {[1..\(length) -> (\(value))] : \(length) \\in 0..\(maxLength)}"
     case .set(let element):
       let value = try domain(
-        of: element, in: program, line: line, column: column, avoiding: used, rung: rung)
+        of: element, in: program, line: line, column: column, avoiding: used, rung: rung,
+        bounds: bounds)
+      if let maxLength = bounds.maxLength {
+        let subsetVar = freshName("s", avoiding: used)
+        return "{\(subsetVar) \\in SUBSET (\(value)) : Cardinality(\(subsetVar)) <= \(maxLength)}"
+      }
       return "SUBSET (\(value))"
     case .dictionary(let key, let value):
       let keys = freshName("keys", avoiding: used)
       let keyDomain = try domain(
         of: key, in: program, line: line, column: column, avoiding: used.union([keys]),
-        rung: rung)
+        rung: rung, bounds: bounds)
       let valueDomain = try domain(
         of: value, in: program, line: line, column: column, avoiding: used.union([keys]),
-        rung: rung)
+        rung: rung, bounds: bounds)
+      if let maxLength = bounds.maxLength {
+        let subsetVar = freshName("s", avoiding: used.union([keys]))
+        let boundedKeys =
+          "{\(subsetVar) \\in SUBSET (\(keyDomain)) : Cardinality(\(subsetVar)) <= \(maxLength)}"
+        return "UNION {[\(keys) -> (\(valueDomain))] : \(keys) \\in \(boundedKeys)}"
+      }
       return "UNION {[\(keys) -> (\(valueDomain))] : \(keys) \\in SUBSET (\(keyDomain))}"
     case .tuple(let elements):
       let domains = try elements.map {
         try domain(
-          of: $0, in: program, line: line, column: column, avoiding: used, rung: rung)
+          of: $0, in: program, line: line, column: column, avoiding: used, rung: rung,
+          bounds: bounds)
       }
       if domains.isEmpty { return "{<<>>}" }
       return "(" + domains.map { "(\($0))" }.joined(separator: " \\X ") + ")"
     case .labeledTuple(let fields):
       let entries = try fields.map { field -> String in
         let fieldDomain = try domain(
-          of: field.type, in: program, line: line, column: column, rung: rung)
+          of: field.type, in: program, line: line, column: column, rung: rung, bounds: bounds)
         return "\(field.name) : \(fieldDomain)"
       }
       return "[\(entries.joined(separator: ", "))]"

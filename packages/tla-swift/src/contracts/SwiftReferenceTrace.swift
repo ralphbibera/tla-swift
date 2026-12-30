@@ -178,7 +178,7 @@ struct SwiftReferenceTrace {
       }
     case .function:
       return false
-    case .int, .bool, .string:
+    case .int, .uint, .bool, .string:
       return false
     }
   }

@@ -7,6 +7,7 @@ struct SwiftSourceTupleField: Equatable {
 
 indirect enum SwiftSourceType: Equatable {
   case int
+  case uint
   case bool
   case string
   case named(String)
@@ -18,9 +19,14 @@ indirect enum SwiftSourceType: Equatable {
   case labeledTuple([SwiftSourceTupleField])
   case function([SwiftSourceType], SwiftSourceType)
 
+  var isInteger: Bool {
+    self == .int || self == .uint
+  }
+
   var name: String {
     switch self {
     case .int: return "Int"
+    case .uint: return "UInt"
     case .bool: return "Bool"
     case .string: return "String"
     case .named(let name): return name
@@ -129,6 +135,7 @@ struct SwiftSourceFunction {
   let returnType: SwiftSourceType?
   let body: [SwiftSourceStatement]
   let tag: SwiftSourceTag?
+  var boundTags: [SwiftSourceTag] = []
   let isPrivate: Bool
   let line: Int
   let column: Int
@@ -462,9 +469,9 @@ struct SwiftSourceParser {
         if isMainActor {
           throw error("attribute @MainActor is not supported", at: mainActorToken ?? current)
         }
-        let tag = try consumePendingTags()
+        let (tag, boundTags) = try consumePendingTags()
         let function = try parseFunction(
-          tag: tag, isPrivate: isPrivate, isMainActor: isMainActor)
+          tag: tag, boundTags: boundTags, isPrivate: isPrivate, isMainActor: isMainActor)
         guard functionNames.insert(function.name).inserted else {
           throw SwiftSourceError(
             "duplicate function '\(function.name)'; rename or remove one definition", line: function.line,
@@ -765,7 +772,8 @@ struct SwiftSourceParser {
       name += ".\(part)"
     }
     switch name {
-    case "Int": return .int
+    case "Int", "Int8", "Int16", "Int32", "Int64": return .int
+    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return .uint
     case "Bool": return .bool
     case "String": return .string
     case "Set", "Optional", "Array", "Dictionary":
@@ -1447,7 +1455,8 @@ struct SwiftSourceParser {
   }
 
   private mutating func parseFunction(
-    tag: SwiftSourceTag?, isPrivate: Bool, isMainActor: Bool = false
+    tag: SwiftSourceTag?, boundTags: [SwiftSourceTag] = [], isPrivate: Bool,
+    isMainActor: Bool = false
   ) throws -> SwiftSourceFunction {
     advance()
     if case .symbol(_) = current.kind {
@@ -1515,9 +1524,10 @@ struct SwiftSourceParser {
       }
     }
     try parseWhereClause(into: &genericConstraints)
-    if isPrivate, let tag {
+    if isPrivate, let rejected = tag ?? boundTags.first {
       throw SwiftSourceError(
-        "@\(tag.name) applies only to exported functions", line: tag.line, column: tag.column)
+        "@\(rejected.name) applies only to exported functions", line: rejected.line,
+        column: rejected.column)
     }
     let isPredicate = returnType == .bool
     let functionTag = try validateTag(tag, isPredicate: isPredicate)
@@ -1525,8 +1535,8 @@ struct SwiftSourceParser {
     return SwiftSourceFunction(
       name: name, genericParameters: genericParameters.names,
       genericConstraints: genericConstraints, parameters: parameters,
-      returnType: returnType, body: body, tag: functionTag, isPrivate: isPrivate,
-      line: nameToken.line, column: nameToken.column, isAsync: isAsync,
+      returnType: returnType, body: body, tag: functionTag, boundTags: boundTags,
+      isPrivate: isPrivate, line: nameToken.line, column: nameToken.column, isAsync: isAsync,
       isMainActor: isMainActor)
   }
 
@@ -2249,14 +2259,27 @@ struct SwiftSourceParser {
     }
   }
 
-  private mutating func consumePendingTags() throws -> SwiftSourceTag? {
+  private mutating func consumePendingTags() throws -> (
+    tag: SwiftSourceTag?, bounds: [SwiftSourceTag]
+  ) {
     let tags = pendingTags
     pendingTags.removeAll()
-    guard tags.count <= 1 else {
-      throw SwiftSourceError(
-        "duplicate @\(tags[1].name) doc tag", line: tags[1].line, column: tags[1].column)
+    var primaryTags: [SwiftSourceTag] = []
+    var bounds: [SwiftSourceTag] = []
+    for tag in tags {
+      if SwiftSourceTags.boundTags.contains(tag.name) {
+        _ = try SwiftSourceTags.parseBound(tag)
+        bounds.append(tag)
+      } else {
+        primaryTags.append(tag)
+      }
     }
-    return tags.first
+    guard primaryTags.count <= 1 else {
+      throw SwiftSourceError(
+        "duplicate @\(primaryTags[1].name) doc tag", line: primaryTags[1].line,
+        column: primaryTags[1].column)
+    }
+    return (primaryTags.first, bounds)
   }
 
   // MARK: Expressions
@@ -2490,7 +2513,11 @@ struct SwiftSourceParser {
         expression = .call("Set", arguments)
       } else {
         if (Self.keywords.contains(name) && name != "self")
-          || ["Int", "Bool", "String", "Set", "Optional", "Array", "Dictionary"].contains(name)
+          || [
+            "Int", "Int8", "Int16", "Int32", "Int64",
+            "UInt", "UInt8", "UInt16", "UInt32", "UInt64",
+            "Bool", "String", "Set", "Optional", "Array", "Dictionary",
+          ].contains(name)
         {
           throw error("unexpected keyword '\(name)' in expression", at: token)
         }

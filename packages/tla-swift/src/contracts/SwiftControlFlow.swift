@@ -498,7 +498,7 @@ enum SwiftControlFlow {
     structs: [String: SwiftSourceStruct], reserved: Set<String>
   ) throws -> SwiftSourceExpr {
     switch type {
-    case .int: return .integer(0)
+    case .int, .uint: return .integer(0)
     case .bool: return .boolean(false)
     case .string: return .string("")
     case .optional: return .nilLiteral

@@ -25,7 +25,7 @@ enum SwiftAsyncNormalize {
       case .function(let parameters, let result):
         return parameters.contains { containsClass($0, visited: visited) }
           || containsClass(result, visited: visited)
-      case .int, .bool, .string:
+      case .int, .uint, .bool, .string:
         return false
       }
     }
