@@ -30,6 +30,30 @@ let silRuntimeModule = #"""
   RECURSIVE SilTake(_, _)
   SilTake(set, n) == IF n = 0 \/ set = {} THEN {} ELSE LET one == CHOOSE silItem \in set : TRUE IN {one} \cup SilTake(set \ {one}, n - 1)
   SilFew(set) == SilTake(set, 2)
+  SilLt(a, b) == a < b
+  SilReverse(s) == [silI \in 1..Len(s) |-> s[Len(s) - silI + 1]]
+  SilToSet(s) == {s[silI] : silI \in 1..Len(s)}
+  SilHasDupKey(ps) == \E silI, silJ \in 1..Len(ps) : silI < silJ /\ ps[silI][1] = ps[silJ][1]
+  SilDictFromPairs(ps) ==
+    [silK \in {ps[silI][1] : silI \in 1..Len(ps)} |->
+      ps[CHOOSE silI \in 1..Len(ps) : ps[silI][1] = silK][2]]
+  SilDictSet(d, k, v) == [silK \in (DOMAIN d) \cup {k} |-> IF silK = k THEN v ELSE d[silK]]
+  SilDictRemove(d, k) == [silK \in (DOMAIN d) \ {k} |-> d[silK]]
+  SilStrideTo(from, to, by) ==
+    IF by > 0 THEN
+      IF from >= to THEN <<>>
+      ELSE [silI \in 1..(((to - from - 1) \div by) + 1) |-> from + (silI - 1) * by]
+    ELSE
+      IF from <= to THEN <<>>
+      ELSE [silI \in 1..(((from - to - 1) \div (-by)) + 1) |-> from + (silI - 1) * by]
+  SilStrideThrough(from, to, by) ==
+    IF by > 0 THEN
+      IF from > to THEN <<>>
+      ELSE [silI \in 1..(((to - from) \div by) + 1) |-> from + (silI - 1) * by]
+    ELSE
+      IF from < to THEN <<>>
+      ELSE [silI \in 1..(((from - to) \div (-by)) + 1) |-> from + (silI - 1) * by]
+  SilEnumerate(s) == [silI \in 1..Len(s) |-> <<silI - 1, s[silI]>>]
   SilIsSpace(s) == s \in {" ", "\t", "\n", "\r", "\f"}
   RECURSIVE SilTrimStart(_)
   SilTrimStart(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, 1, 1)) THEN SilTrimStart(SubSeq(s, 2, Len(s))) ELSE s

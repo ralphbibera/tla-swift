@@ -7,24 +7,57 @@ struct SilEffect {
   var writes: [Int: String] = [:]
 }
 
+private func isArrayType(_ type: String) -> Bool {
+  type.hasPrefix("Array<") || (type.hasPrefix("[") && !type.contains(":"))
+}
+
+private func isDictionaryType(_ type: String) -> Bool {
+  type.hasPrefix("Dictionary<") || (type.hasPrefix("[") && type.contains(":"))
+}
+
+private func arrayElementType(_ type: String) -> String? {
+  if type.hasPrefix("Array<"), type.hasSuffix(">") {
+    return String(type.dropFirst(6).dropLast())
+  }
+  if type.hasPrefix("["), type.hasSuffix("]"), !type.contains(":") {
+    return String(type.dropFirst().dropLast())
+  }
+  return nil
+}
+
+private func isSignedIntegerType(_ type: String) -> Bool {
+  ["Int", "Int8", "Int16", "Int32", "Int64"].contains(type)
+}
+
+private func isUnsignedIntegerType(_ type: String) -> Bool {
+  ["UInt", "UInt8", "UInt16", "UInt32", "UInt64"].contains(type)
+}
+
 private func elements(_ type: String) -> String? {
-  if type.hasPrefix("Array<") || (type.hasPrefix("[") && !type.contains(":")) { return "$0" }
+  if isArrayType(type) { return "$0" }
   if type == "Range<Int>" { return "SilCount($0.lowerBound, $0.upperBound - 1)" }
   if type == "ClosedRange<Int>" { return "SilCount($0.lowerBound, $0.upperBound)" }
   return nil
 }
 
+private let sequenceNextEffect = SilEffect(
+  result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
+  writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
+
 func silEffect(_ symbol: String, type: String) -> SilEffect? {
   switch symbol {
   case "@$ss27_finalizeUninitializedArrayySayxGABnlF": return SilEffect(result: "$0")
+  case "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC":
+    return SilEffect(result: "SubSeq($0, 1, Len($0))")
   case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
     return elements(type).map { SilEffect(result: $0) }
   case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
-    guard elements(type) != nil else { return nil }
-    return SilEffect(
-      result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
-      writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
-  case "@$sSa5countSivg": return SilEffect(result: "Len($0)")
+    return elements(type) != nil ? sequenceNextEffect : nil
+  case "@$sSa5countSivg", "@$ss10ArraySliceV5countSivg":
+    return SilEffect(result: "Len($0)")
+  case "@$sSlsE5countSivg" where type.hasPrefix("ReversedCollection<")
+    && isArrayType(String(type.dropFirst("ReversedCollection<".count).dropLast())):
+    return SilEffect(result: "Len($0)")
   case "@$sSayxSicig":
     return SilEffect(
       trap: "$0 < 0 \\/ $0 >= Len($1)", message: "Index out of range", result: "$1[$0 + 1]")
@@ -37,18 +70,141 @@ func silEffect(_ symbol: String, type: String) -> SilEffect? {
     return SilEffect(
       trap: "$1 < 0 \\/ $1 > Len($2)", message: "Array index is out of range",
       writes: [2: "(SubSeq($2, 1, $1) \\o <<$0>> \\o SubSeq($2, $1 + 1, Len($2)))"])
-  case "@$sSmsE11removeFirst7ElementQzyF" where type.hasPrefix("Array<"):
+  case "@$sSmsE11removeFirst7ElementQzyF" where isArrayType(type):
     return SilEffect(
       trap: "Len($0) = 0", message: "Can't remove first element from an empty collection",
       result: "Head($0)", writes: [0: "Tail($0)"])
-  case "@$sSmsSKRzrlE10removeLast7ElementQzyF" where type.hasPrefix("Array<"):
+  case "@$sSmsE11removeFirstyySiF" where isArrayType(type):
+    return SilEffect(
+      trap: "$0 < 0 \\/ $0 > Len($1)",
+      message: "Can't remove more items from a collection than it contains",
+      writes: [1: "SubSeq($1, $0 + 1, Len($1))"])
+  case "@$sSmsSKRzrlE10removeLast7ElementSTQzyF",
+    "@$sSKsSmRzrlE10removeLast7ElementSTQzyF",
+    "@$sSa10removeLastxyF":
+    guard symbol == "@$sSa10removeLastxyF" || isArrayType(type) else { return nil }
     return SilEffect(
       trap: "Len($0) = 0", message: "Can't remove last element from an empty collection",
       result: "$0[Len($0)]", writes: [0: "SubSeq($0, 1, Len($0) - 1)"])
-  case "@$sSlsE7isEmptySbvg" where type.hasPrefix("Array<"): return SilEffect(result: "(Len($0) = 0)")
-  case "@$ss4swapyyxz_xztRi_zlF": return SilEffect(writes: [0: "$1", 1: "$0"])
+  case "@$sSmsSKRzrlE10removeLastyySiF", "@$sSKsSmRzrlE10removeLastyySiF":
+    guard isArrayType(type) else { return nil }
+    return SilEffect(
+      trap: "$0 < 0 \\/ $0 > Len($1)",
+      message: "Can't remove more items from a collection than it contains",
+      writes: [1: "SubSeq($1, 1, Len($1) - $0)"])
+  case "@$sSmsSKRzrlE7popLast7ElementSTQzSgyF" where isArrayType(type):
+    return SilEffect(
+      result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0[Len($0)]])",
+      writes: [0: "(IF Len($0) = 0 THEN $0 ELSE SubSeq($0, 1, Len($0) - 1))"])
+  case "@$sSMsE6swapAtyy5IndexQz_ACtF" where isArrayType(type):
+    return SilEffect(
+      trap: "$0 < 0 \\/ $0 >= Len($2) \\/ $1 < 0 \\/ $1 >= Len($2)",
+      message: "Index out of range",
+      writes: [2: "[$2 EXCEPT ![$0 + 1] = $2[$1 + 1], ![$1 + 1] = $2[$0 + 1]]"])
+  case "@$sSTsSL7ElementRpzrlE6sortedSayABGyF":
+    guard let element = arrayElementType(type) else { return nil }
+    if isSignedIntegerType(element) { return SilEffect(result: "SortSeq($0, SilLt)") }
+    if isUnsignedIntegerType(element) { return SilEffect(result: "SortSeq($0, SilUlt)") }
+    return nil
+  case "@$sSlsE6prefixy11SubSequenceQzSiF" where isArrayType(type):
+    return SilEffect(
+      trap: "$0 < 0", message: "Can't take a prefix of negative length from a collection",
+      result: "SubSeq($1, 1, IF $0 < Len($1) THEN $0 ELSE Len($1))")
+  case "@$sSksSx5IndexRpzSnyABG7IndicesRtzSiAA_6StrideRTzrlE7indicesACvg" where isArrayType(type):
+    return SilEffect(result: "[lowerBound |-> 0, upperBound |-> Len($0)]")
+  case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where isArrayType(type):
+    return SilEffect(result: "(\\E silI \\in 1..Len($1) : $1[silI] = $0)")
+  case "@$sSKsE8reverseds18ReversedCollectionVyxGyF" where isArrayType(type):
+    return SilEffect(result: "SilReverse($0)")
+  case "@$ss18ReversedCollectionV12makeIteratorAB0D0Vyx_GyF" where isArrayType(type):
+    return SilEffect(result: "$0")
+  case "@$ss18ReversedCollectionV8IteratorV4next7ElementQzSgyF" where isArrayType(type):
+    return sequenceNextEffect
+  case "@$sSMsSKRzrlE7reverseyyF" where isArrayType(type):
+    return SilEffect(writes: [0: "SilReverse($0)"])
+  case "@$sSasSQRzlE2eeoiySbSayxG_ABtFZ":
+    return SilEffect(result: "($0 = $1)")
+  case "@$sSlsE7isEmptySbvg":
+    if isArrayType(type) { return SilEffect(result: "(Len($0) = 0)") }
+    if type.hasPrefix("Set<") { return SilEffect(result: "($0 = {})") }
+    if isDictionaryType(type) { return SilEffect(result: "(DOMAIN $0 = {})") }
+    return nil
+  case "@$ss4swapyyxz_xztlF", "@$ss4swapyyxz_xztRi_zlF":
+    return SilEffect(writes: [0: "$1", 1: "$0"])
   case "@$ss3eeeoiySbyXlSg_ABtF": return SilEffect(result: "($0 = $1)")
   case "@$ss3neeoiySbyXlSg_ABtF": return SilEffect(result: "($0 # $1)")
+
+  // Dictionary (iteration is intentionally refused because Swift order is undefined)
+  case "@$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC":
+    return SilEffect(
+      trap: "SilHasDupKey($0)", message: "Dictionary literal contains duplicate keys",
+      result: "SilDictFromPairs($0)")
+  case "@$sSDyq_Sgxcig":
+    return SilEffect(
+      result: "(IF $0 \\in DOMAIN $1 THEN [t |-> \"some\", v |-> $1[$0]] ELSE [t |-> \"none\"])")
+  case "@$sSDyq_Sgxcis":
+    return SilEffect(
+      writes: [
+        2: "(IF $0.t = \"none\" THEN SilDictRemove($2, $1) ELSE SilDictSet($2, $1, $0.v))",
+      ])
+  case "@$sSD5countSivg":
+    return SilEffect(result: "Cardinality(DOMAIN $0)")
+  case "@$sSD7isEmptySbvg":
+    return SilEffect(result: "(DOMAIN $0 = {})")
+  case "@$sSD11removeValue6forKeyq_Sgx_tF":
+    return SilEffect(
+      result: "(IF $0 \\in DOMAIN $1 THEN [t |-> \"some\", v |-> $1[$0]] ELSE [t |-> \"none\"])",
+      writes: [1: "SilDictRemove($1, $0)"])
+  case "@$sSD11updateValue_6forKeyq_Sgq_n_xtF":
+    return SilEffect(
+      result: "(IF $1 \\in DOMAIN $2 THEN [t |-> \"some\", v |-> $2[$1]] ELSE [t |-> \"none\"])",
+      writes: [2: "SilDictSet($2, $1, $0)"])
+  case "@$sSDsSQR_rlE2eeoiySbSDyxq_G_ABtFZ":
+    return SilEffect(result: "($0 = $1)")
+
+  // Set (iteration is intentionally refused because Swift order is undefined)
+  case "@$sSh12arrayLiteralShyxGxd_tcfC":
+    return SilEffect(result: "SilToSet($0)")
+  case "@$sSh6insertySb8inserted_x17memberAfterInserttxnF":
+    // Signature is (@in T, @inout Set<T>) -> (Bool, @out T), so $0 is the @out address.
+    return SilEffect(result: "(~($1 \\in $2))", writes: [0: "$1", 2: "($2 \\cup {$1})"])
+  case "@$sSh6removeyxSgxF":
+    return SilEffect(
+      result: "(IF $0 \\in $1 THEN [t |-> \"some\", v |-> $0] ELSE [t |-> \"none\"])",
+      writes: [1: "($1 \\ {$0})"])
+  case "@$sSh8containsySbxF":
+    return SilEffect(result: "($0 \\in $1)")
+  case "@$sSh5countSivg":
+    return SilEffect(result: "Cardinality($0)")
+  case "@$sSh7isEmptySbvg":
+    return SilEffect(result: "($0 = {})")
+  case "@$sSh2eeoiySbShyxG_ABtFZ":
+    return SilEffect(result: "($0 = $1)")
+
+  // stride and enumerated
+  case "@$ss6stride4from2to2bys8StrideToVyxGx_x0E0QztSxRzlF" where type == "Int":
+    return SilEffect(
+      trap: "$2 = 0", message: "Stride size must not be zero",
+      result: "SilStrideTo($0, $1, $2)")
+  case "@$ss8StrideToV12makeIterators0abD0VyxGyF" where type == "Int":
+    return SilEffect(result: "$0")
+  case "@$ss16StrideToIteratorV4nextxSgyF" where type == "Int":
+    return sequenceNextEffect
+  case "@$ss6stride4from7through2bys13StrideThroughVyxGx_x0E0QztSxRzlF" where type == "Int":
+    return SilEffect(
+      trap: "$2 = 0", message: "Stride size must not be zero",
+      result: "SilStrideThrough($0, $1, $2)")
+  case "@$ss13StrideThroughV12makeIterators0abD0VyxGyF" where type == "Int":
+    return SilEffect(result: "$0")
+  case "@$ss21StrideThroughIteratorV4nextxSgyF" where type == "Int":
+    return sequenceNextEffect
+  case "@$sSTsE10enumerateds18EnumeratedSequenceVyxGyF" where isArrayType(type):
+    return SilEffect(result: "SilEnumerate($0)")
+  case "@$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF" where isArrayType(type):
+    return SilEffect(result: "$0")
+  case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF"
+    where isArrayType(type):
+    return sequenceNextEffect
   default: return nil
   }
 }

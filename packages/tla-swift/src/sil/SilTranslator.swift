@@ -653,7 +653,7 @@ final class SilTranslator {
       if symbol == "@$ss27_allocateUninitializedArrayySayxG_BptBwlF" {
         guard let count = Int(try value(arguments[0])) else { throw fail(text) }
         let root = "c\(instruction.results[0])"
-        current[root] = "<<\(Array(repeating: "0", count: count).joined(separator: ", "))>>"
+        current[root] = "<<\(Array(repeating: owner.initialValue(typeArgument(text)), count: count).joined(separator: ", "))>>"
         symbols[instruction.results[0]] = .newArray(root)
         return
       }

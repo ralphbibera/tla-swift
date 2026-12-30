@@ -249,10 +249,10 @@ func parseSil(_ source: String) throws -> SilModule {
     }
     if raw.hasPrefix("sil_"), !raw.hasPrefix("sil_stage") { isInHeader = false }
     guard isInHeader else { continue }
-    if line == "}" {
-      if !scope.isEmpty { scope.removeLast() }
-      continue
-    }
+    // Declarations are indented by scope. Deeper lines are the code of a default argument.
+    let level = raw.prefix { $0 == " " }.count / 2
+    if level < scope.count { scope.removeLast(scope.count - level) }
+    if level > scope.count || line == "}" { continue }
     if line.hasSuffix("{") {
       var name = ""
       for (word, kind) in [

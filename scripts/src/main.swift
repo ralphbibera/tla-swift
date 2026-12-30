@@ -4,6 +4,8 @@ let usage = """
   Usage: scripts <command> [options]
 
   Commands:
+    audit-swift            compare compiled Swift audit cases with a tla command
+                           [--tla CMD] [--cases DIR] [--filter SUBSTR] [--timeout SEC] [--jobs N]
     check-commits          check RANGE, --message FILE, --staged or --pre-push
     check-docs             run the documentation examples
     compare-async          compare random actor programs with an interpreter
@@ -20,6 +22,20 @@ do {
   guard !arguments.isEmpty else { throw ScriptError(usage) }
   let command = arguments.removeFirst()
   switch command {
+  case "audit-swift":
+    let options = try ScriptOptions(
+      arguments, allowed: ["--tla", "--cases", "--filter", "--timeout", "--jobs"])
+    let casesDirectory = options.file("--cases") ?? URL(fileURLWithPath: "scripts/audit-cases")
+    let checkerCommand = try resolveCheckerCommand(options["--tla"])
+    let timeout = Double(try options.integer("--timeout") ?? 15)
+    let jobs = try options.integer("--jobs") ?? 4
+    let isClean = try runSwiftAudit(
+      casesDirectory: casesDirectory,
+      checkerCommand: checkerCommand,
+      filter: options["--filter"],
+      timeout: timeout,
+      jobs: jobs)
+    exit(isClean ? 0 : 1)
   case "check-commits": try CommitRepository().check(arguments)
   case "check-docs": exit(try checkDocs() ? 0 : 1)
   case "compare-async":

@@ -82,4 +82,32 @@ final class ScriptsTests: XCTestCase {
     XCTAssertEqual(finished.output, "in")
     XCTAssertEqual(finished.errorOutput, "bad\n")
   }
+
+  func testAuditVerdictCatchesFalsePassAndMissedTrap() throws {
+    XCTAssertEqual(
+      auditVerdict(native: .violated, checker: .exited(0, detail: "")), .falsePass)
+    XCTAssertEqual(
+      auditVerdict(native: .trap, checker: .exited(0, detail: "")), .missedTrap)
+    XCTAssertEqual(
+      auditVerdict(native: .violated, checker: .exited(12, detail: "")), .ok)
+    XCTAssertEqual(
+      auditVerdict(native: .trap, checker: .exited(75, detail: "")), .ok)
+    XCTAssertEqual(
+      auditVerdict(native: .trap, checker: .exited(255, detail: "")), .ok)
+    XCTAssertEqual(
+      auditVerdict(native: .passed, checker: .exited(0, detail: "")), .ok)
+    XCTAssertEqual(
+      auditVerdict(native: .passed, checker: .exited(12, detail: "")), .check)
+    XCTAssertEqual(
+      auditVerdict(native: .violated, checker: .timedOut), .timeout)
+    XCTAssertTrue(AuditVerdict.falsePass.isFailure)
+    XCTAssertTrue(AuditVerdict.missedTrap.isFailure)
+    XCTAssertFalse(AuditVerdict.ok.isFailure)
+    XCTAssertEqual(
+      try splitCommandLine(".build/debug/tla sil -noGenerateSpecTE"),
+      [".build/debug/tla", "sil", "-noGenerateSpecTE"])
+    XCTAssertEqual(
+      try splitCommandLine(#""/tmp/my tla" --flag 'a b'"#),
+      ["/tmp/my tla", "--flag", "a b"])
+  }
 }
