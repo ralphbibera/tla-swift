@@ -587,6 +587,7 @@ private func checkSwift(
     throw TlaError("tla-swift can't check this: \(error.description)")
   }
   if let directory { try write(model, to: directory) }
+  printer.actionLabels = model.actionLabels
   try printWelcome(printer)
   try printStartupBanner(printer, args)
   return try runSwiftModule(

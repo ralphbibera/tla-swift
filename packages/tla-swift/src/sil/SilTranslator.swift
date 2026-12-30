@@ -167,6 +167,7 @@ final class SilTranslator {
     }
   }
 
+  var scheduler = SilAsync()
   let module: SilModule
   private(set) var usesLocks = false
   private(set) var usesUnmanaged = false
@@ -529,10 +530,14 @@ final class SilTranslator {
       SilError(description: "\(function.name): \(message)")
     }
 
+    var blocks: [SilBlock] = []
+
+    func targets(_ block: SilBlock) -> [String] { function.targets(block, in: blocks) }
+
     func findLiveValues() {
       var uses: [String: Set<Int>] = [:]
       var defined: [String: Set<Int>] = [:]
-      for block in function.blocks {
+      for block in blocks {
         var made = Set(block.parameters.map(\.id))
         var used: Set<Int> = []
         for instruction in block.instructions
@@ -547,9 +552,9 @@ final class SilTranslator {
       var isChanged = true
       while isChanged {
         isChanged = false
-        for block in function.blocks.reversed() {
+        for block in blocks.reversed() {
           var values = uses[block.label] ?? []
-          for target in function.targets(block) {
+          for target in targets(block) {
             values.formUnion((live[target] ?? []).subtracting(defined[block.label] ?? []))
           }
           if values != live[block.label] {
@@ -595,13 +600,14 @@ final class SilTranslator {
     }
 
     func run() throws {
-      guard let entry = function.blocks.first else { throw fail("has no body") }
+      blocks = try function.splitSuspensions()
+      guard let entry = blocks.first else { throw fail("has no body") }
       var count = -1
       while count != finishing.count {
         count = finishing.count
-        for block in function.blocks {
+        for block in blocks {
           if ["return", "throw", "throw_addr"].contains(block.instructions.last?.name ?? "")
-            || function.targets(block).contains(where: finishing.contains)
+            || targets(block).contains(where: finishing.contains)
           {
             finishing.insert(block.label)
           }
@@ -660,8 +666,8 @@ final class SilTranslator {
       var order: [SilBlock] = []
       func visit(_ block: SilBlock) {
         guard seen.insert(block.label).inserted else { return }
-        for target in function.targets(block) {
-          if let next = function.blocks.first(where: { $0.label == target }) { visit(next) }
+        for target in targets(block) {
+          if let next = blocks.first(where: { $0.label == target }) { visit(next) }
         }
         order.append(block)
       }
@@ -698,8 +704,7 @@ final class SilTranslator {
       var count = 0
       while count != before.count {
         count = before.count
-        for other in function.blocks where function.targets(other).contains(where: before.contains)
-        {
+        for other in function.blocks where targets(other).contains(where: before.contains) {
           before.insert(other.label)
         }
       }
@@ -818,6 +823,18 @@ final class SilTranslator {
           try translate(instruction)
         }
       }
+    }
+
+    func suspend(_ instruction: SilInstruction, callee: String? = nil) throws {
+      guard let label = silBetween(instruction.text + ",", "resume ", ","),
+        let block = blocks.first(where: { $0.label == label })
+      else { throw fail(instruction.text) }
+      let names = inputs(label)
+      let live = names.filter { $0 != "g" && $0 != "h" }.map { current[$0] ?? $0 }
+      let frame = owner.scheduler.frame(
+        "\(prefix)_\(label)", live: live, parameters: names, takesReply: !block.parameters.isEmpty)
+      let stack = [callee, frame].compactMap { $0 }.joined(separator: ", ")
+      output += result("await", "<<\(stack)>>")
     }
 
     /// Returns the lent value together with all that the function needs to go on.
@@ -1243,7 +1260,8 @@ final class SilTranslator {
         output +=
           "IF \(isObject(value, of: target)) THEN \(go(parts[1])) ELSE \(go(parts[2]))"
       case "switch_enum", "switch_enum_addr": try translateSwitch(instruction)
-      case "apply", "try_apply": try translateCall(instruction)
+      case "apply", "try_apply", "await": try translateCall(instruction)
+      case "hop": try suspend(instruction)
       default:
         throw fail("the SIL instruction \(instruction.name) is not translated yet")
       }
@@ -1338,6 +1356,29 @@ final class SilTranslator {
       if base == "@NSLock.operation" {
         owner.usesLocks = true
         bind(instruction, "0")
+        return
+      }
+      if instruction.name == "await" {
+        if base == "@$sScTss5NeverORszABRs_rlE5yieldyyYaFZ" {
+          try suspend(instruction)
+          return
+        }
+        guard let target = owner.module.functions[symbol], let entry = target.blocks.first else {
+          throw fail(
+            "awaiting \(owner.module.externalNames[symbol] ?? symbol) is not translated yet")
+        }
+        guard target.isAsync, entry.parameters.count == arguments.count,
+          !entry.parameters.contains(where: { $0.type.hasPrefix("*") }),
+          !target.type.contains("@error"), !target.type.contains("@inout")
+        else { throw fail("awaiting \(target.name) with these parameters is not translated yet") }
+        let values = try arguments.map(value)
+        let name = owner.operatorName(symbol)
+        try owner.scheduler.recordCall(from: prefix, to: name)
+        var parameters = entry.parameters.map { "v\($0.id)" }
+        if owner.usesGlobals(symbol) { parameters.append("g") }
+        if owner.usesHeap(symbol) { parameters.append("h") }
+        let frame = owner.scheduler.frame(name, live: values, parameters: parameters)
+        try suspend(instruction, callee: frame)
         return
       }
       if base == "@swift_getAtKeyPath", arguments.count == 3,
@@ -2387,23 +2428,23 @@ extension SilFunction {
       }
   }
 
-  fileprivate func targets(_ block: SilBlock) -> [String] {
+  fileprivate func targets(_ block: SilBlock, in blocks: [SilBlock]) -> [String] {
     if registersMemoryPressure(block) { return [] }
     guard let last = block.instructions.last,
       [
         "br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield",
-        "checked_cast_br", "checked_cast_addr_br",
+        "checked_cast_br", "checked_cast_addr_br", "await", "hop",
       ]
       .contains(last.name)
     else { return [] }
-    if last.name == "yield" {
+    if ["yield", "await", "hop"].contains(last.name) {
       return silBetween(last.text + ",", "resume ", ",").map { [$0] } ?? []
     }
     var found: [String] = []
-    let blocks = Set(blocks.map(\.label))
+    let labels = Set(blocks.map(\.label))
     for word in last.text.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(
       String.init)
-    where blocks.contains(word) && !found.contains(word) { found.append(word) }
+    where labels.contains(word) && !found.contains(word) { found.append(word) }
     return found
   }
 
@@ -2412,7 +2453,7 @@ extension SilFunction {
     while !remaining.isEmpty {
       let start = remaining.count
       for block in blocks.reversed() where remaining.contains(block.label) {
-        if remaining.isDisjoint(with: targets(block)) { remaining.remove(block.label) }
+        if remaining.isDisjoint(with: targets(block, in: blocks)) { remaining.remove(block.label) }
       }
       guard remaining.count < start else {
         throw SilError(description: "loops in \(name) are not translated yet")

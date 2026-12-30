@@ -59,10 +59,11 @@ enum TraceMode {
 private func printTraceState(
   _ printer: MessagePrinter, _ level: Int, _ step: TraceStep, _ text: String
 ) throws {
+  let label = step.action.flatMap { printer.actionLabels[$0] } ?? step.label ?? step.action
   try printer.print(
     MessageCode.statePrint2,
     .state,
-    "\(level): <\(step.label ?? step.action ?? "Initial predicate")>\n\(text)"
+    "\(level): <\(label ?? "Initial predicate")>\n\(text)"
   )
 }
 

@@ -13,6 +13,7 @@ struct SilModel {
   let module: String
   let config: String
   let notes: [String]
+  var actionLabels: [String: String] = [:]
 }
 
 /// The compiler leaves out an init that it makes itself and that nothing calls.
@@ -919,8 +920,9 @@ func makeSilModel(
       return nil
     } catch let error as SilError { return error.description } catch { return "\(error)" }
   }
-  candidateActions.removeAll { action in
+  try candidateActions.removeAll { action in
     guard let reason = untranslated(action.function) else { return false }
+    if action.function.isAsync { throw SilError(description: reason) }
     leftOut.append(
       reason.hasPrefix(action.function.name) ? reason : "\(action.function.name) uses \(reason)")
     return true
@@ -1038,10 +1040,14 @@ func makeSilModel(
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
 
+  let isScheduled = translator.scheduler.hasSuspensions
+  if isScheduled, stateType != nil {
+    throw SilError(description: "await with a value type as state is not translated yet")
+  }
   let pools = values.pools.sorted { $0.value < $1.value }
   let variables =
     (stateType == nil ? [] : ["state"]) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
-    + pools.map(\.value)
+    + pools.map(\.value) + (isScheduled ? ["SilStarted", "SilTasks"] : [])
   func call(
     _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
   ) throws -> String {
@@ -1142,9 +1148,12 @@ func makeSilModel(
     let prefix = bindings.isEmpty ? "" : "\\E " + bindings.joined(separator: ", ") + " : "
     initial.append(prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
   }
+  var schedule = SilSchedule()
+  if isScheduled { body.append(translator.scheduler.definitions) }
   body.append(
     "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
-      + pools.map { " /\\ \($0.value) = {}" }.joined())
+      + pools.map { " /\\ \($0.value) = {}" }.joined()
+      + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : ""))
 
   var fairness: [String] = []
   let tuple = "<<\(variables.joined(separator: ", "))>>"
@@ -1160,34 +1169,55 @@ func makeSilModel(
       copy += 1
       name = "\(shortName(function))_\(copy)"
     }
-    let head = names.isEmpty ? name : "\(name)(\(names.joined(separator: ", ")))"
-    var updates = ["done.k \\in {\"ret\", \"throw\"}"]
+    let arguments = names.isEmpty ? "" : "(\(names.joined(separator: ", ")))"
+    let head = name + arguments
+    var updates = [
+      isScheduled ? #"done.k \in {"ret", "throw", "await"}"# : #"done.k \in {"ret", "throw"}"#
+    ]
     if stateType != nil, let last = function.blocks.first?.parameters.last {
       updates.append(isClass ? "state' = state" : "state' = done.c\(last.id)")
     }
-    if hasGlobals {
-      updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G")
+    if isScheduled {
+      if hasGlobals { updates.append(#"G' = IF "g" \in DOMAIN done THEN done.g ELSE G"#) }
+      if hasHeap { updates.append(#"H' = IF "h" \in DOMAIN done THEN done.h ELSE H"#) }
+    } else {
+      if hasGlobals {
+        updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G")
+      }
+      if hasHeap { updates.append(translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H") }
     }
-    if hasHeap { updates.append(translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H") }
     for (type, pool) in pools {
       updates.append(
         returnedType(function) == type
           ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {\(returnedValue(function, "done"))} ELSE \(pool)"
           : "\(pool)' = \(pool)")
     }
-    body.append(
-      "\(head) ==\n  LET done == \(try call(function, names + (stateType == nil ? [] : ["state"]))) IN\n  /\\ "
-        + updates.joined(separator: "\n  /\\ "))
-    let prefix = quantify(names, sets)
-    steps.append(prefix + head)
-    if let kind = tags.fairness[shortName(function)], hasLiveness {
-      guard sets.allSatisfy({ $0.needs.isEmpty }), !prefix.contains("silAt") else {
-        throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
+    let invocation = try call(function, names + (stateType == nil ? [] : ["state"]))
+    if isScheduled {
+      guard pools.isEmpty else {
+        throw SilError(
+          description: "sampling results from asynchronous calls is not translated yet")
       }
-      fairness.append(
-        "(" + prefix.replacingOccurrences(of: "\\E ", with: "\\A ") + "\(kind)_SilVars(\(head)))")
+      schedule.add(
+        name, arguments: arguments, quantify: quantify(names, sets), call: invocation,
+        calls: calls, updates: updates, canSuspend: function.isAsync)
+    } else {
+      body.append(
+        "\(head) ==\n  LET done == \(invocation) IN\n  /\\ "
+          + updates.joined(separator: "\n  /\\ "))
+      let prefix = quantify(names, sets)
+      steps.append(prefix + head)
+      if let kind = tags.fairness[shortName(function)], hasLiveness {
+        guard sets.allSatisfy({ $0.needs.isEmpty }), !prefix.contains("silAt") else {
+          throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
+        }
+        fairness.append(
+          "(" + prefix.replacingOccurrences(of: "\\E ", with: "\\A ") + "\(kind)_SilVars(\(head)))")
+      }
     }
   }
+  body += schedule.definitions
+  steps += schedule.steps
   if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }
   body.append("Next ==\n  \\/ " + steps.joined(separator: "\n  \\/ "))
   var config = "INIT Init\nNEXT Next\n"
@@ -1242,16 +1272,21 @@ func makeSilModel(
     config +=
       "\(property.isTemporal ? "PROPERTY" : property == .constraint ? "CONSTRAINT" : "INVARIANT") \(name)\n"
   }
+  if hasLiveness && isScheduled {
+    throw SilError(description: "rules about the future with async calls are not translated yet")
+  }
   let isBounded = stateType != nil && !hasLiveness
-  if !hasLiveness { body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)") }
-  if !isBounded {
+  if !hasLiveness && !isScheduled { body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)") }
+  if !isBounded && !isScheduled {
     let message =
       hasLiveness
       ? "liveness requires a finite state graph, search exceeded 10000 distinct states"
       : silSearchLimit
     body.append("SilWithinStates == Assert(TLCGet(\"distinct\") <= 10000, \"\(message)\")")
   }
-  config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
+  if !isScheduled {
+    config += isBounded ? "CONSTRAINT SilWithinCalls\n" : "CONSTRAINT SilWithinStates\n"
+  }
 
   try translator.translateReachable()
   let strings = translator.literals.union(["\"\"", "\"a\""]).filter { $0.count <= 40 }.sorted()
@@ -1324,8 +1359,9 @@ func makeSilModel(
       "NOT COVERED by this result: other code that changes \(fields.joined(separator: ", "))")
   }
   notes.append(
-    isBounded
+    isBounded || isScheduled
       ? "search: every order of up to \(calls) calls"
       : "search: all reachable states, without a call bound")
-  return SilModel(module: text, config: config, notes: notes)
+  if isScheduled { notes.append("up to 2 calls in flight, interleaved at each await") }
+  return SilModel(module: text, config: config, notes: notes, actionLabels: schedule.labels)
 }

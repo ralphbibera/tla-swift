@@ -34,6 +34,7 @@ final class MessagePrinter {
   let printOutput: (String) -> Void
   private let options: MessagePrinterOptions
   private var warnings: Set<String> = []
+  var actionLabels: [String: String] = [:]
 
   init(_ options: MessagePrinterOptions) {
     self.options = options
