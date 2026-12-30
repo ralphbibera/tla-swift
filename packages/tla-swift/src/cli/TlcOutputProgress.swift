@@ -286,6 +286,14 @@ func printCheckProgress(
     try printProgress(printer, statistics)
   case .endlessCounter:
     return
+  case .sequentialFallback(let string):
+    writeStderr(
+      "Warning: the search ordered the string \(quoteJsonString(string)) against another string it created, so tla-swift checks the model again with one worker. Workers don't agree on the order of strings the search creates.\n"
+    )
+  case .oneWorker:
+    writeStderr(
+      "Warning: tla-swift checks this model with one worker, as its workers can't share this search.\n"
+    )
   case .warning(let warning):
     try printer.print(warning.code, .warning, warning.text)
   case .violation(let violationProgress):

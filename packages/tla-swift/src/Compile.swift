@@ -93,7 +93,7 @@ func getCompiledProgram(_ spec: ProveOptions, preparedModules: AnyObject? = nil)
   return accepted.source == spec.source ? accepted.program : nil
 }
 
-private func quoteJsonString(_ text: String) -> String {
+func quoteJsonString(_ text: String) -> String {
   var result = "\""
   for unit in text.utf16 {
     switch unit {

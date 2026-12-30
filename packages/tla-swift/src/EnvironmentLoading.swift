@@ -169,7 +169,11 @@ extension EnvironmentBuilder {
       for (index, check) in levelChecks.items.enumerated() {
         all += try check.check(index != levelChecks.items.count - 1)
       }
-      for error in all where !semanticErrors.contains(where: { isSameSanyError($0, error) }) {
+      var unique: [SanyError] = []
+      for error in all where !unique.contains(where: { isSameSanyError($0, error) }) {
+        unique.append(error)
+      }
+      for error in unique {
         semanticErrors.append(SanyError(location: error.location, message: error.message))
       }
     }

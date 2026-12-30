@@ -97,4 +97,34 @@ final class LevelTests: XCTestCase {
       _ = try load(name, source)
     }
   }
+
+  func testDuplicateCoparameterLevelErrorIsPreserved() throws {
+    let source = """
+      ---- MODULE M ----
+      VARIABLE x
+      Pr(p) == p'
+      Prime(F(_), a) == F(a)'
+      D == Prime(Pr, []x)
+      Init == x = 0
+      Next == x' = x
+      ====
+      """
+    let options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next"))
+    XCTAssertThrowsError(try checkSequentially(options, 0, Clock { 0 })) { error in
+      guard let syntax = error as? TlaSyntaxError else {
+        return XCTFail("Expected TlaSyntaxError, got \(error)")
+      }
+      let expected = [
+        "line 5, col 6 to line 5, col 19 of module M\n\nLevel error in applying operator Prime:\nThe level of argument 1 exceeds the maximum level allowed by the operator.",
+        "line 5, col 6 to line 5, col 19 of module M\n\nLevel error in applying operator Prime:\nThe level of argument 2 exceeds the maximum level allowed by the operator.",
+        "line 5, col 6 to line 5, col 19 of module M\n\nLevel error in applying operator Prime:\nThe level of argument 2 exceeds the maximum level allowed by the operator.",
+      ].joined(separator: "\n\n")
+      do {
+        let message = try syntax.message
+        XCTAssertEqual(message, expected)
+      } catch {
+        XCTFail("Failed to read error message: \(error)")
+      }
+    }
+  }
 }

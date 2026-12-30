@@ -448,4 +448,27 @@ final class RegressionClusterTests: XCTestCase {
     XCTAssertEqual(result.status, .success)
     XCTAssertEqual(result.distinctStates, 65536)
   }
+
+  func testWorkersWithCoverageEmitsOneWorkerProgress() throws {
+    let source = """
+      ---- MODULE CoverageWorkers ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x < 2 /\\ x' = x + 1
+      ====
+      """
+    var sawOneWorker = false
+    var options = CheckOptions(
+      source: .text(source), config: .text("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE"))
+    options.workers = 4
+    options.coverage = 1
+    options.onPrint = { _ in }
+    options.onProgress = { progress in
+      if case .oneWorker = progress { sawOneWorker = true }
+    }
+    let result = try parallelCheckWithClock(options, clock)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertTrue(sawOneWorker)
+  }
 }

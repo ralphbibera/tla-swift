@@ -249,6 +249,9 @@ func parallelCheckWithClock(_ options: CheckOptions, _ clock: Clock) throws -> C
     || !config.possible.isEmpty
     || !(options.moduleOperators?.isEmpty ?? true)
   if isSequential {
+    if workerCount >= 2 {
+      try options.onProgress?(.oneWorker)
+    }
     return try checkSequentially(options, startedAt, clock)
   }
   return try checkWithWorkers(config, options, startedAt, clock)
@@ -269,6 +272,8 @@ private func getProgressKey(_ progress: CheckProgress) -> String {
   case .livenessFinished: return "liveness-finished"
   case .livenessSkipped: return "liveness-skipped"
   case .endlessCounter(let counter): return "endless-counter \(counter.name)"
+  case .sequentialFallback(let string): return "sequential-fallback \(string)"
+  case .oneWorker: return "one-worker"
   case .warning(let warning): return "warning \(warning.text)"
   case .violation: return "violation"
   case .failure: return "failure"
@@ -316,8 +321,11 @@ private func checkWithWorkers(
     return copy
   }
   let attemptOptions = applyAttempt(to: options)
-  let fallBack: (String?) throws -> CheckResult = { _ in
-    try checkSequentially(applyAttempt(to: options), startedAt, clock)
+  let fallBack: (String?) throws -> CheckResult = { createdString in
+    if let createdString {
+      try options.onProgress?(.sequentialFallback(string: createdString))
+    }
+    return try checkSequentially(applyAttempt(to: options), startedAt, clock)
   }
   let workerCount = options.workers ?? 1
   let printFn = attemptOptions.onPrint ?? logStdout
@@ -352,6 +360,7 @@ private func checkWithWorkers(
     return try fallBack(nil)
   }
   if try !search.properties.liveness.isEmpty || description.isNextOverlapping || search.isImpure() {
+    try report?(.oneWorker)
     return try fallBack(nil)
   }
 

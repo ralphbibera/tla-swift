@@ -64,6 +64,8 @@ enum CheckProgress {
   case livenessFinished
   case livenessSkipped(statistics: SearchStatistics)
   case endlessCounter(EndlessCounter)
+  case sequentialFallback(string: String)
+  case oneWorker
   case warning(EvaluationWarning)
   case violation(ViolationProgress)
   case failure(failure: EvaluationFailure)
