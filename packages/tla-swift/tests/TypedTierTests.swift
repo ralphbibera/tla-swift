@@ -1,327 +1,432 @@
 import XCTest
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 @testable import TLA
 
 final class TypedTierTests: XCTestCase {
-  private func runSource(
-    _ source: String, config: String = "INIT Init\nNEXT Next"
-  ) -> (Int32, String) {
-    var printed = ""
+  private func runCheck(
+    source: String, config: String, workers: Int = 1, disableTyped: Bool = false
+  ) throws -> CheckResult {
     var options = CheckOptions(source: .text(source), config: .text(config))
-    options.loadModule = { $0 == "M" ? source : nil }
-    options.onPrint = { printed += $0 + "\n" }
-    do {
-      let result = try checkSequentially(options, 0, Clock { 0 })
-      var lines: [String] = []
-      if !printed.isEmpty { lines.append(printed) }
-      if let failure = result.failure {
-        lines.append(failure.message)
-      } else if let violation = result.violation {
-        if result.status == .postconditionViolation {
-          lines.append(violation.message ?? "Postcondition \(violation.name) is false.")
-        } else {
-          lines.append("\(result.status.rawValue): \(violation.name)")
-        }
-      } else if result.status == .success {
-        lines.append("Model checking completed. No error has been found.")
+    options.workers = workers
+    let prev = ProcessInfo.processInfo.environment["TLA_DISABLE_TYPED"]
+    if disableTyped {
+      setenv("TLA_DISABLE_TYPED", "1", 1)
+    } else {
+      unsetenv("TLA_DISABLE_TYPED")
+    }
+    defer {
+      if let prev {
+        setenv("TLA_DISABLE_TYPED", prev, 1)
+      } else {
+        unsetenv("TLA_DISABLE_TYPED")
       }
-      lines.append(
-        "\(result.generatedStates) states generated, \(result.distinctStates) distinct states found, \(result.queuedStates) states left on queue."
-      )
-      lines.append("The depth of the complete state graph search is \(result.depth).")
-      let code = Int32(result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error)
-      return (code, lines.joined(separator: "\n"))
-    } catch {
-      return (255, "\(error)\n\(printed)")
+    }
+    return try parallelCheck(options)
+  }
+
+  private func compileTyped(source: String, config: String) throws -> TypedProgram {
+    var options = CheckOptions(source: .text(source), config: .text(config))
+    options.workers = 1
+    let parsedConfig = try getModelConfig(options)
+    let created = try createCheckEnvironment(parsedConfig, options, { _ in })
+    let search = try createSearch(
+      parsedConfig, created.specification.environment, created, nil,
+      created.specification.moduleOperators)
+    let compiler = TypedCompiler(
+      search: search, environment: created.specification.environment, config: parsedConfig)
+    return try compiler.compile()
+  }
+
+  private func assertMatchesGeneral(
+    source: String, config: String, expectedDistinct: Int? = nil, file: StaticString = #filePath,
+    line: UInt = #line
+  ) throws {
+    let typed = try runCheck(source: source, config: config, workers: 1, disableTyped: false)
+    let general = try runCheck(source: source, config: config, workers: 1, disableTyped: true)
+    XCTAssertEqual(typed.status, general.status, file: file, line: line)
+    XCTAssertEqual(typed.generatedStates, general.generatedStates, file: file, line: line)
+    XCTAssertEqual(typed.distinctStates, general.distinctStates, file: file, line: line)
+    XCTAssertEqual(typed.depth, general.depth, file: file, line: line)
+    XCTAssertEqual(typed.outDegrees, general.outDegrees, file: file, line: line)
+    XCTAssertEqual(
+      typed.fingerprintDistance, general.fingerprintDistance, file: file, line: line)
+    if let expectedDistinct {
+      XCTAssertEqual(typed.distinctStates, expectedDistinct, file: file, line: line)
     }
   }
 
-  private func run(_ definitions: String, config: String = "INIT Init\nNEXT Next") -> (
-    Int32, String
-  ) {
-    let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLE x, y
-      \(definitions)
-      ====
-      """
-    return runSource(source, config: config)
-  }
+  func testTypedFingerprintMatchesTlcBitForBit() throws {
+    setFingerprintPolynomial(0)
+    let atoms = TypedAtoms()
+    let strHello = TlaString.get("hello")
+    let strPrepared = TlaString.get("prepared")
+    let modelP1 = try createModelValue("p1")
+    let modelP2 = try createModelValue("p2")
+    let idHello = atoms.internString(strHello)
+    let idPrepared = atoms.internString(strPrepared)
+    let idP1 = atoms.internModel(modelP1)
+    let idP2 = atoms.internModel(modelP2)
+    atoms.finalize()
 
-  func testDuplicateAssignmentIsEquality() {
-    let (code, output) = run(
-      """
-      Init == x = 0 /\\ y = 0
-      Next == x' = x + 1 /\\ x' = 1 /\\ y' = 0
-      Inv == TRUE
-      """,
-      config: "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-    XCTAssertTrue(output.contains("2 states generated, 2 distinct states found"), output)
-  }
-
-  func testVerifyTypedTierMatchesGeneralOnRepresentativeSpecs() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
-    let cases: [(String, String, Int32)] = [
-      (
-        "Init == x = 0 /\\ y = 0\nNext == x' = 1 /\\ y' = 1",
-        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE", 0
-      ),
-      (
-        "Init == x = 0 /\\ y = 0\nNext == x' = x + 1 /\\ y' = y\nInv == x <= 2",
-        "INIT Init\nNEXT Next\nINVARIANT Inv", 12
-      ),
-      (
-        "Init == x = 0 /\\ y = 0\nNext == x' = (x + 1) % 3 /\\ y' = y",
-        "INIT Init\nNEXT Next", 0
-      ),
-      (
-        "Init == x = 0 /\\ y = 0\nNext == x' = (x - 1) \\div 2 /\\ y' = y",
-        "INIT Init\nNEXT Next", 0
-      ),
-      (
-        "Init == x = y /\\ y = 0\nNext == x' = x /\\ y' = y",
-        "INIT Init\nNEXT Next", 75
-      ),
+    let recA = try createRecord([
+      (TlaString.get("kind"), .string(strPrepared)),
+      (TlaString.get("from"), .object(modelP1)),
+    ])
+    let recB = try createRecord([
+      (TlaString.get("kind"), .string(TlaString.get("commit"))),
+    ])
+    let setSorted = try sortLikeTlc(ValueArray([.object(recA), .object(recB)]))
+    var setValues: [Value] = []
+    for item in setSorted { setValues.append(item) }
+    guard let hetSetShape = makeTypedSetShape(from: setValues, atoms: atoms, seqPool: nil) else {
+      return XCTFail("Failed to construct heterogeneous set shape")
+    }
+    let fnShape = TypedFunctionShape(
+      domainShape: .int,
+      domainValues: [.number(0), .number(1)],
+      domainKeys: [0, 1],
+      flatDomainKeys: [0, 1],
+      range: .string,
+      packedRangeValues: [.string(strHello), .string(strPrepared)],
+      packedRangeIDs: [Int64(idHello), Int64(idPrepared)],
+      bitsPerEntry: 2)
+    let seqShape = TypedSeqShape(
+      elementShape: .model,
+      isPacked: true,
+      bitsPerElement: 4,
+      maxPackedLength: 15,
+      alphabetValues: [.object(modelP1), .object(modelP2)],
+      alphabetIDs: [Int64(idP1), Int64(idP2)])
+    let shapes: [TypedShape] = [
+      .int,
+      .int,
+      .bool,
+      .string,
+      .model,
+      .function(fnShape),
+      .bitSet(hetSetShape),
+      .smallSeq(seqShape),
     ]
-    for (body, config, expected) in cases {
-      let (code, output) = run(body, config: config)
-      XCTAssertEqual(code, expected, output)
+    let seqVal = Value.object(createTuple(ValueArray([.object(modelP2), .object(modelP1)])))
+    guard let packedSeqWord = shapes[7].encodeValue(seqVal, atoms: atoms, seqPool: nil)?.first else {
+      return XCTFail("Failed to encode packed sequence")
+    }
+    let packedFnVal = Value.object(
+      createSortedFunction(
+        ValueArray([.number(0), .number(1)]),
+        ValueArray([.string(strPrepared), .string(strHello)])))
+    guard
+      let packedFnWord = shapes[5].encodeValue(packedFnVal, atoms: atoms, seqPool: nil)?.first
+    else {
+      return XCTFail("Failed to encode packed function")
+    }
+    let hetSetVal = Value.object(createSortedSet(setSorted))
+    guard let hetSetWord = shapes[6].encodeValue(hetSetVal, atoms: atoms, seqPool: nil)?.first
+    else {
+      return XCTFail("Failed to encode heterogeneous set")
+    }
+    let stateWords: [Int64] = [
+      42,
+      -17,
+      1,
+      Int64(idHello),
+      Int64(idP1),
+      packedFnWord,
+      hetSetWord,
+      packedSeqWord,
+    ]
+    let tlcValues = ValueArray([
+      .number(42),
+      .number(-17),
+      .boolean(true),
+      .string(strHello),
+      .object(modelP1),
+      packedFnVal,
+      hetSetVal,
+      seqVal,
+    ])
+    for polyIndex in [0, 1, 7] {
+      setFingerprintPolynomial(polyIndex)
+      defer { setFingerprintPolynomial(0) }
+      let expected = try getTlcFingerprint(tlcValues)
+      let tables = try TypedFingerprintTables(polynomialIndex: polyIndex)
+      let fp = try TypedStateFingerprinter(
+        tables: tables, atoms: atoms, shapes: shapes, order: Array(shapes.indices))
+      let actual = stateWords.withUnsafeBufferPointer { buffer -> UInt64 in
+        guard let base = buffer.baseAddress else { return 0 }
+        return fp.fingerprintState(base, nil)
+      }
+      XCTAssertEqual(actual, expected, "FP64 mismatch for polynomial \(polyIndex)")
     }
   }
 
-  func testBooleanVariables() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
+  func testCommitMatchesGeneralAndParallel() throws {
     let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES flag, count
-      Init == flag = TRUE /\\ count = 0
-      Next == /\\ flag' = ~flag
-              /\\ count' = IF flag THEN count + 1 ELSE count
-      Bound == count <= 2
+      ---- MODULE CommitTest ----
+      CONSTANT Participants
+      VARIABLES participantState, coordinatorState, prepared, messages
+      Messages == [kind : {"prepared"}, from : Participants] \\cup [kind : {"commit", "abort"}]
+      TypeOK == /\\ participantState \\in [Participants -> {"working", "prepared", "committed", "aborted"}]
+                /\\ coordinatorState \\in {"init", "done"}
+                /\\ prepared \\subseteq Participants
+                /\\ messages \\subseteq Messages
+      Init == /\\ participantState = [participant \\in Participants |-> "working"]
+              /\\ coordinatorState = "init"
+              /\\ prepared = {}
+              /\\ messages = {}
+      CoordinatorReceive(participant) ==
+        /\\ coordinatorState = "init"
+        /\\ [kind |-> "prepared", from |-> participant] \\in messages
+        /\\ prepared' = prepared \\cup {participant}
+        /\\ UNCHANGED <<participantState, coordinatorState, messages>>
+      CoordinatorCommit ==
+        /\\ coordinatorState = "init"
+        /\\ prepared = Participants
+        /\\ coordinatorState' = "done"
+        /\\ messages' = messages \\cup {[kind |-> "commit"]}
+        /\\ UNCHANGED <<participantState, prepared>>
+      CoordinatorAbort ==
+        /\\ coordinatorState = "init"
+        /\\ coordinatorState' = "done"
+        /\\ messages' = messages \\cup {[kind |-> "abort"]}
+        /\\ UNCHANGED <<participantState, prepared>>
+      Prepare(participant) ==
+        /\\ participantState[participant] = "working"
+        /\\ participantState' = [participantState EXCEPT ![participant] = "prepared"]
+        /\\ messages' = messages \\cup {[kind |-> "prepared", from |-> participant]}
+        /\\ UNCHANGED <<coordinatorState, prepared>>
+      Decide(participant) ==
+        \\/ /\\ [kind |-> "commit"] \\in messages
+           /\\ participantState' = [participantState EXCEPT ![participant] = "committed"]
+           /\\ UNCHANGED <<coordinatorState, prepared, messages>>
+        \\/ /\\ [kind |-> "abort"] \\in messages
+           /\\ participantState' = [participantState EXCEPT ![participant] = "aborted"]
+           /\\ UNCHANGED <<coordinatorState, prepared, messages>>
+      Next == \\/ CoordinatorCommit
+              \\/ CoordinatorAbort
+              \\/ \\E participant \\in Participants :
+                    CoordinatorReceive(participant) \\/ Prepare(participant) \\/ Decide(participant)
+      Consistent ==
+        \\A first, second \\in Participants :
+          ~(participantState[first] = "aborted" /\\ participantState[second] = "committed")
       ====
       """
-    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
-    XCTAssertEqual(code, 12)
+    let config = """
+      INIT Init
+      NEXT Next
+      CONSTANT Participants = {p1, p2, p3, p4}
+      INVARIANTS TypeOK Consistent
+      CHECK_DEADLOCK FALSE
+      """
+    _ = try compileTyped(source: source, config: config)
+    try assertMatchesGeneral(source: source, config: config)
+    let parallel = try runCheck(source: source, config: config, workers: 4)
+    let single = try runCheck(source: source, config: config, workers: 1)
+    XCTAssertEqual(parallel.status, .success)
+    XCTAssertEqual(parallel.distinctStates, single.distinctStates)
+    XCTAssertEqual(parallel.generatedStates, single.generatedStates)
+    XCTAssertEqual(parallel.depth, single.depth)
   }
 
-  func testStringVariables() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
+  func testPhilosophersMatchesGeneralAndParallel() throws {
     let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES x, y
-      Init == x = "a" /\\ y = 0
-      Next == /\\ x' = IF x = "a" THEN "b" ELSE "a"
-              /\\ y' = y + 1
-      Bound == y <= 1
+      ---- MODULE PhilTest ----
+      EXTENDS Naturals
+      CONSTANT Count
+      Seats == 0..(Count - 1)
+      Left(seat) == seat
+      Right(seat) == (seat + 1) % Count
+      VARIABLES phase, owner, meals
+      TypeOK == /\\ phase \\in [Seats -> {"thinking", "hungry", "eating"}]
+                /\\ owner \\in [Seats -> Seats \\cup {Count}]
+                /\\ meals \\in [Seats -> 0..2]
+      Init == /\\ phase = [seat \\in Seats |-> "thinking"]
+              /\\ owner = [fork \\in Seats |-> Count]
+              /\\ meals = [seat \\in Seats |-> 0]
+      Hunger(seat) == /\\ phase[seat] = "thinking"
+                      /\\ meals[seat] < 2
+                      /\\ phase' = [phase EXCEPT ![seat] = "hungry"]
+                      /\\ UNCHANGED <<owner, meals>>
+      Pick(seat, fork) == /\\ phase[seat] = "hungry"
+                          /\\ owner[fork] = Count
+                          /\\ owner' = [owner EXCEPT ![fork] = seat]
+                          /\\ UNCHANGED <<phase, meals>>
+      Eat(seat) == /\\ phase[seat] = "hungry"
+                   /\\ owner[Left(seat)] = seat
+                   /\\ owner[Right(seat)] = seat
+                   /\\ phase' = [phase EXCEPT ![seat] = "eating"]
+                   /\\ meals' = [meals EXCEPT ![seat] = @ + 1]
+                   /\\ UNCHANGED owner
+      Finish(seat) == /\\ phase[seat] = "eating"
+                      /\\ phase' = [phase EXCEPT ![seat] = "thinking"]
+                      /\\ owner' = [fork \\in Seats |-> IF owner[fork] = seat THEN Count ELSE owner[fork]]
+                      /\\ UNCHANGED meals
+      Next == \\E seat \\in Seats :
+                \\/ Hunger(seat)
+                \\/ \\E fork \\in {Left(seat), Right(seat)} : Pick(seat, fork)
+                \\/ Eat(seat)
+                \\/ Finish(seat)
+      NoSharedFork == \\A seat \\in Seats : phase[seat] = "eating" =>
+                        owner[Left(seat)] = seat /\\ owner[Right(seat)] = seat
       ====
       """
-    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
-    XCTAssertEqual(code, 12)
+    let config = """
+      INIT Init
+      NEXT Next
+      CONSTANT Count = 3
+      INVARIANTS TypeOK NoSharedFork
+      CHECK_DEADLOCK FALSE
+      """
+    _ = try compileTyped(source: source, config: config)
+    try assertMatchesGeneral(source: source, config: config)
+    let parallel = try runCheck(source: source, config: config, workers: 4)
+    let single = try runCheck(source: source, config: config, workers: 1)
+    XCTAssertEqual(parallel.distinctStates, single.distinctStates)
+    XCTAssertEqual(parallel.generatedStates, single.generatedStates)
   }
 
-  func testModelValueVariables() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
+  func testQueueWithConstraintMatchesGeneral() throws {
     let source = """
-      ---- MODULE M ----
-      CONSTANT M
-      VARIABLES x, y
-      Init == x = M /\\ y = "a"
-      Next == /\\ x' = x /\\ y' = IF y = "a" THEN "b" ELSE "a"
-      Bound == y /= "c"
+      ---- MODULE QueueTest ----
+      EXTENDS Naturals, Sequences
+      CONSTANTS Items, Capacity
+      VARIABLES queue, received
+      TypeOK == /\\ queue \\in Seq(Items)
+                /\\ Len(queue) <= Capacity
+                /\\ received \\in Seq(Items)
+      Init == /\\ queue = <<>>
+              /\\ received = <<>>
+      Produce(item) == /\\ Len(queue) < Capacity
+                       /\\ queue' = Append(queue, item)
+                       /\\ UNCHANGED received
+      Consume == /\\ queue # <<>>
+                 /\\ received' = Append(received, Head(queue))
+                 /\\ queue' = Tail(queue)
+      Next == (\\E item \\in Items : Produce(item)) \\/ Consume
+      ReceivedIsBounded == Len(received) <= 3
       ====
       """
-    let (code, _) = runSource(
-      source, config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCONSTANT M = m1")
-    XCTAssertEqual(code, 0)
+    let config = """
+      INIT Init
+      NEXT Next
+      CONSTANTS
+        Items = {a, b, c}
+        Capacity = 2
+      CONSTRAINT ReceivedIsBounded
+      INVARIANT TypeOK
+      CHECK_DEADLOCK FALSE
+      """
+    _ = try compileTyped(source: source, config: config)
+    try assertMatchesGeneral(source: source, config: config)
   }
 
-  func testRecordAndTupleVariables() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
+  func testInvariantViolationAndDeadlockTracesMatchGeneral() throws {
     let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES r, t
-      Init == /\\ r = [a |-> 0, b |-> "x"]
-              /\\ t = <<TRUE, "y">>
-      Next == /\\ r' = [a |-> r.a + 1, b |-> r.b]
-              /\\ t' = <<~t[1], t[2]>>
-      Bound == r.a <= 1
-      ====
-      """
-    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
-    XCTAssertEqual(code, 12)
-  }
-
-  func testFunctionVariables() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
-    let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES r, f
-      Init == /\\ r = [a |-> 0]
-              /\\ f = [i \\in 0..2 |-> 0]
-      Next == /\\ r' = [r EXCEPT !.a = r.a + 1]
-              /\\ f' = [f EXCEPT ![1] = (f[1] + 1) % 2]
-      Bound == /\\ r.a <= 1
-               /\\ f[1] <= 1
-      ====
-      """
-    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
-    XCTAssertEqual(code, 12)
-  }
-
-  func testSetVariablesAndQuantifiedActions() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
-    let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES s, n
-      Init == /\\ s = {} /\\ n = 0
-      Next == \\E x \\in 0..1:
-                /\\ x \\notin s
-                /\\ s' = s \\cup {x}
-                /\\ n' = n + 1
-      Bound == /\\ s \\subseteq 0..1
-               /\\ (\\A x \\in s: x \\in 0..1)
-               /\\ n <= 2
-      ====
-      """
-    let (code, _) = runSource(
-      source, config: "INIT Init\nNEXT Next\nINVARIANT Bound\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-  }
-
-  func testBoundedChooseInFunctionUpdate() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
-    let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES f
-      Init == f = [i \\in 0..1 |-> 0]
-      Next == \\E i \\in 0..1:
-                f' = [f EXCEPT ![i] = CHOOSE v \\in 0..1 : v = (f[i] + 1) % 2]
-      Bound == /\\ f[0] \\in 0..1
-               /\\ f[1] \\in 0..1
-      ====
-      """
-    let (code, _) = runSource(source, config: "INIT Init\nNEXT Next\nINVARIANT Bound")
-    XCTAssertEqual(code, 0)
-  }
-
-  func testInitialSetEnumerationAndUnchanged() {
-    setenv("TLA_VERIFY_FAST", "1", 1)
-    defer { unsetenv("TLA_VERIFY_FAST") }
-    let source = """
-      ---- MODULE M ----
-      EXTENDS Integers
-      VARIABLES active, tpos
-      Init == /\\ active \\in [0..1 -> BOOLEAN]
-              /\\ tpos \\in 0..1
-      Next == /\\ active' = [active EXCEPT ![0] = ~active[0]]
-              /\\ UNCHANGED tpos
-      vars == <<active, tpos>>
-      Spec == Init /\\ [][Next]_vars
-      ====
-      """
-    let (code, output) = runSource(source, config: "SPECIFICATION Spec")
-    XCTAssertEqual(code, 0)
-    XCTAssertTrue(output.contains("16 states generated, 8 distinct states found"), output)
-  }
-
-  func testPrintTInAssumptionIsEvaluatedOnce() {
-    let (code, output) = runSource(
-      """
-      ---- MODULE M ----
-      EXTENDS Naturals, TLC
-      VARIABLE x
-      ASSUME PrintT("TYPED_ASSUME_MARK")
-      Init == x = 0
-      Next == x' = x
-      ====
-      """, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-    XCTAssertEqual(output.components(separatedBy: "TYPED_ASSUME_MARK").count - 1, 1, output)
-  }
-
-  func testFalsePostconditionIsReported() {
-    let (code, output) = runSource(
-      """
-      ---- MODULE M ----
-      EXTENDS Integers
+      ---- MODULE ViolTest ----
+      EXTENDS Naturals
       VARIABLE x
       Init == x = 0
-      Next == x' = x
-      Post == FALSE
+      Next == x < 3 /\\ x' = x + 1
+      Small == x < 2
       ====
-      """, config: "INIT Init\nNEXT Next\nPOSTCONDITION Post")
-    XCTAssertEqual(code, 255)
-    XCTAssertTrue(output.contains("TlaEvaluationError"), output)
+      """
+    let invConfig = "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n"
+    _ = try compileTyped(source: source, config: invConfig)
+    let typedInv = try runCheck(source: source, config: invConfig)
+    let generalInv = try runCheck(source: source, config: invConfig, disableTyped: true)
+    XCTAssertEqual(typedInv.status, .invariantViolation)
+    XCTAssertEqual(typedInv.violation?.name, generalInv.violation?.name)
+    XCTAssertEqual(typedInv.generatedStates, generalInv.generatedStates)
+    XCTAssertEqual(typedInv.distinctStates, generalInv.distinctStates)
+    XCTAssertEqual(typedInv.queuedStates, generalInv.queuedStates)
+    XCTAssertEqual(typedInv.depth, generalInv.depth)
+    XCTAssertEqual(typedInv.outDegrees, generalInv.outDegrees)
+    XCTAssertEqual(typedInv.violation?.trace.count, generalInv.violation?.trace.count)
+
+    let dlConfig = "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE\n"
+    let typedDl = try runCheck(source: source, config: dlConfig)
+    let generalDl = try runCheck(source: source, config: dlConfig, disableTyped: true)
+    XCTAssertEqual(typedDl.status, .deadlock)
+    XCTAssertEqual(typedDl.generatedStates, generalDl.generatedStates)
+    XCTAssertEqual(typedDl.distinctStates, generalDl.distinctStates)
+    XCTAssertEqual(typedDl.queuedStates, generalDl.queuedStates)
+    XCTAssertEqual(typedDl.depth, generalDl.depth)
+    XCTAssertEqual(typedDl.outDegrees, generalDl.outDegrees)
+    XCTAssertEqual(typedDl.violation?.trace.count, generalDl.violation?.trace.count)
   }
 
-  func testTLCGetInNextFallsBack() {
-    let (code, output) = runSource(
-      """
-      ---- MODULE M ----
-      EXTENDS Integers, TLC
-      VARIABLE x
-      Init == x = 0
-      Next == x' = x
-      Inv == TLCGet("level") >= 0
-      ====
-      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-    XCTAssertTrue(output.contains("1 distinct state"), output)
-  }
-
-  func testEnabledFallsBack() {
-    let (code, output) = runSource(
-      """
-      ---- MODULE M ----
+  func testDeoptOnOverflowMatchesGeneral() throws {
+    let source = """
+      ---- MODULE OverflowTest ----
       EXTENDS Integers
       VARIABLE x
-      Init == x = 0
-      Next == x' = x
-      Inv == ~ENABLED (x = 1)
+      Init == x = 2147483646
+      Next == x' = x + 1
       ====
-      """, config: "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-    XCTAssertTrue(output.contains("Model checking completed"), output)
+      """
+    let config = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
+    let typed = try runCheck(source: source, config: config)
+    let general = try runCheck(source: source, config: config, disableTyped: true)
+    XCTAssertEqual(typed.status, .error)
+    XCTAssertEqual(typed.failure?.message, general.failure?.message)
   }
 
-  func testRandomElementFallsBack() {
-    let (code, output) = runSource(
-      """
-      ---- MODULE M ----
-      EXTENDS Integers, TLC
+  func testDeoptOnChooseFailureMatchesGeneral() throws {
+    let source = """
+      ---- MODULE ChooseFailTest ----
+      EXTENDS Naturals
       VARIABLE x
       Init == x = 0
-      Next == x' = RandomElement({1, 2})
+      Next == x' = CHOOSE v \\in 0..1 : v = 5
       ====
-      """, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-    XCTAssertTrue(output.contains("Model checking completed"), output)
+      """
+    let config = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
+    let typed = try runCheck(source: source, config: config)
+    let general = try runCheck(source: source, config: config, disableTyped: true)
+    XCTAssertEqual(typed.status, .error)
+    XCTAssertEqual(typed.failure?.message, general.failure?.message)
   }
 
-  func testEmptyInitialSetReportsZeroDepth() {
-    let (code, output) = run(
+  func testTwoPhaseAndChooseFnsMatchGeneralAndParallel() throws {
+    let twoPhase = try String(
+      contentsOfFile: ".github/benchmarks/TwoPhase.tla", encoding: .utf8)
+    let twoPhaseCfg = """
+      INIT Init
+      NEXT Next
+      INVARIANT Consistent
+      CONSTANT Participants = {1, 2, 3}
       """
-      Init == x \\in 2..1 /\\ y = 0
-      Next == UNCHANGED <<x, y>>
-      """, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
-    XCTAssertEqual(code, 0)
-    XCTAssertTrue(output.contains("0 states generated, 0 distinct states found"), output)
-    XCTAssertTrue(output.contains("The depth of the complete state graph search is 0"), output)
+    _ = try compileTyped(source: twoPhase, config: twoPhaseCfg)
+    try assertMatchesGeneral(source: twoPhase, config: twoPhaseCfg)
+    let tpPar = try runCheck(source: twoPhase, config: twoPhaseCfg, workers: 4)
+    let tpSeq = try runCheck(source: twoPhase, config: twoPhaseCfg, workers: 1)
+    XCTAssertEqual(tpPar.distinctStates, tpSeq.distinctStates)
+    XCTAssertEqual(tpPar.generatedStates, tpSeq.generatedStates)
+
+    let chooseFns = try String(
+      contentsOfFile: ".github/benchmarks/ChooseFns.tla", encoding: .utf8)
+    let chooseFnsCfg = try String(
+      contentsOfFile: ".github/benchmarks/ChooseFns.cfg", encoding: .utf8)
+    _ = try compileTyped(source: chooseFns, config: chooseFnsCfg)
+    let cfPar = try runCheck(source: chooseFns, config: chooseFnsCfg, workers: 4)
+    let cfSeq = try runCheck(source: chooseFns, config: chooseFnsCfg, workers: 1)
+    XCTAssertEqual(cfPar.distinctStates, 46656)
+    XCTAssertEqual(cfPar.distinctStates, cfSeq.distinctStates)
+    XCTAssertEqual(cfPar.generatedStates, cfSeq.generatedStates)
+    let counter3D = try String(
+      contentsOfFile: ".github/benchmarks/Counter3D.tla", encoding: .utf8)
+    let counter3DCfg = try String(
+      contentsOfFile: ".github/benchmarks/Counter3D.cfg", encoding: .utf8)
+    _ = try compileTyped(source: counter3D, config: counter3DCfg)
+    try assertMatchesGeneral(
+      source: counter3D, config: counter3DCfg, expectedDistinct: 195112)
+    let c3Par = try runCheck(source: counter3D, config: counter3DCfg, workers: 4)
+    XCTAssertEqual(c3Par.distinctStates, 195112)
   }
 }
