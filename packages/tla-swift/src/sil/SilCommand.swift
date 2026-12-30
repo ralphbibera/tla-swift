@@ -27,13 +27,22 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
     break
   }
   let texts = try paths.map { try String(contentsOfFile: $0, encoding: .utf8) }
-  let rules = texts.flatMap { functionsTagged("always", in: $0).map(\.name) }
-  let isPublicOnly = texts.contains { !functionsTagged("public", in: $0).isEmpty }
-  let areCrashesSkipped = texts.contains { !functionsTagged("skipsCrashes", in: $0).isEmpty }
+  var tags = SilTags()
+  for text in texts { try tags.read(text) }
+  if build.sources == paths {
+    var files = paths
+    for (index, text) in texts.enumerated() {
+      let prepared = try tags.prepare(text)
+      if prepared != text {
+        let file = directory.appendingPathComponent("Input\(index).swift")
+        try Data(prepared.utf8).write(to: file)
+        files[index] = file.path
+      }
+    }
+    build = SilBuild(module: build.module, sources: files, flags: build.flags)
+  }
   func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
-    try makeSilModel(
-      module, rules: rules, isPublicOnly: isPublicOnly, driver: driver,
-      areCrashesSkipped: areCrashesSkipped, calls: calls)
+    try makeSilModel(module, tags: tags, driver: driver, calls: calls)
   }
   let program: SilModule
   do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {
@@ -48,8 +57,8 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
     (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
     return try emitSil(extended, in: directory)
   }
-  if let state = stateType(program, rules: rules),
-    var driver = SilDriver(state: state, module: program, isPublicOnly: isPublicOnly)
+  if tags.initial.isEmpty, let state = stateType(program, rules: tags.rules),
+    var driver = SilDriver(state: state, module: program, isPublicOnly: tags.isPublicOnly)
   {
     let file = "TlaSwiftDriver.swift"
     while true {

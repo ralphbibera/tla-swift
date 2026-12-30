@@ -1,0 +1,71 @@
+import Foundation
+import XCTest
+
+@testable import TLA
+
+final class SilTagTests: XCTestCase {
+  private func check(_ text: String) throws -> CheckResult {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try text.write(to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    let model = try compileSil([file.path], calls: 1)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+    return try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
+  }
+
+  func testFairnessAndStuttering() throws {
+    let source = """
+      var stage = 0
+      /// @fair
+      func advance() { if stage < 3 { stage += 1 } }
+      /// @eventually
+      func finishes() -> Bool { stage == 3 }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 4)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "@fair", with: "")).status, .livenessViolation)
+  }
+
+  func testStrongFairness() throws {
+    let source = """
+      var up = true
+      var sent = false
+      /// @fair
+      func flap() { up.toggle() }
+      /// @strongFair
+      func send() { if up { sent = true } }
+      /// @leadsTo delivered
+      func started() -> Bool { !sent }
+      private func delivered() -> Bool { sent }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "@strongFair", with: "@fair")).status,
+      .livenessViolation)
+  }
+
+  func testBounds() throws {
+    let result = try check(
+      """
+      var n = 0
+      /// @range(x: 5..<8)
+      /// @values(y: "a", "b")
+      /// @maxLength(z: 3)
+      func set(_ x: Int, _ y: String, _ z: [Bool]) { if y == "b" { n = x + z.count } }
+      /// @always
+      func ok() -> Bool { n < 10 }
+      """)
+    XCTAssertEqual(result.violation?.name, "ok")
+  }
+
+  func testTypo() throws {
+    var tags = SilTags()
+    XCTAssertThrowsError(try tags.read("/// @eventualy\nfunc ok() -> Bool { true }")) {
+      XCTAssertTrue(String(describing: $0).contains("@eventualy"))
+    }
+  }
+}

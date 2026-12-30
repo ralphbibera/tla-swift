@@ -593,7 +593,15 @@ private func checkSwift(
     "Program", (model.module, model.config), notes: model.notes,
     modules: [silLibraryModuleName: silLibraryModule],
     tlcDirname(paths[0]), args, dump, printer
-  ) { try parallelCheckWithClock($0, $1) }
+  ) { options, clock in
+    try checkSilSearch(options, check: { try parallelCheckWithClock($0, clock) }) { config in
+      writeStdout(
+        "search: \(silSearchLimit), checking up to \(args.calls ?? silDefaultCalls) calls\n")
+      if let directory {
+        try write(SilModel(module: model.module, config: config, notes: model.notes), to: directory)
+      }
+    }
+  }
 }
 
 private func runSwiftModule(

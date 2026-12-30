@@ -1,0 +1,185 @@
+import Foundation
+
+enum SilRule: Equatable {
+  case always, eventually, alwaysEventually, eventuallyAlways, constraint
+  case leadsTo(String)
+
+  var isTemporal: Bool { self != .always && self != .constraint }
+}
+
+enum SilBound {
+  case numbers(String, Int, Int)
+  case strings(String)
+  case length(Int)
+
+  init(_ tag: String, _ body: String) throws {
+    let error = SilError(description: "invalid @\(tag)(\(body))")
+    func integer(_ text: String) throws -> Int {
+      let value = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "_", with: "")
+      guard let number = Int32(value) else { throw error }
+      return Int(number)
+    }
+    switch tag {
+    case "range":
+      let exclusive = body.contains("..<")
+      let parts = body.components(separatedBy: exclusive ? "..<" : "...")
+      guard parts.count == 2 else { throw error }
+      let lower = try integer(parts[0])
+      let upper = try integer(parts[1]) - (exclusive ? 1 : 0)
+      guard lower <= upper, upper - lower < 1_000_000 else { throw error }
+      self = .numbers("(\(lower))..(\(upper))", lower, upper)
+    case "values":
+      if body.hasPrefix("\"") {
+        let values = try JSONDecoder().decode([String].self, from: Data("[\(body)]".utf8))
+        self = .strings("{" + values.map(quoteJsonString).joined(separator: ", ") + "}")
+      } else {
+        let values = try body.components(separatedBy: ",").map(integer)
+        guard let lower = values.min(), let upper = values.max() else { throw error }
+        self = .numbers("{" + values.map { "(\($0))" }.joined(separator: ", ") + "}", lower, upper)
+      }
+    default:
+      let length = try integer(body)
+      guard (0...16).contains(length) else { throw error }
+      self = .length(length)
+    }
+  }
+}
+
+struct SilTags {
+  var rules: [String] = []
+  var properties: [String: SilRule] = [:]
+  var fairness: [String: String] = [:]
+  var bounds: [String: [Int: SilBound]] = [:]
+  var isPublicOnly = false
+  var areCrashesSkipped = false
+  var initial: [String: String] = [:]
+  var previous: [String: String] = [:]
+
+  mutating func read(_ source: String) throws {
+    var pending: [String] = []
+    for raw in source.split(whereSeparator: \.isNewline) {
+      let line = raw.trimmingCharacters(in: .whitespaces)
+      if line.hasPrefix("///") {
+        let tag = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+        if tag.hasPrefix("@") { pending.append(String(tag.dropFirst())) }
+        continue
+      }
+      guard !pending.isEmpty else { continue }
+      guard let start = line.range(of: "func ")?.upperBound else {
+        if line.hasPrefix("@") { continue }
+        throw SilError(description: "@\(pending[0]) must be above a function")
+      }
+      let name = String(line[start...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+      for rawTag in pending {
+        let tag = String(rawTag.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+        let rest = rawTag.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)
+        let error = SilError(description: "invalid @\(rawTag) on \(name)")
+        guard rest.isEmpty || ["leadsTo", "range", "values", "maxLength"].contains(tag) else {
+          throw error
+        }
+        let rule: SilRule
+        switch tag {
+        case "public":
+          isPublicOnly = true
+          continue
+        case "skipsCrashes":
+          areCrashesSkipped = true
+          continue
+        case "fair", "strongFair":
+          guard fairness[name] == nil else { throw error }
+          fairness[name] = tag == "fair" ? "WF" : "SF"
+          continue
+        case "range", "values", "maxLength":
+          guard rest.first == "(", rest.last == ")", let list = silBetween(line, "(", ")") else {
+            throw error
+          }
+          var body = rest.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+          let parameters = silSplit(list).map { $0.prefix { $0 != ":" }.split(separator: " ").last }
+          let index: Int
+          if !body.hasPrefix("\""), let colon = body.firstIndex(of: ":") {
+            let label = body[..<colon].trimmingCharacters(in: .whitespaces)
+            guard let found = parameters.firstIndex(of: Substring(label)) else { throw error }
+            index = found
+            body = body[body.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+          } else {
+            guard parameters.count == 1 else { throw error }
+            index = 0
+          }
+          guard bounds[name]?[index] == nil else { throw error }
+          do { bounds[name, default: [:]][index] = try SilBound(tag, body) } catch {
+            throw SilError(description: "invalid @\(rawTag) on \(name)")
+          }
+          continue
+        case "always": rule = .always
+        case "eventually": rule = .eventually
+        case "alwaysEventually": rule = .alwaysEventually
+        case "eventuallyAlways": rule = .eventuallyAlways
+        case "constraint": rule = .constraint
+        case "leadsTo":
+          guard !rest.isEmpty else { throw error }
+          rule = .leadsTo(rest)
+        default: throw SilError(description: "unknown tag @\(tag)")
+        }
+        guard properties[name] == nil else { throw error }
+        rules.append(name)
+        properties[name] = rule
+      }
+      pending.removeAll()
+    }
+    if let tag = pending.first { throw SilError(description: "@\(tag) must be above a function") }
+  }
+}
+let silSearchLimit = "global search exceeded 10000 distinct states"
+
+func checkSilSearch(
+  _ options: CheckOptions, check: (CheckOptions) throws -> CheckResult,
+  bounded: (String) throws -> Void
+) throws -> CheckResult {
+  let result = try check(options)
+  guard result.failure?.message.contains(silSearchLimit) == true,
+    case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")
+  else { return result }
+  var limited = options
+  let replacement = config.replacingOccurrences(
+    of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
+  limited.config = .text(replacement)
+  try bounded(replacement)
+  return try check(limited)
+}
+
+extension SilTags {
+  mutating func prepare(_ source: String) throws -> String {
+    var lines = source.components(separatedBy: "\n")
+    let targets = Set(
+      properties.values.compactMap { rule -> String? in
+        if case .leadsTo(let name) = rule { return name }
+        return nil
+      })
+    for index in lines.indices {
+      let line = lines[index]
+      for target in targets where line.hasPrefix("private func \(target)(") {
+        lines[index] = String(line.dropFirst("private ".count))
+      }
+      if line.hasPrefix("var "), !line.contains("="), !line.contains("{"),
+        let colon = line.firstIndex(of: ":"), !line.hasSuffix("?")
+      {
+        let name = String(line.dropFirst(4).prefix { $0 != ":" })
+        let type = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        guard !type.isEmpty, !name.contains(" "), !type.contains("//") else { continue }
+        initial[name] = type
+        lines[index] += " = { fatalError() }()"
+      }
+      if line.hasPrefix("func "), let field = silBetween(line, "before: (", ")"),
+        !field.contains(","),
+        let name = silBetween(line, "func ", "("), properties[name] == .always,
+        let key = field.split(separator: ":").first, let type = initial[String(key)]
+      {
+        previous[name] = String(key)
+        lines[index] = line.replacingOccurrences(
+          of: "before: (\(field))", with: "before: SilPrevious\(name)")
+        lines.append("struct SilPrevious\(name) { let \(key): \(type) }")
+      }
+    }
+    return lines.joined(separator: "\n")
+  }
+}

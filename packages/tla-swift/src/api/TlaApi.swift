@@ -428,6 +428,10 @@ private func engineCheck(
 ) throws -> CheckResult {
   var checkOptions = options
   checkOptions.allowsWideIntegers = isSwift
+  if isSwift {
+    return try checkSilSearch(
+      checkOptions, check: { try checkSequentially($0, clock.now(), clock) }, bounded: { _ in })
+  }
   return try checkSequentially(checkOptions, clock.now(), clock)
 }
 
