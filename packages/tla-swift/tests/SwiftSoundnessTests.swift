@@ -1033,4 +1033,19 @@ final class SwiftSoundnessTests: XCTestCase {
       }
     }
   }
+
+  func testOverloadedMethodsAreRefused() throws {
+    let source = """
+      struct Box {
+        var value: Int
+        func sum(first: Int) -> Int { return value + first }
+        func sum(second: Bool) -> Int { return value }
+      }
+      var n: Int = 0
+      func step() { n = 1 }
+      """
+    XCTAssertThrowsError(try SwiftSourceCompiler.compile(source: source, moduleName: "Overload")) {
+      XCTAssertTrue("\($0)".contains("duplicate function 'Box.sum'"), "\($0)")
+    }
+  }
 }

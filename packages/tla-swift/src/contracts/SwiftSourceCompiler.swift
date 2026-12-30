@@ -230,6 +230,14 @@ public enum SwiftSourceCompiler {
         }
       }
     }
+    for functions in [parsedProgram.functions] + parsedProgram.classes.map(\.methods) {
+      var names: Set<String> = []
+      for function in functions where !names.insert(function.name).inserted {
+        throw SwiftSourceError(
+          "duplicate function '\(function.name)'; rename or remove one definition",
+          line: function.line, column: function.column)
+      }
+    }
     for declaration in parsedProgram.enums {
       if let rawType = declaration.rawType {
         try rejectUnsupportedIntegerType(
