@@ -168,19 +168,6 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
   }
 
-  func testRuleOverTheStateSelectsTheCompilerPath() throws {
-    let file = directory.appendingPathComponent("Source.swift")
-    let rule = "/// @always\nfunc ruleHolds(_ door: Door) -> Bool { return true }\n"
-    func selects(_ source: String) throws -> Bool {
-      try source.write(to: file, atomically: true, encoding: .utf8)
-      return try hasStateRule([file.path])
-    }
-    XCTAssertTrue(try selects("struct Door { var opens = 0 }\n" + rule))
-    XCTAssertFalse(try selects("public var opens = 0\nstruct Door {}\n" + rule))
-    XCTAssertFalse(
-      try selects("var opens = 0\n/// @always\nfunc small() -> Bool { return opens < 3 }\n"))
-  }
-
   func testSampleOfACaseWithOneLabeledValueCanBeRead() throws {
     let source = """
       enum Notice { case locked(garden: Int), failed(Int) }

@@ -571,26 +571,8 @@ private func githubFailureAnnotation(_ path: String, _ status: Int) -> String {
     "::error file=\(file),title=tla-swift::\(githubEscapeData("tla-swift stops with exit status \(status). The job log has its output."))"
 }
 
-private func runSwiftContract(
-  _ contract: inout Contract,
-  _ directory: String,
-  _ args: SeededArguments,
-  _ dump: StateDump?,
-  _ printer: MessagePrinter
-) throws -> Int {
-  if args.isModuleDeadlockChecked {
-    contract.checksDeadlock = true
-  }
-  let output = try contract.translate()
-  return try runSwiftModule(
-    contract.name, output, notes: contract.notes, modules: contract.externalModules,
-    isSwiftModel: true,
-    directory, args, dump, printer
-  ) { try contract.check(options: $0, clock: $1) }
-}
-
 /// Checks Swift files as the Swift compiler reads them.
-private func checkSwiftWithSil(
+private func checkSwift(
   _ paths: [String], directory: String?, _ args: SeededArguments, _ dump: StateDump?,
   _ printer: MessagePrinter
 ) throws -> Int {
@@ -609,7 +591,7 @@ private func checkSwiftWithSil(
   try printStartupBanner(printer, args)
   return try runSwiftModule(
     "Program", (model.module, model.config), notes: model.notes,
-    modules: [silLibraryModuleName: silLibraryModule], isSwiftModel: false,
+    modules: [silLibraryModuleName: silLibraryModule],
     tlcDirname(paths[0]), args, dump, printer
   ) { try parallelCheckWithClock($0, $1) }
 }
@@ -619,7 +601,6 @@ private func runSwiftModule(
   _ output: (module: String, config: String),
   notes: [String],
   modules: [String: String],
-  isSwiftModel: Bool,
   _ directory: String,
   _ args: SeededArguments,
   _ dump: StateDump?,
@@ -681,8 +662,7 @@ private func runSwiftModule(
   options.coverage = args.coverage
   options.isWarningEnabled = args.isWarningEnabled
   options.version = version
-  options.isSwiftModel = isSwiftModel
-  options.allowsWideIntegers = !isSwiftModel
+  options.allowsWideIntegers = true
   var endlessCounter: EndlessCounter?
   options.onProgress = { progress in
     if case .endlessCounter(let counter) = progress {
@@ -740,93 +720,6 @@ private func runSwiftModule(
   try printResult(result, printer, timing, endlessCounter)
   try printFinished()
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
-}
-
-private func printSkippedFunctions(_ contract: Contract, path: String) -> Bool {
-  guard !contract.skippedFunctions.isEmpty else { return false }
-  for skipped in contract.skippedFunctions {
-    writeStdout("TLA-swift calls no \(skipped.name): \(skipped.reason)\n")
-  }
-  let checked = contract.exportedFunctionCount - contract.skippedFunctions.count
-  let file = tlcBasename(path)
-  if checked == 0 {
-    writeStdout(
-      "TLA-swift can't check any function that \(file) exports: the lines above say why it calls none of them\n"
-    )
-    return true
-  }
-  writeStdout(
-    "TLA-swift checks \(checked) of the \(contract.exportedFunctionCount) functions that \(file) exports: the lines above say why it calls none of the others\n"
-  )
-  return false
-}
-
-private func checkSwiftSpec(
-  _ path: String,
-  _ args: SeededArguments,
-  _ dump: StateDump?,
-  _ printer: MessagePrinter
-) throws -> Int {
-  if args.configPath != nil {
-    throw TlaError(
-      "A Swift source file is checked with its generated configuration; -config is not supported.")
-  }
-  var contract: Contract
-  do {
-    contract = try SwiftSourceCompiler.compile(
-      file: URL(fileURLWithPath: path), calls: args.calls ?? 2)
-  } catch let error as SwiftSourceError {
-    logStderr("Error: \(path):\(error.line):\(error.column): \(error.message)")
-    return ExitStatus.error
-  } catch let error as ContractError {
-    logStderr("Error: \(path):1:1: \(describeContractError(error))")
-    return ExitStatus.error
-  }
-  if printSkippedFunctions(contract, path: path) {
-    return ExitStatus.specEvaluationFailure
-  }
-  try printWelcome(printer)
-  try printStartupBanner(printer, args)
-  do {
-    return try runSwiftContract(&contract, tlcDirname(path), args, dump, printer)
-  } catch let error as ContractError {
-    logStderr("Error: \(path):1:1: \(describeContractError(error))")
-    return ExitStatus.error
-  }
-}
-
-private func checkSwiftFiles(
-  _ paths: [String],
-  _ args: SeededArguments,
-  _ dump: StateDump?,
-  _ printer: MessagePrinter
-) throws -> Int {
-  if args.configPath != nil {
-    throw TlaError(
-      "A Swift source file is checked with its generated configuration; -config is not supported.")
-  }
-  var contract: Contract
-  do {
-    contract = try SwiftMultiFileCompiler.compile(paths: paths, calls: args.calls ?? 2)
-  } catch let error as SwiftSourceFileError {
-    logStderr("Error: \(error.description)")
-    return ExitStatus.error
-  } catch let error as SwiftSourceError {
-    logStderr("Error: \(paths[0]):\(error.line):\(error.column): \(error.message)")
-    return ExitStatus.error
-  }
-  let modelPath = paths.first { $0.hasSuffix(".tla.swift") } ?? paths[0]
-  if printSkippedFunctions(contract, path: modelPath) {
-    return ExitStatus.specEvaluationFailure
-  }
-  try printWelcome(printer)
-  try printStartupBanner(printer, args)
-  do {
-    return try runSwiftContract(&contract, tlcDirname(paths[0]), args, dump, printer)
-  } catch let error as ContractError {
-    logStderr("Error: \(paths[0]):1:1: \(describeContractError(error))")
-    return ExitStatus.error
-  }
 }
 
 private func collectSwiftFiles(in directory: String) -> [String] {
@@ -982,22 +875,13 @@ func checkSpecs(
       )
     )
   }
-  if paths.allSatisfy(isSwiftSourcePath), try compiledSwift != nil || hasStateRule(paths) {
-    let printer = makePrinter()
-    return try reportErrors(
-      {
-        try checkSwiftWithSil(
-          paths, directory: compiledSwift?.directory, drawSeeds(parsed, 1), dump, printer)
-      }, printer)
-  }
-  if paths.count > 1 && paths.allSatisfy(isSwiftSourcePath) {
+  if paths.allSatisfy(isSwiftSourcePath) {
     let printer = makePrinter()
     let exitCode = try reportErrors(
       {
-        try checkSwiftFiles(paths, drawSeeds(parsed, 1), dump, printer)
-      },
-      printer
-    )
+        try checkSwift(
+          paths, directory: compiledSwift?.directory, drawSeeds(parsed, 1), dump, printer)
+      }, printer)
     if parsed.isGithub && exitCode != ExitStatus.success {
       writeStdout("\(githubFailureAnnotation(paths[0], exitCode))\n")
     }
@@ -1026,7 +910,7 @@ func checkSpecs(
           )
         }
         if isSwift {
-          return try checkSwiftSpec(path, drawSeeds(parsed, 1), dump, printer)
+          return try checkSwift([path], directory: nil, drawSeeds(parsed, 1), dump, printer)
         }
         if isTypeScript {
           throw TlaUnsupportedError(

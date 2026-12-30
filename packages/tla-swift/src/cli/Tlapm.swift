@@ -271,12 +271,8 @@ private func readSource(_ path: String, _ file: String? = nil) throws -> TlapmMo
   return TlapmModuleSource(file: file ?? path, path: path, source: source)
 }
 
-private struct SwiftCompileError: Error {
-  let message: String
-}
-
 private func compilePrograms(_ files: [String]) throws -> (
-  programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool, swiftFiles: [String]
+  programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool
 ) {
   let programs = OrderedMap<String, TlapmModuleSource>()
   var swiftFiles: [String] = []
@@ -292,24 +288,10 @@ private func compilePrograms(_ files: [String]) throws -> (
       )
     }
   }
-  if swiftFiles.isEmpty { return (programs, false, []) }
-  for file in swiftFiles {
-    let url = URL(fileURLWithPath: file)
-    let stem = url.deletingPathExtension().lastPathComponent
-    let base = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
-    let module: String
-    do {
-      module = try SwiftProofModule.module(file: url)
-    } catch let error as SwiftSourceError {
-      throw SwiftCompileError(message: "\(file):\(error.line):\(error.column): \(error.message)")
-    }
-    let directory = url.deletingLastPathComponent().path
-    let virtualPath =
-      directory.isEmpty || directory == "."
-      ? "\(base).tla" : tlcOutputJoinPath(directory, "\(base).tla")
-    programs.set(file, TlapmModuleSource(file: virtualPath, path: file, source: module))
+  if let file = swiftFiles.first {
+    throw TlaUnsupportedError("tla-swift can't prove Swift files yet: \(file)")
   }
-  return (programs, true, swiftFiles)
+  return (programs, false)
 }
 
 private func createModuleReader(
@@ -687,100 +669,11 @@ private struct ProvingSettings {
   let smtCommand: String?
 }
 
-private func actionName(in line: String, actions: [SwiftSourceFunction]) -> String? {
-  guard line.contains("ASSUME") else { return nil }
-  for action in actions {
-    if action.parameters.isEmpty {
-      if line.contains("ASSUME \(action.name) PROVE")
-        || line.contains(", \(action.name) PROVE")
-      {
-        return action.name
-      }
-    } else if line.contains("\(action.name)(") {
-      return action.name
-    }
-  }
-  return nil
-}
-
-private func swiftFailureSummary(
-  file: String, source: String, module: String, obligations: [PrintedObligation]
-) throws {
-  let program: SwiftSourceProgram
-  do {
-    program = try SwiftSourceParser.parse(source)
-  } catch {
-    return
-  }
-  let stateNames = Set(program.variables.map(\.name))
-  let helperMap = Dictionary(uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
-  let actions = program.functions.filter {
-    !$0.isPrivate
-      && ($0.returnType == nil
-        || SwiftSourceCompiler.containsStateMutation(
-          $0.body, stateNames: stateNames, helpers: helperMap,
-          locals: Set($0.parameters.map(\.name))))
-  }
-  let invariants = program.functions.filter {
-    $0.returnType == .bool && !$0.isPrivate && $0.parameters.isEmpty
-  }
-  let moduleLines = module.components(separatedBy: "\n")
-  var printed = Set<String>()
-  for obligation in obligations {
-    let text = try obligation.text
-    if text.contains("PTL") && text.contains("=> []") { continue }
-    let start = max(0, (obligation.locus?.startLine ?? 1) - 1)
-    let isInit = text.contains("Init => Inv")
-    var action: SwiftSourceFunction?
-    if !isInit {
-      let lower = max(0, start - 8)
-      let upper = min(moduleLines.count - 1, start + 8)
-      for index in stride(from: upper, through: lower, by: -1) {
-        if let name = actionName(in: moduleLines[index], actions: actions),
-          let found = actions.first(where: { $0.name == name })
-        {
-          action = found
-          break
-        }
-      }
-      if action == nil {
-        action = actions.first { candidate in
-          if candidate.parameters.isEmpty {
-            return text.contains("\(candidate.name) == ")
-          }
-          return text.contains("\(candidate.name)(")
-        }
-      }
-    }
-    if let action {
-      for invariant in invariants {
-        let line =
-          "\(file):\(action.line): action '\(action.name)' can break invariant '\(invariant.name)' (declared at \(file):\(invariant.line))"
-        if printed.insert(line).inserted { printStderr(line) }
-      }
-      if invariants.isEmpty {
-        let line = "\(file):\(action.line): action '\(action.name)' can break the state type"
-        if printed.insert(line).inserted { printStderr(line) }
-      }
-    } else if text.contains("Init => Inv") {
-      for invariant in invariants {
-        let line =
-          "\(file):\(invariant.line): invariant '\(invariant.name)' can fail in the initial state"
-        if printed.insert(line).inserted { printStderr(line) }
-      }
-    } else if invariants.isEmpty {
-      let line = "\(file):1: proof failed for the state type"
-      if printed.insert(line).inserted { printStderr(line) }
-    }
-  }
-}
-
 private func proveModule(
   _ module: ModuleObligations,
   _ directory: String,
   _ fingerprintsPath: String,
-  _ settings: ProvingSettings,
-  _ onUnproved: (([PrintedObligation]) -> Void)? = nil
+  _ settings: ProvingSettings
 ) async throws -> Bool {
   let knownResults = getKnownResults(settings.fingerprints)
   let missing = OrderedSet<String>()
@@ -879,23 +772,6 @@ private func proveModule(
       ? "\(getAtPrefix(module.location))[INFO]: All \(total) proved."
       : "\(getAtPrefix(module.location))[ERROR]: \(unproved.count)/\(total) failed.\nThere were backend errors processing module `\(toJsonText(module.name))`."
   )
-  if !unproved.isEmpty {
-    var blameable: [PrintedObligation] = []
-    for entry in unproved {
-      let hasMissingBackend = entry.report.attempts.contains { attempt in
-        switch attempt {
-        case .missing, .unavailable: return true
-        default: return false
-        }
-      }
-      if hasMissingBackend { continue }
-      let isPtl = entry.report.attempts.contains { getAttemptMethod($0).prover == "ls4" }
-      let text = (try? entry.obligation.text) ?? ""
-      if isPtl || (text.contains("PTL") && text.contains("=> []")) { continue }
-      blameable.append(entry.obligation)
-    }
-    if !blameable.isEmpty { onUnproved?(blameable) }
-  }
   return !unproved.isEmpty
 }
 
@@ -1007,13 +883,10 @@ func runTlapm(_ args: [String]) async throws -> Int {
   }
   let compiled:
     (
-      programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool, swiftFiles: [String]
+      programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool
     )
   do {
     compiled = try compilePrograms(files)
-  } catch let error as SwiftCompileError {
-    printStderr(error.message)
-    return 1
   }
   let readModule = createModuleReader(files, parsed, compiled.programs)
   let inputPaths = OrderedMap<String, String>()
@@ -1057,7 +930,6 @@ func runTlapm(_ args: [String]) async throws -> Int {
           return nil
         }
       },
-      // SwiftProofModule emits standard TLA+ proofs rather than contract modules, so keep full context.
       ObligationOptions(
         isRecursionOpaque: false,
         lines: lines,
@@ -1158,11 +1030,10 @@ func runTlapm(_ args: [String]) async throws -> Int {
       sourceFiles.add(inputPath)
     }
     try saveHistory(fingerprintsPath, sourceFiles)
-    var unproved: [PrintedObligation] = []
     let proving: Outcome<Bool>
     do {
       proving = .done(
-        try await proveModule(module, directory, fingerprintsPath, settings) { unproved = $0 })
+        try await proveModule(module, directory, fingerprintsPath, settings))
     } catch let error as TlaProofError {
       proving = .aborted(error)
     }
@@ -1175,14 +1046,6 @@ func runTlapm(_ args: [String]) async throws -> Int {
         isToolbox)
       return tlapmFailureStatus
     case .done(let isFailed):
-      if isFailed && !unproved.isEmpty,
-        let inputPath = module.location.flatMap({ inputPaths.get($0.file) }),
-        let program = compiled.programs.get(inputPath),
-        let source = try? String(contentsOfFile: inputPath, encoding: .utf8)
-      {
-        try swiftFailureSummary(
-          file: inputPath, source: source, module: program.source, obligations: unproved)
-      }
       if isFailed && parsed.has("--strict") { statuses.append(StrictExitStatus.failed) }
       if isFailed && !parsed.has("--strict") && !isToolbox {
         printStderr(unprovedEnding)
@@ -1191,14 +1054,5 @@ func runTlapm(_ args: [String]) async throws -> Int {
     }
   }
   let finalStatus = StrictExitStatus.all.first { statuses.contains($0) } ?? ExitStatus.success
-  if isProcessing && finalStatus == ExitStatus.success {
-    for swiftFile in compiled.swiftFiles {
-      if let source = try? String(contentsOfFile: swiftFile, encoding: .utf8),
-        SwiftProofModule.usesIntArithmetic(source: source)
-      {
-        printStdout(SwiftProofModule.intOverflowNote)
-      }
-    }
-  }
   return finalStatus
 }

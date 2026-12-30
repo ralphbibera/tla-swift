@@ -413,48 +413,6 @@ final class TypedTierTests: XCTestCase {
     XCTAssertEqual(c3Par.distinctStates, 195112)
   }
 
-  func testSelfMergeHintDoesNotBlowUpAndSwiftModelDefersToGeneral() throws {
-    var expr = "grid.a"
-    for _ in 0..<6 {
-      expr = "IF grid.flag THEN \(expr) ELSE \(expr)"
-    }
-    let nestedSource = """
-      ---- MODULE NestedHintTest ----
-      VARIABLE grid
-      Init == grid = [a |-> FALSE, flag |-> FALSE]
-      Next == grid' = [a |-> \(expr), flag |-> ~grid.flag]
-      ====
-      """
-    let nestedConfig = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
-    _ = try compileTyped(source: nestedSource, config: nestedConfig)
-    try assertMatchesGeneral(source: nestedSource, config: nestedConfig, expectedDistinct: 2)
-
-    let recordSetSource = """
-      ---- MODULE NestedRecordSetTest ----
-      VARIABLE grid
-      Init == grid \\in [a : BOOLEAN, flag : BOOLEAN]
-      Next == grid' = [a |-> \(expr), flag |-> ~grid.flag]
-      ====
-      """
-    XCTAssertThrowsError(try compileTyped(source: recordSetSource, config: nestedConfig))
-
-    let counterSource = "var count: Int = 0\nfunc inc() { count += 1 }\n"
-    let contract = try SwiftSourceCompiler.compile(source: counterSource, moduleName: "SwiftEnd")
-    let translated = try contract.translate()
-    var swiftOptions = CheckOptions(
-      source: .text(translated.module), config: .text(translated.config))
-    swiftOptions.isSwiftModel = true
-    let parsedConfig = try getModelConfig(swiftOptions)
-    let created = try createCheckEnvironment(parsedConfig, swiftOptions, { _ in })
-    let search = try createSearch(
-      parsedConfig, created.specification.environment, created, nil,
-      created.specification.moduleOperators)
-    XCTAssertFalse(
-      try isTypedTierEligible(
-        options: swiftOptions, config: parsedConfig, search: search,
-        hasPostconditions: false, hasLiveness: false))
-  }
-
   func testLetPrimedConstraintAndParallelDeopt() throws {
     let letSource = """
       ---- MODULE LetNextTest ----

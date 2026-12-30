@@ -54,7 +54,7 @@ private func isProgramArgument(_ argument: String) -> Bool {
 }
 
 func isProgramRun(_ args: [String]) -> Bool {
-  args.first == sameName || args.contains(where: isProgramArgument)
+  args.contains(where: isProgramArgument)
 }
 
 struct InputPath {

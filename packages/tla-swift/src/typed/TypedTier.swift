@@ -3955,8 +3955,7 @@ func isTypedTierEligible(
   }
   if options.maxStoredValues != nil || options.maxHeapObjects != nil || options.coverage != nil
     || options.dump != nil || options.stateGraph != nil || options.isContinued == true
-    || options.traceSpec?.traceFile != nil || options.referenceTrace != nil
-    || options.swiftAsyncTrace != nil || options.isViewPrinted == true
+    || options.traceSpec?.traceFile != nil || options.isViewPrinted == true
   {
     return false
   }
@@ -3981,7 +3980,7 @@ func isTypedTierEligible(
   }
   let environment = search.environment
   if environment.variables.isEmpty || environment.variables.count > 64
-    || environment.runtimeModules.size > 0 || options.isSwiftModel
+    || environment.runtimeModules.size > 0
     || options.allowsWideIntegers
   {
     return false

@@ -53,70 +53,9 @@ private func waitForAsync<Value>(_ run: @escaping @Sendable () async throws -> V
   return try result.get()
 }
 
-private let swiftTranslateMark = "\\* Written by tla translate\n"
-
-private func runSwiftTranslate(_ args: [String]) throws -> Int {
-  let parsed = translateCommand.parse(args)
-  if parsed.positionals.isEmpty || !parsed.unknown.isEmpty {
-    throw TlaError("Usage: \(translateCommand.usage)")
-  }
-  for path in parsed.positionals {
-    if isProgramPath(path) {
-      throw TlaUnsupportedError(
-        "tla-swift can't translate TypeScript or JavaScript sources: \(path); use a .swift file"
-      )
-    }
-    guard isSwiftSourcePath(path) else {
-      throw TlaError("\(path) isn't a .swift file that tla translate writes specifications for")
-    }
-    let contract: Contract
-    let output: (module: String, config: String)
-    do {
-      contract = try SwiftSourceCompiler.compile(file: URL(fileURLWithPath: path))
-      output = try contract.translate()
-    } catch let error as SwiftSourceError {
-      throw TlaError("\(path):\(error.line):\(error.column): \(error.message)")
-    } catch let error as ContractError {
-      throw TlaError("\(path):1:1: \(describeContractError(error))")
-    }
-    let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
-    let files = [
-      (
-        directory.appendingPathComponent("\(contract.name).tla").path,
-        swiftTranslateMark + output.module
-      ),
-      (
-        directory.appendingPathComponent("\(contract.name).cfg").path,
-        swiftTranslateMark + output.config
-      ),
-    ]
-    let fileManager = FileManager.default
-    for (file, _) in files {
-      guard fileManager.fileExists(atPath: file) else { continue }
-      let existing = try String(contentsOfFile: file, encoding: .utf8)
-      if !existing.hasPrefix(swiftTranslateMark) {
-        throw TlaError(
-          "\(file) exists and tla translate didn't write it: move it or delete it first"
-        )
-      }
-    }
-    for (file, text) in files {
-      try Data(text.utf8).write(to: URL(fileURLWithPath: file))
-    }
-    logStdout("Wrote \(contract.name).tla")
-  }
-  return ExitStatus.success
-}
-
 private func run(_ args: [String]) throws -> Int {
   if args.first == "tlapm" {
     return try reportErrors { try waitForAsync { try await runTlapm(Array(args.dropFirst())) } }
-  }
-  if args.first == sameName {
-    return try reportErrors { try runSame(Array(args.dropFirst())) }
-  }
-  if args.first == translateName {
-    return try reportErrors { try runSwiftTranslate(Array(args.dropFirst())) }
   }
   if args.first == silCommandName {
     var rest = Array(args.dropFirst())

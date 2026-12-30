@@ -41,8 +41,6 @@ public enum TLA {
 
     let isSwift: Bool
     let externalModules: [String: String]
-    let classLimitNames: [String]
-    let swiftSource: String?
 
     init(
       name: String,
@@ -50,9 +48,7 @@ public enum TLA {
       config: String,
       fileName: String,
       isSwift: Bool,
-      externalModules: [String: String] = [:],
-      classLimitNames: [String] = [],
-      swiftSource: String? = nil
+      externalModules: [String: String] = [:]
     ) {
       self.name = name
       self.source = source
@@ -60,8 +56,6 @@ public enum TLA {
       self.fileName = fileName
       self.isSwift = isSwift
       self.externalModules = externalModules
-      self.classLimitNames = classLimitNames
-      self.swiftSource = swiftSource
     }
   }
 
@@ -221,27 +215,21 @@ public enum TLA {
     let stem = url.deletingPathExtension().lastPathComponent
     let moduleName = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     if ext == "swift" {
+      let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("tla-api-\(UUID().uuidString)", isDirectory: true)
       do {
-        let contract = try SwiftSourceCompiler.compile(
-          source: source, moduleName: moduleName, sourceDirectory: url.deletingLastPathComponent())
-        let translated = try contract.translate()
-        if let config {
-          _ = try parseConfig(config)
-        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(url.lastPathComponent)
+        try Data(source.utf8).write(to: file)
+        let model = try compileSil([file.path], calls: silDefaultCalls)
+        if let config { _ = try parseConfig(config) }
         return CompiledSpec(
-          name: contract.name,
-          source: translated.module,
-          config: config ?? translated.config,
-          fileName: fileName,
-          isSwift: true,
-          externalModules: contract.externalModules,
-          classLimitNames: contract.classLimitNames,
-          swiftSource: source
-        )
-      } catch let error as SwiftSourceError {
-        throw ApiError.syntax(error.message, line: error.line, column: error.column)
-      } catch let error as ContractError {
-        throw ApiError.general(describeContractError(error))
+          name: "Program", source: model.module, config: config ?? model.config,
+          fileName: fileName, isSwift: true,
+          externalModules: [silLibraryModuleName: silLibraryModule])
+      } catch let error as SilError {
+        throw ApiError.general(error.description)
       } catch let error as ApiError {
         throw error
       } catch {
@@ -338,8 +326,7 @@ public enum TLA {
           apiCheckLock.unlock()
         }
         let result = try engineCheck(
-          engineOptions, clock: clock, isSwift: spec.isSwift,
-          classLimitNames: spec.classLimitNames)
+          engineOptions, clock: clock, isSwift: spec.isSwift)
         converted = convertResult(result)
       }
       if let onProgress, options.isContinued != true, let violation = converted.violation {
@@ -398,17 +385,8 @@ public enum TLA {
   public static func prove(
     _ spec: CompiledSpec, options: ProveOptions = ProveOptions()
   ) async throws -> ProveResult {
-    let sourceOverride: String?
-    if let swiftSource = spec.swiftSource {
-      do {
-        sourceOverride = try SwiftProofModule.module(source: swiftSource, moduleName: spec.name)
-      } catch let error as SwiftSourceError {
-        throw ApiError.syntax(error.message, line: error.line, column: error.column)
-      }
-    } else {
-      sourceOverride = nil
-    }
-    var engineOptions = engineMakeProveOptions(spec, options, sourceOverride: sourceOverride)
+    if spec.isSwift { throw ApiError.unsupported("tla-swift can't prove Swift files yet") }
+    var engineOptions = engineMakeProveOptions(spec, options)
     if let onObligation = options.onObligation {
       engineOptions.onObligation = { obligation in
         onObligation(convertObligation(obligation))
@@ -446,13 +424,11 @@ private func engineFormatValue(_ value: Value) -> String {
 }
 
 private func engineCheck(
-  _ options: CheckOptions, clock: Clock, isSwift: Bool, classLimitNames: [String]
+  _ options: CheckOptions, clock: Clock, isSwift: Bool
 ) throws -> CheckResult {
   var checkOptions = options
-  if isSwift { checkOptions.isSwiftModel = true }
-  var result = try checkSequentially(checkOptions, clock.now(), clock)
-  Contract.applyClassLimit(&result, classLimitNames: classLimitNames)
-  return result
+  checkOptions.allowsWideIntegers = isSwift
+  return try checkSequentially(checkOptions, clock.now(), clock)
 }
 
 private func engineProve(_ options: ProveOptions) async throws -> ProveResult {
@@ -485,9 +461,9 @@ private func engineMakeCheckOptions(
 }
 
 private func engineMakeProveOptions(
-  _ spec: TLA.CompiledSpec, _ options: TLA.ProveOptions, sourceOverride: String? = nil
+  _ spec: TLA.CompiledSpec, _ options: TLA.ProveOptions
 ) -> ProveOptions {
-  var engineOptions = ProveOptions(source: sourceOverride ?? spec.source)
+  var engineOptions = ProveOptions(source: spec.source)
   let externalModules = spec.externalModules
   engineOptions.loadModule = { externalModules[$0] }
   engineOptions.workers = options.workers

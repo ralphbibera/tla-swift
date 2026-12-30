@@ -97,9 +97,6 @@ struct CheckOptions {
   var version: TlcVersion?
   var onProgress: ((_ progress: CheckProgress) throws -> Void)?
   var settings = CliSettings()
-  var referenceTrace: SwiftReferenceTrace?
-  var swiftAsyncTrace: SwiftAsyncTrace?
-  var isSwiftModel: Bool = false
   /// Whether integers have 64 bits instead of the 32 that TLC has.
   var allowsWideIntegers = false
   var isTypedTierDisabled: Bool = false
