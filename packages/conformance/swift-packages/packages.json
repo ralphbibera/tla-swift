@@ -32,6 +32,7 @@
     "repository": "https://github.com/apple/swift-collections",
     "commit": "c423e344e9d88520855da70b8e51c38624895e8b",
     "file": "Sources/DequeModule/Deque/Deque+Extras.swift",
+    "calls": 2,
     "result": "refused"
   },
   {
@@ -74,6 +75,7 @@
     "repository": "https://github.com/nicklockwood/LRUCache",
     "commit": "f0570e943ea4445d258113ba73f50cb2b7e564ac",
     "file": "Sources/LRUCache.swift",
+    "calls": 2,
     "result": "refused"
   },
   {

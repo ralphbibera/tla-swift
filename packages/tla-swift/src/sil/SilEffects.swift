@@ -87,12 +87,18 @@ private func isArrayBackedCollection(_ type: String) -> Bool {
   return isArrayType(base)
 }
 
+/// The elements of a collection whose order Swift picks anew in every run, as a TLA+ set.
+func silUnordered(_ type: String) -> String? {
+  if type.hasPrefix("Set<") || (type.hasPrefix("Dictionary<") && type.hasSuffix(">.Keys")) {
+    return "$0"
+  }
+  return nil
+}
+
 /// The elements of argument `index` as a TLA+ set.
 private func elementSet(_ type: String, _ index: Int) -> String? {
   let argument = "$\(index)"
-  if type.hasPrefix("Set<") || (type.hasPrefix("Dictionary<") && type.hasSuffix(">.Keys")) {
-    return argument
-  }
+  if silUnordered(type) != nil { return argument }
   return silElements(type).map { "SilToSet(\($0.replacingOccurrences(of: "$0", with: argument)))" }
 }
 
@@ -105,6 +111,8 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   if let effect = silPointerEffect(symbol) { return effect }
   if let effect = silSliceEffect(symbol, type: type, source: source) { return effect }
   switch symbol {
+  case "@$s28InternalCollectionsUtilities12_immortalizeyxxnRlzClF":
+    return SilEffect(result: "$0")
   case "@$sSa21_makeMutableAndUniqueyyF", "@$ss22_ContiguousArrayBufferV14endCOWMutationyyF",
     "@$ss12_ArrayBufferV14endCOWMutationyyF", "@$sSa12_endMutationyyF":
     return SilEffect()
@@ -212,11 +220,6 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
       trap: "$0 < 0 \\/ $0 >= Len($2) \\/ $1 < 0 \\/ $1 >= Len($2)",
       message: "Index out of range",
       writes: [2: "[$2 EXCEPT ![$0 + 1] = $2[$1 + 1], ![$1 + 1] = $2[$0 + 1]]"])
-  case "@$sSTsSL7ElementRpzrlE6sortedSayABGyF":
-    guard let element = arrayElementType(type) else { return nil }
-    if isSignedIntegerType(element) { return SilEffect(result: "SortSeq($0, SilLt)") }
-    if isUnsignedIntegerType(element) { return SilEffect(result: "SortSeq($0, SilUlt)") }
-    return nil
   case "@$sSTsSL7ElementRpzrlE3minABSgyF", "@$sSTsSL7ElementRpzrlE3maxABSgyF":
     guard let element = arrayElementType(type) else { return nil }
     let less: String

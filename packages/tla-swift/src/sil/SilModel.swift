@@ -6,6 +6,7 @@ let silLibraryModule =
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n\n"
   + silNone + "\n"
   + silRuntimeModule + "\n" + silPointerModule + "\n" + silSliceModule + "\n" + silFloatModule
+  + "\n" + silSortingModule
   + "\n" + silValueModule
   + "\n\n====\n"
 
@@ -212,7 +213,7 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
   var found: [SilFunction] = []
   var pending = roots
   while let symbol = pending.popLast() {
-    guard seen.insert(symbol).inserted, !isSilDescribed(module.copies[symbol]?.base ?? symbol),
+    guard seen.insert(symbol).inserted, !module.isDescribed(symbol),
       let function = module.functions[symbol]
     else { continue }
     found.append(function)

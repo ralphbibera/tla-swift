@@ -8,7 +8,7 @@ private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
 /// The name that the description of a library function goes by. A program for older systems calls
 /// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
-private func canonicalSymbol(_ symbol: String) -> String {
+func canonicalSymbol(_ symbol: String) -> String {
   let name = symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
   let contiguous = "@$ss15ContiguousArrayV"
   switch name {
@@ -43,7 +43,7 @@ func isSilDescribed(_ symbol: String) -> Bool {
   let symbol = canonicalSymbol(symbol)
   return symbol == silNewArray || silArrayAccessors.contains(symbol) || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
-    || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
+    || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
 }
 
 final class SilTranslator {
@@ -225,7 +225,7 @@ final class SilTranslator {
       if silUsesPointers(canonicalSymbol(origin(symbol))) || symbol == "@$sSo6NSLockCABycfC" {
         touchesHeap.insert(symbol)
       }
-      guard reached.insert(symbol).inserted, !isSilDescribed(origin(symbol)),
+      guard reached.insert(symbol).inserted, !module.isDescribed(symbol),
         let function = module.functions[symbol]
       else { continue }
       callees[symbol] = references(function)
@@ -506,6 +506,7 @@ final class SilTranslator {
     var spare = -1
     /// The types that the function being called was copied for.
     var copiedTypes: [String]?
+    private var strictSorts: Set<Int> = []
     /// Numbers for values that the translation adds, above those of the program.
     var made = 10_000_000
     /// For each block that lends a value, how the function goes on afterwards.
@@ -1436,6 +1437,36 @@ final class SilTranslator {
         symbols[instruction.results[0]] = .newArray(root)
         return
       }
+      if base == silArrayOfSequence, let made = instruction.results.first,
+        let set = silUnordered(typeArguments(text).dropFirst().first ?? "")
+      {
+        let sorts = silSortsReading(made, in: function) { callee in
+          function.blocks.flatMap(\.instructions).contains {
+            $0.name == "function_ref" && $0.results == [callee]
+              && canonicalSymbol(owner.origin(String($0.text.prefix { $0 != " " }))) == silSorted
+          }
+        }
+        guard let sorts else {
+          throw fail("the order of the elements of a set is not translated yet")
+        }
+        strictSorts.formUnion(sorts)
+        bind(
+          instruction,
+          "SilAnyOrder(\(set.replacingOccurrences(of: "$0", with: try value(arguments[0]))))")
+        return
+      }
+      if base == silSorted, let type = typeArguments(text).first {
+        let set = silUnordered(type)
+        if let elements = set.map({ "SilAnyOrder(\($0))" }) ?? silElements(type),
+          let element = silSortedElement(type)
+        {
+          let items = elements.replacingOccurrences(of: "$0", with: try value(arguments[0]))
+          let less = try pureComparison("<", element)
+          let isStrict = set != nil || strictSorts.contains(instruction.results.first ?? -1)
+          bind(instruction, "SilSort(\(items), \(less), \(isStrict ? "TRUE" : "FALSE"))")
+          return
+        }
+      }
       if let pointers = silPointerCall(base) {
         try callWithPointers(pointers, arguments, instruction)
         return
@@ -1662,6 +1693,25 @@ final class SilTranslator {
       return .function(witness.symbol)
     }
 
+    /// `operation` as an operator of two values that can be given to an operator of the runtime.
+    func pureComparison(_ operation: String, _ type: String) throws -> String {
+      guard !["Double", "Float", "CGFloat"].contains(type),
+        case .function(let symbol) = try comparison(operation, "Comparable", type)
+      else {
+        throw fail("comparing two values of \(type) is not translated yet")
+      }
+      if let template = silLibrary[symbol] {
+        let text = template.replacingOccurrences(of: "$0", with: "silA")
+        return "LAMBDA silA, silB : (\(text.replacingOccurrences(of: "$1", with: "silB")))"
+      }
+      guard owner.module.functions[symbol]?.blocks.first?.parameters.count == 3,
+        !owner.usesGlobals(symbol), !owner.usesHeap(symbol)
+      else { throw fail("sorting \(type) with its own < is not translated yet") }
+      return "LAMBDA silA, silB : (LET silCall == \(owner.operatorName(symbol))(silA, silB, 0) IN "
+        + "IF silCall.k = \"ret\" THEN silCall.r "
+        + "ELSE Assert(FALSE, \"tla-swift can't model a < that stops the program\"))"
+    }
+
     func callComparison(_ symbol: String, _ first: String, _ second: String) throws -> String {
       if let template = silLibrary[symbol] {
         return template.replacingOccurrences(of: "$0", with: first).replacingOccurrences(
@@ -1806,7 +1856,10 @@ final class SilTranslator {
         if elements { passed.append(bound("[o |-> \(heap())[v\(object)].tail, i |-> 0]")) }
       case .makeBuffer:
         guard let capacity = rest.first else { throw fail(instruction.text) }
-        add("SilRepeat(0, \(try value(capacity)))")
+        let count = try value(capacity)
+        output +=
+          "IF \(count) < 0 THEN SilTrap(\"a buffer for a negative number of elements\") ELSE\n  "
+        add("SilRepeat(0, \(count))")
         add("<<0>>")
         let ownClass = rest.last.map(className) ?? "?"
         add("[cls |-> \"\(ownClass)\", tail |-> Len(\(heap())) - 1, header |-> Len(\(heap()))]")

@@ -84,6 +84,9 @@ func silPointerEffect(_ symbol: String) -> SilEffect? {
     return SilEffect(heap: "SilPut($h, $2, SilGet($h, $0, $1))")
   case "@$sSp12deinitialize5countSvSi_tF", "@$sSpsRi_zrlE12deinitialize5countSvSi_tF":
     return SilEffect(result: "$1", heap: "$h")
+  // The end is left out, because it is counted in bytes.
+  case "@$sSr12deinitializeSwyF", "@$sSrsRi_zrlE12deinitializeSwyF":
+    return SilEffect(result: "[_position |-> $0._position, _end |-> 0]", heap: "$h")
   case "@$sSp10deallocateyyF", "@$sSpsRi_zrlE10deallocateyyF": return SilEffect(heap: "$h")
   case "@$sSp8allocate8capacitySpyxGSi_tFZ", "@$sSpsRi_zrlE8allocate8capacitySpyxGSi_tFZ":
     return SilEffect(

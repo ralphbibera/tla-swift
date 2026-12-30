@@ -1,2 +1,2 @@
 /// @always @public @skipsCrashes
-func countMatches(_ d: Deque<Int>) -> Bool { d.isEmpty == (d.count == 0) }
+func countMatches(_ d: Deque<Bool>) -> Bool { d.isEmpty == (d.count == 0) }

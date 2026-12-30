@@ -57,14 +57,11 @@ struct SilTags {
 
   mutating func read(_ source: String) throws {
     // Other tags mean something else in a file without rules, such as the code under test.
-    guard
-      ["always", "eventually", "leadsTo", "constraint"].contains(where: {
-        source.contains("@\($0)")
-      })
-        || ["fair", "strongFair", "range", "values", "maxLength"].contains(where: {
-          source.contains("/// @\($0)")
-        })
-    else { return }
+    let hasRules =
+      ["always", "eventually", "leadsTo", "constraint"].contains { source.contains("@\($0)") }
+      || ["fair", "strongFair", "range", "values", "maxLength"].contains {
+        source.contains("/// @\($0)")
+      }
     var pending: [String] = []
     for raw in source.split(whereSeparator: \.isNewline) {
       let line = raw.trimmingCharacters(in: .whitespaces)
@@ -74,6 +71,10 @@ struct SilTags {
         continue
       }
       guard !pending.isEmpty else { continue }
+      if !hasRules, !(line.contains("func ") && line.contains("-> Bool")) {
+        pending.removeAll()
+        continue
+      }
       guard let start = line.range(of: "func ")?.upperBound else {
         if line.hasPrefix("@") { continue }
         throw SilError(description: "@\(pending[0]) must be above a function")
@@ -135,7 +136,9 @@ struct SilTags {
       }
       pending.removeAll()
     }
-    if let tag = pending.first { throw SilError(description: "@\(tag) must be above a function") }
+    if hasRules, let tag = pending.first {
+      throw SilError(description: "@\(tag) must be above a function")
+    }
   }
 }
 let silSearchLimit = "global search exceeded 10000 distinct states"

@@ -17,6 +17,8 @@ struct PackageCase: Codable {
   let repository: String
   let commit: String
   let file: String
+  /// How many calls in a row are tried, 3 unless given.
+  let calls: Int?
   let result: PackageResult
 }
 
@@ -46,7 +48,8 @@ func checkPackages(
     let rule = directory.appendingPathComponent("rules/\(item.name).swift").path
     let run = try runCommand(
       checker + [
-        "-calls", "3", "-noGenerateSpecTE", checkout.appendingPathComponent(item.file).path, rule,
+        "-calls", "\(item.calls ?? 3)", "-noGenerateSpecTE",
+        checkout.appendingPathComponent(item.file).path, rule,
       ],
       timeout: 600)
     let result = packageResult(run)
