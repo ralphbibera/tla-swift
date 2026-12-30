@@ -2337,8 +2337,7 @@ struct SwiftSourceParser {
       if suppressRangeOperators && (operation == "..." || operation == "..<") { break }
       advance()
       let right = try parseBinary(level + 1)
-      let normalized = ["&+", "&-", "&*"].contains(operation) ? String(operation.dropFirst()) : operation
-      left = .binary(normalized, left, right)
+      left = .binary(operation, left, right)
     }
     return left
   }

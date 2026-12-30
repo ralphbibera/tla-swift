@@ -5826,7 +5826,7 @@ public enum SwiftSourceCompiler {
         if case .array(let leftElement) = left, left == right { return .array(leftElement) }
       }
       switch operation {
-      case "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>":
+      case "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "~", "<<", ">>":
         guard left.isInteger, right == left else {
           throw SwiftSourceError(
             "operator '\(operation)' requires Int operands, found \(left.name) and \(right.name)",
@@ -7763,7 +7763,13 @@ public enum SwiftSourceCompiler {
           rhs, in: &environment, line: line, column: column, depth: depth)
         return .choose(.binary("==", left, .modelValue("Null")), right, left)
       }
-      let resolvedOperation = operation == "===" ? "==" : operation == "!==" ? "!=" : operation
+      let resolvedOperation: String
+      switch operation {
+      case "===": resolvedOperation = "=="
+      case "!==": resolvedOperation = "!="
+      case "&+", "&-", "&*": resolvedOperation = String(operation.dropFirst())
+      default: resolvedOperation = operation
+      }
       if operation == "==" || operation == "!=" {
         if case .nilLiteral = rhs, case .subscriptAccess(let base, let key) = lhs {
           let resolvedBase = try resolve(

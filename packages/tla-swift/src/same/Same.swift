@@ -196,6 +196,9 @@ public enum SameCommand {
       var types: [SwiftSourceType] = []
       for (index, parameter) in leftFunction.parameters.enumerated() {
         let other = rightFunction.parameters[index]
+        if parameter.isInout || other.isInout {
+          return .cannotTell("\(subject): it doesn't model inout parameters")
+        }
         if parameter.type != other.type {
           return .cannotTell("\(subject): they take different types for \(parameter.name)")
         }
@@ -213,19 +216,42 @@ public enum SameCommand {
         leftProgram: leftProgram, rightProgram: rightProgram,
         leftFunction: leftFunction, rightFunction: rightFunction)
       try validator.validate()
-      var inputs: [[SameValue]] = [[]]
-      for domain in domains {
-        inputs = inputs.flatMap { prefix in domain.map { prefix + [$0] } }
-      }
-      for input in inputs {
+      var input = [SameValue](repeating: .none, count: domains.count)
+      if domains.isEmpty {
         let leftOutcome = try evaluateFunction(
-          leftFunction, program: leftProgram, arguments: input)
+          leftFunction, program: leftProgram, arguments: [])
         let rightOutcome = try evaluateFunction(
-          rightFunction, program: rightProgram, arguments: input)
+          rightFunction, program: rightProgram, arguments: [])
         if leftOutcome != rightOutcome {
-          return .different(
-            given: input.map(format).joined(separator: ", "), left: leftOutcome,
-            right: rightOutcome)
+          return .different(given: "", left: leftOutcome, right: rightOutcome)
+        }
+      } else if !domains.contains(where: \.isEmpty) {
+        var indices = [Int](repeating: 0, count: domains.count)
+        for position in domains.indices {
+          input[position] = domains[position][0]
+        }
+        while true {
+          let leftOutcome = try evaluateFunction(
+            leftFunction, program: leftProgram, arguments: input)
+          let rightOutcome = try evaluateFunction(
+            rightFunction, program: rightProgram, arguments: input)
+          if leftOutcome != rightOutcome {
+            return .different(
+              given: input.map(format).joined(separator: ", "), left: leftOutcome,
+              right: rightOutcome)
+          }
+          var position = domains.count - 1
+          while position >= 0 {
+            indices[position] += 1
+            if indices[position] < domains[position].count {
+              input[position] = domains[position][indices[position]]
+              break
+            }
+            indices[position] = 0
+            input[position] = domains[position][0]
+            position -= 1
+          }
+          if position < 0 { break }
         }
       }
 
@@ -788,6 +814,9 @@ private struct SameValidator {
     if stack.contains(function.name) {
       throw CannotTell("it doesn't model recursion")
     }
+    if function.parameters.contains(where: \.isInout) {
+      throw CannotTell("it doesn't model inout parameters")
+    }
     let variables = Set(function.parameters.map(\.name))
     try validateStatements(
       function.body, variables: variables, program: program, stack: stack + [function.name])
@@ -919,7 +948,10 @@ private struct SameValidator {
       try validateExpression(value, variables: variables, program: program, stack: stack)
     case .negate(let value):
       try validateExpression(value, variables: variables, program: program, stack: stack)
-    case .binary(_, let lhs, let rhs):
+    case .binary(let operation, let lhs, let rhs):
+      if ["&+", "&-", "&*"].contains(operation) {
+        throw CannotTell("it doesn't model wrapping arithmetic")
+      }
       try validateExpression(lhs, variables: variables, program: program, stack: stack)
       try validateExpression(rhs, variables: variables, program: program, stack: stack)
     case .choose(let condition, let then, let otherwise):
