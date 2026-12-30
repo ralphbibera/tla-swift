@@ -1,0 +1,135 @@
+[
+  {
+    "name": "argument-parser-origin",
+    "repository": "https://github.com/apple/swift-argument-parser",
+    "commit": "56a2bc5f22e05cce8d3dfddda6112bd7aca01141",
+    "file": "Sources/ArgumentParser/Parsing/InputOrigin.swift",
+    "result": "refused"
+  },
+  {
+    "name": "argument-parser-values",
+    "repository": "https://github.com/apple/swift-argument-parser",
+    "commit": "56a2bc5f22e05cce8d3dfddda6112bd7aca01141",
+    "file": "Sources/ArgumentParser/Parsing/ParsedValues.swift",
+    "result": "refused"
+  },
+  {
+    "name": "async-tiny-array",
+    "repository": "https://github.com/apple/swift-async-algorithms",
+    "commit": "a3419f034b651723aa72ee13cfed89128b7bc4ef",
+    "file": "Sources/AsyncAlgorithms/Internal/_TinyArray.swift",
+    "result": "refused"
+  },
+  {
+    "name": "collections-bitset",
+    "repository": "https://github.com/apple/swift-collections",
+    "commit": "c423e344e9d88520855da70b8e51c38624895e8b",
+    "file": "Sources/BitCollections/BitSet/BitSet.swift",
+    "result": "refused"
+  },
+  {
+    "name": "collections-deque",
+    "repository": "https://github.com/apple/swift-collections",
+    "commit": "c423e344e9d88520855da70b8e51c38624895e8b",
+    "file": "Sources/DequeModule/Deque/Deque+Extras.swift",
+    "result": "refused"
+  },
+  {
+    "name": "collections-heap",
+    "repository": "https://github.com/apple/swift-collections",
+    "commit": "c423e344e9d88520855da70b8e51c38624895e8b",
+    "file": "Sources/HeapModule/Heap.swift",
+    "result": "refused"
+  },
+  {
+    "name": "collections-ordered-set",
+    "repository": "https://github.com/apple/swift-collections",
+    "commit": "c423e344e9d88520855da70b8e51c38624895e8b",
+    "file": "Sources/OrderedCollections/OrderedSet/OrderedSet.swift",
+    "result": "trap"
+  },
+  {
+    "name": "http-fields",
+    "repository": "https://github.com/apple/swift-http-types",
+    "commit": "622ede3abceeb0e842ff67f711a945042e6b911f",
+    "file": "Sources/HTTPTypes/HTTPFields.swift",
+    "result": "refused"
+  },
+  {
+    "name": "identified-array",
+    "repository": "https://github.com/pointfreeco/swift-identified-collections",
+    "commit": "3abaf5156efa9437192f8608fa94e6e4e7abf36a",
+    "file": "Sources/IdentifiedCollections/IdentifiedArray/IdentifiedArray.swift",
+    "result": "refused"
+  },
+  {
+    "name": "log-logger",
+    "repository": "https://github.com/apple/swift-log",
+    "commit": "acdb8eccda14f4f882d57983b1db6a18377d1519",
+    "file": "Sources/Logging/Logger.swift",
+    "result": "refused"
+  },
+  {
+    "name": "lru-cache",
+    "repository": "https://github.com/nicklockwood/LRUCache",
+    "commit": "f0570e943ea4445d258113ba73f50cb2b7e564ac",
+    "file": "Sources/LRUCache.swift",
+    "result": "refused"
+  },
+  {
+    "name": "nio-aggregator",
+    "repository": "https://github.com/apple/swift-nio",
+    "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
+    "file": "Sources/NIOHTTP1/NIOHTTPObjectAggregator.swift",
+    "result": "trap"
+  },
+  {
+    "name": "nio-circular",
+    "repository": "https://github.com/apple/swift-nio",
+    "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
+    "file": "Sources/NIOCore/CircularBuffer.swift",
+    "result": "refused"
+  },
+  {
+    "name": "nio-marked",
+    "repository": "https://github.com/apple/swift-nio",
+    "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
+    "file": "Sources/NIOCore/MarkedCircularBuffer.swift",
+    "result": "refused"
+  },
+  {
+    "name": "nio-method-queue",
+    "repository": "https://github.com/apple/swift-nio",
+    "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
+    "file": "Sources/NIOHTTP1/HTTPServerRequestMethodQueue.swift",
+    "result": "refused"
+  },
+  {
+    "name": "nio-priority-queue",
+    "repository": "https://github.com/apple/swift-nio",
+    "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
+    "file": "Sources/_NIODataStructures/PriorityQueue.swift",
+    "result": "partial"
+  },
+  {
+    "name": "nio-watermark",
+    "repository": "https://github.com/apple/swift-nio",
+    "commit": "f033a1d0689152221d207c59d6be15ba88f18d9d",
+    "file": "Sources/NIOCore/AsyncSequences/NIOAsyncSequenceProducerStrategies.swift",
+    "result": "covered"
+  },
+  {
+    "name": "swifty-json",
+    "repository": "https://github.com/SwiftyJSON/SwiftyJSON",
+    "commit": "3d2544101a03f22b2217d464dc7d359eeb86e159",
+    "file": "Source/SwiftyJSON/SwiftyJSON.swift",
+    "result": "refused"
+  },
+  {
+    "name": "version",
+    "repository": "https://github.com/mxcl/Version",
+    "commit": "1e7e6f818221788f7eaaefb677343ce4d8f4f5e2",
+    "file": "Sources/Version.swift",
+    "result": "partial"
+  }
+]

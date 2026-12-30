@@ -8,6 +8,8 @@ let usage = """
                            [--tla CMD] [--cases DIR] [--filter SUBSTR] [--timeout SEC] [--jobs N]
     check-commits          check RANGE, --message FILE, --staged or --pre-push
     check-docs             run the documentation examples
+    check-packages         check open-source packages and compare with the recorded results
+                           [--tla CMD] [--checkouts DIR] [--filter SUBSTR]
     compare-async          compare random actor programs with an interpreter
                            [--mode await|async-let|task] [--count N] [--start ID]
     compare-swift          compare random programs with the code swiftc makes
@@ -38,6 +40,13 @@ do {
     exit(isClean ? 0 : 1)
   case "check-commits": try CommitRepository().check(arguments)
   case "check-docs": exit(try checkDocs() ? 0 : 1)
+  case "check-packages":
+    let options = try ScriptOptions(arguments, allowed: ["--tla", "--checkouts", "--filter"])
+    let isSame = try checkPackages(
+      in: URL(fileURLWithPath: "packages/conformance/swift-packages"),
+      checkouts: options.file("--checkouts") ?? URL(fileURLWithPath: ".build/swift-packages"),
+      checker: try splitCommandLine(options["--tla"] ?? debugChecker.path), filter: options["--filter"])
+    exit(isSame ? 0 : 1)
   case "compare-async":
     let options = try ScriptOptions(arguments, allowed: ["--mode", "--count", "--start"])
     guard let mode = AsyncMode(rawValue: options["--mode"] ?? AsyncMode.await.rawValue) else {

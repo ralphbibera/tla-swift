@@ -36,3 +36,13 @@ The reader supports the corpus's simple indented metadata, lists, literal
 blocks and scalar recordings, not arbitrary YAML. Tests with recorded output
 files report a failure; auxiliary modules without fixture headers are ignored.
 No Java, Node or network access is needed.
+
+## Open-source Swift packages
+
+`swift-packages/packages.json` lists a file from each of several open-source packages at a fixed commit, and `swift-packages/rules` holds a rule for each one. This command fetches them, checks them without changes, and compares the results with the recorded ones:
+
+```sh
+swift run scripts check-packages
+```
+
+`covered` means every function that changes the state was checked, and `partial` that some were left out. `trap` means a call that crashes the program was found, which can be a call that the package's documentation forbids. `refused` means TLA-swift can't check the file yet. When a result improves, update `packages.json` in the same commit.
