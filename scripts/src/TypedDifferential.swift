@@ -33,7 +33,7 @@ func compareTypedModels(checker: URL, count: Int, seed: Int, start: Int) throws 
     }
   }
   print("checked \(count) models; typed accepted \(acceptedCount); differences \(differences)")
-  return differences == 0
+  return differences == 0 && acceptedCount > 0
 }
 
 private func run(_ model: TypedModel, _ checker: URL, in directory: URL, isTyped: Bool) throws -> (
@@ -50,8 +50,8 @@ private func run(_ model: TypedModel, _ checker: URL, in directory: URL, isTyped
     + ["TLA_TYPED_DIAGNOSTICS=1"] + (isTyped ? [] : ["TLA_DISABLE_TYPED=1"])
   let result = try runCommand(
     environment + [
-      checker.path, "-noGenerateSpecTE", "-config", configuration.path, "-metadir", states.path,
-      source.path,
+      checker.path, "-noGenerateSpecTE", "-fp", "0", "-seed", "1", "-config", configuration.path,
+      "-metadir", states.path, source.path,
     ], in: directory, timeout: 20)
   return (
     ModelRun(exitCode: result.exitCode, output: try withoutTimes(result.output)),
