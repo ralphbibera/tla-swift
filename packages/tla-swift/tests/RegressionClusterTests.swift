@@ -187,6 +187,11 @@ final class RegressionClusterTests: XCTestCase {
     return (try result.get(), String(decoding: data, as: UTF8.self))
   }
 
+  private func runAssumeSpec(_ source: String) throws -> CheckStatus {
+    let options = CheckOptions(source: .text(source), config: .text(""))
+    return try checkSequentially(options, 0, clock).status
+  }
+
   func testRandomSubsetSetHandlesNaNProbability() throws {
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("tla-nan-subset-\(UUID().uuidString)")
@@ -271,6 +276,32 @@ final class RegressionClusterTests: XCTestCase {
       XCTAssertEqual((error as? TlaFileError)?.code, "ENOTDIR")
     }
     XCTAssertNoThrow(try makeJavaDirectory("\(filePath)/child"))
+  }
+
+  func testHugeIntervalIntersectionFastAndPreservesComparisonError() throws {
+    let emptyIntervals = """
+      ---- MODULE HugeCapIntervals ----
+      EXTENDS Integers
+      ASSUME ((3 .. 2147483647) \\cap (0 .. 1)) = {}
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(emptyIntervals), .success)
+
+    let emptySet = """
+      ---- MODULE HugeCapSet ----
+      EXTENDS Integers
+      ASSUME ((7 .. 2147483647) \\cap ({1, 2} \\ {x \\in 1..3 : x > 1})) = {}
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(emptySet), .success)
+
+    let incomparable = """
+      ---- MODULE HugeCapBad ----
+      EXTENDS Integers
+      ASSUME ((1 .. 2147483647) \\cap {"a"}) = {}
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(incomparable), .assumptionViolation)
   }
 
 }

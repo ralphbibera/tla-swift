@@ -117,7 +117,7 @@ func compileCoveredBuiltin(
     let `operator`: SetOperator =
       builtin.name == "\\cup" ? .cup : builtin.name == "\\cap" ? .cap : .minus
     let combineCharged: CombineSets = { leftValue, rightValue, onDraw in
-      try combineSets(`operator`, leftValue, rightValue, coverage.isMember, onDraw)
+      try combineSets(`operator`, leftValue, rightValue, coverage.isMember, onDraw, false)
     }
     return { context in
       let leftValue = try left(context)

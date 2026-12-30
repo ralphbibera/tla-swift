@@ -165,7 +165,8 @@ nonisolated(unsafe) let coreOperators: [Builtin] =
         try getValue(args, 0, `operator`.rawValue),
         try getValue(args, 1, `operator`.rawValue),
         isElementOf,
-        nil)
+        nil,
+        true)
     }
   }
   + [

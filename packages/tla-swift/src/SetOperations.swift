@@ -6,9 +6,53 @@ private func isNormalizedReducible(_ set: ObjectValue) -> Bool {
 
 private func combineReducible(
   _ `operator`: SetOperator, _ set: ObjectValue, _ other: Value,
-  _ isMember: @escaping MemberTest, _ onDraw: (() -> Void)?
+  _ isMember: @escaping MemberTest, _ onDraw: (() -> Void)?,
+  _ isPureMember: Bool
 ) throws -> Value {
   if set.kind == .interval { _ = try getCardinality(.object(set)) }
+  if `operator` == .cap && isPureMember && set.kind == .interval,
+    case .object(let otherSet) = other
+  {
+    let interval = set.asInterval
+    if otherSet.kind == .interval {
+      let otherInterval = otherSet.asInterval
+      let low = max(interval.low, otherInterval.low)
+      let high = min(interval.high, otherInterval.high)
+      let kept = ValueArray()
+      if low <= high {
+        var number = low
+        while true {
+          try addBoundedElement(kept, .number(number))
+          if number == high { break }
+          number += 1
+        }
+      }
+      return .object(createNormalizedSet(kept))
+    }
+    if otherSet.kind == .set && !isMixedSet(other) && !hasTypedModelValues()
+      && !isBeyondSetBound(other)
+    {
+      let written = getWrittenElements(otherSet)
+      var allNumbers = true
+      for index in 0..<written.length {
+        guard case .number = written[index] else {
+          allNumbers = false
+          break
+        }
+      }
+      if allNumbers {
+        let kept = ValueArray()
+        for element in try toFiniteSet(other).elements.items {
+          if case .number(let number) = element,
+            number >= interval.low && number <= interval.high
+          {
+            try addBoundedElement(kept, element)
+          }
+        }
+        return .object(createNormalizedSet(kept))
+      }
+    }
+  }
   func visitElements(_ visit: (Value) throws -> Void) throws {
     if set.kind == .interval {
       try forEachElement(set.asInterval, visit)
@@ -54,7 +98,8 @@ private func combineReducible(
 
 func combineSets(
   _ `operator`: SetOperator, _ left: Value, _ right: Value,
-  _ isMember: @escaping MemberTest, _ onDraw: (() -> Void)?
+  _ isMember: @escaping MemberTest, _ onDraw: (() -> Void)?,
+  _ isPureMember: Bool = false
 ) throws -> Value {
   let isFilteredByInterval: Bool = {
     guard `operator` != .cup, case .object(let rightSet) = right,
@@ -108,16 +153,17 @@ func combineSets(
         return .object(kept)
       },
       { (reducibleLeft: Value, reducibleRight: Value) -> Value in
-        try combineReducible(`operator`, reducibleLeft.object!, reducibleRight, isMember, onDraw)
+        try combineReducible(
+          `operator`, reducibleLeft.object!, reducibleRight, isMember, onDraw, isPureMember)
       },
       left,
       right)
   }
   if isReducibleSet(left) {
-    return try combineReducible(`operator`, left.object!, right, isMember, onDraw)
+    return try combineReducible(`operator`, left.object!, right, isMember, onDraw, isPureMember)
   }
   if `operator` != .minus && isReducibleSet(right) {
-    return try combineReducible(`operator`, right.object!, left, isMember, onDraw)
+    return try combineReducible(`operator`, right.object!, left, isMember, onDraw, isPureMember)
   }
   return .object(markStreamedSet(try createSetOperation(`operator`, left, right, nil)))
 }
