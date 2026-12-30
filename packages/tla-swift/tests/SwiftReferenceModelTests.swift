@@ -153,7 +153,7 @@ final class SwiftReferenceModelTests: XCTestCase {
     let (status, transcript) = try runContractCheck(contract)
     XCTAssertEqual(status, 0, transcript)
     XCTAssertTrue(
-      transcript.contains("7 states generated, 6 distinct states found"), transcript)
+      transcript.contains("3 states generated, 3 distinct states found"), transcript)
   }
 
   func testWeakReferenceBecomesNilWhenTargetIsGone() throws {
