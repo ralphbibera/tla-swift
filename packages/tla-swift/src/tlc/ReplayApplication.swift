@@ -16,7 +16,7 @@ func visitApplication(
       let condition = try evaluateAt(replay, node, expression.args[0], context)
       guard case .boolean(let truth) = condition else {
         throw createRunError(
-          replay.run, try getImpliesConditionMessage(replay.run, condition, expression))
+          replay.run, getImpliesConditionMessage(replay.run, condition, expression))
       }
       if truth { return try visit(replay, expression.args[1], items, scope, partial, node) }
       return try proceed(replay, items, partial, node)
@@ -34,7 +34,7 @@ func visitApplication(
     let condition = try evaluateAt(replay, node, expression.condition!, context)
     guard case .boolean(let truth) = condition else {
       throw createRunError(
-        replay.run, try getIfConditionMessage(replay.run, condition, expression))
+        replay.run, getIfConditionMessage(replay.run, condition, expression))
     }
     let branch = truth ? expression.consequent! : expression.alternative!
     return try visit(replay, branch, items, scope, partial, node)
@@ -59,7 +59,7 @@ func visitApplication(
         replay,
         expression.action!,
         .expression(
-          try createItem(
+          createItem(
             replay,
             .changed,
             expression.subscript!,
@@ -76,7 +76,7 @@ func visitApplication(
   default:
     break
   }
-  let failure = replay.isEnabled ? try getEnabledFailure(expression) : nil
+  let failure = replay.isEnabled ? getEnabledFailure(expression) : nil
   if let failure = failure { throw TlaEvaluationError(failure) }
   return try visitValue(
     replay,
@@ -96,7 +96,7 @@ private func visitAnd(
   if expression.isBulleted == true || operands.count == 2 {
     var rest = items
     for index in stride(from: operands.count - 1, to: 0, by: -1) {
-      rest = .expression(try createItem(replay, .predicate, operands[index], scope, node, rest))
+      rest = .expression(createItem(replay, .predicate, operands[index], scope, node, rest))
     }
     return try visit(replay, operands[0], rest, scope, partial, node)
   }
@@ -104,7 +104,7 @@ private func visitAnd(
   return try visitAt(
     replay,
     getPrefix(expression, operands.count - 1),
-    .expression(try createItem(replay, .predicate, last, scope, node, items)),
+    .expression(createItem(replay, .predicate, last, scope, node, items)),
     scope,
     partial,
     getPrefixNode(replay, node)
@@ -241,13 +241,13 @@ private func visitCase(
     let arm = try expression.arms.first { candidate in
       let value = try evaluateAt(replay, node, candidate.condition, context)
       guard case .boolean(let truth) = value else {
-        throw createRunError(replay.run, try getCaseGuardMessage(replay.run, value, candidate.body))
+        throw createRunError(replay.run, getCaseGuardMessage(replay.run, value, candidate.body))
       }
       return truth
     }
     let body = arm?.body ?? expression.other
     guard let body = body else {
-      throw createRunError(replay.run, try getCaseOtherMessage(replay.run, expression))
+      throw createRunError(replay.run, getCaseOtherMessage(replay.run, expression))
     }
     return try visit(replay, body, items, scope, partial, node)
   }
@@ -270,7 +270,7 @@ private func visitFunctionApplication(
   )
   let lambda = getLazyFunction(value)
   if lambda == nil && !isFunctionValue(value) {
-    throw createRunError(replay.run, try getNonFunctionMessage(replay.run, value, expression))
+    throw createRunError(replay.run, getNonFunctionMessage(replay.run, value, expression))
   }
   let isTuple = expression.args.count > 1
   if let coverage = replay.coverage, isTuple {
@@ -312,7 +312,7 @@ private func visitFunctionApplication(
     }
     sets?.pop()
     guard case .boolean(let truth) = result else {
-      throw createRunError(replay.run, try getFunctionResultMessage(replay.run, expression))
+      throw createRunError(replay.run, getFunctionResultMessage(replay.run, expression))
     }
     if truth { return try proceed(replay, items, partial, node) }
     return false

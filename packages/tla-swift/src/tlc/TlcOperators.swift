@@ -202,7 +202,7 @@ private func getTlcValue(_ runtime: CheckerRuntime, _ key: Value, _ context: Con
     return value
   }
   guard case .string(let key) = key else {
-    throw try TlaModuleError(
+    throw TlaModuleError(
       "The argument of TLCGet should be a nonnegative integer, but instead it is:\n\(prettyPrint(try formatValue(key)))"
     )
   }
@@ -245,7 +245,7 @@ func createTlcOperators(_ print: @escaping (String) throws -> Void, _ runtime: C
     defineOperator("Assert", 2) { args in
       if try getValue(args, 0, "Assert") !== .boolean(true) {
         let message = try getValue(args, 1, "Assert")
-        throw try TlaAssertionError(
+        throw TlaAssertionError(
           "The first argument of Assert evaluated to FALSE; the second argument was:\n\(prettyPrint(try formatValue(message)))",
           message.isString)
       }

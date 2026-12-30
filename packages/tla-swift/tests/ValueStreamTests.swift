@@ -10,7 +10,7 @@ final class ValueStreamTests: XCTestCase {
     deserialize: (String, Bool) throws -> Value
   ) {
     var filesMap: [String: [UInt8]] = [:]
-    var files = FileSystem()
+    let files = FileSystem()
     files.readFile = { path in filesMap[path] }
     files.writeFile = { path, bytes in filesMap[path] = bytes }
     let operators = createValueFileOperators(files)

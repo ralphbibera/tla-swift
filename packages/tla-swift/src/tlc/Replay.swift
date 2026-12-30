@@ -93,7 +93,7 @@ func visitUnchanged(
           `operator` = nil
         }
       } else {
-        `operator` = try resolveEnteredOperator(expression.name!, replay.environment)
+        `operator` = resolveEnteredOperator(expression.name!, replay.environment)
       }
       let definition: Definition? =
         binding != nil ? nil : getZeroArityBody(expression.name!, replay.environment)
@@ -187,10 +187,10 @@ func replayEnabled(
   do {
     if expression.kind == .angleAction, expression.location === expression.action?.location {
       let changed = createItem(replay, .changed, expression.`subscript`!, scope, node, nil)
-      try visit(
+      _ = try visit(
         replay, expression.action!, .expression(changed), scope, getEmptyState(environment), node)
     } else {
-      try visit(replay, expression, nil, scope, getEmptyState(environment), node)
+      _ = try visit(replay, expression, nil, scope, getEmptyState(environment), node)
     }
     return false
   } catch is EnabledFound {
@@ -215,7 +215,7 @@ func replayInitialStates(
     rest = .expression(
       createItem(replay, .predicate, `init`.expression, `init`.scope, `init`.node ?? -1, rest))
   }
-  try visit(
+  _ = try visit(
     replay, first.expression, rest, first.scope, getEmptyState(environment), first.node ?? -1)
 }
 
@@ -257,7 +257,7 @@ func walkSuccessors(
     }
   }
   let replay = createReplay(environment, .next, state, onState, onIncomplete, generator)
-  try visit(replay, action.expression, nil, action.scope, getEmptyState(environment), node)
+  _ = try visit(replay, action.expression, nil, action.scope, getEmptyState(environment), node)
 }
 
 func getPrimedRanges(_ actions: [ReplayAction], _ environment: Environment) throws -> [SourceRange]
@@ -289,7 +289,7 @@ func getPrimedRanges(_ actions: [ReplayAction], _ environment: Environment) thro
     } else if binding != nil {
       `operator` = nil
     } else {
-      `operator` = try resolveEnteredOperator(expression.name!, environment)
+      `operator` = resolveEnteredOperator(expression.name!, environment)
     }
     if case .closure(let closure)? = `operator`, closure.params.isEmpty,
       getEnteredFrames(closure.body, frames).isEmpty
@@ -380,7 +380,7 @@ func getPrimedRanges(_ actions: [ReplayAction], _ environment: Environment) thro
       } else if binding != nil {
         `operator` = nil
       } else {
-        `operator` = try resolveEnteredOperator(name, environment)
+        `operator` = resolveEnteredOperator(name, environment)
       }
       guard case .closure(let closure)? = `operator`,
         !visited.contains(ObjectIdentifier(closure.body))

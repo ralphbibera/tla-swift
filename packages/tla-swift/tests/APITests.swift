@@ -99,17 +99,19 @@ final class APITests: XCTestCase {
     let spec = try TLA.compile(
       source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
     let lock = NSLock()
-    var sawViolation = false
+    // Guarded by lock.
+    final class Flag: @unchecked Sendable { var value = false }
+    let sawViolation = Flag()
     var options = TLA.CheckOptions()
     options.onProgress = { progress in
       if progress.kind == .violation, progress.violation?.name == "Small" {
         lock.lock()
-        sawViolation = true
+        sawViolation.value = true
         lock.unlock()
       }
     }
     _ = TLA.check(spec, options: options)
-    XCTAssertTrue(sawViolation)
+    XCTAssertTrue(sawViolation.value)
 
     XCTAssertThrowsError(
       try TLA.compile(source: "---- MODULE Bad ----\nInit ==\n====\n", fileName: "Bad.tla")

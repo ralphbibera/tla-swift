@@ -393,7 +393,7 @@ extension StateSearch {
     else {
       return error
     }
-    return try output.captureOutput { () -> any Error in
+    return output.captureOutput { () -> any Error in
       do {
         for action in nextActions {
           _ = try forEachSuccessor(

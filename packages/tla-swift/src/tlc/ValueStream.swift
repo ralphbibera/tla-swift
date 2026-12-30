@@ -18,7 +18,7 @@ struct Zlib {
   let inflateRaw: ([UInt8]) throws -> (output: [UInt8], bytesWritten: Int)
 }
 
-nonisolated(unsafe) let zlib = nodeZlib
+let zlib = nodeZlib
 
 private enum GzipHeader {
   case header(end: Int)
@@ -694,7 +694,7 @@ private func gzip(_ bytes: [UInt8]) throws -> [UInt8] {
 
 private func createPickleError(_ value: Value) throws -> TlaEvaluationError {
   TlaEvaluationError(
-    try "ValueOutputStream: Can not pickle the value\n\(prettyPrint(try formatValue(value)))"
+    "ValueOutputStream: Can not pickle the value\n\(prettyPrint(try formatValue(value)))"
   )
 }
 

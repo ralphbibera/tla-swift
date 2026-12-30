@@ -281,7 +281,7 @@ private func visitFramed(
       return try visit(replay, expression.expression!, items, scope, partial, node)
     default:
       if literalKinds.contains(expression.kind) || isAssumeProve(expression) {
-        throw createRunError(replay.run, try getRelationMessage(replay.run, expression))
+        throw createRunError(replay.run, getRelationMessage(replay.run, expression))
       }
       return try withFrame(replay, expression) {
         try visitApplication(replay, expression, items, scope, partial, node)

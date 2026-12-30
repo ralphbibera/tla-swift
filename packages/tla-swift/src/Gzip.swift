@@ -1,7 +1,7 @@
 /// The zlib calls of Node that value-stream.ts and jar.ts use.
 
 // Zlib's closures share only immutable tables.
-nonisolated(unsafe) let nodeZlib = Zlib(
+let nodeZlib = Zlib(
   gzipSync: compress, crc32: crc32, inflateRawPrefix: inflateRawPrefix, inflateRaw: inflateRaw)
 
 private func compress(_ input: [UInt8]) throws -> [UInt8] {

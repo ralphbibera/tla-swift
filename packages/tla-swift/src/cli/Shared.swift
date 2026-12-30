@@ -163,7 +163,7 @@ private func readDirectoryEntries(_ path: String) -> [String]? {
 
 private func globPattern(_ pattern: String) throws -> [String] {
   let files = FileManager.default
-  var matched: OrderedSet<String> = OrderedSet()
+  let matched: OrderedSet<String> = OrderedSet()
   for expanded in expandBraces(pattern) {
     let isAbsolute = expanded.utf8.starts(with: "/".utf8)
     let rawSegments = expanded.split(separator: "/", omittingEmptySubsequences: false).map(

@@ -180,7 +180,7 @@ private func instantiate(_ onWarning: Warn, _ expression: Expr, _ args: [Expr]) 
     }
     return try substituteExpr(consAll(args, shift(0)), body)
   default:
-    try warnError(onWarning, expression.location, "Cannot instantiate non-binding expression")
+    warnError(onWarning, expression.location, "Cannot instantiate non-binding expression")
     throw TlaProofError(
       "Cannot instantiate non-binding expression", failure: "Expr.Deref.deref_inst")
   }
@@ -204,7 +204,7 @@ private func abstract(_ onWarning: Warn, _ definitionCount: Int, _ expression: E
   case .setSt(let name, _, _), .choose(let name, _, _):
     params = [ProofParam(name: name, shape: 0, location: nil)]
   default:
-    try warnError(
+    warnError(
       onWarning, expression.location,
       "Cannot abstract over bound variables in a non-binding expression")
     throw TlaProofError(
@@ -220,7 +220,7 @@ private func getNumbered(
 ) throws -> ([Defn], Expr) {
   func checkAtMost(_ count: Int) throws {
     if position <= count { return }
-    try warnError(onWarning, origin.location, message)
+    warnError(onWarning, origin.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_num")
   }
   func pick(_ items: [Expr]) throws -> Expr {
@@ -244,7 +244,7 @@ private func getNumbered(
         factExpression = fact.expression
       } else {
         let hypMessage = "subexpression reference does not resolve to an expression"
-        try warnError(onWarning, expression.location, hypMessage)
+        warnError(onWarning, expression.location, hypMessage)
         throw TlaProofError(hypMessage, failure: "Expr.Deref.deref_num")
       }
     } else {
@@ -285,7 +285,7 @@ private func getNumbered(
   case .choose(_, let domain, _):
     guard let domain else {
       let emptyMessage = "Expression has no subexpressions"
-      try warnError(onWarning, expression.location, emptyMessage)
+      warnError(onWarning, expression.location, emptyMessage)
       throw TlaProofError(emptyMessage, failure: "Expr.Deref.deref_num")
     }
     result = try pick([domain])
@@ -317,12 +317,12 @@ private func getNumbered(
     result = try pick(items)
   default:
     let emptyMessage = "Expression has no subexpressions"
-    try warnError(onWarning, expression.location, emptyMessage)
+    warnError(onWarning, expression.location, emptyMessage)
     throw TlaProofError(emptyMessage, failure: "Expr.Deref.deref_num")
   }
   if isUnresolved(result) {
     let badMessage = "Cannot resolve subexpression reference !\(position)"
-    try warnError(onWarning, expression.location, badMessage)
+    warnError(onWarning, expression.location, badMessage)
     throw TlaProofError(badMessage, failure: "Expr.Deref.deref_num")
   }
   if case .letIn(let definitions, _) = expression.core {
@@ -358,7 +358,7 @@ private func resolveLabel(
     let plural = indices.count == 1 ? "" : "s"
     let message =
       "Expected \(indices.count) argument\(plural) for labelled reference !\(label), but found \(labelArgs.count)"
-    try warnError(onWarning, found.expression.location, message)
+    warnError(onWarning, found.expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_lsub")
   }
   let params =
@@ -404,7 +404,7 @@ private func resolveLetOperator(
 ) throws -> Resolution {
   guard case .letIn(let definitions, _) = expression.core else {
     let message = "not a LET expression"
-    try warnError(onWarning, expression.location, message)
+    warnError(onWarning, expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_letop")
   }
   guard
@@ -414,13 +414,13 @@ private func resolveLetOperator(
     })
   else {
     let message = "no definition of operator \(label)"
-    try warnError(onWarning, expression.location, message)
+    warnError(onWarning, expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_letop")
   }
   let definition = definitions[index]
   guard case .operator(_, let body, _) = definition.core else {
     let message = "no definition of operator \(label)"
-    try warnError(onWarning, expression.location, message)
+    warnError(onWarning, expression.location, message)
     throw TlaProofError(message, failure: "Expr.Deref.deref_letop")
   }
   let labelled: Expr
@@ -461,7 +461,7 @@ private func resolveSelectors(
   }
   let rest = Array(selectors.dropFirst())
   if state.expression.isAtomic {
-    try warnError(onWarning, state.expression.location, "Expression has no subexpressions")
+    warnError(onWarning, state.expression.location, "Expression has no subexpressions")
     return unresolved
   }
   let expression = isLabel ? state.expression : try stripParens(state.expression)
@@ -560,7 +560,7 @@ func resolveSubexpression(
     onWarning, hyps, true, try getInitialResolution(onWarning, `operator`, args), selectors)
   if isUnresolved(result) {
     let message = "Could not resolve subexpression reference"
-    try warnError(onWarning, `operator`.location, message)
+    warnError(onWarning, `operator`.location, message)
     throw TlaProofError(message, failure: "Expr.Anon: 2")
   }
   return result

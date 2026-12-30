@@ -30,13 +30,13 @@ func getActions(
       location: expression.location,
       head: ranges?.head,
       body: ranges?.body,
-      parameters: try getParameters(closure?.closure, scope),
+      parameters: getParameters(closure?.closure, scope),
       context: context,
       expression: expression,
       scope: scope
     )
   }
-  if literalKinds.contains(expression.kind) { throw try createRelationError(expression) }
+  if literalKinds.contains(expression.kind) { throw createRelationError(expression) }
   let predicate = getActionPredicate(expression)
   if predicate !== expression {
     let action = try createSplitAction()
@@ -49,7 +49,7 @@ func getActions(
   case .letIn:
     try getActions(
       expression.body!,
-      try bindLetDefinitions(expression, scope, environment),
+      bindLetDefinitions(expression, scope, environment),
       closure,
       environment,
       instanceActions,
@@ -115,7 +115,7 @@ func getActions(
             closure,
             environment,
             instanceActions,
-            context + (try getBoundValues(names, boundScope)),
+            context + (getBoundValues(names, boundScope)),
             description,
             definition
           )
@@ -142,7 +142,7 @@ func getActions(
     let binding = lookupScope(scope, expression.name!),
     case .value = binding
   {
-    throw try createRelationError(expression)
+    throw createRelationError(expression)
   }
   // Deviation from TLC: Tool#getActionsAppl casts a variable or a declared constant to an OpDefNode, and the ClassCastException crashes TLC unless an enclosing \E or operator catches it.
   if expression.kind == .identifier,
@@ -151,16 +151,16 @@ func getActions(
       || (environment.constants.has(expression.name!)
         && getDefinition(expression.name!, environment) == nil)
   {
-    throw try createRelationError(expression)
+    throw createRelationError(expression)
   }
   let instanceAction =
     isLocallyResolved(expression)
     ? nil
     : instanceActions.get(getOperatorName(expression) ?? "")
-  let called = try resolveClosure(expression, scope, environment)
+  let called = resolveClosure(expression, scope, environment)
   let theorem: Expression? = called.flatMap { getAssumeProveBody($0.body) }
   // Deviation from TLC: Tool#getActionsAppl casts a theorem to an OpDefNode, and the ClassCastException crashes TLC unless an enclosing \E or operator catches it.
-  if let theorem { throw try createRelationError(theorem) }
+  if let theorem { throw createRelationError(theorem) }
   let args = getArguments(expression)
   if called != nil
     && args.contains(where: { $0.kind == .number || $0.kind == .string })
@@ -329,7 +329,7 @@ func getActions(
   if try isConstantDefinition(calledClosure, expression, scope, environment)
     || !(try hasConstantArguments(args, scope, environment))
     || (untracedExpressions.has(calledClosure.body)
-      && (try resolveClosure(calledClosure.body, calledClosure.scope, environment)) == nil)
+      && resolveClosure(calledClosure.body, calledClosure.scope, environment) == nil)
   {
     description.actions.append(getCallAction())
     return
@@ -354,7 +354,7 @@ func getActions(
         ),
         environment,
         instanceActions,
-        context + (try getParameters(calledClosure, boundScope)),
+        context + (getParameters(calledClosure, boundScope)),
         description,
         calledDefinition
       )

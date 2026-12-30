@@ -198,20 +198,20 @@ private final class SpecificationExport {
       ]
       if !isTlc174 {
         children.append(
-          try createElement(
+          createElement(
             "originalOperator",
             [
               try getReference(.symbol(.opDef(node.source ?? node)), nil)
             ]))
         children.append(
-          try createElement(
+          createElement(
             "originallyDefinedInModule",
             [
               try getReference(.symbol(.module(module)), nil)
             ]))
       }
       children.append(
-        try createElement(
+        createElement(
           "body",
           [
             try exportExpression(body.asSemanticNode, JavaCalls.body)
@@ -233,7 +233,7 @@ private final class SpecificationExport {
       return withLevel(createElement("UserDefinedOpKind", children), node.location, node.fields)
     case .symbol(.thmOrAssumpDef(let node)):
       return withLevel(
-        try createElement(
+        createElement(
           node.isTheorem ? "TheoremDefNode" : "AssumeDef",
           [
             createText("uniquename", node.name),
@@ -248,14 +248,14 @@ private final class SpecificationExport {
       var children: [XmlElement] = []
       if let definition = node.definition {
         children.append(
-          try createElement(
+          createElement(
             "definition",
             [
               try getReference(.symbol(.thmOrAssumpDef(definition)), JavaCalls.theoremDefinition)
             ]))
       }
       children.append(
-        try createElement(
+        createElement(
           "body",
           [
             try exportExpression(node.body.asSemanticNode, JavaCalls.theorem)
@@ -272,14 +272,14 @@ private final class SpecificationExport {
       }
       if let definition = node.definition {
         children.append(
-          try createElement(
+          createElement(
             "definition",
             [
               try getReference(.symbol(.thmOrAssumpDef(definition)), JavaCalls.assumeDefinition)
             ]))
       }
       children.append(
-        try createElement(
+        createElement(
           "body",
           [
             try exportExpression(node.body.asSemanticNode, JavaCalls.assume)
@@ -467,7 +467,7 @@ private final class SpecificationExport {
     case .letIn(let node):
       let body = try exportExpression(node.body.asSemanticNode, JavaCalls.letBody)
       return withLevel(
-        try createElement(
+        createElement(
           "LetInNode",
           [
             createElement("body", [body]),
@@ -480,29 +480,29 @@ private final class SpecificationExport {
         node.location, node.fields)
     case .label(let node):
       return withLevel(
-        try createElement(
+        createElement(
           "LabelNode",
           [
             createText("uniquename", node.name),
             createText("arity", node.params.count),
-            try createElement(
+            createElement(
               "body",
               [
                 try exportExpression(node.body.asSemanticNode, JavaCalls.labelBody)
               ]),
-            try createElement(
+            createElement(
               "params",
-              node.params.map { param in
+              try node.params.map { param in
                 try getReference(.symbol(.formalParam(param)), JavaCalls.labelParam)
               }),
           ]),
         node.location, node.fields)
     case .opArg(let node):
       return withLevel(
-        try createElement(
+        createElement(
           "OpArgNode",
           [
-            try createElement(
+            createElement(
               "argument",
               [
                 try getReference(.symbol(node.op), JavaCalls.argument)
@@ -516,7 +516,7 @@ private final class SpecificationExport {
         throw TlaInvariantError("An @ refers to an incomplete EXCEPT")
       }
       return withLevel(
-        try createElement(
+        createElement(
           "AtNode",
           [
             try exportExpression(object.asSemanticNode, JavaCalls.exceptObject),
@@ -533,13 +533,13 @@ private final class SpecificationExport {
       children.append(createElement("substs", substs))
       children.append(createElement("body", [body]))
       children.append(
-        try createElement(
+        createElement(
           "instFrom",
           [
             try getReference(.symbol(.module(node.instantiatingModule)), calls.from)
           ]))
       children.append(
-        try createElement(
+        createElement(
           "instTo",
           [
             try getReference(.symbol(.module(node.instantiatedModule)), calls.to)
@@ -595,12 +595,12 @@ private final class SpecificationExport {
       return withLevel(createElement("NewSymbNode", children), node.location, node.fields)
     case .assumeProve(let node):
       var children = [
-        try createElement(
+        createElement(
           "assumes",
           try node.assumptions.map { assumption in
             try exportExpression(assumption.asSemanticNode, JavaCalls.assumption)
           }),
-        try createElement(
+        createElement(
           "prove",
           [
             try exportExpression(node.goal.asSemanticNode, JavaCalls.goal)
@@ -651,7 +651,7 @@ private final class SpecificationExport {
       return withLevel(createElement("steps", children), node.location, node.fields)
     case .defStep(let node):
       return withLevel(
-        try createElement(
+        createElement(
           "DefStepNode",
           try node.defs.map { definition in
             try getReference(.symbol(.opDef(definition)), JavaCalls.defStep)

@@ -183,11 +183,11 @@ private func isBelow(_ high: Int, _ expression: Minimal) -> Bool {
   }
 }
 
-nonisolated(unsafe) private let docLParen = format("(")
-nonisolated(unsafe) private let docRParen = format(")")
-nonisolated(unsafe) private let docOpenH = format("@[<h>")
-nonisolated(unsafe) private let docOpenB0 = format("@[<b0>")
-nonisolated(unsafe) private let docClose = format("@]")
+private let docLParen = format("(")
+private let docRParen = format(")")
+private let docOpenH = format("@[<h>")
+private let docOpenB0 = format("@[<b0>")
+private let docClose = format("@]")
 
 private func withParens(_ doc: Doc) -> Doc {
   [.doc(docLParen), .doc(doc), .doc(docRParen)]
@@ -476,7 +476,7 @@ private final class Printer {
         definitions, printDefinition, format("@,"))
       let bodyDoc = try printExpr(body)
       popNames(context, definitions.count)
-      return try createBig(
+      return createBig(
         [
           .doc(format("@[<hv0>LET @[<v0>")), .doc(definitionsDoc),
           .doc(format("@]@\nIN  %a@]", bodyDoc)),

@@ -64,7 +64,7 @@ func visitDefined(
     if binding != nil {
       `operator` = nil
     } else {
-      `operator` = try resolveEnteredOperator(expression.name!, replay.environment)
+      `operator` = resolveEnteredOperator(expression.name!, replay.environment)
     }
     if case .closure(let closure)? = `operator`, closure.params.isEmpty,
       !replay.environment.variableIndex.has(expression.name!)
@@ -86,7 +86,7 @@ func visitDefined(
     let lookupState: State? =
       replay.isInit ? partial : replay.isEnabled ? replay.current : nil
     if variableIndex != nil, let lookupState, lookupState.getAssigned(variableIndex!) == nil {
-      throw try createUnassignedConjunctError(
+      throw createUnassignedConjunctError(
         replay.environment, replay.run, expression, variableIndex!)
     }
     // TLC's Tool#lookup returns a variable's own value, which CallStackTool#eval doesn't copy.
@@ -179,7 +179,7 @@ func visitAssignment(
     return try isContained && proceed(replay, items, partial, node)
   }
   if !isTlcEnumerable(set) {
-    throw createRunError(replay.run, try getNotEnumerableMessage(replay.run, expression))
+    throw createRunError(replay.run, getNotEnumerableMessage(replay.run, expression))
   }
   let generator = replay.generator
   let coverage = replay.coverage

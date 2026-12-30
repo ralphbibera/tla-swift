@@ -178,7 +178,7 @@ extension Simulation {
       }
       guard let result = printed.result else { return step }
       let hasOutput = !printed.lines.isEmpty
-      var step = step
+      let step = step
       if hasOutput || options.check.coverage != nil { step.text = result }
       if hasOutput { step.aliasOutput = printed.lines }
       return step
@@ -390,7 +390,7 @@ extension Simulation {
       let evaluated = try capture.captureOutput {
         try getTraceStep(node, position + 1 < trace.count ? trace[position + 1] : nil)
       }
-      var step = evaluated.result
+      let step = evaluated.result
       let printed = try capture.captureOutput {
         do {
           let base =

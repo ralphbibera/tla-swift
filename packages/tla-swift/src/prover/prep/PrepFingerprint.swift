@@ -614,7 +614,7 @@ private final class FingerprintComputer {
           break
         }
         if !hasFrontends || isEnabledOnly {
-          let isConst = try isConstantDefinition(body, { getScope(index) })
+          let isConst = isConstantDefinition(body, { getScope(index) })
           parts.append("$Def(\(hypIdx),\(isConst ? 0 : 3))")
         } else {
           parts.append("$Hidden(\(hypIdx);\(try printExpr(body)))")

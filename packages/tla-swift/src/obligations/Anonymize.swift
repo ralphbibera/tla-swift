@@ -137,7 +137,7 @@ final class Anonymizer {
   ) throws -> Expr {
     guard let found = findNamed(context.scope, name) else {
       let message = "Operator \"\(name)\" not found"
-      try warnError(onWarning, from.location, message)
+      warnError(onWarning, from.location, message)
       throw TlaProofError(message, failure: "Expr.Anon: 4")
     }
     let index = found.depth + 1
@@ -281,7 +281,7 @@ final class Anonymizer {
     for name in names {
       guard let found = findNamed(context.scope, name) else {
         let message = "Identifier \"\(name)\" in label parameters not found"
-        try warnError(onWarning, location, message)
+        warnError(onWarning, location, message)
         throw TlaProofError(message, failure: "Expr.Anon")
       }
       indices.append(ProofLabelIndex(name: name, index: found.depth + 1))

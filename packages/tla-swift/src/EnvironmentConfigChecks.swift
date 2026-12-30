@@ -108,7 +108,7 @@ extension ConfigApplication {
   }
 
   private func getOverrides(_ module: String?) -> OrderedMap<String, String> {
-    var result = OrderedMap<String, String>()
+    let result = OrderedMap<String, String>()
     for substitution in lastSubstitutions where substitution.module == module {
       result.set(substitution.name, substitution.target)
     }
@@ -137,7 +137,7 @@ extension ConfigApplication {
       )
     }
     try addRows(false)
-    var substitutionMap = OrderedMap<String, ConfigSubstitution>()
+    let substitutionMap = OrderedMap<String, ConfigSubstitution>()
     for substitution in config.substitutions {
       substitutionMap.set(
         "\(substitution.module ?? "")!\(substitution.name)",

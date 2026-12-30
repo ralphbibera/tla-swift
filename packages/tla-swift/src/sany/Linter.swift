@@ -457,7 +457,7 @@ func isLintClean(_ sources: [ParsedSanySource], _ lintedNames: Set<String>) -> B
       }
     )
     let imported = getClosure(entry, { current in current.imports })
-    var definitions = OrderedMap<String, Definition?>()
+    let definitions = OrderedMap<String, Definition?>()
     for definition in imported.flatMap({ $0.module.definitions }) + syntax.definitions {
       let other = definitions.get(definition.name) ?? nil
       definitions.set(

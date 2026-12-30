@@ -385,7 +385,7 @@ public enum SameCommand {
         expression(base)
         expression(key)
         expression(value)
-      case .setConversion(let base, _), .dictionaryValues(let base):
+      case .setConversion(let base, _):
         expression(base)
       case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
         .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
@@ -784,7 +784,7 @@ private struct SameValidator {
     if stack.contains(function.name) {
       throw CannotTell("it doesn't model recursion")
     }
-    var variables = Set(function.parameters.map(\.name))
+    let variables = Set(function.parameters.map(\.name))
     try validateStatements(
       function.body, variables: variables, program: program, stack: stack + [function.name])
     validated.insert(key)
@@ -879,7 +879,7 @@ private struct SameValidator {
           [statement], variables: variables, program: program, stack: stack)
       case .returnExpression(let value, _, _):
         try validateExpression(value, variables: variables, program: program, stack: stack)
-      case .call(let name, let arguments, _, _):
+      case .call(_, let arguments, _, _):
         for argument in arguments {
           try validateExpression(
             argument.value, variables: variables, program: program, stack: stack)

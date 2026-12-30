@@ -237,7 +237,7 @@ extension OrderContexts {
           entry: createEntry(getCanonicalName(definition.name), .definition, false)
         )
       }
-      + (try instances.map { instance in
+      + (instances.map { instance in
         OrderUnit(
           location: instance.location,
           apply: { [self] letTable in try putInstance(letTable, instance) }

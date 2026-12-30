@@ -29,7 +29,7 @@ func findCallActions(
   let called: Closure? =
     isLocallyResolved(expression)
     ? nil
-    : try resolveClosure(expression, scope, environment)
+    : resolveClosure(expression, scope, environment)
   let args = getArguments(expression)
   guard let called,
     called.params.count == args.count,
@@ -145,7 +145,7 @@ func describeSpecification(
       site: site
     )
   } else {
-    called = try resolveClosure(expression, scope, environment)
+    called = resolveClosure(expression, scope, environment)
   }
   if let called, getArguments(expression).isEmpty,
     try isConstantDefinition(called, expression, scope, environment)
@@ -288,7 +288,7 @@ func describeProperty(
     try recurse(unwrapped.expression, unwrapped.scope, instanceFrame)
     return
   }
-  let called = try resolveClosure(expression, scope, environment)
+  let called = resolveClosure(expression, scope, environment)
   if let called, getArguments(expression).isEmpty,
     try isConstantDefinition(called, expression, scope, environment)
   {

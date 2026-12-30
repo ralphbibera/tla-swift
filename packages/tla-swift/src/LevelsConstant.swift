@@ -87,7 +87,7 @@ extension ConstantOperatorAnalysis {
     for index in 0..<callee.formals.count {
       if callee.formals[index].arity > 0 { return nil }
     }
-    var params = getBits(callee.params)
+    let params = getBits(callee.params)
     let calleeApplied =
       callee.appliedParams == nil ? params : getBits(callee.appliedParams!, callee.formals)
     guard var params, let calleeApplied else { return nil }

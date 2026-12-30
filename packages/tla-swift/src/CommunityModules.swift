@@ -89,7 +89,7 @@ private func createCommunityIoUtilsOperators(
         let value: Int? =
           if case .string(let string) = text { parseJavaInt(string.units) } else { nil }
         guard let value else {
-          throw try TlaModuleError(
+          throw TlaModuleError(
             "The argument of atoi should be a string, but instead it is:\n\(prettyPrint(try formatValue(text)))"
           )
         }

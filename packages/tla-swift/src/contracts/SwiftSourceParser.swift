@@ -1450,7 +1450,7 @@ struct SwiftSourceParser {
     tag: SwiftSourceTag?, isPrivate: Bool, isMainActor: Bool = false
   ) throws -> SwiftSourceFunction {
     advance()
-    if case .symbol(let operation) = current.kind {
+    if case .symbol(_) = current.kind {
       throw error(
         "operator declarations are not supported; define a named function instead",
         at: current)
@@ -1989,16 +1989,6 @@ struct SwiftSourceParser {
       if !matchSymbol(",") { break }
     }
     if bindings.count == 1 { return bindings[0] }
-    let first = bindings[0]
-    let line: Int
-    let column: Int
-    if case .bind(_, _, _, let l, let c) = first {
-      line = l
-      column = c
-    } else {
-      line = 1
-      column = 1
-    }
     return .block(bindings)
   }
 
@@ -2103,7 +2093,7 @@ struct SwiftSourceParser {
       let (name, _) = try expectIdentifier("optional binding name")
       try expectSymbol("=")
       let value = try parseExpression()
-      try parseGuardReturn()
+      _ = try parseGuardReturn()
       return .guardOptionalBind(name: name, value: value, line: keyword.line, column: keyword.column)
     }
     let condition = try parseConditionExpression()
@@ -2587,7 +2577,7 @@ struct SwiftSourceParser {
       expression = try parseClosure()
     case .symbol("("):
       advance()
-      if case .identifier(let label) = current.kind, case .symbol(":") = peek(1).kind {
+      if case .identifier(_) = current.kind, case .symbol(":") = peek(1).kind {
         var fields: [SwiftSourceRecordField] = []
         while true {
           let (label, _) = try expectIdentifier("tuple label")

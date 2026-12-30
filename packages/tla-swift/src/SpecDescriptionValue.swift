@@ -160,7 +160,7 @@ func getSubscriptVariables(
       variables.append(expression.name!)
       return true
     }
-    let called = try resolveClosure(expression, innerScope, environment)
+    let called = resolveClosure(expression, innerScope, environment)
     if called == nil || called!.params.count != getArguments(expression).count { return true }
     let definition = getCalledDefinition(expression, innerScope, environment)
     if let definition, definition.body === called!.body,

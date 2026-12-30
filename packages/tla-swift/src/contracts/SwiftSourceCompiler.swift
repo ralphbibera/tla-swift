@@ -929,7 +929,7 @@ public enum SwiftSourceCompiler {
         }
         var resolvedValue: SwiftSourceExpr?
         if usesPreviousState {
-          let expression = try singleReturnExpression(function)
+          _ = try singleReturnExpression(function)
           resolvedValue = try previousStateExpression(
             function, states: stateTypes, initialEnvironment: initialEnvironment, program: program)
         } else {
@@ -2203,7 +2203,7 @@ public enum SwiftSourceCompiler {
     }
 
     for name in effects.keys.sorted() {
-      guard let targetType = environment.stateTypes[name] else { continue }
+      guard environment.stateTypes[name] != nil else { continue }
       var value = environment.state[name]!
       for effect in effects[name]! {
         let oldText = value.contract().tlaText
@@ -2611,7 +2611,6 @@ public enum SwiftSourceCompiler {
     _ statements: [SwiftSourceStatement], environment: inout Environment, allowGuards: Bool,
     guards: inout [SwiftSourceExpr], depth: Int
   ) throws {
-    var sawStatement = false
     let startingState = environment.state
     for (statementIndex, statement) in statements.enumerated() {
       if environment.didThrow || environment.didExitTry { return }
@@ -2694,7 +2693,6 @@ public enum SwiftSourceCompiler {
             binding.value, in: &environment, line: line, column: column)
         }
       case .bind(let name, let declaredType, let value, let line, let column):
-        sawStatement = true
         guard environment.localTypes[name] == nil else {
           throw SwiftSourceError(
             "duplicate local binding '\(name)'", line: line, column: column)
@@ -2724,7 +2722,6 @@ public enum SwiftSourceCompiler {
           value, in: &environment, line: line, column: column,
           expected: declaredType ?? valueType)
       case .assign(let name, let operation, let value, let line, let column):
-        sawStatement = true
         if name == "_", operation == "=" {
           _ = try resolve(value, in: &environment, line: line, column: column)
           continue
@@ -2791,7 +2788,6 @@ public enum SwiftSourceCompiler {
         }
       case .assignPath(
         let base, let path, let operation, let value, let line, let column):
-        sawStatement = true
         let stateBase = environment.stateTypes[base] != nil
         guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
           throw SwiftSourceError(
@@ -3043,7 +3039,6 @@ public enum SwiftSourceCompiler {
         }
       case .assignSubscript(
         let base, let index, let operation, let value, let line, let column):
-        sawStatement = true
         guard let baseType = environment.stateTypes[base] else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
@@ -3140,7 +3135,6 @@ public enum SwiftSourceCompiler {
         }
       case .fieldSubscriptStatement(
         let base, let path, let index, let operation, let value, let line, let column):
-        sawStatement = true
         guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
@@ -3259,7 +3253,6 @@ public enum SwiftSourceCompiler {
         }
       case .methodStatement(
         let base, let method, let arguments, let line, let column):
-        sawStatement = true
         if base.lowercased().contains("log"),
           ["info", "debug", "warning", "error", "log", "notice", "trace", "print"].contains(method)
         {
@@ -3554,13 +3547,12 @@ public enum SwiftSourceCompiler {
         }
       case .fieldMethodStatement(
         let base, let path, let method, let arguments, let line, let column):
-        sawStatement = true
         guard let baseType = environment.stateTypes[base] ?? environment.localTypes[base] else {
           throw SwiftSourceError(
             "assignment to undeclared state variable '\(base)'", line: line, column: column)
         }
         guard case .named(let typeName) = baseType,
-          let declaration = structDeclaration(named: typeName, in: environment.structs)
+          structDeclaration(named: typeName, in: environment.structs) != nil
         else {
           throw SwiftSourceError(
             "type \(baseType.name) has no mutating method '\(method)'", line: line,
@@ -3737,7 +3729,6 @@ public enum SwiftSourceCompiler {
         }
       case .branch(
         let condition, let thenStatements, let otherwiseStatements, let line, let column):
-        sawStatement = true
         try requireBool(
           condition, role: "condition", environment: environment, line: line, column: column)
         let resolvedCondition = try resolve(
@@ -3781,7 +3772,6 @@ public enum SwiftSourceCompiler {
         environment.didExitTry = thenEnvironment.didExitTry && elseEnvironment.didExitTry
       case .optionalBranch(
         let name, let value, let thenStatements, let otherwiseStatements, let line, let column):
-        sawStatement = true
         guard environment.stateTypes[name] == nil else {
           throw SwiftSourceError(
             "local '\(name)' shadows a state variable", line: line, column: column)
@@ -3839,7 +3829,6 @@ public enum SwiftSourceCompiler {
       case .caseBranch(
         let pattern, let value, let thenStatements, let otherwiseStatements, let line,
         let column):
-        sawStatement = true
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
           helpers: environment.helpers, line: line, column: column,
@@ -3865,7 +3854,6 @@ public enum SwiftSourceCompiler {
           [synthetic], environment: &environment, allowGuards: false, guards: &guards,
           depth: depth)
       case .switchStatement(let value, let cases, let line, let column):
-        sawStatement = true
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
           helpers: environment.helpers, line: line, column: column,
@@ -3912,7 +3900,6 @@ public enum SwiftSourceCompiler {
           blockStatements, environment: &environment, allowGuards: allowGuards, guards: &guards,
           depth: depth)
       case .forEachLoop(let variable, let collection, let body, let line, let column):
-        sawStatement = true
         if environment.proofLoops {
           guard environment.stateTypes[variable] == nil else {
             throw SwiftSourceError(
@@ -4022,7 +4009,6 @@ public enum SwiftSourceCompiler {
         }
       case .tupleForEachLoop(
         let names, let collection, let body, let line, let column):
-        sawStatement = true
         let synthetic = "__swiftTupleElement"
         var source: SwiftLoopSource
         var bindings: [(name: String, type: SwiftSourceType)] = []
@@ -4104,7 +4090,6 @@ public enum SwiftSourceCompiler {
           depth: depth, line: line, column: column, tupleBindings: bindings)
       case .forEachCollection(
         let base, let parameters, let body, let line, let column):
-        sawStatement = true
         let baseType: SwiftSourceType
         let resolvedBase: SwiftSourceExpr
         if let type = environment.stateTypes[base] {
@@ -4202,12 +4187,10 @@ public enum SwiftSourceCompiler {
           operation: .reduce, base: resolvedBase, initial: initial, kind: kind,
           parameters: [accVar, elemVar], body: update)
       case .whileLoop(let condition, let body, let line, let column):
-        sawStatement = true
         try compileRecursiveLoop(
           body: body, variable: "", source: .whileLoop(condition: condition),
           environment: &environment, depth: depth, line: line, column: column)
       case .repeatWhile(let condition, let body, let line, let column):
-        sawStatement = true
         try compileStatements(
           body, environment: &environment, allowGuards: false, guards: &guards, depth: depth)
         try compileRecursiveLoop(
@@ -4215,7 +4198,6 @@ public enum SwiftSourceCompiler {
           environment: &environment, depth: depth, line: line, column: column)
       case .forLoop(
         let variable, let lower, let upper, let inclusive, let body, let line, let column):
-        sawStatement = true
         guard environment.stateTypes[variable] == nil else {
           throw SwiftSourceError(
             "loop variable '\(variable)' shadows a state variable", line: line, column: column)
@@ -4283,7 +4265,6 @@ public enum SwiftSourceCompiler {
         environment.didThrow = true
         return
       case .tryCatch(let tryBody, let catchBody, _, _):
-        sawStatement = true
         let outerCatch = environment.catchBody
         var tryEnvironment = environment
         tryEnvironment.catchBody = catchBody
@@ -4329,7 +4310,6 @@ public enum SwiftSourceCompiler {
           [statement], environment: &environment, allowGuards: allowGuards, guards: &guards,
           depth: depth)
       case .call(let name, let arguments, let line, let column):
-        sawStatement = true
         if ["print", "debugPrint", "NSLog", "os_log"].contains(name) { continue }
         try inlineHelperStatement(
           name, arguments: arguments, environment: &environment, line: line, column: column,
@@ -5524,8 +5504,7 @@ public enum SwiftSourceCompiler {
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
       return .bool
-    case .record, .modelValue, .mapUpdate, .mapAdd, .arrayLiteral, .setLiteral,
-      .dictionaryValueLiteral, .collectionCount, .collectionIsEmpty, .arrayAppend,
+    case .mapUpdate, .mapAdd, .arrayAppend,
       .arrayInsertAt, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate,
       .dictionaryUpdate, .setInsert, .setRemove, .arrayContains, .setContains, .setConversion,
       .setUnion, .setIntersection, .setSubtracting, .setSubset, .arrayConcat, .arrayRemoveAt,
@@ -8003,9 +7982,8 @@ public enum SwiftSourceCompiler {
     case .arrayLiteral, .setLiteral, .dictionaryValueLiteral, .collectionCount,
       .collectionIsEmpty, .arrayAppend, .arrayConcat, .arrayInsertAt, .arrayRemoveAt,
       .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate, .dictionaryUpdate,
-      .dictionaryKeys, .dictionaryValues, .stringLength, .stringHasPrefix, .stringHasSuffix,
-      .stringConcat, .setInsert, .setRemove, .arrayContains, .setContains, .setConversion,
-      .setUnion, .setIntersection, .setSubtracting, .setSubset:
+      .dictionaryKeys, .stringLength, .stringHasPrefix, .stringHasSuffix,
+      .stringConcat, .setInsert, .setRemove, .arrayContains, .setContains, .setConversion:
       return expression
     }
   }
@@ -8513,7 +8491,7 @@ public enum SwiftSourceCompiler {
     arguments: [SwiftSourceCallArgument], closure: SwiftSourceExpr, environment: inout Environment,
     line: Int, column: Int, depth: Int
   ) throws -> SwiftSourceExpr {
-    var resolvedBase = try resolve(base, in: &environment, line: line, column: column, depth: depth)
+    let resolvedBase = try resolve(base, in: &environment, line: line, column: column, depth: depth)
     environment.closureSerial += 1
     let prefix = "TlaSwiftClosure\(line)_\(column)_\(environment.closureSerial)"
     func singleElement() -> (SwiftSourceCollectionKind, SwiftSourceType) {
@@ -8841,7 +8819,7 @@ public enum SwiftSourceCompiler {
         || containsHelperCall(index, structs: structs)
     case .stringLength(let base):
       return containsHelperCall(base, structs: structs)
-    case .setConversion(let base, _), .dictionaryValues(let base):
+    case .setConversion(let base, _):
       return containsHelperCall(base, structs: structs)
     case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
@@ -9610,9 +9588,9 @@ public enum SwiftSourceCompiler {
       case .member(let base, _), .enumTag(let base), .enumPayload(let base, _, _),
         .collectionCount(let base, _), .collectionIsEmpty(let base, _), .arrayHead(let base),
         .arrayTail(let base), .arrayLast(let base), .arrayDropLast(let base),
-        .setConversion(let base, _), .dictionaryKeys(let base), .dictionaryValues(let base):
+        .setConversion(let base, _), .dictionaryKeys(let base):
         return expression(base)
-      case .enumCaseValue(_, _, let arguments), .call(_, let arguments):
+      case .enumCaseValue(_, _, let arguments):
         return arguments.contains { expression($0.value) }
       case .tuple(let elements), .collectionLiteral(let elements), .arrayLiteral(let elements),
         .setLiteral(let elements):
@@ -9940,7 +9918,7 @@ extension SwiftSourceExpr {
       .dictionaryUpdate(
         let base, let index, let value):
       return base.containsCall || index.containsCall || value.containsCall
-    case .setConversion(let base, _), .dictionaryValues(let base):
+    case .setConversion(let base, _):
       return base.containsCall
     case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):

@@ -155,8 +155,9 @@ final class InnerParityFunctionSetOrderTests: XCTestCase {
         return XCTFail("Expected TlaEvaluationError, got \(error)")
       }
       do {
+        let message = try evaluationError.message
         XCTAssertEqual(
-          try evaluationError.message,
+          message,
           "Attempted to construct a set with too many elements (>1000000).")
       } catch {
         XCTFail("Failed to read error message: \(error)")
@@ -181,7 +182,8 @@ final class InnerParityJsonReaderTests: XCTestCase {
         return XCTFail("Expected TlaEvaluationError, got \(error)", file: file, line: line)
       }
       do {
-        XCTAssertEqual(try evaluationError.message, expected, input, file: file, line: line)
+        let message = try evaluationError.message
+        XCTAssertEqual(message, expected, input, file: file, line: line)
       } catch {
         XCTFail("Failed to read error message: \(error)", file: file, line: line)
       }
@@ -1764,8 +1766,9 @@ final class InnerParitySanyXmlTests: XCTestCase {
         return XCTFail("Expected TlaUnsupportedError, got \(error)")
       }
       do {
+        let message = try unsupported.message
         XCTAssertEqual(
-          try unsupported.message,
+          message,
           "java.lang.IllegalArgumentException: unsupported kind: 37 in xml export")
       } catch {
         XCTFail("Failed to read message: \(error)")
@@ -1802,21 +1805,22 @@ final class InnerParitySanyXmlTests: XCTestCase {
         return XCTFail("Expected TlaJavaException, got \(error)")
       }
       do {
-        XCTAssertEqual(try javaError.message, unsupportedTrace)
-        XCTAssertEqual(
-          javaError.unwound,
-          getUnwound(
-            unsupportedTrace,
-            [
-              "In module --TLA+ BUILTINS--",
-              "In module --TLA+ BUILTINS--",
-              "line 3, col 9 to line 3, col 14 of module Broken",
-              "line 3, col 1 to line 3, col 14 of module Broken",
-              "line 1, col 1 to line 4, col 4 of module Broken",
-            ]))
+        let message = try javaError.message
+        XCTAssertEqual(message, unsupportedTrace)
       } catch {
         XCTFail("Failed to read message: \(error)")
       }
+      XCTAssertEqual(
+        javaError.unwound,
+        getUnwound(
+          unsupportedTrace,
+          [
+            "In module --TLA+ BUILTINS--",
+            "In module --TLA+ BUILTINS--",
+            "line 3, col 9 to line 3, col 14 of module Broken",
+            "line 3, col 1 to line 3, col 14 of module Broken",
+            "line 1, col 1 to line 4, col 4 of module Broken",
+          ]))
     }
 
     let nullOperandTrace =
@@ -1829,20 +1833,21 @@ final class InnerParitySanyXmlTests: XCTestCase {
         return XCTFail("Expected TlaJavaException, got \(error)")
       }
       do {
-        XCTAssertEqual(try javaError.message, nullOperandTrace)
-        XCTAssertEqual(
-          javaError.unwound,
-          getUnwound(
-            nullOperandTrace,
-            [
-              "line 2, col 9 to line 2, col 15 of module Nested",
-              "line 2, col 7 to line 2, col 17 of module Nested",
-              "line 2, col 1 to line 2, col 17 of module Nested",
-              "line 1, col 1 to line 3, col 4 of module Nested",
-            ]))
+        let message = try javaError.message
+        XCTAssertEqual(message, nullOperandTrace)
       } catch {
         XCTFail("Failed to read message: \(error)")
       }
+      XCTAssertEqual(
+        javaError.unwound,
+        getUnwound(
+          nullOperandTrace,
+          [
+            "line 2, col 9 to line 2, col 15 of module Nested",
+            "line 2, col 7 to line 2, col 17 of module Nested",
+            "line 2, col 1 to line 2, col 17 of module Nested",
+            "line 1, col 1 to line 3, col 4 of module Nested",
+          ]))
     }
 
     let nullBodyTrace =
@@ -1856,18 +1861,19 @@ final class InnerParitySanyXmlTests: XCTestCase {
         return XCTFail("Expected TlaJavaException, got \(error)")
       }
       do {
-        XCTAssertEqual(try javaError.message, nullBodyTrace)
-        XCTAssertEqual(
-          javaError.unwound,
-          getUnwound(
-            nullBodyTrace,
-            [
-              "line 2, col 11 to line 2, col 15 of module Undefined",
-              "line 1, col 1 to line 4, col 4 of module Undefined",
-            ]))
+        let message = try javaError.message
+        XCTAssertEqual(message, nullBodyTrace)
       } catch {
         XCTFail("Failed to read message: \(error)")
       }
+      XCTAssertEqual(
+        javaError.unwound,
+        getUnwound(
+          nullBodyTrace,
+          [
+            "line 2, col 11 to line 2, col 15 of module Undefined",
+            "line 1, col 1 to line 4, col 4 of module Undefined",
+          ]))
     }
   }
 
@@ -1928,8 +1934,8 @@ final class InnerParitySanyXmlTests: XCTestCase {
         return XCTFail("Expected TlaUnsupportedError, got \(error)")
       }
       do {
-        XCTAssertTrue(
-          try unsupported.message.contains("U+000C in the StringValue element"))
+        let message = try unsupported.message
+        XCTAssertTrue(message.contains("U+000C in the StringValue element"))
       } catch {
         XCTFail("Failed to read message: \(error)")
       }
@@ -2062,11 +2068,12 @@ final class InnerParityTlapmCacheTests: XCTestCase {
         guard let proofError = error as? TlaProofError else {
           return XCTFail("Expected TlaProofError, got \(error)")
         }
-        do {
-          XCTAssertEqual(try proofError.message, "corrupted fingerprint file", name)
-        } catch {
-          XCTFail("Failed to read message: \(error)")
-        }
+      do {
+        let message = try proofError.message
+        XCTAssertEqual(message, "corrupted fingerprint file", name)
+      } catch {
+        XCTFail("Failed to read message: \(error)")
+      }
       }
     }
   }

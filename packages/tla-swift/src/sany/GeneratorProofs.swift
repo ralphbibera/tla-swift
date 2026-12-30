@@ -507,7 +507,7 @@ func generateProof(_ generation: ModuleGeneration, _ proof: Proof) throws -> Pro
             atRight?.asExprOrOpArgNode,
           ]
           expression = .opAppl(
-            try createOpAppl(
+            createOpAppl(
               generation, operatorSymbol, operands,
               getLocation(generation.file, statementExpression)))
         } else {

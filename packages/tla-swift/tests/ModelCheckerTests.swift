@@ -941,7 +941,7 @@ final class ModelCheckerTests: XCTestCase {
       Serialize(value, path, options) == <<"fallback">>
       ====
       """
-    var options = makeOptions()
+    let options = makeOptions()
     options.files.writeFile = { path, bytes in
       let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : directory.appendingPathComponent(path)
       try Data(bytes).write(to: url)

@@ -61,7 +61,7 @@ final class ProofTests: XCTestCase {
   }
 
   func testObligationAndToolboxOutput() async throws {
-    try write(
+    _ = try write(
       "Basic.tla",
       "---- MODULE Basic ----\nCONSTANT N\nTHEOREM N = N\n  OBVIOUS\n====\n")
     let result = try await run(
@@ -89,7 +89,7 @@ final class ProofTests: XCTestCase {
   }
 
   func testSummaryAndStrictIncompleteStatus() async throws {
-    try write(
+    _ = try write(
       "Incomplete.tla",
       "---- MODULE Incomplete ----\nCONSTANT N\nTHEOREM N = N\n<1>1. QED\n  OMITTED\n"
         + "THEOREM N = N\n  OBVIOUS\n====\n")
@@ -103,7 +103,7 @@ final class ProofTests: XCTestCase {
   }
 
   func testDeclarationInDefinitionClauseWarnsAndKeepsObligation() async throws {
-    try write(
+    _ = try write(
       "Warn.tla",
       "---- MODULE Warn ----\nCONSTANT N\nTHEOREM N = N\n  BY DEF N\n====\n")
     let result = try await run(["-N", "--toolbox", "0", "0", "Warn.tla"], in: directory)

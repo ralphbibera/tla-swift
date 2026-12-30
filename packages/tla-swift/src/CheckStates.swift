@@ -512,7 +512,7 @@ extension StateSearch {
     markSeenState(seenStates, found.hash, states.count)
     if let pendingStates {
       let pending = try findStateIndex(pendingStates, found.hash, found.fingerprintState)
-      if pending != -1 { try liveness?.storeState(-2 - pending, states.count) }
+      if pending != -1 { liveness?.storeState(-2 - pending, states.count) }
     }
     try addState(successor.state, found.fingerprintState, index, successor.action, action)
     current.candidate = nil

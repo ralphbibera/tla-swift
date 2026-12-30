@@ -4,7 +4,7 @@ extension StateSearch {
   func printOutput(_ lines: [OutputLine]) throws {
     for line in lines {
       if case .text(let text) = line {
-        try output.print(text)
+        output.print(text)
       } else if case .warning(let warning) = line {
         try runtime.warn(warning.code, warning.text)
       }

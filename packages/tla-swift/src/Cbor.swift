@@ -68,7 +68,7 @@ private final class Encoder {
   private func writeValue(_ value: Value) throws {
     switch value {
     case .number(let number):
-      try writeInteger(number)
+      writeInteger(number)
       return
     case .boolean(let boolean):
       writeBytes([boolean ? 0xf5 : 0xf4])
@@ -92,7 +92,7 @@ private final class Encoder {
           ? writeArray(object.asFunction.range)
           : writeFunction(try toFunctionRecord(object))
       }
-      if try isTlcEnumerable(value) {
+      if isTlcEnumerable(value) {
         if try !isFiniteSetLikeTlc(value) {
           throw try createCannotEncodeError("an infinite set", value)
         }

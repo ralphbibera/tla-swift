@@ -185,7 +185,7 @@ private func generateDecimal(
 private func generateApply(
   _ generation: ModuleGeneration, _ expression: Expression, _ location: SanyLocation
 ) throws -> ExprNode {
-  if let unresolved = try getUnresolvedOperator(generation, expression) {
+  if let unresolved = getUnresolvedOperator(generation, expression) {
     generation.addError(
       .location(getTokenLocation(generation.file, unresolved.index)),
       "Could not find declaration or definition of symbol '\(unresolved.name)'.")

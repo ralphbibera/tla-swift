@@ -450,8 +450,7 @@ func bindArgument(
     if pattern.kind == .tuple {
       if try getSequenceLength(argument) != pattern.names.count {
         throw TlaEvaluationError(
-          try
-            "In applying the function\n\(prettyPrint(try formatLazyFunction(functionValue))),\nthe first argument is:\n\(prettyPrint(try formatValue(argument)))\nwhich does not match its formal parameter.\n"
+          "In applying the function\n\(prettyPrint(try formatLazyFunction(functionValue))),\nthe first argument is:\n\(prettyPrint(try formatValue(argument)))\nwhich does not match its formal parameter.\n"
         )
       }
     }

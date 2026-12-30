@@ -402,7 +402,7 @@ func getFunctionBuilder(_ expression: Expression, _ environment: Environment) th
           context.environment.runtime.version,
           false)
       })
-    try forEachBoundElement(
+    _ = try forEachBoundElement(
       bounds, sets, context.scope,
       { scope in
         let key: Value =

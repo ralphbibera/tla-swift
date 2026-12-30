@@ -4,7 +4,6 @@ import XCTest
 
 final class SetOperationsTests: XCTestCase {
   private func run(_ body: String) -> (code: Int32, output: String) {
-    var output = ""
     let source = """
       ---- MODULE SetOpsTest ----
       EXTENDS Integers, Naturals, Sequences, FiniteSets, TLC

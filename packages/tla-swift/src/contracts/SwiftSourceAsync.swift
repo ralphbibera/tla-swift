@@ -293,7 +293,6 @@ private final class AsyncCFGBuilder {
           let binding = asyncLetBindings[reference]
         {
           awaitedAsyncLets.insert(reference)
-          let wait = newBlock()
           let rest = newBlock()
           let result = name == "_" ? nil : name
           blocks[current].terminator = .asyncLetWait(
@@ -812,8 +811,7 @@ enum SwiftSourceAsync {
       replacedNames.insert(function.name)
       guard let builder = builders[function.name],
         let functionLocalTypes = localTypesByName[function.name],
-        let entryBlock = machineEntry[function.name],
-        let exitBlock = exitBlocks[function.name]
+        let entryBlock = machineEntry[function.name]
       else { continue }
       let localNames = Set(functionLocalTypes.keys)
       guard let index = machineIndex[function.name] else { continue }
@@ -1172,15 +1170,9 @@ enum SwiftSourceAsync {
               column: function.column)
           }
         }
-        var entryBody = try emitPath(entryBlock, [])
+        let entryBody = try emitPath(entryBlock, [])
         let displayName = displayNames[function.name] ?? function.name
         let hasContract = function.tag?.name == "ensures" || function.tag?.name == "requires"
-        let hasClassParameter = function.parameters.contains { parameter in
-          if case .named(let name) = parameter.type {
-            return program.classes.contains(where: { $0.name == name })
-          }
-          return false
-        }
         func globalVariables(ofClass className: String) -> [String] {
           program.variables.compactMap { variable in
             if case .named(let name)? = variable.declaredType, name == className {
@@ -1284,7 +1276,7 @@ enum SwiftSourceAsync {
           ]
           thrownBody.append(
             contentsOf: finishStatements(frame: frame, threw: true, function: function))
-          var body: [SwiftSourceStatement] = [
+          let body: [SwiftSourceStatement] = [
             .branch(
               condition: field(calleeFrame, "threw"), then: thrownBody, otherwise: resumeBody,
               line: function.line, column: function.column)
@@ -2383,7 +2375,7 @@ enum SwiftSourceAsync {
       }
       if let declaration = enumMap[typeName] {
         if field == "rawValue" { return declaration.rawType }
-        if let property = declaration.cases.first(where: { $0 == field }) {
+        if declaration.cases.contains(where: { $0 == field }) {
           return .named(typeName)
         }
       }

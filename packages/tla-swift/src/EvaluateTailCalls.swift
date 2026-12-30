@@ -253,7 +253,7 @@ func collectTailOperators(
   guard let operatorDef, !visited.has(operatorDef) else { return }
   visited.add(operatorDef)
   collectTailOperators(operatorDef.body, name, operators, collected, visited)
-  collected.set(ObjectIdentifier(operatorDef), (`operator`: operatorDef, operators: operators))
+  collected.set(ObjectIdentifier(operatorDef), (operator: operatorDef, operators: operators))
 }
 
 func compileTailStep(

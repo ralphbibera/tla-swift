@@ -198,7 +198,7 @@ final class Simplifier {
       }
       if case .quant(let quantifier, let bounds, let body) = inner.core {
         return placeAt(
-          .quant(quantifier, bounds: try mapBoundDomains(bounds, prime), body: prime(body)),
+          .quant(quantifier, bounds: mapBoundDomains(bounds, prime), body: prime(body)),
           goal.props
         )
       }
