@@ -144,10 +144,12 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
   }
   guard let target = targets.first(where: { files($0).contains(path) }) else { return nil }
   // Swift 6.4's default build system keeps the compiler flags only in a private binary file.
-  let built = try runSwiftTool([
-    "swift", "build", "--build-system", "native", "--package-path", folder.path, "--scratch-path",
-    cache.path, "--target", target.name,
-  ])
+  let help = String(decoding: try runSwiftTool(["swift", "build", "--help"]).output, as: UTF8.self)
+  let native = help.contains("--build-system") ? ["--build-system", "native"] : []
+  let built = try runSwiftTool(
+    ["swift", "build"] + native + [
+      "--package-path", folder.path, "--scratch-path", cache.path, "--target", target.name,
+    ])
   guard built.status == 0 else {
     throw SilError(
       description: "Swift can't build \(target.name):\n\(String(decoding: built.output, as: UTF8.self))\(built.errors)")

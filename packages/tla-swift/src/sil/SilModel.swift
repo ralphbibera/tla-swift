@@ -45,9 +45,9 @@ private let silNone = "SilNone == [t |-> \"none\"]"
 
 private let wholeNumberTypes: Set<String> = ["Double", "Float", "CGFloat", "TimeInterval", "Date"]
 
-/// The names of the functions whose doc comment has the tag.
-func functionsTagged(_ tag: String, in source: String) -> [String] {
-  var names: [String] = []
+/// The functions whose doc comment has the tag.
+func functionsTagged(_ tag: String, in source: String) -> [(name: String, takesParameters: Bool)] {
+  var found: [(name: String, takesParameters: Bool)] = []
   var isTagged = false
   for raw in source.split(separator: "\n", omittingEmptySubsequences: true) {
     let line = raw.trimmingCharacters(in: .whitespaces)
@@ -56,11 +56,13 @@ func functionsTagged(_ tag: String, in source: String) -> [String] {
       continue
     }
     if isTagged, let range = line.range(of: "func ") {
-      names.append(String(line[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" }))
+      let name = line[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+      let rest = line[name.endIndex...]
+      found.append((String(name), rest.hasPrefix("(") && !rest.hasPrefix("()")))
     }
     isTagged = false
   }
-  return names
+  return found
 }
 
 private func removeAttributes(_ type: String) -> (type: String, isInout: Bool) {

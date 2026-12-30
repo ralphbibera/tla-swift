@@ -582,20 +582,56 @@ private func runSwiftContract(
     contract.checksDeadlock = true
   }
   let output = try contract.translate()
+  return try runSwiftModule(
+    contract.name, output, notes: contract.notes, modules: contract.externalModules, isSwiftModel: true,
+    directory, args, dump, printer
+  ) { try contract.check(options: $0, clock: $1) }
+}
+
+/// Checks Swift files as the Swift compiler reads them.
+private func checkSwiftWithSil(
+  _ paths: [String], _ args: SeededArguments, _ dump: StateDump?, _ printer: MessagePrinter
+) throws -> Int {
+  if args.configPath != nil {
+    throw TlaError(
+      "A Swift source file is checked with its generated configuration; -config is not supported.")
+  }
+  let model: SilModel
+  do { model = try compileSil(paths, calls: args.calls ?? silDefaultCalls) } catch let error as SilError {
+    throw TlaError("tla-swift can't check this: \(error.description)")
+  }
+  try printWelcome(printer)
+  try printStartupBanner(printer, args)
+  return try runSwiftModule(
+    "Program", (model.module, model.config), notes: model.notes, modules: [:], isSwiftModel: false,
+    tlcDirname(paths[0]), args, dump, printer
+  ) { try parallelCheckWithClock($0, $1) }
+}
+
+private func runSwiftModule(
+  _ moduleName: String,
+  _ output: (module: String, config: String),
+  notes: [String],
+  modules: [String: String],
+  isSwiftModel: Bool,
+  _ directory: String,
+  _ args: SeededArguments,
+  _ dump: StateDump?,
+  _ printer: MessagePrinter,
+  check: (CheckOptions, Clock) throws -> CheckResult
+) throws -> Int {
   if args.isFramePrinted {
     writeStdout(output.module)
     if !output.module.hasSuffix("\n") { writeStdout("\n") }
     writeStdout(output.config)
   }
-  for note in contract.notes {
+  for note in notes {
     writeStdout("\(note)\n")
   }
   let timing = Timing(startTime: tlcOutputNowMs())
   let version = printer.version
   let liveness =
     version == .v174 && args.livenessCheck == .off ? LivenessCheck.default : args.livenessCheck
-  let moduleName = contract.name
-  let modules = contract.externalModules
   let runtimeInvariants:
     [(name: String, module: String?, source: String?, failure: TlaEvaluationError?)]
   if args.invariants.isEmpty {
@@ -639,7 +675,7 @@ private func runSwiftContract(
   options.coverage = args.coverage
   options.isWarningEnabled = args.isWarningEnabled
   options.version = version
-  options.isSwiftModel = true
+  options.isSwiftModel = isSwiftModel
   var endlessCounter: EndlessCounter?
   options.onProgress = { progress in
     if case .endlessCounter(let counter) = progress {
@@ -693,7 +729,7 @@ private func runSwiftContract(
     return status
   }
   let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
-  let result = try contract.check(options: options, clock: clock)
+  let result = try check(options, clock)
   try printResult(result, printer, timing, endlessCounter)
   try printFinished()
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
@@ -935,6 +971,11 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
         }
       )
     )
+  }
+  if paths.allSatisfy(isSwiftSourcePath), try hasStateRule(paths) {
+    let printer = makePrinter()
+    return try reportErrors(
+      { try checkSwiftWithSil(paths, drawSeeds(parsed, 1), dump, printer) }, printer)
   }
   if paths.count > 1 && paths.allSatisfy(isSwiftSourcePath) {
     let printer = makePrinter()

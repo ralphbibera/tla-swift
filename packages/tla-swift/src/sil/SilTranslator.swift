@@ -4,6 +4,13 @@ import Foundation
 /// recursion. Memory a function changes is passed in and returned.
 /// The storage that every empty array shares.
 let silEmptyArray = "@_swiftEmptyArrayStorage"
+private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
+
+/// Whether calls to a library function never use its body.
+private func isSilDescribed(_ symbol: String) -> Bool {
+  symbol == silNewArray || silLibrary[symbol] != nil || silFloatLibrary[symbol] != nil
+    || silEffect(symbol, type: "") != nil
+}
 
 final class SilTranslator {
   private enum Step { case field(String), element(Int), payload, index(String) }
@@ -94,7 +101,8 @@ final class SilTranslator {
     var pending = [root]
     var callees: [String: [String]] = [:]
     while let symbol = pending.popLast() {
-      guard reached.insert(symbol).inserted, let function = module.functions[symbol] else { continue }
+      guard reached.insert(symbol).inserted, !isSilDescribed(symbol), let function = module.functions[symbol]
+      else { continue }
       callees[symbol] = references(function)
       pending += callees[symbol] ?? []
       for instruction in function.blocks.flatMap(\.instructions) {
@@ -633,7 +641,7 @@ final class SilTranslator {
         guard text.contains("#Equatable.\"==\"") else {
           throw fail("a protocol requirement called on \(type) is not translated yet")
         }
-        if SilTranslator.isScalar(type) || ["String", "UUID"].contains(type) {
+        if SilTranslator.isScalar(type) || ["String", "UUID", "Date"].contains(type) {
           symbols[id] = .function("@equal")
           return
         }
@@ -829,7 +837,7 @@ final class SilTranslator {
         }
         return
       }
-      if symbol == "@$ss27_allocateUninitializedArrayySayxG_BptBwlF" {
+      if symbol == silNewArray {
         guard let count = Int(try value(arguments[0])) else { throw fail(text) }
         let root = "c\(instruction.results[0])"
         current[root] = "<<\(Array(repeating: owner.initialValue(typeArgument(text)), count: count).joined(separator: ", "))>>"

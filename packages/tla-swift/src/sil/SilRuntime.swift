@@ -80,6 +80,7 @@ let silRuntimeModule = #"""
 /// `$0` is the first argument that is not a result address.
 let silLibrary: [String: String] = [
   "@equal": "($0 = $1)",
+  "@$sScT6cancelyyF": "0",
   "@swift_getAtKeyPath": "SilKeyPath($0, $1)",
   "@$sSS9hasPrefixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, 1, Len($0)) = $0)",
   "@$sSS9hasSuffixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)",

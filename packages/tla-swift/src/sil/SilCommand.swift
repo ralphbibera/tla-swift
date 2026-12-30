@@ -1,6 +1,26 @@
 import Foundation
 
 let silCommandName = "sil"
+let silDefaultCalls = 6
+
+/// Whether a rule takes the state as a parameter instead of reading global variables.
+func hasStateRule(_ paths: [String]) throws -> Bool {
+  var isFound = false
+  for path in paths where FileManager.default.fileExists(atPath: path) {
+    let source = try String(contentsOfFile: path, encoding: .utf8)
+    if declaresGlobalVariable(source) { return false }
+    if functionsTagged("always", in: source).contains(where: \.takesParameters) { isFound = true }
+  }
+  return isFound
+}
+
+private func declaresGlobalVariable(_ source: String) -> Bool {
+  source.split(separator: "\n").contains { line in
+    guard line.first?.isWhitespace == false else { return false }
+    let words = line.split(separator: " ")
+    return words.first { !["public", "internal", "private", "fileprivate", "package"].contains($0) } == "var"
+  }
+}
 
 /// Reads Swift with the Swift compiler and writes the TLA+ module that describes it. A file in a
 /// Swift package is compiled with the rest of its module.
@@ -26,7 +46,7 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
     break
   }
   let rules = try paths.flatMap {
-    functionsTagged("always", in: try String(contentsOfFile: $0, encoding: .utf8))
+    functionsTagged("always", in: try String(contentsOfFile: $0, encoding: .utf8)).map(\.name)
   }
   do {
     return try makeSilModel(try emitSil(build, in: directory), rules: rules, calls: calls)
@@ -81,7 +101,7 @@ private func compileModule(_ build: SilBuild, to output: URL) throws -> String {
 func prepareSilRun(_ args: [String]) throws -> [String] {
   var paths: [String] = []
   var options: [String] = []
-  var calls = 6
+  var calls = silDefaultCalls
   var index = 0
   var directory: String?
   while index < args.count {

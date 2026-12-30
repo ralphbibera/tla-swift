@@ -126,4 +126,35 @@ final class SilTests: XCTestCase {
     let broken = try check(source.replacingOccurrences(of: "if value >= time { time = value }", with: "time = value"))
     XCTAssertEqual(broken.violation?.name, "ruleHolds")
   }
+
+  func testSampleValuesMayUseArraysAndCancelledTasks() throws {
+    let source = """
+      enum Seat: CaseIterable { case one, two }
+      struct Member {
+        let seat: Seat
+        init(index: Int) { seat = index < 0 ? Seat.allCases[0] : Seat.allCases[1] }
+      }
+      struct Room {
+        private(set) var last: Member?
+        private var work: Task<Void, Never>?
+        init() {}
+        mutating func join(_ member: Member) { work?.cancel(); work = nil; last = member }
+      }
+      /// @always
+      func ruleHolds(_ room: Room) -> Bool { return room.last?.seat != .two }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
+  }
+
+  func testRuleOverTheStateSelectsTheCompilerPath() throws {
+    let file = directory.appendingPathComponent("Source.swift")
+    let rule = "/// @always\nfunc ruleHolds(_ door: Door) -> Bool { return true }\n"
+    func selects(_ source: String) throws -> Bool {
+      try source.write(to: file, atomically: true, encoding: .utf8)
+      return try hasStateRule([file.path])
+    }
+    XCTAssertTrue(try selects("struct Door { var opens = 0 }\n" + rule))
+    XCTAssertFalse(try selects("public var opens = 0\nstruct Door {}\n" + rule))
+    XCTAssertFalse(try selects("var opens = 0\n/// @always\nfunc small() -> Bool { return opens < 3 }\n"))
+  }
 }
