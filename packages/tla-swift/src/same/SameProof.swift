@@ -1017,7 +1017,7 @@ private struct SameProofEngine {
     case .arrayInsertAt:
       throw SameProofRefusal("it doesn't model array insertion")
     case .arrayRemoveAt, .arrayConcat, .stringLength, .stringHasPrefix, .stringHasSuffix,
-      .stringConcat:
+      .stringConcat, .intRange:
       throw SameProofRefusal("it doesn't model this expression yet")
     case .dictionaryKeys:
       throw SameProofRefusal("it doesn't model dictionary key or value views")

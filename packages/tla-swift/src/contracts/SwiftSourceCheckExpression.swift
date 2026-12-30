@@ -41,6 +41,30 @@ enum SwiftSourceCheckExpression {
     case .binary(let operation, let lhs, let rhs):
       let left = value(lhs)
       let right = value(rhs)
+      if operation == "&&" {
+        let shortValue = ContractExpression(
+          text: "(IF \(left.value.text) THEN \(right.value.text) ELSE FALSE)",
+          references: left.value.references.union(right.value.references))
+        let rightGuard =
+          right.guardExpression.text == "TRUE"
+          ? alwaysTrue
+          : ContractExpression(
+            text: "(IF \(left.value.text) THEN \(right.guardExpression.text) ELSE TRUE)",
+            references: left.value.references.union(right.guardExpression.references))
+        return Checked(value: shortValue, guardExpression: conjoin(left.guardExpression, rightGuard))
+      }
+      if operation == "||" {
+        let shortValue = ContractExpression(
+          text: "(IF \(left.value.text) THEN TRUE ELSE \(right.value.text))",
+          references: left.value.references.union(right.value.references))
+        let rightGuard =
+          right.guardExpression.text == "TRUE"
+          ? alwaysTrue
+          : ContractExpression(
+            text: "(IF \(left.value.text) THEN TRUE ELSE \(right.guardExpression.text))",
+            references: left.value.references.union(right.guardExpression.references))
+        return Checked(value: shortValue, guardExpression: conjoin(left.guardExpression, rightGuard))
+      }
       let guardExpression = conjoin(left.guardExpression, right.guardExpression)
       switch operation {
       case "+": return Checked(value: left.value + right.value, guardExpression: guardExpression)
@@ -60,8 +84,6 @@ enum SwiftSourceCheckExpression {
       case ">": return Checked(value: left.value > right.value, guardExpression: guardExpression)
       case "<=": return Checked(value: left.value <= right.value, guardExpression: guardExpression)
       case ">=": return Checked(value: left.value >= right.value, guardExpression: guardExpression)
-      case "&&": return Checked(value: left.value && right.value, guardExpression: guardExpression)
-      case "||": return Checked(value: left.value || right.value, guardExpression: guardExpression)
       default: return Checked(value: expression.contract(), guardExpression: alwaysTrue)
       }
     case .choose(let condition, let then, let otherwise):

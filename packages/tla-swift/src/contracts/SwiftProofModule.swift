@@ -769,6 +769,8 @@ extension SwiftProofModule {
       .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length),
       .dictionaryRemove(let base, let length):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(length)
+    case .intRange(let lower, let upper, _, _):
+      return expressionUsesIntArithmetic(lower) || expressionUsesIntArithmetic(upper)
     }
   }
 

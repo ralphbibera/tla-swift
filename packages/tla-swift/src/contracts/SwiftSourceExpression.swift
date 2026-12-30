@@ -126,6 +126,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case arraySuffix(SwiftSourceExpr, SwiftSourceExpr)
   case arrayDropFirst(SwiftSourceExpr, SwiftSourceExpr)
   case arrayDropLastCount(SwiftSourceExpr, SwiftSourceExpr)
+  case intRange(lower: SwiftSourceExpr, upper: SwiftSourceExpr, inclusive: Bool, indexName: String)
 }
 
 extension SwiftSourceExpr {
@@ -201,6 +202,8 @@ extension SwiftSourceExpr {
     case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
       .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length):
       return base.references.union(length.references)
+    case .intRange(let lower, let upper, _, _):
+      return lower.references.union(upper.references)
     case .arrayUpdate(let base, let index, let value):
       return base.references.union(index.references).union(value.references)
     case .dictionaryUpdate(let base, let key, let value):
@@ -381,6 +384,9 @@ extension SwiftSourceExpr {
       return base.contract().arrayDropFirst(count.contract())
     case .arrayDropLastCount(let base, let count):
       return base.contract().arrayDropLastCount(count.contract())
+    case .intRange(let lower, let upper, let inclusive, let indexName):
+      return ContractExpression.intRange(
+        lower: lower.contract(), upper: upper.contract(), inclusive: inclusive, indexName: indexName)
     }
   }
 }

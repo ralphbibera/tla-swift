@@ -396,7 +396,8 @@ public enum SameCommand {
         expression(base)
         expression(index)
       case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
-        .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
+        .stringHasSuffix(let base, let value), .stringConcat(let base, let value),
+        .intRange(let base, let value, _, _):
         expression(base)
         expression(value)
       case .stringLength(let base):
@@ -1088,6 +1089,8 @@ private struct SameValidator {
       .dictionaryRemove(let base, let length):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(length, variables: variables, program: program, stack: stack)
+    case .intRange:
+      throw CannotTell("it doesn't model range expressions")
     case .stringValue(let value):
       try validateExpression(value, variables: variables, program: program, stack: stack)
     }
@@ -1718,6 +1721,8 @@ private struct SameEvaluator {
       throw CannotTell("it doesn't model array removal")
     case .arrayConcat:
       throw CannotTell("it doesn't model array concatenation")
+    case .intRange:
+      throw CannotTell("it doesn't model range expressions")
     case .stringLength(let base):
       guard case .string(let text) = try evaluate(base, environment: environment, stack: stack)
       else { throw CannotTell("it doesn't model the length of this value") }

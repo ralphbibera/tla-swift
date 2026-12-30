@@ -98,7 +98,8 @@ private final class AsyncCFGBuilder {
       .arrayConcat(let lhs, let rhs), .stringConcat(let lhs, let rhs),
       .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
       .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
-      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs):
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
+      .intRange(let lhs, let rhs, _, _):
       return containsAwait(lhs) || containsAwait(rhs)
     case .choose(let condition, let then, let otherwise):
       return containsAwait(condition) || containsAwait(then) || containsAwait(otherwise)
@@ -1892,6 +1893,11 @@ enum SwiftSourceAsync {
       return .arrayDropLastCount(
         rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
         rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
+    case .intRange(let lower, let upper, let inclusive, let indexName):
+      return .intRange(
+        lower: rewriteExpression(lower, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        upper: rewriteExpression(upper, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        inclusive: inclusive, indexName: indexName)
     case .dictionaryRemove(let base, let key):
       return .dictionaryRemove(
         rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),

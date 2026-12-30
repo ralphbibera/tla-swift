@@ -149,14 +149,28 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func head() -> Self { Self("Head(\(text))", references: references) }
 
-  public func tail() -> Self { Self("Tail(\(text))", references: references) }
+  public func tail() -> Self {
+    Self(
+      "(IF Len(\(text)) = 0 THEN <<>>[1] ELSE Tail(\(text)))",
+      references: references)
+  }
 
   public func last() -> Self {
     Self("\(text)[Len(\(text))]", references: references)
   }
 
   public func droppingLast() -> Self {
-    Self("SubSeq(\(text), 1, Len(\(text)) - 1)", references: references)
+    Self(
+      "(IF Len(\(text)) = 0 THEN <<>>[1] ELSE SubSeq(\(text), 1, Len(\(text)) - 1))",
+      references: references)
+  }
+
+  static func intRange(lower: Self, upper: Self, inclusive: Bool, indexName: String) -> Self {
+    let stop =
+      inclusive ? "((\(upper.text)) - (\(lower.text)) + 1)" : "((\(upper.text)) - (\(lower.text)))"
+    return Self(
+      "[\(indexName) \\in 1..\(stop) |-> (\(lower.text)) + \(indexName) - 1]",
+      references: lower.references.union(upper.references))
   }
 
   public func arrayUpdate(_ index: Self, to value: Self) -> Self {
@@ -452,10 +466,15 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
         text =
           "(\\A \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
       case .first:
-        let exists =
-          "(\\E \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText))"
+        let index = "TlaSwiftFirstIdx"
+        let other = "TlaSwiftFirstIdxOther"
+        let matchIndex = Self.substituteIdentifier(
+          bodyText, p, with: "\(baseText)[\(index)]")
+        let matchOther = Self.substituteIdentifier(
+          bodyText, p, with: "\(baseText)[\(other)]")
+        let exists = "(\\E \(index) \\in DOMAIN \(baseText) : \(matchIndex))"
         text =
-          "(IF \(exists) THEN CHOOSE \(p) \\in {\(baseText)[TlaSwiftIdx] : TlaSwiftIdx \\in DOMAIN \(baseText)} : \(bodyText) ELSE Null)"
+          "(IF \(exists) THEN \(baseText)[CHOOSE \(index) \\in DOMAIN \(baseText) : (\(matchIndex)) /\\ (\\A \(other) \\in DOMAIN \(baseText) : (\(matchOther)) => \(index) <= \(other))] ELSE Null)"
       case .firstIndex:
         let index = "TlaSwiftFirstIndex"
         let other = "TlaSwiftFirstIndexOther"
@@ -493,7 +512,12 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       let p = key(0, fallback: "TlaSwiftClosureX")
       switch operation {
       case .map:
-        text = "_TlaSwift_SetToSeq({\(bodyText) : \(p) \\in \(baseText)})"
+        let seqName = "\(p)_seq"
+        let idxName = "\(p)_idx"
+        let elementBody = Self.substituteIdentifier(
+          bodyText, p, with: "\(seqName)[\(idxName)]")
+        text =
+          "(LET \(seqName) == _TlaSwift_SetToSeq(\(baseText)) IN [\(idxName) \\in DOMAIN \(seqName) |-> \(elementBody)])"
       case .filter:
         text = "{\(p) \\in \(baseText) : \(bodyText)}"
       case .contains:
@@ -926,13 +950,10 @@ public struct Contract {
     sections.append(
       """
       _TlaSwift_FoldSeq(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSeq) ==
-        LET _TlaSwiftIter[_TlaSwiftSubset \\in SUBSET DOMAIN _TlaSwiftSeq] ==
-              IF _TlaSwiftSubset = {} THEN _TlaSwiftBase
-              ELSE LET _TlaSwiftX == CHOOSE _TlaSwiftX \\in _TlaSwiftSubset : TRUE
-                   IN _TlaSwiftOp(
-                        _TlaSwiftSeq[_TlaSwiftX],
-                        _TlaSwiftIter[_TlaSwiftSubset \\ {_TlaSwiftX}])
-        IN _TlaSwiftIter[DOMAIN _TlaSwiftSeq]
+        LET _TlaSwiftIter[_TlaSwiftI \\in 0..Len(_TlaSwiftSeq)] ==
+              IF _TlaSwiftI = 0 THEN _TlaSwiftBase
+              ELSE _TlaSwiftOp(_TlaSwiftSeq[_TlaSwiftI], _TlaSwiftIter[_TlaSwiftI - 1])
+        IN _TlaSwiftIter[Len(_TlaSwiftSeq)]
       _TlaSwift_FoldSet(_TlaSwiftOp(_, _), _TlaSwiftBase, _TlaSwiftSet) ==
         LET _TlaSwiftIter[_TlaSwiftSubset \\in SUBSET _TlaSwiftSet] ==
               IF _TlaSwiftSubset = {} THEN _TlaSwiftBase

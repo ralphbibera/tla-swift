@@ -292,6 +292,10 @@ enum SwiftReferenceModel {
     case .arrayDropLastCount(let base, let count):
       return .arrayDropLastCount(
         replacingClassIDs(base, ids: ids), replacingClassIDs(count, ids: ids))
+    case .intRange(let lower, let upper, let inclusive, let indexName):
+      return .intRange(
+        lower: replacingClassIDs(lower, ids: ids), upper: replacingClassIDs(upper, ids: ids),
+        inclusive: inclusive, indexName: indexName)
     case .arrayConcat(let lhs, let rhs):
       return .arrayConcat(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
     case .dictionaryKeys(let base):
@@ -418,7 +422,8 @@ enum SwiftReferenceModel {
       return containsClassConstruction(base, classes: classes)
         || containsClassConstruction(count, classes: classes)
     case .arrayConcat(let lhs, let rhs), .stringHasPrefix(let lhs, let rhs),
-      .stringHasSuffix(let lhs, let rhs), .stringConcat(let lhs, let rhs):
+      .stringHasSuffix(let lhs, let rhs), .stringConcat(let lhs, let rhs),
+      .intRange(let lhs, let rhs, _, _):
       return containsClassConstruction(lhs, classes: classes)
         || containsClassConstruction(rhs, classes: classes)
     case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue,

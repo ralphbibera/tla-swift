@@ -2315,13 +2315,12 @@ struct SwiftSourceParser {
   }
 
   private static let binaryLevels: [[String]] = [
-    ["??"],
     ["||"],
     ["&&"],
     ["===", "!==", "==", "!=", "<", "<=", ">", ">="],
+    ["??"],
     ["...", "..<"],
-    ["|", "^"],
-    ["+", "-", "&+", "&-"],
+    ["+", "-", "&+", "&-", "|", "^"],
     ["*", "/", "%", "&*", "&"],
     ["<<", ">>"],
   ]
@@ -2336,7 +2335,7 @@ struct SwiftSourceParser {
     {
       if suppressRangeOperators && (operation == "..." || operation == "..<") { break }
       advance()
-      let right = try parseBinary(level + 1)
+      let right = try parseBinary(operation == "??" ? level : level + 1)
       left = .binary(operation, left, right)
     }
     return left

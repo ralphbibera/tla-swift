@@ -378,7 +378,7 @@ private final class Rewriter {
       .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
       .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
       .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
-      .stringConcat(let lhs, let rhs):
+      .stringConcat(let lhs, let rhs), .intRange(let lhs, let rhs, _, _):
       return containsAwait(lhs) || containsAwait(rhs)
     case .choose(let c, let a, let b):
       return containsAwait(c) || containsAwait(a) || containsAwait(b)
@@ -440,7 +440,7 @@ private final class Rewriter {
       .setIntersection(let lhs, let rhs), .setSubtracting(let lhs, let rhs),
       .setSubset(let lhs, let rhs), .stringHasPrefix(let lhs, let rhs),
       .stringHasSuffix(let lhs, let rhs), .stringConcat(let lhs, let rhs),
-      .dictionaryUpdate(let lhs, _, let rhs):
+      .dictionaryUpdate(let lhs, _, let rhs), .intRange(let lhs, let rhs, _, _):
       return hasAsyncLetRead(lhs) || hasAsyncLetRead(rhs)
     case .choose(let c, let a, let b):
       return hasAsyncLetRead(c) || hasAsyncLetRead(a) || hasAsyncLetRead(b)
@@ -1341,6 +1341,11 @@ private final class Rewriter {
       return .arrayDropLastCount(
         lower(base, line: line, column: column, prefix: &prefix),
         lower(count, line: line, column: column, prefix: &prefix))
+    case .intRange(let lowerBound, let upperBound, let inclusive, let indexName):
+      return .intRange(
+        lower: lower(lowerBound, line: line, column: column, prefix: &prefix),
+        upper: lower(upperBound, line: line, column: column, prefix: &prefix),
+        inclusive: inclusive, indexName: indexName)
     case .dictionaryRemove(let base, let key):
       return .dictionaryRemove(
         lower(base, line: line, column: column, prefix: &prefix),

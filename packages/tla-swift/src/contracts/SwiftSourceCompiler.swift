@@ -1180,7 +1180,11 @@ public enum SwiftSourceCompiler {
             parameters: listed.parameters))
       } else if function.returnType != nil && functionMutatesState {
         var statements = function.body
-        if case .returnExpression = statements.last { statements.removeLast() }
+        var trailingReturn: SwiftSourceExpr?
+        if case .returnExpression(let expression, _, _) = statements.last {
+          trailingReturn = expression
+          statements.removeLast()
+        }
         let listed = try listedCheckParameters(
           function, in: program, initialEnvironment: initialEnvironment,
           bounds: functionBounds, forProof: forProof)
@@ -1190,7 +1194,8 @@ public enum SwiftSourceCompiler {
         }
         let action = try compileAction(
           function, statements: statements, initialEnvironment: initialEnvironment,
-          program: program, parameterRungs: listed.rungs, bounds: functionBounds)
+          program: program, parameterRungs: listed.rungs, bounds: functionBounds,
+          trailingReturn: trailingReturn)
         actions.append(action)
         switch tagName {
         case "fair":
@@ -1462,7 +1467,8 @@ public enum SwiftSourceCompiler {
         .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
         .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
         .arrayPrefix(let lhs, let rhs), .arraySuffix(let lhs, let rhs),
-        .arrayDropFirst(let lhs, let rhs), .arrayDropLastCount(let lhs, let rhs):
+        .arrayDropFirst(let lhs, let rhs), .arrayDropLastCount(let lhs, let rhs),
+        .intRange(let lhs, let rhs, _, _):
         return expressionMutates(lhs, currentLocals: currentLocals)
           || expressionMutates(rhs, currentLocals: currentLocals)
       case .choose(let a, let b, let c),
@@ -2259,7 +2265,8 @@ public enum SwiftSourceCompiler {
   private static func compileAction(
     _ function: SwiftSourceFunction, statements: [SwiftSourceStatement],
     initialEnvironment: Environment, program: SwiftSourceProgram,
-    parameterRungs: [String: Int], bounds: ParameterBounds = ParameterBounds()
+    parameterRungs: [String: Int], bounds: ParameterBounds = ParameterBounds(),
+    trailingReturn: SwiftSourceExpr? = nil
   ) throws -> ContractAction {
     var environment = initialEnvironment
     var actionParameters: [ContractActionParameter] = []
@@ -2310,6 +2317,13 @@ public enum SwiftSourceCompiler {
     try compileStatements(
       compiledStatements, environment: &environment,
       allowGuards: true, guards: &guards, depth: 0)
+    if let trailingReturn {
+      let resolvedReturn = try resolve(
+        trailingReturn, in: &environment, line: function.line, column: function.column)
+      if expressionCanTrap(resolvedReturn) {
+        environment.loopChecks.append(.modelValue("_TlaSwiftKeep(\(resolvedReturn.contract().tlaText))"))
+      }
+    }
 
     guards.append(contentsOf: environment.heapGuards)
     guards.append(contentsOf: environment.loopChecks)
@@ -3061,9 +3075,14 @@ public enum SwiftSourceCompiler {
             line: line, column: column)
         }
         environment.localTypes[name] = declaredType ?? valueType
-        environment.locals[name] = try resolve(
+        let resolvedValue = try resolve(
           value, in: &environment, line: line, column: column,
           expected: declaredType ?? valueType)
+        environment.locals[name] = resolvedValue
+        if expressionCanTrap(resolvedValue) {
+          environment.loopChecks.append(
+            .modelValue("_TlaSwiftKeep(\(resolvedValue.contract().tlaText))"))
+        }
       case .assign(let name, let operation, let value, let line, let column):
         if name == "_", operation == "=" {
           _ = try resolve(value, in: &environment, line: line, column: column)
@@ -4872,6 +4891,57 @@ public enum SwiftSourceCompiler {
     }
   }
 
+  private static func expressionCanTrap(_ expression: SwiftSourceExpr) -> Bool {
+    switch expression {
+    case .subscriptAccess, .forceUnwrap, .arrayHead, .arrayLast, .arrayTail, .arrayDropLast,
+      .arrayRemoveAt, .arrayInsertAt, .arrayUpdate, .arrayPrefix, .arraySuffix,
+      .arrayDropFirst, .arrayDropLastCount:
+      return true
+    case .binary(let operation, let lhs, let rhs):
+      if operation == "/" || operation == "%" { return true }
+      return expressionCanTrap(lhs) || expressionCanTrap(rhs)
+    case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+      return false
+    case .not(let inner), .negate(let inner), .awaitExpression(let inner),
+      .member(let inner, _), .enumTag(let inner), .enumPayload(let inner, _, _),
+      .collectionCount(let inner, _), .collectionIsEmpty(let inner, _),
+      .setConversion(let inner, _), .stringLength(let inner), .stringValue(let inner),
+      .dictionaryKeys(let inner), .dictionaryValues(let inner):
+      return expressionCanTrap(inner)
+    case .dictionaryRead(let lhs, let rhs), .arrayAppend(let lhs, let rhs),
+      .arrayConcat(let lhs, let rhs), .dictionaryRemove(let lhs, let rhs),
+      .setInsert(let lhs, let rhs), .setRemove(let lhs, let rhs),
+      .arrayContains(let lhs, let rhs), .setContains(let lhs, let rhs),
+      .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
+      .stringConcat(let lhs, let rhs), .setUnion(let lhs, let rhs),
+      .setIntersection(let lhs, let rhs), .setSubtracting(let lhs, let rhs),
+      .setSubset(let lhs, let rhs), .intRange(let lhs, let rhs, _, _):
+      return expressionCanTrap(lhs) || expressionCanTrap(rhs)
+    case .choose(let a, let b, let c), .dictionaryUpdate(let a, let b, let c),
+      .mapUpdate(let a, let b, _, let c), .mapAdd(let a, let b, let c),
+      .arraySlice(let a, let b, let c, _):
+      return expressionCanTrap(a) || expressionCanTrap(b) || expressionCanTrap(c)
+    case .update(let base, _, let value):
+      return expressionCanTrap(base) || expressionCanTrap(value)
+    case .tuple(let items), .collectionLiteral(let items), .arrayLiteral(let items),
+      .setLiteral(let items):
+      return items.contains(where: expressionCanTrap)
+    case .record(let fields):
+      return fields.contains { expressionCanTrap($0.value) }
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains { expressionCanTrap($0.key) || expressionCanTrap($0.value) }
+    case .call(_, let arguments), .enumCaseValue(_, _, let arguments):
+      return arguments.contains { expressionCanTrap($0.value) }
+    case .methodCall(let base, _, let arguments):
+      return expressionCanTrap(base) || arguments.contains { expressionCanTrap($0.value) }
+    case .closure(_, let body):
+      return expressionCanTrap(body)
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return expressionCanTrap(base) || (initial.map(expressionCanTrap) ?? false)
+        || expressionCanTrap(body)
+    }
+  }
+
   private static func mergeBranches(
     environment: Environment, then: Environment, otherwise: Environment,
     condition: SwiftSourceExpr
@@ -4904,6 +4974,19 @@ public enum SwiftSourceCompiler {
       } else {
         merged.locals[name] = .choose(condition, thenValue, elseValue)
       }
+    }
+    let baseChecks = environment.loopChecks.count
+    let thenChecks = Array(then.loopChecks.dropFirst(baseChecks))
+    let elseChecks = Array(otherwise.loopChecks.dropFirst(baseChecks))
+    if !thenChecks.isEmpty || !elseChecks.isEmpty {
+      let thenGuard = thenChecks.dropFirst().reduce(thenChecks.first ?? .boolean(true)) {
+        .binary("&&", $0, $1)
+      }
+      let elseGuard = elseChecks.dropFirst().reduce(elseChecks.first ?? .boolean(true)) {
+        .binary("&&", $0, $1)
+      }
+      merged.loopChecks =
+        Array(environment.loopChecks) + [.choose(condition, thenGuard, elseGuard)]
     }
     return merged
   }
@@ -6120,6 +6203,11 @@ public enum SwiftSourceCompiler {
           "keys requires a dictionary, found \(baseType.name)", line: line, column: column)
       }
       return .set(keyType)
+    case .intRange(let lower, _, _, _):
+      return .array(
+        try expressionType(
+          lower, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+          column: column, enums: enums, structs: structs, expected: .int))
     case .dictionaryValues(let base):
       let baseType = try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
@@ -7611,6 +7699,11 @@ public enum SwiftSourceCompiler {
       return .arrayConcat(
         substitutingVariables(lhs, with: replacements),
         substitutingVariables(rhs, with: replacements))
+    case .intRange(let lower, let upper, let inclusive, let indexName):
+      return .intRange(
+        lower: substitutingVariables(lower, with: replacements),
+        upper: substitutingVariables(upper, with: replacements),
+        inclusive: inclusive, indexName: indexName)
     case .arrayRemoveAt(let base, let index):
       return .arrayRemoveAt(
         substitutingVariables(base, with: replacements),
@@ -7756,6 +7849,30 @@ public enum SwiftSourceCompiler {
             line: line, column: column)
         }
       }
+      if operation == "..." || operation == "..<" {
+        let leftType = try expressionType(
+          lhs, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: .int)
+        let rightType = try expressionType(
+          rhs, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+          helpers: environment.helpers, line: line, column: column, enums: environment.enums,
+          structs: environment.structs, expected: leftType)
+        guard leftType.isInteger, rightType.isInteger else {
+          throw SwiftSourceError(
+            "range bounds must be Int, found \(leftType.name) and \(rightType.name)", line: line,
+            column: column)
+        }
+        let resolvedLower = try resolve(
+          lhs, in: &environment, line: line, column: column, depth: depth, expected: leftType)
+        let resolvedUpper = try resolve(
+          rhs, in: &environment, line: line, column: column, depth: depth, expected: leftType)
+        environment.closureSerial += 1
+        let indexName = "TlaSwiftRangeIdx\(line)_\(column)_\(environment.closureSerial)"
+        return .intRange(
+          lower: resolvedLower, upper: resolvedUpper, inclusive: operation == "...",
+          indexName: indexName)
+      }
       if operation == "??" {
         let left = try resolve(
           lhs, in: &environment, line: line, column: column, depth: depth)
@@ -7809,6 +7926,14 @@ public enum SwiftSourceCompiler {
             rhs, in: &environment, line: line, column: column, depth: depth)
           return .arrayConcat(left, right)
         }
+      }
+      switch resolvedOperation {
+      case "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>",
+        "==", "!=", "<", ">", "<=", ">=", "&&", "||":
+        break
+      default:
+        throw SwiftSourceError(
+          "unsupported operator '\(operation)'", line: line, column: column)
       }
       return .binary(
         resolvedOperation,
@@ -8090,6 +8215,13 @@ public enum SwiftSourceCompiler {
         try resolve(
           length, in: &environment, line: line, column: column, depth: depth,
           expected: .int))
+    case .intRange(let lower, let upper, let inclusive, let indexName):
+      return .intRange(
+        lower: try resolve(
+          lower, in: &environment, line: line, column: column, depth: depth, expected: .int),
+        upper: try resolve(
+          upper, in: &environment, line: line, column: column, depth: depth, expected: .int),
+        inclusive: inclusive, indexName: indexName)
     case .dictionaryRemove(let base, let key):
       return .dictionaryRemove(
         try resolve(base, in: &environment, line: line, column: column, depth: depth),
@@ -8453,7 +8585,7 @@ public enum SwiftSourceCompiler {
             return .arrayHead(old)
           }
           if method == "popLast" {
-            store(.arrayDropLast(old))
+            store(.choose(.collectionIsEmpty(old, .array), old, .arrayDropLast(old)))
             return .choose(
               .collectionIsEmpty(old, .array), .modelValue("Null"), .arrayLast(old))
           }
@@ -9810,7 +9942,7 @@ public enum SwiftSourceCompiler {
       .stringHasPrefix(let base, let value), .stringHasSuffix(let base, let value),
       .stringConcat(let base, let value), .setInsert(let base, let value),
       .setRemove(let base, let value), .arrayContains(let base, let value),
-      .setContains(let base, let value):
+      .setContains(let base, let value), .intRange(let base, let value, _, _):
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(value, structs: structs)
     case .arrayRemoveAt(let base, let index):
@@ -10939,7 +11071,8 @@ public enum SwiftSourceCompiler {
       case .arrayRemoveAt(let base, let index):
         return expression(base) || expression(index)
       case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
-        .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
+        .stringHasSuffix(let base, let value), .stringConcat(let base, let value),
+        .intRange(let base, let value, _, _):
         return expression(base) || expression(value)
       case .stringLength(let base): return expression(base)
       case .arrayUpdate(let base, let index, let value),
@@ -11254,7 +11387,8 @@ extension SwiftSourceExpr {
     case .arrayInsertAt(let base, let index, let value):
       return base.containsCall || index.containsCall || value.containsCall
     case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
-      .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
+      .stringHasSuffix(let base, let value), .stringConcat(let base, let value),
+      .intRange(let base, let value, _, _):
       return base.containsCall || value.containsCall
     case .arrayRemoveAt(let base, let index):
       return base.containsCall || index.containsCall
