@@ -295,7 +295,8 @@ private func compilePrograms(_ files: [String]) throws -> (
   if swiftFiles.isEmpty { return (programs, false, []) }
   for file in swiftFiles {
     let url = URL(fileURLWithPath: file)
-    let base = url.deletingPathExtension().lastPathComponent
+    let stem = url.deletingPathExtension().lastPathComponent
+    let base = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     let module: String
     do {
       module = try SwiftProofModule.module(file: url)
@@ -727,6 +728,7 @@ private func swiftFailureSummary(
   var printed = Set<String>()
   for obligation in obligations {
     let text = try obligation.text
+    if text.contains("PTL") && text.contains("=> []") { continue }
     let start = max(0, (obligation.locus?.startLine ?? 1) - 1)
     let isInit = text.contains("Init => Inv")
     var action: SwiftSourceFunction?
@@ -877,7 +879,23 @@ private func proveModule(
       ? "\(getAtPrefix(module.location))[INFO]: All \(total) proved."
       : "\(getAtPrefix(module.location))[ERROR]: \(unproved.count)/\(total) failed.\nThere were backend errors processing module `\(toJsonText(module.name))`."
   )
-  if !unproved.isEmpty { onUnproved?(unproved.map(\.obligation)) }
+  if !unproved.isEmpty {
+    var blameable: [PrintedObligation] = []
+    for entry in unproved {
+      let hasMissingBackend = entry.report.attempts.contains { attempt in
+        switch attempt {
+        case .missing, .unavailable: return true
+        default: return false
+        }
+      }
+      if hasMissingBackend { continue }
+      let isPtl = entry.report.attempts.contains { getAttemptMethod($0).prover == "ls4" }
+      let text = (try? entry.obligation.text) ?? ""
+      if isPtl || (text.contains("PTL") && text.contains("=> []")) { continue }
+      blameable.append(entry.obligation)
+    }
+    if !blameable.isEmpty { onUnproved?(blameable) }
+  }
   return !unproved.isEmpty
 }
 
