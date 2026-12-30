@@ -687,7 +687,13 @@ final class SilTranslator {
         }
         current = [:]
         output = isEntry && startsChildren ? "LET kids == SilChildren IN\n  " : ""
-        try translate(block)
+        do {
+          try translate(block)
+        } catch let error as SilError where function.isForeign {
+          let message = error.description.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+          output = "Assert(FALSE, \"tla-swift can't model \(message)\")"
+        }
         let parameters = isEntry ? head : block.parameters.map { "v\($0.id)" } + inputs(block.label)
         let name = isEntry ? prefix : "\(prefix)_\(block.label)"
         let list = parameters.isEmpty ? "" : "(\(parameters.joined(separator: ", ")))"

@@ -30,8 +30,18 @@ struct SilDispatch {
       return targets.filter { $0.tag == type }
     case "apply", "try_apply":
       guard let start = instruction.text.range(of: ") : $@callee_guaranteed ") else { return [] }
-      let type = String(instruction.text[start.upperBound...])
-      return closures[silSplit(type).first ?? ""] ?? []
+      let type = silSplit(String(instruction.text[start.upperBound...])).first ?? ""
+      if type.hasPrefix("@substituted "), let begin = type.range(of: "> ("),
+        let end = type.range(of: " for <", options: .backwards)
+      {
+        let names = SilTranslator.genericNames(type)
+        let arguments = silArguments(String(type[end.lowerBound...]))
+        let signature = String(type[type.index(before: begin.upperBound)..<end.lowerBound])
+        let key = silReplaceNames(
+          signature, Dictionary(zip(names, arguments)) { first, _ in first })
+        return closures[key] ?? []
+      }
+      return closures[type] ?? []
     default: return []
     }
   }
@@ -40,7 +50,7 @@ struct SilDispatch {
 extension SilModule {
   mutating func collectClosures() {
     for symbol in order {
-      guard let function = functions[symbol], !function.isLibrary,
+      guard let function = functions[symbol], !function.isLibrary || isSilCopy(symbol),
         function.lines.contains(where: {
           $0.contains("thin_to_thick_function") || $0.contains("partial_apply")
         })

@@ -35,6 +35,7 @@ private struct PackageBuildDescription: Decodable {
     let importPath: String
     let otherArguments: [String]
   }
+  let targetDependencyMap: [String: [String]]?
   let swiftCommands: [String: Command]
 }
 
@@ -71,27 +72,6 @@ private func selectModuleFlags(_ arguments: [String]) -> [String] {
     }
   }
   return flags
-}
-
-private func readSwiftCommand(_ module: String, in file: URL) throws
-  -> PackageBuildDescription.Command
-{
-  let commands: [String: PackageBuildDescription.Command]
-  do {
-    commands = try JSONDecoder().decode(
-      PackageBuildDescription.self, from: try Data(contentsOf: file)
-    ).swiftCommands
-  } catch {
-    throw SilError(description: "can't read SwiftPM's build description \(file.path): \(error)")
-  }
-  let names = commands.filter { $0.value.moduleName == module }.keys.sorted()
-  // SwiftPM lists a module that a macro or plugin also uses twice, and ends the host build in "-tool".
-  let name = names.first { !$0.hasSuffix("-tool.module") } ?? names.first
-  guard let name, let command = commands[name] else {
-    throw SilError(
-      description: "SwiftPM's build description \(file.path) doesn't compile \(module)")
-  }
-  return command
 }
 
 func runSwiftTool(_ arguments: [String]) throws -> (status: Int32, output: Data, errors: String) {
@@ -163,10 +143,20 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
   func resolve(_ source: String) -> String {
     URL(fileURLWithPath: source).resolvingSymlinksInPath().path
   }
-  func build(_ target: PackageDescription.Target) throws -> SilBuild {
-    let command = try readSwiftCommand(
-      target.c99name, in: cache.appendingPathComponent("debug/description.json"))
-    let sources = files(target)
+  let file = cache.appendingPathComponent("debug/description.json")
+  let description: PackageBuildDescription
+  do {
+    description = try JSONDecoder().decode(
+      PackageBuildDescription.self, from: Data(contentsOf: file))
+  } catch {
+    throw SilError(description: "can't read SwiftPM's build description \(file.path): \(error)")
+  }
+  func build(_ name: String) -> SilBuild? {
+    let commands = description.swiftCommands
+    let names = commands.filter { $0.value.moduleName == name }.keys.sorted()
+    let key = names.first { !$0.hasSuffix("-tool.module") } ?? names.first
+    guard let key, let command = commands[key] else { return nil }
+    let sources = targets.first { $0.c99name == name }.map(files) ?? []
     let own = Set(sources.map(resolve))
     let aliases = (command.moduleAliases ?? [:]).sorted { $0.key < $1.key }
     return SilBuild(
@@ -175,18 +165,21 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
       flags: aliases.flatMap { ["-module-alias", "\($0.key)=\($0.value)"] }
         + ["-I", command.importPath] + selectModuleFlags(command.otherArguments))
   }
-  var used: [PackageDescription.Target] = []
-  var pending = target.dependencies ?? []
-  while let name = pending.popLast() {
-    guard !used.contains(where: { $0.name == name }),
-      let next = targets.first(where: { $0.name == name }), next.type == "library",
-      next.sources.contains(where: { $0.hasSuffix(".swift") })
-    else { continue }
-    used.append(next)
-    pending += next.dependencies ?? []
+  guard var result = build(target.c99name) else {
+    throw SilError(
+      description: "SwiftPM's build description \(file.path) doesn't compile \(target.c99name)")
   }
-  var result = try build(target)
-  result.dependencies = try used.sorted { $0.name < $1.name }.map(build)
+  var used: Set<String> = [target.c99name]
+  var pending = [target.c99name]
+  while let name = pending.popLast() {
+    let local = targets.first { $0.c99name == name }?.dependencies ?? []
+    for dep in description.targetDependencyMap?[name] ?? local {
+      let module = targets.first { $0.name == dep }?.c99name ?? dep
+      if used.insert(module).inserted { pending.append(module) }
+    }
+  }
+  used.remove(target.c99name)
+  result.dependencies = used.sorted().compactMap(build)
   result.cache = cache.appendingPathComponent("sil", isDirectory: true)
   return result
 }

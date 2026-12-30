@@ -426,6 +426,13 @@ private final class SilValues {
     if let open = type.firstIndex(of: "<"), type.hasSuffix(">") {
       let arguments = silSplit(String(type[type.index(after: open)...].dropLast()))
       let kind = "\(type[..<open]) \(arguments.count)"
+      if kind == "KeyPath 2", let root = module.nominals[arguments[0]], root.kind == .structure {
+        let paths = root.fields.filter { canonicalType($0.type) == arguments[1] }
+          .map { "<<\"\($0.name)\">>" }
+        guard !paths.isEmpty else { throw unknown(type) }
+        let set = "{\(paths.joined(separator: ", "))}"
+        return basic(set, few: "SilFew(\(set))", size: paths.count)
+      }
       guard ["Optional 1", "Array 1", "ContiguousArray 1", "Set 1", "Dictionary 2"].contains(kind)
       else {
         throw unknown(type)
@@ -476,6 +483,13 @@ private final class SilValues {
     if returned.contains(type), !isBeforeCalls {
       let pool = pools[type] ?? "made\(pools.count + 1)"
       pools[type] = pool
+      if starts[type]?.contains(where: {
+        module.publicNames.contains($0.name) && !isGeneric($0) && returnedType($0) == type
+      }) == true {
+        let built = try domain(nominal, type, isBeforeCalls: true)
+        let set = "(\(built.all) \\cup \(pool))"
+        return SilDomain(all: set, few: "SilFew(\(set))", size: built.size + 2)
+      }
       return SilDomain(all: pool, few: "SilFew(\(pool))", size: 2, needs: [type])
     }
     let key = isBeforeCalls ? "before calls \(type)" : type
