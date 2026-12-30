@@ -127,7 +127,7 @@ extension ScriptsTests {
     }
     let repository = CommitRepository(directory: directory)
     let rules = try rules()
-    try git("init", "-q")
+    try git("init", "-q", "-b", "main")
     try git("commit", "--allow-empty", "-m", "test: start")
     let base = try git("rev-parse", "HEAD")
     let file = directory.appendingPathComponent("sample.txt")
