@@ -181,18 +181,48 @@ struct CommitRepository {
 
   func pushRange(_ update: String) throws -> String {
     let fields = update.split(separator: " ")
-    guard fields.count == 4, fields[2] == "refs/heads/main" else {
+    guard fields.count == 4 else {
+      throw ScriptError("Push to main or a new vX.Y.Z tag only")
+    }
+    let localSha = String(fields[1])
+    let remoteRef = String(fields[2])
+    let remoteSha = String(fields[3])
+    if remoteRef.hasPrefix("refs/tags/") {
+      let tag = String(remoteRef.dropFirst("refs/tags/".count))
+      let semver = try Pattern(#"^v\d+\.\d+\.\d+$"#)
+      guard semver.isFound(in: tag) else {
+        throw ScriptError("Only vX.Y.Z release tags are allowed")
+      }
+      guard [40, 64].contains(localSha.count), localSha.allSatisfy(\.isHexDigit),
+        localSha.contains(where: { $0 != "0" })
+      else {
+        throw ScriptError("Cannot delete a release tag")
+      }
+      guard [40, 64].contains(remoteSha.count), remoteSha.allSatisfy({ $0 == "0" }) else {
+        throw ScriptError("Cannot overwrite an existing release tag")
+      }
+      let mainRef =
+        (try? git(["rev-parse", "--verify", "refs/remotes/origin/main"])) != nil
+        ? "refs/remotes/origin/main" : "refs/heads/main"
+      do {
+        _ = try git(["merge-base", "--is-ancestor", localSha, mainRef])
+      } catch {
+        throw ScriptError("Release tag must point to a commit on main")
+      }
+      return ""
+    }
+    guard remoteRef == "refs/heads/main" else {
       throw ScriptError("Push to main only")
     }
-    for sha in [fields[1], fields[3]] {
+    for sha in [localSha, remoteSha] {
       guard [40, 64].contains(sha.count), sha.allSatisfy(\.isHexDigit),
         sha.contains(where: { $0 != "0" })
       else { throw ScriptError("Cannot create or delete main") }
     }
     do {
-      _ = try git(["merge-base", "--is-ancestor", String(fields[3]), String(fields[1])])
+      _ = try git(["merge-base", "--is-ancestor", remoteSha, localSha])
     } catch { throw ScriptError("Fetch main and rebase before pushing. Fast-forward required.") }
-    return "\(fields[3])..\(fields[1])"
+    return "\(remoteSha)..\(localSha)"
   }
 
   func checkPush() throws {
@@ -236,7 +266,10 @@ struct CommitRepository {
     case ["--pre-push"]:
       let updates = lines(
         of: String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
-      for update in updates { try checkRange(pushRange(update), rules: rules) }
+      for update in updates {
+        let range = try pushRange(update)
+        if !range.isEmpty { try checkRange(range, rules: rules) }
+      }
       if !updates.isEmpty { try checkPush() }
     default:
       if arguments.count == 2 && arguments[0] == "--message" {

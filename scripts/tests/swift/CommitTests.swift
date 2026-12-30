@@ -102,9 +102,12 @@ extension ScriptsTests {
     let zero = String(repeating: "0", count: 40)
     for line in [
       "bad", "HEAD \(a) refs/heads/side \(b)", "HEAD \(a) refs/tags/v1 \(b)",
+      "refs/tags/v1.0 \(a) refs/tags/v1.0 \(zero)",
+      "refs/tags/v0.1.0 \(a) refs/tags/v0.1.0 \(b)",
+      "(delete) \(zero) refs/tags/v0.1.0 \(a)",
       "(delete) \(zero) refs/heads/main \(a)", "HEAD \(a) refs/heads/main \(zero)",
     ] {
-      XCTAssertThrowsError(try repository.pushRange(line))
+      XCTAssertThrowsError(try repository.pushRange(line), line)
     }
   }
 
@@ -141,6 +144,11 @@ extension ScriptsTests {
       "test: change author")
     try git("commit", "--allow-empty", "-m", "test: finish")
     let head = try git("rev-parse", "HEAD")
+    let zero = String(repeating: "0", count: head.count)
+    XCTAssertEqual(
+      try repository.pushRange("refs/tags/v0.1.0 \(base) refs/tags/v0.1.0 \(zero)"), "")
+    XCTAssertThrowsError(
+      try repository.pushRange("refs/tags/v0.1.0 \(head) refs/tags/v0.1.0 \(base)"))
     XCTAssertThrowsError(try repository.pushRange("HEAD \(base) refs/heads/main \(head)"))
     let range = try repository.pushRange("HEAD \(head) refs/heads/main \(base)")
     XCTAssertThrowsError(try repository.checkRange(range, rules: rules)) { error in
