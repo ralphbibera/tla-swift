@@ -19,14 +19,50 @@ struct SilBlock {
   var instructions: [SilInstruction] = []
 }
 
-struct SilFunction {
+/// A module holds thousands of functions and a check needs a few, so bodies are parsed when used.
+final class SilFunction {
   let symbol: String
   let name: String
   let isPrivate: Bool
   let isLibrary: Bool
   let isGlobalAccessor: Bool
   let type: String
+  var lines: [Substring] = []
+  lazy var blocks: [SilBlock] = parseBlocks(lines)
+
+  init(
+    symbol: String, name: String, isPrivate: Bool, isLibrary: Bool, isGlobalAccessor: Bool,
+    type: String
+  ) {
+    self.symbol = symbol
+    self.name = name
+    self.isPrivate = isPrivate
+    self.isLibrary = isLibrary
+    self.isGlobalAccessor = isGlobalAccessor
+    self.type = type
+  }
+}
+
+private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
   var blocks: [SilBlock] = []
+  for raw in lines {
+    let line = withoutComment(String(raw))
+    if line.isEmpty { continue }
+    guard raw.hasPrefix("bb") else {
+      if !blocks.isEmpty { blocks[blocks.count - 1].instructions.append(parseInstruction(line)) }
+      continue
+    }
+    var parameters: [(Int, String)] = []
+    if let open = line.firstIndex(of: "("), let close = line.lastIndex(of: ")") {
+      for part in silSplit(String(line[line.index(after: open)..<close])) {
+        guard let id = silValues(part).first, let dollar = part.firstIndex(of: "$") else { continue }
+        parameters.append((id, String(part[part.index(after: dollar)...])))
+      }
+    }
+    blocks.append(
+      SilBlock(label: String(line.prefix { $0 != ":" && $0 != "(" }), parameters: parameters))
+  }
+  return blocks
 }
 
 struct SilNominal {
@@ -148,7 +184,18 @@ func parseSil(_ source: String) throws -> SilModule {
   var function: SilFunction?
   var global: SilGlobal?
   var isInHeader = true
-  for raw in source.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+  for raw in source.split(separator: "\n", omittingEmptySubsequences: true) {
+    if let current = function {
+      if raw.hasPrefix("}") {
+        module.functions[current.symbol] = current
+        module.order.append(current.symbol)
+        function = nil
+      } else {
+        if raw.hasPrefix("  // function_ref ") { comment = String(raw.dropFirst(18)) }
+        current.lines.append(raw)
+      }
+      continue
+    }
     if raw.hasPrefix("// ") || raw.hasPrefix("  // function_ref ") {
       if raw.hasPrefix("// "), !raw.hasPrefix("// %"), !raw.hasPrefix("// Isolation") {
         comment = String(raw.dropFirst(3))
@@ -157,7 +204,7 @@ func parseSil(_ source: String) throws -> SilModule {
       }
       continue
     }
-    let line = withoutComment(raw)
+    let line = withoutComment(String(raw))
     if line.isEmpty { continue }
     if raw.hasPrefix("sil_global ") {
       isInHeader = false
@@ -201,33 +248,6 @@ func parseSil(_ source: String) throws -> SilModule {
       continue
     }
     if raw.hasPrefix("sil_"), !raw.hasPrefix("sil_stage") { isInHeader = false }
-    if var current = function {
-      if raw.hasPrefix("}") {
-        module.functions[current.symbol] = current
-        module.order.append(current.symbol)
-        function = nil
-        continue
-      }
-      if raw.hasPrefix("bb") {
-        let label = String(line.prefix { $0 != ":" && $0 != "(" })
-        var parameters: [(Int, String)] = []
-        if line.contains("("), let open = line.firstIndex(of: "("),
-          let close = line.lastIndex(of: ")")
-        {
-          for part in silSplit(String(line[line.index(after: open)..<close])) {
-            guard let id = silValues(part).first, let dollar = part.firstIndex(of: "$") else {
-              throw SilError(description: "SIL block argument \(part)")
-            }
-            parameters.append((id, String(part[part.index(after: dollar)...])))
-          }
-        }
-        current.blocks.append(SilBlock(label: label, parameters: parameters))
-      } else if !current.blocks.isEmpty {
-        current.blocks[current.blocks.count - 1].instructions.append(parseInstruction(line))
-      }
-      function = current
-      continue
-    }
     guard isInHeader else { continue }
     if line == "}" {
       if !scope.isEmpty { scope.removeLast() }

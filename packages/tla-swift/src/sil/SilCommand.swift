@@ -2,7 +2,8 @@ import Foundation
 
 let silCommandName = "sil"
 
-/// Reads Swift with the Swift compiler and writes the TLA+ module that describes it.
+/// Reads Swift with the Swift compiler and writes the TLA+ module that describes it. A file in a
+/// Swift package is compiled with the rest of its module.
 func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
@@ -12,16 +13,29 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
       logStderr("Could not remove \(directory.path): \(error)")
     }
   }
+  var build = SilBuild(module: "Program", sources: paths, flags: [])
+  for path in paths {
+    guard let found = try findPackageBuild(path) else { continue }
+    let own = Set(found.sources)
+    build = SilBuild(
+      module: found.module,
+      sources: found.sources
+        + paths.filter { !own.contains(URL(fileURLWithPath: $0).standardizedFileURL.path) },
+      flags: found.flags)
+    break
+  }
   let rules = try paths.flatMap {
     functionsTagged("always", in: try String(contentsOfFile: $0, encoding: .utf8))
   }
   do {
-    return try makeSilModel(try emitSil(paths, in: directory), rules: rules, calls: calls)
+    return try makeSilModel(try emitSil(build, in: directory), rules: rules, calls: calls)
   } catch let missing as SilMissingInit {
     let caller = directory.appendingPathComponent("TlaSwiftInit.swift")
     try Data("func tlaSwiftInit() { _ = \(missing.type)() }\n".utf8).write(to: caller)
     let module: SilModule
-    do { module = try emitSil(paths + [caller.path], in: directory) } catch is SilError {
+    let extended = SilBuild(
+      module: build.module, sources: build.sources + [caller.path], flags: build.flags)
+    do { module = try emitSil(extended, in: directory) } catch is SilError {
       throw SilError(description: "\(missing.type) has no init that takes no arguments")
     }
     do { return try makeSilModel(module, rules: rules, calls: calls) } catch is SilMissingInit {
@@ -30,25 +44,13 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
   }
 }
 
-private func emitSil(_ paths: [String], in directory: URL) throws -> SilModule {
-  let process = Process()
-  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
   let output = directory.appendingPathComponent("program.sil")
-  let errors = directory.appendingPathComponent("errors.txt")
-  FileManager.default.createFile(atPath: errors.path, contents: nil)
-  let errorFile = try FileHandle(forWritingTo: errors)
-  process.arguments =
-    ["swiftc", "-emit-sil", "-Onone", "-wmo", "-parse-as-library", "-module-name", "Program", "-o", output.path]
-    + paths
-  process.standardError = errorFile
-  process.standardOutput = errorFile
-  try process.run()
-  process.waitUntilExit()
-  try errorFile.close()
-  guard process.terminationStatus == 0 else {
-    throw SilError(
-      description: "the Swift compiler can't compile this:\n"
-        + (try String(contentsOf: errors, encoding: .utf8)))
+  let compiled = try runSwiftTool(
+    ["swiftc", "-emit-sil", "-Onone", "-wmo", "-parse-as-library", "-module-name", build.module,
+      "-suppress-warnings", "-o", output.path] + build.flags + build.sources)
+  guard compiled.status == 0 else {
+    throw SilError(description: "the Swift compiler can't compile this:\n\(compiled.errors)")
   }
   return try parseSil(try String(contentsOf: output, encoding: .utf8))
 }

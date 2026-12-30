@@ -77,14 +77,14 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
         block.instructions = global.initializer
         block.instructions.append(
           SilInstruction(results: [], name: "return", text: "%999999", isTupleResult: false))
-        module.functions[symbol] = SilFunction(
+        let start = SilFunction(
           symbol: symbol, name: "initial \(field)", isPrivate: true, isLibrary: false,
-          isGlobalAccessor: false, type: "() -> \(global.type)", blocks: [block])
+          isGlobalAccessor: false, type: "() -> \(global.type)")
+        start.blocks = [block]
+        module.functions[symbol] = start
         initializers.append((field, symbol, true))
       } else if let once = module.functions.values.first(where: { function in
-        function.blocks.flatMap(\.instructions).contains {
-          $0.name == "alloc_global" && $0.text == global.symbol
-        }
+        function.lines.contains { $0.hasPrefix("  alloc_global \(global.symbol) ") }
       }) {
         initializers.append((field, once.symbol, false))
       } else {
@@ -117,12 +117,16 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
     return plain(text.hasPrefix("(") ? String(text.dropFirst()) : text).type
   }
   var pools: [String: String] = [:]
+  var samples: [String: String] = [:]
+  var sampleDefinitions: [String] = []
+  var depth = 0
   func domain(_ type: String, _ function: SilFunction) throws -> String {
     switch type {
     case "Int", "Int8", "Int16", "Int32", "Int64": return "-3..3"
     case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return "0..3"
     case "Bool": return "BOOLEAN"
     case "String": return "SilStrings"
+    case "UUID": return "{\"uuid 1\", \"uuid 2\"}"
     default: break
     }
     if type.hasPrefix("Optional<") {
@@ -137,6 +141,23 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
         let pool = pools[type] ?? "made\(pools.count + 1)"
         pools[type] = pool
         return pool
+      }
+      if let known = samples[type] { return known }
+      if nominal.kind == .structure, depth < 4 {
+        depth += 1
+        defer { depth -= 1 }
+        for start in own where start.name.hasPrefix(type + ".init(") && returnedType(start) == type {
+          let types = SilTranslator.parameterTypes(start.type).map { plain($0).type }.dropLast()
+          guard types.count <= 6, let sets = try? types.map({ try domain($0, function) }) else { continue }
+          let names = sets.indices.map { "q\($0 + 1)" }
+          let sample = "SilSample\(samples.count + 1)"
+          samples[type] = sample
+          let made = "\(translator.operatorName(start.symbol))(\((names + ["0"]).joined(separator: ", "))).r"
+          let few = zip(names, sets).map { "\($0) \\in SilFew(\($1))" }.joined(separator: ", ")
+          sampleDefinitions.append(
+            "\(sample) == SilFew(" + (few.isEmpty ? "{\(made)}" : "{\(made) : \(few)}") + ")")
+          return sample
+        }
       }
     }
     throw SilError(
@@ -246,12 +267,14 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
   body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)")
 
   try translator.translateReachable()
+  let skipped = actions.map(\.function).filter { translator.guarded.contains($0.symbol) }.map(\.name)
   let strings = translator.literals.union(["\"\"", "\"a\""]).filter { $0.count <= 40 }.sorted()
   let text =
     "---- MODULE Program ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
     + "SilStrings == {\(strings.joined(separator: ", "))}\n" + silRuntimeModule + "\n\n"
     + translator.declarations.joined(separator: "\n") + "\n\n"
-    + translator.definitions.joined(separator: "\n\n") + "\n\n" + body.joined(separator: "\n\n")
+    + translator.definitions.joined(separator: "\n\n") + "\n\n"
+    + sampleDefinitions.joined(separator: "\n\n") + "\n\n" + body.joined(separator: "\n\n")
     + "\n\n====\n"
   let config =
     "INIT Init\nNEXT Next\nCONSTRAINT SilWithinCalls\nCHECK_DEADLOCK FALSE\n"
@@ -262,6 +285,7 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
       "state: \(stateType ?? initializers.map(\.field).joined(separator: ", "))",
       "actions: \(actions.map { $0.function.name }.joined(separator: ", "))",
       "rules: \(ruleNames.joined(separator: ", "))",
+    ] + (skipped.isEmpty ? [] : ["not called when a precondition forbids it: \(skipped.joined(separator: ", "))"]) + [
       "search: every order of up to \(calls) calls",
     ])
 }

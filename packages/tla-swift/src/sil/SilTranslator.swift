@@ -37,10 +37,11 @@ final class SilTranslator {
   private var queue: [String] = []
   private var touchesGlobals: Set<String> = []
   private var touchesHeap: Set<String> = []
+  /// Functions with a precondition that is checked before they change anything.
+  fileprivate(set) var guarded: Set<String> = []
 
   init(_ module: SilModule) {
     self.module = module
-    findMemoryUse()
   }
 
   // MARK: Memory
@@ -51,33 +52,48 @@ final class SilTranslator {
     }
   }
 
-  private func findMemoryUse() {
-    for function in module.functions.values {
+  private var isMemoryKnown: Set<String> = []
+
+  private func findMemoryUse(_ root: String) {
+    guard !isMemoryKnown.contains(root) else { return }
+    var reached: Set<String> = []
+    var pending = [root]
+    var callees: [String: [String]] = [:]
+    while let symbol = pending.popLast() {
+      guard reached.insert(symbol).inserted, let function = module.functions[symbol] else { continue }
+      callees[symbol] = references(function)
+      pending += callees[symbol] ?? []
       for instruction in function.blocks.flatMap(\.instructions) {
-        if instruction.name == "global_addr" { touchesGlobals.insert(function.symbol) }
-        if ["alloc_ref", "ref_element_addr"].contains(instruction.name) {
-          touchesHeap.insert(function.symbol)
-        }
+        if instruction.name == "global_addr" { touchesGlobals.insert(symbol) }
+        if ["alloc_ref", "ref_element_addr"].contains(instruction.name) { touchesHeap.insert(symbol) }
       }
     }
     var isChanged = true
     while isChanged {
       isChanged = false
-      for function in module.functions.values {
-        for callee in references(function) {
-          if touchesGlobals.contains(callee), touchesGlobals.insert(function.symbol).inserted {
-            isChanged = true
-          }
-          if touchesHeap.contains(callee), touchesHeap.insert(function.symbol).inserted {
-            isChanged = true
-          }
+      for (symbol, called) in callees {
+        if !touchesGlobals.contains(symbol), called.contains(where: touchesGlobals.contains) {
+          touchesGlobals.insert(symbol)
+          isChanged = true
+        }
+        if !touchesHeap.contains(symbol), called.contains(where: touchesHeap.contains) {
+          touchesHeap.insert(symbol)
+          isChanged = true
         }
       }
     }
+    isMemoryKnown.formUnion(reached)
   }
 
-  func usesGlobals(_ symbol: String) -> Bool { touchesGlobals.contains(symbol) }
-  func usesHeap(_ symbol: String) -> Bool { touchesHeap.contains(symbol) }
+  func usesGlobals(_ symbol: String) -> Bool {
+    findMemoryUse(symbol)
+    return touchesGlobals.contains(symbol)
+  }
+
+  func usesHeap(_ symbol: String) -> Bool {
+    findMemoryUse(symbol)
+    return touchesHeap.contains(symbol)
+  }
 
   // MARK: Names and types
 
@@ -294,6 +310,25 @@ final class SilTranslator {
       }
     }
 
+    /// A failed `precondition` before the function has changed anything means the call is not allowed.
+    func isPrecondition(_ block: SilBlock) -> Bool {
+      guard block.instructions.contains(where: { $0.text == "utf8 \"Precondition failed\"" }) else {
+        return false
+      }
+      var before: Set<String> = [block.label]
+      var count = 0
+      while count != before.count {
+        count = before.count
+        for other in function.blocks where targets(other).contains(where: before.contains) {
+          before.insert(other.label)
+        }
+      }
+      return !function.blocks.contains { other in
+        before.contains(other.label)
+          && other.instructions.contains { $0.name == "begin_access" && $0.text.contains("[modify]") }
+      }
+    }
+
     // MARK: Values
 
     func symbol(_ id: Int) throws -> Symbol {
@@ -371,6 +406,11 @@ final class SilTranslator {
     // MARK: Instructions
 
     func translate(_ block: SilBlock) throws {
+      if !finishing.contains(block.label), isPrecondition(block) {
+        owner.guarded.insert(function.symbol)
+        output += result("skip", "0")
+        return
+      }
       if !finishing.contains(block.label) {
         output += "SilTrap(\"a failed precondition or fatal error\")"
         return
