@@ -228,11 +228,17 @@ indirect enum SwiftSourceStatement {
     name: String, declaredType: SwiftSourceType?, value: SwiftSourceExpr, line: Int, column: Int)
 }
 
+private let sliceIndexMembers: Set<String> = [
+  "startIndex", "endIndex", "indices", "firstIndex", "remove", "insert", "swapAt",
+]
+
 struct SwiftSourceParser {
   private static let assignmentOperators: Set<String> = ["=", "+=", "-=", "*=", "/=", "%="]
   private var suppressTrailingClosures = false
   private var suppressRangeOperators = false
   private var uncaughtTries = 0
+  /// Local values that keep the indices of the array they are part of.
+  private var sliceNames: Set<String> = []
   private static let keywords: Set<String> = [
     "if", "else", "guard", "let", "var", "func", "return", "for", "while", "repeat",
     "switch", "case", "default", "do", "catch", "defer", "break", "continue", "throw",
@@ -1464,10 +1470,30 @@ struct SwiftSourceParser {
     }
   }
 
+  private func isRange(_ expression: SwiftSourceExpr) -> Bool {
+    guard case .binary(let operation, _, _) = expression else { return false }
+    return operation == "..<" || operation == "..."
+  }
+
+  private func isSlice(_ expression: SwiftSourceExpr) -> Bool {
+    switch expression {
+    case .variable(let name): return sliceNames.contains(name)
+    case .subscriptAccess(_, let index): return isRange(index)
+    case .methodCall(_, let method, _): return ["dropFirst", "suffix"].contains(method)
+    case .choose(_, let first, let second): return isSlice(first) || isSlice(second)
+    default: return false
+    }
+  }
+
+  private func makeSliceError() -> SwiftSourceError {
+    error("a slice keeps the indices of its array; copy it with Array(...) first", at: current)
+  }
+
   private mutating func parseFunction(
     tag: SwiftSourceTag?, boundTags: [SwiftSourceTag] = [], isPrivate: Bool,
     isMainActor: Bool = false
   ) throws -> SwiftSourceFunction {
+    sliceNames = []
     advance()
     if case .symbol(_) = current.kind {
       throw error(
@@ -2016,6 +2042,7 @@ struct SwiftSourceParser {
       }
       try expectSymbol("=")
       let value = try parseExpression()
+      if isSlice(value) { sliceNames.insert(name) } else { sliceNames.remove(name) }
       bindings.append(
         .bind(
           name: name, declaredType: declaredType, value: value, line: nameToken.line,
@@ -2697,6 +2724,7 @@ struct SwiftSourceParser {
           {
             expression = .call("\(typeName).\(field)", arguments)
           } else {
+            if isSlice(expression), sliceIndexMembers.contains(field) { throw makeSliceError() }
             if !suppressTrailingClosures,
               (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
               case .symbol("{") = current.kind
@@ -2729,6 +2757,7 @@ struct SwiftSourceParser {
           }
           expression = .methodCall(expression, field, arguments)
         } else {
+          if isSlice(expression), sliceIndexMembers.contains(field) { throw makeSliceError() }
           expression = .member(expression, field)
         }
       } else if case .symbol("?") = current.kind,
@@ -2749,6 +2778,7 @@ struct SwiftSourceParser {
             .binary("!=", lookup, .nilLiteral), .forceUnwrap(lookup), fallback)
         } else {
           try expectSymbol("]")
+          if isSlice(expression), !isRange(index) { throw makeSliceError() }
           expression = .subscriptAccess(expression, index)
         }
       } else if matchSymbol("!") {

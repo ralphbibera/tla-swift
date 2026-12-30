@@ -1011,4 +1011,26 @@ final class SwiftSoundnessTests: XCTestCase {
       XCTAssertEqual(result.status, .invariantViolation, name)
     }
   }
+
+  func testSliceIndicesAndJoinedCharactersAreRefused() throws {
+    let cases = [
+      ("let s = xs[1..<3]; n = s[1]", "keeps the indices of its array"),
+      ("n = xs.dropFirst()[1]", "keeps the indices of its array"),
+      ("let s = xs.suffix(2); let t = s; n = t[2]", "keeps the indices of its array"),
+      ("let s = \"👨‍👩‍👧a\"; n = s.count", "several UTF-16 units"),
+      ("let s = \"\\r\\n\"; n = s.count", "several UTF-16 units"),
+    ]
+    for (body, reason) in cases {
+      let source = """
+        var xs: [Int] = [1, 2, 3, 4]
+        var n: Int = 0
+        func step() { \(body) }
+        /// @always
+        func ok() -> Bool { return n != 2 }
+        """
+      XCTAssertThrowsError(try SwiftSourceCompiler.compile(source: source, moduleName: "Refused"), body) {
+        XCTAssertTrue("\($0)".contains(reason), "\($0)")
+      }
+    }
+  }
 }

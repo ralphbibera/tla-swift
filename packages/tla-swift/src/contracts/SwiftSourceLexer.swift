@@ -268,7 +268,9 @@ struct SwiftSourceLexer {
         switch escape {
         case "\\": value.append("\\")
         case "\"": value.append("\"")
-        case "n": value.append("\n")
+        case "n":
+          guard value.last != "\r" else { throw makeCharacterError() }
+          value.append("\n")
         case "t": value.append("\t")
         case "r": value.append("\r")
         case "0": value.append("\0")
@@ -287,10 +289,17 @@ struct SwiftSourceLexer {
         }
         advance()
       } else {
+        guard character.utf16.count == 1, "a\(character)".count == 2 else { throw makeCharacterError() }
         value.append(character)
         advance()
       }
     }
+  }
+
+  private func makeCharacterError() -> SwiftSourceError {
+    SwiftSourceError(
+      "a character made of several UTF-16 units is not supported in a string: TLA+ counts each unit",
+      line: line, column: column)
   }
 
   private mutating func lexLineComment() {
