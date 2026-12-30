@@ -37,6 +37,10 @@ let silRuntimeModule = #"""
         \A j \in 1..Len(s) : IF isMax THEN ~less(s[i], s[j]) ELSE ~less(s[j], s[i])
       IN [t |-> "some", v |-> s[best]]
   SilReverse(s) == [silI \in 1..Len(s) |-> s[Len(s) - silI + 1]]
+  SilIndexOf(s, x, isLast) ==
+    LET found == {silI \in 1..Len(s) : s[silI] = x}
+    IN IF found = {} THEN [t |-> "none"]
+       ELSE [t |-> "some", v |-> (CHOOSE silI \in found : \A silJ \in found : IF isLast THEN silI >= silJ ELSE silI <= silJ) - 1]
   SilToSet(s) == {s[silI] : silI \in 1..Len(s)}
   SilHasDupKey(ps) == \E silI, silJ \in 1..Len(ps) : silI < silJ /\ ps[silI][1] = ps[silJ][1]
   SilDictFromPairs(ps) ==

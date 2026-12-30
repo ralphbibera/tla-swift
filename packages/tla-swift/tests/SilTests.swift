@@ -176,4 +176,23 @@ final class SilTests: XCTestCase {
     XCTAssertFalse(try selects("public var opens = 0\nstruct Door {}\n" + rule))
     XCTAssertFalse(try selects("var opens = 0\n/// @always\nfunc small() -> Bool { return opens < 3 }\n"))
   }
+
+  func testSampleOfACaseWithOneLabeledValueCanBeRead() throws {
+    let source = """
+      enum Notice { case locked(garden: Int), failed(Int) }
+      struct Board {
+        private(set) var last = 0
+        mutating func show(_ notice: Notice) {
+          switch notice {
+          case .locked(let garden): last = garden
+          case .failed(let code): last = code + 10
+          }
+        }
+      }
+      /// @always
+      func ruleHolds(_ board: Board) -> Bool { return board.last != LAST }
+      """
+    XCTAssertEqual(try check(source.replacingOccurrences(of: "LAST", with: "2")).violation?.name, "ruleHolds")
+    XCTAssertEqual(try check(source.replacingOccurrences(of: "LAST", with: "12")).violation?.name, "ruleHolds")
+  }
 }

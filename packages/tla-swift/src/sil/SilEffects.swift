@@ -62,7 +62,7 @@ private func interpolatedInteger(_ type: String) -> String? {
 }
 
 func silElements(_ type: String) -> String? {
-  if isArrayType(type) { return "$0" }
+  if isArrayType(type) || type.hasPrefix("ArraySlice<") { return "$0" }
   if type == "Range<Int>" { return "SilCount($0.lowerBound, $0.upperBound - 1)" }
   if type == "ClosedRange<Int>" { return "SilCount($0.lowerBound, $0.upperBound)" }
   return nil
@@ -72,6 +72,18 @@ private func isArrayBackedCollection(_ type: String) -> Bool {
   let base = type.hasPrefix("ReversedCollection<") && type.hasSuffix(">")
     ? String(type.dropFirst("ReversedCollection<".count).dropLast()) : type
   return isArrayType(base) || base.hasPrefix("ArraySlice<")
+}
+
+/// The elements of argument `index` as a TLA+ set.
+private func elementSet(_ type: String, _ index: Int) -> String? {
+  let argument = "$\(index)"
+  if type.hasPrefix("Set<") || (type.hasPrefix("Dictionary<") && type.hasSuffix(">.Keys")) { return argument }
+  return silElements(type).map { "SilToSet(\($0.replacingOccurrences(of: "$0", with: argument)))" }
+}
+
+private func part(_ from: String, _ to: String, of value: String, count: String, _ message: String) -> SilEffect {
+  SilEffect(
+    trap: "\(count) < 0", message: message, result: "SubSeq(\(value), \(from), \(to))")
 }
 
 private let sequenceNextEffect = SilEffect(
@@ -84,7 +96,32 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sS2ayxGycfC": return SilEffect(result: "<<>>")
   case "@$ss27_finalizeUninitializedArrayySayxGABnlF": return SilEffect(result: "$0")
   case "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC":
-    return SilEffect(result: "SubSeq($0, 1, Len($0))")
+    return silElements(source).map { SilEffect(result: "SubSeq(\($0), 1, Len(\($0)))") }
+  case "@$sSa6append10contentsOfyqd__n_t7ElementQyd__RszSTRd__lF":
+    return silElements(source).map { SilEffect(writes: [1: "($1 \\o \($0))"]) }
+  case "@$sSa1poiySayxGAB_ABtFZ": return SilEffect(result: "($0 \\o $1)")
+  case "@$sSa2peoiyySayxGz_ABtFZ": return SilEffect(writes: [0: "($0 \\o $1)"])
+  case "@$sSa15reserveCapacityyySiF": return SilEffect()
+  case "@$sSa9removeAll15keepingCapacityySb_tFfA_", "@$sSh9removeAll15keepingCapacityySb_tFfA_":
+    return SilEffect(result: "FALSE")
+  case "@$sSlsE9dropFirsty11SubSequenceQzSiFfA_", "@$sSKsE8dropLasty11SubSequenceQzSiFfA_",
+    "@$sSlsE8dropLasty11SubSequenceQzSiFfA_":
+    return SilEffect(result: "1")
+  case "@$sSa9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "<<>>"])
+  case "@$sSh9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "{}"])
+  case "@$sSlsE9dropFirsty11SubSequenceQzSiF" where isArrayBackedCollection(type) && !type.hasPrefix("Rev"):
+    return part("$0 + 1", "Len($1)", of: "$1", count: "$0", "Can't drop a negative number of elements from a collection")
+  case "@$sSKsE8dropLasty11SubSequenceQzSiF", "@$sSlsE8dropLasty11SubSequenceQzSiF":
+    guard isArrayBackedCollection(type) && !type.hasPrefix("Rev") else { return nil }
+    return part("1", "Len($1) - $0", of: "$1", count: "$0", "Can't drop a negative number of elements from a collection")
+  case "@$sSKsE6suffixy11SubSequenceQzSiF" where isArrayBackedCollection(type) && !type.hasPrefix("Rev"):
+    return part(
+      "(IF $0 < Len($1) THEN Len($1) - $0 + 1 ELSE 1)", "Len($1)", of: "$1", count: "$0",
+      "Can't take a suffix of negative length from a collection")
+  case "@$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF" where isArrayType(type):
+    return SilEffect(result: "SilIndexOf($1, $0, FALSE)")
+  case "@$sSKsSQ7ElementRpzrlE9lastIndex2of0C0QzSgAB_tF" where isArrayType(type):
+    return SilEffect(result: "SilIndexOf($1, $0, TRUE)")
   case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
     return silElements(type).map { SilEffect(result: $0) }
   case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
@@ -181,7 +218,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSasSQRzlE2eeoiySbSayxG_ABtFZ":
     return SilEffect(result: "($0 = $1)")
   case "@$sSlsE7isEmptySbvg":
-    if isArrayType(type) { return SilEffect(result: "(Len($0) = 0)") }
+    if isArrayBackedCollection(type) { return SilEffect(result: "(Len($0) = 0)") }
     if type.hasPrefix("Set<") { return SilEffect(result: "($0 = {})") }
     if isDictionaryType(type) { return SilEffect(result: "(DOMAIN $0 = {})") }
     return nil
@@ -222,10 +259,26 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSh12arrayLiteralShyxGxd_tcfC":
     return SilEffect(result: "SilToSet($0)")
   case "@$sShyShyxGqd__nc7ElementQyd__RszSTRd__lufC":
-    guard isArrayType(source), integerBitWidth(type) != nil || ["Bool", "String"].contains(type) else {
-      return nil
-    }
-    return SilEffect(result: "SilToSet($0)")
+    return elementSet(source, 0).map { SilEffect(result: $0) }
+  case "@$sSh16formIntersectionyyqd__7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(writes: [1: "($1 \\cap \($0))"]) }
+  case "@$sSh9formUnionyyqd__n7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(writes: [1: "($1 \\cup \($0))"]) }
+  case "@$sSh8subtractyyqd__7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(writes: [1: "($1 \\ \($0))"]) }
+  case "@$sSh5unionyShyxGqd__n7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "($1 \\cup \($0))") }
+  case "@$sSh12intersectionyShyxGqd__7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "($1 \\cap \($0))") }
+  case "@$sSh11subtractingyShyxGqd__7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "($1 \\ \($0))") }
+  case "@$sSh12intersectionyShyxGABF": return SilEffect(result: "($1 \\cap $0)")
+  case "@$sSh11subtractingyShyxGABF": return SilEffect(result: "($1 \\ $0)")
+  case "@$sSh8isSubset2ofSbShyxG_tF": return SilEffect(result: "($1 \\subseteq $0)")
+  case "@$sSh10isDisjoint4withSbShyxG_tF": return SilEffect(result: "($1 \\cap $0 = {})")
+  case "@$sSD4keysSD4KeysVyxq__Gvg": return SilEffect(result: "(DOMAIN $0)")
+  case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where type.hasPrefix("Dictionary<") && type.hasSuffix(">.Keys"):
+    return SilEffect(result: "($0 \\in $1)")
   case "@$sSh6insertySb8inserted_x17memberAfterInserttxnF":
     // Signature is (@in T, @inout Set<T>) -> (Bool, @out T), so $0 is the @out address.
     return SilEffect(result: "(~($1 \\in $2))", writes: [0: "$1", 2: "($2 \\cup {$1})"])
@@ -268,11 +321,11 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return sequenceNextEffect
 
   case "@$ss3maxyxx_xtSLRzlF":
-    if isSignedIntegerType(type) { return SilEffect(result: "(IF $0 < $1 THEN $1 ELSE $0)") }
+    if isSignedIntegerType(type) || type == "Date" { return SilEffect(result: "(IF $0 < $1 THEN $1 ELSE $0)") }
     if isUnsignedIntegerType(type) { return SilEffect(result: "(IF SilUlt($0, $1) THEN $1 ELSE $0)") }
     return nil
   case "@$ss3minyxx_xtSLRzlF":
-    if isSignedIntegerType(type) { return SilEffect(result: "(IF $0 < $1 THEN $0 ELSE $1)") }
+    if isSignedIntegerType(type) || type == "Date" { return SilEffect(result: "(IF $0 < $1 THEN $0 ELSE $1)") }
     if isUnsignedIntegerType(type) { return SilEffect(result: "(IF SilUlt($0, $1) THEN $0 ELSE $1)") }
     return nil
 

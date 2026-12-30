@@ -8,6 +8,7 @@ struct SilClosureLoop {
   var stop: String?
   var early = "silAnswer"
   var takesAnswer = false
+  var shouldWriteSource = false
 }
 
 func silClosureLoop(_ symbol: String) -> SilClosureLoop? {
@@ -39,6 +40,10 @@ func silClosureLoop(_ symbol: String) -> SilClosureLoop? {
       start: "[t |-> \"none\"]", next: "silAnswer", stop: "silOne",
       early: "[t |-> \"some\", v |-> silAt - 1]")
   case "@$sSTsE7forEachyyy7ElementQzKXEKF": return SilClosureLoop(start: "0", next: "0")
+  case "@$sSmsSMRzrlE9removeAll5whereySb7ElementSTQzKXE_tKF":
+    return SilClosureLoop(
+      start: "<<>>", next: "IF silOne THEN silAnswer ELSE Append(silAnswer, silItem)",
+      shouldWriteSource: true)
   default: return nil
   }
 }

@@ -150,11 +150,13 @@ private func canonicalType(_ type: String) -> String {
 }
 
 private func tupleTypes(_ list: String) -> [String] {
-  silSplit(list).map { part in
-    let label = part.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
-    let isLabeled = !label.isEmpty && part.dropFirst(label.count).hasPrefix(": ")
-    return canonicalType(isLabeled ? String(part.dropFirst(label.count + 2)) : part)
-  }
+  silSplit(list).map { part in canonicalType(labelLength(part).map { String(part.dropFirst($0)) } ?? part) }
+}
+
+/// The length of the `name: ` that a part of a tuple starts with.
+private func labelLength(_ part: String) -> Int? {
+  let label = part.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+  return !label.isEmpty && part.dropFirst(label.count).hasPrefix(": ") ? label.count + 2 : nil
 }
 
 private func isAccessor(_ name: String) -> Bool {
@@ -455,7 +457,8 @@ private final class SilValues {
       let parts = try tupleTypes(payload).map { try domain($0, isBeforeCalls: isBeforeCalls) }
       made.append(
         combine(parts) { values in
-          let value = values.count == 1 ? values[0] : "<<\(values.joined(separator: ", "))>>"
+          // SIL keeps a single payload with a label as a tuple.
+          let value = values.count == 1 && labelLength(payload) == nil ? values[0] : "<<\(values.joined(separator: ", "))>>"
           return "[t |-> \"\(name)\", v |-> \(value)]"
         })
     }
