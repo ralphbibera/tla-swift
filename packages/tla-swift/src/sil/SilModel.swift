@@ -6,6 +6,11 @@ struct SilModel {
   let notes: [String]
 }
 
+/// The compiler leaves out an init that it makes itself and that nothing calls.
+struct SilMissingInit: Error {
+  let type: String
+}
+
 private struct SilAction {
   let function: SilFunction
   let parameters: [String]
@@ -154,7 +159,7 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
     starts = own.filter {
       $0.name.hasPrefix(stateType + ".init(") && returnedType($0) == stateType
     }
-    guard !starts.isEmpty else { throw SilError(description: "found no init for \(stateType)") }
+    guard !starts.isEmpty else { throw SilMissingInit(type: stateType) }
   }
   for start in starts { usesHeap = usesHeap || translator.usesHeap(start.symbol) }
   for start in initializers { usesHeap = usesHeap || translator.usesHeap(start.symbol) }

@@ -26,6 +26,7 @@ let silRuntimeModule = #"""
   SilShl(a, k, n) == SilNarrow((IF n <= 16 THEN SilUnsigned(a, n) ELSE a) * SilPow2(k), n)
   SilLshr(a, k, n) == SilNarrow(SilU(a, n) \div SilPow2(k), n)
   SilAshr(a, k) == a \div SilPow2(k)
+  SilCount(from, to) == [silI \in 1..(IF to < from THEN 0 ELSE to - from + 1) |-> from + silI - 1]
   SilIsSpace(s) == s \in {" ", "\t", "\n", "\r", "\f"}
   RECURSIVE SilTrimStart(_)
   SilTrimStart(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, 1, 1)) THEN SilTrimStart(SubSeq(s, 2, Len(s))) ELSE s

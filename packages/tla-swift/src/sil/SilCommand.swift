@@ -4,8 +4,6 @@ let silCommandName = "sil"
 
 /// Reads Swift with the Swift compiler and writes the TLA+ module that describes it.
 func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
-  let process = Process()
-  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -14,6 +12,27 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
       logStderr("Could not remove \(directory.path): \(error)")
     }
   }
+  let rules = try paths.flatMap {
+    functionsTagged("always", in: try String(contentsOfFile: $0, encoding: .utf8))
+  }
+  do {
+    return try makeSilModel(try emitSil(paths, in: directory), rules: rules, calls: calls)
+  } catch let missing as SilMissingInit {
+    let caller = directory.appendingPathComponent("TlaSwiftInit.swift")
+    try Data("func tlaSwiftInit() { _ = \(missing.type)() }\n".utf8).write(to: caller)
+    let module: SilModule
+    do { module = try emitSil(paths + [caller.path], in: directory) } catch is SilError {
+      throw SilError(description: "\(missing.type) has no init that takes no arguments")
+    }
+    do { return try makeSilModel(module, rules: rules, calls: calls) } catch is SilMissingInit {
+      throw SilError(description: "found no init for \(missing.type)")
+    }
+  }
+}
+
+private func emitSil(_ paths: [String], in directory: URL) throws -> SilModule {
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
   let output = directory.appendingPathComponent("program.sil")
   let errors = directory.appendingPathComponent("errors.txt")
   FileManager.default.createFile(atPath: errors.path, contents: nil)
@@ -31,10 +50,7 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
       description: "the Swift compiler can't compile this:\n"
         + (try String(contentsOf: errors, encoding: .utf8)))
   }
-  let sources = try paths.map { try String(contentsOfFile: $0, encoding: .utf8) }
-  return try makeSilModel(
-    try parseSil(try String(contentsOf: output, encoding: .utf8)),
-    rules: sources.flatMap { functionsTagged("always", in: $0) }, calls: calls)
+  return try parseSil(try String(contentsOf: output, encoding: .utf8))
 }
 
 /// Writes the model to a directory and returns the arguments that check it.

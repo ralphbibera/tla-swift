@@ -18,6 +18,8 @@ final class SilTranslator {
     case address(Place)
     case function(String)
     case nothing
+    /// A new array and the pointer to its elements.
+    case newArray(String)
     /// Has no translation, which matters only if something uses it.
     case unsupported(String)
   }
@@ -306,6 +308,7 @@ final class SilTranslator {
       case .address(let place): return read(place)
       case .function: throw fail("uses a function as a value, which is not translated yet")
       case .nothing: return "0"
+      case .newArray: throw fail("uses a new array before it is filled")
       case .unsupported(let message): throw fail(message)
       }
     }
@@ -417,7 +420,8 @@ final class SilTranslator {
         let symbol = String(text.prefix { $0 != " " })
         symbols[id] = .address(Place(root: "g", steps: [.field(owner.globalField(symbol))]))
       case "begin_access", "address_to_pointer", "pointer_to_address", "end_init_let_ref",
-        "begin_borrow", "copy_value", "move_value", "unchecked_trivial_bit_cast", "unchecked_ref_cast":
+        "begin_borrow", "copy_value", "move_value", "unchecked_trivial_bit_cast", "unchecked_ref_cast",
+        "mark_dependence", "init_existential_ref", "thin_to_thick_function":
         symbols[id] = try symbol(ids[0])
       case "struct_element_addr", "ref_element_addr":
         let field = lastField(text)
@@ -430,7 +434,7 @@ final class SilTranslator {
         }
       case "struct_extract":
         let field = lastField(text)
-        if field == "_value" {
+        if ["_value", "_buffer", "_storage", "rawValue"].contains(field), !text.contains(".RawValue") {
           symbols[id] = try symbol(ids[0])
         } else {
           bind(instruction, "\(try value(ids[0])).\(field)")
@@ -440,7 +444,21 @@ final class SilTranslator {
         symbols[id] = .address(try place(ids[0]).adding(.element(index)))
       case "tuple_extract":
         guard let index = Int(silSplit(text).last ?? "") else { throw fail(text) }
+        if case .newArray(let root) = try symbol(ids[0]) {
+          symbols[id] = .address(Place(root: root, steps: index == 0 ? [] : [.element(0)]))
+          return
+        }
         bind(instruction, "\(try value(ids[0]))[\(index + 1)]")
+      case "ref_tail_addr": symbols[id] = .address(try place(ids[0]).adding(.element(0)))
+      case "index_addr":
+        var target = try place(ids[0])
+        guard case .element(let start) = target.steps.last, let offset = Int(try value(ids[1])) else {
+          throw fail("an address computed from an index is not translated yet")
+        }
+        target.steps[target.steps.count - 1] = .element(start + offset)
+        symbols[id] = .address(target)
+      case "begin_apply": try translateYield(instruction)
+      case "end_apply", "abort_apply": symbols[id] = .constant("0")
       case "struct":
         guard let open = text.range(of: " (") else { throw fail(text) }
         let type = String(text[text.index(after: text.startIndex)..<open.lowerBound])
@@ -592,6 +610,17 @@ final class SilTranslator {
         }
         return
       }
+      if symbol == "@$ss27_allocateUninitializedArrayySayxG_BptBwlF" {
+        guard let count = Int(try value(arguments[0])) else { throw fail(text) }
+        let root = "c\(instruction.results[0])"
+        current[root] = "<<\(Array(repeating: "0", count: count).joined(separator: ", "))>>"
+        symbols[instruction.results[0]] = .newArray(root)
+        return
+      }
+      if let effect = silEffect(symbol, type: typeArgument(text)) {
+        try apply(effect, arguments, instruction)
+        return
+      }
       guard let target = owner.module.functions[symbol], let entry = target.blocks.first else {
         let name = owner.module.externalNames[symbol] ?? symbol
         throw fail("the library function \(name) is not described in TLA+ yet")
@@ -648,6 +677,54 @@ final class SilTranslator {
       output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
       try takeMemory()
       bind(instruction, "\(answer).r")
+    }
+
+    func typeArgument(_ text: String) -> String {
+      guard let open = text.firstIndex(of: "("), let start = text.firstIndex(of: "<"), start < open
+      else { return "" }
+      let body = text[text.index(after: start)..<open].dropLast()
+      return silSplit(String(body)).first ?? ""
+    }
+
+    func apply(_ effect: SilEffect, _ arguments: [Int], _ instruction: SilInstruction) throws {
+      let hasResultAddress = instruction.text.contains("-> @out ")
+      let inputs = hasResultAddress ? Array(arguments.dropFirst()) : arguments
+      func fill(_ template: String) throws -> String {
+        var text = template
+        for (index, argument) in inputs.enumerated().reversed() where text.contains("$\(index)") {
+          text = text.replacingOccurrences(of: "$\(index)", with: try value(argument))
+        }
+        return text
+      }
+      if let trap = effect.trap {
+        output += "IF \(try fill(trap)) THEN SilTrap(\"\(effect.message)\") ELSE\n  "
+      }
+      let result = try fill(effect.result)
+      let writes = try effect.writes.sorted { $0.key < $1.key }.map { ($0.key, try fill($0.value)) }
+      let id = instruction.results.first ?? -1
+      if hasResultAddress {
+        write(try place(arguments[0]), result)
+        symbols[id] = .constant("0")
+      } else {
+        bind(instruction, result)
+      }
+      for (index, text) in writes { write(try place(inputs[index]), text) }
+    }
+
+    /// Array elements changed in place. The yielded address is the element itself.
+    func translateYield(_ instruction: SilInstruction) throws {
+      let ids = instruction.operands
+      guard case .function(let symbol) = try symbol(ids[0]),
+        symbol == "@$sSayxSiciM" || symbol == "@$sSayxSicir"
+      else { throw fail("a function that yields an address is not translated yet") }
+      let array = try place(ids[2])
+      let index = try value(ids[1])
+      output +=
+        "IF \(index) < 0 \\/ \(index) >= Len(\(read(array))) THEN SilTrap(\"Index out of range\") ELSE\n  "
+      let name = "v\(instruction.results[0])"
+      output += "LET \(name) == \(index) + 1 IN\n  "
+      symbols[instruction.results[0]] = .address(array.adding(.index(name)))
+      symbols[instruction.results[1]] = .constant("0")
     }
 
     func translateBuiltin(_ instruction: SilInstruction) throws {

@@ -1,0 +1,99 @@
+import XCTest
+
+@testable import TLA
+
+final class SilTests: XCTestCase {
+  private var directory = URL(fileURLWithPath: "/")
+
+  override func setUpWithError() throws {
+    directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-sil-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  }
+
+  override func tearDownWithError() throws {
+    try FileManager.default.removeItem(at: directory)
+  }
+
+  private func check(_ source: String, calls: Int = 4) throws -> CheckResult {
+    let file = directory.appendingPathComponent("Source.swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    let model = try compileSil([file.path], calls: calls)
+    return try parallelCheck(
+      CheckOptions(source: .text(model.module), config: .text(model.config)))
+  }
+
+  func testSplitKeepsBracketsAndQuotesWhole() {
+    XCTAssertEqual(
+      silSplit("%1 : $(A, B), \"a, b\", $Dictionary<K, V>, (C) -> D"),
+      ["%1 : $(A, B)", "\"a, b\"", "$Dictionary<K, V>", "(C) -> D"])
+    XCTAssertEqual(silValues("%12, \"%3\", %4 : $T"), [12, 4])
+  }
+
+  func testCasesOnOneLineAreSeparate() throws {
+    let module = try parseSil("sil_stage canonical\nenum Phase {\n  case a, b(Int), c\n}\n")
+    XCTAssertEqual(module.nominals["Phase"]?.cases.map(\.name), ["a", "b", "c"])
+  }
+
+  func testTypeInRuleIsTheStateAndTokensComeFromEarlierCalls() throws {
+    let source = """
+      struct Form {
+        struct Token { fileprivate let id: Int }
+        private var next = 0
+        private(set) var failed = 0
+        mutating func begin() -> Token { next += 1; return Token(id: next) }
+        mutating func fail(_ token: Token) { failed = token.id }
+      }
+      /// @always
+      func ruleHolds(_ form: Form) -> Bool { return form.failed < 2 }
+      """
+    let result = try check(source)
+    XCTAssertEqual(result.violation?.name, "ruleHolds")
+    XCTAssertEqual(result.violation?.trace.count, 4)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "< 2", with: "< 9")).status, .success)
+  }
+
+  func testFixedWidthLoopsClassesAndArraysMatchSwift() throws {
+    let source = """
+      final class Box { var value = 0 }
+      var byte: UInt8 = 200
+      var total = 0
+      var items: [Int] = [1, 2]
+      var box = Box()
+      func step() {
+        if total != 0 { return }
+        byte = byte &+ 100
+        for item in items { items.append(item) }
+        for index in 0..<3 { total += index }
+        let same = box
+        same.value = items.count
+      }
+      /// @always
+      func ruleHolds() -> Bool { return !(byte == 44 && total == 3 && box.value == 4) }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
+  }
+
+  func testTrapFailsAndUnknownLibraryCallIsNamed() throws {
+    let result = try check(
+      """
+      var items: [Int] = [1]
+      func step() { items[0] = items[3] }
+      /// @always
+      func ruleHolds() -> Bool { return true }
+      """)
+    XCTAssertEqual(result.status, .error)
+    XCTAssertThrowsError(
+      try check(
+        """
+        var text = "a"
+        func step() { text = text.uppercased() }
+        /// @always
+        func ruleHolds() -> Bool { return true }
+        """)
+    ) { error in
+      XCTAssertTrue("\(error)".contains("uppercased"), "\(error)")
+    }
+  }
+}
