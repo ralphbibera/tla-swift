@@ -149,6 +149,18 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     if isSignedIntegerType(element) { return SilEffect(result: "SortSeq($0, SilLt)") }
     if isUnsignedIntegerType(element) { return SilEffect(result: "SortSeq($0, SilUlt)") }
     return nil
+  case "@$sSTsSL7ElementRpzrlE3minABSgyF", "@$sSTsSL7ElementRpzrlE3maxABSgyF":
+    guard let element = arrayElementType(type) else { return nil }
+    let less: String
+    if isUnsignedIntegerType(element) {
+      less = "SilUlt"
+    } else if integerBitWidth(element) != nil || element == "Date" {
+      less = "SilLt"
+    } else {
+      return nil
+    }
+    let isMax = symbol == "@$sSTsSL7ElementRpzrlE3maxABSgyF" ? "TRUE" : "FALSE"
+    return SilEffect(result: "SilExtreme($0, \(less), \(isMax))")
   case "@$sSlsE6prefixy11SubSequenceQzSiF" where isArrayType(type):
     return SilEffect(
       trap: "$0 < 0", message: "Can't take a prefix of negative length from a collection",
@@ -207,6 +219,11 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
 
   // Set (iteration is intentionally refused because Swift order is undefined)
   case "@$sSh12arrayLiteralShyxGxd_tcfC":
+    return SilEffect(result: "SilToSet($0)")
+  case "@$sShyShyxGqd__nc7ElementQyd__RszSTRd__lufC":
+    guard isArrayType(source), integerBitWidth(type) != nil || ["Bool", "String"].contains(type) else {
+      return nil
+    }
     return SilEffect(result: "SilToSet($0)")
   case "@$sSh6insertySb8inserted_x17memberAfterInserttxnF":
     // Signature is (@in T, @inout Set<T>) -> (Bool, @out T), so $0 is the @out address.

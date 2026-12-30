@@ -31,6 +31,11 @@ let silRuntimeModule = #"""
   SilTake(set, n) == IF n = 0 \/ set = {} THEN {} ELSE LET one == CHOOSE silItem \in set : TRUE IN {one} \cup SilTake(set \ {one}, n - 1)
   SilFew(set) == SilTake(set, 2)
   SilLt(a, b) == a < b
+  SilExtreme(s, less(_, _), isMax) ==
+    IF Len(s) = 0 THEN [t |-> "none"] ELSE
+      LET best == CHOOSE i \in 1..Len(s) :
+        \A j \in 1..Len(s) : IF isMax THEN ~less(s[i], s[j]) ELSE ~less(s[j], s[i])
+      IN [t |-> "some", v |-> s[best]]
   SilReverse(s) == [silI \in 1..Len(s) |-> s[Len(s) - silI + 1]]
   SilToSet(s) == {s[silI] : silI \in 1..Len(s)}
   SilHasDupKey(ps) == \E silI, silJ \in 1..Len(ps) : silI < silJ /\ ps[silI][1] = ps[silJ][1]
