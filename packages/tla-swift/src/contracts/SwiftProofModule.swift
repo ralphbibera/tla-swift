@@ -15,7 +15,9 @@ public enum SwiftProofModule {
       throw SwiftSourceError(
         "cannot read \(file.path): \(error.localizedDescription)", line: 1, column: 1)
     }
-    return try module(source: source, moduleName: file.deletingPathExtension().lastPathComponent)
+    let stem = file.deletingPathExtension().lastPathComponent
+    let moduleName = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
+    return try module(source: source, moduleName: moduleName)
   }
 
   private static func functionHasWhile(_ statements: [SwiftSourceStatement]) -> Bool {
@@ -58,7 +60,15 @@ public enum SwiftProofModule {
         column: 1)
     }
     let contract = try SwiftSourceCompiler.compile(
-      source: source, moduleName: moduleName, validate: false, proofLoops: true)
+      source: source, moduleName: moduleName, validate: false, proofLoops: true, forProof: true)
+    let stateNames = Set(program.variables.map(\.name))
+    let helperMap = Dictionary(uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
+    if let skipped = contract.skippedFunctions.first {
+      let location = program.functions.first(where: { $0.name == skipped.name })
+      throw SwiftSourceError(
+        "tla-swift can't prove '\(skipped.name)': \(skipped.reason)",
+        line: location?.line ?? 1, column: location?.column ?? 1)
+    }
 
     var variables: [ProofVariable] = []
     var optionalSources: [SwiftSourceType] = []
@@ -120,7 +130,10 @@ public enum SwiftProofModule {
         continue
       }
       let compiledAction = contract.actions.first(where: { $0.name == function.name })
-      if compiledAction == nil, function.returnType == nil {
+      let isMutating = SwiftSourceCompiler.containsStateMutation(
+        function.body, stateNames: stateNames, helpers: helperMap,
+        locals: Set(function.parameters.map(\.name)))
+      if compiledAction == nil, function.returnType == nil || isMutating {
         throw SwiftSourceError(
           "tla-swift can't prove the action '\(function.name)'", line: function.line,
           column: function.column)

@@ -19,18 +19,16 @@ public enum SwiftMultiFileCompiler {
     return name
   }
 
-  private static func hidingExports(_ text: String) -> String {
-    text.replacingOccurrences(
-      of: "(?m)^func ", with: "private func ", options: .regularExpression)
-  }
-
   public static func compile(
     paths: [String], moduleName: String? = nil, calls: Int = 2
   ) throws -> Contract {
     precondition(!paths.isEmpty)
     let modelPath = paths.first { $0.hasSuffix(".tla.swift") } ?? paths[0]
     var pieces: [(path: String, text: String, startLine: Int)] = []
-    var hiddenActions: [(name: String, path: String, line: Int)] = []
+    var parsedFiles: [(path: String, program: SwiftSourceProgram)] = []
+    var allStateNames = Set<String>()
+    var allHelpers: [String: SwiftSourceFunction] = [:]
+    var hiddenFunctions = Set<String>()
     var combined = ""
     var nextLine = 1
     for path in paths {
@@ -49,19 +47,31 @@ public enum SwiftMultiFileCompiler {
         throw SwiftSourceFileError(
           path: path, line: error.line, column: error.column, message: error.message)
       }
+      parsedFiles.append((path, program))
+      allStateNames.formUnion(program.variables.map(\.name))
+      for function in program.functions where allHelpers[function.name] == nil {
+        allHelpers[function.name] = function
+      }
       if path != modelPath {
-        for function in program.functions
-        where !function.isPrivate && function.returnType != .bool
-          && SwiftSourceCompiler.containsStateMutation(function.body)
-        {
-          hiddenActions.append((function.name, path, function.line))
+        for function in program.functions where !function.isPrivate {
+          hiddenFunctions.insert(function.name)
         }
       }
-      let text = path == modelPath ? original : hidingExports(original)
-      pieces.append((path, text, nextLine))
-      combined += text
-      if !text.hasSuffix("\n") { combined += "\n" }
+      pieces.append((path, original, nextLine))
+      combined += original
+      if !original.hasSuffix("\n") { combined += "\n" }
       nextLine = combined.components(separatedBy: "\n").count
+    }
+    var hiddenActions: [(name: String, path: String, line: Int)] = []
+    for (path, program) in parsedFiles where path != modelPath {
+      for function in program.functions
+      where !function.isPrivate && function.returnType != .bool
+        && SwiftSourceCompiler.containsStateMutation(
+          function.body, stateNames: allStateNames, helpers: allHelpers,
+          locals: Set(function.parameters.map(\.name)))
+      {
+        hiddenActions.append((function.name, path, function.line))
+      }
     }
     func locate(_ line: Int) -> (path: String, line: Int) {
       let found = pieces.last { $0.startLine <= line } ?? pieces[0]
@@ -71,7 +81,8 @@ public enum SwiftMultiFileCompiler {
     let directory = URL(fileURLWithPath: paths[0]).deletingLastPathComponent()
     do {
       var contract = try SwiftSourceCompiler.compile(
-        source: combined, moduleName: name, sourceDirectory: directory, calls: calls)
+        source: combined, moduleName: name, sourceDirectory: directory, calls: calls,
+        hiddenFunctions: hiddenFunctions)
       for action in hiddenActions {
         contract.notes.append(
           "TLA-swift does not run `\(action.name)` from \((action.path as NSString).lastPathComponent):\(action.line) as an action: only functions declared in the model file become actions; call it from a model action or move it to \((modelPath as NSString).lastPathComponent)")

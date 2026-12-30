@@ -711,9 +711,14 @@ private func swiftFailureSummary(
   } catch {
     return
   }
+  let stateNames = Set(program.variables.map(\.name))
+  let helperMap = Dictionary(uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
   let actions = program.functions.filter {
     !$0.isPrivate
-      && ($0.returnType == nil || SwiftSourceCompiler.containsStateMutation($0.body))
+      && ($0.returnType == nil
+        || SwiftSourceCompiler.containsStateMutation(
+          $0.body, stateNames: stateNames, helpers: helperMap,
+          locals: Set($0.parameters.map(\.name))))
   }
   let invariants = program.functions.filter {
     $0.returnType == .bool && !$0.isPrivate && $0.parameters.isEmpty

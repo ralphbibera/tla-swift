@@ -47,7 +47,8 @@ public enum SwiftSourceCompiler {
   /// Compiles Swift source text into a `Contract`.
   public static func compile(
     source: String, moduleName: String? = nil, sourceDirectory: URL? = nil,
-    validate: Bool = true, proofLoops: Bool = false, calls: Int = 2
+    validate: Bool = true, proofLoops: Bool = false, calls: Int = 2,
+    forProof: Bool = false, hiddenFunctions: Set<String> = []
   ) throws -> Contract {
     let program = try SwiftSourceParser.parse(source)
     guard let name = moduleName, !name.isEmpty else {
@@ -55,7 +56,8 @@ public enum SwiftSourceCompiler {
     }
     let contract = try build(
       parsedProgram: program, moduleName: name, sourceDirectory: sourceDirectory,
-      proofLoops: proofLoops, calls: calls)
+      proofLoops: proofLoops, calls: calls, forProof: forProof,
+      hiddenFunctions: hiddenFunctions)
     if validate
       && !(contract.actions.isEmpty && !contract.skippedFunctions.isEmpty
         && contract.skippedFunctions.count == contract.exportedFunctionCount)
@@ -125,7 +127,8 @@ public enum SwiftSourceCompiler {
   @_optimize(none)
   private static func build(
     parsedProgram: SwiftSourceProgram, moduleName: String, sourceDirectory: URL?,
-    proofLoops: Bool = false, calls: Int = 2
+    proofLoops: Bool = false, calls: Int = 2, forProof: Bool = false,
+    hiddenFunctions: Set<String> = []
   ) throws -> Contract {
     let protocolNames = Set(parsedProgram.protocols)
     func rejectProtocolType(_ type: SwiftSourceType, line: Int, column: Int) throws {
@@ -401,9 +404,21 @@ public enum SwiftSourceCompiler {
         }
       }
     }
+    let topLevelStateNames = Set(parsedProgram.variables.map(\.name))
+    let topLevelHelpers = Dictionary(
+      uniqueKeysWithValues: parsedProgram.functions.map { ($0.name, $0) })
     for declaration in mergedClasses where !instantiatedClasses.contains(declaration.name) {
       exportedClassNames.append(declaration.name)
-      if declaration.methods.contains(where: { containsStateMutation($0.body) }) {
+      let fields = Set(declaration.fields.map(\.name))
+      let methodNames = Set(declaration.methods.map(\.name))
+      let methodHelpers = Dictionary(
+        uniqueKeysWithValues: declaration.methods.map { ($0.name, $0) })
+      let classStateNames = fields.union(["self"]).union(topLevelStateNames)
+      if declaration.methods.contains(where: {
+        containsStateMutation(
+          $0.body, stateNames: classStateNames, helpers: methodHelpers,
+          locals: Set($0.parameters.map(\.name)))
+      }) {
         classLimitNames.append(declaration.name)
       }
       let instanceName = "\(declaration.name)_this"
@@ -421,48 +436,75 @@ public enum SwiftSourceCompiler {
           name: instanceName, isMutable: true, declaredType: .named(declaration.name),
           initial: .record(entries), line: declaration.line, column: declaration.column))
       for method in declaration.methods {
-        guard method.returnType == nil || method.returnType == .bool || method.isAsync else {
+        let methodMutates = containsStateMutation(
+          method.body, stateNames: classStateNames, helpers: methodHelpers,
+          locals: Set(method.parameters.map(\.name)))
+        guard method.returnType == nil || method.returnType == .bool || method.isAsync
+          || method.isPrivate || methodMutates
+        else {
           continue
         }
-        if method.returnType == .bool && !method.parameters.isEmpty { continue }
-        let fields = Set(declaration.fields.map(\.name))
+        if method.returnType == .bool && !method.parameters.isEmpty && !method.isPrivate
+          && !methodMutates
+        {
+          continue
+        }
         let qualified = qualifyingClassMembers(
-          method.body, fields: fields, methods: Set(declaration.methods.map(\.name)))
+          method.body, fields: fields, methods: methodNames)
         effectiveFunctions.append(
           SwiftSourceFunction(
             name: "\(declaration.name)_\(method.name)", genericParameters: [],
             genericConstraints: [:], parameters: method.parameters, returnType: method.returnType,
             body: replacingSelf(qualified, with: instanceName), tag: nil,
-            isPrivate: method.isAsync ? method.isPrivate : false,
+            isPrivate: method.isPrivate,
             line: method.line, column: method.column, isAsync: method.isAsync))
       }
     }
     let hasExplicitActions = parsedProgram.functions.contains {
-      $0.returnType == nil && !$0.isPrivate
+      !$0.isPrivate && !hiddenFunctions.contains($0.name)
+        && ($0.returnType == nil
+          || containsStateMutation(
+            $0.body, stateNames: topLevelStateNames, helpers: topLevelHelpers,
+            locals: Set($0.parameters.map(\.name))))
     }
     for variable in parsedProgram.variables where !hasExplicitActions {
       guard case .call(let callee, let arguments) = variable.initial, arguments.isEmpty,
         let declaration = classMap[callee]
       else { continue }
       if parsedProgram.functions.contains(where: {
-        containsStateMutation($0.body) && statementsReference(variable.name, $0.body)
+        containsStateMutation(
+          $0.body, stateNames: topLevelStateNames, helpers: topLevelHelpers,
+          locals: Set($0.parameters.map(\.name)))
+          && statementsReference(variable.name, $0.body)
       }) {
         continue
       }
       let fields = Set(declaration.fields.map(\.name))
       let methods = Set(declaration.methods.map(\.name))
+      let methodHelpers = Dictionary(
+        uniqueKeysWithValues: declaration.methods.map { ($0.name, $0) })
+      let classStateNames = fields.union(["self"]).union(topLevelStateNames)
       for method in declaration.methods {
-        guard method.returnType == nil || method.returnType == .bool || method.isAsync else {
+        let methodMutates = containsStateMutation(
+          method.body, stateNames: classStateNames, helpers: methodHelpers,
+          locals: Set(method.parameters.map(\.name)))
+        guard method.returnType == nil || method.returnType == .bool || method.isAsync
+          || method.isPrivate || methodMutates
+        else {
           continue
         }
-        if method.returnType == .bool && !method.parameters.isEmpty { continue }
+        if method.returnType == .bool && !method.parameters.isEmpty && !method.isPrivate
+          && !methodMutates
+        {
+          continue
+        }
         let qualified = qualifyingClassMembers(method.body, fields: fields, methods: methods)
         effectiveFunctions.append(
           SwiftSourceFunction(
             name: "\(variable.name)_\(method.name)", genericParameters: [],
             genericConstraints: [:], parameters: method.parameters,
             returnType: method.returnType, body: replacingSelf(qualified, with: variable.name),
-            tag: nil, isPrivate: method.isAsync ? method.isPrivate : false,
+            tag: nil, isPrivate: method.isPrivate,
             line: method.line, column: method.column, isAsync: method.isAsync))
       }
     }
@@ -666,8 +708,11 @@ public enum SwiftSourceCompiler {
     var refinements: [ContractRefinement] = []
     var externalModules: [String: String] = [:]
     var configExtras: [String] = []
+    let stateNameSet = Set(stateTypes.keys)
     let exportedFunctions = Dictionary(
-      uniqueKeysWithValues: program.functions.filter { !$0.isPrivate }.map { ($0.name, $0) })
+      uniqueKeysWithValues: program.functions
+        .filter { !$0.isPrivate && !hiddenFunctions.contains($0.name) }
+        .map { ($0.name, $0) })
     let allFunctions = Dictionary(
       uniqueKeysWithValues: program.functions.map { ($0.name, $0) })
     var leadsToTargets = Set<String>()
@@ -693,13 +738,16 @@ public enum SwiftSourceCompiler {
         "generic struct '\(declaration.name)' is skipped: it is never used with a concrete type")
     }
     var usedNames = variableNames
-    for function in program.functions where !function.isPrivate {
+    for function in program.functions where !function.isPrivate && !hiddenFunctions.contains(function.name) {
       usedNames.insert(function.name)
       if !function.genericParameters.isEmpty {
         notes.append(
           "generic function '\(function.name)' is skipped: it is never used with a concrete type")
         continue
       }
+      let functionMutatesState = containsStateMutation(
+        function.body, stateNames: stateNameSet, helpers: helpers,
+        locals: Set(function.parameters.map(\.name)))
       let tagName = function.tag?.name
       if tagName == "refines" {
         guard function.parameters.isEmpty else {
@@ -707,7 +755,7 @@ public enum SwiftSourceCompiler {
             "@refines functions can't take parameters", line: function.line,
             column: function.column)
         }
-        if containsStateMutation(function.body) {
+        if functionMutatesState {
           throw SwiftSourceError(
             "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
             line: function.line, column: function.column)
@@ -868,7 +916,7 @@ public enum SwiftSourceCompiler {
             "@view functions can't take parameters", line: function.line,
             column: function.column)
         }
-        if containsStateMutation(function.body) {
+        if functionMutatesState {
           throw SwiftSourceError(
             "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
             line: function.line, column: function.column)
@@ -888,10 +936,10 @@ public enum SwiftSourceCompiler {
         || tagName == "eventuallyAlways" || tagName == "constraint"
         || tagName == "actionConstraint"
       let hasValueTag = tagName.map { SwiftSourceTags.valueTags.contains($0) } ?? false
-      let mutatingBool = function.returnType == .bool && containsStateMutation(function.body)
+      let mutatingBool = function.returnType == .bool && functionMutatesState
       let functionBounds = try parseParameterBounds(for: function, in: program)
       if (function.returnType == .bool || isPropertyTag) && !(mutatingBool && !hasValueTag) {
-        if containsStateMutation(function.body) {
+        if functionMutatesState {
           throw SwiftSourceError(
             "function '\(function.name)' returns Bool and changes state; use a Void action or an invariant that changes no state",
             line: function.line, column: function.column)
@@ -905,7 +953,7 @@ public enum SwiftSourceCompiler {
         {
           let listed = try listedCheckParameters(
             function, in: program, initialEnvironment: initialEnvironment,
-            bounds: functionBounds)
+            bounds: functionBounds, forProof: forProof)
           if let unlistable = listed.reason {
             skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
             continue
@@ -944,24 +992,14 @@ public enum SwiftSourceCompiler {
             propertyEnvironment.locals[parameter.name] = .variable(parameter.name)
             propertyEnvironment.localTypes[parameter.name] = parameter.type
           }
-          var expression: SwiftSourceExpr?
-          do {
-            if function.parameters.isEmpty {
-              expression = try predicateExpression(
-                function, stateTypes: stateTypes, enums: enumMap)
-            } else {
-              expression = try singleReturnExpression(function)
-            }
-          } catch let error as SwiftSourceError
-            where error.message.contains("single return expression")
-          {
-            guard function.parameters.isEmpty, tagName != "actionConstraint" else { throw error }
-            resolvedValue = try compileValueBody(
-              function.name, statements: function.body, returnType: .bool,
-              environment: &propertyEnvironment, depth: 0, line: function.line,
-              column: function.column)
+          let simpleExpression: SwiftSourceExpr?
+          if function.parameters.isEmpty {
+            simpleExpression = try simplePredicateExpression(
+              function, stateTypes: stateTypes, enums: enumMap)
+          } else {
+            simpleExpression = try singleReturnExpression(function)
           }
-          if let expression {
+          if let expression = simpleExpression {
             let type = try expressionType(
               expression, stateTypes: stateTypes, localTypes: propertyEnvironment.localTypes,
               helpers: helpers, line: function.line, column: function.column, enums: enumMap,
@@ -978,6 +1016,17 @@ public enum SwiftSourceCompiler {
             }
             resolvedValue = try resolve(
               expression, in: &environment, line: function.line, column: function.column)
+          } else {
+            guard function.parameters.isEmpty, tagName != "actionConstraint" else {
+              _ = try singleReturnExpression(function)
+              throw SwiftSourceError(
+                "function '\(function.name)' must contain a single return expression; add the missing return or remove extra statements",
+                line: function.line, column: function.column)
+            }
+            resolvedValue = try compileValueBody(
+              function.name, statements: function.body, returnType: .bool,
+              environment: &propertyEnvironment, depth: 0, line: function.line,
+              column: function.column)
           }
         }
         guard let resolved = resolvedValue else {
@@ -1064,12 +1113,12 @@ public enum SwiftSourceCompiler {
             invariants[function.name] = resolved.contract()
           }
         }
-      } else if function.returnType != nil && !containsStateMutation(function.body)
+      } else if function.returnType != nil && !functionMutatesState
         && !containsThrow(function.body)
       {
         let listed = try listedCheckParameters(
           function, in: program, initialEnvironment: initialEnvironment,
-          bounds: functionBounds)
+          bounds: functionBounds, forProof: forProof)
         if let unlistable = listed.reason {
           skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
           continue
@@ -1095,43 +1144,46 @@ public enum SwiftSourceCompiler {
               parameters: listed.parameters))
           continue
         }
-        let expression: SwiftSourceExpr
-        do {
-          expression = try singleReturnExpression(function)
-        } catch let error as SwiftSourceError {
+        let resolved: SwiftSourceExpr
+        if function.body.count == 1,
+          case .returnExpression(let expression, _, _) = function.body[0]
+        {
+          let actualType = try expressionType(
+            expression, stateTypes: stateTypes, localTypes: environment.localTypes,
+            helpers: helpers, line: function.line, column: function.column,
+            enums: enumMap, structs: structMap)
+          if let declared = function.returnType, !isAssignable(actualType, to: declared) {
+            throw SwiftSourceError(
+              "function '\(function.name)' returns \(actualType.name), not declared \(declared.name)",
+              line: function.line, column: function.column)
+          }
+          resolved = try resolve(
+            expression, in: &environment, line: function.line, column: function.column)
+        } else {
           if loopsOverUnorderedCollection(function.body, stateTypes: stateTypes) {
             throw SwiftSourceError(
               "the order of a Set is not defined; collect the elements into an array first",
               line: function.line, column: function.column)
           }
-          if function.returnType != .bool,
-            error.message.contains("single return expression")
-          {
-            continue
+          guard let returnType = function.returnType else {
+            throw SwiftSourceError(
+              "function '\(function.name)' must return a value", line: function.line,
+              column: function.column)
           }
-          throw error
+          resolved = try compileValueBody(
+            function.name, statements: function.body, returnType: returnType,
+            environment: &environment, depth: 0, line: function.line, column: function.column)
         }
-        let actualType = try expressionType(
-          expression, stateTypes: stateTypes, localTypes: environment.localTypes,
-          helpers: helpers, line: function.line, column: function.column,
-          enums: enumMap, structs: structMap)
-        if let declared = function.returnType, !isAssignable(actualType, to: declared) {
-          throw SwiftSourceError(
-            "function '\(function.name)' returns \(actualType.name), not declared \(declared.name)",
-            line: function.line, column: function.column)
-        }
-        let resolved = try resolve(
-          expression, in: &environment, line: function.line, column: function.column)
         checks.append(
           ContractCheck(
             name: function.name, body: SwiftSourceCheckExpression.assertion(for: resolved),
             parameters: listed.parameters))
-      } else if function.returnType != nil && containsStateMutation(function.body) {
+      } else if function.returnType != nil && functionMutatesState {
         var statements = function.body
         if case .returnExpression = statements.last { statements.removeLast() }
         let listed = try listedCheckParameters(
           function, in: program, initialEnvironment: initialEnvironment,
-          bounds: functionBounds)
+          bounds: functionBounds, forProof: forProof)
         if let unlistable = listed.reason {
           skippedFunctions.append(ContractSkippedFunction(function.name, reason: unlistable))
           continue
@@ -1163,6 +1215,10 @@ public enum SwiftSourceCompiler {
               "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
             break
           }
+          if forProof {
+            parameterRungs[parameter.name] = 0
+            continue
+          }
           guard let rung = narrowingRung(
             for: parameter.type, in: program, bounds: parameterBounds)
           else {
@@ -1177,7 +1233,7 @@ public enum SwiftSourceCompiler {
             argumentLists,
             valueCount(of: parameter.type, in: program, rung: rung, bounds: parameterBounds) ?? 1)
         }
-        if unlistable == nil, argumentLists > listLimit {
+        if !forProof, unlistable == nil, argumentLists > listLimit {
           unlistable =
             "its parameters make \(groupedNumber(argumentLists)) argument lists, more than the 1,000,000 it lists"
         }
@@ -1281,7 +1337,8 @@ public enum SwiftSourceCompiler {
 
   private static func listedCheckParameters(
     _ function: SwiftSourceFunction, in program: SwiftSourceProgram,
-    initialEnvironment: Environment, bounds: ParameterBounds = ParameterBounds()
+    initialEnvironment: Environment, bounds: ParameterBounds = ParameterBounds(),
+    forProof: Bool = false
   ) throws -> (parameters: [ContractActionParameter], rungs: [String: Int], reason: String?) {
     var names: [String: SwiftSourceType] = [:]
     for parameter in function.parameters {
@@ -1321,6 +1378,16 @@ public enum SwiftSourceCompiler {
           "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(error.message)"
         )
       }
+      if forProof {
+        rungs[parameter.name] = 0
+        parameters.append(
+          ContractActionParameter(
+            parameter.name,
+            domain: try domain(
+              of: parameter.type, in: program, line: function.line, column: function.column,
+              rung: 0, bounds: parameterBounds)))
+        continue
+      }
       guard let rung = narrowingRung(
         for: parameter.type, in: program, bounds: parameterBounds)
       else {
@@ -1342,7 +1409,7 @@ public enum SwiftSourceCompiler {
             of: parameter.type, in: program, line: function.line, column: function.column,
             rung: rung, bounds: parameterBounds)))
     }
-    if argumentLists > listLimit {
+    if !forProof && argumentLists > listLimit {
       return (
         [], [:],
         "its parameters make \(groupedNumber(argumentLists)) argument lists, more than the 1,000,000 it lists"
@@ -1351,44 +1418,311 @@ public enum SwiftSourceCompiler {
     return (parameters, rungs, nil)
   }
 
-  private static func statementsMutateState(
-    _ statements: [SwiftSourceStatement], stateNames: Set<String>
+  private static let loggingCalls: Set<String> = ["print", "debugPrint", "NSLog", "os_log"]
+  private static let mutatingCollectionMethods: Set<String> = [
+    "append", "insert", "remove", "removeAll", "removeFirst", "removeLast", "removeValue",
+    "updateValue", "update", "popLast",
+  ]
+
+  static func containsStateMutation(
+    _ statements: [SwiftSourceStatement],
+    stateNames: Set<String>,
+    helpers: [String: SwiftSourceFunction] = [:],
+    visitedHelpers: Set<String> = [],
+    locals: Set<String> = []
   ) -> Bool {
+    func rootVariable(of expression: SwiftSourceExpr) -> String? {
+      switch expression {
+      case .variable(let name): return name
+      case .member(let base, _), .subscriptAccess(let base, _), .forceUnwrap(let base):
+        return rootVariable(of: base)
+      default: return nil
+      }
+    }
+    func expressionMutates(
+      _ expression: SwiftSourceExpr, currentLocals: Set<String>
+    ) -> Bool {
+      switch expression {
+      case .integer, .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
+        return false
+      case .not(let inner), .negate(let inner), .awaitExpression(let inner),
+        .forceUnwrap(let inner), .enumTag(let inner), .enumPayload(let inner, _, _),
+        .member(let inner, _), .collectionCount(let inner, _), .collectionIsEmpty(let inner, _),
+        .arrayHead(let inner), .arrayTail(let inner), .arrayLast(let inner),
+        .arrayDropLast(let inner), .setConversion(let inner, _), .stringLength(let inner),
+        .stringValue(let inner), .dictionaryKeys(let inner), .dictionaryValues(let inner):
+        return expressionMutates(inner, currentLocals: currentLocals)
+      case .binary(_, let lhs, let rhs), .subscriptAccess(let lhs, let rhs),
+        .dictionaryRead(let lhs, let rhs), .arrayAppend(let lhs, let rhs),
+        .arrayConcat(let lhs, let rhs), .arrayRemoveAt(let lhs, let rhs),
+        .dictionaryRemove(let lhs, let rhs), .setInsert(let lhs, let rhs),
+        .setRemove(let lhs, let rhs), .arrayContains(let lhs, let rhs),
+        .setContains(let lhs, let rhs), .stringHasPrefix(let lhs, let rhs),
+        .stringHasSuffix(let lhs, let rhs), .stringConcat(let lhs, let rhs),
+        .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+        .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
+        .arrayPrefix(let lhs, let rhs), .arraySuffix(let lhs, let rhs),
+        .arrayDropFirst(let lhs, let rhs), .arrayDropLastCount(let lhs, let rhs):
+        return expressionMutates(lhs, currentLocals: currentLocals)
+          || expressionMutates(rhs, currentLocals: currentLocals)
+      case .choose(let a, let b, let c),
+        .arrayInsertAt(let a, let b, let c), .arrayUpdate(let a, let b, let c),
+        .dictionaryUpdate(let a, let b, let c), .mapUpdate(let a, let b, _, let c),
+        .mapAdd(let a, let b, let c), .arraySlice(let a, let b, let c, _):
+        return expressionMutates(a, currentLocals: currentLocals)
+          || expressionMutates(b, currentLocals: currentLocals)
+          || expressionMutates(c, currentLocals: currentLocals)
+      case .update(let base, _, let value):
+        return expressionMutates(base, currentLocals: currentLocals)
+          || expressionMutates(value, currentLocals: currentLocals)
+      case .tuple(let items), .collectionLiteral(let items), .arrayLiteral(let items),
+        .setLiteral(let items):
+        return items.contains { expressionMutates($0, currentLocals: currentLocals) }
+      case .record(let fields):
+        return fields.contains { expressionMutates($0.value, currentLocals: currentLocals) }
+      case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+        return entries.contains {
+          expressionMutates($0.key, currentLocals: currentLocals)
+            || expressionMutates($0.value, currentLocals: currentLocals)
+        }
+      case .enumCaseValue(_, _, let arguments):
+        return arguments.contains { expressionMutates($0.value, currentLocals: currentLocals) }
+      case .closure(let parameters, let body):
+        return expressionMutates(body, currentLocals: currentLocals.union(parameters))
+      case .collectionClosure(_, let base, let initial, _, let parameters, let body):
+        return expressionMutates(base, currentLocals: currentLocals)
+          || (initial.map { expressionMutates($0, currentLocals: currentLocals) } ?? false)
+          || expressionMutates(body, currentLocals: currentLocals.union(parameters))
+      case .call(let name, let arguments):
+        if loggingCalls.contains(name) { return false }
+        if arguments.contains(where: { expressionMutates($0.value, currentLocals: currentLocals) }) {
+          return true
+        }
+        if let helper = helpers[name], !visitedHelpers.contains(name) {
+          for (parameter, argument) in zip(helper.parameters, arguments) where parameter.isInout {
+            if let root = rootVariable(of: argument.value), !currentLocals.contains(root),
+              stateNames.contains(root)
+            {
+              return true
+            }
+          }
+          if containsStateMutation(
+            helper.body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers.union([name]),
+            locals: Set(helper.parameters.map(\.name)))
+          {
+            return true
+          }
+        }
+        return false
+      case .methodCall(let base, let method, let arguments):
+        if expressionMutates(base, currentLocals: currentLocals)
+          || arguments.contains(where: { expressionMutates($0.value, currentLocals: currentLocals) })
+        {
+          return true
+        }
+        if let root = rootVariable(of: base), !currentLocals.contains(root),
+          stateNames.contains(root), mutatingCollectionMethods.contains(method)
+        {
+          return true
+        }
+        if case .variable(let receiver) = base, receiver == "self",
+          let helper = helpers[method], !visitedHelpers.contains(method),
+          containsStateMutation(
+            helper.body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers.union([method]),
+            locals: Set(helper.parameters.map(\.name)))
+        {
+          return true
+        }
+        return false
+      }
+    }
+    var scopeLocals = locals
     for statement in statements {
       switch statement {
-      case .assign(let name, _, _, _, _), .assignPath(let name, _, _, _, _, _),
-        .assignSubscript(let name, _, _, _, _, _),
-        .fieldSubscriptStatement(let name, _, _, _, _, _, _),
-        .methodStatement(let name, _, _, _, _), .fieldMethodStatement(let name, _, _, _, _, _):
-        if stateNames.contains(name) { return true }
-      case .call:
-        return true
-      case .branch(_, let thenStatements, let otherwiseStatements, _, _),
-        .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _),
-        .caseBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
-        if statementsMutateState(thenStatements, stateNames: stateNames)
-          || statementsMutateState(otherwiseStatements, stateNames: stateNames)
+      case .bind(let name, _, let value, _, _), .asyncLet(let name, _, let value, _, _):
+        if expressionMutates(value, currentLocals: scopeLocals) { return true }
+        scopeLocals.insert(name)
+      case .assign(let name, _, let value, _, _),
+        .assignPath(let name, _, _, let value, _, _):
+        if !scopeLocals.contains(name) && stateNames.contains(name) { return true }
+        if expressionMutates(value, currentLocals: scopeLocals) { return true }
+      case .assignSubscript(let name, let index, _, let value, _, _),
+        .fieldSubscriptStatement(let name, _, let index, _, let value, _, _):
+        if !scopeLocals.contains(name) && stateNames.contains(name) { return true }
+        if expressionMutates(index, currentLocals: scopeLocals)
+          || expressionMutates(value, currentLocals: scopeLocals)
         {
           return true
         }
-      case .switchStatement(_, let cases, _, _):
-        if cases.contains(where: { statementsMutateState($0.body, stateNames: stateNames) }) {
+      case .methodStatement(let name, let method, let arguments, _, _):
+        if arguments.contains(where: { expressionMutates($0.value, currentLocals: scopeLocals) }) {
           return true
         }
-      case .block(let body), .forLoop(_, _, _, _, let body, _, _),
-        .forEachLoop(_, _, let body, _, _), .tupleForEachLoop(_, _, let body, _, _),
-        .forEachCollection(_, _, let body, _, _), .whileLoop(_, let body, _, _),
-        .repeatWhile(_, let body, _, _):
-        if statementsMutateState(body, stateNames: stateNames) { return true }
+        if name == "self", let helper = helpers[method] {
+          if !visitedHelpers.contains(method),
+            containsStateMutation(
+              helper.body, stateNames: stateNames, helpers: helpers,
+              visitedHelpers: visitedHelpers.union([method]),
+              locals: Set(helper.parameters.map(\.name)))
+          {
+            return true
+          }
+        } else if !scopeLocals.contains(name) && stateNames.contains(name) {
+          return true
+        }
+      case .fieldMethodStatement(let name, _, _, let arguments, _, _):
+        if !scopeLocals.contains(name) && stateNames.contains(name) { return true }
+        if arguments.contains(where: { expressionMutates($0.value, currentLocals: scopeLocals) }) {
+          return true
+        }
+      case .call(let name, let arguments, _, _):
+        if loggingCalls.contains(name) { continue }
+        if arguments.contains(where: { expressionMutates($0.value, currentLocals: scopeLocals) }) {
+          return true
+        }
+        if let helper = helpers[name] {
+          if !visitedHelpers.contains(name) {
+            for (parameter, argument) in zip(helper.parameters, arguments) where parameter.isInout {
+              if let root = rootVariable(of: argument.value), !scopeLocals.contains(root),
+                stateNames.contains(root)
+              {
+                return true
+              }
+            }
+            if containsStateMutation(
+              helper.body, stateNames: stateNames, helpers: helpers,
+              visitedHelpers: visitedHelpers.union([name]),
+              locals: Set(helper.parameters.map(\.name)))
+            {
+              return true
+            }
+          }
+        } else {
+          return true
+        }
+      case .branch(let condition, let thenStatements, let otherwiseStatements, _, _):
+        if expressionMutates(condition, currentLocals: scopeLocals)
+          || containsStateMutation(
+            thenStatements, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals)
+          || containsStateMutation(
+            otherwiseStatements, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals)
+        {
+          return true
+        }
+      case .optionalBranch(let name, let value, let thenStatements, let otherwiseStatements, _, _):
+        if expressionMutates(value, currentLocals: scopeLocals)
+          || containsStateMutation(
+            thenStatements, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals.union([name]))
+          || containsStateMutation(
+            otherwiseStatements, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals)
+        {
+          return true
+        }
+      case .caseBranch(let pattern, let value, let thenStatements, let otherwiseStatements, _, _):
+        let bound = pattern.bindings.compactMap { $0 }
+        if expressionMutates(value, currentLocals: scopeLocals)
+          || containsStateMutation(
+            thenStatements, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals.union(bound))
+          || containsStateMutation(
+            otherwiseStatements, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals)
+        {
+          return true
+        }
+      case .guardCondition(let condition, _, _):
+        if expressionMutates(condition, currentLocals: scopeLocals) { return true }
+      case .guardOptionalBind(let name, let value, _, _):
+        if expressionMutates(value, currentLocals: scopeLocals) { return true }
+        scopeLocals.insert(name)
+      case .guardCase(let pattern, let value, _, _):
+        if expressionMutates(value, currentLocals: scopeLocals) { return true }
+        scopeLocals.formUnion(pattern.bindings.compactMap { $0 })
+      case .switchStatement(let value, let cases, _, _):
+        if expressionMutates(value, currentLocals: scopeLocals) { return true }
+        for entry in cases {
+          let bound = entry.patterns.flatMap { $0.bindings.compactMap { $0 } }
+          if containsStateMutation(
+            entry.body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals.union(bound))
+          {
+            return true
+          }
+        }
+      case .block(let body):
+        if containsStateMutation(
+          body, stateNames: stateNames, helpers: helpers,
+          visitedHelpers: visitedHelpers, locals: scopeLocals)
+        {
+          return true
+        }
+      case .forLoop(let variable, let lower, let upper, _, let body, _, _):
+        if expressionMutates(lower, currentLocals: scopeLocals)
+          || expressionMutates(upper, currentLocals: scopeLocals)
+          || containsStateMutation(
+            body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals.union([variable]))
+        {
+          return true
+        }
+      case .forEachLoop(let variable, let collection, let body, _, _):
+        if expressionMutates(collection, currentLocals: scopeLocals)
+          || containsStateMutation(
+            body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals.union([variable]))
+        {
+          return true
+        }
+      case .tupleForEachLoop(let variables, let collection, let body, _, _):
+        if expressionMutates(collection, currentLocals: scopeLocals)
+          || containsStateMutation(
+            body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals.union(variables))
+        {
+          return true
+        }
+      case .forEachCollection(let variable, _, let body, _, _):
+        if containsStateMutation(
+          body, stateNames: stateNames, helpers: helpers,
+          visitedHelpers: visitedHelpers, locals: scopeLocals.union([variable]))
+        {
+          return true
+        }
+      case .whileLoop(let condition, let body, _, _),
+        .repeatWhile(let condition, let body, _, _):
+        if expressionMutates(condition, currentLocals: scopeLocals)
+          || containsStateMutation(
+            body, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals)
+        {
+          return true
+        }
       case .tryCatch(let tryBody, let catchBody, _, _):
-        if statementsMutateState(tryBody, stateNames: stateNames)
-          || statementsMutateState(catchBody, stateNames: stateNames)
+        if containsStateMutation(
+          tryBody, stateNames: stateNames, helpers: helpers,
+          visitedHelpers: visitedHelpers, locals: scopeLocals)
+          || containsStateMutation(
+            catchBody, stateNames: stateNames, helpers: helpers,
+            visitedHelpers: visitedHelpers, locals: scopeLocals)
         {
           return true
         }
-      case .labeledStatement(_, let statement, _, _):
-        if statementsMutateState([statement], stateNames: stateNames) { return true }
-      default:
+      case .labeledStatement(_, let inner, _, _):
+        if containsStateMutation(
+          [inner], stateNames: stateNames, helpers: helpers,
+          visitedHelpers: visitedHelpers, locals: scopeLocals)
+        {
+          return true
+        }
+      case .returnExpression(let value, _, _), .throwStatement(let value, _, _):
+        if expressionMutates(value, currentLocals: scopeLocals) { return true }
+      case .returnVoid, .breakStatement, .continueStatement:
         break
       }
     }
@@ -1475,33 +1809,6 @@ public enum SwiftSourceCompiler {
     return false
   }
 
-  static func containsStateMutation(_ statements: [SwiftSourceStatement]) -> Bool {
-    for statement in statements {
-      switch statement {
-      case .assign, .assignPath, .assignSubscript, .methodStatement, .call:
-        return true
-      case .branch(_, let thenStatements, let otherwiseStatements, _, _):
-        if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
-          return true
-        }
-      case .optionalBranch(_, _, let thenStatements, let otherwiseStatements, _, _),
-        .caseBranch(_, _, let thenStatements, let otherwiseStatements, _, _):
-        if containsStateMutation(thenStatements) || containsStateMutation(otherwiseStatements) {
-          return true
-        }
-      case .switchStatement(_, let cases, _, _):
-        if cases.contains(where: { containsStateMutation($0.body) }) { return true }
-      case .block(let statements), .forLoop(_, _, _, _, let statements, _, _):
-        if containsStateMutation(statements) { return true }
-      case .forEachCollection(_, _, let statements, _, _):
-        if containsStateMutation(statements) { return true }
-      default:
-        break
-      }
-    }
-    return false
-  }
-
   private static func primedEnvironment(_ environment: Environment) -> Environment {
     var primed = environment
     for (name, value) in environment.state {
@@ -1510,10 +1817,10 @@ public enum SwiftSourceCompiler {
     return primed
   }
 
-  private static func predicateExpression(
+  private static func simplePredicateExpression(
     _ function: SwiftSourceFunction, stateTypes: [String: SwiftSourceType],
     enums: [String: SwiftSourceEnum]
-  ) throws -> SwiftSourceExpr {
+  ) throws -> SwiftSourceExpr? {
     guard function.parameters.isEmpty else {
       throw SwiftSourceError(
         "function parameters are not supported for properties yet", line: function.line,
@@ -1534,8 +1841,20 @@ public enum SwiftSourceCompiler {
       case .returnExpression(let expression, _, _):
         return substitutingVariables(expression, with: replacements)
       default:
-        return try singleReturnExpression(function)
+        return nil
       }
+    }
+    return nil
+  }
+
+  private static func predicateExpression(
+    _ function: SwiftSourceFunction, stateTypes: [String: SwiftSourceType],
+    enums: [String: SwiftSourceEnum]
+  ) throws -> SwiftSourceExpr {
+    if let expression = try simplePredicateExpression(
+      function, stateTypes: stateTypes, enums: enums)
+    {
+      return expression
     }
     return try singleReturnExpression(function)
   }
@@ -4221,7 +4540,10 @@ public enum SwiftSourceCompiler {
               collection: collection, elementType: elementType),
             environment: &environment, depth: depth, line: line, column: column)
         case .set(let elementType):
-          if statementsMutateState(body, stateNames: Set(environment.stateTypes.keys)) {
+          if containsStateMutation(
+            body, stateNames: Set(environment.stateTypes.keys), helpers: environment.helpers,
+            locals: Set(environment.localTypes.keys).union([variable]))
+          {
             throw SwiftSourceError(
               "set iteration order is unspecified; collect the elements into an array before changing state",
               line: line, column: column)
@@ -4300,7 +4622,10 @@ public enum SwiftSourceCompiler {
               throw SwiftSourceError(
                 "for (key, value) needs 2 names", line: line, column: column)
             }
-            if statementsMutateState(body, stateNames: Set(environment.stateTypes.keys)) {
+            if containsStateMutation(
+              body, stateNames: Set(environment.stateTypes.keys), helpers: environment.helpers,
+              locals: Set(environment.localTypes.keys).union(names))
+            {
               throw SwiftSourceError(
                 "dictionary iteration order is not preserved; collect the entries into an array before changing state",
                 line: line, column: column)

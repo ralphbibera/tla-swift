@@ -638,6 +638,25 @@ private func runSwiftContract(
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
 }
 
+private func printSkippedFunctions(_ contract: Contract, path: String) -> Bool {
+  guard !contract.skippedFunctions.isEmpty else { return false }
+  for skipped in contract.skippedFunctions {
+    writeStdout("TLA-swift calls no \(skipped.name): \(skipped.reason)\n")
+  }
+  let checked = contract.exportedFunctionCount - contract.skippedFunctions.count
+  let file = tlcBasename(path)
+  if checked == 0 {
+    writeStdout(
+      "TLA-swift can't check any function that \(file) exports: the lines above say why it calls none of them\n"
+    )
+    return true
+  }
+  writeStdout(
+    "TLA-swift checks \(checked) of the \(contract.exportedFunctionCount) functions that \(file) exports: the lines above say why it calls none of the others\n"
+  )
+  return false
+}
+
 private func checkSwiftSpec(
   _ path: String,
   _ args: SeededArguments,
@@ -659,21 +678,8 @@ private func checkSwiftSpec(
     logStderr("Error: \(path):1:1: \(describeContractError(error))")
     return ExitStatus.error
   }
-  if !contract.skippedFunctions.isEmpty {
-    for skipped in contract.skippedFunctions {
-      writeStdout("TLA-swift calls no \(skipped.name): \(skipped.reason)\n")
-    }
-    let checked = contract.exportedFunctionCount - contract.skippedFunctions.count
-    let file = tlcBasename(path)
-    if checked == 0 {
-      writeStdout(
-        "TLA-swift can't check any function that \(file) exports: the lines above say why it calls none of them\n"
-      )
-      return ExitStatus.specEvaluationFailure
-    }
-    writeStdout(
-      "TLA-swift checks \(checked) of the \(contract.exportedFunctionCount) functions that \(file) exports: the lines above say why it calls none of the others\n"
-    )
+  if printSkippedFunctions(contract, path: path) {
+    return ExitStatus.specEvaluationFailure
   }
   try printWelcome(printer)
   try printStartupBanner(printer, args)
@@ -704,6 +710,10 @@ private func checkSwiftFiles(
   } catch let error as SwiftSourceError {
     logStderr("Error: \(paths[0]):\(error.line):\(error.column): \(error.message)")
     return ExitStatus.error
+  }
+  let modelPath = paths.first { $0.hasSuffix(".tla.swift") } ?? paths[0]
+  if printSkippedFunctions(contract, path: modelPath) {
+    return ExitStatus.specEvaluationFailure
   }
   try printWelcome(printer)
   try printStartupBanner(printer, args)
