@@ -475,6 +475,7 @@ func compileCall(_ expression: Expression, _ environment: Environment, _ isInit:
       try guardRunner(run, scope, partial, action, isFixed, onComplete)
       return
     }
+    try checkEngineStack()
     try getRunner(op.body, environment, isInit)(
       run, try bindOperatorArguments(op, expression.args, context), partial,
       isFixed ? action : name,
@@ -509,11 +510,13 @@ func successorsCompileIdentifier(
     if case .thunk(let thunk)? = binding, !thunk.isReleased,
       run.isEnabled || (!isCached && getBodyLiteral(thunk.expression, environment) == nil)
     {
+      try checkEngineStack()
       try getRunner(thunk.expression, environment, isInit)(
         run, thunk.scope, partial, action, isFixed, onComplete)
       return
     }
     if case .operator(.closure(let op))? = binding, op.params.isEmpty {
+      try checkEngineStack()
       try getRunner(op.body, environment, isInit)(
         run, op.scope, partial, action, isFixed, onComplete)
       return
@@ -537,6 +540,7 @@ func successorsCompileIdentifier(
     let functionBody =
       binding != nil ? nil : try getEnteredFunctionBody(functionDefinition, environment)
     if let functionBody {
+      try checkEngineStack()
       try getRunner(functionBody, environment, isInit)(
         run, nil, partial, action, isFixed, onComplete)
       return
@@ -562,10 +566,12 @@ func successorsCompileIdentifier(
       return
     }
     if let called, let scope {
+      try checkEngineStack()
       try getRunner(called, environment, isInit)(
         run, scope, partial, isFixed ? action : actionName, isFixed, onComplete)
       return
     }
+    try checkEngineStack()
     try getRunner(definition!.body, environment, isInit)(
       run, nil, partial, isFixed ? action : actionName, isFixed, onComplete)
   }

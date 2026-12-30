@@ -392,4 +392,22 @@ final class RegressionClusterTests: XCTestCase {
     }
     XCTAssertEqual(exitCode, 0)
   }
+
+  func testRecursiveNextReportsStackOverflowInsteadOfCrashing() throws {
+    let source = """
+      ---- MODULE RecursiveNextOverflow ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      RECURSIVE Next
+      Next == Next \\/ x' = x \\/ Next
+      ====
+      """
+    let options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next"))
+    let result = try withThreadStackLimit {
+      try checkSequentially(options, 0, clock)
+    }
+    XCTAssertEqual(result.status, .error)
+    XCTAssertEqual(result.failure?.code, 1005)
+  }
 }
