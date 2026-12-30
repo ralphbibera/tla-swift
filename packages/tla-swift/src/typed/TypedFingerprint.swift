@@ -71,15 +71,17 @@ final class TypedFingerprintTables {
     var result = fp
     var remaining = count
     while remaining >= 8 {
-      result =
+      let low: UInt64 =
         slices[7 * 256 + Int(result & 0xff)]
         ^ slices[6 * 256 + Int((result >> 8) & 0xff)]
         ^ slices[5 * 256 + Int((result >> 16) & 0xff)]
         ^ slices[4 * 256 + Int((result >> 24) & 0xff)]
-        ^ slices[3 * 256 + Int((result >> 32) & 0xff)]
+      let high: UInt64 =
+        slices[3 * 256 + Int((result >> 32) & 0xff)]
         ^ slices[2 * 256 + Int((result >> 40) & 0xff)]
         ^ slices[1 * 256 + Int((result >> 48) & 0xff)]
         ^ slices[Int(result >> 56)]
+      result = low ^ high
       remaining -= 8
     }
     if remaining > 0 {
@@ -124,15 +126,17 @@ final class TypedFingerprintTables {
         | (UInt64(bytes[offset + 6]) << 48)
         | (UInt64(bytes[offset + 7]) << 56)
       let mixed = result ^ word
-      result =
+      let low: UInt64 =
         slices[7 * 256 + Int(mixed & 0xff)]
         ^ slices[6 * 256 + Int((mixed >> 8) & 0xff)]
         ^ slices[5 * 256 + Int((mixed >> 16) & 0xff)]
         ^ slices[4 * 256 + Int((mixed >> 24) & 0xff)]
-        ^ slices[3 * 256 + Int((mixed >> 32) & 0xff)]
+      let high: UInt64 =
+        slices[3 * 256 + Int((mixed >> 32) & 0xff)]
         ^ slices[2 * 256 + Int((mixed >> 40) & 0xff)]
         ^ slices[1 * 256 + Int((mixed >> 48) & 0xff)]
         ^ slices[Int(mixed >> 56)]
+      result = low ^ high
       offset += 8
     }
     while offset < count {
@@ -257,16 +261,17 @@ final class TypedFingerprintTables {
   @inline(__always)
   func extendFragment(_ fp: UInt64, _ fragment: TypedFPFragment) -> UInt64 {
     let table = shiftTables[Int(fragment.tableIndex)]
-    return
-      (table[Int(fp & 0xff)]
+    let low: UInt64 =
+      table[Int(fp & 0xff)]
       ^ table[256 + Int((fp >> 8) & 0xff)]
       ^ table[2 * 256 + Int((fp >> 16) & 0xff)]
       ^ table[3 * 256 + Int((fp >> 24) & 0xff)]
-      ^ table[4 * 256 + Int((fp >> 32) & 0xff)]
+    let high: UInt64 =
+      table[4 * 256 + Int((fp >> 32) & 0xff)]
       ^ table[5 * 256 + Int((fp >> 40) & 0xff)]
       ^ table[6 * 256 + Int((fp >> 48) & 0xff)]
-      ^ table[7 * 256 + Int(fp >> 56)])
-      ^ fragment.value
+      ^ table[7 * 256 + Int(fp >> 56)]
+    return (low ^ high) ^ fragment.value
   }
 }
 
