@@ -127,6 +127,8 @@ private func askSession(
     streams.set(stdout: stdout, stderr: stderr)
     Task {
       await child.waitUntilExit()
+      await stdout.waitDone()
+      await stderr.waitDone()
       waiter.resolve()
     }
     if let stdin = child.stdin {
