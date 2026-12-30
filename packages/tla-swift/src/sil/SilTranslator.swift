@@ -406,9 +406,10 @@ final class SilTranslator {
 
   /// The names a generic function gives its types, in order.
   static func genericNames(_ type: String) -> [String] {
-    guard let open = type.firstIndex(of: "<") else { return [] }
+    let signature = type.components(separatedBy: " (")[0]
+    guard let open = signature.firstIndex(of: "<") else { return [] }
     var names: [String] = []
-    for group in type[open...].components(separatedBy: " (")[0].split(separator: ">") {
+    for group in signature[open...].split(separator: ">") {
       let list = group.drop { $0 == "<" }.components(separatedBy: " where ")[0]
       names += silSplit(list).map { String($0.prefix { $0 != " " && $0 != ":" }) }
     }

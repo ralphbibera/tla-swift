@@ -56,12 +56,21 @@ struct SilTags {
   var previous: [String: String] = [:]
 
   mutating func read(_ source: String) throws {
+    // Other tags mean something else in a file without rules, such as the code under test.
+    guard
+      ["always", "eventually", "leadsTo", "constraint"].contains(where: {
+        source.contains("@\($0)")
+      })
+        || ["fair", "strongFair", "range", "values", "maxLength"].contains(where: {
+          source.contains("/// @\($0)")
+        })
+    else { return }
     var pending: [String] = []
     for raw in source.split(whereSeparator: \.isNewline) {
       let line = raw.trimmingCharacters(in: .whitespaces)
       if line.hasPrefix("///") {
         let tag = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-        if tag.hasPrefix("@") { pending.append(String(tag.dropFirst())) }
+        if tag.hasPrefix("@") { pending += tag.dropFirst().components(separatedBy: " @") }
         continue
       }
       guard !pending.isEmpty else { continue }
