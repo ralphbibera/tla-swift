@@ -134,3 +134,31 @@ let silLibraryStructs:
         [("_iterator", "Base"), ("_position", "Base.Index")]
       ),
     ]
+
+extension SilNominals {
+  /// Whether a value of the type can lead to an object. True when that isn't known.
+  func canHoldObjects(_ type: String, within: Set<String> = []) -> Bool {
+    if SilTranslator.isScalar(type) || ["String", "Character", "()"].contains(type)
+      || within.contains(type)
+    {
+      return false
+    }
+    func anyHolds(_ types: [String]) -> Bool {
+      types.contains { canHoldObjects($0, within: within.union([type])) }
+    }
+    if type.hasPrefix("("), type.hasSuffix(")") {
+      let parts = silSplit(String(type.dropFirst().dropLast()))
+      return anyHolds(
+        parts.map { part in
+          part.range(of: ": ").map { String(part[$0.upperBound...]) } ?? part
+        })
+    }
+    if ["Array<", "Set<", "Dictionary<", "Optional<", "ArraySlice<", "ContiguousArray<"].contains(
+      where: type.hasPrefix), type.hasSuffix(">")
+    {
+      return anyHolds(silArguments(type))
+    }
+    guard let nominal = self[type], !nominal.isForeign, nominal.kind != .object else { return true }
+    return anyHolds(nominal.fields.map(\.type) + nominal.cases.compactMap(\.payload))
+  }
+}

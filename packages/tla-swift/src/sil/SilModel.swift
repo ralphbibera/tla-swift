@@ -1156,6 +1156,15 @@ func makeSilModel(
     in: module, translator)
   let hasGlobals = stateType == nil || !globals.isEmpty
   let hasHeap = (called + globals.map(\.function)).contains { translator.usesHeap($0.symbol) }
+  let globalTypes = globals.map { start in
+    module.globals.first { translator.globalField($0.symbol) == start.field }?.type ?? ""
+  }
+  // Objects that nothing in the state leads to can't be seen by a later call.
+  let keepsObjects =
+    !values.pools.isEmpty
+    || (globalTypes + (stateType.map { [$0] } ?? [])).contains {
+      module.nominals.canHoldObjects(String($0.drop { $0 == "$" }))
+    }
   translator.rules = Set(rules.map(\.symbol))
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
@@ -1251,7 +1260,10 @@ func makeSilModel(
     if hasGlobals {
       updates.append("G = \(translator.usesGlobals(start.symbol) ? "made.g" : firstGlobals)")
     }
-    if hasHeap { updates.append("H = \(translator.usesHeap(start.symbol) ? "made.h" : firstHeap)") }
+    if hasHeap {
+      updates.append(
+        "H = \(keepsObjects && translator.usesHeap(start.symbol) ? "made.h" : firstHeap)")
+    }
     initial.append(
       "(\(quantify(names, sets))LET made == \(made) IN \(updates.joined(separator: " /\\ ")))")
     refused.append("~\(quantify(names, sets))\(made).k = \"ret\"")
@@ -1316,7 +1328,10 @@ func makeSilModel(
       if hasGlobals {
         updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G")
       }
-      if hasHeap { updates.append(translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H") }
+      if hasHeap {
+        updates.append(
+          keepsObjects && translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H")
+      }
     }
     for (type, pool) in pools {
       updates.append(
