@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://ralphbibera.github.io/tla-swift/
+    about: Read guides, CLI options, supported Swift constructs, and limits.
+  - name: Security Advisory
+    url: https://github.com/ralphbibera/tla-swift/security/advisories/new
+    about: Report security vulnerabilities privately instead of opening a public issue.

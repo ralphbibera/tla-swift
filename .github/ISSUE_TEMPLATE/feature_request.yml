@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose support for a Swift language construct, CLI flag, or API capability
+title: "feat: "
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What should be supported?
+      description: Describe the Swift construct, CLI option, or library feature.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example Swift code or usage
+      render: swift
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected verification behavior
+      description: Explain how it should be modeled, checked, proved, or refused.
+    validations:
+      required: true

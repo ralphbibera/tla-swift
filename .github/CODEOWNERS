@@ -1,0 +1,9 @@
+# Require maintainer review for workflow, build, and tooling files
+.github/ @ralphbibera
+.githooks/ @ralphbibera
+/scripts/ @ralphbibera
+/skills/ @ralphbibera
+AGENTS.md @ralphbibera
+Package.swift @ralphbibera
+install.sh @ralphbibera
+action.yml @ralphbibera

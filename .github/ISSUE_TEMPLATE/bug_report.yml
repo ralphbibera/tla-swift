@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a crash, wrong result, or mismatch with TLC, SANY, or TLAPM
+title: "fix: "
+body:
+  - type: markdown
+    attributes:
+      value: Do not report security vulnerabilities here. Use the private Security Advisory link in the issue chooser.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Swift translator
+        - TLC model checker
+        - SANY parser
+        - TLAPM prover
+        - tla same
+        - CLI or install
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproducer
+      description: Paste a minimal .swift file, or a .tla module with its .cfg.
+      render: swift
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command run
+      placeholder: tla Repro.swift
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual output and exit status
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected output (include TLC or tla-ts output if applicable)
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: OS and Swift version
+      placeholder: macOS 27.0 / Swift 6.4.2 (or Ubuntu 24.04 / Swift 6.0.3)
+    validations:
+      required: true

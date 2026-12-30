@@ -116,7 +116,7 @@ jobs:
   swift-differential:
     name: Swift differential smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     container:
       image: swift:6.0
     steps:
@@ -124,6 +124,7 @@ jobs:
       - run: swift build -j 2
       - run: .build/debug/scripts compare-swift
       - run: .build/debug/scripts compare-async --count 50
+      - run: .build/debug/scripts compare-typed --count 200
 
   docs-check:
     name: Documentation examples
@@ -142,4 +143,8 @@ jobs:
           git init --quiet "$RUNNER_TEMP/tla-ts"
           git -C "$RUNNER_TEMP/tla-ts" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
           git -C "$RUNNER_TEMP/tla-ts" checkout --quiet FETCH_HEAD
+      - name: Check website mirrors
+        run: |
+          bun packages/website/scripts/llms.mjs
+          git diff --exit-code -- packages/website/docs/public packages/website/llms.txt
       - run: TLA_TS_DIR="$RUNNER_TEMP/tla-ts" swift run scripts check-docs

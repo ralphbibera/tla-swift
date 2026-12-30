@@ -1,0 +1,53 @@
+name: TLA-swift
+description: Install a verified TLA-swift release binary and model check Swift or TLA+ files with GitHub Actions annotations.
+branding:
+  icon: check-square
+  color: orange
+inputs:
+  specs:
+    description: Space-separated Swift files, TLA+ specs, directories, or globs to check.
+    required: true
+  args:
+    description: Extra flags forwarded to tla (for example, -workers 2).
+    required: false
+    default: ""
+  version:
+    description: Release tag to install (defaults to the latest release).
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install tla
+      shell: bash
+      env:
+        TLA_INSTALL_DIR: ${{ runner.temp }}/tla-swift-bin
+        TLA_VERSION: ${{ inputs.version }}
+      run: |
+        sh "$GITHUB_ACTION_PATH/install.sh"
+        echo "$TLA_INSTALL_DIR" >> "$GITHUB_PATH"
+    - name: Check specs
+      shell: bash
+      env:
+        SPECS: ${{ inputs.specs }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        set +e
+        log="$RUNNER_TEMP/tla-swift.log"
+        # shellcheck disable=SC2086
+        "$RUNNER_TEMP/tla-swift-bin/tla" -noGenerateSpecTE -github $EXTRA_ARGS $SPECS 2>&1 | tee "$log"
+        status=${PIPESTATUS[0]}
+        {
+          echo "### TLA-swift"
+          echo ""
+          if [ "$status" -eq 0 ]; then
+            echo "Passed (exit status 0)."
+          else
+            echo "Failed with exit status $status."
+          fi
+          echo ""
+          echo '```text'
+          cat "$log"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit "$status"

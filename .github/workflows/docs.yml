@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - packages/website/**
+  pull_request:
+    paths:
+      - packages/website/**
   workflow_dispatch:
 
 permissions:
@@ -35,6 +38,7 @@ jobs:
         with:
           path: packages/website/docs/.vitepress/dist
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     environment:
       name: github-pages
