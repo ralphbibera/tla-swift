@@ -6,9 +6,15 @@ import Foundation
 let silEmptyArray = "@_swiftEmptyArrayStorage"
 private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
+/// A program for older systems calls newer library functions through a thunk that ends in "Twb".
+private func withoutThunk(_ symbol: String) -> String {
+  symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
+}
+
 /// Whether calls to a library function never use its body.
 private func isSilDescribed(_ symbol: String) -> Bool {
-  symbol == silNewArray || silLibrary[symbol] != nil || silFloatLibrary[symbol] != nil
+  let symbol = withoutThunk(symbol)
+  return symbol == silNewArray || silLibrary[symbol] != nil || silFloatLibrary[symbol] != nil
     || silEffect(symbol, type: "") != nil
 }
 
@@ -612,7 +618,7 @@ final class SilTranslator {
       case "metatype": symbols[id] = .nothing
       case "function_ref":
         let symbol = String(text.prefix { $0 != " " })
-        symbols[id] = .function(symbol)
+        symbols[id] = .function(isSilDescribed(symbol) ? withoutThunk(symbol) : symbol)
       case "global_addr":
         let symbol = String(text.prefix { $0 != " " })
         if symbol == silEmptyArray {
