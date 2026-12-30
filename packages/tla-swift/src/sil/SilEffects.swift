@@ -33,6 +33,33 @@ private func isUnsignedIntegerType(_ type: String) -> Bool {
   ["UInt", "UInt8", "UInt16", "UInt32", "UInt64"].contains(type)
 }
 
+private func integerBitWidth(_ type: String) -> Int? {
+  switch type {
+  case "Int8", "UInt8": return 8
+  case "Int16", "UInt16": return 16
+  case "Int32", "UInt32": return 32
+  case "Int", "UInt", "Int64", "UInt64": return 64
+  default: return nil
+  }
+}
+
+private func clampedInteger(_ type: String) -> String? {
+  guard let bits = integerBitWidth(type) else { return nil }
+  if isSignedIntegerType(type) {
+    if bits > 16 { return "$0" }
+    return "SilClamp($0, -(SilPower(\(bits)) \\div 2), SilPower(\(bits)) \\div 2 - 1)"
+  }
+  if bits > 16 { return "(IF $0 < 0 THEN 0 ELSE $0)" }
+  return "SilNarrow(SilClamp($0, 0, SilPower(\(bits)) - 1), \(bits))"
+}
+
+private func interpolatedInteger(_ type: String) -> String? {
+  guard let bits = integerBitWidth(type) else { return nil }
+  if isUnsignedIntegerType(type) { return "SilUIntToString($0, \(bits))" }
+  if isSignedIntegerType(type) { return "SilIntToString($0)" }
+  return nil
+}
+
 func silElements(_ type: String) -> String? {
   if isArrayType(type) { return "$0" }
   if type == "Range<Int>" { return "SilCount($0.lowerBound, $0.upperBound - 1)" }
@@ -205,6 +232,40 @@ func silEffect(_ symbol: String, type: String) -> SilEffect? {
   case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF"
     where isArrayType(type):
     return sequenceNextEffect
+
+  case "@$ss3maxyxx_xtSLRzlF":
+    if isSignedIntegerType(type) { return SilEffect(result: "(IF $0 < $1 THEN $1 ELSE $0)") }
+    if isUnsignedIntegerType(type) { return SilEffect(result: "(IF SilUlt($0, $1) THEN $1 ELSE $0)") }
+    return nil
+  case "@$ss3minyxx_xtSLRzlF":
+    if isSignedIntegerType(type) { return SilEffect(result: "(IF $0 < $1 THEN $0 ELSE $1)") }
+    if isUnsignedIntegerType(type) { return SilEffect(result: "(IF SilUlt($0, $1) THEN $0 ELSE $1)") }
+    return nil
+
+  case "@$sSS6appendyySSF":
+    return SilEffect(writes: [1: "($1 \\o $0)"])
+
+  case "@$ss26DefaultStringInterpolationV15literalCapacity18interpolationCountABSi_SitcfC":
+    return SilEffect(result: "\"\"")
+  case "@$ss26DefaultStringInterpolationV13appendLiteralyySSF":
+    return SilEffect(writes: [1: "($1 \\o $0)"])
+  case "@$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzlF":
+    guard let text = interpolatedInteger(type) else { return nil }
+    return SilEffect(writes: [1: "($1 \\o \(text))"])
+  case "@$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzs20TextOutputStreamableRzlF":
+    guard type == "String" else { return nil }
+    return SilEffect(writes: [1: "($1 \\o $0)"])
+  case "@$sSS19stringInterpolationSSs013DefaultStringB0V_tcfC":
+    return SilEffect(result: "$0")
+
+  case "@$ss17FixedWidthIntegerPsE8clampingxqd___tcSzRd__lufC":
+    guard let result = clampedInteger(type) else { return nil }
+    return SilEffect(result: result)
+
+  case "@$s10Foundation4DateV11distantPastACvgZ":
+    return SilEffect(result: "\"date past\"")
+  case "@$s10Foundation4DateV13distantFutureACvgZ":
+    return SilEffect(result: "\"date future\"")
   default: return nil
   }
 }

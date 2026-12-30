@@ -59,6 +59,12 @@ let silRuntimeModule = #"""
   SilTrimStart(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, 1, 1)) THEN SilTrimStart(SubSeq(s, 2, Len(s))) ELSE s
   RECURSIVE SilTrimEnd(_)
   SilTrimEnd(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, Len(s), Len(s))) THEN SilTrimEnd(SubSeq(s, 1, Len(s) - 1)) ELSE s
+  SilClamp(x, lo, hi) == IF x < lo THEN lo ELSE IF x > hi THEN hi ELSE x
+  SilDigit(d) == SubSeq("0123456789", d + 1, d + 1)
+  RECURSIVE SilNatToString(_)
+  SilNatToString(x) == IF x < 10 THEN SilDigit(x) ELSE SilNatToString(x \div 10) \o SilDigit(x % 10)
+  SilIntToString(x) == IF x < 0 THEN "-" \o SilNatToString(-x) ELSE SilNatToString(x)
+  SilUIntToString(x, n) == SilNatToString(SilU(x, n))
   """#
 
 /// Library functions by their mangled names, which do not change between Swift versions.
@@ -66,6 +72,9 @@ let silRuntimeModule = #"""
 let silLibrary: [String: String] = [
   "@$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC": "$0",
   "@$sSS2eeoiySbSS_SStFZ": "($0 = $1)",
+  "@$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF": "($0 = $1)",
+  "@$s10Foundation4UUIDV2eeoiySbAC_ACtFZ": "($0 = $1)",
+  "@$s10Foundation4DateV2eeoiySbAC_ACtFZ": "($0 = $1)",
   "@$sSS7isEmptySbvg": "($0 = \"\")",
   "@$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ": "\"whitespacesAndNewlines\"",
   "@$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF":
