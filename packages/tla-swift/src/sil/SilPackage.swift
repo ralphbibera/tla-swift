@@ -10,10 +10,75 @@ struct SilBuild {
 private struct PackageDescription: Decodable {
   struct Target: Decodable {
     let name: String
+    let c99name: String
     let path: String
     let sources: [String]
   }
   let targets: [Target]
+}
+
+private struct PackageBuildDescription: Decodable {
+  struct Command: Decodable {
+    let moduleName: String
+    let moduleAliases: [String: String]?
+    let sources: [String]
+    let importPath: String
+    let otherArguments: [String]
+  }
+  let swiftCommands: [String: Command]
+}
+
+private let passThroughOptions: Set<String> = [
+  "-Xcc", "-Xfrontend", "-Xllvm", "-Xlinker", "-Xclang-linker",
+]
+
+private let droppedOptions: Set<String> = [
+  "-O", "-Onone", "-Osize", "-Ounchecked", "-emit-objc-header", "-enable-batch-mode", "-g",
+  "-incremental", "-parse-as-library", "-parseable-output", "-serialize-diagnostics",
+  "-warnings-as-errors",
+]
+
+private let droppedOptionsWithValue: Set<String> = [
+  "-Werror", "-Wwarning", "-emit-module-interface-path", "-emit-objc-header-path",
+  "-index-store-path", "-num-threads",
+]
+
+// `emitSil` chooses the outputs, optimization, threads and warnings itself.
+private func selectModuleFlags(_ arguments: [String]) -> [String] {
+  var flags: [String] = []
+  var index = 0
+  while index < arguments.count {
+    let argument = arguments[index]
+    if passThroughOptions.contains(argument) {
+      flags += arguments[index...].prefix(2)
+      index += 2
+    } else if droppedOptionsWithValue.contains(argument) {
+      index += 2
+    } else {
+      let isJobCount = argument.hasPrefix("-j") && Int(argument.dropFirst(2)) != nil
+      if !isJobCount && !droppedOptions.contains(argument) { flags.append(argument) }
+      index += 1
+    }
+  }
+  return flags
+}
+
+private func readSwiftCommand(_ module: String, in file: URL) throws -> PackageBuildDescription.Command {
+  let commands: [String: PackageBuildDescription.Command]
+  do {
+    commands = try JSONDecoder().decode(
+      PackageBuildDescription.self, from: try Data(contentsOf: file)
+    ).swiftCommands
+  } catch {
+    throw SilError(description: "can't read SwiftPM's build description \(file.path): \(error)")
+  }
+  let names = commands.filter { $0.value.moduleName == module }.keys.sorted()
+  // SwiftPM lists a module that a macro or plugin also uses twice, and ends the host build in "-tool".
+  let name = names.first { !$0.hasSuffix("-tool.module") } ?? names.first
+  guard let name, let command = commands[name] else {
+    throw SilError(description: "SwiftPM's build description \(file.path) doesn't compile \(module)")
+  }
+  return command
 }
 
 func runSwiftTool(_ arguments: [String]) throws -> (status: Int32, output: Data, errors: String) {
@@ -68,29 +133,26 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
     }
   }
   guard let target = targets.first(where: { files($0).contains(path) }) else { return nil }
+  // Swift 6.4's default build system keeps the compiler flags only in a private binary file.
   let built = try runSwiftTool([
-    "swift", "build", "--package-path", folder.path, "--scratch-path", cache.path, "--target",
-    target.name,
+    "swift", "build", "--build-system", "native", "--package-path", folder.path, "--scratch-path",
+    cache.path, "--target", target.name,
   ])
   guard built.status == 0 else {
     throw SilError(
       description: "Swift can't build \(target.name):\n\(String(decoding: built.output, as: UTF8.self))\(built.errors)")
   }
-  var modules: Set<String> = []
-  var generated: [String] = []
-  let search = FileManager.default.enumerator(at: cache, includingPropertiesForKeys: nil)
-  while let item = search?.nextObject() as? URL {
-    if item.pathExtension == "swiftmodule" {
-      modules.insert(item.deletingLastPathComponent().path)
-      search?.skipDescendants()
-    }
-    if item.lastPathComponent == "resource_bundle_accessor.swift",
-      item.path.contains("/\(target.name)-t.build/") || item.path.contains("/\(target.name).build/")
-    {
-      generated.append(item.path)
-    }
+  let command = try readSwiftCommand(
+    target.c99name, in: cache.appendingPathComponent("debug/description.json"))
+  func resolve(_ source: String) -> String {
+    URL(fileURLWithPath: source).resolvingSymlinksInPath().path
   }
+  let sources = files(target)
+  let own = Set(sources.map(resolve))
+  let aliases = (command.moduleAliases ?? [:]).sorted { $0.key < $1.key }
   return SilBuild(
-    module: target.name, sources: files(target) + generated.prefix(1),
-    flags: ["-DSWIFT_PACKAGE", "-DDEBUG"] + modules.sorted().flatMap { ["-I", $0] })
+    module: command.moduleName,
+    sources: sources + command.sources.filter { !own.contains(resolve($0)) },
+    flags: aliases.flatMap { ["-module-alias", "\($0.key)=\($0.value)"] }
+      + ["-I", command.importPath] + selectModuleFlags(command.otherArguments))
 }
