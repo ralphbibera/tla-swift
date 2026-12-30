@@ -87,6 +87,15 @@ private func randomOperations(_ random: inout SeededRandom, _ count: Int, allowL
   return operations
 }
 
+/// The same operations with another local, for the part of a function after its first operations.
+private func withOtherLocal(_ operations: [AsyncOperation]) -> [AsyncOperation] {
+  operations.map { operation in
+    guard case .statement(let text) = operation else { return operation }
+    return .statement(
+      text.split(separator: " ").map { $0 == "t" ? "s" : String($0) }.joined(separator: " "))
+  }
+}
+
 func makeAsyncLetProgram(id: Int, seed: Int) -> AsyncProgram {
   var random = SeededRandom(seed: seed)
   let x = random.integer(in: 0...1)
@@ -107,7 +116,7 @@ func makeAsyncLetProgram(id: Int, seed: Int) -> AsyncProgram {
   let preCount = random.integer(in: 0...2)
   let preOps = randomOperations(&random, preCount, allowLocal: true)
   let postCount = random.integer(in: 0...2)
-  let postOps = randomOperations(&random, postCount, allowLocal: true)
+  let postOps = withOtherLocal(randomOperations(&random, postCount, allowLocal: true))
   let awaited = random.fraction() < 0.65
   if awaited {
     let use = random.choice(["x = v", "y = v", "x = 1 - v", "y = 1 - v"])
@@ -173,7 +182,7 @@ func makeTaskProgram(id: Int, seed: Int) -> AsyncProgram {
   let preCount = random.integer(in: 0...2)
   let preOps = randomOperations(&random, preCount, allowLocal: true)
   let postCount = random.integer(in: 0...2)
-  let postOps = randomOperations(&random, postCount, allowLocal: true)
+  let postOps = withOtherLocal(randomOperations(&random, postCount, allowLocal: true))
   functions.append(
     AsyncFunction(
       name: "take",
@@ -225,7 +234,7 @@ func makeAwaitProgram(id: Int, seed: Int) -> AsyncProgram {
   let stepCount = random.integer(in: 0...2)
   let stepOps = randomOperations(&random, stepCount, allowLocal: true)
   let stepAfterCount = random.integer(in: 0...2)
-  let stepAfter = randomOperations(&random, stepAfterCount, allowLocal: true)
+  let stepAfter = withOtherLocal(randomOperations(&random, stepAfterCount, allowLocal: true))
   functions.append(
     AsyncFunction(
       name: "step",
@@ -241,7 +250,7 @@ func makeAwaitProgram(id: Int, seed: Int) -> AsyncProgram {
   let beforeCount = random.integer(in: 0...2)
   let before = randomOperations(&random, beforeCount, allowLocal: true)
   let afterCount = random.integer(in: 0...2)
-  let after = randomOperations(&random, afterCount, allowLocal: true)
+  let after = withOtherLocal(randomOperations(&random, afterCount, allowLocal: true))
   if useReturn && random.fraction() < 0.5 {
     let addition = random.fraction() < 0.5 ? "x = v" : "y = v"
     functions.append(
@@ -596,7 +605,7 @@ extension AsyncProgram {
       lines.append("  }")
     }
     lines.append("}")
-    lines.append("let box = Box()")
+    lines += ["/// @always", "func isAllowed(_ box: Box) -> Bool { true }"]
     return lines.joined(separator: "\n") + "\n"
   }
 }

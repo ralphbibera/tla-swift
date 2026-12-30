@@ -48,7 +48,8 @@ private func findDifference(_ program: AsyncProgram, _ expected: Set<[Int]>, _ c
   let source = directory.appendingPathComponent("program.swift")
   let dump = directory.appendingPathComponent("states")
   try writeText(program.sourceText, to: source)
-  let run = try runCommand([checker.path, "-dump", dump.path, source.path], timeout: 120)
+  let run = try runCommand(
+    [checker.path, "-calls", "6", "-dump", dump.path, source.path], timeout: 120)
   guard let status = run.exitCode, status == 0 || status == 12 else {
     let status = run.exitCode.map { "exit code \($0)" } ?? "timeout"
     return "checker \(status): \(run.allOutput.suffix(800))"
@@ -59,28 +60,17 @@ private func findDifference(_ program: AsyncProgram, _ expected: Set<[Int]>, _ c
   if actual == expected { return nil }
   let missing = expected.subtracting(actual).map(\.description).sorted()
   let invented = actual.subtracting(expected).map(\.description).sorted()
-  return "missing \(missing), invented \(invented)"
+  return "missing \(missing), invented \(invented)\n\(program.sourceText)"
 }
 
 /// The values of x and y in every dumped state in which no call is running.
 private func readFinalStates(_ dump: String) throws -> Set<[Int]> {
-  let variable = try Pattern(#"/\\ (\w+) = ((?:(?!\n/\\ )[\s\S])*)"#)
-  let frameState = try Pattern(#"state\s*\|->\s*(\d+)"#)
-  let field = try Pattern(#"(\w+)\s*\|->\s*(-?\d+)"#)
+  let field = try Pattern(#"\b([xy]) \|-> (-?\d+)"#)
   var finals: Set<[Int]> = []
-  for block in try Pattern(#"(?m)^State \d+:\n"#).split(dump).dropFirst() {
-    var record: String?
-    var isIdle = true
-    for match in variable.matches(in: block) {
-      guard let name = match[1], let value = match[2] else { continue }
-      if name == "box" { record = value }
-      if name.hasPrefix("asyncFrame_"), frameState.firstMatch(in: value)?[1] != "0" {
-        isIdle = false
-      }
-    }
-    guard isIdle, let record else { continue }
+  for block in try Pattern(#"(?m)^State \d+:\n"#).split(dump).dropFirst()
+  where !block.contains("pc |->") {
     var values: [String: Int] = [:]
-    for match in field.matches(in: record) {
+    for match in field.matches(in: block) {
       if let name = match[1], let value = match[2] { values[name] = Int(value) }
     }
     if let x = values["x"], let y = values["y"] { finals.insert([x, y]) }
