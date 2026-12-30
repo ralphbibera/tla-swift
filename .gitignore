@@ -3,5 +3,13 @@
 *.xcodeproj
 .DS_Store
 states/
+.tlacache/
+.tla-proofs/
+*_TTrace_*
+dist/
+profile/
 
 packages/conformance/.oracles/
+packages/website/node_modules/
+packages/website/docs/.vitepress/cache/
+packages/website/docs/.vitepress/dist/

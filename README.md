@@ -1,21 +1,29 @@
-# TLA-swift
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packages/website/docs/public/logo-dark.svg">
+    <img src="packages/website/docs/public/logo-light.svg" width="36" alt="TLA-swift" align="middle" />
+  </picture>
+  TLA-swift
+</h1>
+
+[![CI](https://github.com/ralphbibera/tla-swift/actions/workflows/ci.yml/badge.svg)](https://github.com/ralphbibera/tla-swift/actions/workflows/ci.yml)
+[![Conformance](https://github.com/ralphbibera/tla-swift/actions/workflows/conformance.yml/badge.svg)](https://github.com/ralphbibera/tla-swift/actions/workflows/conformance.yml)
+[![Docs](https://github.com/ralphbibera/tla-swift/actions/workflows/docs.yml/badge.svg)](https://ralphbibera/tla-swift/actions/workflows/docs.yml)
+[![Swift 6.0+](https://img.shields.io/badge/Swift-6.0%2B-F05138?style=flat)](https://swift.org)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-555555?style=flat)](https://github.com/ralphbibera/tla-swift/releases)
+[![License](https://img.shields.io/badge/license-Modified%20MIT-blue?style=flat)](LICENSE)
 
 Formally verify Swift code with [TLA+](https://github.com/tlaplus/tlaplus).
 
-Under the hood, TLA-swift is a translator that turns a subset of Swift into TLA+, checked by a reimplementation of [TLC](https://github.com/tlaplus/tlaplus) written in Swift that needs no Java.
+TLA-swift translates a subset of Swift into TLA+ and checks it with a zero-JVM Swift implementation of [TLC](https://github.com/tlaplus/tlaplus), SANY, and TLAPM that passes **72,885 / 72,885** recorded TLC conformance checks, with a zero-ARC unboxed typed tier and multi-worker parallel search. It is a Swift spin-off ported from [tla-ts](https://github.com/aidenybai/tla-ts) by Aiden Bai.
 
-This is a Swift port of [tla-ts](https://github.com/aidenybai/tla-ts) by Aiden Bai. The port is in progress: its Swift language subset is smaller than tla-ts and some TLA+ behaviour still differs. [Limits](https://ralphbibera.github.io/tla-swift/limits) lists what is missing.
-
-[Visit website](https://ralphbibera.github.io/tla-swift/)
+[Visit docs](https://ralphbibera.github.io/tla-swift/) · [Releases](https://github.com/ralphbibera/tla-swift/releases)
 
 ## How it works
 
-1. Build the command with `swift build -j 2`.
-2. Run `.build/debug/tla [file].swift`.
-3. TLA-swift translates Swift into TLA+.
-4. TLA-swift model checks the Swift code and finds violations.
-
-Here, TLA-swift checks a counter:
+1. Run `tla <file>.swift`.
+2. TLA-swift translates the Swift file into a TLA+ module in memory.
+3. TLA-swift model checks every reachable state and prints the shortest trace to any violation.
 
 ```swift
 // Counter.swift
@@ -29,7 +37,25 @@ func increment() {
 func small() -> Bool { return count < 3 }
 ```
 
-The top-level `var` is a TLA+ variable, `increment` an action and `small` an invariant. TLA-swift builds that TLA+ module in memory on every run; there is no separate specification file to keep in sync. The run fails after three calls to `increment` with `Invariant small is violated.` and exits with status 12. [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart) walks through the output.
+Running `tla Counter.swift` fails after three calls to `increment` with exit status `12`:
+
+```text
+Error: Invariant small is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+count = 0
+
+State 2: <increment line 62, col 14 to line 62, col 41 of module Counter>
+count = 1
+
+State 3: <increment line 62, col 14 to line 62, col 41 of module Counter>
+count = 2
+
+State 4: <increment line 62, col 14 to line 62, col 41 of module Counter>
+count = 3
+```
+
+See [examples/swift-source/](examples/swift-source/) for runnable examples covering races, transfers, bounded queues, actor reentrancy, and inductive proofs.
 
 ## Install
 
@@ -39,7 +65,21 @@ Paste this prompt into your coding agent:
 Read https://ralphbibera.github.io/tla-swift/llms.txt, then use TLA-swift to formally verify the Swift code in this project. Show me each violation it finds with the steps that cause it, and ask before you change any code.
 ```
 
-Or install it yourself. You need a Swift 6 toolchain:
+Install the latest release binary (macOS arm64, Linux x86_64, Linux arm64):
+
+```shell
+curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh
+```
+
+Add the `TLA` library to a Swift package:
+
+```swift
+dependencies: [
+  .package(url: "https://github.com/ralphbibera/tla-swift", from: "0.1.0")
+]
+```
+
+Or build from source with Swift 6.0+:
 
 ```shell
 git clone https://github.com/ralphbibera/tla-swift
@@ -47,75 +87,72 @@ cd tla-swift
 swift build -c release -j 4
 ```
 
-Use `.build/release/tla` for the release binary, or `swift build -j 2` for the faster-building debug binary at `.build/debug/tla`.
-
-You can also add the `TLA` library to a Swift package:
-
-```swift
-dependencies: [
-  .package(url: "https://github.com/ralphbibera/tla-swift", branch: "main")
-]
-```
-
 ## CLI
-
-Pass a Swift file or a TLA+ spec:
 
 ```shell
 # translate Swift to TLA+ and check it
-.build/debug/tla counter.swift
+tla counter.swift
 
-# check a TLA+ spec
-.build/debug/tla Counter.tla
+# check every Swift file in a directory together
+tla Models/
+
+# check a TLA+ spec with its sibling Counter.cfg
+tla Counter.tla
+
+# prove a TLA+ module or a Swift file's invariants using installed provers
+tla tlapm Module.tla
+tla tlapm ledger.swift
+
+# compare two Swift functions for equivalence
+tla same a.swift:f b.swift:g
 ```
 
-For a TLA+ spec, TLA-swift reads `Counter.cfg` from the same folder and takes TLC's options. `tla tlapm` runs the proof manager in process using installed provers (Z3, Zenon, Isabelle, LS4), without needing an installed TLAPS. [Proving](https://ralphbibera.github.io/tla-swift/proving) shows the status.
-
-Separate model files and imports are covered in [Separate models](https://ralphbibera.github.io/tla-swift/separate-models).
+`tla tlapm` runs the proof manager in process using provers on your `PATH` (Z3, Zenon, Isabelle, LS4), with no installed TLAPS needed. [Proving](https://ralphbibera.github.io/tla-swift/proving) documents backend setup.
 
 ## Docs
 
-The [docs](https://ralphbibera.github.io/tla-swift/) cover everything TLA-swift does:
-
-- [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart) walks through one run and its failure
-- [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions) covers `var`, `let` and actions
-- [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants) covers the functions checked in every state
-- [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds) lists the values each type takes
-- [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties) covers tags such as `@always` and `@fair`
-- [CLI reference](https://ralphbibera.github.io/tla-swift/cli) lists every option and exit status
-- [API reference](https://ralphbibera.github.io/tla-swift/api) covers `TLA.compile`, `TLA.check`, `TLA.prove` and the result types
-- [Errors](https://ralphbibera.github.io/tla-swift/errors) lists the errors the command reports
+- [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart) — walk through a counter violation and fix
+- [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions) — `var`, `let`, structs, enums, closures, and guards
+- [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants) — `@always` invariants, checks, and error handling
+- [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds) — default domains, `@range`, `@values`, `@maxLength`, and stdlib support
+- [Temporal properties](https://ralphbibera.github.io/tla-swift/temporal-properties) — `@eventually`, `@fair`, `@strongFair`, `@view`, `@symmetric`, and `@refines`
+- [CLI reference](https://ralphbibera.github.io/tla-swift/cli) — every flag, input form, and exit status
+- [API reference](https://ralphbibera.github.io/tla-swift/api) — `TLA.compile`, `TLA.check`, `TLA.prove`, and result types
+- [Limits](https://ralphbibera.github.io/tla-swift/limits) — bounds and unsupported Swift constructs
 
 ## Benchmarks
 
-Benchmarks are not published yet. The port is still widening its Swift language support, so timings would not compare like for like.
+Median of 3 release runs (wall time including startup, `-noGenerateSpecTE`) on Apple M4, macOS 27.0.1, Apple Swift 6.4.2, and Bun 1.4.5. Every configuration reports identical state counts and exits `0`.
 
-## Development
+| Model | Generated / distinct | Typed (1w) | Typed (4w) | General (1w) | tla-ts (1w) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Counter3D](.github/benchmarks/Counter3D.tla) | 195,113 / 195,112 | 0.039 s | 0.072 s | 0.496 s | 0.108 s |
+| [TwoPhase](.github/benchmarks/TwoPhase.tla) | 83,689 / 21,073 | 0.043 s | 0.023 s | 0.501 s | 0.117 s |
+| [ChooseFns](.github/benchmarks/ChooseFns.tla) | 279,937 / 46,656 | 0.047 s | 0.031 s | 0.618 s | 0.119 s |
+| Commit | 2,304,538 / 282,251 | 0.538 s | 0.203 s | 10.420 s | 0.234 s |
+| Philosophers | 524,551 / 128,889 | 0.179 s | 0.071 s | 2.778 s | 0.179 s |
+| Queue | 87,361 / 44,044 | 0.030 s | 0.029 s | 0.353 s | 0.111 s |
 
-The toolchain needs Swift 6. The package uses `swift-tools-version: 6.0` and was built with Swift 6.0.3 and Swift 6.3.3 on Ubuntu 24.04. On a machine with one CPU and little memory, `-j 1` is a safer build flag.
+See [Benchmarks](https://ralphbibera.github.io/tla-swift/benchmarks) for full notes and rerun commands.
+
+## Development and contributing
+
+Enable the Git hooks once per clone, then build and test:
 
 ```shell
+git config core.hooksPath .githooks
 swift build -j 2
-swift test
+swift test --parallel
 ```
 
-The example sources live in `examples/swift-source`: `Counter.swift` passes, and `Race.swift` fails its invariant with status 12.
-
-Run `git config core.hooksPath .githooks` once per clone to enable the Git hooks.
-
-The docs site is a VitePress app in `packages/website`. It needs Node 24:
+The docs site lives in `packages/website` (Node 24):
 
 ```shell
-cd packages/website
-npm install
-npm run dev
+npm --prefix packages/website ci
+npm --prefix packages/website run dev
 ```
 
-`npm run build` builds the site. Running examples from the docs against your build checks the pasted output:
-
-```shell
-TLA_BIN=$(pwd)/.build/debug/tla npm --prefix packages/website run check:examples
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [AGENTS.md](AGENTS.md).
 
 ## License
 

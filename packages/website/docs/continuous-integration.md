@@ -111,9 +111,25 @@ The last step checks all the models in sorted order and exits with the first fai
 
 If the job also checks TLA+ specs, keep `-noGenerateSpecTE` for those runs too: a failing TLA+ spec otherwise writes its trace to two `_TTrace_` files next to the spec.
 
-## Compare a pull request with its base
+## Use the GitHub Action
 
-The project has no GitHub Action that checks a pull request against its base or comments with new failures. Run the job above on pull requests if you need that check in CI.
+On supported release platforms (Linux x86_64, Linux arm64, and macOS arm64), you can install the verified release binary and check your files without compiling TLA-swift from source:
+
+```yaml
+name: verify
+on: [push, pull_request]
+
+jobs:
+  tla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ralphbibera/tla-swift@v0.1.0
+        with:
+          specs: '"models/*.swift"'
+```
+
+Pass `args` (such as `-workers 2`) or `version` (to pin a release tag) when needed. The action verifies the archive against `SHA256SUMS`, runs `tla -noGenerateSpecTE -github`, posts the output to the job summary, and exits with `tla`'s exit status.
 
 ## Keep runs short
 

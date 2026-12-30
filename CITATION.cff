@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use TLA-swift, please cite it as below."
+title: TLA-swift
+type: software
+authors:
+  - family-names: Bibera
+    given-names: Ralph
+repository-code: "https://github.com/ralphbibera/tla-swift"
+url: "https://ralphbibera.github.io/tla-swift/"
+license-url: "https://github.com/ralphbibera/tla-swift/blob/main/LICENSE"
+references:
+  - title: TLA-ts
+    type: software
+    authors:
+      - family-names: Bai
+        given-names: Aiden
+        affiliation: Million Software, Inc.
+    repository-code: "https://github.com/aidenybai/tla-ts"
+    url: "https://tla-ts.com"
