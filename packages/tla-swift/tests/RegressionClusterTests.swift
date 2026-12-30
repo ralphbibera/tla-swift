@@ -150,4 +150,23 @@ final class RegressionClusterTests: XCTestCase {
     let reports = try await proveObligations(obligations, ObligationsOptions(isProving: false))
     XCTAssertEqual(reports.count, 1)
   }
+
+  func testProveObligationsDoesNotLoseRunningCleanupRace() async throws {
+    let source = """
+      ---- MODULE FastSettleRace ----
+      THEOREM T1 == TRUE OBVIOUS
+      THEOREM T2 == TRUE OBVIOUS
+      ====
+      """
+    let results = try getObligations(
+      [ObligationSource(file: "FastSettleRace.tla", source: source)],
+      { name in tlapmLibrary[name].map { ObligationSource(file: "\(name).tla", source: $0) } },
+      ObligationOptions())
+    let obligations = results.flatMap(\.obligations)
+    for _ in 0..<200 {
+      let reports = try await proveObligations(
+        obligations, ObligationsOptions(workers: 1, isProving: false))
+      XCTAssertEqual(reports.count, 2)
+    }
+  }
 }

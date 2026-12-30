@@ -89,9 +89,9 @@ private final class ProofRun: @unchecked Sendable {
     return earlier.flatMap { running[$0] }
   }
 
-  func setRunning(_ index: Int, _ task: Task<Void, Never>) {
+  func startRunning(_ index: Int, _ makeTask: () -> Task<Void, Never>) {
     lock.lock()
-    running[index] = task
+    running[index] = makeTask()
     lock.unlock()
   }
 
@@ -555,13 +555,14 @@ func proveObligations(
         return ObligationProofReport(
           obligation: result.obligation, attempts: result.attempts, warnings: warningBox.snapshot())
       }
-      let settleTask = Task<Void, Never> {
-        _ = await reportTask.result
-        run.deleteRunning(index)
-        run.slots.release()
-      }
       tasks.append(reportTask)
-      run.setRunning(index, settleTask)
+      run.startRunning(index) {
+        Task<Void, Never> {
+          _ = await reportTask.result
+          run.deleteRunning(index)
+          run.slots.release()
+        }
+      }
     }
     await run.waitAllRunning()
     try await reportSettled()
