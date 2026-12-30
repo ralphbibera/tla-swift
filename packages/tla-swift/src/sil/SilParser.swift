@@ -259,9 +259,11 @@ func parseSil(_ source: String) throws -> SilModule {
       }
     } else if line.hasPrefix("case ") || line.hasPrefix("indirect case ") {
       let text = String(line[(line.range(of: "case ")?.upperBound ?? line.startIndex)...])
-      let name = String(text.prefix { $0 != "(" && $0 != " " })
-      let payload = text.contains("(") ? silBetween(text, "(", ")") : nil
-      module.nominals[owner]?.cases.append((name, payload))
+      for item in silSplit(text) {
+        let name = String(item.prefix { $0 != "(" && $0 != " " })
+        let payload = item.contains("(") ? silBetween(item, "(", ")") : nil
+        module.nominals[owner]?.cases.append((name, payload))
+      }
     }
   }
   return module

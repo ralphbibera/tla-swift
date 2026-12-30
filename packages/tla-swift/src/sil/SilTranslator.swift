@@ -18,6 +18,8 @@ final class SilTranslator {
     case address(Place)
     case function(String)
     case nothing
+    /// Has no translation, which matters only if something uses it.
+    case unsupported(String)
   }
 
   private struct Signature {
@@ -304,6 +306,7 @@ final class SilTranslator {
       case .address(let place): return read(place)
       case .function: throw fail("uses a function as a value, which is not translated yet")
       case .nothing: return "0"
+      case .unsupported(let message): throw fail(message)
       }
     }
 
@@ -401,7 +404,8 @@ final class SilTranslator {
         guard text.hasPrefix("utf8 ") else { throw fail("string literal \(text)") }
         let literal = String(text.dropFirst(5))
         guard literal.utf8.allSatisfy({ $0 < 0x80 }), !literal.contains("\\u") else {
-          throw fail("the string \(literal) is not ASCII")
+          symbols[id] = .unsupported("the string \(literal) is not ASCII")
+          return
         }
         owner.literals.insert(literal)
         symbols[id] = .constant(literal)
@@ -445,7 +449,8 @@ final class SilTranslator {
           return
         }
         guard let nominal = owner.module.nominals[type], nominal.fields.count == ids.count else {
-          throw fail("the struct \(type) is not translated yet")
+          symbols[id] = .unsupported("the struct \(type) is not translated yet")
+          return
         }
         let fields = try zip(nominal.fields, ids).map { "\($0.name) |-> \(try value($1))" }
         bind(instruction, fields.isEmpty ? "0" : "[\(fields.joined(separator: ", "))]")
@@ -490,7 +495,7 @@ final class SilTranslator {
         write(Place(root: "h"), "Append(\(current["h"] ?? "h"), \(object))")
         bind(instruction, "Len(\(current["h"] ?? "h"))")
       case "builtin": try translateBuiltin(instruction)
-      case "select_enum":
+      case "select_enum", "select_enum_addr":
         let subject = try value(ids[0])
         var parts = silSplit(text.components(separatedBy: " : $")[0]).dropFirst().reversed().map { $0 }
         guard let last = parts.first.flatMap({ silValues($0).last }) else { throw fail(text) }
@@ -629,7 +634,7 @@ final class SilTranslator {
       }
       if isTry {
         guard let normal = silBetween(text + ",", "normal ", ","),
-          let failure = silBetween(text + ",", "error ", ",")
+          let failure = silBetween(text + ",", ", error ", ",")
         else { throw fail(text) }
         try takeMemory()
         func takes(_ label: String) -> Bool {
@@ -651,6 +656,15 @@ final class SilTranslator {
       let parts = name.components(separatedBy: "_")
       let operation = parts[0]
       func width(_ text: String) -> Int? { Int(text.replacingOccurrences(of: "Int", with: "")) }
+      if name == "ptrtoint_Word" {
+        symbols[instruction.results[0]] = .unsupported("a pointer used as a number is not translated yet")
+        return
+      }
+      if name == "willThrow" { return }
+      if name == "getEnumTag" {
+        bind(instruction, "\(read(try place(ids[0]))).t")
+        return
+      }
       if name == "int_expect_Int1" {
         symbols[instruction.results[0]] = try symbol(ids[0])
         return
