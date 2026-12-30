@@ -16,6 +16,35 @@ private struct SilAction {
   let parameters: [String]
 }
 
+/// The values to try for a type, as TLA+ sets.
+private struct SilDomain {
+  let all: String
+  /// At most two values, as different as possible, for a value that is part of another one.
+  let few: String
+  /// Roughly how many values `all` has.
+  let size: Int
+  /// The sets are empty until earlier calls have returned a value of each of these types.
+  var needs: Set<String> = []
+  /// Collections and values made of parts. They shrink before numbers do.
+  var isBuilt = true
+}
+
+private let silValueModule = #"""
+  SilPick(set, n) == LET one == SilTake(set, 1) other == SilFew(set) \ one IN IF n = 1 \/ other = {} THEN one ELSE other
+  SilOptionals(set) == {SilNone} \cup {[t |-> "some", v |-> silItem] : silItem \in set}
+  SilArrays(few) == {<<>>} \cup {<<silItem>> : silItem \in few} \cup {<<silA, silB>> : silA, silB \in few}
+  SilFewArrays(few) == {<<>>} \cup {<<silA, silB>> : silA \in SilPick(few, 1), silB \in SilPick(few, 2)}
+  SilMade(set, isReady, type) == IF set = {} /\ isReady THEN Assert(FALSE, "tla-swift can't check this: no value it tries makes a " \o type) ELSE set
+  SilDicts(keys, values) == UNION {[silKeys -> values] : silKeys \in SUBSET keys}
+  SilFewDicts(keys, values) == [{} -> {}] \cup [keys -> SilPick(values, 2)]
+  """#
+
+/// TLC compares the fields of records in the order in which it first read their names. The case of an
+/// enum must come before its payload, because payloads of different types can't be compared.
+private let silNone = "SilNone == [t |-> \"none\"]"
+
+private let wholeNumberTypes: Set<String> = ["Double", "Float", "CGFloat", "TimeInterval", "Date"]
+
 /// The names of the functions whose doc comment has the tag.
 func functionsTagged(_ tag: String, in source: String) -> [String] {
   var names: [String] = []
@@ -34,16 +63,622 @@ func functionsTagged(_ tag: String, in source: String) -> [String] {
   return names
 }
 
+private func removeAttributes(_ type: String) -> (type: String, isInout: Bool) {
+  var text = type
+  var isInout = false
+  while text.hasPrefix("@"), let space = text.firstIndex(of: " ") {
+    if text.hasPrefix("@inout") { isInout = true }
+    if text.hasPrefix("@convention("), let close = text.range(of: ") ") {
+      text = String(text[close.upperBound...])
+    } else {
+      text = String(text[text.index(after: space)...])
+    }
+  }
+  return (text, isInout)
+}
+
+/// The first place outside brackets where the text continues with `mark`.
+private func findOutsideBrackets(_ mark: String, in text: String) -> Range<String.Index>? {
+  var depth = 0
+  var previous: Character = " "
+  for index in text.indices {
+    let character = text[index]
+    if depth == 0, text[index...].hasPrefix(mark) {
+      return index..<text.index(index, offsetBy: mark.count)
+    }
+    if "([{<".contains(character) { depth += 1 }
+    if ")]}".contains(character) || (character == ">" && previous != "-") { depth -= 1 }
+    previous = character
+  }
+  return nil
+}
+
+private func isGeneric(_ function: SilFunction) -> Bool {
+  !splitGenericClause(function.type).names.isEmpty
+}
+
+/// The names in `<A, B where A : P>` and the type after it.
+private func splitGenericClause(_ type: String) -> (names: [String], rest: String) {
+  let text = removeAttributes(type).type
+  guard text.hasPrefix("<"), let end = findOutsideBrackets(" ", in: text) else { return ([], text) }
+  let clause = String(text[text.index(after: text.startIndex)..<text.index(before: end.lowerBound)])
+  return (silSplit(clause.components(separatedBy: " where ")[0]), String(text[end.upperBound...]))
+}
+
+private func resultTypes(_ function: SilFunction) -> [String] {
+  let type = splitGenericClause(function.type).rest
+  guard let arrow = findOutsideBrackets(" -> ", in: type) else { return [] }
+  let text = String(type[arrow.upperBound...])
+  let parts = text.hasPrefix("(") ? silSplit(String(text.dropFirst().dropLast())) : [text]
+  return parts.filter { !$0.hasPrefix("@error") }
+}
+
+private func returnedType(_ function: SilFunction) -> String {
+  let types = resultTypes(function)
+  return types.count == 1 ? removeAttributes(types[0]).type : "(\(types.joined(separator: ", ")))"
+}
+
+/// Where a finished call keeps what the function returned.
+private func returnedValue(_ function: SilFunction, _ call: String) -> String {
+  guard resultTypes(function).first?.hasPrefix("@out ") == true,
+    let address = function.blocks.first?.parameters.first
+  else { return "\(call).r" }
+  return "\(call).c\(address.id)"
+}
+
+/// Swift types as the compiler prints them in declarations, spelled as in SIL.
+private func canonicalType(_ type: String) -> String {
+  var text = removeAttributes(type).type
+  if let value = findOutsideBrackets(" = ", in: text) { text = String(text[..<value.lowerBound]) }
+  if findOutsideBrackets(" -> ", in: text) != nil { return text }
+  if text.hasSuffix("?") { return "Optional<\(canonicalType(String(text.dropLast())))>" }
+  if text.hasPrefix("["), text.hasSuffix("]") {
+    let inner = String(text.dropFirst().dropLast())
+    guard let colon = findOutsideBrackets(" : ", in: inner) else {
+      return "Array<\(canonicalType(inner))>"
+    }
+    return
+      "Dictionary<\(canonicalType(String(inner[..<colon.lowerBound]))), \(canonicalType(String(inner[colon.upperBound...])))>"
+  }
+  if text.hasPrefix("("), text.hasSuffix(")") {
+    let parts = tupleTypes(String(text.dropFirst().dropLast()))
+    return parts.count == 1 ? parts[0] : "(\(parts.joined(separator: ", ")))"
+  }
+  return text
+}
+
+private func tupleTypes(_ list: String) -> [String] {
+  silSplit(list).map { part in
+    let label = part.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+    let isLabeled = !label.isEmpty && part.dropFirst(label.count).hasPrefix(": ")
+    return canonicalType(isLabeled ? String(part.dropFirst(label.count + 2)) : part)
+  }
+}
+
+private func isAccessor(_ name: String) -> Bool {
+  [
+    ".getter", ".setter", ".modify", ".read", ".didset", ".willset", ".unsafeMutableAddressor",
+    ".unsafeAddressor", ".deinit", ".__deallocating_deinit", ".__isolated_deallocating_deinit",
+    ".__ivar_initializer", ".__ivar_destroyer",
+  ].contains(where: name.hasSuffix)
+}
+
+/// The type that an init such as `T.init(x:)` or `T.init<A>(_:)` makes.
+private func initializedType(_ name: String) -> String? {
+  guard let mark = name.range(of: ".init(") ?? name.range(of: ".init<") else { return nil }
+  return String(name[..<mark.lowerBound])
+}
+
+/// Functions that code outside the file can call.
+private func callableFunctions(_ module: SilModule) -> [SilFunction] {
+  module.order.compactMap { module.functions[$0] }.filter { function in
+    !function.isPrivate && !function.isLibrary && !function.isGlobalAccessor
+      && !isAccessor(function.name) && !function.name.contains(".__derived_")
+      && ![
+        "closure #", "implicit closure #", "default argument ", "variable initialization expression ",
+        "one-time initialization ", "protocol witness ", "property wrapper backing initializer ",
+        "key path ", "globalinit",
+      ].contains(where: function.name.hasPrefix)
+  }
+}
+
+private func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
+  var seen: Set<String> = []
+  var found: [SilFunction] = []
+  var pending = roots
+  while let symbol = pending.popLast() {
+    guard seen.insert(symbol).inserted, let function = module.functions[symbol] else { continue }
+    found.append(function)
+    for instruction in function.blocks.flatMap(\.instructions) where instruction.name == "function_ref" {
+      pending.append(String(instruction.text.prefix { $0 != " " }))
+    }
+  }
+  return found
+}
+
+private func globalSymbols(_ functions: [SilFunction]) -> Set<String> {
+  var found: Set<String> = []
+  for instruction in functions.flatMap(\.blocks).flatMap(\.instructions)
+  where instruction.name == "global_addr" {
+    found.insert(String(instruction.text.prefix { $0 != " " }))
+  }
+  return found
+}
+
+/// Swift checks access to a global variable when the program runs, but not to a constant.
+private func usesVariables(_ functions: [SilFunction]) -> Bool {
+  functions.flatMap(\.blocks).flatMap(\.instructions).contains {
+    $0.name == "begin_access" && $0.text.contains("[dynamic]")
+  }
+}
+
+/// The types whose fields or cases the functions use.
+private func openedTypes(_ functions: [SilFunction]) -> Set<String> {
+  var found: Set<String> = []
+  for instruction in functions.flatMap(\.blocks).flatMap(\.instructions) {
+    for part in instruction.text.split(separator: "#", omittingEmptySubsequences: false).dropFirst() {
+      let path = part.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
+      if let dot = path.lastIndex(of: ".") { found.insert(String(path[..<dot])) }
+    }
+  }
+  return found
+}
+
+private func replaceNames(_ text: String, _ names: [String: String]) -> String {
+  var output = ""
+  var word = ""
+  var isQuoted = false
+  var previous: Character = " "
+  for character in text {
+    if character.isLetter || character.isNumber || character == "_" {
+      word.append(character)
+    } else {
+      output += isQuoted ? word : names[word] ?? word
+      word = ""
+      if character == "\"", previous != "\\" { isQuoted.toggle() }
+      output.append(character)
+    }
+    previous = character
+  }
+  return output + (names[word] ?? word)
+}
+
+/// Gives the methods, closures and stored fields of a generic type the arguments in `type`.
+private func bindGenericType(_ type: String, in module: inout SilModule) {
+  guard let open = type.firstIndex(of: "<") else { return }
+  let base = String(type[..<open])
+  let arguments = silSplit(String(type[type.index(after: open)...].dropLast()))
+  var fieldNames: [String: String] = [:]
+  for symbol in module.order {
+    guard let function = module.functions[symbol],
+      function.name.hasPrefix(base + ".") || function.name.contains(" \(base).")
+    else { continue }
+    let clause = splitGenericClause(function.type)
+    guard clause.names.count == arguments.count, !clause.rest.hasPrefix("<") else { continue }
+    let names = Dictionary(uniqueKeysWithValues: zip(clause.names, arguments))
+    if function.name.hasPrefix(base + ".") { fieldNames = names }
+    let convention = function.type.contains("@convention(thin)") ? "@convention(thin) " : ""
+    let bound = SilFunction(
+      symbol: symbol, name: function.name, isPrivate: function.isPrivate,
+      isLibrary: function.isLibrary, isGlobalAccessor: function.isGlobalAccessor,
+      type: convention + replaceNames(clause.rest, names))
+    bound.lines = function.lines.map { Substring(replaceNames(String($0), names)) }
+    module.functions[symbol] = bound
+  }
+  for name in module.nominals.keys.sorted() where name == base || name.hasPrefix(base + ".") {
+    guard let nominal = module.nominals[name] else { continue }
+    let full = type + name.dropFirst(base.count)
+    module.nominals[full] = SilNominal(
+      kind: nominal.kind, name: full,
+      fields: nominal.fields.map { ($0.name, replaceNames($0.type, fieldNames)) },
+      cases: nominal.cases.map { ($0.name, $0.payload.map { replaceNames($0, fieldNames) }) })
+  }
+}
+
+/// Chooses the values to try for each type.
+private final class SilValues {
+  let module: SilModule
+  let translator: SilTranslator
+  /// Types that only earlier calls make, because an action returns them.
+  let returned: Set<String>
+  /// Types whose insides the checked code uses.
+  let opened: Set<String>
+  /// C structs, which Swift makes from their fields.
+  let imported: Set<String>
+  private(set) var definitions: [String] = []
+  private(set) var pools: [String: String] = [:]
+  private(set) var standIns: Set<String> = []
+  private(set) var wholeNumbers: Set<String> = []
+  /// Constants that the inits of sample values read.
+  private(set) var constants: Set<String> = []
+  private var samples: [String: SilDomain] = [:]
+  private var visiting: Set<String> = []
+  private var binders = 0
+  private let functions: [String: SilFunction]
+  private let starts: [String: [SilFunction]]
+  private let lowered: Set<String>
+
+  init(
+    _ module: SilModule, _ translator: SilTranslator, returned: Set<String>, opened: Set<String>,
+    imported: Set<String>
+  ) {
+    self.module = module
+    self.translator = translator
+    self.returned = returned
+    self.opened = opened
+    self.imported = imported
+    var functions: [String: SilFunction] = [:]
+    var starts: [String: [SilFunction]] = [:]
+    var lowered: Set<String> = []
+    for function in module.order.compactMap({ module.functions[$0] }) {
+      if let type = initializedType(function.name) { starts[type, default: []].append(function) }
+      functions[function.name] = functions[function.name] ?? function
+      for word in function.type.split(whereSeparator: {
+        !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
+      }) { lowered.insert(String(word)) }
+    }
+    self.functions = functions
+    self.starts = starts
+    self.lowered = lowered
+  }
+
+  func parameter(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
+    do { return try domain(type, isBeforeCalls: isBeforeCalls) } catch let error as SilError {
+      let reason = error.description == unknown(type).description ? "" : ": \(error.description)"
+      throw SilError(
+        description: "takes a \(type), and tla-swift doesn't know which values to try\(reason)")
+    }
+  }
+
+  /// `nil` or an empty collection, for an init whose other values can't be made.
+  func emptyParameter(_ type: String) -> SilDomain? {
+    let kinds = [
+      ("Optional<", "{SilNone}"), ("Array<", "{<<>>}"), ("Set<", "{{}}"), ("Dictionary<", "[{} -> {}]"),
+    ]
+    guard let kind = kinds.first(where: { canonicalType(type).hasPrefix($0.0) }) else { return nil }
+    return SilDomain(all: kind.1, few: kind.1, size: 1)
+  }
+
+  private func basic(_ all: String, few: String, size: Int) -> SilDomain {
+    SilDomain(all: all, few: few, size: size, isBuilt: false)
+  }
+
+  /// Before the first call there are no values from earlier calls.
+  private func domain(_ type: String, isBeforeCalls: Bool) throws -> SilDomain {
+    let type = canonicalType(type)
+    if ["Range<Int>", "ClosedRange<Int>"].contains(type) {
+      let ranges = "{[lowerBound |-> 0, upperBound |-> 0], [lowerBound |-> -1, upperBound |-> 2]}"
+      return basic(ranges, few: ranges, size: 2)
+    }
+    if let nominal = module.nominals[type] {
+      return try domain(nominal, type, isBeforeCalls: isBeforeCalls)
+    }
+    switch type {
+    case "Int", "Int8", "Int16", "Int32", "Int64": return basic("-3..3", few: "{-1, 2}", size: 7)
+    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return basic("0..3", few: "{0, 2}", size: 4)
+    case "Bool": return basic("BOOLEAN", few: "BOOLEAN", size: 2)
+    case "String": return basic("SilStrings", few: "SilFew(SilStrings)", size: 5)
+    case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", few: "{\"uuid 1\", \"uuid 2\"}", size: 2)
+    case _ where wholeNumberTypes.contains(type):
+      wholeNumbers.insert(type)
+      return basic("-1..2", few: "{-1, 2}", size: 4)
+    default: break
+    }
+    if type.hasPrefix("("), findOutsideBrackets(" -> ", in: type) == nil {
+      let parts = try tupleTypes(String(type.dropFirst().dropLast())).map {
+        try domain($0, isBeforeCalls: isBeforeCalls)
+      }
+      guard !parts.isEmpty else { throw unknown(type) }
+      return combine(parts) { "<<\($0.joined(separator: ", "))>>" }
+    }
+    if let open = type.firstIndex(of: "<"), type.hasSuffix(">") {
+      let arguments = silSplit(String(type[type.index(after: open)...].dropLast()))
+      let kind = "\(type[..<open]) \(arguments.count)"
+      guard ["Optional 1", "Array 1", "Set 1", "Dictionary 2"].contains(kind) else {
+        throw unknown(type)
+      }
+      let parts = try arguments.map { try domain($0, isBeforeCalls: isBeforeCalls) }
+      let few = parts[0].few
+      switch kind {
+      case "Optional 1":
+        return SilDomain(
+          all: "SilOptionals(\(parts[0].all))", few: "SilOptionals(SilPick(\(few), 2))",
+          size: parts[0].size + 1, isBuilt: parts[0].isBuilt)
+      case "Array 1": return SilDomain(all: "SilArrays(\(few))", few: "SilFewArrays(\(few))", size: 7)
+      case "Set 1": return SilDomain(all: "(SUBSET \(few))", few: "{{}, \(few)}", size: 4)
+      default:
+        return SilDomain(
+          all: "SilDicts(\(few), \(parts[1].few))", few: "SilFewDicts(\(few), \(parts[1].few))",
+          size: 9)
+      }
+    }
+    // The module's SIL doesn't declare a type of another module. Two different values stand for
+    // all of them while the checked code only passes them on. They are records, because a library
+    // function that expects a collection would accept a string.
+    guard lowered.contains(type), type != "Never", type.first?.isUppercase == true else {
+      throw unknown(type)
+    }
+    guard !opened.contains(type) else {
+      throw SilError(description: "\(type) is from another module and its contents are used")
+    }
+    standIns.insert(type)
+    let pair = "{[standIn |-> \"\(type) 1\"], [standIn |-> \"\(type) 2\"]}"
+    return basic(pair, few: pair, size: 2)
+  }
+
+  private func unknown(_ type: String) -> SilError {
+    SilError(description: "tla-swift can't make a \(type)")
+  }
+
+  private func domain(_ nominal: SilNominal, _ type: String, isBeforeCalls: Bool) throws -> SilDomain {
+    if returned.contains(type), !isBeforeCalls {
+      let pool = pools[type] ?? "made\(pools.count + 1)"
+      pools[type] = pool
+      return SilDomain(all: pool, few: "SilFew(\(pool))", size: 2, needs: [type])
+    }
+    let key = isBeforeCalls ? "before calls \(type)" : type
+    if let known = samples[key] { return known }
+    guard visiting.insert(type).inserted else {
+      throw SilError(description: "\(type) contains itself")
+    }
+    defer { visiting.remove(type) }
+    let made: SilDomain
+    switch nominal.kind {
+    case .enumeration: made = try makeEnumeration(nominal, isBeforeCalls)
+    case .structure: made = try makeStructure(nominal, type, isBeforeCalls)
+    case .object: throw SilError(description: "\(type) is a class")
+    }
+    let name = "SilSample\(samples.count + 1)"
+    definitions.append("\(name) == \(made.all)")
+    if made.size > 2 { definitions.append("\(name)Few == \(made.few)") }
+    let sample = SilDomain(
+      all: name, few: made.size > 2 ? "\(name)Few" : name, size: made.size, needs: made.needs,
+      isBuilt: made.isBuilt)
+    samples[key] = sample
+    return sample
+  }
+
+  private func makeEnumeration(_ nominal: SilNominal, _ isBeforeCalls: Bool) throws -> SilDomain {
+    let names = nominal.cases.filter { $0.payload == nil }.map { "[t |-> \"\($0.name)\"]" }
+    let plain = "{\(names.joined(separator: ", "))}"
+    var made = names.isEmpty ? [] : [basic(plain, few: "SilFew(\(plain))", size: names.count)]
+    for (name, payload) in nominal.cases {
+      guard let payload else { continue }
+      guard payload.filter({ $0 == "(" }).count == payload.filter({ $0 == ")" }).count else {
+        throw SilError(description: "the payload of \(nominal.name).\(name) is not translated yet")
+      }
+      let parts = try tupleTypes(payload).map { try domain($0, isBeforeCalls: isBeforeCalls) }
+      made.append(
+        combine(parts) { values in
+          let value = values.count == 1 ? values[0] : "<<\(values.joined(separator: ", "))>>"
+          return "[t |-> \"\(name)\", v |-> \(value)]"
+        })
+    }
+    guard let first = made.first, let last = made.last else {
+      throw SilError(description: "\(nominal.name) has no cases")
+    }
+    if made.count == 1 { return first }
+    // A value can be made as soon as one case can.
+    let isFree = made.contains { $0.needs.isEmpty }
+    return SilDomain(
+      all: "(\(made.map(\.all).joined(separator: " \\cup ")))",
+      few: "(SilPick(\(first.few), 1) \\cup SilPick(\(last.few), 2))",
+      size: made.reduce(0) { $0 + $1.size },
+      needs: isFree ? [] : made.reduce(into: []) { $0.formUnion($1.needs) })
+  }
+
+  private func makeStructure(
+    _ nominal: SilNominal, _ type: String, _ isBeforeCalls: Bool
+  ) throws -> SilDomain {
+    let own = imported.contains(type) ? [] : starts[type] ?? []
+    guard !own.isEmpty else { return try makeMemberwise(nominal, type, isBeforeCalls) }
+    var failure = SilError(description: "every init of \(type) is private, generic or can fail")
+    var hasFailure = false
+    for start in own where !start.isPrivate && !isGeneric(start) && returnedType(start) == type {
+      do {
+        return try makeByCalling(start, isBeforeCalls)
+      } catch let error as SilError {
+        if !hasFailure { failure = error }
+        hasFailure = true
+      }
+    }
+    throw failure
+  }
+
+  private func makeByCalling(_ start: SilFunction, _ isBeforeCalls: Bool) throws -> SilDomain {
+    let body = findReachable([start.symbol], in: module)
+    let types = SilTranslator.parameterTypes(start.type).map { removeAttributes($0).type }.dropLast()
+    let sets = try types.map { try domain($0, isBeforeCalls: isBeforeCalls) }
+    try checkAlone(start, body)
+    let made = try combine(sets) { try callAlone(start, $0 + ["0"]) }
+    let value = returnedValue(start, "silMade")
+    let isReady = made.needs.compactMap { pools[$0] }.sorted().map { "\($0) # {}" }
+    // Without a value the search would pass by never calling what takes one.
+    func finished(_ calls: String) -> String {
+      "SilMade({\(value) : silMade \\in {silCall \\in \(calls) : silCall.k = \"ret\"}}, "
+        + (isReady.isEmpty ? "TRUE" : isReady.joined(separator: " /\\ ")) + ", \"\(returnedType(start))\")"
+    }
+    return SilDomain(
+      all: finished(made.all), few: finished(made.few), size: made.size, needs: made.needs)
+  }
+
+  /// The compiler leaves out the memberwise init when nothing calls it.
+  private func makeMemberwise(
+    _ nominal: SilNominal, _ type: String, _ isBeforeCalls: Bool
+  ) throws -> SilDomain {
+    var sets: [SilDomain] = []
+    var fixed: [String: String] = [:]
+    for field in nominal.fields {
+      if let start = functions["variable initialization expression of \(type).\(field.name)"] {
+        try checkAlone(start, findReachable([start.symbol], in: module))
+        fixed[field.name] = returnedValue(start, try callAlone(start, []))
+        continue
+      }
+      let getter = functions["\(type).\(field.name).getter"]
+      if getter?.isPrivate == true {
+        throw SilError(description: "the memberwise init of \(type) is private")
+      }
+      sets.append(
+        try domain(getter.map(returnedType) ?? field.type, isBeforeCalls: isBeforeCalls))
+    }
+    return combine(sets) { values in
+      var rest = values[...]
+      let fields = nominal.fields.map { "\($0.name) |-> \(fixed[$0.name] ?? rest.removeFirst())" }
+      return fields.isEmpty ? "0" : "[\(fields.joined(separator: ", "))]"
+    }
+  }
+
+  private func checkAlone(_ start: SilFunction, _ body: [SilFunction]) throws {
+    if usesVariables(body) || translator.usesHeap(start.symbol) {
+      throw SilError(description: "\(start.name) uses global variables or classes")
+    }
+    if let type = openedTypes(body).intersection(standIns).min() {
+      throw SilError(description: "\(start.name) uses the contents of \(type), which is from another module")
+    }
+    let probe = SilTranslator(module)
+    _ = probe.operatorName(start.symbol)
+    try probe.translateReachable()
+    constants.formUnion(globalSymbols(body))
+  }
+
+  private func callAlone(_ function: SilFunction, _ arguments: [String]) throws -> String {
+    let values =
+      try resultAddresses(function, translator) + arguments
+      + (translator.usesGlobals(function.symbol) ? ["SilFirst.g"] : [])
+    let name = translator.operatorName(function.symbol)
+    return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
+  }
+
+  /// Values with one or two parts take every combination. Larger ones take two that differ in
+  /// every part, so the number of values doesn't grow with the number of parts.
+  private func combine(
+    _ parts: [SilDomain], _ build: ([String]) throws -> String
+  ) rethrows -> SilDomain {
+    binders += 1
+    let id = binders
+    let names = parts.indices.map { "q\(id)_\($0 + 1)" }
+    let value = try build(names)
+    let needs = parts.reduce(into: Set<String>()) { $0.formUnion($1.needs) }
+    if parts.isEmpty { return SilDomain(all: "{\(value)}", few: "{\(value)}", size: 1) }
+    func choose(_ set: (SilDomain) -> String) -> String {
+      "{\(value) : " + zip(names, parts).map { "\($0) \\in \(set($1))" }.joined(separator: ", ") + "}"
+    }
+    if parts.count == 1 {
+      return SilDomain(
+        all: choose(\.few), few: choose(\.few), size: min(parts[0].size, 2), needs: needs)
+    }
+    let few = "(UNION {\(choose { "SilPick(\($0.few), at\(id))" }) : at\(id) \\in 1..2})"
+    if parts.count > 2 { return SilDomain(all: few, few: few, size: 2, needs: needs) }
+    return SilDomain(
+      all: choose(\.few), few: few, size: parts.reduce(1) { $0 * min($1.size, 2) }, needs: needs)
+  }
+}
+
+/// A function that returns by address takes the place for its result first.
+private func resultAddresses(_ function: SilFunction, _ translator: SilTranslator) throws -> [String] {
+  let entry = function.blocks.first?.parameters ?? []
+  let count = entry.count - SilTranslator.parameterTypes(function.type).count
+  guard count >= 0 else {
+    throw SilError(description: "\(function.name) has parameters that are not translated yet")
+  }
+  return entry.prefix(count).map { translator.initialValue(String($0.type.dropFirst())) }
+}
+
+/// `\E` for the parameters. Sets shrink to two values, largest first, until the number of
+/// combinations is small enough to try.
+private func quantify(_ names: [String], _ domains: [SilDomain]) -> String {
+  guard !names.isEmpty else { return "" }
+  var sizes = domains.map(\.size)
+  var sets = domains.map(\.all)
+  func shrink(_ indices: [Int], to limit: Int) -> Bool {
+    while sizes.reduce(1, { min($0 * $1, limit + 1) }) > limit {
+      guard let index = indices.filter({ sizes[$0] > 2 }).max(by: { sizes[$0] < sizes[$1] }) else {
+        return false
+      }
+      sizes[index] = 2
+      sets[index] = domains[index].few
+    }
+    return true
+  }
+  _ = shrink(domains.indices.filter { domains[$0].isBuilt }, to: 100)
+  if shrink(Array(domains.indices), to: 2500) {
+    return "\\E " + zip(names, sets).map { "\($0) \\in \($1)" }.joined(separator: ", ") + " : "
+  }
+  return "\\E silAt \\in 1..2 : \\E "
+    + zip(names, domains).map { "\($0) \\in SilPick(\($1.few), silAt)" }.joined(separator: ", ") + " : "
+}
+
+private struct SilStart {
+  let field: String
+  let function: SilFunction
+}
+
+private func staticStart(_ global: SilGlobal) -> String { "@init \(global.symbol)" }
+
+/// Makes a function of each first value that the compiler computed itself.
+private func addStaticStarts(to module: inout SilModule) {
+  for global in module.globals where !global.initializer.isEmpty {
+    var block = SilBlock(label: "bb0", parameters: [])
+    block.instructions = global.initializer
+    block.instructions.append(
+      SilInstruction(results: [], name: "return", text: "%999999", isTupleResult: false))
+    let start = SilFunction(
+      symbol: staticStart(global), name: "initial \(global.name)", isPrivate: true, isLibrary: false,
+      isGlobalAccessor: false, type: "() -> \(global.type)")
+    start.blocks = [block]
+    module.functions[start.symbol] = start
+  }
+}
+
+/// The functions that give global variables their first values. Swift runs one when its variable
+/// is first used, so a variable comes after those that its value needs.
+private func findGlobalStarts(
+  _ wanted: Set<String>?, in module: SilModule, _ translator: SilTranslator
+) throws -> [SilStart] {
+  var starts: [SilStart] = []
+  var done: Set<String> = []
+  var visiting: Set<String> = []
+  let globals = module.globals.filter { !$0.name.hasPrefix("one-time initialization token") }
+  func visit(_ global: SilGlobal) throws {
+    guard !done.contains(global.symbol) else { return }
+    guard visiting.insert(global.symbol).inserted else {
+      throw SilError(description: "the first value of \(global.name) needs itself")
+    }
+    let field = translator.globalField(global.symbol)
+    guard !starts.contains(where: { $0.field == field }) else {
+      throw SilError(description: "two global variables are named \(field)")
+    }
+    let once = module.order.compactMap { module.functions[$0] }.first { function in
+      function.lines.contains { $0.hasPrefix("  alloc_global \(global.symbol) ") }
+    }
+    guard let start = module.functions[staticStart(global)] ?? once else {
+      throw SilError(description: "no initial value found for \(global.name)")
+    }
+    let used = globalSymbols(findReachable([start.symbol], in: module))
+    for other in globals where used.contains(other.symbol) && other.symbol != global.symbol {
+      try visit(other)
+    }
+    starts.append(SilStart(field: field, function: start))
+    done.insert(global.symbol)
+  }
+  for global in globals where wanted?.contains(global.symbol) ?? true { try visit(global) }
+  return starts
+}
+
 func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) throws -> SilModel {
   var module = parsed
-  let own = module.order.compactMap { module.functions[$0] }.filter { function in
-    !function.isPrivate && !function.isLibrary && !function.isGlobalAccessor
-      && ["closure", "getter", "setter", "modify", "read", "globalinit", "witness", "default argument",
-        "__derived", "deinit", "variable initialization", "ivar"].allSatisfy { !function.name.contains($0) }
+  addStaticStarts(to: &module)
+  var imported: Set<String> = []
+  for (name, fields) in [("CGPoint", ["x", "y"]), ("CGSize", ["width", "height"])]
+  where module.nominals[name] == nil {
+    imported.insert(name)
+    module.nominals[name] = SilNominal(
+      kind: .structure, name: name, fields: fields.map { ($0, "CGFloat") })
   }
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
+  let candidates = callableFunctions(module)
   let rules = try ruleNames.map { name -> SilFunction in
-    guard let rule = own.first(where: { shortName($0) == name && !$0.name.contains(".") }) else {
+    guard let rule = candidates.first(where: { shortName($0) == name && !$0.name.contains(".") }) else {
       throw SilError(description: "the rule \(name) must be a top-level function that is not private")
     }
     return rule
@@ -51,241 +686,299 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
   guard let firstRule = rules.first else {
     throw SilError(description: "no rule to check: put /// @always above a function that returns Bool")
   }
-
-  func plain(_ type: String) -> (type: String, isInout: Bool) {
-    var text = type
-    var isInout = false
-    while text.hasPrefix("@"), let space = text.firstIndex(of: " ") {
-      if text.hasPrefix("@inout") { isInout = true }
-      text = String(text[text.index(after: space)...])
-    }
-    return (text, isInout)
+  func parameters(_ function: SilFunction) -> [(type: String, isInout: Bool)] {
+    SilTranslator.parameterTypes(function.type).map(removeAttributes)
   }
-  let stateType = SilTranslator.parameterTypes(firstRule.type).first.map { plain($0).type }
-  for rule in rules
-  where SilTranslator.parameterTypes(rule.type).first.map({ plain($0).type }) != stateType {
+  let stateType = parameters(firstRule).first?.type
+  for rule in rules where parameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
   }
+  let stateName = stateType.map { String($0.prefix { $0 != "<" }) }
+  if let stateType { bindGenericType(stateType, in: &module) }
+  let own = callableFunctions(module)
 
-  var initializers: [(field: String, symbol: String, isStatic: Bool)] = []
-  if stateType == nil {
-    for global in module.globals where !global.name.contains("token") {
-      let field = SilTranslator.identifier(global.name)
-      if !global.initializer.isEmpty {
-        let symbol = "@init \(global.symbol)"
-        var block = SilBlock(label: "bb0", parameters: [])
-        block.instructions = global.initializer
-        block.instructions.append(
-          SilInstruction(results: [], name: "return", text: "%999999", isTupleResult: false))
-        let start = SilFunction(
-          symbol: symbol, name: "initial \(field)", isPrivate: true, isLibrary: false,
-          isGlobalAccessor: false, type: "() -> \(global.type)")
-        start.blocks = [block]
-        module.functions[symbol] = start
-        initializers.append((field, symbol, true))
-      } else if let once = module.functions.values.first(where: { function in
-        function.lines.contains { $0.hasPrefix("  alloc_global \(global.symbol) ") }
-      }) {
-        initializers.append((field, once.symbol, false))
-      } else {
-        throw SilError(description: "no initial value found for \(global.name)")
-      }
-    }
-  }
-
-  let translator = SilTranslator(module)
-  var actions: [SilAction] = []
-  for function in own where !ruleNames.contains(shortName(function)) {
-    let types = SilTranslator.parameterTypes(function.type).map(plain)
-    if let stateType {
-      guard function.name.hasPrefix(stateType + "."), let last = types.last, last.isInout,
-        last.type == stateType
+  var candidateActions: [SilAction] = []
+  var leftOut: [String] = []
+  for function in own where !rules.contains(where: { $0.symbol == function.symbol }) {
+    let types = parameters(function)
+    if let stateType, let stateName {
+      guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<"),
+        let last = types.last, last.isInout, last.type.prefix(while: { $0 != "<" }) == stateName
       else { continue }
-      actions.append(SilAction(function: function, parameters: types.dropLast().map(\.type)))
+      if isGeneric(function) || last.type != stateType {
+        leftOut.append("\(function.name) is generic")
+      } else {
+        candidateActions.append(SilAction(function: function, parameters: types.dropLast().map(\.type)))
+      }
     } else {
       guard function.type.contains("@convention(thin)"), !function.name.contains(".") else { continue }
       if types.contains(where: \.isInout) {
-        throw SilError(description: "\(function.name) takes an inout parameter; make it private or a rule can't call it")
+        throw SilError(
+          description: "\(function.name) takes an inout parameter; make it private or a rule can't call it")
       }
-      actions.append(SilAction(function: function, parameters: types.map(\.type)))
+      if isGeneric(function) {
+        leftOut.append("\(function.name) is generic")
+      } else {
+        candidateActions.append(SilAction(function: function, parameters: types.map(\.type)))
+      }
     }
   }
-  guard !actions.isEmpty else { throw SilError(description: "found no function that changes the state") }
+  let settable = module.order.compactMap { module.functions[$0] }.compactMap { function -> String? in
+    guard let stateName, !function.isPrivate, function.name.hasPrefix(stateName + "."),
+      function.name.hasSuffix(".setter")
+    else { return nil }
+    let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
+    return field.contains(".") ? nil : field
+  }
+  if candidateActions.isEmpty, leftOut.isEmpty {
+    if stateType == nil { throw SilError(description: "found no function that changes the state") }
+    if !settable.isEmpty {
+      throw SilError(
+        description:
+          "found no function that changes the state, and code outside can only set \(settable.joined(separator: ", "))")
+    }
+  }
 
-  func returnedType(_ function: SilFunction) -> String {
-    let text = function.type.components(separatedBy: " -> ").last ?? ""
-    return plain(text.hasPrefix("(") ? String(text.dropFirst()) : text).type
+  var starts: [SilFunction] = []
+  if let stateType, let stateName {
+    starts = own.filter { initializedType($0.name) == stateName && returnedType($0) == stateType }
+    guard !starts.isEmpty else { throw SilMissingInit(type: stateType) }
   }
-  var pools: [String: String] = [:]
-  var samples: [String: String] = [:]
-  var sampleDefinitions: [String] = []
-  var depth = 0
-  func domain(_ type: String, _ function: SilFunction) throws -> String {
-    switch type {
-    case "Int", "Int8", "Int16", "Int32", "Int64": return "-3..3"
-    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return "0..3"
-    case "Bool": return "BOOLEAN"
-    case "String": return "SilStrings"
-    case "UUID": return "{\"uuid 1\", \"uuid 2\"}"
-    default: break
-    }
-    if type.hasPrefix("Optional<") {
-      let inner = try domain(String(type.dropFirst(9).dropLast()), function)
-      return "({[t |-> \"none\"]} \\cup {[t |-> \"some\", v |-> silItem] : silItem \\in \(inner)})"
-    }
-    if let nominal = module.nominals[type] {
-      if nominal.kind == .enumeration, nominal.cases.allSatisfy({ $0.payload == nil }) {
-        return "{" + nominal.cases.map { "[t |-> \"\($0.name)\"]" }.joined(separator: ", ") + "}"
-      }
-      if actions.contains(where: { returnedType($0.function) == type }) {
-        let pool = pools[type] ?? "made\(pools.count + 1)"
-        pools[type] = pool
-        return pool
-      }
-      if let known = samples[type] { return known }
-      if nominal.kind == .structure, depth < 4 {
-        depth += 1
-        defer { depth -= 1 }
-        for start in own where start.name.hasPrefix(type + ".init(") && returnedType(start) == type {
-          let types = SilTranslator.parameterTypes(start.type).map { plain($0).type }.dropLast()
-          guard types.count <= 6, let sets = try? types.map({ try domain($0, function) }) else { continue }
-          let names = sets.indices.map { "q\($0 + 1)" }
-          let sample = "SilSample\(samples.count + 1)"
-          samples[type] = sample
-          let made = "\(translator.operatorName(start.symbol))(\((names + ["0"]).joined(separator: ", "))).r"
-          let few = zip(names, sets).map { "\($0) \\in SilFew(\($1))" }.joined(separator: ", ")
-          sampleDefinitions.append(
-            "\(sample) == SilFew(" + (few.isEmpty ? "{\(made)}" : "{\(made) : \(few)}") + ")")
-          return sample
+  let reachable = findReachable(
+    (candidateActions.map(\.function) + rules + starts).map(\.symbol), in: module)
+  if let stateType, let stateName, stateType != stateName {
+    for function in reachable {
+      for line in function.lines {
+        for part in line.components(separatedBy: "$").joined(separator: " ")
+          .components(separatedBy: " \(stateName)<").dropFirst()
+        where !part.hasPrefix(stateType.dropFirst(stateName.count + 1)) && !part.hasPrefix("τ_") {
+          throw SilError(description: "\(function.name) uses \(stateName) with other type arguments")
         }
       }
     }
-    throw SilError(
-      description:
-        "\(function.name) takes a \(type), and tla-swift doesn't know which values to try")
   }
+  let opened = openedTypes(reachable)
 
-  let stateVariable = stateType == nil ? "G" : "state"
-  var domains: [[String]] = []
-  for action in actions {
-    domains.append(try action.parameters.map { try domain($0, action.function) })
-  }
-  var usesHeap = false
-  for function in actions.map(\.function) + rules {
-    _ = translator.operatorName(function.symbol)
-    usesHeap = usesHeap || translator.usesHeap(function.symbol)
-  }
-  var starts: [SilFunction] = []
-  if let stateType {
-    starts = own.filter {
-      $0.name.hasPrefix(stateType + ".init(") && returnedType($0) == stateType
+  var actions = candidateActions
+  var unmade: Set<String> = []
+  var translator = SilTranslator(module)
+  var values = SilValues(module, translator, returned: [], opened: opened, imported: imported)
+  var domains: [[SilDomain]] = []
+  while true {
+    translator = SilTranslator(module)
+    let returned = Set(actions.map { returnedType($0.function) }).subtracting(unmade)
+    values = SilValues(
+      module, translator, returned: returned, opened: opened, imported: imported)
+    domains = []
+    var kept: [SilAction] = []
+    for action in actions {
+      do {
+        let sets = try action.parameters.map { type in
+          try values.parameter(type, isBeforeCalls: false)
+        }
+        kept.append(action)
+        domains.append(sets)
+      } catch let error as SilError {
+        leftOut.append("\(action.function.name) \(error.description)")
+      }
     }
-    guard !starts.isEmpty else { throw SilMissingInit(type: stateType) }
+    let didLeaveOut = kept.count < actions.count
+    actions = kept
+    if didLeaveOut { continue }
+    var made: Set<String> = []
+    var count = -1
+    while count != made.count {
+      count = made.count
+      for (action, sets) in zip(actions, domains) where sets.allSatisfy({ $0.needs.isSubset(of: made) }) {
+        made.insert(returnedType(action.function))
+      }
+    }
+    let empty = Set(values.pools.keys).subtracting(made)
+    if empty.isEmpty { break }
+    unmade.formUnion(empty)
   }
-  for start in starts { usesHeap = usesHeap || translator.usesHeap(start.symbol) }
-  for start in initializers { usesHeap = usesHeap || translator.usesHeap(start.symbol) }
+  if actions.isEmpty, !leftOut.isEmpty {
+    throw SilError(description: "no function that changes the state can be called: \(leftOut.joined(separator: "; "))")
+  }
 
-  let poolNames = pools.values.sorted()
-  let variables = [stateVariable] + (usesHeap ? ["H"] : []) + poolNames
-  func call(_ function: SilFunction, _ arguments: [String], _ state: String?) -> String {
-    var values = arguments
-    if let state { values.append(state) }
-    if translator.usesGlobals(function.symbol) { values.append("G") }
-    if translator.usesHeap(function.symbol) { values.append("H") }
+  var startDomains: [[SilDomain]] = []
+  var usedStarts: [SilFunction] = []
+  var uncoveredStarts: [String] = []
+  for start in starts {
+    if isGeneric(start) {
+      uncoveredStarts.append("\(start.name) is generic")
+      continue
+    }
+    var partial: [String] = []
+    do {
+      startDomains.append(
+        try parameters(start).dropLast().map { parameter in
+          do { return try values.parameter(parameter.type, isBeforeCalls: true) } catch let error as SilError {
+            guard let empty = values.emptyParameter(parameter.type) else { throw error }
+            partial.append("\(start.name) with a value that isn't empty: it \(error.description)")
+            return empty
+          }
+        })
+      usedStarts.append(start)
+      uncoveredStarts += partial
+    } catch let error as SilError {
+      uncoveredStarts.append("\(start.name) \(error.description)")
+    }
+  }
+  if !starts.isEmpty, usedStarts.isEmpty {
+    throw SilError(description: "no init of the state can be called: \(uncoveredStarts.joined(separator: "; "))")
+  }
+
+  let called = actions.map(\.function) + rules + usedStarts
+  let globals = try findGlobalStarts(
+    stateType == nil
+      ? nil : globalSymbols(findReachable(called.map(\.symbol), in: module)).union(values.constants),
+    in: module, translator)
+  let hasGlobals = stateType == nil || !globals.isEmpty
+  let hasHeap = (called + globals.map(\.function)).contains { translator.usesHeap($0.symbol) }
+  for function in called { _ = translator.operatorName(function.symbol) }
+  try translator.translateReachable()
+
+  let pools = values.pools.sorted { $0.value < $1.value }
+  let variables =
+    (stateType == nil ? [] : ["state"]) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
+    + pools.map(\.value)
+  func call(
+    _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
+  ) throws -> String {
+    var values = try resultAddresses(function, translator) + arguments
+    if translator.usesGlobals(function.symbol) { values.append(globals) }
+    if translator.usesHeap(function.symbol) { values.append(heap) }
     let name = translator.operatorName(function.symbol)
     return values.isEmpty ? name : "\(name)(\(values.joined(separator: ", ")))"
   }
 
   var body: [String] = []
-  var initial: [String] = []
-  if stateType != nil {
-    for start in starts {
-      let types = SilTranslator.parameterTypes(start.type).map { plain($0).type }.dropLast()
-      let names = types.indices.map { "p\($0 + 1)" }
-      let binders = try zip(names, types).map { "\($0) \\in \(try domain($1, start))" }
-      let prefix = binders.isEmpty ? "" : "\\E \(binders.joined(separator: ", ")) : "
-      let made = call(start, names + ["0"], nil)
-      let applied = translator.usesHeap(start.symbol)
-        ? made.replacingOccurrences(of: ", H)", with: ", <<>>)") : made
-      let heap = usesHeap ? " /\\ H = \(translator.usesHeap(start.symbol) ? "made.h" : "<<>>")" : ""
-      initial.append("(\(prefix)LET made == \(applied) IN made.k = \"ret\" /\\ state = made.r\(heap))")
+  var firstGlobals = "[" + globals.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
+  var firstHeap = "<<>>"
+  var firstValues = ""
+  for (index, start) in globals.enumerated() {
+    let isOnce = !start.function.symbol.hasPrefix("@init ")
+    let made = try call(
+      start.function, isOnce ? ["0"] : [], globals: firstGlobals, heap: firstHeap)
+    firstValues += "LET s\(index) == \(made) IN\n  "
+    if isOnce {
+      firstGlobals = "s\(index).g"
+      if translator.usesHeap(start.function.symbol) { firstHeap = "s\(index).h" }
+    } else {
+      firstValues +=
+        "LET g\(index) == [\(firstGlobals) EXCEPT !.\(start.field) = s\(index).r] IN\n  "
+      firstGlobals = "g\(index)"
     }
-    body.append(
-      "Init == (\(initial.joined(separator: " \\/ ")))"
-        + poolNames.map { " /\\ \($0) = {}" }.joined())
-  } else {
-    var globals = "[" + initializers.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
-    var heap = "<<>>"
-    var text = ""
-    for (index, start) in initializers.enumerated() {
-      let name = translator.operatorName(start.symbol)
-      var arguments: [String] = start.isStatic ? [] : ["0"]
-      if translator.usesGlobals(start.symbol) { arguments.append(globals) }
-      if translator.usesHeap(start.symbol) { arguments.append(heap) }
-      text += "LET s\(index) == \(arguments.isEmpty ? name : "\(name)(\(arguments.joined(separator: ", ")))") IN\n  "
-      if start.isStatic {
-        text += "LET g\(index) == [\(globals) EXCEPT !.\(start.field) = s\(index).r] IN\n  "
-        globals = "g\(index)"
-      } else {
-        globals = "s\(index).g"
-        if translator.usesHeap(start.symbol) { heap = "s\(index).h" }
-      }
-    }
-    body.append("Init ==\n  \(text)G = \(globals)" + (usesHeap ? " /\\ H = \(heap)" : ""))
   }
+  let first =
+    globals.isEmpty ? "" : "SilFirst ==\n  \(firstValues)[g |-> \(firstGlobals), h |-> \(firstHeap)]\n\n"
+  if !globals.isEmpty { (firstGlobals, firstHeap) = ("SilFirst.g", "SilFirst.h") }
+  var initial: [String] = []
+  var refused: [String] = []
+  for (start, sets) in zip(usedStarts, startDomains) {
+    let names = sets.indices.map { "p\($0 + 1)" }
+    let made = try call(start, names + ["0"], globals: firstGlobals, heap: firstHeap)
+    var updates = ["made.k = \"ret\"", "state = \(returnedValue(start, "made"))"]
+    if hasGlobals { updates.append("G = \(translator.usesGlobals(start.symbol) ? "made.g" : firstGlobals)") }
+    if hasHeap { updates.append("H = \(translator.usesHeap(start.symbol) ? "made.h" : firstHeap)") }
+    initial.append(
+      "(\(quantify(names, sets))LET made == \(made) IN \(updates.joined(separator: " /\\ ")))")
+    refused.append("~\(quantify(names, sets))\(made).k = \"ret\"")
+  }
+  let canAllFail = usedStarts.allSatisfy {
+    translator.guarded.contains($0.symbol) || $0.type.contains("@error")
+  }
+  if let stateType, canAllFail {
+    initial.append(
+      "(\(refused.map { "(\($0))" }.joined(separator: " /\\ ")) /\\ Assert(FALSE, \"tla-swift can't check this: no value it tries makes a \(stateType)\"))")
+  }
+  if stateType == nil {
+    initial.append("G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
+  }
+  body.append(
+    "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
+      + pools.map { " /\\ \($0.value) = {}" }.joined())
 
   var steps: [String] = []
-  for (action, parameterDomains) in zip(actions, domains) {
-    let names = parameterDomains.indices.map { "p\($0 + 1)" }
+  var usedNames = Set(rules.map(shortName))
+  for (action, sets) in zip(actions, domains) {
+    let names = sets.indices.map { "p\($0 + 1)" }
     let function = action.function
-    let entry = function.blocks[0].parameters
-    let name = "\(shortName(function))"
+    var name = shortName(function)
+    var copy = 1
+    while !usedNames.insert(name).inserted {
+      copy += 1
+      name = "\(shortName(function))_\(copy)"
+    }
     let head = names.isEmpty ? name : "\(name)(\(names.joined(separator: ", ")))"
     var updates = ["done.k \\in {\"ret\", \"throw\"}"]
-    if stateType != nil, let last = entry.last {
+    if stateType != nil, let last = function.blocks.first?.parameters.last {
       updates.append("state' = done.c\(last.id)")
-    } else {
-      updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G")
     }
-    if usesHeap { updates.append(translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H") }
-    for (type, pool) in pools.sorted(by: { $0.value < $1.value }) {
+    if hasGlobals { updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G") }
+    if hasHeap { updates.append(translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H") }
+    for (type, pool) in pools {
       updates.append(
         returnedType(function) == type
-          ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {done.r} ELSE \(pool)" : "\(pool)' = \(pool)")
+          ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {\(returnedValue(function, "done"))} ELSE \(pool)"
+          : "\(pool)' = \(pool)")
     }
     body.append(
-      "\(head) ==\n  LET done == \(call(function, names, stateType == nil ? nil : "state")) IN\n  /\\ "
+      "\(head) ==\n  LET done == \(try call(function, names + (stateType == nil ? [] : ["state"]))) IN\n  /\\ "
         + updates.joined(separator: "\n  /\\ "))
-    let binders = zip(names, parameterDomains).map { "\($0) \\in \($1)" }
-    steps.append((binders.isEmpty ? "" : "\\E \(binders.joined(separator: ", ")) : ") + head)
+    steps.append(quantify(names, sets) + head)
   }
+  if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }
   body.append("Next ==\n  \\/ " + steps.joined(separator: "\n  \\/ "))
   for rule in rules {
-    body.append(
-      "\(shortName(rule)) == \(call(rule, stateType == nil ? [] : ["state"], nil)).r")
+    body.append("\(shortName(rule)) == \(try call(rule, stateType == nil ? [] : ["state"])).r")
   }
   body.append("SilWithinCalls == TLCGet(\"level\") <= \(calls)")
 
   try translator.translateReachable()
-  let skipped = actions.map(\.function).filter { translator.guarded.contains($0.symbol) }.map(\.name)
   let strings = translator.literals.union(["\"\"", "\"a\""]).filter { $0.count <= 40 }.sorted()
   let text =
     "---- MODULE Program ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
-    + "SilStrings == {\(strings.joined(separator: ", "))}\n" + silRuntimeModule + "\n\n"
-    + translator.declarations.joined(separator: "\n") + "\n\n"
+    + silNone + "\nSilStrings == {\(strings.joined(separator: ", "))}\n" + silRuntimeModule + "\n" + silValueModule
+    + "\n\n" + translator.declarations.joined(separator: "\n") + "\n\n"
     + translator.definitions.joined(separator: "\n\n") + "\n\n"
-    + sampleDefinitions.joined(separator: "\n\n") + "\n\n" + body.joined(separator: "\n\n")
+    + first + values.definitions.joined(separator: "\n\n") + "\n\n" + body.joined(separator: "\n\n")
     + "\n\n====\n"
   let config =
     "INIT Init\nNEXT Next\nCONSTRAINT SilWithinCalls\nCHECK_DEADLOCK FALSE\n"
     + rules.map { "INVARIANT \(shortName($0))\n" }.joined()
-  return SilModel(
-    module: text, config: config,
-    notes: [
-      "state: \(stateType ?? initializers.map(\.field).joined(separator: ", "))",
-      "actions: \(actions.map { $0.function.name }.joined(separator: ", "))",
-      "rules: \(ruleNames.joined(separator: ", "))",
-    ] + (skipped.isEmpty ? [] : ["not called when a precondition forbids it: \(skipped.joined(separator: ", "))"]) + [
-      "search: every order of up to \(calls) calls",
-    ])
+
+  let fields = module.globals.map { translator.globalField($0.symbol) }
+    .filter { field in globals.contains { $0.field == field } }
+  var notes = ["state: \(stateType ?? fields.joined(separator: ", "))"]
+  if actions.isEmpty {
+    notes.append("actions: none, because nothing outside changes it after its init")
+  } else {
+    notes.append("actions: \(actions.map(\.function.name).joined(separator: ", "))")
+  }
+  notes.append("rules: \(ruleNames.joined(separator: ", "))")
+  let guarded = actions.map(\.function).filter { translator.guarded.contains($0.symbol) }.map(\.name)
+  if !guarded.isEmpty {
+    notes.append("not called when a precondition forbids it: \(guarded.joined(separator: ", "))")
+  }
+  if !values.standIns.isEmpty {
+    notes.append(
+      "two stand-in values for each type of another module: \(values.standIns.sorted().joined(separator: ", "))")
+  }
+  if !values.wholeNumbers.isEmpty {
+    notes.append("only whole numbers tried for: \(values.wholeNumbers.sorted().joined(separator: ", "))")
+  }
+  for start in uncoveredStarts { notes.append("NOT COVERED by this result: \(start)") }
+  for action in leftOut { notes.append("NOT COVERED by this result: \(action)") }
+  if !settable.isEmpty {
+    notes.append(
+      "NOT COVERED by this result: code outside that sets \(settable.joined(separator: ", ")) directly")
+  }
+  if stateType != nil, hasGlobals, usesVariables(findReachable(called.map(\.symbol), in: module)) {
+    notes.append(
+      "NOT COVERED by this result: other code that changes \(fields.joined(separator: ", "))")
+  }
+  notes.append("search: every order of up to \(calls) calls")
+  return SilModel(module: text, config: config, notes: notes)
 }
