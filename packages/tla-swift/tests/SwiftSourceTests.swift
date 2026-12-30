@@ -1794,7 +1794,7 @@ final class SwiftSourceTests: XCTestCase {
       arrayLoop, module: "ArrayLoop")
     XCTAssertEqual(arrayStatus, 0, arrayTranscript)
     XCTAssertTrue(arrayModule.contains("RECURSIVE SwiftLoop1"), arrayModule)
-    XCTAssertTrue(arrayModule.contains("Len(swiftLoopState_items)"), arrayModule)
+    XCTAssertTrue(arrayModule.contains("Len(swiftLoopSnap_0)"), arrayModule)
   }
 
   func testStrideReversedAndIndicesLoops() throws {
@@ -1809,7 +1809,7 @@ final class SwiftSourceTests: XCTestCase {
     let (_, strideStatus, strideTranscript, strideModule) = try check(
       strideSource, module: "StrideLoop")
     XCTAssertEqual(strideStatus, 0, strideTranscript)
-    XCTAssertTrue(strideModule.contains("swiftLoopIndex + 2"), strideModule)
+    XCTAssertTrue(strideModule.contains("swiftLoopIndex + swiftLoopSnap_1"), strideModule)
 
     let reversedSource = """
       var items: [Int] = [1, 2, 3]
@@ -1839,7 +1839,7 @@ final class SwiftSourceTests: XCTestCase {
     let (_, indicesStatus, indicesTranscript, indicesModule) = try check(
       indicesSource, module: "IndicesLoop")
     XCTAssertEqual(indicesStatus, 0, indicesTranscript)
-    XCTAssertTrue(indicesModule.contains("Len(swiftLoopState_items)"), indicesModule)
+    XCTAssertTrue(indicesModule.contains("swiftLoopIndex >= swiftLoopSnap_0"), indicesModule)
 
     let whereSource = """
       var items: [Int] = [1, 2, 3, 4]

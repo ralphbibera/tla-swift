@@ -931,4 +931,84 @@ final class SwiftSoundnessTests: XCTestCase {
       """
     XCTAssertEqual(try checkSwift(shr, name: "U8shr").status, .invariantViolation)
   }
+
+  func testForInLoopSnapshotsCollectionAndStrideBounds() throws {
+    let cases: [(String, String)] = [
+      (
+        "ForLive",
+        """
+        var xs: [Int] = [1, 2]
+        var n: Int = 0
+        func step() { if n == 0 { for x in xs { if xs.count < 3 { xs.append(x) }; n += 1 } } }
+        /// @always
+        func ok() -> Bool { return n != 2 }
+        """
+      ),
+      (
+        "ForMut",
+        """
+        var xs: [Int] = [1, 2]
+        var n: Int = 0
+        func step() { if n == 0 { for x in xs { xs.append(x); n += 1 } } }
+        /// @always
+        func ok() -> Bool { return !(n == 2 && xs.count == 4) }
+        """
+      ),
+      (
+        "ForReversedMut",
+        """
+        var xs: [Int] = [1, 2]
+        var n: Int = 0
+        func step() { if n == 0 { for x in xs.reversed() { xs.append(x); n += x } } }
+        /// @always
+        func ok() -> Bool { return !(n == 3 && xs.count == 4) }
+        """
+      ),
+      (
+        "ForIndicesMut",
+        """
+        var xs: [Int] = [10, 20]
+        var n: Int = 0
+        func step() { if n == 0 { for i in xs.indices { xs.append(i); n += 1 } } }
+        /// @always
+        func ok() -> Bool { return !(n == 2 && xs.count == 4) }
+        """
+      ),
+      (
+        "ForEnumeratedMut",
+        """
+        var xs: [Int] = [1, 2]
+        var n: Int = 0
+        func step() { if n == 0 { for (i, x) in xs.enumerated() { xs.append(x); n += i + x } } }
+        /// @always
+        func ok() -> Bool { return !(n == 4 && xs.count == 4) }
+        """
+      ),
+      (
+        "ForZipMut",
+        """
+        var xs: [Int] = [1, 2]
+        var ys: [Int] = [10, 20, 30]
+        var n: Int = 0
+        func step() { if n == 0 { for (a, b) in zip(xs, ys) { xs.append(b); n += a + b } } }
+        /// @always
+        func ok() -> Bool { return !(n == 33 && xs.count == 4) }
+        """
+      ),
+      (
+        "ForStrideMut",
+        """
+        var n: Int = 2
+        var total: Int = 0
+        func step() { if total == 0 { for i in stride(from: 0, to: n, by: 1) { n += 1; total += i + 1 } } }
+        /// @always
+        func ok() -> Bool { return !(total == 3 && n == 4) }
+        """
+      ),
+    ]
+    for (name, source) in cases {
+      let result = try checkSwift(source, name: name)
+      XCTAssertEqual(result.status, .invariantViolation, name)
+    }
+  }
 }

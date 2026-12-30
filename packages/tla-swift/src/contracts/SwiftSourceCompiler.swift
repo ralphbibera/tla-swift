@@ -2734,6 +2734,12 @@ public enum SwiftSourceCompiler {
     var whileTurnLimit: SwiftLoopTurnLimit? = nil
     var postConditionState: [String: SwiftSourceExpr]? = nil
     var postConditionLocals: [String: SwiftSourceExpr]? = nil
+    var snapshots: [(parameter: String, initial: ContractExpression)] = []
+    func addSnapshot(_ expression: SwiftSourceExpr) -> SwiftSourceExpr {
+      let parameter = "swiftLoopSnap_\(snapshots.count)"
+      snapshots.append((parameter: parameter, initial: expression.contract()))
+      return .variable(parameter)
+    }
     switch source {
     case .range(let lower, let upper, let inclusive):
       initialIndex = try resolve(
@@ -2747,70 +2753,70 @@ public enum SwiftSourceCompiler {
       bodyEnvironment.localTypes[variable] = .int
     case .stride(let from, let to, let through, let by):
       initialIndex = try resolve(
-        from, in: &initialEnvironment, line: line, column: column, expected: .int)
+        from, in: &environment, line: line, column: column, expected: .int)
       let resolvedTo = try resolve(
-        to, in: &bodyEnvironment, line: line, column: column, expected: .int)
+        to, in: &environment, line: line, column: column, expected: .int)
       let resolvedBy = try resolve(
-        by, in: &bodyEnvironment, line: line, column: column, expected: .int)
+        by, in: &environment, line: line, column: column, expected: .int)
+      let toSnap = addSnapshot(resolvedTo)
+      let bySnap = addSnapshot(resolvedBy)
       let positive: SwiftSourceExpr =
         through
-        ? .binary(">", .variable(indexParameter), resolvedTo)
-        : .binary(">=", .variable(indexParameter), resolvedTo)
+        ? .binary(">", .variable(indexParameter), toSnap)
+        : .binary(">=", .variable(indexParameter), toSnap)
       let negative: SwiftSourceExpr =
         through
-        ? .binary("<", .variable(indexParameter), resolvedTo)
-        : .binary("<=", .variable(indexParameter), resolvedTo)
+        ? .binary("<", .variable(indexParameter), toSnap)
+        : .binary("<=", .variable(indexParameter), toSnap)
       termination = .choose(
-        .binary(">", resolvedBy, .integer(0)), positive, negative)
-      nextIndex = .binary("+", .variable(indexParameter), resolvedBy)
+        .binary(">", bySnap, .integer(0)), positive, negative)
+      nextIndex = .binary("+", .variable(indexParameter), bySnap)
       bodyEnvironment.locals[variable] = .variable(indexParameter)
       bodyEnvironment.localTypes[variable] = .int
     case .set(let collection, let elementType):
       let resolvedCollection = try resolve(
-        collection, in: &bodyEnvironment, line: line, column: column,
+        collection, in: &environment, line: line, column: column,
         expected: .set(elementType))
       let sequence = SwiftSourceExpr.collectionClosure(
         operation: .map, base: resolvedCollection, initial: nil, kind: .set,
         parameters: ["swiftSetElement"], body: .variable("swiftSetElement"))
+      let sequenceSnap = addSnapshot(sequence)
       initialIndex = .integer(1)
       termination = .binary(
-        ">", .variable(indexParameter), .collectionCount(sequence, .array))
+        ">", .variable(indexParameter), .collectionCount(sequenceSnap, .array))
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       bodyEnvironment.locals[variable] = .subscriptAccess(
-        sequence, .variable(indexParameter))
+        sequenceSnap, .variable(indexParameter))
       bodyEnvironment.localTypes[variable] = elementType
     case .array(let collection, let elementType),
       .arrayReverse(
         let collection, let elementType):
       let resolvedCollection = try resolve(
-        collection, in: &bodyEnvironment, line: line, column: column,
+        collection, in: &environment, line: line, column: column,
         expected: .array(elementType))
+      let collectionSnap = addSnapshot(resolvedCollection)
       let reverse: Bool
       if case .arrayReverse = source { reverse = true } else { reverse = false }
       if reverse {
-        let outerCollection = try resolve(
-          collection, in: &initialEnvironment, line: line, column: column,
-          expected: .array(elementType))
-        initialIndex = .collectionCount(outerCollection, .array)
+        initialIndex = .collectionCount(resolvedCollection, .array)
         termination = .binary("<", .variable(indexParameter), .integer(1))
         nextIndex = .binary("-", .variable(indexParameter), .integer(1))
       } else {
         initialIndex = .integer(1)
         termination = .binary(
           ">", .variable(indexParameter),
-          .collectionCount(resolvedCollection, .array))
+          .collectionCount(collectionSnap, .array))
         nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       }
       bodyEnvironment.locals[variable] = .subscriptAccess(
-        resolvedCollection, .variable(indexParameter))
+        collectionSnap, .variable(indexParameter))
       bodyEnvironment.localTypes[variable] = elementType
     case .arrayIndices(let collection):
       let resolvedCollection = try resolve(
-        collection, in: &bodyEnvironment, line: line, column: column)
+        collection, in: &environment, line: line, column: column)
+      let countSnap = addSnapshot(.collectionCount(resolvedCollection, .array))
       initialIndex = .integer(0)
-      termination = .binary(
-        ">=", .variable(indexParameter),
-        .collectionCount(resolvedCollection, .array))
+      termination = .binary(">=", .variable(indexParameter), countSnap)
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       bodyEnvironment.locals[variable] = .variable(indexParameter)
       bodyEnvironment.localTypes[variable] = .int
@@ -2832,53 +2838,56 @@ public enum SwiftSourceCompiler {
         line: line)
     case .enumerated(let collection, let elementType):
       let resolvedCollection = try resolve(
-        collection, in: &bodyEnvironment, line: line, column: column,
+        collection, in: &environment, line: line, column: column,
         expected: .array(elementType))
+      let collectionSnap = addSnapshot(resolvedCollection)
       initialIndex = .integer(1)
       termination = .binary(
         ">", .variable(indexParameter),
-        .collectionCount(resolvedCollection, .array))
+        .collectionCount(collectionSnap, .array))
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       bodyEnvironment.locals[variable] = .tuple([
         .binary("-", .variable(indexParameter), .integer(1)),
-        .subscriptAccess(resolvedCollection, .variable(indexParameter)),
+        .subscriptAccess(collectionSnap, .variable(indexParameter)),
       ])
       bodyEnvironment.localTypes[variable] = .tuple([.int, elementType])
     case .zip(let collections, let elementTypes):
-      var resolved: [SwiftSourceExpr] = []
+      var snapshotExprs: [SwiftSourceExpr] = []
       for (collection, elementType) in zip(collections, elementTypes) {
-        resolved.append(
-          try resolve(
-            collection, in: &bodyEnvironment, line: line, column: column,
-            expected: .array(elementType)))
+        let resolvedCollection = try resolve(
+          collection, in: &environment, line: line, column: column,
+          expected: .array(elementType))
+        snapshotExprs.append(addSnapshot(resolvedCollection))
       }
       initialIndex = .integer(1)
-      var minimum = SwiftSourceExpr.collectionCount(resolved[0], .array)
-      for other in resolved.dropFirst() {
+      var minimum = SwiftSourceExpr.collectionCount(snapshotExprs[0], .array)
+      for other in snapshotExprs.dropFirst() {
         let count = SwiftSourceExpr.collectionCount(other, .array)
         minimum = .choose(.binary("<=", count, minimum), count, minimum)
       }
       termination = .binary(">", .variable(indexParameter), minimum)
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
       bodyEnvironment.locals[variable] = .tuple(
-        resolved.map { .subscriptAccess($0, .variable(indexParameter)) })
+        snapshotExprs.map { .subscriptAccess($0, .variable(indexParameter)) })
       bodyEnvironment.localTypes[variable] = .tuple(elementTypes)
     case .dictionary(let collection, let keyType, let valueType):
       let resolvedCollection = try resolve(
-        collection, in: &bodyEnvironment, line: line, column: column,
+        collection, in: &environment, line: line, column: column,
         expected: .dictionary(keyType, valueType))
+      let dictSnap = addSnapshot(resolvedCollection)
       let keys = SwiftSourceExpr.dictionaryKeys(resolvedCollection)
       let sequence = SwiftSourceExpr.collectionClosure(
         operation: .map, base: keys, initial: nil, kind: .set,
         parameters: ["swiftDictKey"], body: .variable("swiftDictKey"))
+      let keysSnap = addSnapshot(sequence)
       initialIndex = .integer(1)
       termination = .binary(
-        ">", .variable(indexParameter), .collectionCount(sequence, .array))
+        ">", .variable(indexParameter), .collectionCount(keysSnap, .array))
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
-      let key = SwiftSourceExpr.subscriptAccess(sequence, .variable(indexParameter))
+      let key = SwiftSourceExpr.subscriptAccess(keysSnap, .variable(indexParameter))
       bodyEnvironment.locals[variable] = .tuple([
         key,
-        .subscriptAccess(resolvedCollection, key),
+        .subscriptAccess(dictSnap, key),
       ])
       bodyEnvironment.localTypes[variable] = .tuple([keyType, valueType])
     }
@@ -3017,10 +3026,12 @@ public enum SwiftSourceCompiler {
       nextIndex: nextIndex.contract(),
       carried: effectiveCarried, exitName: environment.controlFlowExit,
       turnLimit: whileTurnLimit,
-      terminationValues: terminationValues.isEmpty ? nil : terminationValues)
+      terminationValues: terminationValues.isEmpty ? nil : terminationValues,
+      snapshotParameters: snapshots.map(\.parameter))
     environment.loopBuilder.add(definition.rendered())
     var initialArgumentList =
       [initialIndex.contract().tlaText]
+      + snapshots.map(\.initial.tlaText)
       + selectedStateNames.map { environment.state[$0]!.contract().tlaText }
       + selectedLocalNames.map { environment.locals[$0]!.contract().tlaText }
     if syntheticDummy { initialArgumentList.append("0") }

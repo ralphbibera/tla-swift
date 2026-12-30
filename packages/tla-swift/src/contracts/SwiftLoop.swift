@@ -36,9 +36,10 @@ struct SwiftLoopDefinition {
   let exitName: String?
   let turnLimit: SwiftLoopTurnLimit?
   var terminationValues: [String: ContractExpression]? = nil
+  var snapshotParameters: [String] = []
 
   func rendered() -> String {
-    let parameters = [indexParameter] + carried.map(\.parameter)
+    let parameters = [indexParameter] + snapshotParameters + carried.map(\.parameter)
     let holes = parameters.map { _ in "_" }.joined(separator: ", ")
     let signature = parameters.joined(separator: ", ")
     let record = "[" + carried.map { "\($0.name) |-> \($0.parameter)" }.joined(separator: ", ") + "]"
@@ -56,7 +57,7 @@ struct SwiftLoopDefinition {
       carried.first(where: { $0.name == name })?.parameter
     }
     let nextArguments =
-      ([nextIndex.tlaText] + carried.map { variable in
+      ([nextIndex.tlaText] + snapshotParameters + carried.map { variable in
         if let exitParameter, variable.parameter == exitParameter {
           let next = variable.next.tlaText
           return "IF (\(next)) = 1 THEN 0 ELSE (\(next))"
@@ -113,9 +114,9 @@ struct SwiftLoopDefinition {
         return "[" + fields.joined(separator: ", ") + "]"
       }
       let chunkState = carried.map { stepName(chunk, $0) }
-      let recursiveCall =
-        "(\(name)((\(indexParameter) + \(chunk)), "
-        + chunkState.joined(separator: ", ") + "))"
+      let recursiveCallArgs =
+        ["(\(indexParameter) + \(chunk))"] + snapshotParameters + chunkState
+      let recursiveCall = "(\(name)(\(recursiveCallArgs.joined(separator: ", "))))"
       var tail = recursiveCall
       for step in stride(from: chunk - 1, through: 0, by: -1) {
         let table = mapping(step)
