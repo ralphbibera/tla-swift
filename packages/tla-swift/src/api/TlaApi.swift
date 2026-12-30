@@ -41,6 +41,8 @@ public enum TLA {
 
     let isSwift: Bool
     let externalModules: [String: String]
+    let classLimitNames: [String]
+    let swiftSource: String?
 
     init(
       name: String,
@@ -48,7 +50,9 @@ public enum TLA {
       config: String,
       fileName: String,
       isSwift: Bool,
-      externalModules: [String: String] = [:]
+      externalModules: [String: String] = [:],
+      classLimitNames: [String] = [],
+      swiftSource: String? = nil
     ) {
       self.name = name
       self.source = source
@@ -56,6 +60,8 @@ public enum TLA {
       self.fileName = fileName
       self.isSwift = isSwift
       self.externalModules = externalModules
+      self.classLimitNames = classLimitNames
+      self.swiftSource = swiftSource
     }
   }
 
@@ -212,7 +218,8 @@ public enum TLA {
   ) throws -> CompiledSpec {
     let url = URL(fileURLWithPath: fileName)
     let ext = url.pathExtension.lowercased()
-    let moduleName = url.deletingPathExtension().lastPathComponent
+    let stem = url.deletingPathExtension().lastPathComponent
+    let moduleName = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     if ext == "swift" {
       do {
         let contract = try SwiftSourceCompiler.compile(
@@ -227,7 +234,9 @@ public enum TLA {
           config: config ?? translated.config,
           fileName: fileName,
           isSwift: true,
-          externalModules: contract.externalModules
+          externalModules: contract.externalModules,
+          classLimitNames: contract.classLimitNames,
+          swiftSource: source
         )
       } catch let error as SwiftSourceError {
         throw ApiError.syntax(error.message, line: error.line, column: error.column)
@@ -321,16 +330,18 @@ public enum TLA {
     }
     let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
     do {
-      apiCheckLock.lock()
       let converted: CheckResult
+      apiCheckLock.lock()
       do {
-        let result = try checkSequentially(engineOptions, clock.now(), clock)
+        defer {
+          _ = resetStringOrder()
+          apiCheckLock.unlock()
+        }
+        let result = try engineCheck(
+          engineOptions, clock: clock, isSwift: spec.isSwift,
+          classLimitNames: spec.classLimitNames)
         converted = convertResult(result)
-      } catch {
-        apiCheckLock.unlock()
-        throw error
       }
-      apiCheckLock.unlock()
       if let onProgress, options.isContinued != true, let violation = converted.violation {
         onProgress(
           CheckProgress(
@@ -387,7 +398,17 @@ public enum TLA {
   public static func prove(
     _ spec: CompiledSpec, options: ProveOptions = ProveOptions()
   ) async throws -> ProveResult {
-    var engineOptions = engineMakeProveOptions(spec, options)
+    let sourceOverride: String?
+    if let swiftSource = spec.swiftSource {
+      do {
+        sourceOverride = try SwiftProofModule.module(source: swiftSource, moduleName: spec.name)
+      } catch let error as SwiftSourceError {
+        throw ApiError.syntax(error.message, line: error.line, column: error.column)
+      }
+    } else {
+      sourceOverride = nil
+    }
+    var engineOptions = engineMakeProveOptions(spec, options, sourceOverride: sourceOverride)
     if let onObligation = options.onObligation {
       engineOptions.onObligation = { obligation in
         onObligation(convertObligation(obligation))
@@ -424,6 +445,16 @@ private func engineFormatValue(_ value: Value) -> String {
   }
 }
 
+private func engineCheck(
+  _ options: CheckOptions, clock: Clock, isSwift: Bool, classLimitNames: [String]
+) throws -> CheckResult {
+  var checkOptions = options
+  if isSwift { checkOptions.isSwiftModel = true }
+  var result = try checkSequentially(checkOptions, clock.now(), clock)
+  Contract.applyClassLimit(&result, classLimitNames: classLimitNames)
+  return result
+}
+
 private func engineProve(_ options: ProveOptions) async throws -> ProveResult {
   try await prove(options)
 }
@@ -454,9 +485,9 @@ private func engineMakeCheckOptions(
 }
 
 private func engineMakeProveOptions(
-  _ spec: TLA.CompiledSpec, _ options: TLA.ProveOptions
+  _ spec: TLA.CompiledSpec, _ options: TLA.ProveOptions, sourceOverride: String? = nil
 ) -> ProveOptions {
-  var engineOptions = ProveOptions(source: spec.source)
+  var engineOptions = ProveOptions(source: sourceOverride ?? spec.source)
   let externalModules = spec.externalModules
   engineOptions.loadModule = { externalModules[$0] }
   engineOptions.workers = options.workers

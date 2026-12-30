@@ -1188,6 +1188,22 @@ public struct Contract {
     return (sections.joined(separator: "\n\n") + "\n", config.joined(separator: "\n") + "\n")
   }
 
+  static func applyClassLimit(_ result: inout CheckResult, classLimitNames: [String]) {
+    guard !classLimitNames.isEmpty && result.distinctStates >= 1000 else { return }
+    let message =
+      "tla-ts can't check every state of \(classLimitNames.joined(separator: " or ")): the check stopped once it had more than 1,000 states, and there may be more\n"
+      + "tla-ts leaves the class out and checks the other exports: exit 75"
+    result.status = .error
+    result.failure = EvaluationFailure(
+      code: MessageCode.general,
+      message: message,
+      toolMessage: message,
+      trace: [],
+      initialState: nil,
+      exitCode: 75,
+      callStack: nil)
+  }
+
   /// Checks the generated model in memory and returns the model-check result.
   func check(
     options: CheckOptions? = nil,
@@ -1205,20 +1221,7 @@ public struct Contract {
       checkOptions.loadModule = { $0 == moduleName ? output.module : modules[$0] }
     }
     var result = try checkSequentially(checkOptions, clock.now(), clock)
-    if !classLimitNames.isEmpty && result.distinctStates >= 1000 {
-      let message =
-        "tla-ts can't check every state of \(classLimitNames.joined(separator: " or ")): the check stopped once it had more than 1,000 states, and there may be more\n"
-        + "tla-ts leaves the class out and checks the other exports: exit 75"
-      result.status = .error
-      result.failure = EvaluationFailure(
-        code: MessageCode.general,
-        message: message,
-        toolMessage: message,
-        trace: [],
-        initialState: nil,
-        exitCode: 75,
-        callStack: nil)
-    }
+    Self.applyClassLimit(&result, classLimitNames: classLimitNames)
     return result
   }
 }

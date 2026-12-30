@@ -594,10 +594,32 @@ private func runSwiftContract(
   let version = printer.version
   let liveness =
     version == .v174 && args.livenessCheck == .off ? LivenessCheck.default : args.livenessCheck
-  var options = CheckOptions(source: .text(output.module), config: .text(output.config))
   let moduleName = contract.name
   let modules = contract.externalModules
-  options.loadModule = { $0 == moduleName ? output.module : modules[$0] }
+  let runtimeInvariants:
+    [(name: String, module: String?, source: String?, failure: TlaEvaluationError?)]
+  if args.invariants.isEmpty {
+    runtimeInvariants = []
+  } else {
+    runtimeInvariants = try getRuntimeInvariants(
+      output.module,
+      moduleName,
+      nil,
+      args.invariants,
+      { name in name == moduleName ? output.module : modules[name] },
+      version
+    )
+  }
+  var options = CheckOptions(source: .text(output.module), config: .text(output.config))
+  options.loadModule = { name in
+    if let found = runtimeInvariants.first(where: { $0.module == name })?.source {
+      return found
+    }
+    return name == moduleName ? output.module : modules[name]
+  }
+  options.settings.runtimeInvariants = runtimeInvariants.map {
+    RuntimeInvariant(name: $0.name, module: $0.module, failure: $0.failure)
+  }
   options.onPrint = printer.printOutput
   options.files.readFile = readJavaFile
   options.files.writeFile = writeJavaFile
@@ -626,15 +648,54 @@ private func runSwiftContract(
     }
     try printCheckProgress(printer, progress, timing, directory)
   }
+  func printFinished() throws {
+    let runtime = tlcOutputNowMs() - timing.startTime
+    try printer.print(
+      MessageCode.finished,
+      .none,
+      "Finished in \(printer.isTool ? "\(runtime)ms" : formatTlcDuration(runtime)) at (\(formatTlcDate(Date())))"
+    )
+  }
+  if args.mode != .modelCheck {
+    let status = try simulate(
+      SimulationOptions(
+        check: options,
+        traceDepth: args.traceDepth,
+        traceCount: args.traceCount.map(BigInteger.init),
+        aril: BigInteger(args.aril),
+        isGenerating: args.mode == .generate,
+        scheduler: args.scheduler,
+        isDiffTrace: args.isDiffTrace,
+        actionStatistics: args.actionStatistics,
+        behaviorFile: args.behaviorFile,
+        onSimulation: { event in
+          if case .traceSpec = event { return }
+          try printSimulation(printer, event, timing.startTime)
+        }
+      )
+    )
+    try printFinished()
+    return status
+  }
+  if let dfidDepth = args.dfidDepth {
+    let status = try checkDepthFirst(
+      DepthFirstOptions(
+        check: options,
+        maxDepth: dfidDepth,
+        isDiffTrace: args.isDiffTrace,
+        onOutput: { event in
+          if case .traceSpec = event { return }
+          try printDepthFirst(printer, event, timing.startTime)
+        }
+      )
+    )
+    try printFinished()
+    return status
+  }
   let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
   let result = try contract.check(options: options, clock: clock)
   try printResult(result, printer, timing, endlessCounter)
-  let runtime = tlcOutputNowMs() - timing.startTime
-  try printer.print(
-    MessageCode.finished,
-    .none,
-    "Finished in \(printer.isTool ? "\(runtime)ms" : formatTlcDuration(runtime)) at (\(formatTlcDate(Date())))"
-  )
+  try printFinished()
   return result.failure?.exitCode ?? tlcExitCodes[result.status] ?? ExitStatus.error
 }
 
