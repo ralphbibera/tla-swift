@@ -408,6 +408,8 @@ public enum SwiftProofModule {
     case .bool: return "BOOLEAN"
     case .string: return "STRING"
     case .named(let name):
+      if ["Int", "Int8", "Int16", "Int32", "Int64"].contains(name) { return "Int" }
+      if ["UInt", "UInt8", "UInt16", "UInt32", "UInt64"].contains(name) { return "UInt" }
       if let declaration = program.enums.first(where: { $0.name == name }) {
         if declaration.associated.values.contains(where: { !$0.isEmpty }) {
           var caseTypes: [String] = []

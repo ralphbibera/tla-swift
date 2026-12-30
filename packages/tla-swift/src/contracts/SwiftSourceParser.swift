@@ -20,7 +20,13 @@ indirect enum SwiftSourceType: Equatable {
   case function([SwiftSourceType], SwiftSourceType)
 
   var isInteger: Bool {
-    self == .int || self == .uint
+    switch self {
+    case .int, .uint: return true
+    case .named(let name):
+      return ["Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64"]
+        .contains(name)
+    default: return false
+    }
   }
 
   var name: String {
@@ -773,8 +779,7 @@ struct SwiftSourceParser {
       name += ".\(part)"
     }
     switch name {
-    case "Int", "Int8", "Int16", "Int32", "Int64": return .int
-    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return .uint
+    case "Int": return .int
     case "Bool": return .bool
     case "String": return .string
     case "Set", "Optional", "Array", "Dictionary":
@@ -2532,10 +2537,10 @@ struct SwiftSourceParser {
       } else if name == "nil" {
         advance()
         expression = .nilLiteral
-      } else if name == "Set", case .symbol("(") = peek(1).kind {
+      } else if (name == "Set" || name == "Array"), case .symbol("(") = peek(1).kind {
         advance()
         let arguments = try parseCallArguments()
-        expression = .call("Set", arguments)
+        expression = .call(name, arguments)
       } else {
         if (Self.keywords.contains(name) && name != "self")
           || [

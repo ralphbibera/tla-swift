@@ -149,11 +149,7 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
 
   public func head() -> Self { Self("Head(\(text))", references: references) }
 
-  public func tail() -> Self {
-    Self(
-      "(IF Len(\(text)) = 0 THEN <<>>[1] ELSE Tail(\(text)))",
-      references: references)
-  }
+  public func tail() -> Self { Self("Tail(\(text))", references: references) }
 
   public func last() -> Self {
     Self("\(text)[Len(\(text))]", references: references)

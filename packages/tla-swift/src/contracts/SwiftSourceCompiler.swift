@@ -55,7 +55,8 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError("missing module name", line: 1, column: 1)
     }
     let contract = try build(
-      parsedProgram: program, moduleName: name, sourceDirectory: sourceDirectory,
+      parsedProgram: normalizingIntegerTypes(program), moduleName: name,
+      sourceDirectory: sourceDirectory,
       proofLoops: proofLoops, calls: calls, forProof: forProof,
       hiddenFunctions: hiddenFunctions)
     if validate
@@ -122,6 +123,190 @@ public enum SwiftSourceCompiler {
     var sourceName: String = ""
     var loopChecks: [SwiftSourceExpr] = []
     var loopDepth: Int = 0
+  }
+
+  private static func normalizeIntegerType(_ type: SwiftSourceType) -> SwiftSourceType {
+    switch type {
+    case .int, .uint, .bool, .string:
+      return type
+    case .named(let name):
+      switch name {
+      case "Int", "Int8", "Int16", "Int32", "Int64": return .int
+      case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return .uint
+      default: return type
+      }
+    case .optional(let inner):
+      return .optional(normalizeIntegerType(inner))
+    case .array(let element):
+      return .array(normalizeIntegerType(element))
+    case .set(let element):
+      return .set(normalizeIntegerType(element))
+    case .dictionary(let key, let value):
+      return .dictionary(normalizeIntegerType(key), normalizeIntegerType(value))
+    case .tuple(let elements):
+      return .tuple(elements.map(normalizeIntegerType))
+    case .labeledTuple(let fields):
+      return .labeledTuple(
+        fields.map { SwiftSourceTupleField(name: $0.name, type: normalizeIntegerType($0.type)) })
+    case .function(let parameters, let result):
+      return .function(parameters.map(normalizeIntegerType), normalizeIntegerType(result))
+    }
+  }
+
+  private static func normalizingIntegerTypes(_ statement: SwiftSourceStatement)
+    -> SwiftSourceStatement
+  {
+    switch statement {
+    case .bind(let name, let declaredType, let value, let line, let column):
+      return .bind(
+        name: name, declaredType: declaredType.map(normalizeIntegerType), value: value,
+        line: line, column: column)
+    case .asyncLet(let name, let declaredType, let value, let line, let column):
+      return .asyncLet(
+        name: name, declaredType: declaredType.map(normalizeIntegerType), value: value,
+        line: line, column: column)
+    case .branch(let condition, let then, let otherwise, let line, let column):
+      return .branch(
+        condition: condition, then: then.map(normalizingIntegerTypes),
+        otherwise: otherwise.map(normalizingIntegerTypes), line: line, column: column)
+    case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
+      return .optionalBranch(
+        name: name, value: value, then: then.map(normalizingIntegerTypes),
+        otherwise: otherwise.map(normalizingIntegerTypes), line: line, column: column)
+    case .caseBranch(let pattern, let value, let then, let otherwise, let line, let column):
+      return .caseBranch(
+        pattern: pattern, value: value, then: then.map(normalizingIntegerTypes),
+        otherwise: otherwise.map(normalizingIntegerTypes), line: line, column: column)
+    case .switchStatement(let value, let cases, let line, let column):
+      return .switchStatement(
+        value: value,
+        cases: cases.map {
+          SwiftSourceSwitchCase(
+            patterns: $0.patterns, body: $0.body.map(normalizingIntegerTypes))
+        }, line: line, column: column)
+    case .block(let body):
+      return .block(body.map(normalizingIntegerTypes))
+    case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line, let column):
+      return .forLoop(
+        variable: variable, lower: lower, upper: upper, inclusive: inclusive,
+        body: body.map(normalizingIntegerTypes), line: line, column: column)
+    case .forEachLoop(let variable, let collection, let body, let line, let column):
+      return .forEachLoop(
+        variable: variable, collection: collection, body: body.map(normalizingIntegerTypes),
+        line: line, column: column)
+    case .tupleForEachLoop(let names, let collection, let body, let line, let column):
+      return .tupleForEachLoop(
+        names: names, collection: collection, body: body.map(normalizingIntegerTypes),
+        line: line, column: column)
+    case .forEachCollection(let base, let parameters, let body, let line, let column):
+      return .forEachCollection(
+        base: base, parameters: parameters, body: body.map(normalizingIntegerTypes),
+        line: line, column: column)
+    case .whileLoop(let condition, let body, let line, let column):
+      return .whileLoop(
+        condition: condition, body: body.map(normalizingIntegerTypes), line: line, column: column)
+    case .repeatWhile(let condition, let body, let line, let column):
+      return .repeatWhile(
+        condition: condition, body: body.map(normalizingIntegerTypes), line: line, column: column)
+    case .tryCatch(let tryBody, let catchBody, let line, let column):
+      return .tryCatch(
+        tryBody: tryBody.map(normalizingIntegerTypes),
+        catchBody: catchBody.map(normalizingIntegerTypes), line: line, column: column)
+    case .labeledStatement(let label, let inner, let line, let column):
+      return .labeledStatement(
+        label: label, statement: normalizingIntegerTypes(inner), line: line, column: column)
+    default:
+      return statement
+    }
+  }
+
+  private static func normalizingIntegerTypes(_ function: SwiftSourceFunction)
+    -> SwiftSourceFunction
+  {
+    SwiftSourceFunction(
+      name: function.name, genericParameters: function.genericParameters,
+      genericConstraints: function.genericConstraints,
+      parameters: function.parameters.map {
+        SwiftSourceParameter(
+          label: $0.label, name: $0.name, type: normalizeIntegerType($0.type),
+          defaultValue: $0.defaultValue, isInout: $0.isInout)
+      },
+      returnType: function.returnType.map(normalizeIntegerType),
+      body: function.body.map(normalizingIntegerTypes), tag: function.tag,
+      boundTags: function.boundTags, isPrivate: function.isPrivate, line: function.line,
+      column: function.column, isAsync: function.isAsync, isMainActor: function.isMainActor)
+  }
+
+  private static func normalizingIntegerTypes(_ program: SwiftSourceProgram) -> SwiftSourceProgram {
+    let variables = program.variables.map {
+      SwiftSourceStateVariable(
+        name: $0.name, isMutable: $0.isMutable,
+        declaredType: $0.declaredType.map(normalizeIntegerType),
+        initial: $0.initial, line: $0.line, column: $0.column)
+    }
+    let functions = program.functions.map(normalizingIntegerTypes)
+    let enums = program.enums.map { declaration in
+      SwiftSourceEnum(
+        name: declaration.name, cases: declaration.cases,
+        associated: declaration.associated.mapValues { values in
+          values.map {
+            SwiftSourceEnumAssociatedValue(label: $0.label, type: normalizeIntegerType($0.type))
+          }
+        },
+        isSymmetric: declaration.isSymmetric, line: declaration.line, column: declaration.column,
+        rawType: declaration.rawType.map(normalizeIntegerType), rawValues: declaration.rawValues,
+        isCaseIterable: declaration.isCaseIterable)
+    }
+    let structs = program.structs.map { declaration in
+      SwiftSourceStruct(
+        name: declaration.name, genericParameters: declaration.genericParameters,
+        genericConstraints: declaration.genericConstraints,
+        conformances: declaration.conformances,
+        fields: declaration.fields.map {
+          SwiftSourceField(
+            name: $0.name, type: normalizeIntegerType($0.type), line: $0.line,
+            column: $0.column, initial: $0.initial)
+        },
+        line: declaration.line, column: declaration.column,
+        isClass: declaration.isClass,
+        initializers: declaration.initializers.map {
+          SwiftSourceClassInitializer(
+            parameters: $0.parameters.map {
+              SwiftSourceParameter(
+                label: $0.label, name: $0.name, type: normalizeIntegerType($0.type),
+                defaultValue: $0.defaultValue, isInout: $0.isInout)
+            },
+            body: $0.body.map(normalizingIntegerTypes), line: $0.line, column: $0.column)
+        })
+    }
+    let classes = program.classes.map { declaration in
+      SwiftSourceClass(
+        name: declaration.name, conformances: declaration.conformances,
+        fields: declaration.fields.map {
+          SwiftSourceClassField(
+            name: $0.name, declaredType: $0.declaredType.map(normalizeIntegerType),
+            initial: $0.initial, isWeak: $0.isWeak,
+            didSet: $0.didSet.map(normalizingIntegerTypes),
+            willSet: $0.willSet.map(normalizingIntegerTypes), line: $0.line, column: $0.column)
+        },
+        initializers: declaration.initializers.map {
+          SwiftSourceClassInitializer(
+            parameters: $0.parameters.map {
+              SwiftSourceParameter(
+                label: $0.label, name: $0.name, type: normalizeIntegerType($0.type),
+                defaultValue: $0.defaultValue, isInout: $0.isInout)
+            },
+            body: $0.body.map(normalizingIntegerTypes), line: $0.line, column: $0.column)
+        },
+        methods: declaration.methods.map(normalizingIntegerTypes),
+        inheritedTypes: declaration.inheritedTypes, line: declaration.line,
+        column: declaration.column, isActor: declaration.isActor,
+        isMainActor: declaration.isMainActor)
+    }
+    let extensions = program.extensions.mapValues { $0.map(normalizingIntegerTypes) }
+    return SwiftSourceProgram(
+      variables: variables, functions: functions, enums: enums, structs: structs,
+      classes: classes, protocols: program.protocols, extensions: extensions)
   }
 
   @_optimize(none)
