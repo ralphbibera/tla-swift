@@ -395,9 +395,13 @@ public enum SameCommand {
         expression(base)
         expression(lower)
         expression(upper)
-      case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+      case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+        .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length),
+        .dictionaryRemove(let base, let length):
         expression(base)
         expression(length)
+      case .stringValue(let value):
+        expression(value)
       case .boolean, .string, .variable, .enumCase, .nilLiteral, .modelValue:
         break
       }
@@ -1047,9 +1051,13 @@ private struct SameValidator {
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(lower, variables: variables, program: program, stack: stack)
       try validateExpression(upper, variables: variables, program: program, stack: stack)
-    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+      .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length),
+      .dictionaryRemove(let base, let length):
       try validateExpression(base, variables: variables, program: program, stack: stack)
       try validateExpression(length, variables: variables, program: program, stack: stack)
+    case .stringValue(let value):
+      try validateExpression(value, variables: variables, program: program, stack: stack)
     }
   }
 }
@@ -1747,7 +1755,8 @@ private struct SameEvaluator {
     case .setInsert, .setRemove, .setContains:
       throw CannotTell("it doesn't model collection mutation")
     case .setConversion, .setUnion, .setIntersection,
-      .setSubtracting, .setSubset, .arraySlice, .arrayPrefix, .arraySuffix:
+      .setSubtracting, .setSubset, .arraySlice, .arrayPrefix, .arraySuffix,
+      .arrayDropFirst, .arrayDropLastCount, .dictionaryRemove, .stringValue:
       throw CannotTell("it doesn't model Set conversion yet")
     }
   }

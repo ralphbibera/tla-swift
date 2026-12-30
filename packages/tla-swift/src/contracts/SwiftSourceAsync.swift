@@ -137,8 +137,13 @@ private final class AsyncCFGBuilder {
       return containsAwait(base) || containsAwait(index)
     case .arraySlice(let base, let lower, let upper, _):
       return containsAwait(base) || containsAwait(lower) || containsAwait(upper)
-    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+      .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length):
       return containsAwait(base) || containsAwait(length)
+    case .stringValue(let value):
+      return containsAwait(value)
+    case .dictionaryRemove(let base, let key):
+      return containsAwait(base) || containsAwait(key)
     case .arrayUpdate(let base, let index, let value):
       return containsAwait(base) || containsAwait(index) || containsAwait(value)
     case .dictionaryUpdate(let base, let key, let value):
@@ -1879,6 +1884,21 @@ enum SwiftSourceAsync {
       return .arraySuffix(
         rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
         rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
+    case .arrayDropFirst(let base, let length):
+      return .arrayDropFirst(
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
+    case .arrayDropLastCount(let base, let length):
+      return .arrayDropLastCount(
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
+    case .dictionaryRemove(let base, let key):
+      return .dictionaryRemove(
+        rewriteExpression(base, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        rewriteExpression(key, locals: locals, frameVar: frameVar, classLocals: classLocals))
+    case .stringValue(let value):
+      return .stringValue(
+        rewriteExpression(value, locals: locals, frameVar: frameVar, classLocals: classLocals))
     }
   }
 
@@ -2034,7 +2054,7 @@ enum SwiftSourceAsync {
         .member(let inner, _), .collectionCount(let inner, _), .collectionIsEmpty(let inner, _),
         .arrayHead(let inner), .arrayTail(let inner), .arrayLast(let inner),
         .arrayDropLast(let inner), .dictionaryKeys(let inner), .dictionaryValues(let inner),
-        .setConversion(let inner, _), .stringLength(let inner):
+        .setConversion(let inner, _), .stringLength(let inner), .stringValue(let inner):
         expr(inner)
       case .binary(_, let lhs, let rhs), .arrayAppend(let lhs, let rhs),
         .arrayConcat(let lhs, let rhs), .setInsert(let lhs, let rhs), .setRemove(let lhs, let rhs),
@@ -2043,8 +2063,9 @@ enum SwiftSourceAsync {
         .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
         .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
         .stringConcat(let lhs, let rhs), .subscriptAccess(let lhs, let rhs),
-        .dictionaryRead(let lhs, let rhs), .arrayPrefix(let lhs, let rhs),
-        .arraySuffix(let lhs, let rhs):
+        .dictionaryRead(let lhs, let rhs), .dictionaryRemove(let lhs, let rhs),
+        .arrayPrefix(let lhs, let rhs), .arraySuffix(let lhs, let rhs),
+        .arrayDropFirst(let lhs, let rhs), .arrayDropLastCount(let lhs, let rhs):
         expr(lhs)
         expr(rhs)
       case .call(_, let arguments), .enumCaseValue(_, _, let arguments):

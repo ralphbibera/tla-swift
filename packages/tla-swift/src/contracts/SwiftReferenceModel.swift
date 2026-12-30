@@ -256,6 +256,9 @@ enum SwiftReferenceModel {
       return .dictionaryUpdate(
         replacingClassIDs(base, ids: ids), replacingClassIDs(key, ids: ids),
         replacingClassIDs(value, ids: ids))
+    case .dictionaryRemove(let base, let key):
+      return .dictionaryRemove(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(key, ids: ids))
     case .setInsert(let base, let value):
       return .setInsert(replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
     case .setRemove(let base, let value):
@@ -283,12 +286,20 @@ enum SwiftReferenceModel {
     case .arraySuffix(let base, let count):
       return .arraySuffix(
         replacingClassIDs(base, ids: ids), replacingClassIDs(count, ids: ids))
+    case .arrayDropFirst(let base, let count):
+      return .arrayDropFirst(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(count, ids: ids))
+    case .arrayDropLastCount(let base, let count):
+      return .arrayDropLastCount(
+        replacingClassIDs(base, ids: ids), replacingClassIDs(count, ids: ids))
     case .arrayConcat(let lhs, let rhs):
       return .arrayConcat(replacingClassIDs(lhs, ids: ids), replacingClassIDs(rhs, ids: ids))
     case .dictionaryKeys(let base):
       return .dictionaryKeys(replacingClassIDs(base, ids: ids))
     case .stringLength(let base):
       return .stringLength(replacingClassIDs(base, ids: ids))
+    case .stringValue(let value):
+      return .stringValue(replacingClassIDs(value, ids: ids))
     case .stringHasPrefix(let base, let value):
       return .stringHasPrefix(
         replacingClassIDs(base, ids: ids), replacingClassIDs(value, ids: ids))
@@ -387,7 +398,8 @@ enum SwiftReferenceModel {
       return arguments.contains { containsClassConstruction($0.value, classes: classes) }
     case .enumTag(let base), .enumPayload(let base, _, _):
       return containsClassConstruction(base, classes: classes)
-    case .setConversion(let base, _), .dictionaryKeys(let base), .stringLength(let base):
+    case .setConversion(let base, _), .dictionaryKeys(let base), .stringLength(let base),
+      .stringValue(let base):
       return containsClassConstruction(base, classes: classes)
     case .arrayInsertAt(let base, let index, let value):
       return containsClassConstruction(base, classes: classes)
@@ -400,7 +412,9 @@ enum SwiftReferenceModel {
       return containsClassConstruction(base, classes: classes)
         || containsClassConstruction(start, classes: classes)
         || containsClassConstruction(end, classes: classes)
-    case .arrayPrefix(let base, let count), .arraySuffix(let base, let count):
+    case .arrayPrefix(let base, let count), .arraySuffix(let base, let count),
+      .arrayDropFirst(let base, let count), .arrayDropLastCount(let base, let count),
+      .dictionaryRemove(let base, let count):
       return containsClassConstruction(base, classes: classes)
         || containsClassConstruction(count, classes: classes)
     case .arrayConcat(let lhs, let rhs), .stringHasPrefix(let lhs, let rhs),

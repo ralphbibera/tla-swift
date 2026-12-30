@@ -130,6 +130,19 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
       references: references.union(index.references).union(value.references))
   }
 
+  public func dictionaryRemoving(_ key: Self) -> Self {
+    var name = "TlaSwiftDictKey"
+    var suffix = 0
+    let rendered = text + key.text
+    while rendered.contains(name) {
+      suffix += 1
+      name = "TlaSwiftDictKey\(suffix)"
+    }
+    return Self(
+      "([\(name) \\in (DOMAIN \(text) \\ {\(key.text)}) |-> \(text)[\(name)]])",
+      references: references.union(key.references))
+  }
+
   public func appending(_ value: Self) -> Self {
     Self("Append(\(text), \(value.text))", references: references.union(value.references))
   }
@@ -191,6 +204,10 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
     Self("(\(text) \\o \(value.text))", references: references.union(value.references))
   }
 
+  public func stringValue() -> Self {
+    Self("ToString(\(text))", references: references)
+  }
+
   public func arrayInserting(_ value: Self, at index: Self) -> Self {
     let references = references.union(index.references).union(value.references)
     let count = "Len(\(text))"
@@ -244,14 +261,28 @@ public struct ContractExpression: ExpressibleByIntegerLiteral, ExpressibleByBool
   public func arrayPrefix(_ length: Self) -> Self {
     let count = "Len(\(text))"
     return Self(
-      "SubSeq(\(text), 1, IF \(length.text) < \(count) THEN \(length.text) ELSE \(count))",
+      "(IF \(length.text) < 0 THEN <<>>[1] ELSE SubSeq(\(text), 1, IF \(length.text) < \(count) THEN \(length.text) ELSE \(count)))",
       references: references.union(length.references))
   }
 
   public func arraySuffix(_ length: Self) -> Self {
     let count = "Len(\(text))"
     return Self(
-      "SubSeq(\(text), IF \(length.text) < \(count) THEN \(count) - \(length.text) + 1 ELSE 1, \(count))",
+      "(IF \(length.text) < 0 THEN <<>>[1] ELSE SubSeq(\(text), IF \(length.text) < \(count) THEN \(count) - \(length.text) + 1 ELSE 1, \(count)))",
+      references: references.union(length.references))
+  }
+
+  public func arrayDropFirst(_ length: Self) -> Self {
+    let count = "Len(\(text))"
+    return Self(
+      "(IF \(length.text) < 0 THEN <<>>[1] ELSE IF \(length.text) >= \(count) THEN <<>> ELSE SubSeq(\(text), \(length.text) + 1, \(count)))",
+      references: references.union(length.references))
+  }
+
+  public func arrayDropLastCount(_ length: Self) -> Self {
+    let count = "Len(\(text))"
+    return Self(
+      "(IF \(length.text) < 0 THEN <<>>[1] ELSE IF \(length.text) >= \(count) THEN <<>> ELSE SubSeq(\(text), 1, \(count) - \(length.text)))",
       references: references.union(length.references))
   }
 

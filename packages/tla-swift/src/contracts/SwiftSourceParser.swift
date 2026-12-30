@@ -65,6 +65,7 @@ struct SwiftSourceEnum {
   let column: Int
   var rawType: SwiftSourceType? = nil
   var rawValues: [String: SwiftSourceExpr] = [:]
+  var isCaseIterable: Bool = false
 }
 
 struct SwiftSourceStruct {
@@ -821,10 +822,15 @@ struct SwiftSourceParser {
     advance()
     let (name, nameToken) = try expectIdentifier("enum name")
     var rawType: SwiftSourceType? = nil
+    var isCaseIterable = false
     if matchSymbol(":") {
       while true {
         let type = try parseTypeAnnotation("enum raw type")
-        if rawType == nil { rawType = type }
+        if case .named("CaseIterable") = type {
+          isCaseIterable = true
+        } else if rawType == nil {
+          rawType = type
+        }
         if matchSymbol(",") { continue }
         break
       }
@@ -907,7 +913,7 @@ struct SwiftSourceParser {
     return SwiftSourceEnum(
       name: name, cases: cases, associated: associated, isSymmetric: isSymmetric,
       line: nameToken.line, column: nameToken.column, rawType: rawType,
-      rawValues: rawValues)
+      rawValues: rawValues, isCaseIterable: isCaseIterable)
   }
 
   private mutating func parseClass(isMainActor: Bool = false) throws -> SwiftSourceClass {
@@ -1197,7 +1203,8 @@ struct SwiftSourceParser {
         SwiftSourceEnum(
           name: "\(prefix).\(inner.name)", cases: inner.cases, associated: inner.associated,
           isSymmetric: inner.isSymmetric, line: inner.line, column: inner.column,
-          rawType: inner.rawType, rawValues: inner.rawValues))
+          rawType: inner.rawType, rawValues: inner.rawValues,
+          isCaseIterable: inner.isCaseIterable))
     default:
       let inner = try parseClass()
       nestedClasses.append(
@@ -2497,6 +2504,26 @@ struct SwiftSourceParser {
     case .string(let value):
       advance()
       expression = .string(value)
+    case .stringInterpolationStart(let prefix):
+      advance()
+      var parts: [SwiftSourceExpr] = []
+      if !prefix.isEmpty { parts.append(.string(prefix)) }
+      var finished = false
+      while !finished {
+        parts.append(.stringValue(try parseExpression()))
+        switch current.kind {
+        case .stringInterpolationMiddle(let middle):
+          advance()
+          if !middle.isEmpty { parts.append(.string(middle)) }
+        case .stringInterpolationEnd(let suffix):
+          advance()
+          if !suffix.isEmpty { parts.append(.string(suffix)) }
+          finished = true
+        default:
+          throw error("unterminated string interpolation", at: current)
+        }
+      }
+      expression = parts.dropFirst().reduce(parts[0]) { .stringConcat($0, $1) }
     case .identifier(let name):
       if name == "true" {
         advance()
@@ -2666,8 +2693,8 @@ struct SwiftSourceParser {
           continue
         }
         let closureMethods: Set<String> = [
-          "map", "filter", "reduce", "contains", "allSatisfy", "first", "sorted",
-          "firstIndex", "count", "min", "max",
+          "map", "mapValues", "flatMap", "filter", "reduce", "contains", "allSatisfy", "first",
+          "sorted", "firstIndex", "count", "min", "max",
         ]
         if !suppressTrailingClosures, closureMethods.contains(field),
           case .symbol("{") = current.kind

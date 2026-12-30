@@ -2440,7 +2440,7 @@ public enum SwiftSourceCompiler {
       let key = SwiftSourceExpr.subscriptAccess(sequence, .variable(indexParameter))
       bodyEnvironment.locals[variable] = .tuple([
         key,
-        .dictionaryRead(resolvedCollection, key),
+        .subscriptAccess(resolvedCollection, key),
       ])
       bodyEnvironment.localTypes[variable] = .tuple([keyType, valueType])
     }
@@ -3525,9 +3525,104 @@ public enum SwiftSourceCompiler {
           case "remove":
             let argument = try singleArgument(expected: elementType)
             storeBase(.setRemove(currentBase(), argument))
+          case "update":
+            guard arguments.count == 1,
+              arguments[0].label == "with" || arguments[0].label == nil
+            else {
+              throw SwiftSourceError(
+                "method 'update' takes a 'with:' argument", line: line, column: column)
+            }
+            let argument = arguments[0].value
+            let argumentType = try expressionType(
+              argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+              helpers: environment.helpers, line: line, column: column,
+              enums: environment.enums, structs: environment.structs, expected: elementType)
+            guard isAssignable(argumentType, to: elementType) else {
+              throw SwiftSourceError(
+                "argument for 'update' has type \(argumentType.name), expected \(elementType.name)",
+                line: line, column: column)
+            }
+            let resolved = try resolve(
+              argument, in: &environment, line: line, column: column, expected: elementType)
+            storeBase(.setInsert(currentBase(), resolved))
+          case "formUnion":
+            let argument = try singleArgument(expected: .set(elementType))
+            storeBase(.setUnion(currentBase(), argument))
+          case "formIntersection":
+            let argument = try singleArgument(expected: .set(elementType))
+            storeBase(.setIntersection(currentBase(), argument))
+          case "subtract":
+            let argument = try singleArgument(expected: .set(elementType))
+            storeBase(.setSubtracting(currentBase(), argument))
+          case "formSymmetricDifference":
+            let argument = try singleArgument(expected: .set(elementType))
+            let old = currentBase()
+            storeBase(.setUnion(.setSubtracting(old, argument), .setSubtracting(argument, old)))
           default:
             throw SwiftSourceError(
               "set has no mutating method '\(method)'", line: line, column: column)
+          }
+        case .dictionary(let keyType, let valueType):
+          switch method {
+          case "updateValue":
+            guard arguments.count == 2,
+              let keyArgument = arguments.first(where: { $0.label == "forKey" }),
+              let valueArgument = arguments.first(where: { $0.label == nil })
+            else {
+              throw SwiftSourceError(
+                "method 'updateValue' takes a value and a 'forKey:' argument",
+                line: line, column: column)
+            }
+            let valueTypeActual = try expressionType(
+              valueArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: valueType)
+            guard isAssignable(valueTypeActual, to: valueType) else {
+              throw SwiftSourceError(
+                "argument for 'updateValue' has type \(valueTypeActual.name), expected \(valueType.name)",
+                line: line, column: column)
+            }
+            let keyTypeActual = try expressionType(
+              keyArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: keyType)
+            guard isAssignable(keyTypeActual, to: keyType) else {
+              throw SwiftSourceError(
+                "key for 'updateValue' has type \(keyTypeActual.name), expected \(keyType.name)",
+                line: line, column: column)
+            }
+            let resolvedValue = try resolve(
+              valueArgument.value, in: &environment, line: line, column: column,
+              expected: valueType)
+            let resolvedKey = try resolve(
+              keyArgument.value, in: &environment, line: line, column: column, expected: keyType)
+            storeBase(.dictionaryUpdate(currentBase(), resolvedKey, resolvedValue))
+          case "removeValue":
+            guard arguments.count == 1,
+              let keyArgument = arguments.first,
+              keyArgument.label == "forKey"
+            else {
+              throw SwiftSourceError(
+                "method 'removeValue' takes a 'forKey:' argument", line: line, column: column)
+            }
+            let keyTypeActual = try expressionType(
+              keyArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: keyType)
+            guard isAssignable(keyTypeActual, to: keyType) else {
+              throw SwiftSourceError(
+                "key for 'removeValue' has type \(keyTypeActual.name), expected \(keyType.name)",
+                line: line, column: column)
+            }
+            let resolvedKey = try resolve(
+              keyArgument.value, in: &environment, line: line, column: column, expected: keyType)
+            storeBase(.dictionaryRemove(currentBase(), resolvedKey))
+          default:
+            throw SwiftSourceError(
+              "dictionary has no mutating method '\(method)'", line: line, column: column)
           }
         case .named(let typeName):
           let methodKey: String? = {
@@ -3731,6 +3826,54 @@ public enum SwiftSourceCompiler {
               argument, in: &environment, line: line, column: column, expected: elementType)
             updated =
               method == "insert" ? .setInsert(selected, resolved) : .setRemove(selected, resolved)
+          case "update":
+            guard arguments.count == 1,
+              arguments[0].label == "with" || arguments[0].label == nil
+            else {
+              throw SwiftSourceError(
+                "method 'update' takes a 'with:' argument", line: line, column: column)
+            }
+            let argument = arguments[0].value
+            let argumentType = try expressionType(
+              argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+              helpers: environment.helpers, line: line, column: column,
+              enums: environment.enums, structs: environment.structs, expected: elementType)
+            guard isAssignable(argumentType, to: elementType) else {
+              throw SwiftSourceError(
+                "argument for 'update' has type \(argumentType.name), expected \(elementType.name)",
+                line: line, column: column)
+            }
+            let resolved = try resolve(
+              argument, in: &environment, line: line, column: column, expected: elementType)
+            updated = .setInsert(selected, resolved)
+          case "formUnion", "formIntersection", "subtract", "formSymmetricDifference":
+            guard arguments.count == 1 else {
+              throw SwiftSourceError(
+                "method '\(method)' takes 1 argument, found \(arguments.count)", line: line,
+                column: column)
+            }
+            let argument = arguments[0].value
+            let argumentType = try expressionType(
+              argument, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+              helpers: environment.helpers, line: line, column: column,
+              enums: environment.enums, structs: environment.structs,
+              expected: .set(elementType))
+            guard isAssignable(argumentType, to: .set(elementType)) else {
+              throw SwiftSourceError(
+                "argument for '\(method)' has type \(argumentType.name), expected Set<\(elementType.name)>",
+                line: line, column: column)
+            }
+            let resolved = try resolve(
+              argument, in: &environment, line: line, column: column,
+              expected: .set(elementType))
+            switch method {
+            case "formUnion": updated = .setUnion(selected, resolved)
+            case "formIntersection": updated = .setIntersection(selected, resolved)
+            case "subtract": updated = .setSubtracting(selected, resolved)
+            default:
+              updated = .setUnion(
+                .setSubtracting(selected, resolved), .setSubtracting(resolved, selected))
+            }
           case "removeAll":
             guard arguments.isEmpty else {
               throw SwiftSourceError(
@@ -3740,6 +3883,68 @@ public enum SwiftSourceCompiler {
           default:
             throw SwiftSourceError(
               "set has no mutating method '\(method)'", line: line, column: column)
+          }
+        case .dictionary(let keyType, let valueType):
+          switch method {
+          case "updateValue":
+            guard arguments.count == 2,
+              let keyArgument = arguments.first(where: { $0.label == "forKey" }),
+              let valueArgument = arguments.first(where: { $0.label == nil })
+            else {
+              throw SwiftSourceError(
+                "method 'updateValue' takes a value and a 'forKey:' argument",
+                line: line, column: column)
+            }
+            let valueTypeActual = try expressionType(
+              valueArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: valueType)
+            guard isAssignable(valueTypeActual, to: valueType) else {
+              throw SwiftSourceError(
+                "argument for 'updateValue' has type \(valueTypeActual.name), expected \(valueType.name)",
+                line: line, column: column)
+            }
+            let keyTypeActual = try expressionType(
+              keyArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: keyType)
+            guard isAssignable(keyTypeActual, to: keyType) else {
+              throw SwiftSourceError(
+                "key for 'updateValue' has type \(keyTypeActual.name), expected \(keyType.name)",
+                line: line, column: column)
+            }
+            let resolvedValue = try resolve(
+              valueArgument.value, in: &environment, line: line, column: column,
+              expected: valueType)
+            let resolvedKey = try resolve(
+              keyArgument.value, in: &environment, line: line, column: column, expected: keyType)
+            updated = .dictionaryUpdate(selected, resolvedKey, resolvedValue)
+          case "removeValue":
+            guard arguments.count == 1,
+              let keyArgument = arguments.first,
+              keyArgument.label == "forKey"
+            else {
+              throw SwiftSourceError(
+                "method 'removeValue' takes a 'forKey:' argument", line: line, column: column)
+            }
+            let keyTypeActual = try expressionType(
+              keyArgument.value, stateTypes: environment.stateTypes,
+              localTypes: environment.localTypes, helpers: environment.helpers, line: line,
+              column: column, enums: environment.enums, structs: environment.structs,
+              expected: keyType)
+            guard isAssignable(keyTypeActual, to: keyType) else {
+              throw SwiftSourceError(
+                "key for 'removeValue' has type \(keyTypeActual.name), expected \(keyType.name)",
+                line: line, column: column)
+            }
+            let resolvedKey = try resolve(
+              keyArgument.value, in: &environment, line: line, column: column, expected: keyType)
+            updated = .dictionaryRemove(selected, resolvedKey)
+          default:
+            throw SwiftSourceError(
+              "dictionary has no mutating method '\(method)'", line: line, column: column)
           }
         default:
           throw SwiftSourceError(
@@ -4559,6 +4764,19 @@ public enum SwiftSourceCompiler {
         return returnType
       }
       if case .variable(let typeName) = base, let declaration = enums[typeName] {
+        if field == "allCases" {
+          guard declaration.isCaseIterable else {
+            throw SwiftSourceError(
+              "enum '\(typeName)' does not conform to CaseIterable; add ': CaseIterable' to its declaration",
+              line: line, column: column)
+          }
+          guard !enumHasAssociatedValues(declaration) else {
+            throw SwiftSourceError(
+              "CaseIterable.allCases is not supported for enum '\(typeName)' with associated values",
+              line: line, column: column)
+          }
+          return .array(.named(typeName))
+        }
         guard declaration.cases.contains(field) else {
           throw SwiftSourceError(
             "enum '\(typeName)' has no case '\(field)'; add that case or use one of: \(declaration.cases.joined(separator: ", "))",
@@ -4812,10 +5030,21 @@ public enum SwiftSourceCompiler {
       switch baseType {
       case .array(let elementType):
         switch method {
-        case "dropFirst":
-          guard arguments.isEmpty else {
+        case "dropFirst", "dropLast":
+          guard arguments.count <= 1 else {
             throw SwiftSourceError(
-              "method '\(method)' takes no arguments", line: line, column: column)
+              "method '\(method)' takes at most 1 argument, found \(arguments.count)",
+              line: line, column: column)
+          }
+          if let argument = arguments.first {
+            let argumentType = try expressionType(
+              argument.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+              line: line, column: column, enums: enums, structs: structs, expected: .int)
+            guard argumentType.isInteger else {
+              throw SwiftSourceError(
+                "argument for '\(method)' must be Int, found \(argumentType.name)", line: line,
+                column: column)
+            }
           }
           return .array(elementType)
         case "prefix", "suffix":
@@ -4975,9 +5204,74 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
           return .optional(elementType)
+        case "update":
+          guard arguments.count == 1,
+            arguments[0].label == "with" || arguments[0].label == nil
+          else {
+            throw SwiftSourceError(
+              "method 'update' takes a 'with:' argument", line: line, column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: elementType)
+          guard isAssignable(argumentType, to: elementType) else {
+            throw SwiftSourceError(
+              "argument for 'update' has type \(argumentType.name), expected \(elementType.name)",
+              line: line, column: column)
+          }
+          return .optional(elementType)
         default:
           throw SwiftSourceError(
             "set has no method '\(method)'", line: line, column: column)
+        }
+      case .dictionary(let keyType, let valueType):
+        switch method {
+        case "updateValue":
+          guard arguments.count == 2,
+            let keyArgument = arguments.first(where: { $0.label == "forKey" }),
+            let valueArgument = arguments.first(where: { $0.label == nil })
+          else {
+            throw SwiftSourceError(
+              "method 'updateValue' takes a value and a 'forKey:' argument",
+              line: line, column: column)
+          }
+          let valueActual = try expressionType(
+            valueArgument.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: valueType)
+          guard isAssignable(valueActual, to: valueType) else {
+            throw SwiftSourceError(
+              "argument for 'updateValue' has type \(valueActual.name), expected \(valueType.name)",
+              line: line, column: column)
+          }
+          let keyActual = try expressionType(
+            keyArgument.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: keyType)
+          guard isAssignable(keyActual, to: keyType) else {
+            throw SwiftSourceError(
+              "key for 'updateValue' has type \(keyActual.name), expected \(keyType.name)",
+              line: line, column: column)
+          }
+          return .optional(valueType)
+        case "removeValue":
+          guard arguments.count == 1,
+            let keyArgument = arguments.first,
+            keyArgument.label == "forKey"
+          else {
+            throw SwiftSourceError(
+              "method 'removeValue' takes a 'forKey:' argument", line: line, column: column)
+          }
+          let keyActual = try expressionType(
+            keyArgument.value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: keyType)
+          guard isAssignable(keyActual, to: keyType) else {
+            throw SwiftSourceError(
+              "key for 'removeValue' has type \(keyActual.name), expected \(keyType.name)",
+              line: line, column: column)
+          }
+          return .optional(valueType)
+        default:
+          throw SwiftSourceError(
+            "dictionary has no method '\(method)'", line: line, column: column)
         }
       case .string:
         if method == "hasPrefix" || method == "hasSuffix" {
@@ -5012,6 +5306,27 @@ public enum SwiftSourceCompiler {
               line: line, column: column)
           }
           return .bool
+        }
+        if method == "quotientAndRemainder" {
+          guard arguments.count == 1,
+            arguments[0].label == "dividingBy"
+          else {
+            throw SwiftSourceError(
+              "method 'quotientAndRemainder' takes a 'dividingBy:' argument",
+              line: line, column: column)
+          }
+          let argumentType = try expressionType(
+            arguments[0].value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers,
+            line: line, column: column, enums: enums, structs: structs, expected: baseType)
+          guard argumentType == baseType else {
+            throw SwiftSourceError(
+              "argument for 'quotientAndRemainder' has type \(argumentType.name), expected \(baseType.name)",
+              line: line, column: column)
+          }
+          return .labeledTuple([
+            SwiftSourceTupleField(name: "quotient", type: baseType),
+            SwiftSourceTupleField(name: "remainder", type: baseType),
+          ])
         }
         throw SwiftSourceError(
           "\(baseType.name) has no method '\(method)'", line: line, column: column)
@@ -5490,10 +5805,26 @@ public enum SwiftSourceCompiler {
       }
       return .set(valueType)
     case .arraySlice(let base, _, _, _), .arrayPrefix(let base, _),
-      .arraySuffix(let base, _):
+      .arraySuffix(let base, _), .arrayDropFirst(let base, _),
+      .arrayDropLastCount(let base, _):
       return try expressionType(
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
+    case .stringValue(let value):
+      let valueType = try expressionType(
+        value, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs)
+      if valueType == .string || valueType.isInteger || valueType == .bool {
+        return .string
+      }
+      if case .named(let enumName) = valueType, let declaration = enums[enumName],
+        !enumHasAssociatedValues(declaration)
+      {
+        return .string
+      }
+      throw SwiftSourceError(
+        "string interpolation does not support type \(valueType.name)",
+        line: line, column: column)
     case .arrayLiteral(let elements):
       if elements.isEmpty, let expected, case .array = expected { return expected }
       if let first = elements.first {
@@ -5536,9 +5867,9 @@ public enum SwiftSourceCompiler {
       return .bool
     case .mapUpdate, .mapAdd, .arrayAppend,
       .arrayInsertAt, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate,
-      .dictionaryUpdate, .setInsert, .setRemove, .arrayContains, .setContains, .setConversion,
-      .setUnion, .setIntersection, .setSubtracting, .setSubset, .arrayConcat, .arrayRemoveAt,
-      .stringLength, .stringHasPrefix, .stringHasSuffix, .stringConcat:
+      .dictionaryUpdate, .dictionaryRemove, .setInsert, .setRemove, .arrayContains, .setContains,
+      .setConversion, .setUnion, .setIntersection, .setSubtracting, .setSubset, .arrayConcat,
+      .arrayRemoveAt, .stringLength, .stringHasPrefix, .stringHasSuffix, .stringConcat:
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
     }
@@ -6960,6 +7291,12 @@ public enum SwiftSourceCompiler {
       return .stringConcat(
         substitutingVariables(lhs, with: replacements),
         substitutingVariables(rhs, with: replacements))
+    case .stringValue(let value):
+      return .stringValue(substitutingVariables(value, with: replacements))
+    case .dictionaryRemove(let base, let key):
+      return .dictionaryRemove(
+        substitutingVariables(base, with: replacements),
+        substitutingVariables(key, with: replacements))
     case .arrayInsertAt(let base, let index, let value):
       return .arrayInsertAt(
         substitutingVariables(base, with: replacements),
@@ -7154,10 +7491,27 @@ public enum SwiftSourceCompiler {
           column: column, depth: depth)
       }
       if case .variable(let baseName) = base,
+        environment.locals[baseName] == nil,
         let baseType = environment.localTypes[baseName],
         case .labeledTuple = baseType
       {
         return .variable(field)
+      }
+      if case .variable(let typeName) = base, let declaration = environment.enums[typeName],
+        field == "allCases"
+      {
+        guard declaration.isCaseIterable else {
+          throw SwiftSourceError(
+            "enum '\(typeName)' does not conform to CaseIterable; add ': CaseIterable' to its declaration",
+            line: line, column: column)
+        }
+        guard !enumHasAssociatedValues(declaration) else {
+          throw SwiftSourceError(
+            "CaseIterable.allCases is not supported for enum '\(typeName)' with associated values",
+            line: line, column: column)
+        }
+        return .arrayLiteral(
+          declaration.cases.map { declaration.isSymmetric ? .modelValue($0) : .string($0) })
       }
       if case .variable(let typeName) = base, let declaration = environment.enums[typeName],
         declaration.cases.contains(field)
@@ -7380,6 +7734,44 @@ public enum SwiftSourceCompiler {
         try resolve(
           length, in: &environment, line: line, column: column, depth: depth,
           expected: .int))
+    case .arrayDropFirst(let base, let length):
+      return .arrayDropFirst(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(
+          length, in: &environment, line: line, column: column, depth: depth,
+          expected: .int))
+    case .arrayDropLastCount(let base, let length):
+      return .arrayDropLastCount(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(
+          length, in: &environment, line: line, column: column, depth: depth,
+          expected: .int))
+    case .dictionaryRemove(let base, let key):
+      return .dictionaryRemove(
+        try resolve(base, in: &environment, line: line, column: column, depth: depth),
+        try resolve(key, in: &environment, line: line, column: column, depth: depth))
+    case .stringValue(let value):
+      let valueType = try expressionType(
+        value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
+        helpers: environment.helpers, line: line, column: column,
+        enums: environment.enums, structs: environment.structs)
+      let resolved = try resolve(
+        value, in: &environment, line: line, column: column, depth: depth)
+      if valueType == .string { return resolved }
+      if valueType == .bool {
+        return .choose(resolved, .string("true"), .string("false"))
+      }
+      if valueType.isInteger {
+        return .stringValue(resolved)
+      }
+      if case .named(let enumName) = valueType, let declaration = environment.enums[enumName],
+        !enumHasAssociatedValues(declaration)
+      {
+        return declaration.isSymmetric ? .stringValue(resolved) : resolved
+      }
+      throw SwiftSourceError(
+        "string interpolation does not support type \(valueType.name)",
+        line: line, column: column)
     case .record(let fields):
       var fieldTypes: [String: SwiftSourceType] = [:]
       if let expected, case .named(let typeName) = expected,
@@ -7588,14 +7980,25 @@ public enum SwiftSourceCompiler {
       switch baseType {
       case .array(let elementType):
         switch method {
-        case "dropFirst":
-          guard arguments.isEmpty else {
+        case "dropFirst", "dropLast":
+          guard arguments.count <= 1 else {
             throw SwiftSourceError(
-              "method '\(method)' takes no arguments", line: line, column: column)
+              "method '\(method)' takes at most 1 argument, found \(arguments.count)",
+              line: line, column: column)
           }
           let resolvedBase = try resolve(
             base, in: &environment, line: line, column: column, depth: depth)
-          return .arrayTail(resolvedBase)
+          let length: SwiftSourceExpr
+          if let argument = arguments.first {
+            length = try resolve(
+              argument.value, in: &environment, line: line, column: column, depth: depth,
+              expected: .int)
+          } else {
+            length = .integer(1)
+          }
+          return method == "dropFirst"
+            ? .arrayDropFirst(resolvedBase, length)
+            : .arrayDropLastCount(resolvedBase, length)
         case "prefix", "suffix":
           guard arguments.count == 1 else {
             throw SwiftSourceError(
@@ -7740,27 +8143,67 @@ public enum SwiftSourceCompiler {
             .setSubtracting(resolvedBase, argument),
             .setSubtracting(argument, resolvedBase))
         }
-        if method == "insert" || method == "remove" {
+        if method == "insert" || method == "remove" || method == "update" {
           guard arguments.count == 1 else {
             throw SwiftSourceError(
               "method '\(method)' takes 1 argument", line: line, column: column)
           }
-          guard case .variable(let name) = base,
+          let old: SwiftSourceExpr
+          let targetName: String
+          let targetField: String?
+          let targetRecord: SwiftSourceExpr?
+          let isLocal: Bool
+          if case .variable(let name) = base,
             environment.mutableVariables.contains(name),
-            let old = environment.state[name]
-          else {
+            let value = environment.state[name]
+          {
+            old = value
+            targetName = name
+            targetField = nil
+            targetRecord = nil
+            isLocal = false
+          } else if case .member(.variable(let name), let field) = base,
+            let record = environment.state[name]
+          {
+            old = .member(record, field)
+            targetName = name
+            targetField = field
+            targetRecord = record
+            isLocal = false
+          } else if case .variable(let name) = base,
+            let value = environment.locals[name]
+          {
+            old = value
+            targetName = name
+            targetField = nil
+            targetRecord = nil
+            isLocal = true
+          } else {
             throw SwiftSourceError(
               "method '\(method)' requires a mutable state set", line: line, column: column)
+          }
+          func store(_ updated: SwiftSourceExpr) {
+            if isLocal {
+              environment.locals[targetName] = updated
+            } else if let targetField, let targetRecord {
+              environment.state[targetName] = .update(targetRecord, [targetField], updated)
+            } else {
+              environment.state[targetName] = updated
+            }
           }
           let argument = try resolve(
             arguments[0].value, in: &environment, line: line, column: column, depth: depth,
             expected: elementType)
           let contained = SwiftSourceExpr.setContains(old, argument)
           if method == "insert" {
-            environment.state[name] = .setInsert(old, argument)
+            store(.setInsert(old, argument))
             return .tuple([.not(contained), argument])
           }
-          environment.state[name] = .setRemove(old, argument)
+          if method == "update" {
+            store(.setInsert(old, argument))
+            return .choose(contained, argument, .modelValue("Null"))
+          }
+          store(.setRemove(old, argument))
           return .choose(contained, argument, .modelValue("Null"))
         }
         if ["union", "intersection", "subtracting", "isSubset", "isSuperset"].contains(method) {
@@ -7784,6 +8227,84 @@ public enum SwiftSourceCompiler {
         }
         throw SwiftSourceError(
           "set has no method '\(method)'", line: line, column: column)
+      case .dictionary(let keyType, let valueType):
+        if method == "updateValue" || method == "removeValue" {
+          let old: SwiftSourceExpr
+          let targetName: String
+          let targetField: String?
+          let targetRecord: SwiftSourceExpr?
+          let isLocal: Bool
+          if case .variable(let name) = base,
+            environment.mutableVariables.contains(name),
+            let value = environment.state[name]
+          {
+            old = value
+            targetName = name
+            targetField = nil
+            targetRecord = nil
+            isLocal = false
+          } else if case .member(.variable(let name), let field) = base,
+            let record = environment.state[name]
+          {
+            old = .member(record, field)
+            targetName = name
+            targetField = field
+            targetRecord = record
+            isLocal = false
+          } else if case .variable(let name) = base,
+            let value = environment.locals[name]
+          {
+            old = value
+            targetName = name
+            targetField = nil
+            targetRecord = nil
+            isLocal = true
+          } else {
+            throw SwiftSourceError(
+              "method '\(method)' requires a mutable dictionary", line: line, column: column)
+          }
+          func store(_ updated: SwiftSourceExpr) {
+            if isLocal {
+              environment.locals[targetName] = updated
+            } else if let targetField, let targetRecord {
+              environment.state[targetName] = .update(targetRecord, [targetField], updated)
+            } else {
+              environment.state[targetName] = updated
+            }
+          }
+          if method == "updateValue" {
+            guard arguments.count == 2,
+              let keyArgument = arguments.first(where: { $0.label == "forKey" }),
+              let valueArgument = arguments.first(where: { $0.label == nil })
+            else {
+              throw SwiftSourceError(
+                "method 'updateValue' takes a value and a 'forKey:' argument",
+                line: line, column: column)
+            }
+            let resolvedValue = try resolve(
+              valueArgument.value, in: &environment, line: line, column: column, depth: depth,
+              expected: valueType)
+            let resolvedKey = try resolve(
+              keyArgument.value, in: &environment, line: line, column: column, depth: depth,
+              expected: keyType)
+            store(.dictionaryUpdate(old, resolvedKey, resolvedValue))
+            return .dictionaryRead(old, resolvedKey)
+          }
+          guard arguments.count == 1,
+            let keyArgument = arguments.first,
+            keyArgument.label == "forKey"
+          else {
+            throw SwiftSourceError(
+              "method 'removeValue' takes a 'forKey:' argument", line: line, column: column)
+          }
+          let resolvedKey = try resolve(
+            keyArgument.value, in: &environment, line: line, column: column, depth: depth,
+            expected: keyType)
+          store(.dictionaryRemove(old, resolvedKey))
+          return .dictionaryRead(old, resolvedKey)
+        }
+        throw SwiftSourceError(
+          "dictionary has no method '\(method)'", line: line, column: column)
       case .string:
         if method == "hasPrefix" || method == "hasSuffix" {
           guard arguments.count == 1 else {
@@ -7813,6 +8334,22 @@ public enum SwiftSourceCompiler {
             arguments[0].value, in: &environment, line: line, column: column, depth: depth,
             expected: baseType)
           return .binary("==", .binary("%", resolvedBase, argument), .integer(0))
+        }
+        if method == "quotientAndRemainder" {
+          guard arguments.count == 1, arguments[0].label == "dividingBy" else {
+            throw SwiftSourceError(
+              "method 'quotientAndRemainder' takes a 'dividingBy:' argument",
+              line: line, column: column)
+          }
+          let resolvedBase = try resolve(
+            base, in: &environment, line: line, column: column, depth: depth, expected: baseType)
+          let argument = try resolve(
+            arguments[0].value, in: &environment, line: line, column: column, depth: depth,
+            expected: baseType)
+          return .record([
+            SwiftSourceRecordField(name: "quotient", value: .binary("/", resolvedBase, argument)),
+            SwiftSourceRecordField(name: "remainder", value: .binary("%", resolvedBase, argument)),
+          ])
         }
         throw SwiftSourceError(
           "\(baseType.name) has no method '\(method)'", line: line, column: column)
@@ -8202,6 +8739,25 @@ public enum SwiftSourceCompiler {
     case .dictionary(let key, let value):
       kind = .dictionary
       elementType = .tuple([key, value])
+    case .optional(let inner):
+      guard method == "map" || method == "flatMap" else {
+        throw SwiftSourceError(
+          "Optional has no closure method '\(method)'", line: line, column: column)
+      }
+      guard parameterTypes.count == 1, isAssignable(inner, to: parameterTypes[0]) else {
+        throw SwiftSourceError(
+          "closure for '\(method)' takes 1 parameter of type \(inner.name)",
+          line: line, column: column)
+      }
+      if method == "flatMap" {
+        guard case .optional = resultType else {
+          throw SwiftSourceError(
+            "flatMap closure must return an optional, found \(resultType.name)",
+            line: line, column: column)
+        }
+        return resultType
+      }
+      return .optional(resultType)
     default:
       throw SwiftSourceError(
         "type \(baseType.name) has no method '\(method)' with a closure", line: line,
@@ -8300,6 +8856,30 @@ public enum SwiftSourceCompiler {
       elementType = .tuple([key, value])
       keyType = key
       valueType = value
+    case .optional(let inner):
+      guard method == "map" || method == "flatMap" else {
+        throw SwiftSourceError(
+          "Optional has no closure method '\(method)'", line: line, column: column)
+      }
+      guard let parts = closureParts(closure, defaultParameters: ["$0"]),
+        parts.parameters.count == 1
+      else {
+        throw SwiftSourceError(
+          "closure for '\(method)' takes 1 parameter", line: line, column: column)
+      }
+      let result = try closureBodyType(
+        parts.body, parameters: parts.parameters, types: [inner], stateTypes: stateTypes,
+        localTypes: localTypes, helpers: helpers, enums: enums, structs: structs, line: line,
+        column: column)
+      if method == "flatMap" {
+        guard case .optional = result else {
+          throw SwiftSourceError(
+            "flatMap closure must return an optional, found \(result.name)",
+            line: line, column: column)
+        }
+        return result
+      }
+      return .optional(result)
     default:
       throw SwiftSourceError(
         "type \(baseType.name) has no method '\(method)' with a closure", line: line,
@@ -8337,6 +8917,15 @@ public enum SwiftSourceCompiler {
         let types = twoParameters ? [key, value] : [.tuple([key, value])]
         let result = try checkedBody(parts, types)
         return .array(result)
+      case "mapValues":
+        guard let parts = closureParts(closure, defaultParameters: ["$0"]),
+          parts.parameters.count == 1
+        else {
+          throw SwiftSourceError(
+            "closure for 'mapValues' takes 1 parameter", line: line, column: column)
+        }
+        let result = try checkedBody(parts, [value])
+        return .dictionary(key, result)
       case "filter":
         guard let parts = closureParts(closure, defaultParameters: defaultParameters) else {
           return .bool
@@ -8532,8 +9121,40 @@ public enum SwiftSourceCompiler {
       }
       return (.array, .int)
     }
+    if case .optional(let innerType) = baseType {
+      guard method == "map" || method == "flatMap" else {
+        throw SwiftSourceError(
+          "Optional has no closure method '\(method)'", line: line, column: column)
+      }
+      guard let parts = closureParts(closure, defaultParameters: ["$0"]),
+        parts.parameters.count == 1
+      else {
+        throw SwiftSourceError(
+          "closure for '\(method)' takes 1 parameter", line: line, column: column)
+      }
+      let body = try resolveClosureBody(
+        closure, parameters: parts.parameters, types: [innerType], values: [resolvedBase],
+        environment: environment, line: line, column: column)
+      return .choose(
+        .binary("!=", resolvedBase, .modelValue("Null")), body, .modelValue("Null"))
+    }
     if case .dictionary(let keyType, let valueType) = baseType {
       let keyVar = prefix + "_key"
+      if method == "mapValues" {
+        guard let parts = closureParts(closure, defaultParameters: ["$0"]),
+          parts.parameters.count == 1
+        else {
+          throw SwiftSourceError(
+            "closure for 'mapValues' takes 1 parameter", line: line, column: column)
+        }
+        let valueExpr = SwiftSourceExpr.subscriptAccess(resolvedBase, .variable(keyVar))
+        let body = try resolveClosureBody(
+          closure, parameters: parts.parameters, types: [valueType], values: [valueExpr],
+          environment: environment, line: line, column: column)
+        return .collectionClosure(
+          operation: .map, base: resolvedBase, initial: nil, kind: .dictionary,
+          parameters: [keyVar], body: body)
+      }
       let twoParameters: Bool
       if case .closure(let given, let body) = closure {
         twoParameters = given.count >= 2 || body.references.contains("$1")
@@ -8859,9 +9480,15 @@ public enum SwiftSourceCompiler {
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(lower, structs: structs)
         || containsHelperCall(upper, structs: structs)
-    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+      .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length):
       return containsHelperCall(base, structs: structs)
         || containsHelperCall(length, structs: structs)
+    case .dictionaryRemove(let base, let key):
+      return containsHelperCall(base, structs: structs)
+        || containsHelperCall(key, structs: structs)
+    case .stringValue(let value):
+      return containsHelperCall(value, structs: structs)
     case .arrayUpdate(let base, let index, let value),
       .dictionaryUpdate(
         let base, let index, let value):
@@ -10283,7 +10910,7 @@ extension SwiftSourceExpr {
       return base.containsCall || value.containsCall
     case .arrayRemoveAt(let base, let index):
       return base.containsCall || index.containsCall
-    case .stringLength(let base):
+    case .stringLength(let base), .stringValue(let base):
       return base.containsCall
     case .dictionaryKeys(let base), .dictionaryValues(let base):
       return base.containsCall
@@ -10298,8 +10925,11 @@ extension SwiftSourceExpr {
       return lhs.containsCall || rhs.containsCall
     case .arraySlice(let base, let lower, let upper, _):
       return base.containsCall || lower.containsCall || upper.containsCall
-    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+      .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length):
       return base.containsCall || length.containsCall
+    case .dictionaryRemove(let base, let key):
+      return base.containsCall || key.containsCall
     }
   }
 }

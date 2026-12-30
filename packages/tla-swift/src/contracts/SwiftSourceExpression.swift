@@ -104,6 +104,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case arrayDropLast(SwiftSourceExpr)
   case arrayUpdate(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
   case dictionaryUpdate(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr)
+  case dictionaryRemove(SwiftSourceExpr, SwiftSourceExpr)
   case dictionaryKeys(SwiftSourceExpr)
   case dictionaryValues(SwiftSourceExpr)
   case setInsert(SwiftSourceExpr, SwiftSourceExpr)
@@ -115,6 +116,7 @@ indirect enum SwiftSourceExpr: Equatable {
   case stringHasPrefix(SwiftSourceExpr, SwiftSourceExpr)
   case stringHasSuffix(SwiftSourceExpr, SwiftSourceExpr)
   case stringConcat(SwiftSourceExpr, SwiftSourceExpr)
+  case stringValue(SwiftSourceExpr)
   case setUnion(SwiftSourceExpr, SwiftSourceExpr)
   case setIntersection(SwiftSourceExpr, SwiftSourceExpr)
   case setSubtracting(SwiftSourceExpr, SwiftSourceExpr)
@@ -122,6 +124,8 @@ indirect enum SwiftSourceExpr: Equatable {
   case arraySlice(SwiftSourceExpr, SwiftSourceExpr, SwiftSourceExpr, Bool)
   case arrayPrefix(SwiftSourceExpr, SwiftSourceExpr)
   case arraySuffix(SwiftSourceExpr, SwiftSourceExpr)
+  case arrayDropFirst(SwiftSourceExpr, SwiftSourceExpr)
+  case arrayDropLastCount(SwiftSourceExpr, SwiftSourceExpr)
 }
 
 extension SwiftSourceExpr {
@@ -185,7 +189,7 @@ extension SwiftSourceExpr {
       return base.references.union(index.references).union(value.references)
     case .arrayRemoveAt(let base, let index):
       return base.references.union(index.references)
-    case .stringLength(let base):
+    case .stringLength(let base), .stringValue(let base):
       return base.references
     case .setConversion(let base, _):
       return base.references
@@ -194,12 +198,15 @@ extension SwiftSourceExpr {
       return lhs.references.union(rhs.references)
     case .arraySlice(let base, let lower, let upper, _):
       return base.references.union(lower.references).union(upper.references)
-    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+      .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length):
       return base.references.union(length.references)
     case .arrayUpdate(let base, let index, let value):
       return base.references.union(index.references).union(value.references)
     case .dictionaryUpdate(let base, let key, let value):
       return base.references.union(key.references).union(value.references)
+    case .dictionaryRemove(let base, let key):
+      return base.references.union(key.references)
     case .dictionaryKeys(let base), .dictionaryValues(let base):
       return base.references
     }
@@ -331,6 +338,8 @@ extension SwiftSourceExpr {
       return base.contract().arrayUpdate(index.contract(), to: value.contract())
     case .dictionaryUpdate(let base, let key, let value):
       return base.contract().subscriptUpdate(key.contract(), to: value.contract())
+    case .dictionaryRemove(let base, let key):
+      return base.contract().dictionaryRemoving(key.contract())
     case .dictionaryKeys(let base):
       return base.contract().dictionaryKeys()
     case .dictionaryValues(let base):
@@ -351,6 +360,8 @@ extension SwiftSourceExpr {
       return base.contract().stringHasSuffix(suffix.contract())
     case .stringConcat(let lhs, let rhs):
       return lhs.contract().stringConcatenating(rhs.contract())
+    case .stringValue(let value):
+      return value.contract().stringValue()
     case .setUnion(let lhs, let rhs):
       return lhs.contract().setUnion(rhs.contract())
     case .setIntersection(let lhs, let rhs):
@@ -366,6 +377,10 @@ extension SwiftSourceExpr {
       return base.contract().arrayPrefix(length.contract())
     case .arraySuffix(let base, let length):
       return base.contract().arraySuffix(length.contract())
+    case .arrayDropFirst(let base, let count):
+      return base.contract().arrayDropFirst(count.contract())
+    case .arrayDropLastCount(let base, let count):
+      return base.contract().arrayDropLastCount(count.contract())
     }
   }
 }

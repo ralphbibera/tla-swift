@@ -4,6 +4,9 @@ enum SwiftSourceTokenKind: Equatable {
   case identifier(String)
   case integer(SwiftSourceInteger)
   case string(String)
+  case stringInterpolationStart(String)
+  case stringInterpolationMiddle(String)
+  case stringInterpolationEnd(String)
   case symbol(String)
   case docComment(String)
   case endOfFile
@@ -13,6 +16,9 @@ enum SwiftSourceTokenKind: Equatable {
     case .identifier(let name): return "'\(name)'"
     case .integer(let value): return "'\(value)'"
     case .string(let value): return "string \"\(value)\""
+    case .stringInterpolationStart(let value): return "string interpolation \"\(value)\\(\""
+    case .stringInterpolationMiddle(let value): return "string interpolation \")\(value)\\(\""
+    case .stringInterpolationEnd(let value): return "string interpolation \")\(value)\""
     case .symbol(let symbol): return "'\(symbol)'"
     case .docComment: return "doc comment"
     case .endOfFile: return "end of file"
@@ -38,6 +44,7 @@ struct SwiftSourceLexer {
   private var line: Int
   private var column = 1
   private var tokens: [SwiftSourceToken] = []
+  private var interpolationDepths: [Int] = []
 
   init(_ source: String, line: Int = 1) {
     characters = Array(source.replacingOccurrences(of: "\r\n", with: "\n")
@@ -72,6 +79,21 @@ struct SwiftSourceLexer {
       if matchMultiSymbol() {
         continue
       }
+      if character == "(" && !interpolationDepths.isEmpty {
+        interpolationDepths[interpolationDepths.count - 1] += 1
+        emitSymbol("(", length: 1)
+        continue
+      }
+      if character == ")" && !interpolationDepths.isEmpty {
+        if interpolationDepths[interpolationDepths.count - 1] > 0 {
+          interpolationDepths[interpolationDepths.count - 1] -= 1
+          emitSymbol(")", length: 1)
+        } else {
+          interpolationDepths.removeLast()
+          try lexString(continuing: true)
+        }
+        continue
+      }
       if Self.singleSymbols.contains(character) {
         emitSymbol(String(character), length: 1)
         continue
@@ -90,6 +112,10 @@ struct SwiftSourceLexer {
       }
       throw SwiftSourceError(
         "unsupported character '\(character)'", line: line, column: column)
+    }
+    if !interpolationDepths.isEmpty {
+      throw SwiftSourceError(
+        "unterminated string interpolation", line: line, column: column)
     }
     tokens.append(SwiftSourceToken(kind: .endOfFile, line: line, column: column))
     return tokens
@@ -206,9 +232,9 @@ struct SwiftSourceLexer {
     emitInteger(SwiftSourceInteger(digits), start: start)
   }
 
-  private mutating func lexString() throws {
+  private mutating func lexString(continuing: Bool = false) throws {
     let start = (line, column)
-    if peek(1) == "\"" && peek(2) == "\"" {
+    if !continuing && peek(1) == "\"" && peek(2) == "\"" {
       throw SwiftSourceError(
         "multiline string literals are not supported", line: start.0, column: start.1)
     }
@@ -225,7 +251,13 @@ struct SwiftSourceLexer {
       }
       if character == "\"" {
         advance()
-        break
+        if continuing {
+          tokens.append(
+            SwiftSourceToken(kind: .stringInterpolationEnd(value), line: start.0, column: start.1))
+        } else {
+          emitString(value, start: start)
+        }
+        return
       }
       if character == "\\" {
         advance()
@@ -241,8 +273,14 @@ struct SwiftSourceLexer {
         case "r": value.append("\r")
         case "0": value.append("\0")
         case "(":
-          throw SwiftSourceError(
-            "string interpolation is not supported", line: line, column: column)
+          advance()
+          interpolationDepths.append(0)
+          tokens.append(
+            SwiftSourceToken(
+              kind: continuing
+                ? .stringInterpolationMiddle(value) : .stringInterpolationStart(value),
+              line: start.0, column: start.1))
+          return
         default:
           throw SwiftSourceError(
             "unsupported string escape '\\\(escape)'", line: line, column: column)
@@ -253,7 +291,6 @@ struct SwiftSourceLexer {
         advance()
       }
     }
-    emitString(value, start: start)
   }
 
   private mutating func lexLineComment() {

@@ -707,7 +707,7 @@ extension SwiftProofModule {
     case .arrayConcat(let base, let value), .stringHasPrefix(let base, let value),
       .stringHasSuffix(let base, let value), .stringConcat(let base, let value):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(value)
-    case .stringLength(let base):
+    case .stringLength(let base), .stringValue(let base):
       return expressionUsesIntArithmetic(base)
     case .dictionaryKeys(let base), .dictionaryValues(let base):
       return expressionUsesIntArithmetic(base)
@@ -752,7 +752,9 @@ extension SwiftProofModule {
     case .arraySlice(let base, let lower, let upper, _):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(lower)
         || expressionUsesIntArithmetic(upper)
-    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length):
+    case .arrayPrefix(let base, let length), .arraySuffix(let base, let length),
+      .arrayDropFirst(let base, let length), .arrayDropLastCount(let base, let length),
+      .dictionaryRemove(let base, let length):
       return expressionUsesIntArithmetic(base) || expressionUsesIntArithmetic(length)
     }
   }

@@ -363,6 +363,8 @@ private final class Rewriter {
     case .not(let v), .negate(let v), .member(let v, _), .forceUnwrap(let v),
       .enumTag(let v), .arrayHead(let v), .arrayTail(let v), .arrayLast(let v),
       .arrayDropLast(let v), .arrayPrefix(let v, _), .arraySuffix(let v, _),
+      .arrayDropFirst(let v, _), .arrayDropLastCount(let v, _),
+      .dictionaryRemove(let v, _), .stringValue(let v),
       .collectionCount(let v, _), .collectionIsEmpty(let v, _):
       return containsAwait(v)
     case .enumPayload(let v, _, _):
@@ -422,6 +424,8 @@ private final class Rewriter {
     case .not(let v), .negate(let v), .member(let v, _), .forceUnwrap(let v),
       .enumTag(let v), .arrayHead(let v), .arrayTail(let v), .arrayLast(let v),
       .arrayDropLast(let v), .arrayPrefix(let v, _), .arraySuffix(let v, _),
+      .arrayDropFirst(let v, _), .arrayDropLastCount(let v, _),
+      .dictionaryRemove(let v, _), .stringValue(let v),
       .collectionCount(let v, _), .collectionIsEmpty(let v, _), .dictionaryKeys(let v),
       .dictionaryValues(let v), .setConversion(let v, _), .stringLength(let v):
       return hasAsyncLetRead(v)
@@ -1329,6 +1333,20 @@ private final class Rewriter {
       return .arraySuffix(
         lower(base, line: line, column: column, prefix: &prefix),
         lower(count, line: line, column: column, prefix: &prefix))
+    case .arrayDropFirst(let base, let count):
+      return .arrayDropFirst(
+        lower(base, line: line, column: column, prefix: &prefix),
+        lower(count, line: line, column: column, prefix: &prefix))
+    case .arrayDropLastCount(let base, let count):
+      return .arrayDropLastCount(
+        lower(base, line: line, column: column, prefix: &prefix),
+        lower(count, line: line, column: column, prefix: &prefix))
+    case .dictionaryRemove(let base, let key):
+      return .dictionaryRemove(
+        lower(base, line: line, column: column, prefix: &prefix),
+        lower(key, line: line, column: column, prefix: &prefix))
+    case .stringValue(let value):
+      return .stringValue(lower(value, line: line, column: column, prefix: &prefix))
     case .stringHasPrefix(let base, let value):
       return .stringHasPrefix(
         lower(base, line: line, column: column, prefix: &prefix),
