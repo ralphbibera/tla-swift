@@ -100,6 +100,13 @@ private let sequenceNextEffect = SilEffect(
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   switch symbol {
   case "@$sS2ayxGycfC": return SilEffect(result: "<<>>")
+  case "@$sS2hyxGycfC", "@$sSh15minimumCapacityShyxGSi_tcfC": return SilEffect(result: "{}")
+  case "@$sS2Dyxq_GycfC", "@$sSD15minimumCapacitySDyxq_GSi_tcfC":
+    return SilEffect(result: "[silK \\in {} |-> 0]")
+  case "@$sSD15reserveCapacityyySiF", "@$sSh15reserveCapacityyySiF": return SilEffect()
+  case "@$sSD9removeAll15keepingCapacityySb_tFfA_": return SilEffect(result: "FALSE")
+  case "@$sSD9removeAll15keepingCapacityySb_tF":
+    return SilEffect(writes: [1: "[silK \\in {} |-> 0]"])
   case "@$ss27_finalizeUninitializedArrayySayxGABnlF": return SilEffect(result: "$0")
   case "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC":
     return silElements(source).map { SilEffect(result: "SubSeq(\($0), 1, Len(\($0)))") }

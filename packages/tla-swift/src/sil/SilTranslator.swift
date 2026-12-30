@@ -31,7 +31,7 @@ private let silDerivedOrder: [String: (operation: String, isSwapped: Bool, isNeg
 private let silArrayAccessors: Set<String> = ["@$sSayxSiciM", "@$sSayxSicir"]
 
 /// Whether calls to a library function never use its body.
-private func isSilDescribed(_ symbol: String) -> Bool {
+func isSilDescribed(_ symbol: String) -> Bool {
   let symbol = canonicalSymbol(symbol)
   return symbol == silNewArray || silArrayAccessors.contains(symbol) || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
@@ -160,7 +160,7 @@ final class SilTranslator {
     var pending = [root]
     var callees: [String: [String]] = [:]
     while let symbol = pending.popLast() {
-      guard reached.insert(symbol).inserted, !isSilDescribed(symbol),
+      guard reached.insert(symbol).inserted, !isSilDescribed(origin(symbol)),
         let function = module.functions[symbol]
       else { continue }
       callees[symbol] = references(function)
@@ -190,6 +190,9 @@ final class SilTranslator {
     }
     isMemoryKnown.formUnion(reached)
   }
+
+  /// The function that a copy for certain types was made from, or the function itself.
+  private func origin(_ symbol: String) -> String { module.copies[symbol]?.base ?? symbol }
 
   /// Types whose == is not a comparison of every stored property or payload.
   private lazy var ownEquality: Set<String> = {
@@ -398,6 +401,8 @@ final class SilTranslator {
     var finishing: Set<String> = []
     /// Numbers below zero stand for captured values, which have no number of their own in a call.
     var spare = -1
+    /// The types that the function being called was copied for.
+    var copiedTypes: [String]?
 
     let version: Version
 
@@ -741,7 +746,7 @@ final class SilTranslator {
       case "metatype": symbols[id] = .nothing
       case "function_ref":
         let symbol = String(text.prefix { $0 != " " })
-        symbols[id] = .function(isSilDescribed(symbol) ? canonicalSymbol(symbol) : symbol)
+        symbols[id] = .function(symbol)
       case "global_addr":
         let symbol = String(text.prefix { $0 != " " })
         if symbol == silEmptyArray {
@@ -751,7 +756,7 @@ final class SilTranslator {
         symbols[id] = .address(Place(root: "g", steps: [.field(owner.globalField(symbol))]))
       case "begin_access", "address_to_pointer", "pointer_to_address", "end_init_let_ref",
         "begin_borrow", "copy_value", "move_value", "unchecked_trivial_bit_cast",
-        "unchecked_ref_cast",
+        "unchecked_ref_cast", "upcast",
         "raw_pointer_to_ref", "mark_dependence", "init_existential_ref", "thin_to_thick_function",
         "convert_function",
         "convert_escape_to_noescape":
@@ -1003,6 +1008,8 @@ final class SilTranslator {
       case .closure(let name, let values): (symbol, captured) = (name, values)
       default: throw fail("a call through a value is not translated yet")
       }
+      let base = canonicalSymbol(owner.origin(symbol))
+      copiedTypes = owner.module.copies[symbol]?.types
       let isTry = instruction.name == "try_apply"
       guard let open = text.firstIndex(of: "(") else { throw fail(text) }
       var argumentText = String(text[open...])
@@ -1025,7 +1032,7 @@ final class SilTranslator {
         symbols[spare] = value
         arguments.append(spare)
       }
-      if symbol == "@swift_getAtKeyPath", arguments.count == 3,
+      if base == "@swift_getAtKeyPath", arguments.count == 3,
         case .keyPath(let parts) = try self.symbol(arguments[2])
       {
         var read = try value(arguments[1])
@@ -1039,7 +1046,7 @@ final class SilTranslator {
         symbols[instruction.results.first ?? -1] = .constant("0")
         return
       }
-      if let template = silLibrary[symbol] ?? silFloatLibrary[symbol] {
+      if let template = silLibrary[base] ?? silFloatLibrary[base] {
         let hasResultAddress = text.contains("-> @out ")
         let inputs = hasResultAddress ? Array(arguments.dropFirst()) : arguments
         var expression = template
@@ -1055,7 +1062,7 @@ final class SilTranslator {
         }
         return
       }
-      if let (operation, isSwapped, isNegated) = silDerivedOrder[symbol] {
+      if let (operation, isSwapped, isNegated) = silDerivedOrder[base] {
         let type = typeArgument(text)
         guard case .function(let less) = try comparison(operation, "Comparable", type) else {
           throw fail(text)
@@ -1066,11 +1073,11 @@ final class SilTranslator {
         bind(instruction, isNegated ? "(~\(answer))" : answer)
         return
       }
-      if symbol == "@$ss5print_9separator10terminatoryypd_S2StF" {
+      if base == "@$ss5print_9separator10terminatoryypd_S2StF" {
         symbols[instruction.results[0]] = .constant("0")
         return
       }
-      if symbol == silNewArray {
+      if base == silNewArray {
         guard let count = Int(try value(arguments[0])) else { throw fail(text) }
         let root = "c\(instruction.results[0])"
         current[root] =
@@ -1078,11 +1085,11 @@ final class SilTranslator {
         symbols[instruction.results[0]] = .newArray(root)
         return
       }
-      if let loop = silClosureLoop(symbol) {
+      if let loop = silClosureLoop(base) {
         try call(loop, arguments, instruction)
         return
       }
-      if symbol == "@$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF" {
+      if base == "@$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF" {
         let type = typeArgument(text)
         switch owner.module.nominals[type]?.kind {
         case .enumeration:
@@ -1101,14 +1108,14 @@ final class SilTranslator {
       }
       let types = typeArguments(text)
       // The mangled names of Set, Dictionary, and anything that needs Equatable.
-      if ["@$sSh", "@$sSD"].contains(where: symbol.hasPrefix) || symbol.contains("SQ"),
+      if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ"),
         let type = owner.typeWithOwnEquality(in: types)
       {
         throw fail(
           "\(type) defines its own ==, and collections that compare it are not translated yet")
       }
       if let effect = silEffect(
-        symbol, type: types.first ?? "", source: types.dropFirst().first ?? "")
+        base, type: types.first ?? "", source: types.dropFirst().first ?? "")
       {
         try apply(effect, arguments, instruction)
         return
@@ -1493,6 +1500,7 @@ final class SilTranslator {
     func typeArgument(_ text: String) -> String { typeArguments(text).first ?? "" }
 
     func typeArguments(_ text: String) -> [String] {
+      if let copiedTypes { return copiedTypes.map(concrete) }
       let rest = text.drop {
         $0 == "%" || $0.isNumber || $0 == " " || $0 == "[" || $0 == "]" || $0.isLetter
       }
@@ -1540,7 +1548,7 @@ final class SilTranslator {
     func translateYield(_ instruction: SilInstruction) throws {
       let ids = instruction.operands
       guard case .function(let symbol) = try symbol(ids[0]),
-        silArrayAccessors.contains(symbol)
+        silArrayAccessors.contains(canonicalSymbol(owner.origin(symbol)))
       else { throw fail("a function that yields an address is not translated yet") }
       let array = try place(ids[2])
       let index = try value(ids[1])
@@ -1565,7 +1573,8 @@ final class SilTranslator {
           "a pointer used as a number is not translated yet")
         return
       }
-      if name == "willThrow" { return }
+      // The first values of global variables are set before the first call.
+      if name == "willThrow" || name == "once" { return }
       if name == "bitcast_FPIEEE64_Int64" || name == "bitcast_FPIEEE32_Int32" {
         symbols[instruction.results[0]] = .floatBits(
           try value(ids[0]), bias: name.contains("64") ? 1023 : 127)

@@ -200,7 +200,8 @@ private func isMemberwise(_ start: SilFunction) -> Bool {
 /// Functions that code outside the file can call.
 private func callableFunctions(_ module: SilModule) -> [SilFunction] {
   module.order.compactMap { module.functions[$0] }.filter { function in
-    !function.isPrivate && !function.isLibrary && !function.isGlobalAccessor && !function.isForeign
+    !function.isPrivate && !isSilCopy(function.symbol) && !function.isLibrary
+      && !function.isGlobalAccessor && !function.isForeign
       && !isAccessor(function.name) && !function.name.contains(".__derived_")
       && ![
         "closure #", "implicit closure #", "default argument ",
@@ -216,7 +217,9 @@ private func findReachable(_ roots: [String], in module: SilModule) -> [SilFunct
   var found: [SilFunction] = []
   var pending = roots
   while let symbol = pending.popLast() {
-    guard seen.insert(symbol).inserted, let function = module.functions[symbol] else { continue }
+    guard seen.insert(symbol).inserted, !isSilDescribed(module.copies[symbol]?.base ?? symbol),
+      let function = module.functions[symbol]
+    else { continue }
     found.append(function)
     for instruction in function.blocks.flatMap(\.instructions)
     where instruction.name == "function_ref" {
@@ -720,7 +723,8 @@ private func findGlobalStarts(
   var done: Set<String> = []
   var visiting: Set<String> = []
   let globals = module.globals.filter {
-    !$0.name.hasPrefix("one-time initialization token") && $0.symbol != silEmptyArray
+    !$0.name.hasPrefix("clang name: _swiftEmpty")
+      && !$0.name.hasPrefix("one-time initialization token") && $0.symbol != silEmptyArray
   }
   func visit(_ global: SilGlobal) throws {
     guard !done.contains(global.symbol) else { return }

@@ -107,6 +107,9 @@ struct SilModule {
   var nominals: [String: SilNominal] = [:]
   var globals: [SilGlobal] = []
   var externalNames: [String: String] = [:]
+  var imports: [String] = []
+  /// Generic functions that the compiler copied for certain types.
+  var copies: [String: SilCopy] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
   var publicNames: Set<String> = []
 }
@@ -223,6 +226,7 @@ extension SilModule {
   /// Adds the code of a module that this one imports. A type name that both declare differently is
   /// left out, with the functions that use it, because SIL prints no module with a type.
   mutating func add(_ other: SilModule) {
+    copies.merge(other.copies) { mine, _ in mine }
     var clashing: Set<String> = []
     for (name, nominal) in other.nominals {
       guard let known = nominals[name] else {
@@ -340,6 +344,7 @@ func parseSil(_ source: String) throws -> SilModule {
     }
     if raw.hasPrefix("sil_"), !raw.hasPrefix("sil_stage") { isInHeader = false }
     guard isInHeader else { continue }
+    if line.hasPrefix("import ") { module.imports.append(String(line.dropFirst(7))) }
     // Declarations are indented by scope. Deeper lines are the code of a default argument.
     let level = raw.prefix { $0 == " " }.count / 2
     if level < scope.count { scope.removeLast(scope.count - level) }
