@@ -286,6 +286,25 @@ nonisolated(unsafe) private let naturalsOperators: [Builtin] =
       getJavaSignature("Naturals", "Nat", "Value", 0))
   ] + naturalsArithmetic + createComparisonOperators("Naturals")
 
+nonisolated(unsafe) private let integersNegBuiltin = checkJavaArity(
+  defineOperator("-.", 1) { args in
+    let value = try getJavaInteger(try getValue(args, 0, "-"), negSignature)
+    if isOutOfRange(-value) { throw createOverflowError("-\(value)") }
+    return .number(-value)
+  },
+  negSignature
+)
+
+func isStandardIntegerArithmeticBuiltin(_ builtin: Builtin) -> Bool {
+  if builtin === integersNegBuiltin { return true }
+  for index in [0, 1, 2, 4, 5] {
+    if naturalsArithmetic[index] === builtin || integersArithmetic[index] === builtin {
+      return true
+    }
+  }
+  return false
+}
+
 nonisolated(unsafe) private let integersOperators: [Builtin] =
   [
     overrideWithJava(
@@ -295,17 +314,7 @@ nonisolated(unsafe) private let integersOperators: [Builtin] =
       defineConstant("Int", .object(InfiniteSetValue(.int))),
       getJavaSignature("Integers", "Int", "Value", 0)),
   ]
-  + integersArithmetic + createComparisonOperators("Integers")
-  + [
-    checkJavaArity(
-      defineOperator("-.", 1) { args in
-        let value = try getJavaInteger(try getValue(args, 0, "-"), negSignature)
-        if isOutOfRange(-value) { throw createOverflowError("-\(value)") }
-        return .number(-value)
-      },
-      negSignature
-    )
-  ]
+  + integersArithmetic + createComparisonOperators("Integers") + [integersNegBuiltin]
 
 private func getSequenceArgument(_ args: ValueArray, _ index: Int, _ message: String) throws
   -> ValueArray

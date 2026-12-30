@@ -304,4 +304,37 @@ final class RegressionClusterTests: XCTestCase {
     XCTAssertEqual(try runAssumeSpec(incomparable), .assumptionViolation)
   }
 
+  func testStreamedFunctionDomainTotalAndPartialArithmetic() throws {
+    let total = """
+      ---- MODULE StreamedTotal ----
+      EXTENDS Integers
+      ASSUME \\E x \\in DOMAIN [n \\in 1..2147483647 |-> n \\div 2147483647] : x = 1
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(total), .success)
+
+    let divByZero = """
+      ---- MODULE StreamedDivZero ----
+      EXTENDS Integers
+      ASSUME \\E x \\in DOMAIN [n \\in 0..2147483647 |-> 1 \\div n] : x = 1
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(divByZero), .assumptionViolation)
+
+    let overflowAdd = """
+      ---- MODULE StreamedAddOverflow ----
+      EXTENDS Integers
+      ASSUME \\E x \\in DOMAIN [n \\in 1..2147483647 |-> n + 2147483646] : x = 1
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(overflowAdd), .assumptionViolation)
+
+    let overflowDiv = """
+      ---- MODULE StreamedDivOverflow ----
+      EXTENDS Integers
+      ASSUME \\E x \\in DOMAIN [n \\in (-2147483647 - 1)..2147483647 |-> n \\div (-1)] : x = 1
+      ====
+      """
+    XCTAssertEqual(try runAssumeSpec(overflowDiv), .assumptionViolation)
+  }
 }

@@ -213,6 +213,108 @@ func evaluateUnreported(_ coverage: Coverage, _ evaluator: Evaluator, _ context:
   }
 }
 
+private let maxIntervalCheckDepth = 64
+
+private func getIntervalArithmeticBounds(
+  _ node: Expression, _ boundName: String, _ low: Int64, _ high: Int64,
+  _ environment: Environment, _ depth: Int
+) -> (low: Int64, high: Int64)? {
+  guard depth < maxIntervalCheckDepth, low <= high else { return nil }
+  let minInt = Int64(Int32.min)
+  let maxInt = Int64(Int32.max)
+  func inRange(_ value: Int64) -> Bool { value >= minInt && value <= maxInt }
+  switch node.kind {
+  case .number:
+    let number = node.value
+    guard number.isFinite, number.rounded(.towardZero) == number,
+      number >= Double(minInt), number <= Double(maxInt)
+    else { return nil }
+    let intValue = Int64(number)
+    return (intValue, intValue)
+  case .identifier:
+    guard !environment.boundSubstitutions.references.has(node), node.name == boundName else {
+      return nil
+    }
+    return (low, high)
+  case .apply:
+    guard node.resolution == nil, node.hasSubstitutedOperator != true,
+      !environment.boundSubstitutions.references.has(node),
+      let op = node.operatorName,
+      getDefinition(op, environment) == nil,
+      !environment.constants.has(op),
+      let builtin = getBuiltin(op, environment),
+      isStandardIntegerArithmeticBuiltin(builtin)
+    else { return nil }
+    if builtin.name == "-." && node.args.count == 1 {
+      guard
+        let arg = getIntervalArithmeticBounds(
+          node.args[0], boundName, low, high, environment, depth + 1)
+      else { return nil }
+      guard arg.low > minInt else { return nil }
+      let resultLow = -arg.high
+      let resultHigh = -arg.low
+      return inRange(resultLow) && inRange(resultHigh) ? (resultLow, resultHigh) : nil
+    }
+    guard node.args.count == 2,
+      let left = getIntervalArithmeticBounds(
+        node.args[0], boundName, low, high, environment, depth + 1),
+      let right = getIntervalArithmeticBounds(
+        node.args[1], boundName, low, high, environment, depth + 1)
+    else { return nil }
+    let (a, b) = left
+    let (c, d) = right
+    let resultLow: Int64
+    let resultHigh: Int64
+    switch builtin.name {
+    case "+":
+      resultLow = a + c
+      resultHigh = b + d
+    case "-":
+      resultLow = a - d
+      resultHigh = b - c
+    case "*":
+      let (p1, o1) = a.multipliedReportingOverflow(by: c)
+      let (p2, o2) = a.multipliedReportingOverflow(by: d)
+      let (p3, o3) = b.multipliedReportingOverflow(by: c)
+      let (p4, o4) = b.multipliedReportingOverflow(by: d)
+      guard !o1 && !o2 && !o3 && !o4 else { return nil }
+      resultLow = min(min(p1, p2), min(p3, p4))
+      resultHigh = max(max(p1, p2), max(p3, p4))
+    case "\\div":
+      guard !(c <= 0 && d >= 0) else { return nil }
+      guard !(a == minInt && c <= -1 && d >= -1) else { return nil }
+      func floorDiv(_ x: Int64, _ y: Int64) -> Int64 {
+        var q = x / y
+        if (x < 0) != (y < 0) && x % y != 0 { q -= 1 }
+        return q
+      }
+      let q1 = floorDiv(a, c)
+      let q2 = floorDiv(a, d)
+      let q3 = floorDiv(b, c)
+      let q4 = floorDiv(b, d)
+      resultLow = min(min(q1, q2), min(q3, q4))
+      resultHigh = max(max(q1, q2), max(q3, q4))
+    case "%":
+      guard c > 0 else { return nil }
+      resultLow = 0
+      resultHigh = d - 1
+    default:
+      return nil
+    }
+    return inRange(resultLow) && inRange(resultHigh) ? (resultLow, resultHigh) : nil
+  default:
+    return nil
+  }
+}
+
+private func isAlwaysDefinedOnInterval(
+  _ body: Expression, _ boundName: String, _ low: Int, _ high: Int, _ environment: Environment
+) -> Bool {
+  guard low <= high else { return true }
+  return getIntervalArithmeticBounds(
+    body, boundName, Int64(low), Int64(high), environment, 0) != nil
+}
+
 func isUniform(_ body: Expression, _ pattern: BoundPattern, _ environment: Environment) -> Bool {
   if body.kind == .number || body.kind == .string { return true }
   if body.kind != .identifier || environment.boundSubstitutions.references.has(body) {
@@ -265,11 +367,17 @@ func getFunctionBuilder(_ expression: Expression, _ environment: Environment) th
       _ = try getCardinality(domain)
       // TLC evaluates the body at each element of a domain too large to hold.
       if shouldStreamDomain(domain) {
-        if isUniformBody {
-          _ = try evaluateAt(.number(domain.object!.asInterval.low))
+        let interval = domain.object!.asInterval
+        if isUniformBody
+          || (coverage == nil && !isVaryingBody
+            && isAlwaysDefinedOnInterval(
+              expression.body!, name, interval.low, interval.high, environment))
+        {
+          if interval.low <= interval.high {
+            _ = try evaluateAt(.number(interval.low))
+          }
         } else {
-          try forEachElement(
-            domain.object!.asInterval, { key in _ = try evaluateAt(key) })
+          try forEachElement(interval, { key in _ = try evaluateAt(key) })
         }
         // Deviation from TLC: toFcnRcd allocates the function before it evaluates the body and runs out of memory past the heap, where tla-ts keeps it lazy.
         return .object(try createLazy(domain, context))
