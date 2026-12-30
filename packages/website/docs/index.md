@@ -2,8 +2,8 @@
 layout: home
 hero:
   name: TLA-swift
-  text: Formally verify Swift code with TLA+
-  tagline: A model checker, proof manager, and Swift source translator written in Swift. No Java, no separate specification file.
+  text: Check Swift code with TLA+
+  tagline: Run tla Checkout.swift CheckoutRules.swift to check your code against rules in a separate file.
   image:
     light: /logo-light.svg
     dark: /logo-dark.svg
@@ -13,15 +13,13 @@ hero:
       text: Check your first file
       link: /quickstart
     - theme: alt
-      text: Introduction
-      link: /introduction
+      text: Check app code
+      link: /app-code
 features:
-  - title: Swift-native verification
-    details: Translate top-level state, actions, structs, enums, classes, actors, async/await, and invariants directly from Swift without maintaining a separate spec.
-  - title: Zero-JVM TLC engine
-    details: Passes all 72,885 recorded TLC conformance checks with an unboxed typed tier and multi-worker parallel search (-workers N).
-  - title: In-process TLAPM and tla same
-    details: Run proof obligations with installed provers (Z3, Zenon, Isabelle, LS4) and prove equivalence between two Swift functions.
-  - title: Coding-agent ready
-    details: Ships with llms.txt, Markdown mirrors for every page, and a reusable skill for inspecting traces and invariants.
+  - title: Write a rule
+    details: Put /// @always above a Boolean function that takes your state.
+  - title: Read the trace
+    details: See which calls broke the rule and how the state changed.
+  - title: Check coverage
+    details: Review the search bound, sample values and omitted functions.
 ---
