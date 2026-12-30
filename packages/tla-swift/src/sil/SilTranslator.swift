@@ -15,6 +15,11 @@ private func isSilDescribed(_ symbol: String) -> Bool {
 final class SilTranslator {
   private enum Step { case field(String), element(Int), payload, index(String) }
 
+  private enum KeyPathPart {
+    case field(String)
+    case getter(String)
+  }
+
   private struct Place {
     var root: String
     var steps: [Step] = []
@@ -30,6 +35,8 @@ final class SilTranslator {
     case address(Place)
     case function(String)
     indirect case closure(String, [Symbol])
+    /// A key path with a computed property. One with stored properties only is a constant.
+    case keyPath([KeyPathPart])
     case nothing
     /// A new array and the pointer to its elements.
     case newArray(String)
@@ -37,20 +44,37 @@ final class SilTranslator {
     case unsupported(String)
   }
 
-  /// A function is translated once for each set of closures and concrete types it is called with.
+  /// A function is translated once for each set of closures, key paths and concrete types it is called with.
   private struct Version {
+    enum Capture {
+      case address, value
+      case keyPath([KeyPathPart])
+    }
     struct Closure {
       let target: String
-      /// Whether each captured value is an address.
-      let captured: [Bool]
+      let captured: [Capture]
     }
     var closures: [Int: Closure] = [:]
+    var keyPaths: [Int: [KeyPathPart]] = [:]
     var types: [String: String] = [:]
 
     var key: String {
       closures.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.target)\($0.value.captured)" }
         .joined(separator: ";") + "|"
+        + keyPaths.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";") + "|"
         + types.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
+    }
+
+    /// The functions that the key paths given to this version call.
+    var getters: [String] {
+      let captured = closures.sorted { $0.key < $1.key }.flatMap(\.value.captured).compactMap { capture -> [KeyPathPart]? in
+        if case .keyPath(let parts) = capture { return parts }
+        return nil
+      }
+      return (captured + keyPaths.sorted { $0.key < $1.key }.map(\.value)).joined().compactMap { part in
+        if case .getter(let symbol) = part { return symbol }
+        return nil
+      }
     }
   }
 
@@ -181,10 +205,12 @@ final class SilTranslator {
 
   private func usesGlobals(_ symbol: String, _ version: Version) -> Bool {
     usesGlobals(symbol) || version.closures.values.contains { usesGlobals($0.target) }
+      || version.getters.contains { usesGlobals($0) }
   }
 
   private func usesHeap(_ symbol: String, _ version: Version) -> Bool {
     usesHeap(symbol) || version.closures.values.contains { usesHeap($0.target) }
+      || version.getters.contains { usesHeap($0) }
   }
 
   /// The names a generic function gives its types, in order.
@@ -383,13 +409,18 @@ final class SilTranslator {
       var captures: [String] = []
       for (id, type) in entry.parameters {
         if let closure = version.closures[id] {
-          let symbolsInside = closure.captured.enumerated().map { index, isAddress -> Symbol in
+          let symbolsInside = closure.captured.enumerated().map { index, capture -> Symbol in
+            if case .keyPath(let parts) = capture { return .keyPath(parts) }
+            var isAddress = false
+            if case .address = capture { isAddress = true }
             let name = "\(isAddress ? "c" : "v")\(id)k\(index)"
             captures.append(name)
             if isAddress { returned.append(name) }
             return isAddress ? .address(Place(root: name)) : .value(name)
           }
           symbols[id] = .closure(closure.target, symbolsInside)
+        } else if let parts = version.keyPaths[id] {
+          symbols[id] = .keyPath(parts)
         } else if type.hasPrefix("*") {
           symbols[id] = .address(Place(root: "c\(id)"))
           returned.append("c\(id)")
@@ -459,6 +490,8 @@ final class SilTranslator {
       case .wide: throw fail("uses an integer outside the 32 bits TLC computes with")
       case .address(let place): return read(place)
       case .function, .closure: throw fail("uses a function as a value, which is not translated yet")
+      case .keyPath:
+        throw fail("a key path to a computed property is used as a value, which is not translated yet")
       case .nothing: return "0"
       case .floatBits: throw fail("the bits of a Double are used, which is not translated yet")
       case .newArray: throw fail("uses a new array before it is filled")
@@ -628,14 +661,24 @@ final class SilTranslator {
         symbols[id] = .address(target)
       case "begin_apply": try translateYield(instruction)
       case "keypath":
-        let parts = (silBetween(text + "\u{0}", "(root ", "\u{0}") ?? "").dropLast().components(separatedBy: "; ").dropFirst()
-        let fields = try parts.map { part -> String in
-          guard part.hasPrefix("stored_property #") else {
-            throw fail("a key path to something other than a stored property is not translated yet")
+        let components = (silBetween(text + "\u{0}", "(root ", "\u{0}") ?? "").dropLast().components(separatedBy: "; ").dropFirst()
+        let parts = try components.map { component -> KeyPathPart in
+          if component.hasPrefix("stored_property #") {
+            return .field(lastField(component.components(separatedBy: " : ")[0]))
           }
-          return "\"\(lastField(part.components(separatedBy: " : ")[0]))\""
+          guard component.hasPrefix("gettable_property ") || component.hasPrefix("settable_property "),
+            let getter = silBetween(component, "getter ", " : "), !component.contains(", indices ")
+          else {
+            throw fail("a key path with \(component.prefix { $0 != " " && $0 != ":" }) is not translated yet")
+          }
+          return .getter(getter)
         }
-        symbols[id] = .constant("<<\(fields.joined(separator: ", "))>>")
+        let fields = parts.compactMap { part -> String? in
+          if case .field(let name) = part { return "\"\(name)\"" }
+          return nil
+        }
+        symbols[id] = fields.count == parts.count
+          ? .constant("<<\(fields.joined(separator: ", "))>>") : .keyPath(parts)
       case "witness_method":
         let type = concrete(silSplit(text)[0].trimmingCharacters(in: CharacterSet(charactersIn: "$")))
         guard text.contains("#Equatable.\"==\"") else {
@@ -821,6 +864,18 @@ final class SilTranslator {
         symbols[spare] = value
         arguments.append(spare)
       }
+      if symbol == "@swift_getAtKeyPath", arguments.count == 3, case .keyPath(let parts) = try self.symbol(arguments[2]) {
+        var read = try value(arguments[1])
+        for part in parts {
+          switch part {
+          case .field(let name): read += ".\(name)"
+          case .getter(let getter): read = try callGetter(getter, read)
+          }
+        }
+        write(try place(arguments[0]), read)
+        symbols[instruction.results.first ?? -1] = .constant("0")
+        return
+      }
       if let template = silLibrary[symbol] ?? silFloatLibrary[symbol] {
         let hasResultAddress = text.contains("-> @out ")
         let inputs = hasResultAddress ? Array(arguments.dropFirst()) : arguments
@@ -888,14 +943,17 @@ final class SilTranslator {
         switch try self.symbol(argument) {
         case .function(let name): closure = (name, [])
         case .closure(let name, let inside): closure = (name, inside)
+        case .keyPath(let parts) where index < entry.parameters.count:
+          called.keyPaths[entry.parameters[index].id] = parts
         default: values.append(try value(argument))
         }
         guard let closure, index < entry.parameters.count else { continue }
         let id = entry.parameters[index].id
-        let kinds = try closure.1.enumerated().map { position, item -> Bool in
+        let kinds = try closure.1.enumerated().map { position, item -> Version.Capture in
           switch item {
-          case .address: given.append(("c\(id)k\(position)", item)); return true
-          case .value, .constant, .nothing: given.append(("v\(id)k\(position)", item)); return false
+          case .address: given.append(("c\(id)k\(position)", item)); return .address
+          case .value, .constant, .nothing: given.append(("v\(id)k\(position)", item)); return .value
+          case .keyPath(let parts): return .keyPath(parts)
           default: throw fail("a closure inside a closure passed to \(target.name) is not translated yet")
           }
         }
@@ -918,7 +976,7 @@ final class SilTranslator {
       let answer = "call\(versions)"
       output +=
         "LET \(answer) == \(name)\(values.isEmpty ? "" : "(\(values.joined(separator: ", ")))") IN\n  "
-      let used = owner.globalsUsed(symbol)
+      let used = called.getters.reduce(into: owner.globalsUsed(symbol)) { $0.formUnion(owner.globalsUsed($1)) }
       for argument in arguments {
         guard case .address(let place) = try self.symbol(argument), place.root == "g",
           case .field(let name) = place.steps.first, used.contains(name)
@@ -949,6 +1007,29 @@ final class SilTranslator {
       output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
       try takeMemory()
       bind(instruction, "\(answer).r")
+    }
+
+    /// Calls the function that a key path reads a computed property with, and returns what it read.
+    func callGetter(_ symbol: String, _ root: String) throws -> String {
+      guard let target = owner.module.functions[symbol], let entry = target.blocks.first,
+        entry.parameters.count == 2, SilTranslator.genericNames(target.type).isEmpty
+      else {
+        let name = owner.module.functions[symbol]?.name ?? symbol
+        throw fail("\(name) is not translated yet, because the key path is generic")
+      }
+      let (result, type) = entry.parameters[0]
+      var values = [owner.initialValue(String(type.dropFirst())), root]
+      let usesGlobals = owner.usesGlobals(symbol)
+      let usesHeap = owner.usesHeap(symbol)
+      if usesGlobals { values.append(current["g"] ?? "g") }
+      if usesHeap { values.append(current["h"] ?? "h") }
+      versions += 1
+      let answer = "call\(versions)"
+      output += "LET \(answer) == \(owner.operatorName(symbol))(\(values.joined(separator: ", "))) IN\n  "
+      output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      if usesGlobals { write(Place(root: "g"), "\(answer).g") }
+      if usesHeap { write(Place(root: "h"), "\(answer).h") }
+      return "\(answer).c\(result)"
     }
 
     func branch(on answer: String, _ instruction: SilInstruction) throws {
@@ -997,7 +1078,12 @@ final class SilTranslator {
       var later = ["silAt + 1", "silItems", "(\(loop.next))"]
       var given = entry.parameters.prefix(results).map { owner.initialValue(String($0.type.dropFirst())) } + (loop.takesAnswer ? ["silAnswer"] : []) + ["silItem"]
       var memory: [(field: String, name: String, place: Place)] = []
+      var called = Version()
       for (index, item) in captured.enumerated() {
+        if case .keyPath(let parts) = item {
+          called.keyPaths[entry.parameters[results + fixed + index].id] = parts
+          continue
+        }
         let name = "silGiven\(index)"
         names.append(name)
         given.append(name)
@@ -1022,7 +1108,8 @@ final class SilTranslator {
           later.append(name)
         }
       }
-      for (root, isUsed) in [("g", owner.usesGlobals(target)), ("h", owner.usesHeap(target))] where isUsed {
+      for (root, isUsed) in [("g", owner.usesGlobals(target, called)), ("h", owner.usesHeap(target, called))]
+      where isUsed {
         names.append(root)
         given.append(root)
         first.append(current[root] ?? root)
@@ -1040,7 +1127,7 @@ final class SilTranslator {
         \(name)(\(names.joined(separator: ", "))) ==
           IF silAt > Len(silItems) THEN [k |-> "ret", r |-> silAnswer\(before)] ELSE
           LET silItem == silItems[silAt] IN
-          LET silCall == \(owner.operatorName(target))(\(given.joined(separator: ", "))) IN
+          LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
           IF silCall.k = "throw" THEN [k |-> "throw", r |-> silCall.r\(after)] ELSE
           IF silCall.k # "ret" THEN SilTrap("a call that is not allowed") ELSE
           LET silOne == \(one) IN

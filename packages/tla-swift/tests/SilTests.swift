@@ -97,6 +97,25 @@ final class SilTests: XCTestCase {
     }
   }
 
+  func testKeyPathThatCanNotBeFollowedIsRefused() throws {
+    for (path, message) in [("\\P.same?.id", "optional_chain"), ("\\P.[0]", "gettable_property")] {
+      XCTAssertThrowsError(
+        try check(
+          """
+          struct P { var id = 1
+            var same: P? { self }
+            subscript(i: Int) -> Int { id + i } }
+          var n = 0
+          func step() { let path = \(path); n = P()[keyPath: path]\(path.contains("?") ? " ?? 0" : "") }
+          /// @always
+          func ruleHolds() -> Bool { return true }
+          """)
+      ) { error in
+        XCTAssertTrue("\(error)".contains("a key path with \(message)"), "\(error)")
+      }
+    }
+  }
+
   func testOnlyFieldsThatOutsideCodeCanSetAreReported() throws {
     let source = """
       struct Form {

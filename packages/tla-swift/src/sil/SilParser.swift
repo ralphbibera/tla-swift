@@ -53,7 +53,15 @@ private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
     let line = withoutComment(String(raw))
     if line.isEmpty { continue }
     guard raw.hasPrefix("bb") else {
-      if !blocks.isEmpty { blocks[blocks.count - 1].instructions.append(parseInstruction(line)) }
+      if blocks.isEmpty { continue }
+      let instruction = parseInstruction(line)
+      // Listed as references so that everything a key path calls is reached like any other call.
+      if instruction.name == "keypath" {
+        blocks[blocks.count - 1].instructions += instruction.text.components(separatedBy: "getter ").dropFirst().map {
+          SilInstruction(results: [], name: "function_ref", text: String($0.prefix { $0 != "," && $0 != ")" }), isTupleResult: false)
+        }
+      }
+      blocks[blocks.count - 1].instructions.append(instruction)
       continue
     }
     var parameters: [(Int, String)] = []
