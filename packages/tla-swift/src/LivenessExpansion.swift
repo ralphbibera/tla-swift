@@ -7,6 +7,7 @@ func expandTemporal(
   _ isProperty: Bool,
   _ expansion: Expansion = Expansion()
 ) throws -> [ExpandedExpression] {
+  try checkEngineStack()
   func expand(
     _ child: Expression,
     _ childScope: Scope?,

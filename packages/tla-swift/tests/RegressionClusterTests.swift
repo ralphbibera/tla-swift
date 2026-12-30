@@ -410,4 +410,25 @@ final class RegressionClusterTests: XCTestCase {
     XCTAssertEqual(result.status, .error)
     XCTAssertEqual(result.failure?.code, 1005)
   }
+
+  func testRecursiveLetInPropertyReportsStackOverflow() throws {
+    let source = """
+      ---- MODULE RecursiveLetProp ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = (x + 1) % 3
+      Spec == Init /\\ [][Next]_x /\\ WF_x(Next)
+      Prop == LET RECURSIVE F F == F /\\ <>(x = 1) IN F
+      ====
+      """
+    let options = CheckOptions(source: .text(source), config: .text("SPECIFICATION Spec\nPROPERTY Prop"))
+    XCTAssertThrowsError(
+      try withThreadStackLimit {
+        try checkSequentially(options, 0, clock)
+      }
+    ) { error in
+      XCTAssertTrue(error is TlaStackOverflowError, "unexpected error: \(error)")
+    }
+  }
 }
