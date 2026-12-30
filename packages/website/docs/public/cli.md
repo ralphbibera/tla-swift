@@ -14,6 +14,8 @@ Options may appear before or after the file arguments. To print help, use `-h` o
 
 The check command takes one or more input files. A quoted glob expands to every match in sorted order. When every input is a `.swift` file, they are compiled as one module and checked together; the first `[name].tla.swift` input, or the first input when none has that suffix, supplies the module name. With multiple TLA+ inputs or mixed inputs, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
 
+When every input is a `.swift` file, an `/// @always` function takes a parameter, and no input declares a top-level `var`, the files are read through the Swift compiler as [Check your app code](/app-code) describes. `-calls <n>` sets the longest order of calls to try, 6 by default. `tla sil <file.swift>...` always reads files this way, including rules that read top-level variables, and `-out <dir>` keeps the generated module and configuration.
+
 ## Comparing two functions
 
 ```sh

@@ -6,6 +6,7 @@
         { "slug": "introduction", "title": "Introduction" },
         { "slug": "installation", "title": "Installation" },
         { "slug": "quickstart", "title": "Check your first file" },
+        { "slug": "app-code", "title": "Check your app code" },
         { "slug": "concepts", "title": "Concepts" }
       ]
     },

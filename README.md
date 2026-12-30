@@ -21,41 +21,73 @@ TLA-swift translates a subset of Swift into TLA+ and checks it with a zero-JVM S
 
 ## How it works
 
-1. Run `tla <file>.swift`.
-2. TLA-swift translates the Swift file into a TLA+ module in memory.
-3. TLA-swift model checks every reachable state and prints the shortest trace to any violation.
+1. Write a rule about your code.
+2. TLA-swift asks the Swift compiler what your code does and turns that into a TLA+ module.
+3. TLA-swift tries every order of calls up to a limit and prints the shortest one that breaks the rule.
+
+This is app code with no changes for TLA-swift, [Checkout.swift](examples/app-code/Checkout.swift):
 
 ```swift
-// Counter.swift
-var count: Int = 0
+struct Checkout {
+  enum Step { case editing, paying, paid }
 
-func increment() {
-  count += 1
+  private(set) var step = Step.editing
+  private(set) var charges = 0
+  private(set) var error: String?
+
+  mutating func pay() {
+    guard step != .paying else { return }
+    step = .paying
+    error = nil
+  }
+
+  mutating func finish() {
+    guard step == .paying else { return }
+    charges += 1
+    step = .paid
+  }
+
+  mutating func fail(_ message: String) {
+    guard step == .paying else { return }
+    error = message
+    step = .editing
+  }
 }
-
-/// @always
-func small() -> Bool { return count < 3 }
 ```
 
-Running `tla Counter.swift` fails after three calls to `increment` with exit status `12`:
+And this is the rule, in its own file:
+
+```swift
+/// @always
+func chargesOnce(_ checkout: Checkout) -> Bool {
+  checkout.charges <= 1
+}
+```
+
+Running `tla Checkout.swift CheckoutRules.swift` shows how a customer is charged twice, and exits with status `12`:
 
 ```text
-Error: Invariant small is violated.
+Error: Invariant chargesOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-count = 0
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
 
-State 2: <increment line 62, col 14 to line 62, col 41 of module Counter>
-count = 1
+State 2: <pay line 265, col 3 to line 266, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
 
-State 3: <increment line 62, col 14 to line 62, col 41 of module Counter>
-count = 2
+State 3: <finish line 270, col 3 to line 271, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
 
-State 4: <increment line 62, col 14 to line 62, col 41 of module Counter>
-count = 3
+State 4: <pay line 265, col 3 to line 266, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 270, col 3 to line 271, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
 ```
 
-See [examples/swift-source/](examples/swift-source/) for runnable examples covering races, transfers, bounded queues, actor reentrancy, and inductive proofs.
+Not all Swift is supported yet. Each run names the functions it left out and why. [Check your app code](https://ralphbibera.github.io/tla-swift/app-code) explains what a pass covers.
+
+For a model with top-level variables, races and temporal rules, see [examples/swift-source/](examples/swift-source/) for runnable examples covering races, transfers, bounded queues, actor reentrancy, and inductive proofs.
 
 ## Install
 
@@ -90,7 +122,10 @@ swift build -c release -j 4
 ## CLI
 
 ```shell
-# translate Swift to TLA+ and check it
+# check app code against the rules in a second file
+tla Checkout.swift CheckoutRules.swift
+
+# translate a Swift model to TLA+ and check it
 tla counter.swift
 
 # check every Swift file in a directory together
@@ -112,6 +147,7 @@ tla same a.swift:f b.swift:g
 ## Docs
 
 - [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart) — walk through a counter violation and fix
+- [Check your app code](https://ralphbibera.github.io/tla-swift/app-code) — unmodified structs, rules in a second file, and what a pass means
 - [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions) — `var`, `let`, structs, enums, closures, and guards
 - [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants) — `@always` invariants, checks, and error handling
 - [Types and bounds](https://ralphbibera.github.io/tla-swift/types-and-bounds) — default domains, `@range`, `@values`, `@maxLength`, and stdlib support

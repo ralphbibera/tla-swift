@@ -46,7 +46,8 @@ const text = `# TLA-swift
    \`curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh\`
 2. Direct download: [GitHub Releases](https://github.com/ralphbibera/tla-swift/releases)
 3. Build from source: \`git clone https://github.com/ralphbibera/tla-swift && cd tla-swift && swift build -c release\`
-4. Run: \`tla <file>.swift\`, \`tla <Spec>.tla\`, \`tla tlapm <file>\`
+4. Run on app code: \`tla <file>.swift <rules>.swift\`, where the rules file holds \`/// @always\` functions that take the state and return \`Bool\`. See [Check your app code](${base}/app-code.md).
+5. Other inputs: \`tla <file>.swift\`, \`tla <Spec>.tla\`, \`tla tlapm <file>\`
 
 ## Docs
 

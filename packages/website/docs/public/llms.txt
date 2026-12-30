@@ -8,7 +8,8 @@
    `curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh`
 2. Direct download: [GitHub Releases](https://github.com/ralphbibera/tla-swift/releases)
 3. Build from source: `git clone https://github.com/ralphbibera/tla-swift && cd tla-swift && swift build -c release`
-4. Run: `tla <file>.swift`, `tla <Spec>.tla`, `tla tlapm <file>`
+4. Run on app code: `tla <file>.swift <rules>.swift`, where the rules file holds `/// @always` functions that take the state and return `Bool`. See [Check your app code](https://ralphbibera.github.io/tla-swift/app-code.md).
+5. Other inputs: `tla <file>.swift`, `tla <Spec>.tla`, `tla tlapm <file>`
 
 ## Docs
 
@@ -17,6 +18,7 @@ Every page of the docs as Markdown.
 - [Introduction](https://ralphbibera.github.io/tla-swift/introduction.md): TLA-swift formally verifies Swift by translating it to TLA+ and model checking it. This page covers what it checks, what it doesn't, who it's for, and what's in these docs.
 - [Installation](https://ralphbibera.github.io/tla-swift/installation.md): Install the prebuilt `tla` binary with one command, download a release archive directly, add the `TLA` Swift package, or build from source.
 - [Check your first file](https://ralphbibera.github.io/tla-swift/quickstart.md): You write a counter in Swift, run TLA-swift on it, and read the violation it reports. Then you fix the counter and run it again.
+- [Check your app code](https://ralphbibera.github.io/tla-swift/app-code.md): You check a struct from an app without changing it. You write one rule in a second file, and TLA-swift looks for an order of calls that breaks it.
 - [Concepts](https://ralphbibera.github.io/tla-swift/concepts.md): This page defines the terms the rest of the docs use: state, action, invariant, check, trace, state space, bounded types, deadlock, safety and liveness. One counter runs through every section.
 - [State and actions](https://ralphbibera.github.io/tla-swift/state-and-actions.md): This page shows which parts of a Swift file TLA-swift treats as state and which as actions. It also shows how a guard limits when an action runs.
 - [Invariants and checks](https://ralphbibera.github.io/tla-swift/invariants.md): TLA-swift evaluates an invariant in every state. An invariant must return `true`, and a function that changes state cannot be an invariant.
