@@ -221,4 +221,36 @@ final class RegressionClusterTests: XCTestCase {
     XCTAssertEqual(exitCode, 0)
   }
 
+  func testUserFileCapturesPrintOutputAndKeepsTlcMessagesOnStdout() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-userfile-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let specPath = tempDir.appendingPathComponent("UserFileSpec.tla").path
+    let cfgPath = tempDir.appendingPathComponent("UserFileSpec.cfg").path
+    let userFilePath = tempDir.appendingPathComponent("user.out").path
+    let spec = """
+      ---- MODULE UserFileSpec ----
+      EXTENDS TLC
+      ASSUME PrintT("hello-userfile")
+      ====
+      """
+    try writeJavaFile(specPath, Array(spec.utf8))
+    try writeJavaFile(cfgPath, [])
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules").path
+    let java = JavaProperties(
+      systemProperties: OrderedMap(), libraries: [tempDir.path, modulesDir])
+    let (exitCode, stdoutText) = try captureStdout {
+      try checkSpecs(["-tool", "-config", cfgPath, "-userFile", userFilePath, specPath], java)
+    }
+    XCTAssertEqual(exitCode, 0)
+    XCTAssertTrue(stdoutText.contains("2190:0"), stdoutText)
+    XCTAssertFalse(stdoutText.contains("hello-userfile"), stdoutText)
+    let userOutput = try tlcReadUtf8File(userFilePath)
+    XCTAssertTrue(userOutput.contains("hello-userfile"), userOutput)
+  }
+
 }

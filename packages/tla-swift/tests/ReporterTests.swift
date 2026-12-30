@@ -2,14 +2,33 @@ import XCTest
 @testable import TLA
 
 final class ReporterTests: XCTestCase {
+  private func captureStdout(_ body: () throws -> Void) throws -> String {
+    var stdoutPipe: [Int32] = [0, 0]
+    guard pipe(&stdoutPipe) == 0 else {
+      try body()
+      return ""
+    }
+    let savedStdout = dup(STDOUT_FILENO)
+    fflush(stdout)
+    dup2(stdoutPipe[1], STDOUT_FILENO)
+    close(stdoutPipe[1])
+    let result = Result { try body() }
+    fflush(stdout)
+    dup2(savedStdout, STDOUT_FILENO)
+    close(savedStdout)
+    let data = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    _ = try result.get()
+    return String(decoding: data, as: UTF8.self)
+  }
+
   func testRepeatedWarningKeepsTLCSecondOccurrence() throws {
-    var output = ""
-    let printer = createMessagePrinter(
-      MessagePrinterOptions(isTool: false, onOutput: { output += $0 + "\n" }))
+    let printer = createMessagePrinter(MessagePrinterOptions(isTool: false))
     let warning = "The EXCEPT was applied to non-existing fields of the value at\nline 1"
-    try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
-    try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
-    try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
+    let output = try captureStdout {
+      try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
+      try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
+      try printer.print(MessageCode.exceptAppliedToUnknownField, .warning, warning)
+    }
     XCTAssertEqual(
       output,
       "Warning: The EXCEPT was applied to non-existing fields of the value at\nline 1\n(Use the -nowarning option to disable this warning.)\n"
@@ -17,11 +36,11 @@ final class ReporterTests: XCTestCase {
   }
 
   func testToolWarningIsDeduplicated() throws {
-    var output = ""
-    let printer = createMessagePrinter(
-      MessagePrinterOptions(isTool: true, onOutput: { output += $0 + "\n" }))
-    try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
-    try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
+    let printer = createMessagePrinter(MessagePrinterOptions(isTool: true))
+    let output = try captureStdout {
+      try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
+      try printer.print(2141, .warning, "Tuple field name 1 is not an integer.")
+    }
     XCTAssertEqual(
       output,
       "@!@!@STARTMSG 2141:3 @!@!@\nTuple field name 1 is not an integer.\n@!@!@ENDMSG 2141 @!@!@\n")
@@ -40,8 +59,7 @@ final class ReporterTests: XCTestCase {
     let printer = createMessagePrinter(
       MessagePrinterOptions(
         isTool: false,
-        errorCodes: [MessageCode.constantLevelInvariant],
-        onOutput: { _ in }))
+        errorCodes: [MessageCode.constantLevelInvariant]))
     XCTAssertThrowsError(
       try printer.print(
         MessageCode.constantLevelInvariant,

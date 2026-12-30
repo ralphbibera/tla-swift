@@ -3,6 +3,23 @@ import XCTest
 @testable import TLA
 
 final class SimulationTests: XCTestCase {
+  private func captureStdout(_ body: () throws -> Int) throws -> (Int, String) {
+    var stdoutPipe: [Int32] = [0, 0]
+    guard pipe(&stdoutPipe) == 0 else {
+      return (try body(), "")
+    }
+    let savedStdout = dup(STDOUT_FILENO)
+    fflush(stdout)
+    dup2(stdoutPipe[1], STDOUT_FILENO)
+    close(stdoutPipe[1])
+    let result = Result { try body() }
+    fflush(stdout)
+    dup2(savedStdout, STDOUT_FILENO)
+    close(savedStdout)
+    let data = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    return (try result.get(), String(decoding: data, as: UTF8.self))
+  }
+
   private struct SimRun {
     var exitCode: Int
     var lastCode: Int
@@ -31,8 +48,7 @@ final class SimulationTests: XCTestCase {
     var statistics: SimulationStatistics?
     var lines: [String] = []
     let printer = createMessagePrinter(
-      MessagePrinterOptions(
-        isTool: tool, isDiffTrace: diffTrace, onOutput: { lines.append($0) }))
+      MessagePrinterOptions(isTool: tool, isDiffTrace: diffTrace))
     check.onProgress = { progress in
       if case .violation(let violation) = progress {
         lastCode = MessageCode.temporalPropertyViolated
@@ -101,10 +117,12 @@ final class SimulationTests: XCTestCase {
         }
       }
     )
-    let exitCode = try simulate(options)
+    let (exitCode, printed) = try captureStdout { try simulate(options) }
+    var combined = printed.isEmpty ? [] : printed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    if combined.last == "" { combined.removeLast() }
     return SimRun(
       exitCode: exitCode, lastCode: lastCode, trace: trace, statistics: statistics,
-      output: lines.joined(separator: "\n"))
+      output: (combined + lines).joined(separator: "\n"))
   }
 
   private func values(_ run: SimRun, _ name: String) -> [Int] {

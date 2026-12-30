@@ -57,7 +57,7 @@ final class MessagePrinter {
     let message = formatMessage(options.isTool, code, level, "\(text)\(hint)")
     if isWarning && warnings.contains(message) { return }
     if isWarning { warnings.insert(message) }
-    printOutput(message)
+    logStdout(message)
   }
 }
 
