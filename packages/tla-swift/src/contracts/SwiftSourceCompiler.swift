@@ -5011,6 +5011,11 @@ public enum SwiftSourceCompiler {
           let lowerValue = try? constantInt(lower, line: line, column: column),
           let upperValue = try? constantInt(upper, line: line, column: column)
         {
+          guard lowerValue <= upperValue else {
+            throw SwiftSourceError(
+              "range from \(lowerValue) to \(upperValue) traps in Swift; the lower bound must not exceed the upper bound",
+              line: line, column: column)
+          }
           let end = inclusive ? upperValue : upperValue - 1
           if lowerValue <= end {
             for value in lowerValue...end {
@@ -5042,10 +5047,26 @@ public enum SwiftSourceCompiler {
             environment: &environment, line: line, column: column)
           continue
         }
+        let resolvedLower = try resolve(
+          lower, in: &environment, line: line, column: column, expected: .int)
+        let resolvedUpper = try resolve(
+          upper, in: &environment, line: line, column: column, expected: .int)
+        let lowerName = "swiftRangeLower\(line)_\(column)"
+        let upperName = "swiftRangeUpper\(line)_\(column)"
+        environment.locals[lowerName] = resolvedLower
+        environment.localTypes[lowerName] = .int
+        environment.locals[upperName] = .choose(
+          .binary("<=", resolvedLower, resolvedUpper), resolvedUpper, .modelValue("<<>>[1]"))
+        environment.localTypes[upperName] = .int
         try compileRecursiveLoop(
           body: body, variable: variable,
-          source: .range(lower: lower, upper: upper, inclusive: inclusive),
+          source: .range(
+            lower: .variable(lowerName), upper: .variable(upperName), inclusive: inclusive),
           environment: &environment, depth: depth, line: line, column: column)
+        for name in [lowerName, upperName] {
+          environment.locals.removeValue(forKey: name)
+          environment.localTypes.removeValue(forKey: name)
+        }
       case .throwStatement(_, _, _):
         if let catchBody = environment.catchBody {
           var catchEnvironment = environment

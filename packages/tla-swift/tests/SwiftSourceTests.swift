@@ -1769,6 +1769,7 @@ final class SwiftSourceTests: XCTestCase {
 
     let runtime = """
       var count: Int = 0
+      /// @range(0...3)
       func sum(limit: Int) {
         var total = 0
         for i in 0...limit { total += i }
