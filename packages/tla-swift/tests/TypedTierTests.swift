@@ -1,11 +1,5 @@
 import XCTest
 
-#if canImport(Darwin)
-  import Darwin
-#elseif canImport(Glibc)
-  import Glibc
-#endif
-
 @testable import TLA
 
 final class TypedTierTests: XCTestCase {
@@ -14,19 +8,7 @@ final class TypedTierTests: XCTestCase {
   ) throws -> CheckResult {
     var options = CheckOptions(source: .text(source), config: .text(config))
     options.workers = workers
-    let prev = ProcessInfo.processInfo.environment["TLA_DISABLE_TYPED"]
-    if disableTyped {
-      setenv("TLA_DISABLE_TYPED", "1", 1)
-    } else {
-      unsetenv("TLA_DISABLE_TYPED")
-    }
-    defer {
-      if let prev {
-        setenv("TLA_DISABLE_TYPED", prev, 1)
-      } else {
-        unsetenv("TLA_DISABLE_TYPED")
-      }
-    }
+    options.isTypedTierDisabled = disableTyped
     return try parallelCheck(options)
   }
 
@@ -428,5 +410,38 @@ final class TypedTierTests: XCTestCase {
       source: counter3D, config: counter3DCfg, expectedDistinct: 195112)
     let c3Par = try runCheck(source: counter3D, config: counter3DCfg, workers: 4)
     XCTAssertEqual(c3Par.distinctStates, 195112)
+  }
+
+  func testSelfMergeHintDoesNotBlowUpAndSwiftModelDefersToGeneral() throws {
+    var expr = "grid.a"
+    for _ in 0..<18 {
+      expr = "IF grid.flag THEN \(expr) ELSE \(expr)"
+    }
+    let nestedSource = """
+      ---- MODULE NestedHintTest ----
+      VARIABLE grid
+      Init == grid \\in [a : BOOLEAN, flag : BOOLEAN]
+      Next == grid' = [a |-> \(expr), flag |-> ~grid.flag]
+      ====
+      """
+    let nestedConfig = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
+    _ = try compileTyped(source: nestedSource, config: nestedConfig)
+    try assertMatchesGeneral(source: nestedSource, config: nestedConfig, expectedDistinct: 4)
+
+    let counterSource = "var count: Int = 0\nfunc inc() { count += 1 }\n"
+    let contract = try SwiftSourceCompiler.compile(source: counterSource, moduleName: "SwiftEnd")
+    let translated = try contract.translate()
+    var swiftOptions = CheckOptions(
+      source: .text(translated.module), config: .text(translated.config))
+    swiftOptions.isSwiftModel = true
+    let parsedConfig = try getModelConfig(swiftOptions)
+    let created = try createCheckEnvironment(parsedConfig, swiftOptions, { _ in })
+    let search = try createSearch(
+      parsedConfig, created.specification.environment, created, nil,
+      created.specification.moduleOperators)
+    XCTAssertFalse(
+      try isTypedTierEligible(
+        options: swiftOptions, config: parsedConfig, search: search,
+        hasPostconditions: false, hasLiveness: false))
   }
 }

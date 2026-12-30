@@ -14,6 +14,7 @@ final class TypedHint {
   var intMax: Int64?
 
   func merge(from other: TypedHint) {
+    guard other !== self else { return }
     if !other.constantSetValues.isEmpty {
       if constantSetValues.isEmpty {
         constantSetValues = other.constantSetValues
@@ -3765,7 +3766,11 @@ func isTypedTierEligible(
   options: CheckOptions, config: ModelConfig, search: Search, hasPostconditions: Bool,
   hasLiveness: Bool
 ) throws -> Bool {
-  if ProcessInfo.processInfo.environment["TLA_DISABLE_TYPED"] == "1" { return false }
+  if options.isTypedTierDisabled
+    || ProcessInfo.processInfo.environment["TLA_DISABLE_TYPED"] == "1"
+  {
+    return false
+  }
   if options.maxStoredValues != nil || options.maxHeapObjects != nil || options.coverage != nil
     || options.dump != nil || options.stateGraph != nil || options.isContinued == true
     || options.traceSpec?.traceFile != nil || options.referenceTrace != nil
@@ -3794,7 +3799,7 @@ func isTypedTierEligible(
   }
   let environment = search.environment
   if environment.variables.isEmpty || environment.variables.count > 64
-    || environment.runtimeModules.size > 0
+    || environment.runtimeModules.size > 0 || options.isSwiftModel
   {
     return false
   }

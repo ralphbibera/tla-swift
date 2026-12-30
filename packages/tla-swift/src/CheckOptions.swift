@@ -100,6 +100,7 @@ struct CheckOptions {
   var referenceTrace: SwiftReferenceTrace?
   var swiftAsyncTrace: SwiftAsyncTrace?
   var isSwiftModel: Bool = false
+  var isTypedTierDisabled: Bool = false
 
   init(source: ModuleSource, config: Config) {
     self.source = source
