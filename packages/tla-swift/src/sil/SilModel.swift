@@ -217,10 +217,7 @@ func findReachable(_ roots: [String], in module: SilModule) -> [SilFunction] {
       let function = module.functions[symbol]
     else { continue }
     found.append(function)
-    for instruction in function.blocks.flatMap(\.instructions)
-    where instruction.name == "function_ref" {
-      pending.append(String(instruction.text.prefix { $0 != " " }))
-    }
+    pending += module.references(function)
   }
   return found
 }
@@ -760,6 +757,7 @@ func makeSilModel(
   let areCrashesSkipped = tags.areCrashesSkipped
   var module = parsed
   addStaticStarts(to: &module)
+  module.collectClosures()
   var imported: Set<String> = []
   for (name, fields) in [("CGPoint", ["x", "y"]), ("CGSize", ["width", "height"])]
   where module.nominals[name] == nil {

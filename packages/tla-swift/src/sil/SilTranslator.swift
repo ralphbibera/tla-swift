@@ -107,6 +107,7 @@ final class SilTranslator {
     case address(Place)
     case box(Place)
     case function(String)
+    case witness(String, [SilTarget])
     indirect case closure(String, [Symbol])
     /// A key path with a computed property. One with stored properties only is a constant.
     case keyPath([KeyPathPart])
@@ -194,12 +195,6 @@ final class SilTranslator {
 
   // MARK: Memory
 
-  private func references(_ function: SilFunction) -> [String] {
-    function.blocks.flatMap(\.instructions).filter { $0.name == "function_ref" }.map {
-      String($0.text.prefix { $0 != " " })
-    }
-  }
-
   private lazy var globalFields: [String: String] = {
     var fields: [String: String] = [:]
     var used: Set<String> = []
@@ -230,7 +225,7 @@ final class SilTranslator {
       guard reached.insert(symbol).inserted, !module.isDescribed(symbol),
         let function = module.functions[symbol]
       else { continue }
-      callees[symbol] = references(function)
+      callees[symbol] = module.references(function)
       pending += callees[symbol] ?? []
       for instruction in function.blocks.flatMap(\.instructions) {
         if instruction.name == "global_addr", !instruction.text.hasPrefix(silEmptyArray) {
@@ -304,7 +299,7 @@ final class SilTranslator {
     where function.name.hasPrefix("protocol witness for static Equatable.==") {
       guard let mark = function.name.range(of: " in conformance ") else { continue }
       let type = String(function.name[mark.upperBound...].prefix { $0 != "<" })
-      let called = references(function)
+      let called = module.references(function)
       let isRaw = called.contains(raw)
       let hasOtherFields = module.nominals[type].map {
         $0.kind == .structure && $0.fields.map(\.name) != ["rawValue"]
@@ -355,7 +350,7 @@ final class SilTranslator {
       guard reached.insert(symbol).inserted, let function = module.functions[symbol] else {
         continue
       }
-      pending += references(function)
+      pending += module.references(function)
       for instruction in function.blocks.flatMap(\.instructions)
       where instruction.name == "global_addr" {
         used.insert(globalField(String(instruction.text.prefix { $0 != " " })))
@@ -496,7 +491,7 @@ final class SilTranslator {
     let function: SilFunction
     let prefix: String
     var symbols: [Int: Symbol] = [:]
-    var cells: [Int: String] = [:]
+    var opened: [Int: String] = [:]
     var live: [String: Set<Int>] = [:]
     var current: [String: String] = [:]
     var versions = 0
@@ -585,8 +580,9 @@ final class SilTranslator {
     func inputs(_ label: String) -> [String] {
       var names = Set(returned)
       for id in live[label] ?? [] {
+        if let tag = opened[id] { names.insert(tag) }
         switch symbols[id] {
-        case .value(let name), .task(let name): names.insert(name)
+        case .value(let name), .task(let name), .witness(let name, _): names.insert(name)
         case .address(let place), .box(let place):
           names.insert(place.root)
           names.formUnion(place.steps.compactMap(\.variable))
@@ -736,13 +732,23 @@ final class SilTranslator {
     }
 
     func value(_ id: Int) throws -> String {
-      switch try symbol(id) {
+      try storedValue(symbol(id))
+    }
+
+    private func storedValue(_ item: Symbol) throws -> String {
+      switch item {
       case .value(let text), .constant(let text): return text
       case .wide: return "SilWide"
       case .address(let place): return read(place)
       case .box: throw fail("using a box as a value is not translated yet")
-      case .function, .closure:
-        throw fail("uses a function as a value, which is not translated yet")
+      case .function(let target): return try storedValue(.closure(target, []))
+      case .closure(let target, let captured):
+        let values = try captured.map { capture -> String in
+          if case .address = capture { throw fail("a stored closure captures an address") }
+          return try storedValue(capture)
+        }
+        return "[t |-> \"\(target)\", v |-> <<\(values.joined(separator: ", "))>>]"
+      case .witness: throw fail("storing a protocol requirement is not translated yet")
       case .keyPath:
         throw fail(
           "a key path to a computed property is used as a value, which is not translated yet")
@@ -1058,7 +1064,7 @@ final class SilTranslator {
       case "begin_access", "end_init_let_ref",
         "begin_borrow", "copy_value", "move_value", "unchecked_trivial_bit_cast",
         "unchecked_ref_cast", "upcast",
-        "raw_pointer_to_ref", "mark_dependence", "init_existential_ref", "thin_to_thick_function",
+        "raw_pointer_to_ref", "mark_dependence", "thin_to_thick_function",
         "convert_function",
         "convert_escape_to_noescape":
         symbols[id] = try symbol(ids[0])
@@ -1126,6 +1132,23 @@ final class SilTranslator {
         let type = silBetween(text, "$@thick ", ".Type") ?? silBetween(text, "$@thin ", ".Type")
         guard let type else { throw fail(text) }
         symbols[id] = .constant("\"\(concrete(type))\"")
+      case "init_existential_ref":
+        guard let first = silSplit(text).first,
+          let marker = first.range(of: " : $", options: .backwards)
+        else { throw fail(text) }
+        let type = concrete(String(first[marker.upperBound...]))
+        let tag = try existentialTag(type)
+        bind(instruction, "[t |-> \(tag), v |-> \(try value(ids[0]))]")
+      case "open_existential_addr", "open_existential_ref":
+        let box = try value(ids[0])
+        let tag = "v\(id)tag"
+        output += "LET \(tag) == \(box).t IN\n  "
+        opened[id] = tag
+        if instruction.name == "open_existential_addr" {
+          symbols[id] = .address(try place(ids[0]).adding(.payload))
+        } else {
+          bind(instruction, "\(box).v")
+        }
       case "init_existential_addr":
         guard let raw = silSplit(text).last, raw.hasPrefix("$") else { throw fail(text) }
         let type = concrete(String(raw.dropFirst()))
@@ -1161,6 +1184,19 @@ final class SilTranslator {
         let type = concrete(
           silSplit(text)[0].trimmingCharacters(in: CharacterSet(charactersIn: "$")))
         let requirement = silBetween(text, "#", " ") ?? ""
+        let targets = owner.module.dispatch.targets(instruction)
+        if let source = ids.first, let tag = opened[source] {
+          guard !targets.isEmpty else {
+            throw fail("no witness for \(requirement) is translated yet")
+          }
+          output += "LET v\(id) == \(tag) IN\n  "
+          symbols[id] = .witness("v\(id)", targets)
+          return
+        }
+        if let target = targets.first(where: { $0.tag == type }) {
+          symbols[id] = .function(target.symbol)
+          return
+        }
         let operation = silBetween(requirement, "\"", "\"") ?? ""
         guard requirement == "Equatable.\"==\"" || requirement.hasPrefix("Comparable.\"") else {
           throw fail("a protocol requirement called on \(type) is not translated yet")
@@ -1404,6 +1440,18 @@ final class SilTranslator {
       switch try self.symbol(callee) {
       case .function(let name): symbol = name
       case .closure(let name, let values): (symbol, captured) = (name, values)
+      case .witness(let tag, let targets):
+        try dispatch(instruction, tag: tag, targets: targets)
+        return
+      case .value(let closure):
+        let targets = owner.module.dispatch.targets(instruction)
+        guard !targets.isEmpty else {
+          throw fail(
+            "a stored closure of type \(text.components(separatedBy: " : $").last ?? text) has no known implementation"
+          )
+        }
+        try dispatch(instruction, tag: "\(closure).t", targets: targets, captures: "\(closure).v")
+        return
       default: throw fail("a call through a value is not translated yet")
       }
       let base = canonicalSymbol(owner.origin(symbol))
@@ -1761,6 +1809,70 @@ final class SilTranslator {
       try takeMemory()
       try after()
       bind(instruction, "\(answer).r")
+    }
+
+    func dispatch(
+      _ instruction: SilInstruction, tag: String, targets: [SilTarget], captures: String? = nil
+    ) throws {
+      guard ["apply", "try_apply"].contains(instruction.name), !targets.isEmpty else {
+        throw fail("no implementation for this indirect call is translated yet")
+      }
+      let arguments = Array(instruction.operands.dropFirst())
+      let inputs = try arguments.map(value)
+      let usesHeap = targets.contains { owner.usesHeap($0.symbol) }
+      let usesGlobals = targets.contains { owner.usesGlobals($0.symbol) }
+      let heap = current["h"] ?? "h"
+      let globals = current["g"] ?? "g"
+      var expression = ""
+      var writes: [Int]?
+      var seen: Set<String> = []
+      for target in targets {
+        guard seen.insert(target.tag).inserted,
+          let callee = owner.module.functions[target.symbol], let entry = callee.blocks.first,
+          entry.parameters.count == arguments.count + target.captures,
+          !callee.type.contains("@yields "), !callee.type.contains(") <"),
+          !entry.parameters.suffix(target.captures).contains(where: {
+            boxFieldType($0.type) != nil || $0.type.hasPrefix("*")
+          })
+        else { throw fail("dispatch to \(target.symbol) is not translated yet") }
+        let types = SilTranslator.parameterTypes(callee.type)
+        let indirect = entry.parameters.count - types.count
+        let changed = arguments.indices.filter {
+          entry.parameters[$0].type.hasPrefix("*")
+            && ($0 < indirect || !types[$0 - indirect].contains("@in_guaranteed"))
+        }
+        guard writes == nil || writes == changed else { throw fail("incompatible indirect calls") }
+        writes = changed
+        var values = inputs
+        if let captures {
+          values += (0..<target.captures).map { "\(captures)[\($0 + 1)]" }
+        }
+        let hasGlobals = owner.usesGlobals(target.symbol)
+        let hasHeap = owner.usesHeap(target.symbol)
+        if hasGlobals { values.append(globals) }
+        if hasHeap { values.append(heap) }
+        let name = owner.operatorName(target.symbol)
+        let args = values.isEmpty ? "" : "(\(values.joined(separator: ", ")))"
+        var fields = ["k |-> choice.k", "r |-> choice.r"]
+        for index in changed {
+          fields.append("c\(index) |-> choice.c\(entry.parameters[index].id)")
+        }
+        if usesGlobals { fields.append("g |-> \(hasGlobals ? "choice.g" : globals)") }
+        if usesHeap { fields.append("h |-> \(hasHeap ? "choice.h" : heap)") }
+        expression +=
+          "IF \(tag) = \"\(target.tag)\" THEN LET choice == \(name)\(args) IN IF choice.k = \"skip\" THEN choice ELSE [\(fields.joined(separator: ", "))] ELSE\n  "
+      }
+      versions += 1
+      let answer = "call\(versions)"
+      output +=
+        "LET \(answer) == \(expression)Assert(FALSE, \"tla-swift can't model this indirect call\") IN\n  "
+      let isTry = instruction.name == "try_apply"
+      let failed = isTry ? "\(answer).k = \"skip\"" : "\(answer).k # \"ret\""
+      output += "IF \(failed) THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      if usesGlobals { write(Place(root: "g"), "\(answer).g") }
+      if usesHeap { write(Place(root: "h"), "\(answer).h") }
+      for index in writes ?? [] { write(try place(arguments[index]), "\(answer).c\(index)") }
+      if isTry { try branch(on: answer, instruction) } else { bind(instruction, "\(answer).r") }
     }
 
     /// The function that compares two values of a type, as its conformance says.

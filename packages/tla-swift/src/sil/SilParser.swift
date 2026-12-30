@@ -125,6 +125,7 @@ struct SilGlobal {
 }
 
 struct SilModule {
+  var dispatch = SilDispatch()
   var functions: [String: SilFunction] = [:]
   var order: [String] = []
   var nominals = SilNominals()
@@ -264,6 +265,7 @@ extension SilModule {
   /// Adds the code of a module that this one imports. A type name that both declare differently is
   /// left out, with the functions that use it, because SIL prints no module with a type.
   mutating func add(_ other: SilModule) {
+    dispatch.methods.merge(other.dispatch.methods, uniquingKeysWith: +)
     copies.merge(other.copies) { mine, _ in mine }
     var clashing: Set<String> = []
     for (name, nominal) in other.nominals.declared {
@@ -318,6 +320,7 @@ func parseSil(_ source: String) throws -> SilModule {
   var global: SilGlobal?
   var isInHeader = true
   var table: String?
+  var witnessType: String?
   for raw in source.split(separator: "\n", omittingEmptySubsequences: true) {
     if let current = function {
       if raw.hasPrefix("}") {
@@ -350,6 +353,23 @@ func parseSil(_ source: String) throws -> SilModule {
       } else if let method = silBetween(line, "#", ":"), let marker = line.range(of: " : @") {
         let target = line[line.index(before: marker.upperBound)...].prefix { !$0.isWhitespace }
         module.nominals[type]?.methods[method] = String(target)
+      }
+      continue
+    }
+    if raw.hasPrefix("sil_witness_table ") {
+      isInHeader = false
+      if line.hasSuffix("{"), let end = line.range(of: ": ", options: .backwards),
+        let type = line[..<end.lowerBound].split(separator: " ").last, !type.contains(">")
+      {
+        witnessType = String(type)
+      }
+      continue
+    }
+    if let type = witnessType {
+      if line == "}" {
+        witnessType = nil
+      } else if line.hasPrefix("method #") {
+        module.dispatch.addWitness(line, for: type)
       }
       continue
     }

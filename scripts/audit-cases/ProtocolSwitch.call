@@ -1,0 +1,1 @@
+var game = Game(); game.step(); game.step(); game.step(); print(good(game))
