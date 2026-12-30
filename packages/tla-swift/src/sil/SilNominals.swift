@@ -1,0 +1,100 @@
+/// The structs, enums and classes of a program. A generic one is looked up with its arguments, such
+/// as `Queue<Int>.Item`, and then its fields have them too.
+struct SilNominals {
+  private final class Cache {
+    var made: [String: SilNominal] = [:]
+  }
+
+  private var known: [String: SilNominal] = [:]
+  private var cache = Cache()
+
+  var declared: [(key: String, value: SilNominal)] { known.sorted { $0.key < $1.key } }
+
+  subscript(type: String) -> SilNominal? {
+    get {
+      if let nominal = known[type] ?? cache.made[type] { return nominal }
+      guard let made = bind(type) else { return nil }
+      cache.made[type] = made
+      return made
+    }
+    set {
+      known[type] = newValue
+      cache = Cache()
+    }
+  }
+
+  private func bind(_ type: String) -> SilNominal? {
+    guard type.contains("<") else { return nil }
+    var base = ""
+    var arguments: [String] = []
+    var rest = type[...]
+    while !rest.isEmpty {
+      base += rest.prefix { $0 != "<" }
+      rest = rest.drop { $0 != "<" }
+      guard !rest.isEmpty else { break }
+      var depth = 0
+      var end = rest.startIndex
+      for index in rest.indices {
+        if rest[index] == "<" { depth += 1 }
+        if rest[index] == ">", rest[rest.index(before: index)] != "-" { depth -= 1 }
+        end = index
+        if depth == 0 { break }
+      }
+      arguments += silSplit(String(rest[rest.index(after: rest.startIndex)..<end]))
+      rest = rest[rest.index(after: end)...]
+    }
+    guard let generic = known[base], generic.generics.count == arguments.count else { return nil }
+    let names = Dictionary(zip(generic.generics, arguments)) { first, _ in first }
+    var made = SilNominal(
+      kind: generic.kind, name: type,
+      fields: generic.fields.map { ($0.name, silReplaceNames($0.type, names)) },
+      cases: generic.cases.map { ($0.name, $0.payload.map { silReplaceNames($0, names) }) })
+    made.protectedFields = generic.protectedFields
+    made.isForeign = generic.isForeign
+    return made
+  }
+}
+
+/// Structs of the library whose layout can't change, because programs are compiled against it.
+let silLibraryStructs:
+  [(name: String, generics: [String], fields: [(name: String, type: String)])] =
+    [
+      ("Range", ["Bound"], [("lowerBound", "Bound"), ("upperBound", "Bound")]),
+      ("ClosedRange", ["Bound"], [("lowerBound", "Bound"), ("upperBound", "Bound")]),
+      (
+        "IndexingIterator", ["Elements"],
+        [("_elements", "Elements"), ("_position", "Elements.Index")]
+      ),
+      (
+        "DefaultIndices", ["Elements"],
+        [
+          ("_elements", "Elements"), ("_startIndex", "Elements.Index"),
+          ("_endIndex", "Elements.Index"),
+        ]
+      ),
+      (
+        "Slice", ["Base"],
+        [("_startIndex", "Base.Index"), ("_endIndex", "Base.Index"), ("_base", "Base")]
+      ),
+      (
+        "Zip2Sequence", ["Sequence1", "Sequence2"],
+        [("_sequence1", "Sequence1"), ("_sequence2", "Sequence2")]
+      ),
+      (
+        "Zip2Sequence.Iterator", ["Sequence1", "Sequence2"],
+        [
+          ("_baseStream1", "Sequence1.Iterator"), ("_baseStream2", "Sequence2.Iterator"),
+          ("_reachedEnd", "Bool"),
+        ]
+      ),
+      ("EnumeratedSequence", ["Base"], [("_base", "Base")]),
+      (
+        "EnumeratedSequence.Iterator", ["Base"], [("_base", "Base.Iterator"), ("_count", "Int")]
+      ),
+      ("ReversedCollection", ["Base"], [("_base", "Base")]),
+      ("ReversedCollection.Index", ["Base"], [("base", "Base.Index")]),
+      (
+        "ReversedCollection.Iterator", ["Base"],
+        [("_iterator", "Base"), ("_position", "Base.Index")]
+      ),
+    ]

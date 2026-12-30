@@ -21,6 +21,12 @@ private func canonicalSymbol(_ symbol: String) -> String {
   }
 }
 
+/// The parser reads numbers as Doubles, which are exact up to 2^53.
+private func silInteger(_ value: Int) -> String {
+  if value.magnitude <= 1 << 53 { return value < 0 ? "(\(value))" : "\(value)" }
+  return "((\(value >> 32)) * 4294967296 + \(value & 0xffff_ffff))"
+}
+
 /// How Comparable makes its other operators from <: whether it swaps the values and negates the answer.
 private let silDerivedOrder: [String: (operation: String, isSwapped: Bool, isNegated: Bool)] = [
   "@$sSLsE1goiySbx_xtFZ": ("<", true, false),
@@ -57,6 +63,17 @@ final class SilTranslator {
     func adding(_ step: Step) -> Place { Place(root: root, steps: steps + [step]) }
   }
 
+  private struct Accessor {
+    let name: String
+    /// What the accessor returned when it lent the value.
+    let answer: String
+    /// Where the caller sees the lent value.
+    let lent: String?
+    let writes: [(place: Place, field: String)]
+    let usesGlobals: Bool
+    let usesHeap: Bool
+  }
+
   private enum Symbol {
     case value(String)
     case constant(String)
@@ -69,6 +86,8 @@ final class SilTranslator {
     indirect case closure(String, [Symbol])
     /// A key path with a computed property. One with stored properties only is a constant.
     case keyPath([KeyPathPart])
+    /// An accessor that lends a value and goes on when the caller is done with it.
+    case accessor(Accessor)
     case nothing
     /// A new array and the pointer to its elements.
     case newArray(String)
@@ -403,6 +422,8 @@ final class SilTranslator {
     var spare = -1
     /// The types that the function being called was copied for.
     var copiedTypes: [String]?
+    /// For each block that lends a value, how the function goes on afterwards.
+    var resumptions: [(label: String, text: String)] = []
 
     let version: Version
 
@@ -427,8 +448,12 @@ final class SilTranslator {
 
     func targets(_ block: SilBlock) -> [String] {
       guard let last = block.instructions.last,
-        ["br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply"].contains(last.name)
+        ["br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield"]
+          .contains(last.name)
       else { return [] }
+      if last.name == "yield" {
+        return silBetween(last.text + ",", "resume ", ",").map { [$0] } ?? []
+      }
       var found: [String] = []
       let blocks = Set(function.blocks.map(\.label))
       for word in last.text.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(
@@ -477,6 +502,15 @@ final class SilTranslator {
         case .address(let place), .box(let place):
           names.insert(place.root)
           for case .index(let name) in place.steps where name.hasPrefix("v") { names.insert(name) }
+        case .accessor(let accessor):
+          names.insert(accessor.answer)
+          if let lent = accessor.lent { names.insert(lent) }
+          for write in accessor.writes {
+            names.insert(write.place.root)
+            for case .index(let name) in write.place.steps where name.hasPrefix("v") {
+              names.insert(name)
+            }
+          }
         case .closure(_, let captured):
           for item in captured {
             if case .value(let name) = item { names.insert(name) }
@@ -567,6 +601,14 @@ final class SilTranslator {
         let list = parameters.isEmpty ? "" : "(\(parameters.joined(separator: ", ")))"
         owner.add(name, parameters.count, "\(name)\(list) ==\n  \(output)")
       }
+      if !resumptions.isEmpty {
+        var text = "SilTrap(\"an accessor that was not expected\")"
+        for item in resumptions {
+          text = "IF silAt = \"\(item.label)\" THEN \(item.text) ELSE \(text)"
+        }
+        owner.add(
+          "\(prefix)_resume", 5, "\(prefix)_resume(silAt, silLive, silNew, g, h) ==\n  \(text)")
+      }
     }
 
     /// A failed `precondition` before the function has changed anything means the call is not allowed.
@@ -600,7 +642,7 @@ final class SilTranslator {
     func value(_ id: Int) throws -> String {
       switch try symbol(id) {
       case .value(let text), .constant(let text): return text
-      case .wide: throw fail("uses an integer outside the 32 bits TLC computes with")
+      case .wide: return "SilWide"
       case .address(let place): return read(place)
       case .box: throw fail("using a box as a value is not translated yet")
       case .function, .closure:
@@ -611,6 +653,7 @@ final class SilTranslator {
       case .nothing: return "0"
       case .floatBits: throw fail("the bits of a Double are used, which is not translated yet")
       case .newArray: throw fail("uses a new array before it is filled")
+      case .accessor: throw fail("uses an accessor as a value")
       case .unsupported(let message): throw fail(message)
       }
     }
@@ -690,7 +733,62 @@ final class SilTranslator {
         output += "SilTrap(\"a failed precondition or fatal error\")"
         return
       }
-      for instruction in block.instructions { try translate(instruction) }
+      for instruction in block.instructions {
+        if instruction.name == "yield" {
+          try lend(instruction, from: block.label)
+        } else {
+          try translate(instruction)
+        }
+      }
+    }
+
+    /// Returns the lent value together with all that the function needs to go on.
+    func lend(_ instruction: SilInstruction, from label: String) throws {
+      guard instruction.operands.count == 1, let id = instruction.operands.first,
+        let resume = silBetween(instruction.text + ",", "resume ", ",")
+      else { throw fail("lending several values is not translated yet") }
+      let names = inputs(resume)
+      var kept = names.map { current[$0] ?? $0 }
+      var passed = names.indices.map { "silLive[\($0 + 1)]" }
+      for (index, name) in names.enumerated() where name == "g" || name == "h" {
+        passed[index] = name
+      }
+      if case .address(let place) = try symbol(id), let index = names.firstIndex(of: place.root) {
+        let path = place.steps.map { step -> String in
+          switch step {
+          case .field(let name): return ".\(name)"
+          case .element(let index): return "[\(index + 1)]"
+          case .payload: return ".v"
+          case .index(let name):
+            kept.append(name)
+            return "[silLive[\(kept.count)]]"
+          }
+        }.joined()
+        passed[index] = path.isEmpty ? "silNew" : "[\(passed[index]) EXCEPT !\(path) = silNew]"
+      }
+      let target = "\(prefix)_\(resume)"
+      resumptions.append(
+        (label, passed.isEmpty ? target : "\(target)(\(passed.joined(separator: ", ")))"))
+      let memory = returned.map { ", \($0) |-> \(current[$0] ?? $0)" }.joined()
+      output +=
+        "[k |-> \"yield\", r |-> \(try value(id)), at |-> \"\(label)\", live |-> <<\(kept.joined(separator: ", "))>>\(memory)]"
+    }
+
+    /// Lets an accessor go on after the caller has used the value it lent.
+    func finish(_ accessor: Accessor) {
+      let lent = accessor.lent.map { current[$0] ?? $0 } ?? "\(accessor.answer).r"
+      let memory = [
+        accessor.usesGlobals ? current["g"] ?? "g" : "0",
+        accessor.usesHeap ? current["h"] ?? "h" : "0",
+      ]
+      versions += 1
+      let done = "call\(versions)"
+      output +=
+        "LET \(done) == \(accessor.name)_resume(\(accessor.answer).at, \(accessor.answer).live, \(lent), \(memory.joined(separator: ", "))) IN\n  "
+      output += "IF \(done).k # \"ret\" THEN SilTrap(\"an accessor that did not finish\") ELSE\n  "
+      for write in accessor.writes { self.write(write.place, "\(done).\(write.field)") }
+      if accessor.usesGlobals { write(Place(root: "g"), "\(done).g") }
+      if accessor.usesHeap { write(Place(root: "h"), "\(done).h") }
     }
 
     /// Whether the field is one that the program declares, and not one inside a type of the library.
@@ -722,8 +820,8 @@ final class SilTranslator {
         let number = silSplit(text).last ?? ""
         if text.contains("Builtin.Int1,") {
           symbols[id] = .constant(number == "0" ? "FALSE" : "TRUE")
-        } else if let value = Int32(number), value != .min {
-          symbols[id] = .constant(value < 0 ? "(\(value))" : "\(value)")
+        } else if let value = Int(number) ?? UInt64(number).map({ Int(Int64(bitPattern: $0)) }) {
+          symbols[id] = .constant(silInteger(value))
         } else {
           symbols[id] = .wide(isNegative: number.hasPrefix("-"))
         }
@@ -842,7 +940,9 @@ final class SilTranslator {
         let list =
           silBetween(String(text[(text.firstIndex(of: "(") ?? text.startIndex)...]), "(", ")") ?? ""
         symbols[id] = .closure(target, try silValues(list).map(symbol))
-      case "end_apply", "abort_apply": symbols[id] = .constant("0")
+      case "end_apply", "abort_apply":
+        if case .accessor(let accessor) = try symbol(ids[0]) { finish(accessor) }
+        symbols[id] = .constant("0")
       case "struct":
         guard let open = text.range(of: " (") else { throw fail(text) }
         let type = String(text[text.index(after: text.startIndex)..<open.lowerBound])
@@ -1236,6 +1336,38 @@ final class SilTranslator {
         if usesGlobals { write(Place(root: "g"), "\(answer).g") }
         if usesHeap { write(Place(root: "h"), "\(answer).h") }
       }
+      if instruction.name == "begin_apply" {
+        guard instruction.results.count == 2 else {
+          throw fail("\(target.name) lends several values, which is not translated yet")
+        }
+        let (lent, token) = (instruction.results[0], instruction.results[1])
+        output += "LET v\(token) == \(answer) IN\n  "
+        output +=
+          "IF \(answer).k # \"yield\" THEN SilTrap(\"an accessor that lent nothing\") ELSE\n  "
+        if usesGlobals { write(Place(root: "g"), "\(answer).g") }
+        if usesHeap { write(Place(root: "h"), "\(answer).h") }
+        var writes: [(place: Place, field: String)] = []
+        for (index, argument) in arguments.enumerated() where index < entry.parameters.count {
+          guard entry.parameters[index].type.hasPrefix("*"),
+            !parameterTypes[index - resultAddresses].contains("@in_guaranteed")
+          else { continue }
+          writes.append((try place(argument), "c\(entry.parameters[index].id)"))
+        }
+        let yielded = target.type.components(separatedBy: "@yields ").last ?? ""
+        let isAddress = yielded.hasPrefix("@in")
+        if isAddress {
+          current["c\(lent)"] = "\(answer).r"
+          symbols[lent] = .address(Place(root: "c\(lent)"))
+        } else {
+          output += "LET v\(lent) == \(answer).r IN\n  "
+          symbols[lent] = .value("v\(lent)")
+        }
+        symbols[token] = .accessor(
+          Accessor(
+            name: name, answer: "v\(token)", lent: isAddress ? "c\(lent)" : nil, writes: writes,
+            usesGlobals: usesGlobals, usesHeap: usesHeap))
+        return
+      }
       if isTry {
         try takeMemory()
         try branch(on: answer, instruction)
@@ -1322,7 +1454,7 @@ final class SilTranslator {
       }
       let result = normalValue ?? "\(answer).r"
       output +=
-        "IF \(answer).k = \"ret\" THEN \(jump(normal, takes(normal) ? [result] : [])) ELSE \(jump(failure, takes(failure) ? ["\(answer).r"] : []))"
+        "IF \(answer).k \\notin {\"ret\", \"throw\"} THEN SilTrap(\"a call that is not allowed\") ELSE IF \(answer).k = \"ret\" THEN \(jump(normal, takes(normal) ? [result] : [])) ELSE \(jump(failure, takes(failure) ? ["\(answer).r"] : []))"
     }
 
     func overlaps(_ first: Place, _ second: Place) -> Bool {
@@ -1549,7 +1681,10 @@ final class SilTranslator {
       let ids = instruction.operands
       guard case .function(let symbol) = try symbol(ids[0]),
         silArrayAccessors.contains(canonicalSymbol(owner.origin(symbol)))
-      else { throw fail("a function that yields an address is not translated yet") }
+      else {
+        try translateCall(instruction)
+        return
+      }
       let array = try place(ids[2])
       let index = try value(ids[1])
       output +=
@@ -1612,6 +1747,21 @@ final class SilTranslator {
         bind(instruction, "\(read(try place(ids[0]))).t")
         return
       }
+      if name == "assert_configuration" {
+        symbols[instruction.results[0]] = .constant("0")
+        return
+      }
+      if name.hasPrefix("assumeNonNegative_") {
+        symbols[instruction.results[0]] = try symbol(ids[0])
+        return
+      }
+      if let count = [
+        "int_ctlz_": "SilLeading", "int_cttz_": "SilTrailing", "int_ctpop_": "SilOnes",
+      ]
+      .first(where: { name.hasPrefix($0.key) }), let bits = parts.last.flatMap(width) {
+        bind(instruction, "\(count.value)(\(try value(ids[0])), \(bits))")
+        return
+      }
       if name == "int_expect_Int1" {
         symbols[instruction.results[0]] = try symbol(ids[0])
         return
@@ -1662,19 +1812,17 @@ final class SilTranslator {
         case "uge": expression = "~SilUlt(\(a), \(b))"
         default: expression = nil
         }
-      case "sadd", "ssub", "smul":
-        let sign = ["sadd": "+", "ssub": "-", "smul": "*"][operation] ?? "+"
-        expression = "SilCheckedS(\(a) \(sign) \(b), \(bits))"
-      case "uadd", "usub", "umul":
-        let sign = ["uadd": "+", "usub": "-", "umul": "*"][operation] ?? "+"
-        expression = "SilCheckedU(SilU(\(a), \(bits)) \(sign) SilU(\(b), \(bits)), \(bits))"
+      case "sadd", "ssub", "smul", "uadd", "usub", "umul":
+        let kind = ["add": "Add", "sub": "Sub", "mul": "Mul"][String(operation.dropFirst())] ?? ""
+        expression =
+          "Sil\(kind)\(operation.hasPrefix("s") ? "S" : "U")(\(a), \(b), \(bits))"
       case "add", "sub", "mul":
-        let sign = ["add": "+", "sub": "-", "mul": "*"][operation] ?? "+"
-        expression = "SilNarrow(\(a) \(sign) \(b), \(bits))"
+        let kind = ["add": "Add", "sub": "Sub", "mul": "Mul"][operation] ?? ""
+        expression = "Sil\(kind)(\(a), \(b), \(bits))"
       case "sdiv": expression = "SilNarrow(SilDiv(\(a), \(b)), \(bits))"
       case "srem": expression = "SilRem(\(a), \(b))"
-      case "udiv": expression = "SilNarrow(SilU(\(a), \(bits)) \\div SilU(\(b), \(bits)), \(bits))"
-      case "urem": expression = "SilNarrow(SilU(\(a), \(bits)) % SilU(\(b), \(bits)), \(bits))"
+      case "udiv": expression = "SilUdiv(\(a), \(b), \(bits))"
+      case "urem": expression = "SilUrem(\(a), \(b), \(bits))"
       case "xor", "and", "or":
         if bits == 1 {
           expression =

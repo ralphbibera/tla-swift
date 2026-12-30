@@ -591,7 +591,8 @@ private func runSwiftContract(
 
 /// Checks Swift files as the Swift compiler reads them.
 private func checkSwiftWithSil(
-  _ paths: [String], _ args: SeededArguments, _ dump: StateDump?, _ printer: MessagePrinter
+  _ paths: [String], directory: String?, _ args: SeededArguments, _ dump: StateDump?,
+  _ printer: MessagePrinter
 ) throws -> Int {
   if args.configPath != nil {
     throw TlaError(
@@ -603,6 +604,7 @@ private func checkSwiftWithSil(
   {
     throw TlaError("tla-swift can't check this: \(error.description)")
   }
+  if let directory { try write(model, to: directory) }
   try printWelcome(printer)
   try printStartupBanner(printer, args)
   return try runSwiftModule(
@@ -680,6 +682,7 @@ private func runSwiftModule(
   options.isWarningEnabled = args.isWarningEnabled
   options.version = version
   options.isSwiftModel = isSwiftModel
+  options.allowsWideIntegers = !isSwiftModel
   var endlessCounter: EndlessCounter?
   options.onProgress = { progress in
     if case .endlessCounter(let counter) = progress {
@@ -858,7 +861,9 @@ private func collectSwiftFiles(in directory: String) -> [String] {
     .map { resolveModulePath(directory, $0) }
 }
 
-func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
+func checkSpecs(
+  _ args: [String], _ java: JavaProperties, compiledSwift: SilRequest? = nil
+) throws -> Int {
   defer { _ = resetStringOrder() }
   let version = java.tlcVersion ?? .master
   let parsedResult = try parseTlcArguments(args)
@@ -977,10 +982,13 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
       )
     )
   }
-  if paths.allSatisfy(isSwiftSourcePath), try hasStateRule(paths) {
+  if paths.allSatisfy(isSwiftSourcePath), try compiledSwift != nil || hasStateRule(paths) {
     let printer = makePrinter()
     return try reportErrors(
-      { try checkSwiftWithSil(paths, drawSeeds(parsed, 1), dump, printer) }, printer)
+      {
+        try checkSwiftWithSil(
+          paths, directory: compiledSwift?.directory, drawSeeds(parsed, 1), dump, printer)
+      }, printer)
   }
   if paths.count > 1 && paths.allSatisfy(isSwiftSourcePath) {
     let printer = makePrinter()

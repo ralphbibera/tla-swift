@@ -1,32 +1,78 @@
 /// What SIL's builtins and the Swift library do, in TLA+.
 let silRuntimeModule = #"""
   SilNotAscii == Assert(FALSE, "tla-swift can't model this Swift string literal")
-  SilTrap(message) == Assert(FALSE, "Swift traps: " \o message)
-  SilPower(n) == IF n = 8 THEN 256 ELSE 65536
-  SilSigned(x, n) == LET m == x % SilPower(n) IN IF m >= SilPower(n) \div 2 THEN m - SilPower(n) ELSE m
+  SilWide == Assert(FALSE, "tla-swift can't model an integer outside 32 bits")
+  RECURSIVE SilPow2(_)
+  SilPow2(k) == IF k = 0 THEN 1 ELSE IF k % 2 = 1 THEN 2 * SilPow2(k - 1) ELSE LET half == SilPow2(k \div 2) IN half * half
+  SilPower(n) == CASE n = 8 -> 256 [] n = 16 -> 65536 [] n = 32 -> 4294967296 [] OTHER -> SilPow2(n)
+  SilMin == -4611686018427387904 - 4611686018427387904
+  SilMax == 2147483647 * 4294967296 + 4294967295
+  SilSigned(x, n) ==
+    IF n = 63 THEN IF x >= 4611686018427387904 THEN (x - 4611686018427387904) - 4611686018427387904 ELSE IF x < -4611686018427387904 THEN (x + 4611686018427387904) + 4611686018427387904 ELSE x
+    ELSE LET m == x % SilPower(n) IN IF m >= SilPower(n) \div 2 THEN m - SilPower(n) ELSE m
   SilUnsigned(x, n) == IF x < 0 THEN x + SilPower(n) ELSE x
-  SilCheckedS(x, n) == IF n > 16 THEN <<x, FALSE>> ELSE <<SilSigned(x, n), x < -(SilPower(n) \div 2) \/ x >= SilPower(n) \div 2>>
-  SilCheckedU(x, n) == IF n > 16 THEN <<x, x < 0>> ELSE <<SilSigned(x, n), x < 0 \/ x >= SilPower(n)>>
-  SilU(x, n) == IF n > 16 THEN (IF x < 0 THEN Assert(FALSE, "tla-swift can't model unsigned values this large") ELSE x) ELSE SilUnsigned(x, n)
+  SilNarrow(x, n) == IF n = 64 THEN x ELSE SilSigned(x, n)
+  SilU(x, n) == IF x >= 0 THEN x ELSE IF n = 64 THEN Assert(FALSE, "tla-swift can't model unsigned values this large") ELSE x + SilPower(n)
   SilUlt(a, b) == IF (a < 0) = (b < 0) THEN a < b ELSE b < 0
+  SilAddOver(a, b) == IF b > 0 THEN a > SilMax - b ELSE a < SilMin - b
+  SilAdd(a, b, n) ==
+    IF n < 64 THEN SilSigned(a + b, n)
+    ELSE IF ~SilAddOver(a, b) THEN a + b
+    ELSE IF b > 0 THEN (a + SilMin) + (b + SilMin) ELSE (a - SilMin) + (b - SilMin)
+  SilNeg(a, n) == IF a = -(SilPow2(n - 2)) - SilPow2(n - 2) THEN a ELSE -a
+  SilSub(a, b, n) == IF n < 64 THEN SilSigned(a - b, n) ELSE SilAdd(SilAdd(a, -1 - b, 64), 1, 64)
+  SilMulOver(a, b) ==
+    IF a = 0 \/ b = 0 THEN FALSE
+    ELSE IF a = SilMin THEN b # 1 ELSE IF b = SilMin THEN a # 1
+    ELSE LET x == IF a < 0 THEN -a ELSE a  y == IF b < 0 THEN -b ELSE b
+         IN x > SilMax \div y /\ ~((a < 0) # (b < 0) /\ x * (SilMax \div x) = SilMax - x + 1 /\ y = SilMax \div x + 1)
+  RECURSIVE SilMulWrap(_, _, _)
+  SilMulWrap(a, b, n) ==
+    IF b = 0 THEN 0 ELSE IF b = -1 THEN SilNeg(a, n)
+    ELSE SilAdd(IF b % 2 = 1 THEN a ELSE 0, SilMulWrap(SilAdd(a, a, n), b \div 2, n), n)
+  SilMul(a, b, n) == IF n < 64 THEN (IF n = 32 /\ SilMulOver(a, b) THEN SilMulWrap(a, b, n) ELSE SilSigned(a * b, n)) ELSE IF SilMulOver(a, b) THEN SilMulWrap(a, b, 64) ELSE a * b
+  SilIn(x, n) == x >= -(SilPower(n) \div 2) /\ x < SilPower(n) \div 2
+  SilAddS(a, b, n) == <<SilAdd(a, b, n), IF n < 64 THEN ~SilIn(a + b, n) ELSE SilAddOver(a, b)>>
+  SilSubS(a, b, n) == <<SilSub(a, b, n), IF n < 64 THEN ~SilIn(a - b, n) ELSE IF b < 0 THEN a > SilMax + b ELSE a < SilMin + b>>
+  SilMulS(a, b, n) == <<SilMul(a, b, n), IF n < 64 THEN ~SilIn(a * b, n) ELSE SilMulOver(a, b)>>
+  SilAddU(a, b, n) == LET r == SilAdd(a, b, n) IN <<r, SilUlt(r, a)>>
+  SilSubU(a, b, n) == <<SilSub(a, b, n), SilUlt(a, b)>>
+  SilLshr(a, k, n) ==
+    IF k = 0 THEN a ELSE IF n < 64 THEN SilNarrow(SilU(a, n) \div SilPow2(k), n)
+    ELSE IF k = 63 THEN (IF a < 0 THEN 1 ELSE 0)
+    ELSE IF a >= 0 THEN a \div SilPow2(k) ELSE (a - SilMin) \div SilPow2(k) + SilPow2(63 - k)
+  SilUdiv(a, b, n) ==
+    IF n < 64 THEN SilNarrow(SilU(a, n) \div SilU(b, n), n)
+    ELSE IF b < 0 THEN (IF SilUlt(a, b) THEN 0 ELSE 1)
+    ELSE IF a >= 0 THEN a \div b
+    ELSE LET q == SilMulWrap(SilLshr(a, 1, 64) \div b, 2, 64)
+             r == SilSub(a, SilMulWrap(q, b, 64), 64)
+         IN IF SilUlt(r, b) THEN q ELSE SilAdd(q, 1, 64)
+  SilUrem(a, b, n) == IF n < 64 THEN SilNarrow(SilU(a, n) % SilU(b, n), n) ELSE SilSub(a, SilMulWrap(SilUdiv(a, b, 64), b, 64), 64)
+  SilMulU(a, b, n) ==
+    IF n < 32 THEN LET p == SilU(a, n) * SilU(b, n) IN <<SilSigned(p, n), p >= SilPower(n)>>
+    ELSE IF a = 0 \/ b = 0 THEN <<0, FALSE>>
+    ELSE IF n = 32 THEN LET x == SilU(a, 32) y == SilU(b, 32) IN <<SilMulWrap(a, b, 32), x > 4294967295 \div y>>
+    ELSE IF a > 0 /\ b > 0 /\ ~SilMulOver(a, b) THEN <<a * b, FALSE>>
+    ELSE <<SilMulWrap(a, b, 64), SilUlt(SilUdiv(-1, b, 64), a)>>
   SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE -((IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b))
   SilRem(a, b) == a - b * SilDiv(a, b)
-  SilNarrow(x, n) == IF n > 16 THEN x ELSE SilSigned(x, n)
-  RECURSIVE SilBits(_, _, _, _)
-  SilBits(kind, a, b, n) ==
-    IF n = 0 THEN 0
+  RECURSIVE SilBitwise(_, _, _, _)
+  SilBitwise(kind, a, b, n) ==
+    IF a = b THEN (IF kind = "xor" THEN 0 ELSE a)
+    ELSE IF a = 0 THEN (IF kind = "and" THEN 0 ELSE b) ELSE IF b = 0 THEN (IF kind = "and" THEN 0 ELSE a)
     ELSE LET p == a % 2  q == b % 2
              bit == IF kind = "and" THEN p * q ELSE IF kind = "or" THEN (IF p + q > 0 THEN 1 ELSE 0) ELSE (p + q) % 2
-         IN bit + 2 * SilBits(kind, a \div 2, b \div 2, n - 1)
-  SilBitwise(kind, a, b, n) ==
-    IF n <= 16 THEN SilSigned(SilBits(kind, SilUnsigned(a, n), SilUnsigned(b, n), n), n)
-    ELSE IF a >= 0 /\ b >= 0 THEN SilBits(kind, a, b, 31)
-    ELSE Assert(FALSE, "tla-swift can't model bitwise operations on negative wide integers")
-  RECURSIVE SilPow2(_)
-  SilPow2(k) == IF k = 0 THEN 1 ELSE 2 * SilPow2(k - 1)
-  SilShl(a, k, n) == SilNarrow((IF n <= 16 THEN SilUnsigned(a, n) ELSE a) * SilPow2(k), n)
-  SilLshr(a, k, n) == SilNarrow(SilU(a, n) \div SilPow2(k), n)
-  SilAshr(a, k) == a \div SilPow2(k)
+         IN bit + 2 * SilBitwise(kind, a \div 2, b \div 2, n)
+  RECURSIVE SilOnes(_, _)
+  SilOnes(x, n) == IF x < 0 THEN n - SilOnes(-x - 1, n) ELSE IF x = 0 THEN 0 ELSE (x % 2) + SilOnes(x \div 2, n)
+  RECURSIVE SilTrailing(_, _)
+  SilTrailing(x, n) == IF x = 0 THEN n ELSE IF x % 2 = 1 THEN 0 ELSE 1 + SilTrailing(x \div 2, n - 1)
+  RECURSIVE SilWidth(_)
+  SilWidth(x) == IF x = 0 THEN 0 ELSE 1 + SilWidth(x \div 2)
+  SilLeading(x, n) == IF x < 0 THEN 0 ELSE n - SilWidth(x)
+  SilShl(a, k, n) == IF k = 0 THEN a ELSE IF k = 63 THEN (IF a % 2 = 1 THEN SilMin ELSE 0) ELSE IF n < 64 THEN SilNarrow(SilSigned(a, n - k) * SilPow2(k), n) ELSE SilSigned(a, 64 - k) * SilPow2(k)
+  SilAshr(a, k) == IF k = 63 THEN (IF a < 0 THEN -1 ELSE 0) ELSE a \div SilPow2(k)
   SilCount(from, to) == [silI \in 1..(IF to < from THEN 0 ELSE to - from + 1) |-> from + silI - 1]
   RECURSIVE SilTake(_, _)
   SilTake(set, n) == IF n = 0 \/ set = {} THEN {} ELSE LET one == CHOOSE silItem \in set : TRUE IN {one} \cup SilTake(set \ {one}, n - 1)

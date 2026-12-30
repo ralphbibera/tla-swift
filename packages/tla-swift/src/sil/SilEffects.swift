@@ -45,14 +45,20 @@ private func integerBitWidth(_ type: String) -> Int? {
   }
 }
 
-private func clampedInteger(_ type: String) -> String? {
+/// `$0` is in signed form when it comes from a signed integer, and else from 0 up.
+private func clampedInteger(_ type: String, isSourceUnsigned: Bool) -> String? {
   guard let bits = integerBitWidth(type) else { return nil }
-  if isSignedIntegerType(type) {
-    if bits > 16 { return "$0" }
-    return "SilClamp($0, -(SilPower(\(bits)) \\div 2), SilPower(\(bits)) \\div 2 - 1)"
+  if bits == 64 {
+    if isSourceUnsigned {
+      return isSignedIntegerType(type) ? "(IF $0 < 0 THEN SilMax ELSE $0)" : "$0"
+    }
+    return isSignedIntegerType(type) ? "$0" : "(IF $0 < 0 THEN 0 ELSE $0)"
   }
-  if bits > 16 { return "(IF $0 < 0 THEN 0 ELSE $0)" }
-  return "SilNarrow(SilClamp($0, 0, SilPower(\(bits)) - 1), \(bits))"
+  let source = isSourceUnsigned ? "(IF $0 < 0 THEN SilMax ELSE $0)" : "$0"
+  if isSignedIntegerType(type) {
+    return "SilClamp(\(source), -(SilPower(\(bits)) \\div 2), SilPower(\(bits)) \\div 2 - 1)"
+  }
+  return "SilNarrow(SilClamp(\(source), 0, SilPower(\(bits)) - 1), \(bits))"
 }
 
 private func interpolatedInteger(_ type: String) -> String? {
@@ -387,8 +393,11 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "$0")
 
   case "@$ss17FixedWidthIntegerPsE8clampingxqd___tcSzRd__lufC":
-    guard let result = clampedInteger(type), let bits = integerBitWidth(source) else { return nil }
-    let value = isUnsignedIntegerType(source) ? "SilU($0, \(bits))" : "$0"
+    let isUnsigned = isUnsignedIntegerType(source)
+    guard let result = clampedInteger(type, isSourceUnsigned: isUnsigned),
+      let bits = integerBitWidth(source)
+    else { return nil }
+    let value = isUnsigned && bits < 64 ? "SilU($0, \(bits))" : "$0"
     return SilEffect(result: result.replacingOccurrences(of: "$0", with: value))
 
   default: return nil

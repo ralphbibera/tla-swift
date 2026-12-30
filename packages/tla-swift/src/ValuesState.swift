@@ -22,6 +22,9 @@ private let intervalDomainsLock = NSLock()
 
 let maximumInteger = 2_147_483_647
 let minimumInteger = -2_147_483_648
+// Programs read from compiled Swift compute with 64 bits, where TLC has 32.
+// Set before a search starts and only read while it runs.
+nonisolated(unsafe) var allowsWideIntegers = false
 
 // A set that TLC has normalized, which it prints in sorted order, or a record TLC has sorted.
 let valueNormalized: Int32 = 1

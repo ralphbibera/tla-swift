@@ -187,7 +187,10 @@ func getFingerprintFailure<Input>(_ fingerprint: (Input) throws -> Void, _ input
 let byteHashes = (0..<256).map { finalizeHash(Int32($0) ^ 0x5bd1_e995) }
 
 @inline(__always) func getNumberHash(_ value: Int) -> Int32 {
-  value >= 0 && value < 256 ? byteHashes[value] : finalizeHash(toInt32(value) ^ 0x5bd1_e995)
+  if value >= 0 && value < 256 { return byteHashes[value] }
+  let low = toInt32(value)
+  if Int(low) == value { return finalizeHash(low ^ 0x5bd1_e995) }
+  return finalizeHash(low ^ 0x5bd1_e995 ^ finalizeHash(toInt32(value >> 32) ^ 0x1b87_3593))
 }
 
 let tupleKeyHashes = (0..<tupleKeyLimit).map { finalizeHash(Int32($0 + 1) ^ 0x5bd1_e995) }
@@ -286,8 +289,11 @@ func getEntryFingerprint(_ key: Value, _ value: Value) throws -> Int32 {
 
 /// The fingerprint of a number, which tla-ts writes out where it needs it.
 @inline(__always) private func getNumberFingerprint(_ value: Int) -> Int32 {
-  value >= 0 && value < 256
-    ? byteFingerprints[value] : finalizeFingerprint(toInt32(value) ^ 0x68e3_1da4)
+  if value >= 0 && value < 256 { return byteFingerprints[value] }
+  let low = toInt32(value)
+  if Int(low) == value { return finalizeFingerprint(low ^ 0x68e3_1da4) }
+  return finalizeFingerprint(
+    low ^ 0x68e3_1da4 ^ finalizeFingerprint(toInt32(value >> 32) ^ 0x2545_f491))
 }
 
 /// `value` is a SetValue or a FunctionValue.

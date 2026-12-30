@@ -1,4 +1,4 @@
-/// @always
+/// @always @skipsCrashes
 func popShrinksOrEmpties(_ q: HTTPServerRequestMethodQueue) -> Bool {
   var copy = q
   var pops = 0

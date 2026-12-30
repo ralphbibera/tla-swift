@@ -109,7 +109,7 @@ func defineBinary(_ name: String, _ compute: @escaping (Value, Value) throws -> 
 }
 
 func isOutOfRange(_ value: Int) -> Bool {
-  value > maximumInteger || value < minimumInteger
+  (value > maximumInteger || value < minimumInteger) && !allowsWideIntegers
 }
 
 func createOverflowError(_ computation: String) -> TlaModuleError {

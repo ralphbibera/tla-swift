@@ -391,7 +391,9 @@ func compareValues(_ left: Value, _ right: Value) throws -> Int {
       return try compareFunctionLikeTlc(leftObject, right, false)
     }
     return try compareFunctions(try toFiniteFunction(left), try toFiniteFunction(right), false)
-  case (.number(let left), .number(let right)): return left - right
+  case (.number(let left), .number(let right)):
+    let (difference, isOverflow) = left.subtractingReportingOverflow(right)
+    return isOverflow ? (left < right ? -1 : 1) : difference
   case (.string(let left), .string(let right)): return compareStrings(left, right)
   case (.boolean(let left), .boolean): return !left ? -1 : 1
   default: break

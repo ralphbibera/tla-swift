@@ -3982,6 +3982,7 @@ func isTypedTierEligible(
   let environment = search.environment
   if environment.variables.isEmpty || environment.variables.count > 64
     || environment.runtimeModules.size > 0 || options.isSwiftModel
+    || options.allowsWideIntegers
   {
     return false
   }

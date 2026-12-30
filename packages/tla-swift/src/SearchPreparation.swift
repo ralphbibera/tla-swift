@@ -143,7 +143,8 @@ func createCheckEnvironment(
     setValueOptions(
       ValueOptions(
         version: options.version, maxSetSize: options.maxSetSize,
-        isLazyValueExpanded: options.isLazyValueExpanded, isViewPrinted: options.isViewPrinted))
+        isLazyValueExpanded: options.isLazyValueExpanded, isViewPrinted: options.isViewPrinted,
+        allowsWideIntegers: options.allowsWideIntegers))
     setFingerprintPolynomial(options.fingerprintPolynomial ?? 0)
   } else {
     try order.collectStringOrder(config, runtimeModules, rootExtendees) { _ in }

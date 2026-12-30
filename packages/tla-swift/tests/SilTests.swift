@@ -20,6 +20,7 @@ final class SilTests: XCTestCase {
     try source.write(to: file, atomically: true, encoding: .utf8)
     let model = try compileSil([file.path], calls: calls)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
     return try parallelCheck(options)
   }

@@ -50,24 +50,60 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
   let texts = try paths.map { try String(contentsOfFile: $0, encoding: .utf8) }
   let rules = texts.flatMap { functionsTagged("always", in: $0).map(\.name) }
   let isPublicOnly = texts.contains { !functionsTagged("public", in: $0).isEmpty }
-  do {
-    return try makeSilModel(
-      try emitSil(build, in: directory), rules: rules, isPublicOnly: isPublicOnly, calls: calls)
-  } catch let missing as SilMissingInit {
-    let caller = directory.appendingPathComponent("TlaSwiftInit.swift")
-    try Data("func tlaSwiftInit() { _ = \(missing.type)() }\n".utf8).write(to: caller)
-    let module: SilModule
+  let areCrashesSkipped = texts.contains { !functionsTagged("skipsCrashes", in: $0).isEmpty }
+  func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
+    try makeSilModel(
+      module, rules: rules, isPublicOnly: isPublicOnly, driver: driver,
+      areCrashesSkipped: areCrashesSkipped, calls: calls)
+  }
+  let program: SilModule
+  do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {
+    throw error.asSilError
+  }
+  /// Compiles the program again together with code that makes the compiler write what was missing.
+  func emit(adding source: String, name: String) throws -> SilModule {
+    let file = directory.appendingPathComponent(name)
+    try Data(source.utf8).write(to: file)
     var extended = SilBuild(
-      module: build.module, sources: build.sources + [caller.path], flags: build.flags)
+      module: build.module, sources: build.sources + [file.path], flags: build.flags)
     (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
-    do { module = try emitSil(extended, in: directory) } catch is SilError {
+    return try emitSil(extended, in: directory)
+  }
+  if let state = stateType(program, rules: rules),
+    var driver = SilDriver(state: state, module: program, isPublicOnly: isPublicOnly)
+  {
+    let file = "TlaSwiftDriver.swift"
+    while true {
+      do {
+        return try makeModel(try emit(adding: driver.source, name: file), driver: driver)
+      } catch let error as SilCompileError {
+        guard driver.remove(refusedIn: error.errors, file: file) else { throw error.asSilError }
+      }
+    }
+  }
+  do {
+    return try makeModel(program)
+  } catch let missing as SilMissingInit {
+    let module: SilModule
+    do {
+      module = try emit(
+        adding: "func tlaSwiftInit() { _ = \(missing.type)() }\n", name: "TlaSwiftInit.swift")
+    } catch is SilCompileError {
       throw SilError(description: "\(missing.type) has no init that takes no arguments")
     }
     do {
-      return try makeSilModel(module, rules: rules, isPublicOnly: isPublicOnly, calls: calls)
+      return try makeModel(module)
     } catch is SilMissingInit {
       throw SilError(description: "found no init for \(missing.type)")
     }
+  }
+}
+
+/// What the compiler said about a program that it refused.
+private struct SilCompileError: Error {
+  let errors: String
+  var asSilError: SilError {
+    SilError(description: "the Swift compiler can't compile this:\n\(errors)")
   }
 }
 
@@ -154,52 +190,25 @@ private func compileModule(_ build: SilBuild, to output: URL) throws -> String {
       "-suppress-warnings", "-o", output.path,
     ] + specializingOptions(in: output.deletingLastPathComponent()) + build.flags + build.sources)
   guard compiled.status == 0 else {
-    throw SilError(description: "the Swift compiler can't compile this:\n\(compiled.errors)")
+    throw SilCompileError(errors: compiled.errors)
   }
   return try String(contentsOf: output, encoding: .utf8)
 }
 
-/// Writes the model to a directory and returns the arguments that check it.
-func prepareSilRun(_ args: [String]) throws -> [String] {
-  var paths: [String] = []
-  var options: [String] = []
-  var calls = silDefaultCalls
-  var index = 0
-  var directory: String?
-  while index < args.count {
-    let argument = args[index]
-    if argument == "-calls" || argument == "-out", index + 1 < args.count {
-      index += 1
-      if argument == "-out" { directory = args[index] }
-      if argument == "-calls" {
-        guard let count = Int(args[index]), count > 0 else {
-          throw TlaError("-calls needs a number above 0")
-        }
-        calls = count
-      }
-    } else if argument.hasSuffix(".swift") {
-      paths.append(argument)
-    } else {
-      options.append(argument)
-    }
-    index += 1
-  }
-  guard !paths.isEmpty else { throw TlaError("Usage: tla sil [-calls N] [-out DIR] FILE.swift...") }
-  let model: SilModel
-  do { model = try compileSil(paths, calls: calls) } catch let error as SilError {
-    throw TlaError("tla-swift can't check this: \(error.description)")
-  }
-  let folder = URL(
-    fileURLWithPath: directory
-      ?? FileManager.default.temporaryDirectory.appendingPathComponent(
-        "tla-sil-\(UUID().uuidString)"
-      ).path)
+/// Asks to read Swift files as compiled, whatever their rules look like.
+struct SilRequest {
+  /// Where to keep the module and its configuration.
+  let directory: String?
+}
+
+/// Writes the module that describes a program, and its configuration.
+func write(_ model: SilModel, to directory: String) throws {
+  let folder = URL(fileURLWithPath: directory)
   try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-  let file = folder.appendingPathComponent("Program.tla")
-  try Data(model.module.utf8).write(to: file)
-  try Data(silLibraryModule.utf8).write(
-    to: folder.appendingPathComponent("\(silLibraryModuleName).tla"))
-  try Data(model.config.utf8).write(to: folder.appendingPathComponent("Program.cfg"))
-  for note in model.notes { logStdout(note) }
-  return options + [file.path]
+  for (name, text) in [
+    ("Program.tla", model.module), ("Program.cfg", model.config),
+    ("\(silLibraryModuleName).tla", silLibraryModule),
+  ] {
+    try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+  }
 }

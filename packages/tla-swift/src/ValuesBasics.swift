@@ -103,7 +103,9 @@ func describeKind(_ value: Value) -> String {
   }
 }
 
-func isTlcInteger(_ value: Int) -> Bool { value <= maximumInteger && value >= minimumInteger }
+func isTlcInteger(_ value: Int) -> Bool {
+  value <= maximumInteger && value >= minimumInteger || allowsWideIntegers
+}
 
 func normalizeUnsortedFunction(_ functionValue: FunctionValue) throws {
   if (functionValue.flags & valueUnsorted) == 0 { return }

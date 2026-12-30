@@ -47,7 +47,7 @@ extension EnvironmentBuilder {
   func rejectLiterals(_ expressions: [Expression], _ scope: OrderedMap<String, Module>) throws {
     for expression in expressions {
       if expression.kind == .decimal { throw createRealNumberError(expression) }
-      if expression.kind == .number
+      if expression.kind == .number && !allowsWideIntegers
         && !(expression.value <= Double(maximumInteger)
           && expression.value >= Double(minimumInteger))
       {

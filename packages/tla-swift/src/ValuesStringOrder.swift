@@ -100,6 +100,7 @@ struct ValueOptions {
   var maxSetSize: Int?
   var isLazyValueExpanded: Bool?
   var isViewPrinted: Bool?
+  var allowsWideIntegers = false
 }
 
 func setValueOptions(_ options: ValueOptions) {
@@ -107,6 +108,7 @@ func setValueOptions(_ options: ValueOptions) {
   defer { valuesRegistryLock.unlock() }
   isVersion174Storage = options.version == .v174
   setBoundStorage = options.maxSetSize ?? defaultSetBound
+  allowsWideIntegers = options.allowsWideIntegers
   printingStorage.isExpanded = options.isLazyValueExpanded ?? true
   printingStorage.isViewPrinted = options.isViewPrinted ?? false
 }

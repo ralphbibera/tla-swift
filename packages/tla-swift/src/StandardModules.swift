@@ -186,11 +186,20 @@ private let negSignature = getJavaSignature("Integers", "Neg", "IntValue", 1)
 private func createArithmeticOperators(_ module: String) -> [Builtin] {
   let dotDotSignature = getJavaSignature(module, "DotDot", "IntervalValue", 2)
   return [
-    defineArithmetic(module, "+", "Plus") { left, right in left + right },
-    defineArithmetic(module, "-", "Minus") { left, right in left - right },
+    defineArithmetic(module, "+", "Plus") { left, right in
+      let (result, isOverflow) = left.addingReportingOverflow(right)
+      if isOverflow { throw createOverflowError("\(left)+\(right)") }
+      return result
+    },
+    defineArithmetic(module, "-", "Minus") { left, right in
+      let (result, isOverflow) = left.subtractingReportingOverflow(right)
+      if isOverflow { throw createOverflowError("\(left)-\(right)") }
+      return result
+    },
     defineArithmetic(module, "*", "Times") { left, right in
       let (result, isOverflow) = left.multipliedReportingOverflow(by: right)
-      return isOverflow ? Int.max : result
+      if isOverflow { throw createOverflowError("\(left)*\(right)") }
+      return result
     },
     defineArithmetic(module, "^", "Expt") { base, exponent in
       if exponent < 0 {
@@ -209,9 +218,10 @@ private func createArithmeticOperators(_ module: String) -> [Builtin] {
         var index = 0
         while index < exponent {
           let (product, isOverflow) = result.multipliedReportingOverflow(by: base)
-          if isOverflow { return Int.max }
+          if isOverflow || isOutOfRange(product) {
+            throw createOverflowError("\(base)^\(exponent)")
+          }
           result = product
-          if result > maximumInteger || result < minimumInteger { return Int.max }
           index += 1
         }
       }
@@ -219,6 +229,7 @@ private func createArithmeticOperators(_ module: String) -> [Builtin] {
     },
     defineArithmetic(module, "\\div", "Divide") { left, right in
       if right == 0 { throw TlaModuleError("The second argument of \\div is 0.") }
+      if left == Int.min && right == -1 { throw createOverflowError("\(left) \\div \(right)") }
       var quotient = left / right
       if (left < 0) != (right < 0) && left % right != 0 { quotient -= 1 }
       if isOutOfRange(quotient) { throw createOverflowError("\(left) \\div \(right)") }
@@ -229,7 +240,8 @@ private func createArithmeticOperators(_ module: String) -> [Builtin] {
         throw TlaModuleError(
           "The second argument of % should be a positive number, but instead it is:\n\(right)")
       }
-      return ((left % right) + right) % right
+      let rest = left % right
+      return rest < 0 ? rest + right : rest
     },
     checkJavaArity(
       defineBinary("..") { low, high in
@@ -289,7 +301,7 @@ nonisolated(unsafe) private let naturalsOperators: [Builtin] =
 nonisolated(unsafe) private let integersNegBuiltin = checkJavaArity(
   defineOperator("-.", 1) { args in
     let value = try getJavaInteger(try getValue(args, 0, "-"), negSignature)
-    if isOutOfRange(-value) { throw createOverflowError("-\(value)") }
+    if value == Int.min || isOutOfRange(-value) { throw createOverflowError("-\(value)") }
     return .number(-value)
   },
   negSignature

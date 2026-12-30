@@ -117,7 +117,8 @@ func compareFunctions(_ left: FunctionValue, _ right: FunctionValue, _ isEqualit
         continue
       }
     case (.number(let leftNumber), .number(let rightNumber)):
-      return isEquality ? 1 : leftNumber - rightNumber
+      let (difference, isOverflow) = leftNumber.subtractingReportingOverflow(rightNumber)
+      return isEquality ? 1 : isOverflow ? (leftNumber < rightNumber ? -1 : 1) : difference
     case (.string(let leftText), .string(let rightText)):
       return isEquality ? 1 : compareStrings(leftText, rightText)
     case (.boolean(let leftBoolean), .boolean):

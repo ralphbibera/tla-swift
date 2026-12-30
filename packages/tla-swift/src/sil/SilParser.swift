@@ -48,6 +48,16 @@ final class SilFunction {
   }
 }
 
+extension SilFunction {
+  func renamed(_ name: String) -> SilFunction {
+    let copy = SilFunction(
+      symbol: symbol, name: name, isPrivate: isPrivate, isHidden: isHidden, isLibrary: isLibrary,
+      isGlobalAccessor: isGlobalAccessor, type: type)
+    copy.lines = lines
+    return copy
+  }
+}
+
 private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
   var blocks: [SilBlock] = []
   for raw in lines {
@@ -84,6 +94,8 @@ private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
 }
 
 struct SilNominal {
+  /// The generic parameters of the type and of the types around it.
+  var generics: [String] = []
   enum Kind { case structure, enumeration, object }
   let kind: Kind
   let name: String
@@ -104,7 +116,8 @@ struct SilGlobal {
 struct SilModule {
   var functions: [String: SilFunction] = [:]
   var order: [String] = []
-  var nominals: [String: SilNominal] = [:]
+  var nominals = SilNominals()
+  var declarations: [SilDeclaration] = []
   var globals: [SilGlobal] = []
   var externalNames: [String: String] = [:]
   var imports: [String] = []
@@ -112,6 +125,20 @@ struct SilModule {
   var copies: [String: SilCopy] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
   var publicNames: Set<String> = []
+}
+
+/// The names in a clause such as `<Key : Hashable, Value>`.
+private func silGenericClause(_ text: String) -> [String]? {
+  var depth = 0
+  for index in text.indices {
+    if text[index] == "<" { depth += 1 }
+    if text[index] == ">" { depth -= 1 }
+    guard depth == 0 else { continue }
+    return silSplit(String(text[text.index(after: text.startIndex)..<index])).map {
+      String($0.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+    }
+  }
+  return nil
 }
 
 /// The name of a function or init in its declaration, such as `push(_:)`.
@@ -228,7 +255,7 @@ extension SilModule {
   mutating func add(_ other: SilModule) {
     copies.merge(other.copies) { mine, _ in mine }
     var clashing: Set<String> = []
-    for (name, nominal) in other.nominals {
+    for (name, nominal) in other.nominals.declared {
       guard let known = nominals[name] else {
         nominals[name] = nominal
         nominals[name]?.isForeign = true
@@ -268,9 +295,10 @@ func parseSil(_ source: String) throws -> SilModule {
       "toNearestOrAwayFromZero", "toNearestOrEven", "up", "down", "towardZero", "awayFromZero",
     ]
     .map { ($0, nil) })
-  for name in ["Range<Int>", "ClosedRange<Int>"] {
-    module.nominals[name] = SilNominal(
-      kind: .structure, name: name, fields: [("lowerBound", "Int"), ("upperBound", "Int")])
+  for library in silLibraryStructs {
+    var nominal = SilNominal(kind: .structure, name: library.name, fields: library.fields)
+    nominal.generics = library.generics
+    module.nominals[library.name] = nominal
   }
   var scope: [String] = []
   var comment = ""
@@ -384,7 +412,14 @@ func parseSil(_ source: String) throws -> SilModule {
         else { continue }
         name = String(line[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
         let full = (scope.filter { !$0.isEmpty } + [name]).joined(separator: ".")
-        module.nominals[full] = SilNominal(kind: kind, name: full)
+        var nominal = SilNominal(kind: kind, name: full)
+        let outer = scope.filter { !$0.isEmpty }.joined(separator: ".")
+        nominal.generics = module.nominals[outer]?.generics ?? []
+        let after = line[range.upperBound...].dropFirst(name.count)
+        if after.hasPrefix("<"), let clause = silGenericClause(String(after)) {
+          nominal.generics += clause
+        }
+        module.nominals[full] = nominal
         break
       }
       if let range = line.range(of: "extension ") {
@@ -392,6 +427,9 @@ func parseSil(_ source: String) throws -> SilModule {
       }
       scope.append(name)
       continue
+    }
+    if line.contains("func ") || line.contains("init") {
+      module.declarations.append(SilDeclaration(owner: owner, text: line))
     }
     if line.split(separator: " ").contains("public"), let name = declaredName(line) {
       module.publicNames.insert(owner.isEmpty ? name : "\(owner).\(name)")

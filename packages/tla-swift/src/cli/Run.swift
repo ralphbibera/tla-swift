@@ -119,12 +119,15 @@ private func run(_ args: [String]) throws -> Int {
     return try reportErrors { try runSwiftTranslate(Array(args.dropFirst())) }
   }
   if args.first == silCommandName {
-    var prepared: [String] = []
-    let status = try reportErrors {
-      prepared = try prepareSilRun(Array(args.dropFirst()))
-      return ExitStatus.success
+    var rest = Array(args.dropFirst())
+    var directory: String?
+    if let index = rest.firstIndex(of: "-out"), index + 1 < rest.count {
+      directory = rest[index + 1]
+      rest.removeSubrange(index...index + 1)
     }
-    return status == ExitStatus.success ? try run(prepared) : status
+    return try checkSpecs(
+      rest, JavaProperties(systemProperties: OrderedMap(), libraries: []),
+      compiledSwift: SilRequest(directory: directory))
   }
   guard var launch = getJavaLaunch(args) else {
     return try checkSpecs(args, JavaProperties(systemProperties: OrderedMap(), libraries: []))
