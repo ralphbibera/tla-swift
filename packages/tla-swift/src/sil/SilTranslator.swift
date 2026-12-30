@@ -169,6 +169,8 @@ final class SilTranslator {
     var versions = 0
     var output = ""
     var returned: [String] = []
+    /// The blocks from which the function can return or throw. Every other block ends in a trap.
+    var finishing: Set<String> = []
 
     init(_ owner: SilTranslator, _ function: SilFunction) {
       self.owner = owner
@@ -238,6 +240,17 @@ final class SilTranslator {
 
     func run() throws {
       guard let entry = function.blocks.first else { throw fail("has no body") }
+      var count = -1
+      while count != finishing.count {
+        count = finishing.count
+        for block in function.blocks {
+          if ["return", "throw"].contains(block.instructions.last?.name ?? "")
+            || targets(block).contains(where: finishing.contains)
+          {
+            finishing.insert(block.label)
+          }
+        }
+      }
       findLiveValues()
       var head: [String] = []
       for (id, type) in entry.parameters {
@@ -352,7 +365,7 @@ final class SilTranslator {
     // MARK: Instructions
 
     func translate(_ block: SilBlock) throws {
-      if block.instructions.last?.name == "unreachable" {
+      if !finishing.contains(block.label) {
         output += "SilTrap(\"a failed precondition or fatal error\")"
         return
       }
