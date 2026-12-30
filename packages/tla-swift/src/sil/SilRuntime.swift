@@ -1,0 +1,45 @@
+/// What SIL's builtins and the Swift library do, in TLA+.
+let silRuntimeModule = #"""
+  SilTrap(message) == Assert(FALSE, "Swift traps: " \o message)
+  SilPower(n) == IF n = 8 THEN 256 ELSE 65536
+  SilSigned(x, n) == LET m == x % SilPower(n) IN IF m >= SilPower(n) \div 2 THEN m - SilPower(n) ELSE m
+  SilUnsigned(x, n) == IF x < 0 THEN x + SilPower(n) ELSE x
+  SilCheckedS(x, n) == IF n > 16 THEN <<x, FALSE>> ELSE <<SilSigned(x, n), x < -(SilPower(n) \div 2) \/ x >= SilPower(n) \div 2>>
+  SilCheckedU(x, n) == IF n > 16 THEN <<x, x < 0>> ELSE <<SilSigned(x, n), x < 0 \/ x >= SilPower(n)>>
+  SilU(x, n) == IF n > 16 THEN (IF x < 0 THEN Assert(FALSE, "tla-swift can't model unsigned values this large") ELSE x) ELSE SilUnsigned(x, n)
+  SilUlt(a, b) == IF (a < 0) = (b < 0) THEN a < b ELSE b < 0
+  SilDiv(a, b) == IF (a < 0) = (b < 0) THEN (IF a < 0 THEN (-a) \div (-b) ELSE a \div b) ELSE -((IF a < 0 THEN -a ELSE a) \div (IF b < 0 THEN -b ELSE b))
+  SilRem(a, b) == a - b * SilDiv(a, b)
+  SilNarrow(x, n) == IF n > 16 THEN x ELSE SilSigned(x, n)
+  RECURSIVE SilBits(_, _, _, _)
+  SilBits(kind, a, b, n) ==
+    IF n = 0 THEN 0
+    ELSE LET p == a % 2  q == b % 2
+             bit == IF kind = "and" THEN p * q ELSE IF kind = "or" THEN (IF p + q > 0 THEN 1 ELSE 0) ELSE (p + q) % 2
+         IN bit + 2 * SilBits(kind, a \div 2, b \div 2, n - 1)
+  SilBitwise(kind, a, b, n) ==
+    IF n <= 16 THEN SilSigned(SilBits(kind, SilUnsigned(a, n), SilUnsigned(b, n), n), n)
+    ELSE IF a >= 0 /\ b >= 0 THEN SilBits(kind, a, b, 31)
+    ELSE Assert(FALSE, "tla-swift can't model bitwise operations on negative wide integers")
+  RECURSIVE SilPow2(_)
+  SilPow2(k) == IF k = 0 THEN 1 ELSE 2 * SilPow2(k - 1)
+  SilShl(a, k, n) == SilNarrow((IF n <= 16 THEN SilUnsigned(a, n) ELSE a) * SilPow2(k), n)
+  SilLshr(a, k, n) == SilNarrow(SilU(a, n) \div SilPow2(k), n)
+  SilAshr(a, k) == a \div SilPow2(k)
+  SilIsSpace(s) == s \in {" ", "\t", "\n", "\r", "\f"}
+  RECURSIVE SilTrimStart(_)
+  SilTrimStart(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, 1, 1)) THEN SilTrimStart(SubSeq(s, 2, Len(s))) ELSE s
+  RECURSIVE SilTrimEnd(_)
+  SilTrimEnd(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, Len(s), Len(s))) THEN SilTrimEnd(SubSeq(s, 1, Len(s) - 1)) ELSE s
+  """#
+
+/// Library functions by their mangled names, which do not change between Swift versions.
+/// `$0` is the first argument that is not a result address.
+let silLibrary: [String: String] = [
+  "@$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC": "$0",
+  "@$sSS2eeoiySbSS_SStFZ": "($0 = $1)",
+  "@$sSS7isEmptySbvg": "($0 = \"\")",
+  "@$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ": "\"whitespacesAndNewlines\"",
+  "@$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF":
+    "(IF $0 = \"whitespacesAndNewlines\" THEN SilTrimEnd(SilTrimStart($1)) ELSE Assert(FALSE, \"tla-swift can't trim this CharacterSet\"))",
+]

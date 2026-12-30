@@ -1,0 +1,79 @@
+import Foundation
+
+let silCommandName = "sil"
+
+/// Reads Swift with the Swift compiler and writes the TLA+ module that describes it.
+func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+  let directory = FileManager.default.temporaryDirectory
+    .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer {
+    do { try FileManager.default.removeItem(at: directory) } catch {
+      logStderr("Could not remove \(directory.path): \(error)")
+    }
+  }
+  let output = directory.appendingPathComponent("program.sil")
+  let errors = directory.appendingPathComponent("errors.txt")
+  FileManager.default.createFile(atPath: errors.path, contents: nil)
+  let errorFile = try FileHandle(forWritingTo: errors)
+  process.arguments =
+    ["swiftc", "-emit-sil", "-Onone", "-wmo", "-parse-as-library", "-module-name", "Program", "-o", output.path]
+    + paths
+  process.standardError = errorFile
+  process.standardOutput = errorFile
+  try process.run()
+  process.waitUntilExit()
+  try errorFile.close()
+  guard process.terminationStatus == 0 else {
+    throw SilError(
+      description: "the Swift compiler can't compile this:\n"
+        + (try String(contentsOf: errors, encoding: .utf8)))
+  }
+  let sources = try paths.map { try String(contentsOfFile: $0, encoding: .utf8) }
+  return try makeSilModel(
+    try parseSil(try String(contentsOf: output, encoding: .utf8)),
+    rules: sources.flatMap { functionsTagged("always", in: $0) }, calls: calls)
+}
+
+/// Writes the model to a directory and returns the arguments that check it.
+func prepareSilRun(_ args: [String]) throws -> [String] {
+  var paths: [String] = []
+  var options: [String] = []
+  var calls = 6
+  var index = 0
+  var directory: String?
+  while index < args.count {
+    let argument = args[index]
+    if argument == "-calls" || argument == "-out", index + 1 < args.count {
+      index += 1
+      if argument == "-out" { directory = args[index] }
+      if argument == "-calls" {
+        guard let count = Int(args[index]), count > 0 else {
+          throw TlaError("-calls needs a number above 0")
+        }
+        calls = count
+      }
+    } else if argument.hasSuffix(".swift") {
+      paths.append(argument)
+    } else {
+      options.append(argument)
+    }
+    index += 1
+  }
+  guard !paths.isEmpty else { throw TlaError("Usage: tla sil [-calls N] [-out DIR] FILE.swift...") }
+  let model: SilModel
+  do { model = try compileSil(paths, calls: calls) } catch let error as SilError {
+    throw TlaError("tla-swift can't check this: \(error.description)")
+  }
+  let folder = URL(
+    fileURLWithPath: directory
+      ?? FileManager.default.temporaryDirectory.appendingPathComponent("tla-sil-\(UUID().uuidString)").path)
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  let file = folder.appendingPathComponent("Program.tla")
+  try Data(model.module.utf8).write(to: file)
+  try Data(model.config.utf8).write(to: folder.appendingPathComponent("Program.cfg"))
+  for note in model.notes { logStdout(note) }
+  return options + [file.path]
+}

@@ -118,6 +118,14 @@ private func run(_ args: [String]) throws -> Int {
   if args.first == translateName {
     return try reportErrors { try runSwiftTranslate(Array(args.dropFirst())) }
   }
+  if args.first == silCommandName {
+    var prepared: [String] = []
+    let status = try reportErrors {
+      prepared = try prepareSilRun(Array(args.dropFirst()))
+      return ExitStatus.success
+    }
+    return status == ExitStatus.success ? try run(prepared) : status
+  }
   guard var launch = getJavaLaunch(args) else {
     return try checkSpecs(args, JavaProperties(systemProperties: OrderedMap(), libraries: []))
   }

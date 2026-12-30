@@ -1,0 +1,268 @@
+import Foundation
+
+struct SilError: Error, CustomStringConvertible {
+  let description: String
+}
+
+struct SilInstruction {
+  let results: [Int]
+  let name: String
+  let text: String
+  let isTupleResult: Bool
+
+  var operands: [Int] { silValues(text) }
+}
+
+struct SilBlock {
+  let label: String
+  let parameters: [(id: Int, type: String)]
+  var instructions: [SilInstruction] = []
+}
+
+struct SilFunction {
+  let symbol: String
+  let name: String
+  let isPrivate: Bool
+  let isLibrary: Bool
+  let isGlobalAccessor: Bool
+  let type: String
+  var blocks: [SilBlock] = []
+}
+
+struct SilNominal {
+  enum Kind { case structure, enumeration, object }
+  let kind: Kind
+  let name: String
+  var fields: [(name: String, type: String)] = []
+  var cases: [(name: String, payload: String?)] = []
+}
+
+struct SilGlobal {
+  let symbol: String
+  let name: String
+  let type: String
+  var initializer: [SilInstruction] = []
+}
+
+struct SilModule {
+  var functions: [String: SilFunction] = [:]
+  var order: [String] = []
+  var nominals: [String: SilNominal] = [:]
+  var globals: [SilGlobal] = []
+  var externalNames: [String: String] = [:]
+}
+
+/// The numbers of the `%n` values in a piece of SIL, in order.
+func silValues(_ text: String) -> [Int] {
+  var values: [Int] = []
+  var number: Int?
+  var isQuoted = false
+  for character in text.utf8 {
+    if character == 0x22 { isQuoted.toggle() }
+    if let digits = number {
+      if character >= 0x30 && character <= 0x39 {
+        number = max(digits, 0) * 10 + Int(character - 0x30)
+        if digits == -1 { number = Int(character - 0x30) }
+        continue
+      }
+      if digits >= 0 { values.append(digits) }
+      number = nil
+    }
+    if character == 0x25 && !isQuoted { number = -1 }
+  }
+  if let number, number >= 0 { values.append(number) }
+  return values
+}
+
+/// Splits at commas outside brackets and quotes.
+func silSplit(_ text: String) -> [String] {
+  var parts: [String] = []
+  var part = ""
+  var depth = 0
+  var isQuoted = false
+  var previous: Character = " "
+  for character in text {
+    if character == "\"" { isQuoted.toggle() }
+    if !isQuoted {
+      if "([{<".contains(character) { depth += 1 }
+      if ")]}".contains(character) || (character == ">" && previous != "-") { depth -= 1 }
+      if character == ",", depth == 0 {
+        parts.append(part.trimmingCharacters(in: .whitespaces))
+        part = ""
+        previous = character
+        continue
+      }
+    }
+    part.append(character)
+    previous = character
+  }
+  let last = part.trimmingCharacters(in: .whitespaces)
+  if !last.isEmpty { parts.append(last) }
+  return parts
+}
+
+func silBetween(_ text: String, _ start: String, _ end: String) -> String? {
+  guard let from = text.range(of: start) else { return nil }
+  guard let to = text.range(of: end, range: from.upperBound..<text.endIndex) else { return nil }
+  return String(text[from.upperBound..<to.lowerBound])
+}
+
+private func withoutComment(_ line: String) -> String {
+  var isQuoted = false
+  var previous: Character = " "
+  for index in line.indices {
+    let character = line[index]
+    if character == "\"" && previous != "\\" { isQuoted.toggle() }
+    if !isQuoted, character == "/", line[index...].hasPrefix("//") {
+      return String(line[..<index]).trimmingCharacters(in: .whitespaces)
+    }
+    previous = character
+  }
+  return line.trimmingCharacters(in: .whitespaces)
+}
+
+private func parseInstruction(_ line: String) -> SilInstruction {
+  var text = line
+  var results: [Int] = []
+  var isTuple = false
+  if text.hasPrefix("%") || text.hasPrefix("(%"), let equals = text.range(of: " = ") {
+    isTuple = text.hasPrefix("(")
+    results = silValues(String(text[..<equals.lowerBound]))
+    text = String(text[equals.upperBound...])
+  }
+  let name = String(text.prefix { $0 != " " })
+  return SilInstruction(
+    results: results, name: name,
+    text: String(text.dropFirst(name.count)).trimmingCharacters(in: .whitespaces),
+    isTupleResult: isTuple)
+}
+
+func parseSil(_ source: String) throws -> SilModule {
+  var module = SilModule()
+  var scope: [String] = []
+  var comment = ""
+  var function: SilFunction?
+  var global: SilGlobal?
+  var isInHeader = true
+  for raw in source.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+    if raw.hasPrefix("// ") || raw.hasPrefix("  // function_ref ") {
+      if raw.hasPrefix("// "), !raw.hasPrefix("// %"), !raw.hasPrefix("// Isolation") {
+        comment = String(raw.dropFirst(3))
+      } else if raw.hasPrefix("  // function_ref ") {
+        comment = String(raw.dropFirst(18))
+      }
+      continue
+    }
+    let line = withoutComment(raw)
+    if line.isEmpty { continue }
+    if raw.hasPrefix("sil_global ") {
+      isInHeader = false
+      guard let at = line.range(of: "@"), let colon = line.range(of: " : $") else { continue }
+      let symbol = String(line[at.lowerBound..<colon.lowerBound])
+      var type = String(line[colon.upperBound...])
+      let hasInitializer = type.hasSuffix(" = {")
+      if hasInitializer { type = String(type.dropLast(4)) }
+      global = SilGlobal(symbol: symbol, name: comment, type: type)
+      if !hasInitializer, let finished = global {
+        module.globals.append(finished)
+        global = nil
+      }
+      continue
+    }
+    if var current = global {
+      if line == "}" {
+        module.globals.append(current)
+        global = nil
+      } else {
+        let fixed = line.replacingOccurrences(of: "%initval", with: "%999999")
+        current.initializer.append(parseInstruction(fixed))
+        global = current
+      }
+      continue
+    }
+    if raw.hasPrefix("sil ") {
+      isInHeader = false
+      guard let colon = line.range(of: " : $") else { throw SilError(description: "SIL: \(line)") }
+      let head = String(line[..<colon.lowerBound])
+      let symbol = String(head[(head.range(of: "@", options: .backwards)?.lowerBound ?? head.endIndex)...])
+      let type = String(line[colon.upperBound...])
+      if type.hasSuffix(" {") {
+        function = SilFunction(
+          symbol: symbol, name: comment, isPrivate: head.contains("sil private"),
+          isLibrary: head.contains("_external") || head.contains("sil shared"),
+          isGlobalAccessor: head.contains("[global_init]"), type: String(type.dropLast(2)))
+      } else {
+        module.externalNames[symbol] = comment
+      }
+      continue
+    }
+    if raw.hasPrefix("sil_"), !raw.hasPrefix("sil_stage") { isInHeader = false }
+    if var current = function {
+      if raw.hasPrefix("}") {
+        module.functions[current.symbol] = current
+        module.order.append(current.symbol)
+        function = nil
+        continue
+      }
+      if raw.hasPrefix("bb") {
+        let label = String(line.prefix { $0 != ":" && $0 != "(" })
+        var parameters: [(Int, String)] = []
+        if line.contains("("), let open = line.firstIndex(of: "("),
+          let close = line.lastIndex(of: ")")
+        {
+          for part in silSplit(String(line[line.index(after: open)..<close])) {
+            guard let id = silValues(part).first, let dollar = part.firstIndex(of: "$") else {
+              throw SilError(description: "SIL block argument \(part)")
+            }
+            parameters.append((id, String(part[part.index(after: dollar)...])))
+          }
+        }
+        current.blocks.append(SilBlock(label: label, parameters: parameters))
+      } else if !current.blocks.isEmpty {
+        current.blocks[current.blocks.count - 1].instructions.append(parseInstruction(line))
+      }
+      function = current
+      continue
+    }
+    guard isInHeader else { continue }
+    if line == "}" {
+      if !scope.isEmpty { scope.removeLast() }
+      continue
+    }
+    if line.hasSuffix("{") {
+      var name = ""
+      for (word, kind) in [
+        ("struct ", SilNominal.Kind.structure), ("class ", .object), ("actor ", .object),
+        ("enum ", .enumeration),
+      ] {
+        guard let range = line.range(of: word),
+          range.lowerBound == line.startIndex
+            || line[line.index(before: range.lowerBound)] == " "
+        else { continue }
+        name = String(line[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+        let full = (scope.filter { !$0.isEmpty } + [name]).joined(separator: ".")
+        module.nominals[full] = SilNominal(kind: kind, name: full)
+        break
+      }
+      if let range = line.range(of: "extension ") {
+        name = String(line[range.upperBound...].prefix { $0 != " " && $0 != ":" })
+      }
+      scope.append(name)
+      continue
+    }
+    let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
+    if line.contains("@_hasStorage"), !line.contains(" static ") {
+      let marker = line.contains(" let ") ? " let " : " var "
+      if let range = line.range(of: marker), let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex) {
+        let type = String(line[colon.upperBound...]).components(separatedBy: " { ")[0]
+        module.nominals[owner]?.fields.append((String(line[range.upperBound..<colon.lowerBound]), type))
+      }
+    } else if line.hasPrefix("case ") || line.hasPrefix("indirect case ") {
+      let text = String(line[(line.range(of: "case ")?.upperBound ?? line.startIndex)...])
+      let name = String(text.prefix { $0 != "(" && $0 != " " })
+      let payload = text.contains("(") ? silBetween(text, "(", ")") : nil
+      module.nominals[owner]?.cases.append((name, payload))
+    }
+  }
+  return module
+}
