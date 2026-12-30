@@ -9,12 +9,18 @@ func isSilTaskInit(_ symbol: String) -> Bool {
 }
 
 func checkSilConcurrency(_ functions: [SilFunction]) throws {
-  let unsupported = [
+  // Without await, a call runs from start to end, and then a lock changes nothing.
+  let isConcurrent = functions.contains { $0.isAsync || $0.startsChildren }
+  let tasks = [
     "ThrowingTaskGroup", "DiscardingTaskGroup", "TaskGroup", "CheckedContinuation",
     "UnsafeContinuation", "CheckedThrowingContinuation", "UnsafeThrowingContinuation",
-    "AsyncStream", "AsyncThrowingStream", "NSRecursiveLock", "NSLock", "NSCondition",
-    "os_unfair_lock", "OSAllocatedUnfairLock", "pthread_mutex", "Mutex",
+    "AsyncStream", "AsyncThrowingStream",
   ]
+  let locks = [
+    "NSRecursiveLock", "NSLock", "NSCondition", "os_unfair_lock", "OSAllocatedUnfairLock",
+    "pthread_mutex", "Mutex",
+  ]
+  let unsupported = tasks + (isConcurrent ? locks : [])
   for function in functions where !function.isLibrary {
     for instruction in function.blocks.flatMap(\.instructions)
     where ["function_ref", "class_method", "objc_method", "builtin", "witness_method"].contains(

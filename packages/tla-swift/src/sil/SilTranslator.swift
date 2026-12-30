@@ -1150,9 +1150,16 @@ final class SilTranslator {
         guard let first = silSplit(text).first,
           let marker = first.range(of: " : $", options: .backwards)
         else { throw fail(text) }
+        // Any object can be AnyObject, and it already carries its class.
+        if silSplit(text).last == "$AnyObject" {
+          symbols[id] = try symbol(ids[0])
+          return
+        }
         let type = concrete(String(first[marker.upperBound...]))
         let tag = try existentialTag(type)
         bind(instruction, "[t |-> \(tag), v |-> \(try value(ids[0]))]")
+      case "open_existential_ref" where text.contains(" : $AnyObject to "):
+        symbols[id] = try symbol(ids[0])
       case "open_existential_addr", "open_existential_ref":
         let box = try value(ids[0])
         let tag = "v\(id)tag"
