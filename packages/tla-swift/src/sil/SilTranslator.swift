@@ -983,6 +983,9 @@ final class SilTranslator {
         let type = typeArgument(text)
         switch owner.module.nominals[type]?.kind {
         case .enumeration: bind(instruction, "(\(try value(arguments[0])) = \(try value(arguments[1])))")
+        // A stand-in for a type of another module has no fields to read.
+        case .structure where owner.module.nominals[type]?.fields.map(\.name) == ["rawValue"]:
+          bind(instruction, "(\(try value(arguments[0])) = \(try value(arguments[1])))")
         case .structure where owner.module.nominals[type]?.fields.contains { $0.name == "rawValue" } == true:
           bind(instruction, "(\(try value(arguments[0])).rawValue = \(try value(arguments[1])).rawValue)")
         default: throw fail("comparing \(type) by its raw value is not translated yet")
