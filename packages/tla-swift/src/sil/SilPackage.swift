@@ -5,6 +5,9 @@ struct SilBuild {
   let module: String
   let sources: [String]
   let flags: [String]
+  /// The modules of the same package that this one uses, and where to keep their SIL.
+  var dependencies: [SilBuild] = []
+  var cache: URL?
 }
 
 private struct PackageDescription: Decodable {
@@ -13,6 +16,13 @@ private struct PackageDescription: Decodable {
     let c99name: String
     let path: String
     let sources: [String]
+    let type: String
+    let dependencies: [String]?
+
+    enum CodingKeys: String, CodingKey {
+      case name, c99name, path, sources, type
+      case dependencies = "target_dependencies"
+    }
   }
   let targets: [Target]
 }
@@ -142,17 +152,33 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
     throw SilError(
       description: "Swift can't build \(target.name):\n\(String(decoding: built.output, as: UTF8.self))\(built.errors)")
   }
-  let command = try readSwiftCommand(
-    target.c99name, in: cache.appendingPathComponent("debug/description.json"))
   func resolve(_ source: String) -> String {
     URL(fileURLWithPath: source).resolvingSymlinksInPath().path
   }
-  let sources = files(target)
-  let own = Set(sources.map(resolve))
-  let aliases = (command.moduleAliases ?? [:]).sorted { $0.key < $1.key }
-  return SilBuild(
-    module: command.moduleName,
-    sources: sources + command.sources.filter { !own.contains(resolve($0)) },
-    flags: aliases.flatMap { ["-module-alias", "\($0.key)=\($0.value)"] }
-      + ["-I", command.importPath] + selectModuleFlags(command.otherArguments))
+  func build(_ target: PackageDescription.Target) throws -> SilBuild {
+    let command = try readSwiftCommand(
+      target.c99name, in: cache.appendingPathComponent("debug/description.json"))
+    let sources = files(target)
+    let own = Set(sources.map(resolve))
+    let aliases = (command.moduleAliases ?? [:]).sorted { $0.key < $1.key }
+    return SilBuild(
+      module: command.moduleName,
+      sources: sources + command.sources.filter { !own.contains(resolve($0)) },
+      flags: aliases.flatMap { ["-module-alias", "\($0.key)=\($0.value)"] }
+        + ["-I", command.importPath] + selectModuleFlags(command.otherArguments))
+  }
+  var used: [PackageDescription.Target] = []
+  var pending = target.dependencies ?? []
+  while let name = pending.popLast() {
+    guard !used.contains(where: { $0.name == name }),
+      let next = targets.first(where: { $0.name == name }), next.type == "library",
+      next.sources.contains(where: { $0.hasSuffix(".swift") })
+    else { continue }
+    used.append(next)
+    pending += next.dependencies ?? []
+  }
+  var result = try build(target)
+  result.dependencies = try used.sorted { $0.name < $1.name }.map(build)
+  result.cache = cache.appendingPathComponent("sil", isDirectory: true)
+  return result
 }

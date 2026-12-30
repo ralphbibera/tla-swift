@@ -24,19 +24,23 @@ final class SilFunction {
   let symbol: String
   let name: String
   let isPrivate: Bool
+  let isHidden: Bool
   let isLibrary: Bool
   let isGlobalAccessor: Bool
   let type: String
+  /// Belongs to another module, so its name says nothing about what the file under test offers.
+  var isForeign = false
   var lines: [Substring] = []
   lazy var blocks: [SilBlock] = parseBlocks(lines)
 
   init(
-    symbol: String, name: String, isPrivate: Bool, isLibrary: Bool, isGlobalAccessor: Bool,
+    symbol: String, name: String, isPrivate: Bool, isHidden: Bool = false, isLibrary: Bool, isGlobalAccessor: Bool,
     type: String
   ) {
     self.symbol = symbol
     self.name = name
     self.isPrivate = isPrivate
+    self.isHidden = isHidden
     self.isLibrary = isLibrary
     self.isGlobalAccessor = isGlobalAccessor
     self.type = type
@@ -73,6 +77,7 @@ struct SilNominal {
   var cases: [(name: String, payload: String?)] = []
   /// Fields that code outside the file can't set.
   var protectedFields: Set<String> = []
+  var isForeign = false
 }
 
 struct SilGlobal {
@@ -175,6 +180,41 @@ private func parseInstruction(_ line: String) -> SilInstruction {
     isTupleResult: isTuple)
 }
 
+extension SilModule {
+  /// Adds the code of a module that this one imports. A type name that both declare differently is
+  /// left out, with the functions that use it, because SIL prints no module with a type.
+  mutating func add(_ other: SilModule) {
+    var clashing: Set<String> = []
+    for (name, nominal) in other.nominals {
+      guard let known = nominals[name] else {
+        nominals[name] = nominal
+        nominals[name]?.isForeign = true
+        continue
+      }
+      let isSame =
+        known.fields.map(\.name) == nominal.fields.map(\.name)
+        && known.fields.map(\.type) == nominal.fields.map(\.type)
+        && known.cases.map(\.name) == nominal.cases.map(\.name)
+      if !isSame { clashing.insert(name) }
+    }
+    for symbol in other.order {
+      guard functions[symbol] == nil, let function = other.functions[symbol] else { continue }
+      if !clashing.isEmpty {
+        let isAmbiguous = function.lines.contains { line in
+          clashing.contains { line.contains("$\($0)") || line.contains("#\($0).") || line.contains("<\($0)") }
+        }
+        if isAmbiguous || clashing.contains(where: function.type.contains) { continue }
+      }
+      function.isForeign = true
+      functions[symbol] = function
+      order.append(symbol)
+    }
+    let known = Set(globals.map(\.symbol))
+    globals += other.globals.filter { !known.contains($0.symbol) }
+    externalNames.merge(other.externalNames) { mine, _ in mine }
+  }
+}
+
 func parseSil(_ source: String) throws -> SilModule {
   var module = SilModule()
   module.nominals["FloatingPointRoundingRule"] = SilNominal(
@@ -246,6 +286,7 @@ func parseSil(_ source: String) throws -> SilModule {
       if type.hasSuffix(" {") {
         function = SilFunction(
           symbol: symbol, name: comment, isPrivate: head.contains("sil private"),
+          isHidden: head.contains("sil hidden"),
           isLibrary: head.contains("_external") || head.contains("sil shared"),
           isGlobalAccessor: head.contains("[global_init]"), type: String(type.dropLast(2)))
       } else {

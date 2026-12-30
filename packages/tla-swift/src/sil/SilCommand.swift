@@ -22,6 +22,7 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
       sources: found.sources
         + paths.filter { !own.contains(URL(fileURLWithPath: $0).standardizedFileURL.path) },
       flags: found.flags)
+    (build.dependencies, build.cache) = (found.dependencies, found.cache)
     break
   }
   let rules = try paths.flatMap {
@@ -33,8 +34,9 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
     let caller = directory.appendingPathComponent("TlaSwiftInit.swift")
     try Data("func tlaSwiftInit() { _ = \(missing.type)() }\n".utf8).write(to: caller)
     let module: SilModule
-    let extended = SilBuild(
+    var extended = SilBuild(
       module: build.module, sources: build.sources + [caller.path], flags: build.flags)
+    (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
     do { module = try emitSil(extended, in: directory) } catch is SilError {
       throw SilError(description: "\(missing.type) has no init that takes no arguments")
     }
@@ -45,14 +47,34 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
 }
 
 private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
-  let output = directory.appendingPathComponent("program.sil")
+  var module = try parseSil(try compileModule(build, to: directory.appendingPathComponent("program.sil")))
+  for dependency in build.dependencies {
+    guard let cache = build.cache else { continue }
+    try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    let settings = try getTemporaryName((dependency.flags + dependency.sources).joined(separator: "\n"))
+    let kept = cache.appendingPathComponent("\(dependency.module)-\(settings).sil")
+    func changed(_ path: String) throws -> Date {
+      try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date ?? .distantFuture
+    }
+    let isCurrent =
+      try FileManager.default.fileExists(atPath: kept.path)
+      && dependency.sources.allSatisfy { try changed($0) < (try changed(kept.path)) }
+    module.add(
+      try parseSil(
+        isCurrent
+          ? try String(contentsOf: kept, encoding: .utf8) : try compileModule(dependency, to: kept)))
+  }
+  return module
+}
+
+private func compileModule(_ build: SilBuild, to output: URL) throws -> String {
   let compiled = try runSwiftTool(
     ["swiftc", "-emit-sil", "-Onone", "-wmo", "-parse-as-library", "-module-name", build.module,
       "-suppress-warnings", "-o", output.path] + build.flags + build.sources)
   guard compiled.status == 0 else {
     throw SilError(description: "the Swift compiler can't compile this:\n\(compiled.errors)")
   }
-  return try parseSil(try String(contentsOf: output, encoding: .utf8))
+  return try String(contentsOf: output, encoding: .utf8)
 }
 
 /// Writes the model to a directory and returns the arguments that check it.

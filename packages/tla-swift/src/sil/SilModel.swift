@@ -172,7 +172,7 @@ private func initializedType(_ name: String) -> String? {
 /// Functions that code outside the file can call.
 private func callableFunctions(_ module: SilModule) -> [SilFunction] {
   module.order.compactMap { module.functions[$0] }.filter { function in
-    !function.isPrivate && !function.isLibrary && !function.isGlobalAccessor
+    !function.isPrivate && !function.isLibrary && !function.isGlobalAccessor && !function.isForeign
       && !isAccessor(function.name) && !function.name.contains(".__derived_")
       && ![
         "closure #", "implicit closure #", "default argument ", "variable initialization expression ",
@@ -311,7 +311,7 @@ private final class SilValues {
     var starts: [String: [SilFunction]] = [:]
     var lowered: Set<String> = []
     for function in module.order.compactMap({ module.functions[$0] }) {
-      if let type = initializedType(function.name) { starts[type, default: []].append(function) }
+      if !(function.isForeign && function.isHidden), let type = initializedType(function.name) { starts[type, default: []].append(function) }
       functions[function.name] = functions[function.name] ?? function
       for word in function.type.split(whereSeparator: {
         !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".")
@@ -350,7 +350,10 @@ private final class SilValues {
       let ranges = "{[lowerBound |-> 0, upperBound |-> 0], [lowerBound |-> -1, upperBound |-> 2]}"
       return basic(ranges, few: ranges, size: 2)
     }
-    if let nominal = module.nominals[type] {
+    // Contents that the checked code never looks at would only multiply the states.
+    let isPassedOn =
+      module.nominals[type]?.isForeign == true && lowered.contains(type) && !opened.contains(type)
+    if !isPassedOn, let nominal = module.nominals[type] {
       return try domain(nominal, type, isBeforeCalls: isBeforeCalls)
     }
     switch type {
@@ -638,7 +641,9 @@ private func findGlobalStarts(
   var starts: [SilStart] = []
   var done: Set<String> = []
   var visiting: Set<String> = []
-  let globals = module.globals.filter { !$0.name.hasPrefix("one-time initialization token") }
+  let globals = module.globals.filter {
+    !$0.name.hasPrefix("one-time initialization token") && $0.symbol != silEmptyArray
+  }
   func visit(_ global: SilGlobal) throws {
     guard !done.contains(global.symbol) else { return }
     guard visiting.insert(global.symbol).inserted else {

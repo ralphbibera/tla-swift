@@ -2,6 +2,9 @@ import Foundation
 
 /// Translates SIL functions to TLA+ operators. Each basic block is one operator, so loops are
 /// recursion. Memory a function changes is passed in and returned.
+/// The storage that every empty array shares.
+let silEmptyArray = "@_swiftEmptyArrayStorage"
+
 final class SilTranslator {
   private enum Step { case field(String), element(Int), payload, index(String) }
 
@@ -67,6 +70,22 @@ final class SilTranslator {
     }
   }
 
+  private lazy var globalFields: [String: String] = {
+    var fields: [String: String] = [:]
+    var used: Set<String> = []
+    for global in module.globals {
+      let name = Self.identifier(global.name.components(separatedBy: " in ")[0])
+      var field = name
+      var count = 1
+      while !used.insert(field).inserted {
+        count += 1
+        field = "\(name)_\(count)"
+      }
+      fields[global.symbol] = field
+    }
+    return fields
+  }()
+
   private var isMemoryKnown: Set<String> = []
 
   private func findMemoryUse(_ root: String) {
@@ -79,7 +98,9 @@ final class SilTranslator {
       callees[symbol] = references(function)
       pending += callees[symbol] ?? []
       for instruction in function.blocks.flatMap(\.instructions) {
-        if instruction.name == "global_addr" { touchesGlobals.insert(symbol) }
+        if instruction.name == "global_addr", !instruction.text.hasPrefix(silEmptyArray) {
+          touchesGlobals.insert(symbol)
+        }
         if ["alloc_ref", "ref_element_addr"].contains(instruction.name) { touchesHeap.insert(symbol) }
       }
     }
@@ -135,8 +156,8 @@ final class SilTranslator {
   }
 
   func globalField(_ symbol: String) -> String {
-    let name = module.globals.first { $0.symbol == symbol }?.name ?? symbol
-    return Self.identifier(name.components(separatedBy: " in ")[0])
+    if let known = globalFields[symbol] { return known }
+    return Self.identifier(symbol)
   }
 
   func operatorName(_ symbol: String) -> String { operatorName(symbol, Version()) }
@@ -553,10 +574,14 @@ final class SilTranslator {
         symbols[id] = .function(symbol)
       case "global_addr":
         let symbol = String(text.prefix { $0 != " " })
+        if symbol == silEmptyArray {
+          symbols[id] = .constant("<<>>")
+          return
+        }
         symbols[id] = .address(Place(root: "g", steps: [.field(owner.globalField(symbol))]))
       case "begin_access", "address_to_pointer", "pointer_to_address", "end_init_let_ref",
         "begin_borrow", "copy_value", "move_value", "unchecked_trivial_bit_cast", "unchecked_ref_cast",
-        "mark_dependence", "init_existential_ref", "thin_to_thick_function", "convert_function",
+        "raw_pointer_to_ref", "mark_dependence", "init_existential_ref", "thin_to_thick_function", "convert_function",
         "convert_escape_to_noescape":
         symbols[id] = try symbol(ids[0])
       case "struct_element_addr", "ref_element_addr":
@@ -629,6 +654,12 @@ final class SilTranslator {
         let type = String(text[text.index(after: text.startIndex)..<open.lowerBound])
         if SilTranslator.isScalar(type) {
           symbols[id] = try symbol(ids[0])
+          return
+        }
+        if ["_BridgeStorage<", "_ArrayBuffer<", "Array<"].contains(where: type.hasPrefix), ids.count == 1,
+          case .constant("<<>>") = try symbol(ids[0])
+        {
+          symbols[id] = .constant("<<>>")
           return
         }
         guard let nominal = owner.module.nominals[type], nominal.fields.count == ids.count else {
