@@ -1,30 +1,11 @@
 # CLI reference
 
-The command is `tla`. It checks a TLA+ module or a Swift source file. Everything in this page was run against the current `main` build.
+Run `tla Checkout.swift CheckoutRules.swift` to compile both files together and check the tagged rules. See the [quickstart](/quickstart) for the source files and output.
 
-## Usage
-
-```text
-tla <file.tla|file.swift>... [options]
-```
-
-Options may appear before or after the file arguments. To print help, use `-h` or `-help`; both print the TLC-style usage text and exit with status 1. `--help` is not accepted and fails as an unrecognized option. An unknown option prints `Error: Error: unrecognized option: <option>` followed by the TLC usage line and exits with status 1.
-
-`tla translate <file.swift>...` is a separate subcommand that writes the generated TLA+ module and configuration. It takes one or more Swift source files and writes `<module>.tla` and `<module>.cfg` beside each source. Each generated file starts with `\* Written by tla translate`, and the command prints `Wrote <module>.tla`. It refuses to overwrite an existing file that lacks that marker, so a hand-written module is safe.
-
-The check command takes one or more input files. A quoted glob expands to every match in sorted order. When every input is a `.swift` file, they are compiled as one module and checked together; the first `[name].tla.swift` input, or the first input when none has that suffix, supplies the module name. With multiple TLA+ inputs or mixed inputs, it prints `Checking <file>` before each Swift file and `Checking <file> with <stem>.cfg` before each TLA+ module, checks every file, and exits with the first status that is not 0. A Swift source file is translated to a TLA+ module and a configuration in memory, then checked. A TLA+ module is read from disk and paired with a configuration file.
-
-When every input is a `.swift` file, an `/// @always` function takes a parameter, and no input declares a top-level `var`, the files are read through the Swift compiler as [Check your app code](/app-code) describes. `-calls <n>` sets the longest order of calls to try, 6 by default. `tla sil <file.swift>...` always reads files this way, including rules that read top-level variables, and `-out <dir>` keeps the generated module and configuration.
-
-## Comparing two functions
-
-```sh
-tla same <file>:<function> <file>:<function>
-```
-
-`tla same` compares two top-level Swift functions. It prints `same: ...` only when it has a proof (from a complete domain such as `Bool`, enums, or finite structs, or from an SMT solver for integer, Bool, String, array, struct, tuple, dictionary, and optional expressions with `if`, `guard`, `switch`, local `let`, mutable locals, helper calls, thrown outcomes, and collection closures). A finite sample can prove `different` by finding a counterexample, but never proves `same` by itself; without a proof it prints a `TlaComparisonError` saying no difference was found for `Int from -3 to 3` and exits 75. When Z3 is missing, an input that needs it is also answered `cannot tell` with exit status 75 and a message naming the missing Z3. Every integer literal in the functions and one below and above it are also tried. Inputs are streamed without allocating the full Cartesian product in memory. Overflow and division traps are compared, so two functions are the same only if they trap on the same inputs; wrapping arithmetic (`&+`, `&-`, `&*`) and `inout` parameters are refused. Counted `for` loops with literal bounds unroll up to 64 iterations; loops over arrays are compared only up to 3 elements and refuse to claim an unconditional `same` for longer arrays; `while` loops are refused. Filter and reduce closures are compared over concrete literal arrays; map, contains(where:), and allSatisfy also have array proofs.
-
-Exit statuses are 0 for a proof of equality, 12 for a counterexample, 75 for a refusal (`cannot tell`), and 255 for a malformed reference or a missing function.
+- `-calls N` sets the call bound, normally six. [Limits](/limits) explains when the checker uses it.
+- `tla sil -out generated Checkout.swift CheckoutRules.swift` also saves the generated files. See [How it works](/how-it-works).
+- `-github` adds a GitHub Actions error annotation on failure.
+- `tla tlapm` runs [proofs](/proving) with installed provers.
 
 ## File arguments
 
@@ -59,27 +40,20 @@ These options change how the check runs:
 | `-fp <n>` | Choose the fingerprint polynomial by index |
 | `-checkTypes` | Accepted for compatibility; Swift's static types are checked when a Swift file is translated |
 
-The parser also accepts a number of other TLC option spellings for compatibility, including `-workers`, `-lncheck`, `-difftrace`, `-checkpoint`, `-coverage`, `-postCondition`, `-suppressMessages` and `-messagesAsErrors`, and validates their arguments. Some of these do not change how the check runs yet; `-checkTypes` checks Swift's declared return and parameter types when the file is translated. `-checkpoint` with a positive interval and `-recover` with an existing checkpoint are rejected as tla-ts rejects them. `-workers <n|auto>` sets the number of worker threads, with a default of 1.
+The default is one worker. Set `-workers` to a number or `auto`.
 
-## Examples
+## Passing check
 
-### Passing check
+From the repository root, run the counter example.
 
-```sh
-.build/debug/tla examples/swift-source/Counter.swift
+```shell
+tla examples/swift-source/Counter.swift
 ```
 
 ```text
-Starting... (<time>)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at <time>.
+search: all reachable states, without a call bound
 Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 6.5E-19
-7 states generated, 4 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 4.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+9 states generated, 4 distinct states found, 0 states left on queue.
 ```
 
 ### Depth-first example
@@ -131,35 +105,13 @@ lamp = "on"
 | 12 | Invariant or safety property violated | A Swift `@always` function or a `.cfg` `INVARIANT` returns false |
 | 13 | Liveness (temporal) property violated | A Swift `@eventually` function or a `.cfg` `PROPERTY` fails |
 | 14 | Assertion violated | `Assert(FALSE, "msg")` in a spec |
-| 75 | Spec evaluation failure | No next-state action, every exported Swift function skipped, or `tla same` refusal |
+| 75 | Spec evaluation failure | Missing next-state action |
 | 76 | Safety evaluation failure | Error evaluating an invariant or safety property |
 | 77 | Liveness evaluation failure | Error evaluating a temporal property |
 | 150 | The module could not be read or had semantic errors | Missing `.tla` file, unknown operator |
 | 151 | The configuration could not be read | Missing `.cfg` file |
-| 255 | A Swift source error or unsupported option combination | `Param.swift:3:16: function parameters are not supported for properties yet` |
+| 255 | A Swift source error or unsupported option combination | `unknown tag @fiar` |
 
 Model-checking output and usage errors are printed to standard output; some read failures are written to standard error.
 
 `tla tlapm` uses exit status `0` when all obligations are proved, `1` for an unsupported option or missing input file, `2` for a usage error, and `3` for unproved obligations or prover failure. With `--strict`, it uses `10` for failed obligations, `11` for incomplete proofs, and `12` for an empty target.
-
-
-## Translating Swift to TLA+
-
-`tla translate Counter.swift` writes `Counter.tla` and `Counter.cfg` beside the Swift source and prints the generated module name:
-
-```swift
-// Counter.swift
-var count: Int = 0
-func increment() {
-  if count >= 2 { return }
-  count += 1
-}
-```
-
-```sh
-tla translate Counter.swift
-```
-
-```text
-Wrote Counter.tla
-```

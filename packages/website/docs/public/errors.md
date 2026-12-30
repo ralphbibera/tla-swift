@@ -8,7 +8,7 @@ The public `TLA` API throws `TLA.ApiError`, and the CLI reports failures with ex
 
 | Case | Thrown when |
 | --- | --- |
-| `.syntax(String, line: Int?, column: Int?)` | The TLA+ module or Swift source does not parse |
+| `.syntax(String, line: Int?, column: Int?)` | The TLA+ module does not parse |
 | `.config(String)` | The configuration is invalid |
 | `.unsupported(String)` | The source file uses an unsupported language (such as JS or TS) |
 | `.general(String)` | A contract error, prover failure, or other engine error occurs |
@@ -79,57 +79,12 @@ The second argument of \div is 0.
 
 ## `.unsupported` and `.general`
 
-`TLA.compile` throws `TLA.ApiError.unsupported` for a source file it cannot compile, such as a `.ts` or `.js` file. `TLA.compile` throws `TLA.ApiError.general` for a `ContractError` or other engine error, and `TLA.prove` throws `TLA.ApiError.general` when proving fails.
+`TLA.compile` throws `TLA.ApiError.unsupported` for a source file it cannot compile, such as a `.ts` or `.js` file. `TLA.compile` throws `TLA.ApiError.general` for a Swift compilation, translation or other engine error, and `TLA.prove` throws `TLA.ApiError.general` when proving fails.
 
 ## Internal engine error classes
 
 Inside the package, `src/Errors.swift` defines `internal` classes inheriting from `TlaError`: `TlaSyntaxError`, `TlaConfigError`, `TlaEvaluationError`, and `TlaUnsupportedError`. They are not `public`; `TLA.compile`, `TLA.parseModule`, `TLA.parseConfig`, and `TLA.prove` translate them into `TLA.ApiError`, and `TLA.check` turns them into `CheckResult` failures. Unlike `TLA.ApiError.description`, `TlaError.message` is a throwing property (`get throws`), and only `TlaSanyFatalError` carries `location: String?` (while `TlaSyntaxError` carries `failure: SyntaxFailure?` and `sany: SanyReport?`).
 
-## Errors with other names
+## Swift errors
 
-The lower-level public entry points throw their own errors. `SwiftSourceCompiler.compile` throws `SwiftSourceError` with `message`, `line` and `column`, `SwiftMultiFileCompiler.compile` throws `SwiftSourceFileError` or `SwiftSourceError`, and `Contract.translate()` throws `ContractError`. The `tla` command reports those errors with the file path and exits with status 255.
-
-## Swift source mistakes
-
-When a `.swift` file cannot be translated, the CLI prints one line with the file, line, column, the reason, and what to change:
-
-```text
-Error: Counter.swift:12:9: unknown variable 'countt'; declare it with var or let, or fix the spelling
-```
-
-The translator reports these groups of mistakes:
-
-| Mistake | What the message says |
-| --- | --- |
-| Misspelled name | `unknown variable`, `unknown function`, `unknown type`, or `struct 'S' has no field 'b'`, with the declaration or spelling to fix |
-| Wrong type | The expected and found type, such as `cannot assign String to state variable 'x' of type Int` or `function 'f' returns Bool, not declared Int` |
-| Missing or extra return | `must contain a single return expression` and where to add or remove the `return` |
-| Missing, extra, or mislabeled argument | The expected argument label and count, such as `function 'f' takes 1 argument(s), found 0` |
-| Duplicate names | `duplicate state variable`, `duplicate function`, or `duplicate type`, naming the collision |
-| Unsupported Swift construct | A sentence that names the construct and the replacement: `variadic parameters are not supported; pass an array parameter instead`, `closures cannot assign values; move the assignment into an action function`, `computed properties are not supported; define a function that returns the value`, `operator declarations are not supported; define a named function instead`, `switch over non-enum values is not supported; use if/else comparisons` |
-| Empty file, or no state or actions | `the Swift source declares no state variables` or `the Swift source declares no action functions`; declare a `var` state variable or an action function |
-| Ambiguous or unbounded parameter | Give the parameter a finite type, and keep its tested range inside the type's bounds |
-| Invariant that is never true | The check fails with the invariant name and the state that violates it; fix the invariant or the action it describes |
-
-Swift-valid syntax the translator does not know is reported as an unsupported construct rather than as a generic parse failure. A missing brace or parenthesis in invalid Swift still reports the token it expected and the line where it stopped.
-
-## Exit codes in the CLI
-
-The `tla` command reports every error as an exit status:
-
-| Error | Exit code |
-| --- | ---: |
-| Usage error, such as an unknown option or missing input file | 1 |
-| Assumption, postcondition, or periodic violation | 10 |
-| Deadlock reached | 11 |
-| Invariant or safety property violated | 12 |
-| Liveness (temporal) property violated | 13 |
-| Assertion (`Assert`) violated | 14 |
-| Spec evaluation failure (for example, no next-state action) | 75 |
-| Safety evaluation failure (error evaluating an invariant or safety property) | 76 |
-| Liveness evaluation failure (error evaluating a temporal property) | 77 |
-| TLA+ parse or semantic error, or unreadable module | 150 |
-| TLA+ configuration could not be read | 151 |
-| A Swift source error, or an evaluation error during the search | 255 |
-
-The [CLI reference](/cli) lists every exit code, including the ones for violations.
+If `swiftc` rejects the source, resolve the compiler error first. If the checker cannot translate the compiled code, it names the unsupported operation. See [Limits](/limits) for real refusals and [CLI exit statuses](/cli#exit-status) for automation.

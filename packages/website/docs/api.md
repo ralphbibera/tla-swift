@@ -110,7 +110,7 @@ Finished in 00s at <time>
 | `fileName` | The path of the file. A `.swift` suffix compiles it as Swift; JavaScript and TypeScript suffixes are rejected; any other suffix is TLA+ |
 | `config` | The TLC configuration for a TLA+ module or an override for a Swift file |
 
-`compile` throws `TLA.ApiError`: `.syntax` (with optional `line` and `column`) for a malformed Swift or TLA+ module, `.config` for a malformed configuration, `.unsupported` for a TypeScript or JavaScript source file, and `.general` for `ContractError` or other engine errors. It does not throw for semantic errors the checker finds later.
+`compile` throws `TLA.ApiError`: `.syntax` (with optional `line` and `column`) for a malformed TLA+ module, `.config` for a malformed configuration, `.unsupported` for a TypeScript or JavaScript source file, and `.general` for Swift compilation or translation failures and other engine errors. It does not throw for semantic errors the checker finds later.
 
 | `CompiledSpec` field | Description |
 | --- | --- |
@@ -139,7 +139,7 @@ Finished in 00s at <time>
 | `onPrint` | `@Sendable` callback receiving each line the check prints |
 | `onProgress` | `@Sendable` callback receiving a `CheckProgress` event as the check runs |
 
-The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift` holds additional fields used by the CLI, including `dump: StateDump?` for TLC's `-dump`. Deadlock checking is configured with `CHECK_DEADLOCK` in the `.cfg` file (or `Contract.checksDeadlock` for Swift contracts).
+The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift` holds additional fields used by the CLI, including `dump: StateDump?` for TLC's `-dump`. Deadlock checking is configured with `CHECK_DEADLOCK` in the `.cfg` file.
 
 | `CheckResult` field | Description |
 | --- | --- |
@@ -235,7 +235,7 @@ config.invariants.append("TypeOK")
 
 The `TLA` facade throws `TLA.ApiError`, an enum with four cases:
 
-- `.syntax(String, line: Int? = nil, column: Int? = nil)` — malformed TLA+ or Swift source
+- `.syntax(String, line: Int? = nil, column: Int? = nil)` — malformed TLA+ source
 - `.config(String)` — invalid TLC configuration
 - `.unsupported(String)` — unsupported source file (such as JavaScript or TypeScript)
 - `.general(String)` — other engine, contract, or prover errors
@@ -243,5 +243,3 @@ The `TLA` facade throws `TLA.ApiError`, an enum with four cases:
 `TLA.ApiError` conforms to `Error`, `Equatable`, `CustomStringConvertible`, and `LocalizedError`; both `description` and `errorDescription` return the error message. `TLA.check` does not throw: invalid modules, configuration errors, and evaluation failures return a `CheckResult` with `status: .error` and an `EvaluationFailure`.
 
 The internal engine error classes (`TlaError`, `TlaSyntaxError`, `TlaConfigError`, `TlaEvaluationError`, and `TlaUnsupportedError` in `src/Errors.swift`) are not `public`.
-
-The lower-level public entry points `SwiftSourceCompiler`, `SwiftMultiFileCompiler`, `SwiftProofModule`, `Contract`, and `SameCommand` remain available for direct translation, proof-module generation, and function comparison.

@@ -7,7 +7,7 @@ TLA-swift is a Swift port of tla-ts, which ports TLC, SANY and tlapm. It matches
 `tla` reads the same `Spec.cfg` and takes TLC's command-line options. It prints TLC's messages, such as this line from a passing Swift model:
 
 ```text
-4 states generated, 4 distinct states found, 0 states left on queue.
+9 states generated, 4 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 4.
 ```
 
@@ -16,7 +16,7 @@ It also prints TLC-style traces and statuses, including `Error: Invariant ... is
 - **TLC conformance**: 72,885 / 72,885 recorded checks pass (14 / 14 shards, 0 failures).
 - **Liveness**: full tableau-based temporal checking for `PROPERTY` entries, fairness (`@fair`, `@strongFair`), and temporal doc tags (`@eventually`, `@alwaysEventually`, `@eventuallyAlways`, `@leadsTo`).
 - **Multi-worker search**: `-workers <n|auto>` runs parallel state exploration with TLC-compatible behavior and warnings.
-- **Proof checking**: `tla tlapm Module.tla` runs TLA-swift's in-process port of the tlapm proof manager using installed backends on `PATH` (no installed `tlapm` required). `tla tlapm File.swift` translates the Swift file and proves its invariants by induction, treating `Int` as unbounded so it does not cover integer overflow.
+- **Proof checking**: `tla tlapm Module.tla` runs TLA-swift's in-process port of the tlapm proof manager using installed backends on `PATH` (no installed `tlapm` required). `tla tlapm File.swift` translates the Swift file and checks invariants for completed calls. It does not establish freedom from crashes.
 
 ## Remaining scope limits
 

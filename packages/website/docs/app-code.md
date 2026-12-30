@@ -34,10 +34,10 @@ For a Swift package, pass a file in the target and the rule file. The checker us
 
 ## Change the search
 
-With the files from the quickstart, try a shorter search.
+From the repository root, try a shorter search.
 
 ```shell
-tla -calls 2 Checkout.swift CheckoutRules.swift
+tla -calls 2 examples/app-code/Checkout.swift examples/app-code/CheckoutRules.swift
 ```
 
 ```text

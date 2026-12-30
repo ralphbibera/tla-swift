@@ -20,19 +20,7 @@ You can also download archives directly from [GitHub Releases](https://github.co
 | Linux (x86_64) | `tla-swift-linux-x86_64.tar.gz` |
 | Linux (arm64) | `tla-swift-linux-arm64.tar.gz` |
 
-Each release includes `SHA256SUMS` and a `.sha256` file per archive so you can verify downloads before extracting. Linux archives link the Swift standard library statically, and every archive embeds the standard TLA+ modules, so `tla` needs neither a Swift toolchain nor a separate modules directory. The macOS archive targets arm64 only, not a universal binary.
-
-The command checks Swift files and TLA+ specs:
-
-```shell
-# translate Swift to TLA+ and check it
-tla counter.swift
-
-# check a TLA+ spec
-tla Counter.tla
-```
-
-`tla tlapm` checks proofs in TLA+ modules with the provers it finds on your `PATH`, such as Z3 and Zenon; it runs the tlapm proof manager in process and does not need an installed `tlapm`. `tla tlapm File.swift` proves a Swift file's invariants by induction; the proof treats `Int` as unbounded, so it does not cover integer overflow. [Proving TLA+](/proving) shows the status.
+The archive includes the standard TLA+ modules. Checking Swift code also requires a Swift toolchain with `swiftc` on your PATH. [Proving](/proving) requires separate provers.
 
 ## Add it to a project
 
@@ -44,11 +32,7 @@ dependencies: [
 ]
 ```
 
-The package exports the `TLA` library: `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`, along with the lower-level `SwiftSourceCompiler`, `SwiftMultiFileCompiler`, `SwiftProofModule`, `Contract`, and `SameCommand` entry points. [API](/api) documents each one.
-
-```swift
-import TLA
-```
+The `TLA` library provides `compile`, `check`, `prove`, `parseModule`, `parseConfig` and `formatValue`. See the [API reference](/api).
 
 ## Build from source
 
@@ -99,4 +83,4 @@ A passing check writes nothing. A failing check of a TLA+ spec writes `<Spec>_TT
 
 ## Next step
 
-Write a seven-line file and watch a run fail in [Check your first file](/quickstart).
+Check a checkout against a separate rule in [Check your first file](/quickstart).

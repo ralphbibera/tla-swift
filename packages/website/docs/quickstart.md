@@ -78,6 +78,10 @@ The command exits with status 12. After the first `finish`, the step is `paid`. 
 Copy `Checkout.swift` to `Fixed.swift` and replace the guard in `pay` with `guard step == .editing else { return }`. Keep the rule unchanged.
 
 ```shell
+sed 's/step != .paying/step == .editing/' Checkout.swift > Fixed.swift
+```
+
+```shell
 tla Fixed.swift CheckoutRules.swift
 ```
 

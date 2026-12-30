@@ -1,112 +1,94 @@
 # Check your first file
 
-You write a counter in Swift, run TLA-swift on it, and read the violation it reports. Then you fix the counter and run it again.
+Run `tla Checkout.swift CheckoutRules.swift` to check the original Swift code against a rule in a separate file. You need a Swift 6 toolchain with `swiftc` on your PATH.
 
-## Write the counter
-
-Create `Counter.swift` in an empty folder, and build the command as shown in [Installation](/installation). The file is:
+Save the app code as `Checkout.swift`.
 
 ```swift
-var count: Int = 0
+struct Checkout {
+  enum Step { case editing, paying, paid }
 
-func increment() {
-  count += 1
+  private(set) var step = Step.editing
+  private(set) var charges = 0
+  private(set) var error: String?
+
+  mutating func pay() {
+    guard step != .paying else { return }
+    step = .paying
+    error = nil
+  }
+
+  mutating func finish() {
+    guard step == .paying else { return }
+    charges += 1
+    step = .paid
+  }
+
+  mutating func fail(_ message: String) {
+    guard step == .paying else { return }
+    error = message
+    step = .editing
+  }
 }
-
-func small() -> Bool { return count < 3 }
 ```
 
-The file has three parts:
+Save the rule as `CheckoutRules.swift`. The `/// @always` tag asks the checker to test the rule in the initial state and after each call. A function that returns `Bool` without a rule tag is not a rule.
 
-- `var count: Int = 0` is the state. Only a top-level `var` or `let` is state.
-- `increment` is an action, which is a function that changes state and returns nothing.
-- `small` is an invariant, which is a function with no parameters that returns a `Bool`. It must return `true` in every state.
+```swift
+/// @always
+func chargesOnce(_ checkout: Checkout) -> Bool {
+  checkout.charges <= 1
+}
+```
 
-The claim under test is that `count` stays below 3. Nothing in `increment` enforces that.
-
-## Run it
+## Reproduce the double charge
 
 ```shell
-.build/debug/tla Counter.swift
+tla Checkout.swift CheckoutRules.swift
 ```
 
-The run fails:
-
 ```text
-Starting... (<time>)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at <time>.
-Error: Invariant small is violated.
+state: Checkout
+actions: Checkout.pay(), Checkout.finish(), Checkout.fail(_:)
+rules: chargesOnce
+NOT COVERED by this result: code in the module that calls Checkout.init(step:charges:error:)
+search: every order of up to 6 calls
+Error: Invariant chargesOnce is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-count = 0
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
 
-State 2: <increment line 62, col 14 to line 62, col 41 of module Counter>
-count = 1
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
 
-State 3: <increment line 62, col 14 to line 62, col 41 of module Counter>
-count = 2
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
 
-State 4: <increment line 62, col 14 to line 62, col 41 of module Counter>
-count = 3
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
 
-4 states generated, 4 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 4.
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
 ```
 
-The command exits with status 12. The times differ on your machine.
+The command exits with status 12. After the first `finish`, the step is `paid`. The guard in `pay` rejects only `paying`, so a second payment can start.
 
-## Read the violation
+## Check the fix
 
-Read the output from the first `Error:` line down:
-
-1. `Invariant small is violated` names the function that returned `false`.
-2. `State 1: <Initial predicate>` is the starting state, where `count = 0`.
-3. Each later state names the action that produced it. Here that is `increment` three times.
-4. `State 4` is the state where `small` returned `false`, with `count = 3`.
-
-This list of states is a trace. It is the sequence of calls that breaks the invariant. The line and column after each action name point into the generated TLA+ module, not into `Counter.swift`. The module is named after the file, here `Counter`.
-
-[Reading a failure](/reading-a-failure) covers every part of this output.
-
-## Fix the counter
-
-Guard the increment so it stops at 2:
-
-```swift
-var count: Int = 0
-
-func increment() {
-  if count >= 2 { return }
-  count += 1
-}
-
-func small() -> Bool { return count < 3 }
-```
-
-A call that returns without changing state isn't a step. The early `return` says when the action can run.
-
-## Run it again
+Copy `Checkout.swift` to `Fixed.swift` and replace the guard in `pay` with `guard step == .editing else { return }`. Keep the rule unchanged.
 
 ```shell
-.build/debug/tla Counter.swift
+sed 's/step != .paying/step == .editing/' Checkout.swift > Fixed.swift
+```
+
+```shell
+tla Fixed.swift CheckoutRules.swift
 ```
 
 ```text
-Starting... (2026-12-26 21:23:38)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-26 21:23:38.
+search: every order of up to 6 calls
 Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 0.0
-3 states generated, 3 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 3.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+21 states generated, 5 distinct states found, 0 states left on queue.
 ```
 
-The command exits with status 0. `3 distinct states found` counts the states where `count` is 0, 1 and 2. `0 states left on queue` means the search visited every reachable state. `small` returned `true` in all three.
-
-## Next step
-
-The words state, action, invariant and trace each have a precise meaning. [Concepts](/concepts) defines them with this same counter, and adds what Swift supports besides guards.
+This run exits with status 0. It checked the listed actions with sampled arguments for up to six calls. It omitted the initializer that takes all three fields. See [Check your app code](/app-code) for how to read these limits.

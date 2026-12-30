@@ -14,7 +14,6 @@ body:
         - TLC model checker
         - SANY parser
         - TLAPM prover
-        - tla same
         - CLI or install
     validations:
       required: true
@@ -22,7 +21,7 @@ body:
     id: repro
     attributes:
       label: Minimal reproducer
-      description: Paste a minimal .swift file, or a .tla module with its .cfg.
+      description: Paste the smallest Swift example and its tagged rules, or a .tla module with its .cfg.
       render: swift
     validations:
       required: true
@@ -30,7 +29,7 @@ body:
     id: command
     attributes:
       label: Command run
-      placeholder: tla Repro.swift
+      placeholder: tla Repro.swift Rules.swift
     validations:
       required: true
   - type: textarea
