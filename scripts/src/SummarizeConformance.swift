@@ -63,6 +63,7 @@ struct ConformanceSummary {
   var failures: [ConformanceRecord] { records.filter { !$0.didPass } }
   var missingShards: Int { max(0, expectedShards - logCount) }
   var isComplete: Bool { missingShards == 0 && incompleteLogs.isEmpty }
+  var didPass: Bool { failures.isEmpty && isComplete }
 
   var lost: [String] {
     previousCommit.isEmpty
@@ -172,5 +173,5 @@ func summarizeConformance(_ arguments: [String]) throws -> Bool {
     summary.failureTable(), to: URL(fileURLWithPath: try options.required("--out-failures")))
   try writeText(
     try summary.markdown(), to: URL(fileURLWithPath: try options.required("--out-summary")))
-  return summary.lost.isEmpty && summary.isComplete
+  return summary.didPass
 }

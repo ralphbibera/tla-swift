@@ -44,6 +44,15 @@ final class ScriptsTests: XCTestCase {
     XCTAssertTrue(summary.isComplete)
   }
 
+  func testSummaryFailsWhileAKnownFailureRemains() throws {
+    let failing = try summary(
+      "FAIL \(root)checker/c.tla: Expected exit 0, got 12\n0 passed, 1 failed\n",
+      previousCommit: "0123456789abcdef", previousFailures: ["tlc/checker/c.tla"])
+    XCTAssertEqual(failing.lost, [])
+    XCTAssertFalse(failing.didPass)
+    XCTAssertTrue(try summary("PASS \(root)checker/c.tla\n1 passed, 0 failed\n").didPass)
+  }
+
   func testSummaryReportsALogWithoutTotals() throws {
     let summary = try summary("PASS \(root)checker/a.tla\n")
     XCTAssertFalse(summary.isComplete)

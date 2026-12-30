@@ -182,7 +182,7 @@ jobs:
           name: conformance-summary
           path: ${{ runner.temp }}/summary.md
           if-no-files-found: ignore
-      - name: Fail on lost cases or incomplete shards
+      - name: Fail on failed cases or incomplete shards
         if: always()
         run: |
           if [ "${{ needs.build.result }}" != "success" ]; then
