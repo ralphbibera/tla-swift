@@ -352,6 +352,10 @@ final class SilTranslator {
     // MARK: Instructions
 
     func translate(_ block: SilBlock) throws {
+      if block.instructions.last?.name == "unreachable" {
+        output += "SilTrap(\"a failed precondition or fatal error\")"
+        return
+      }
       for instruction in block.instructions { try translate(instruction) }
     }
 
