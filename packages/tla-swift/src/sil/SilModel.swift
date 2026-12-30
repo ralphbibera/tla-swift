@@ -745,6 +745,20 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
     starts = own.filter { initializedType($0.name) == stateName && returnedType($0) == stateType }
     guard !starts.isEmpty else { throw SilMissingInit(type: stateType) }
   }
+  func untranslated(_ function: SilFunction) -> String? {
+    let probe = SilTranslator(module)
+    _ = probe.operatorName(function.symbol)
+    do {
+      try probe.translateReachable()
+      return nil
+    } catch let error as SilError { return error.description } catch { return "\(error)" }
+  }
+  candidateActions.removeAll { action in
+    guard let reason = untranslated(action.function) else { return false }
+    leftOut.append(
+      reason.hasPrefix(action.function.name) ? reason : "\(action.function.name) uses \(reason)")
+    return true
+  }
   let reachable = findReachable(
     (candidateActions.map(\.function) + rules + starts).map(\.symbol), in: module)
   if let stateType, let stateName, stateType != stateName {
@@ -808,6 +822,11 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
   for start in starts {
     if isGeneric(start) {
       uncoveredStarts.append("\(start.name) is generic")
+      continue
+    }
+    if let reason = untranslated(start) {
+      uncoveredStarts.append(
+        reason.hasPrefix(start.name) ? reason : "\(start.name) uses \(reason)")
       continue
     }
     var partial: [String] = []

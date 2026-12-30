@@ -561,7 +561,7 @@ final class SilTranslator {
         }
       case "struct_extract":
         let field = lastField(text)
-        if ["_value", "_buffer", "_storage", "rawValue"].contains(field), !text.contains(".RawValue") {
+        if ["_value", "_buffer", "_storage", "rawValue", "_guts"].contains(field), !text.contains(".RawValue") {
           symbols[id] = try symbol(ids[0])
         } else {
           bind(instruction, "\(try value(ids[0])).\(field)")
@@ -585,6 +585,15 @@ final class SilTranslator {
         target.steps[target.steps.count - 1] = .element(start + offset)
         symbols[id] = .address(target)
       case "begin_apply": try translateYield(instruction)
+      case "keypath":
+        let parts = (silBetween(text + "\u{0}", "(root ", "\u{0}") ?? "").dropLast().components(separatedBy: "; ").dropFirst()
+        let fields = try parts.map { part -> String in
+          guard part.hasPrefix("stored_property #") else {
+            throw fail("a key path to something other than a stored property is not translated yet")
+          }
+          return "\"\(lastField(part.components(separatedBy: " : ")[0]))\""
+        }
+        symbols[id] = .constant("<<\(fields.joined(separator: ", "))>>")
       case "witness_method":
         let type = concrete(silSplit(text)[0].trimmingCharacters(in: CharacterSet(charactersIn: "$")))
         guard text.contains("#Equatable.\"==\"") else {

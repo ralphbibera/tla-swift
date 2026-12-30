@@ -54,6 +54,15 @@ let silRuntimeModule = #"""
       IF from < to THEN <<>>
       ELSE [silI \in 1..(((from - to) \div (-by)) + 1) |-> from + (silI - 1) * by]
   SilEnumerate(s) == [silI \in 1..Len(s) |-> <<silI - 1, s[silI]>>]
+  RECURSIVE SilKeyPath(_, _)
+  SilKeyPath(value, path) == IF path = <<>> THEN value ELSE SilKeyPath(value[Head(path)], Tail(path))
+  SilAscii == "\t\n\f\r !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+  SilCode(s) == CHOOSE silI \in 1..Len(SilAscii) : SubSeq(SilAscii, silI, silI) = s
+  RECURSIVE SilStringLess(_, _)
+  SilStringLess(a, b) ==
+    IF Len(b) = 0 THEN FALSE ELSE IF Len(a) = 0 THEN TRUE
+    ELSE LET x == SilCode(SubSeq(a, 1, 1))  y == SilCode(SubSeq(b, 1, 1))
+         IN IF x = y THEN SilStringLess(SubSeq(a, 2, Len(a)), SubSeq(b, 2, Len(b))) ELSE x < y
   SilIsSpace(s) == s \in {" ", "\t", "\n", "\r", "\f"}
   RECURSIVE SilTrimStart(_)
   SilTrimStart(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, 1, 1)) THEN SilTrimStart(SubSeq(s, 2, Len(s))) ELSE s
@@ -71,6 +80,12 @@ let silRuntimeModule = #"""
 /// `$0` is the first argument that is not a result address.
 let silLibrary: [String: String] = [
   "@equal": "($0 = $1)",
+  "@swift_getAtKeyPath": "SilKeyPath($0, $1)",
+  "@$sSS9hasPrefixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, 1, Len($0)) = $0)",
+  "@$sSS9hasSuffixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)",
+  "@$sSS1loiySbSS_SStFZ": "SilStringLess($0, $1)",
+  "@$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF":
+    "(IF $2.t = \"equal\" THEN $0 = $1 ELSE SilStringLess($0, $1))",
   "@$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC": "$0",
   "@$sSS2eeoiySbSS_SStFZ": "($0 = $1)",
   "@$s10Foundation4UUIDV2eeoiySbAC_ACtFZ": "($0 = $1)",
