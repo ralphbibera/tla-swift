@@ -818,6 +818,7 @@ private func collectSwiftFiles(in directory: String) -> [String] {
 }
 
 func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
+  defer { _ = resetStringOrder() }
   let version = java.tlcVersion ?? .master
   let parsedResult = try parseTlcArguments(args)
   let parsed: TlcArguments
