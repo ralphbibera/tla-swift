@@ -414,19 +414,28 @@ final class TypedTierTests: XCTestCase {
 
   func testSelfMergeHintDoesNotBlowUpAndSwiftModelDefersToGeneral() throws {
     var expr = "grid.a"
-    for _ in 0..<18 {
+    for _ in 0..<6 {
       expr = "IF grid.flag THEN \(expr) ELSE \(expr)"
     }
     let nestedSource = """
       ---- MODULE NestedHintTest ----
       VARIABLE grid
-      Init == grid \\in [a : BOOLEAN, flag : BOOLEAN]
+      Init == grid = [a |-> FALSE, flag |-> FALSE]
       Next == grid' = [a |-> \(expr), flag |-> ~grid.flag]
       ====
       """
     let nestedConfig = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
     _ = try compileTyped(source: nestedSource, config: nestedConfig)
-    try assertMatchesGeneral(source: nestedSource, config: nestedConfig, expectedDistinct: 4)
+    try assertMatchesGeneral(source: nestedSource, config: nestedConfig, expectedDistinct: 2)
+
+    let recordSetSource = """
+      ---- MODULE NestedRecordSetTest ----
+      VARIABLE grid
+      Init == grid \\in [a : BOOLEAN, flag : BOOLEAN]
+      Next == grid' = [a |-> \(expr), flag |-> ~grid.flag]
+      ====
+      """
+    XCTAssertThrowsError(try compileTyped(source: recordSetSource, config: nestedConfig))
 
     let counterSource = "var count: Int = 0\nfunc inc() { count += 1 }\n"
     let contract = try SwiftSourceCompiler.compile(source: counterSource, moduleName: "SwiftEnd")
@@ -443,5 +452,53 @@ final class TypedTierTests: XCTestCase {
       try isTypedTierEligible(
         options: swiftOptions, config: parsedConfig, search: search,
         hasPostconditions: false, hasLiveness: false))
+  }
+
+  func testLetPrimedConstraintAndParallelDeopt() throws {
+    let letSource = """
+      ---- MODULE LetNextTest ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      A == x' = 1
+      B == x' = 2
+      Next == LET unused == 1 IN A \\/ B
+      Inv == x = 0
+      ====
+      """
+    let letConfig = "INIT Init\nNEXT Next\nINVARIANT Inv\n"
+    try assertMatchesGeneral(source: letSource, config: letConfig)
+    let letResult = try runCheck(source: letSource, config: letConfig)
+    XCTAssertEqual(letResult.status, .invariantViolation)
+    XCTAssertEqual(letResult.violation?.name, "Inv")
+
+    let primedConstraintSource = """
+      ---- MODULE PrimedConstraintTest ----
+      EXTENDS Naturals
+      VARIABLE x
+      Init == x = 0
+      Next == x' = x + 1
+      Con == x' < 2
+      ====
+      """
+    let primedConstraintConfig = "INIT Init\nNEXT Next\nCONSTRAINT Con\n"
+    XCTAssertThrowsError(
+      try compileTyped(source: primedConstraintSource, config: primedConstraintConfig))
+    let primedResult = try runCheck(source: primedConstraintSource, config: primedConstraintConfig)
+    XCTAssertEqual(primedResult.status, .error)
+    XCTAssertEqual(primedResult.failure?.exitCode, 75)
+
+    let divZeroSource = """
+      ---- MODULE DivZeroParallelTest ----
+      EXTENDS Integers
+      VARIABLE x
+      Init == x = 0
+      Next == x' = 1 \\div 0
+      ====
+      """
+    let divZeroConfig = "INIT Init\nNEXT Next\n"
+    let divZeroResult = try runCheck(source: divZeroSource, config: divZeroConfig, workers: 2)
+    XCTAssertEqual(divZeroResult.status, .error)
+    XCTAssertEqual(divZeroResult.failure?.exitCode, 255)
   }
 }

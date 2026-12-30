@@ -1975,8 +1975,10 @@ final class TypedCompiler {
           let compiled = try compileExpr(def.body, ctx: inner, expectedShape: nil)
           inner.locals[def.name] = .value(
             reg: compiled.reg, kind: compiled.kind, wordCount: compiled.wordCount, typeVar: nil)
+          let oneReg = allocConstOne()
+          let endWithOne = currentCodePC()
           out.append(
-            TypedStmt(.evalGuard, codeStart: compiled.start, codeEnd: compiled.end, reg: allocConstOne()))
+            TypedStmt(.evalGuard, codeStart: compiled.start, codeEnd: endWithOne, reg: oneReg))
         } else {
           inner.locals[def.name] = .param(expr: def.body, scope: inner.locals)
         }
@@ -1992,14 +1994,7 @@ final class TypedCompiler {
         let bit = UInt64(1) << varIdx
         let shape = layout.shapes[varIdx]
         if (assigned & bit) != 0 {
-          let reg = allocRegs(shape.wordCount)
-          let start = currentCodePC()
-          emit(TypedInst(.loadVar, dst: reg, a: Int32(varIdx), b: Int32(shape.wordCount)))
-          let end = currentCodePC()
-          out.append(
-            TypedStmt(
-              .checkNextVarEqual, codeStart: start, codeEnd: end, reg: reg,
-              target: Int32(varIdx), secondary: Int32(shape.wordCount)))
+          throw TypedDecline()
         } else {
           out.append(TypedStmt(.unchangedVar, target: Int32(varIdx), secondary: Int32(shape.wordCount)))
           assigned |= bit
@@ -2389,7 +2384,7 @@ final class TypedCompiler {
       }
       throw TypedDecline()
     case .prime:
-      guard let innerExpr = expr.expression else { throw TypedDecline() }
+      guard ctx.isPrimedAllowed, let innerExpr = expr.expression else { throw TypedDecline() }
       var inner = ctx
       inner.inPrime = true
       return try compileExprIntoStream(innerExpr, ctx: inner, expectedShape: expectedShape)
@@ -3674,12 +3669,16 @@ struct TypedInitSink: TypedSuccessorSink {
   let store: TypedStateStore
   let vm: TypedVMState
   var generatedStates = 0
+  var progressCounts: [Int] = []
   var hasExcludedState = false
   var violation: TypedViolationKind = .none
 
   mutating func emit(
     state: UnsafePointer<Int64>, next: UnsafePointer<Int64>, modifiedVars: UInt64
   ) -> TypedEmitStatus {
+    if generatedStates > 1 && (generatedStates & (generatedStates - 1)) == 0 {
+      progressCounts.append(generatedStates)
+    }
     generatedStates += 1
     var isInModel = true
     for con in program.constraints {
@@ -3852,6 +3851,9 @@ func executeTypedProgram(_ program: TypedProgram, on search: StateSearch) throws
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, curBuf, nextBuf, vm, &initSink)
   if initStatus == .deopt { return nil }
+  for count in initSink.progressCounts {
+    try search.options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
+  }
   if case .initialInvariant(let invIdx, let rawState) = initSink.violation {
     let decoded = rawState.withUnsafeBufferPointer { buffer in
       buffer.baseAddress.map { program.layout.decodeState($0, seqPool: seqPool) } ?? ValueArray()
@@ -3997,12 +3999,13 @@ private func buildTypedViolationResult(
   search.depths = []
   let stateBuf = UnsafeMutablePointer<Int64>.allocate(capacity: max(stride, 1))
   defer { stateBuf.deallocate() }
+  let nextActionName = search.config.next ?? search.search.spec.next?.name
   for (pos, idx) in chain.enumerated() {
     store.copyState(at: idx, into: stateBuf)
     let decoded = program.layout.decodeState(stateBuf, seqPool: seqPool)
     search.states.append(decoded)
     search.parents.append(pos - 1)
-    search.actions.append(nil)
+    search.actions.append(pos == 0 ? nil : nextActionName)
     search.stepActions.append(nil)
     search.depths.append(pos + 1)
   }
@@ -4032,7 +4035,7 @@ private func buildTypedViolationResult(
     buffer.baseAddress.map { program.layout.decodeState($0, seqPool: seqPool) } ?? ValueArray()
   }
   let behavior = try search.getViolationTrace(
-    lastPos, Successor(state: succDecoded, action: nil), true, nil)
+    lastPos, Successor(state: succDecoded, action: nextActionName), true, nil)
   return search.withOutDegrees(
     try search.reportViolation(
       .invariantViolation,

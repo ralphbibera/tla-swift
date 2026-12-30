@@ -317,7 +317,6 @@ private func executeTypedParallel(
     TypedWorkerScratch(registerCount: program.registerCount, stride: stride)
   }
 
-  try options.onProgress?(.initialStatesStarted)
   var initSink = TypedInitSink(program: program, store: initStore, vm: scratches[0].vm)
   let initStatus = executeTypedStmts(
     program, program.initStart, program.initEnd, scratches[0].curBuf, scratches[0].nextBuf,
@@ -325,12 +324,16 @@ private func executeTypedParallel(
   if initStatus == .deopt || initStatus == .stop { return nil }
 
   let initialStates = InitialStates(generated: initSink.generatedStates, distinct: initStore.count)
-  try options.onProgress?(.initialStatesComputed(initialStates: initialStates))
   if initStore.count == 0 {
+    try options.onProgress?(.initialStatesStarted)
+    for count in initSink.progressCounts {
+      try options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
+    }
+    try options.onProgress?(.initialStatesComputed(initialStates: initialStates))
     return CheckResult(
       status: .success, violation: nil, failure: nil,
       generatedStates: initSink.generatedStates, distinctStates: 0, queuedStates: 0,
-      depth: 0, initialStates: initialStates,
+      depth: initSink.generatedStates == 0 ? 0 : 1, initialStates: initialStates,
       outDegrees: [Int](repeating: 0, count: outDegreeBuckets),
       fingerprintDistance: nil, traceSpec: nil, coverage: nil)
   }
@@ -369,7 +372,10 @@ private func executeTypedParallel(
           let status = executeTypedStmts(
             program, program.nextStart, program.nextEnd, scratch.curBuf, scratch.nextBuf,
             scratch.vm, &sink)
-          if status != .ok { return }
+          if status != .ok {
+            if status == .deopt { stop.set(.deopt) }
+            return
+          }
           if sink.successorCount == 0 && program.isDeadlockChecked {
             stop.set(.deadlock)
             return
@@ -403,7 +409,10 @@ private func executeTypedParallel(
             let status = executeTypedStmts(
               ctx.program, ctx.program.nextStart, ctx.program.nextEnd,
               scratch.curBuf, scratch.nextBuf, scratch.vm, &sink)
-            if status != .ok { return }
+            if status != .ok {
+              if status == .deopt { ctx.stop.set(.deopt) }
+              return
+            }
             if sink.successorCount == 0 && ctx.program.isDeadlockChecked {
               ctx.stop.set(.deadlock)
               return
@@ -473,6 +482,11 @@ private func executeTypedParallel(
     }
   }
 
+  try options.onProgress?(.initialStatesStarted)
+  for count in initSink.progressCounts {
+    try options.onProgress?(.initialStatesProgress(InitialStatesProgress(count: count)))
+  }
+  try options.onProgress?(.initialStatesComputed(initialStates: initialStates))
   return CheckResult(
     status: .success,
     violation: nil,
