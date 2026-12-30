@@ -631,4 +631,172 @@ final class SwiftSoundnessTests: XCTestCase {
       XCTAssertEqual(result.status, expected, name)
     }
   }
+
+  func testClassAliasingAndReferenceIdentity() throws {
+    let cases: [(String, String)] = [
+      (
+        "ClsPrint",
+        """
+        final class Box { var v: Int = 0 }
+        var a = Box()
+        var b = Box()
+        func step() { b = a; b.v = 5 }
+        /// @always
+        func ok() -> Bool { return a.v != 5 }
+        """
+      ),
+      (
+        "ClsOne",
+        """
+        final class Box { var v: Int = 0 }
+        var a = Box()
+        var b = Box()
+        func link() { b = a }
+        func write() { b.v = 5 }
+        /// @always
+        func ok() -> Bool { return a.v != 5 }
+        """
+      ),
+      (
+        "ClsLocal",
+        """
+        final class Box { var v: Int = 0 }
+        var a = Box()
+        func step() { let c = a; c.v = 5 }
+        /// @always
+        func ok() -> Bool { return a.v != 5 }
+        """
+      ),
+      (
+        "ClsIf",
+        """
+        final class Box { var v: Int = 0 }
+        var a = Box()
+        var b = Box()
+        func step(k: Int) { let t = k > 0 ? a : b; t.v = 5 }
+        /// @always
+        func ok() -> Bool { return a.v != 5 }
+        """
+      ),
+      (
+        "ClsMethod",
+        """
+        final class Box {
+          var v: Int = 0
+          func inc() { v += 1 }
+        }
+        var a = Box()
+        var b = Box()
+        func step() { if b.v < 2 { b = a; b.inc() } }
+        /// @always
+        func ok() -> Bool { return a.v == 0 }
+        """
+      ),
+      (
+        "IdentEq",
+        """
+        final class Box { var v: Int = 0 }
+        var a = Box()
+        var b = Box()
+        func step() { a.v = 0 }
+        /// @always
+        func ok() -> Bool { return a === b }
+        """
+      ),
+      (
+        "LocalMethodAlias",
+        """
+        final class Box {
+          var v: Int = 0
+          func inc() { v += 1 }
+        }
+        var a = Box()
+        func step() { if a.v == 0 { let c = a; c.inc() } }
+        /// @always
+        func ok() -> Bool { return a.v == 0 }
+        """
+      ),
+      (
+        "MethodParamShadowsGlobal",
+        """
+        final class Box {
+          var v: Int = 0
+          func add(_ b: Int) { v += b }
+        }
+        var a = Box()
+        var b = Box()
+        func step() { if a.v == 0 { b = a; b.add(2) } }
+        /// @always
+        func ok() -> Bool { return a.v != 2 }
+        """
+      ),
+      (
+        "ValueReturningClassMethodOnAlias",
+        """
+        final class Box {
+          var v: Int = 0
+          func incAndGet() -> Int { v += 1; return v }
+        }
+        var a = Box()
+        var b = Box()
+        var r: Int = 0
+        func step() { if r == 0 { b = a; r = b.incAndGet() } }
+        /// @always
+        func ok() -> Bool { return a.v != 1 }
+        """
+      ),
+      (
+        "HelperTakesClassParameter",
+        """
+        final class Box { var v: Int = 0 }
+        var a = Box()
+        private func bump(_ x: Box) { x.v = 5 }
+        func step() { bump(a) }
+        /// @always
+        func ok() -> Bool { return a.v != 5 }
+        """
+      ),
+      (
+        "MethodEscapesSelf",
+        """
+        final class Box {
+          var v: Int = 0
+          func alias() { b = self }
+        }
+        var a = Box()
+        var b = Box()
+        func step() { a.alias(); b.v = 5 }
+        /// @always
+        func ok() -> Bool { return a.v != 5 }
+        """
+      ),
+      (
+        "OptionalClassIdentityNil",
+        """
+        final class Box { var v: Int = 0 }
+        var a: Box? = nil
+        var b = Box()
+        func step() { a = b }
+        /// @always
+        func ok() -> Bool { return a === nil }
+        """
+      ),
+    ]
+    for (name, source) in cases {
+      let result = try checkSwift(source, name: name)
+      XCTAssertEqual(result.status, .invariantViolation, name)
+    }
+
+    let clsIdent = """
+      final class Box { var v: Int = 0 }
+      var a = Box()
+      var b = Box()
+      /// @always
+      func ok() -> Bool { return a !== b }
+      func step() { b = a }
+      """
+    let identResult = try checkSwift(clsIdent, name: "ClsIdent")
+    XCTAssertEqual(identResult.status, .invariantViolation)
+    XCTAssertGreaterThan(identResult.violation?.trace.count ?? 0, 1)
+  }
 }

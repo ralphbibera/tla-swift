@@ -513,6 +513,138 @@ enum SwiftReferenceModel {
     return false
   }
 
+  private static func containsClassAliasingOrIdentity(
+    _ expression: SwiftSourceExpr, classVars: Set<String>,
+    classes: [String: SwiftSourceClass], structs: [String: SwiftSourceStruct]
+  ) -> Bool {
+    func check(_ expr: SwiftSourceExpr) -> Bool {
+      containsClassAliasingOrIdentity(expr, classVars: classVars, classes: classes, structs: structs)
+    }
+    switch expression {
+    case .integer, .boolean, .string, .enumCase, .nilLiteral, .modelValue:
+      return false
+    case .variable(let name):
+      return classVars.contains(name)
+    case .member(let base, _):
+      if case .variable(let name) = base, classVars.contains(name) {
+        return false
+      }
+      return check(base)
+    case .methodCall(let base, _, let arguments):
+      if case .variable(let name) = base, classVars.contains(name) {
+        return arguments.contains { check($0.value) }
+      }
+      return check(base) || arguments.contains { check($0.value) }
+    case .binary(let operation, let lhs, let rhs):
+      if operation == "===" || operation == "!==" { return true }
+      return check(lhs) || check(rhs)
+    case .not(let value), .negate(let value), .forceUnwrap(let value),
+      .awaitExpression(let value), .dictionaryValues(let value), .enumTag(let value),
+      .enumPayload(let value, _, _), .setConversion(let value, _), .dictionaryKeys(let value),
+      .stringLength(let value), .stringValue(let value), .collectionCount(let value, _),
+      .collectionIsEmpty(let value, _), .arrayHead(let value), .arrayTail(let value),
+      .arrayLast(let value), .arrayDropLast(let value):
+      return check(value)
+    case .setUnion(let lhs, let rhs), .setIntersection(let lhs, let rhs),
+      .setSubtracting(let lhs, let rhs), .setSubset(let lhs, let rhs),
+      .arrayAppend(let lhs, let rhs), .arrayConcat(let lhs, let rhs),
+      .arrayRemoveAt(let lhs, let rhs), .dictionaryRemove(let lhs, let rhs),
+      .setInsert(let lhs, let rhs), .setRemove(let lhs, let rhs),
+      .arrayContains(let lhs, let rhs), .setContains(let lhs, let rhs),
+      .subscriptAccess(let lhs, let rhs), .dictionaryRead(let lhs, let rhs),
+      .stringHasPrefix(let lhs, let rhs), .stringHasSuffix(let lhs, let rhs),
+      .stringConcat(let lhs, let rhs), .arrayPrefix(let lhs, let rhs),
+      .arraySuffix(let lhs, let rhs), .arrayDropFirst(let lhs, let rhs),
+      .arrayDropLastCount(let lhs, let rhs), .intRange(let lhs, let rhs, _, _),
+      .update(let lhs, _, let rhs):
+      return check(lhs) || check(rhs)
+    case .choose(let a, let b, let c), .mapUpdate(let a, let b, _, let c),
+      .mapAdd(let a, let b, let c), .arrayUpdate(let a, let b, let c),
+      .dictionaryUpdate(let a, let b, let c), .arrayInsertAt(let a, let b, let c),
+      .arraySlice(let a, let b, let c, _):
+      return check(a) || check(b) || check(c)
+    case .call(_, let arguments), .enumCaseValue(_, _, let arguments):
+      return arguments.contains { check($0.value) }
+    case .tuple(let elements), .collectionLiteral(let elements), .arrayLiteral(let elements),
+      .setLiteral(let elements):
+      return elements.contains(where: check)
+    case .record(let fields):
+      return fields.contains { check($0.value) }
+    case .dictionaryLiteral(let entries), .dictionaryValueLiteral(let entries):
+      return entries.contains { check($0.key) || check($0.value) }
+    case .closure(_, let body):
+      return check(body)
+    case .collectionClosure(_, let base, let initial, _, _, let body):
+      return check(base) || (initial.map(check) ?? false) || check(body)
+    }
+  }
+
+  private static func containsClassAliasingOrIdentity(
+    _ statements: [SwiftSourceStatement], classVars: Set<String>,
+    classes: [String: SwiftSourceClass], structs: [String: SwiftSourceStruct]
+  ) -> Bool {
+    func checkExpr(_ expr: SwiftSourceExpr) -> Bool {
+      containsClassAliasingOrIdentity(expr, classVars: classVars, classes: classes, structs: structs)
+    }
+    func checkStmts(_ body: [SwiftSourceStatement]) -> Bool {
+      containsClassAliasingOrIdentity(body, classVars: classVars, classes: classes, structs: structs)
+    }
+    for statement in statements {
+      switch statement {
+      case .assign(let name, _, let value, _, _):
+        if classVars.contains(name) || checkExpr(value) { return true }
+      case .bind(_, let declaredType, let value, _, _),
+        .asyncLet(_, let declaredType, let value, _, _):
+        if let declaredType,
+          containsClassReference(declaredType, classes: classes, structs: structs)
+        {
+          return true
+        }
+        if checkExpr(value) { return true }
+      case .assignPath(_, _, _, let value, _, _):
+        if checkExpr(value) { return true }
+      case .assignSubscript(_, let index, _, let value, _, _),
+        .fieldSubscriptStatement(_, _, let index, _, let value, _, _):
+        if checkExpr(index) || checkExpr(value) { return true }
+      case .methodStatement(_, _, let arguments, _, _),
+        .fieldMethodStatement(_, _, _, let arguments, _, _),
+        .call(_, let arguments, _, _):
+        if arguments.contains(where: { checkExpr($0.value) }) { return true }
+      case .branch(let condition, let then, let otherwise, _, _):
+        if checkExpr(condition) || checkStmts(then) || checkStmts(otherwise) { return true }
+      case .optionalBranch(_, let value, let then, let otherwise, _, _),
+        .caseBranch(_, let value, let then, let otherwise, _, _):
+        if checkExpr(value) || checkStmts(then) || checkStmts(otherwise) { return true }
+      case .switchStatement(let value, let cases, _, _):
+        if checkExpr(value) || cases.contains(where: { checkStmts($0.body) }) { return true }
+      case .block(let body), .forEachCollection(_, _, let body, _, _):
+        if checkStmts(body) { return true }
+      case .forLoop(_, let lower, let upper, _, let body, _, _):
+        if checkExpr(lower) || checkExpr(upper) || checkStmts(body) { return true }
+      case .forEachLoop(_, let collection, let body, _, _),
+        .tupleForEachLoop(_, let collection, let body, _, _):
+        if checkExpr(collection) || checkStmts(body) { return true }
+      case .whileLoop(let condition, let body, _, _),
+        .repeatWhile(let condition, let body, _, _):
+        if checkExpr(condition) || checkStmts(body) { return true }
+      case .tryCatch(let tryBody, let catchBody, _, _):
+        if checkStmts(tryBody) || checkStmts(catchBody) { return true }
+      case .guardCondition(let condition, _, _),
+        .guardOptionalBind(_, let condition, _, _):
+        if checkExpr(condition) { return true }
+      case .guardCase(_, let value, _, _),
+        .throwStatement(let value, _, _),
+        .returnExpression(let value, _, _):
+        if checkExpr(value) { return true }
+      case .labeledStatement(_, let inner, _, _):
+        if checkStmts([inner]) { return true }
+      case .returnVoid, .breakStatement, .continueStatement:
+        break
+      }
+    }
+    return false
+  }
+
   static func plan(
     for program: SwiftSourceProgram, classes: [String: SwiftSourceClass],
     structs: [String: SwiftSourceStruct]
@@ -550,6 +682,20 @@ enum SwiftReferenceModel {
         needsHeap = true
       }
     }
+    for declaration in structs.values where !declaration.isClass {
+      if declaration.fields.contains(where: {
+        containsClassReference($0.type, classes: classes, structs: structs)
+      }) {
+        needsHeap = true
+      }
+    }
+    var stateClassNames = Set(classOfVariable.values)
+    for variable in program.variables {
+      if let declared = variable.declaredType {
+        collectClassReferences(
+          declared, classes: classes, structs: structs, into: &stateClassNames)
+      }
+    }
     for variable in program.variables {
       if isExportedClassVariable(variable, classes: classes) { continue }
       if let declared = variable.declaredType,
@@ -565,8 +711,15 @@ enum SwiftReferenceModel {
       {
         needsHeap = true
       }
+      if classOfVariable[variable.name] == nil, let initial = variable.initial,
+        containsClassConstruction(initial, classes: stateClassNames)
+      {
+        needsHeap = true
+      }
     }
 
+    let classVars = Set(classOfVariable.keys)
+    let methodClassVars = classVars.union(["self"])
     for function in program.functions {
       if function.parameters.contains(where: {
         containsClassReference($0.type, classes: classes, structs: structs)
@@ -575,18 +728,32 @@ enum SwiftReferenceModel {
       } ?? false) {
         needsHeap = true
       }
-    }
-    var stateClassNames = Set(classOfVariable.values)
-    for variable in program.variables {
-      if let declared = variable.declaredType {
-        collectClassReferences(
-          declared, classes: classes, structs: structs, into: &stateClassNames)
+      if containsClassConstruction(function.body, classes: stateClassNames)
+        || containsClassAliasingOrIdentity(
+          function.body, classVars: classVars, classes: classes, structs: structs)
+      {
+        needsHeap = true
       }
     }
-    if program.functions.contains(where: {
-      containsClassConstruction($0.body, classes: stateClassNames)
-    }) {
-      needsHeap = true
+    for className in stateClassNames {
+      guard let declaration = classes[className] else { continue }
+      if declaration.methods.contains(where: {
+        containsClassConstruction($0.body, classes: stateClassNames)
+          || containsClassAliasingOrIdentity(
+            $0.body, classVars: methodClassVars, classes: classes, structs: structs)
+      }) {
+        needsHeap = true
+      }
+      if declaration.fields.contains(where: {
+        containsClassConstruction($0.didSet, classes: stateClassNames)
+          || containsClassConstruction($0.willSet, classes: stateClassNames)
+          || containsClassAliasingOrIdentity(
+            $0.didSet, classVars: methodClassVars, classes: classes, structs: structs)
+          || containsClassAliasingOrIdentity(
+            $0.willSet, classVars: methodClassVars, classes: classes, structs: structs)
+      }) {
+        needsHeap = true
+      }
     }
     guard needsHeap else { return nil }
 
@@ -599,6 +766,11 @@ enum SwiftReferenceModel {
       if let declared = variable.declaredType {
         collectClassReferences(
           declared, classes: classes, structs: structs, into: &heapClasses)
+      }
+    }
+    for declaration in structs.values where !declaration.isClass {
+      for field in declaration.fields {
+        collectClassReferences(field.type, classes: classes, structs: structs, into: &heapClasses)
       }
     }
     var changed = true
