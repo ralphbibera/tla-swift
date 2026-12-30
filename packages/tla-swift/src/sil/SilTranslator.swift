@@ -8,7 +8,12 @@ private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
 /// The name that the description of a library function goes by. A program for older systems calls
 /// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
+/// Outside Apple's systems most of Foundation is in a module named FoundationEssentials.
 func canonicalSymbol(_ symbol: String) -> String {
+  let essentials = "@$s20FoundationEssentials"
+  if symbol.hasPrefix(essentials) {
+    return canonicalSymbol("@$s10Foundation" + symbol.dropFirst(essentials.count))
+  }
   let name = symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
   let contiguous = "@$ss15ContiguousArrayV"
   switch name {
@@ -1703,7 +1708,7 @@ final class SilTranslator {
       }
       guard let target = owner.module.functions[symbol], let entry = target.blocks.first else {
         let name = owner.module.externalNames[symbol] ?? symbol
-        if ["@$s10Foundation4DateVACycfC", "@$s10Foundation4UUIDVACycfC"].contains(symbol) {
+        if ["@$s10Foundation4DateVACycfC", "@$s10Foundation4UUIDVACycfC"].contains(base) {
           throw fail("\(name) gives a different value each time; take it as a parameter instead")
         }
         throw fail("the library function \(name) is not described in TLA+ yet")

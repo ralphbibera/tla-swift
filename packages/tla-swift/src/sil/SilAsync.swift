@@ -41,21 +41,25 @@ extension SilFunction {
     guard isAsync else { return blocks }
     var parts: [SilBlock] = []
     var waits: Set<Int> = []
+    var finishes: Set<Int> = []
     var taskValues: Set<Int> = []
     for block in blocks {
       var part = SilBlock(label: block.label, parameters: block.parameters)
       for instruction in block.instructions {
         if instruction.name == "function_ref", let id = instruction.results.first {
           if instruction.text.hasPrefix("@swift_asyncLet_get ") { waits.insert(id) }
+          if instruction.text.hasPrefix("@swift_asyncLet_finish ") { finishes.insert(id) }
           if instruction.text.hasPrefix("@$sScTss5NeverORs_rlE5valuexvg ") { taskValues.insert(id) }
         }
         let callee = instruction.name == "apply" ? instruction.operands.first : nil
         let isTaskRead = callee.map(taskValues.contains) == true
         let isRead = isTaskRead || callee.map(waits.contains) == true
+        let isFinishCall = callee.map(finishes.contains) == true
         let isFinish =
-          instruction.name == "builtin" && instruction.text.hasPrefix("\"finishAsyncLet\"")
+          isFinishCall
+          || instruction.name == "builtin" && instruction.text.hasPrefix("\"finishAsyncLet\"")
         if isRead || isFinish {
-          let ids = instruction.operands.dropFirst(isRead ? 1 : 0)
+          let ids = instruction.operands.dropFirst(isRead || isFinishCall ? 1 : 0)
           guard startsChildren, ids.count == 2, let first = ids.first, let last = ids.last else {
             throw SilError(
               description: "\(name): waiting on a task from another function is not translated yet")

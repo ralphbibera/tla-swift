@@ -76,7 +76,7 @@ private func runBatch(_ programs: [GeneratedProgram], _ checker: URL) throws -> 
     try writeText(program.sourceLines.joined(separator: "\n") + "\n", to: file)
     let checked = readCheckerOutcome(try runCommand([checker.path, file.path], timeout: 35))
     let ran = readHarnessOutcome(try runCommand([binary.path, String(index)], timeout: 10))
-    return (program, compare(checked, ran), "checker \(checked), swift \(ran)")
+    return (program, compare(checked, ran), String("checker \(checked), swift \(ran)".prefix(900)))
   }
 }
 
@@ -112,7 +112,7 @@ private func readCheckerOutcome(_ run: CommandResult) -> Outcome {
 
 private func readHarnessOutcome(_ run: CommandResult) -> Outcome {
   guard let status = run.exitCode else { return .timedOut }
-  guard status == 0 else { return .trapped(String(run.errorOutput.suffix(300))) }
+  guard status == 0 else { return .trapped(run.errorOutput) }
   guard let line = lines(of: run.output).last,
     let counts = try? JSONDecoder().decode(HarnessCounts.self, from: Data(line.utf8))
   else { return .failed(status: status, run.output) }
