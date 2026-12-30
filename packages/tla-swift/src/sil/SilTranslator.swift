@@ -180,7 +180,8 @@ final class SilTranslator {
   private(set) var declarations: [String] = []
   private(set) var literals: Set<String> = []
   private var names: [String: String] = [:]
-  private var queue: [(symbol: String, version: Version)] = []
+  private var queue: [(symbol: String, version: Version, isConditional: Bool)] = []
+  private var isConditional = false
   private var touchesGlobals: Set<String> = []
   private var touchesHeap: Set<String> = []
   /// Functions with a precondition that is checked before they change anything.
@@ -380,13 +381,15 @@ final class SilTranslator {
 
   func operatorName(_ symbol: String) -> String { operatorName(symbol, Version()) }
 
-  private func operatorName(_ symbol: String, _ version: Version) -> String {
-    let key = symbol + version.key
+  private func operatorName(_ symbol: String, _ version: Version, indirect: Bool = false) -> String
+  {
+    let deferred = isConditional || indirect
+    let key = symbol + version.key + (deferred ? "|indirect" : "")
     if let name = names[key] { return name }
     let name =
       "\(prefix)F\(names.count + 1)_\(Self.identifier(module.functions[symbol]?.name ?? "f"))"
     names[key] = name
-    queue.append((symbol, version))
+    queue.append((symbol, version, deferred))
     return name
   }
 
@@ -472,7 +475,9 @@ final class SilTranslator {
 
   func translateReachable() throws {
     while !queue.isEmpty {
-      let (symbol, version) = queue.removeFirst()
+      let (symbol, version, deferred) = queue.removeFirst()
+      isConditional = deferred
+      defer { isConditional = false }
       guard let function = module.functions[symbol] else { continue }
       try FunctionTranslation(self, function, version).run()
     }
@@ -689,7 +694,7 @@ final class SilTranslator {
         output = isEntry && startsChildren ? "LET kids == SilChildren IN\n  " : ""
         do {
           try translate(block)
-        } catch let error as SilError where function.isForeign {
+        } catch let error as SilError where function.isForeign || owner.isConditional {
           let message = error.description.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
           output = "Assert(FALSE, \"tla-swift can't model \(message)\")"
@@ -699,8 +704,8 @@ final class SilTranslator {
         let list = parameters.isEmpty ? "" : "(\(parameters.joined(separator: ", ")))"
         owner.add(name, parameters.count, "\(name)\(list) ==\n  \(output)")
       }
-      if !resumptions.isEmpty {
-        var text = "SilTrap(\"an accessor that was not expected\")"
+      if !resumptions.isEmpty || function.type.contains("@yields ") {
+        var text = "Assert(FALSE, \"tla-swift can't resume this accessor\")"
         for item in resumptions {
           text = "IF silAt = \"\(item.label)\" THEN \(item.text) ELSE \(text)"
         }
@@ -1116,6 +1121,9 @@ final class SilTranslator {
         guard case .value(let object) = try symbol(ids[0]) else {
           symbols[id] = .address(try place(ids[0]).adding(.element(0)))
           return
+        }
+        guard returned.contains("h") else {
+          throw fail("an unmanaged tail address is not translated yet")
         }
         output += "LET v\(id) == [o |-> \(current["h"] ?? "h")[\(object)].tail, i |-> 0] IN\n  "
         symbols[id] = .address(Place(root: "h", steps: [.pointer("v\(id)")]))
@@ -1633,7 +1641,8 @@ final class SilTranslator {
       let types = typeArguments(text)
       // The mangled names of Set, Dictionary, and anything that needs Equatable.
       if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ"),
-        let type = owner.typeWithOwnEquality(in: types)
+        let type = owner.typeWithOwnEquality(
+          in: base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types)
       {
         throw fail(
           "\(type) defines its own ==, and collections that compare it are not translated yet")
@@ -1857,7 +1866,7 @@ final class SilTranslator {
         let hasHeap = owner.usesHeap(target.symbol)
         if hasGlobals { values.append(globals) }
         if hasHeap { values.append(heap) }
-        let name = owner.operatorName(target.symbol)
+        let name = owner.operatorName(target.symbol, Version(), indirect: true)
         let args = values.isEmpty ? "" : "(\(values.joined(separator: ", ")))"
         var fields = ["k |-> choice.k", "r |-> choice.r"]
         for index in changed {

@@ -425,6 +425,17 @@ func parseSil(_ source: String) throws -> SilModule {
     if level < scope.count { scope.removeLast(scope.count - level) }
     if level > scope.count || line == "}" { continue }
     let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
+    let words = line.split(separator: " ")
+    if words.contains("public") || words.contains("open") || extensionAccess == "public " {
+      if !words.contains(where: { $0.hasSuffix("(set)") }) {
+        if let property = line.range(of: "var ") {
+          let name = line[property.upperBound...].prefix { $0 != ":" && $0 != " " }
+          module.publicNames.insert("\(owner).\(name).setter")
+        } else if line.contains("subscript(") {
+          module.publicNames.insert("\(owner).subscript.setter")
+        }
+      }
+    }
     if line.contains("@_hasStorage"), !line.contains(" static ") {
       let marker = line.contains(" let ") ? " let " : " var "
       if let range = line.range(of: marker),

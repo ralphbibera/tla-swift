@@ -282,6 +282,8 @@ private final class SilValues {
   let imported: Set<String>
   private(set) var definitions: [String] = []
   private(set) var pools: [String: String] = [:]
+  private(set) var omittedCases: Set<String> = []
+  private(set) var existentialSamples: Set<String> = []
   private(set) var samplesAny = false
   private(set) var nilParents: Set<String> = []
   private(set) var standIns: Set<String> = []
@@ -402,6 +404,23 @@ private final class SilValues {
     case "Int", "Int8", "Int16", "Int32", "Int64": return basic("-3..3", few: "{-1, 2}", size: 7)
     case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return basic("0..3", few: "{0, 2}", size: 4)
     case "Character": return basic(#"{"a", "_"}"#, few: #"{"a", "_"}"#, size: 2)
+    case _ where type.hasPrefix("any "):
+      let prefix = String(type.dropFirst(4)) + "."
+      let types = Set(
+        module.dispatch.methods.filter { $0.key.hasPrefix(prefix) }.values.joined().map(\.tag))
+      var choices: [String] = []
+      for name in types.sorted() {
+        guard module.nominals[name]?.kind == .structure,
+          let start = functions["\(name).init()"], !start.isPrivate, !isGeneric(start),
+          module.publicNames.contains(start.name)
+        else { continue }
+        let sample = try makeByCalling(start, isBeforeCalls)
+        choices.append("{[t |-> \"\(name)\", v |-> silValue] : silValue \\in \(sample.all)}")
+        existentialSamples.insert("\(name) as \(type)")
+      }
+      guard !choices.isEmpty else { throw unknown(type) }
+      let set = "(" + choices.joined(separator: " \\cup ") + ")"
+      return basic(set, few: "SilFew(\(set))", size: choices.count)
     case "Any":
       samplesAny = true
       let numbers = #"{[t |-> "Int", v |-> n] : n \in {-1, 2}}"#
@@ -523,7 +542,13 @@ private final class SilValues {
       guard payload.filter({ $0 == "(" }).count == payload.filter({ $0 == ")" }).count else {
         throw SilError(description: "the payload of \(nominal.name).\(name) is not translated yet")
       }
-      let parts = try tupleTypes(payload).map { try domain($0, isBeforeCalls: isBeforeCalls) }
+      let parts: [SilDomain]
+      do {
+        parts = try tupleTypes(payload).map { try domain($0, isBeforeCalls: isBeforeCalls) }
+      } catch let error as SilError where !isBeforeCalls {
+        omittedCases.insert("\(nominal.name).\(name) because \(error.description)")
+        continue
+      }
       made.append(
         combine(parts) { values in
           // SIL keeps a single payload with a label as a tuple.
@@ -923,14 +948,28 @@ func makeSilModel(
       }
     }
   }
-  let settable = module.order.compactMap { module.functions[$0] }.compactMap {
-    function -> String? in
-    guard !isActor, let stateName, !function.isPrivate, function.name.hasPrefix(stateName + "."),
-      function.name.hasSuffix(".setter")
-    else { return nil }
-    let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
-    let isProtected = module.nominals[stateName]?.protectedFields.contains(field) == true
-    return field.contains(".") || isProtected ? nil : field
+  var settable: [String] = []
+  if !isActor, let stateName {
+    for function in module.order.compactMap({ module.functions[$0] })
+    where !function.isPrivate && !function.isForeign && !function.isLibrary
+      && function.name.hasPrefix(stateName + ".") && function.name.hasSuffix(".setter")
+    {
+      let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
+      let isPublic = module.publicNames.contains(function.name)
+      guard !field.contains("."),
+        module.nominals[stateName]?.protectedFields.contains(field) != true,
+        !isPublicOnly || isPublic
+      else { continue }
+      let types = parameters(function)
+      if !isObject, driver == nil, isPublic, !isGeneric(function),
+        let last = types.last, last.isInout, last.type == stateType
+      {
+        candidateActions.append(
+          SilAction(function: function, parameters: types.dropLast().map(\.type)))
+      } else {
+        settable.append(field)
+      }
+    }
   }
   if candidateActions.isEmpty, leftOut.isEmpty {
     if stateType == nil { throw SilError(description: "found no function that changes the state") }
@@ -1247,7 +1286,9 @@ func makeSilModel(
   for (action, sets) in zip(actions, domains) {
     let names = sets.indices.map { "p\($0 + 1)" }
     let function = action.function
-    var name = shortName(function)
+    var name =
+      function.name.hasSuffix(".setter")
+      ? "set_" + SilTranslator.identifier(String(function.name.dropLast(7))) : shortName(function)
     var copy = 1
     while !usedNames.insert(name).inserted {
       copy += 1
@@ -1324,11 +1365,18 @@ func makeSilModel(
       continue
     }
     if comparesStates(rule) {
-      guard property == .always, !translator.usesHeap(rule.symbol) else {
+      guard property == .always else {
         throw SilError(
           description: "\(rule.name) compares states in a way that is not translated yet")
       }
-      body.append("\(name) == [][\(try call(rule, ["state", "state'"])).r]_state")
+      if translator.usesHeap(rule.symbol) {
+        let check = try call(rule, ["state", "state'"], heap: "H'")
+        body.append(
+          "\(name) == [][IF Len(H') >= Len(H) /\\ SubSeq(H', 1, Len(H)) = H THEN \(check).r ELSE Assert(FALSE, \"tla-swift can't compare states after an existing object changes\")]_<<state, H>>"
+        )
+      } else {
+        body.append("\(name) == [][\(try call(rule, ["state", "state'"])).r]_state")
+      }
       config += "PROPERTY \(name)\n"
       continue
     }
@@ -1419,6 +1467,14 @@ func makeSilModel(
     notes.append("not called when a precondition forbids it: \(guarded.joined(separator: ", "))")
   }
   if enumStart != nil { notes.append("starts from a value of every case") }
+  for item in values.omittedCases.sorted() {
+    notes.append("NOT COVERED by this result: \(item)")
+  }
+  if !values.existentialSamples.isEmpty {
+    notes.append(
+      "protocol arguments sampled with: \(values.existentialSamples.sorted().joined(separator: ", "))"
+    )
+  }
   if values.samplesAny { notes.append("Any arguments are sampled with Int and String values") }
   for type in values.nilParents.sorted() {
     notes.append("NOT COVERED by this result: non-nil recursive arguments when building \(type)")

@@ -1,0 +1,3 @@
+var gauge = Gauge()
+gauge[2] = 2
+print(ok(gauge))
