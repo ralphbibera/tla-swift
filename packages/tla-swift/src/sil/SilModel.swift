@@ -361,7 +361,7 @@ private final class SilValues {
     case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", few: "{\"uuid 1\", \"uuid 2\"}", size: 2)
     case _ where wholeNumberTypes.contains(type):
       wholeNumbers.insert(type)
-      return basic("-1..2", few: "{-1, 2}", size: 4)
+      return basic("{-1024, 0, 512, 1024}", few: "{0, 1024}", size: 4)
     default: break
     }
     if type.hasPrefix("("), findOutsideBrackets(" -> ", in: type) == nil {
@@ -960,7 +960,7 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
   let strings = translator.literals.union(["\"\"", "\"a\""]).filter { $0.count <= 40 }.sorted()
   let text =
     "---- MODULE Program ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
-    + silNone + "\nSilStrings == {\(strings.joined(separator: ", "))}\n" + silRuntimeModule + "\n" + silValueModule
+    + silNone + "\nSilStrings == {\(strings.joined(separator: ", "))}\n" + silRuntimeModule + "\n" + silFloatModule + "\n" + silValueModule
     + "\n\n" + translator.declarations.joined(separator: "\n") + "\n\n"
     + translator.definitions.joined(separator: "\n\n") + "\n\n"
     + first + values.definitions.joined(separator: "\n\n") + "\n\n" + body.joined(separator: "\n\n")
@@ -987,7 +987,7 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
       "two stand-in values for each type of another module: \(values.standIns.sorted().joined(separator: ", "))")
   }
   if !values.wholeNumbers.isEmpty {
-    notes.append("only whole numbers tried for: \(values.wholeNumbers.sorted().joined(separator: ", "))")
+    notes.append("shown times 1024, and tried with -1, 0, 0.5 and 1 only: \(values.wholeNumbers.sorted().joined(separator: ", "))")
   }
   for start in uncoveredStarts { notes.append("NOT COVERED by this result: \(start)") }
   for action in leftOut { notes.append("NOT COVERED by this result: \(action)") }

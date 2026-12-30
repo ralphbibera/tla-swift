@@ -26,7 +26,7 @@ private func arrayElementType(_ type: String) -> String? {
 }
 
 private func isSignedIntegerType(_ type: String) -> Bool {
-  ["Int", "Int8", "Int16", "Int32", "Int64"].contains(type)
+  ["Int", "Int8", "Int16", "Int32", "Int64", "Double", "Float", "CGFloat"].contains(type)
 }
 
 private func isUnsignedIntegerType(_ type: String) -> Bool {
@@ -92,6 +92,8 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSlsE5first7ElementQzSgvg" where isArrayType(type):
     return SilEffect(
       result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])")
+  case "@$ss3absyxxSLRzs13SignedNumericRzlF" where isSignedIntegerType(type):
+    return SilEffect(result: "(IF $0 < 0 THEN -$0 ELSE $0)")
   case "@$sSa6appendyyxnF": return SilEffect(writes: [1: "Append($1, $0)"])
   case "@$sSa6remove2atxSi_tF":
     return SilEffect(

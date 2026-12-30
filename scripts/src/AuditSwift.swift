@@ -365,5 +365,8 @@ private func runCheckerCase(
     allLines.first { $0.contains("Error") || $0.contains("No error") }
     ?? allLines.first { !isBlank($0) }
     ?? ""
+  if code != 0, let limit = allLines.first(where: { $0.contains("tla-swift can't model") }) {
+    return .exited(255, detail: String(limit.prefix(110)))
+  }
   return .exited(code, detail: String(firstMatch.prefix(110)))
 }

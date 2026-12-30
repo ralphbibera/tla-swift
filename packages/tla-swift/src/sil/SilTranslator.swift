@@ -15,6 +15,8 @@ final class SilTranslator {
     case value(String)
     case constant(String)
     case wide(isNegative: Bool)
+    /// The bits of a Double or Float, of which only the sign and exponent are known.
+    case floatBits(String, bias: Int)
     case address(Place)
     case function(String)
     indirect case closure(String, [Symbol])
@@ -170,7 +172,7 @@ final class SilTranslator {
   static func isScalar(_ type: String) -> Bool {
     [
       "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64",
-      "Bool",
+      "Bool", "Double", "Float", "CGFloat",
     ].contains(type)
   }
 
@@ -429,6 +431,7 @@ final class SilTranslator {
       case .address(let place): return read(place)
       case .function, .closure: throw fail("uses a function as a value, which is not translated yet")
       case .nothing: return "0"
+      case .floatBits: throw fail("the bits of a Double are used, which is not translated yet")
       case .newArray: throw fail("uses a new array before it is filled")
       case .unsupported(let message): throw fail(message)
       }
@@ -529,6 +532,12 @@ final class SilTranslator {
         } else {
           symbols[id] = .wide(isNegative: number.hasPrefix("-"))
         }
+      case "float_literal":
+        switch silFloatLiteral(text) {
+        case .exact(let value): symbols[id] = .constant(value < 0 ? "(\(value))" : "\(value)")
+        case .huge(let isNegative): symbols[id] = .wide(isNegative: isNegative)
+        case .inexact: symbols[id] = .unsupported("the number \(text) has no exact form in TLC's integers")
+        }
       case "string_literal":
         guard text.hasPrefix("utf8 ") else { throw fail("string literal \(text)") }
         let literal = String(text.dropFirst(5))
@@ -557,11 +566,11 @@ final class SilTranslator {
             Place(root: "h", steps: [.index(try value(ids[0])), .field(field)]))
         } else {
           let base = try place(ids[0])
-          symbols[id] = .address(field == "_value" ? base : base.adding(.field(field)))
+          symbols[id] = .address(["_value", "native"].contains(field) ? base : base.adding(.field(field)))
         }
       case "struct_extract":
         let field = lastField(text)
-        if ["_value", "_buffer", "_storage", "rawValue", "_guts"].contains(field), !text.contains(".RawValue") {
+        if ["_value", "_buffer", "_storage", "rawValue", "_guts", "native"].contains(field), !text.contains(".RawValue") {
           symbols[id] = try symbol(ids[0])
         } else {
           bind(instruction, "\(try value(ids[0])).\(field)")
@@ -773,7 +782,7 @@ final class SilTranslator {
         symbols[spare] = value
         arguments.append(spare)
       }
-      if let template = silLibrary[symbol] {
+      if let template = silLibrary[symbol] ?? silFloatLibrary[symbol] {
         let hasResultAddress = text.contains("-> @out ")
         let inputs = hasResultAddress ? Array(arguments.dropFirst()) : arguments
         var expression = template
@@ -847,7 +856,7 @@ final class SilTranslator {
         let kinds = try closure.1.enumerated().map { position, item -> Bool in
           switch item {
           case .address: given.append(("c\(id)k\(position)", item)); return true
-          case .value, .constant: given.append(("v\(id)k\(position)", item)); return false
+          case .value, .constant, .nothing: given.append(("v\(id)k\(position)", item)); return false
           default: throw fail("a closure inside a closure passed to \(target.name) is not translated yet")
           }
         }
@@ -857,6 +866,7 @@ final class SilTranslator {
         switch item.symbol {
         case .address(let place): values.append(read(place))
         case .value(let text), .constant(let text): values.append(text)
+        case .nothing: values.append("0")
         default: break
         }
       }
@@ -959,8 +969,13 @@ final class SilTranslator {
           memory.append((field, name, place))
         } else {
           guard case .value(let text) = item else {
-            guard case .constant(let text) = item else { throw fail("a captured value") }
-            first.append(text)
+            if case .nothing = item {
+              first.append("0")
+            } else if case .constant(let text) = item {
+              first.append(text)
+            } else {
+              throw fail("a closure that captures another closure is not translated yet")
+            }
             later.append(name)
             continue
           }
@@ -1076,6 +1091,38 @@ final class SilTranslator {
         return
       }
       if name == "willThrow" { return }
+      if name == "bitcast_FPIEEE64_Int64" || name == "bitcast_FPIEEE32_Int32" {
+        symbols[instruction.results[0]] = .floatBits(
+          try value(ids[0]), bias: name.contains("64") ? 1023 : 127)
+        return
+      }
+      if name == "lshr_Int64" || name == "lshr_Int32", case .floatBits(let bits, let bias) = try symbol(ids[0]),
+        try value(ids[1]) == (bias == 1023 ? "52" : "23")
+      {
+        bind(instruction, "SilFloatHigh(\(bits), \(bias))")
+        return
+      }
+      if name.contains("FPIEEE") {
+        if name.hasPrefix("fcmp_"), let kind = name.components(separatedBy: "_").dropFirst().first {
+          for (index, item) in try ids.prefix(2).map(symbol).enumerated() {
+            guard case .wide(let isNegative) = item else { continue }
+            let isLess: Bool
+            switch kind.dropFirst() {
+            case "lt", "le": isLess = true
+            case "gt", "ge": isLess = false
+            default: throw fail("comparing with a very large Double is not translated yet")
+            }
+            let isBelow = (index == 0) == isNegative
+            symbols[instruction.results[0]] = .constant(isBelow == isLess ? "TRUE" : "FALSE")
+            return
+          }
+        }
+        guard let expression = silFloatBuiltin(name, try ids.map(value)) else {
+          throw fail("the SIL builtin \(name) is not translated yet")
+        }
+        bind(instruction, expression)
+        return
+      }
       if name == "getEnumTag" {
         bind(instruction, "\(read(try place(ids[0]))).t")
         return

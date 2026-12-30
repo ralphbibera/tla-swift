@@ -177,6 +177,10 @@ private func parseInstruction(_ line: String) -> SilInstruction {
 
 func parseSil(_ source: String) throws -> SilModule {
   var module = SilModule()
+  module.nominals["FloatingPointRoundingRule"] = SilNominal(
+    kind: .enumeration, name: "FloatingPointRoundingRule",
+    cases: ["toNearestOrAwayFromZero", "toNearestOrEven", "up", "down", "towardZero", "awayFromZero"]
+      .map { ($0, nil) })
   for name in ["Range<Int>", "ClosedRange<Int>"] {
     module.nominals[name] = SilNominal(
       kind: .structure, name: name, fields: [("lowerBound", "Int"), ("upperBound", "Int")])
