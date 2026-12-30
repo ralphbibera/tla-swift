@@ -33,6 +33,16 @@ jobs:
           fi
           swift run scripts check-commits "$BASE_SHA..$HEAD_SHA"
 
+  format:
+    name: Check formatting
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.4
+    steps:
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: swift run scripts format --check
+
   linux:
     name: Linux Swift ${{ matrix.swift }}
     runs-on: ubuntu-latest

@@ -16,6 +16,7 @@ let usage = """
                            [--count N] [--start ID]
     compare-typed          compare the typed engine with the general engine
                            [--count N] [--seed N] [--start INDEX]
+    format                 format the Swift files, or only check them with --check
     summarize-conformance  summarize the logs of a sharded replay
   """
 
@@ -45,7 +46,8 @@ do {
     let isSame = try checkPackages(
       in: URL(fileURLWithPath: "packages/conformance/swift-packages"),
       checkouts: options.file("--checkouts") ?? URL(fileURLWithPath: ".build/swift-packages"),
-      checker: try splitCommandLine(options["--tla"] ?? debugChecker.path), filter: options["--filter"])
+      checker: try splitCommandLine(options["--tla"] ?? debugChecker.path),
+      filter: options["--filter"])
     exit(isSame ? 0 : 1)
   case "compare-async":
     let options = try ScriptOptions(arguments, allowed: ["--mode", "--count", "--start"])
@@ -69,6 +71,14 @@ do {
       seed: try options.integer("--seed") ?? 20_261_227,
       start: try options.integer("--start") ?? 0)
     exit(isEqual ? 0 : 1)
+  case "format":
+    guard arguments.isEmpty || arguments == ["--check"] else { throw ScriptError(usage) }
+    let isCheck = !arguments.isEmpty
+    let changed = try formatSources(isCheck: isCheck)
+    for file in changed { print("\(isCheck ? "not formatted" : "formatted"): \(file)") }
+    if isCheck, !changed.isEmpty {
+      throw ScriptError("Run: swift run scripts format")
+    }
   case "summarize-conformance": exit(try summarizeConformance(arguments) ? 0 : 1)
   default: throw ScriptError("Unknown command: \(command)\n\(usage)")
   }
