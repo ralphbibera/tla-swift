@@ -18,11 +18,11 @@ let package = Package(
     .executableTarget(
       name: "tla", dependencies: ["TLA"], path: "packages/tla-swift/src/cli",
       exclude: [
-        "Cli.swift", "ContractsCli.swift", "HeldOutput.swift", "JavaLaunch.swift", "Options.swift",
-        "Run.swift", "RuntimeInvariants.swift", "SameCli.swift", "Shared.swift",
+        "Cli.swift", "HeldOutput.swift", "JavaLaunch.swift", "Options.swift",
+        "Run.swift", "RuntimeInvariants.swift", "Shared.swift",
         "SharedGroups.swift", "Tlapm.swift", "TlapmConfig.swift", "Tlc.swift", "TlcArguments.swift",
         "TlcOutput.swift", "TlcOutputProgress.swift", "TlcRun.swift", "TlcUsage.swift",
-        "Translate.swift", "XmlExporter.swift",
+        "XmlExporter.swift",
       ],
       sources: ["main.swift"],
       swiftSettings: [.swiftLanguageMode(.v5)]),
