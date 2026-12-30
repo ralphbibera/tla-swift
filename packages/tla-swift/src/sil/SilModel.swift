@@ -728,7 +728,8 @@ func makeSilModel(_ parsed: SilModule, rules ruleNames: [String], calls: Int) th
       function.name.hasSuffix(".setter")
     else { return nil }
     let field = String(function.name.dropFirst(stateName.count + 1).dropLast(7))
-    return field.contains(".") ? nil : field
+    let isProtected = module.nominals[stateName]?.protectedFields.contains(field) == true
+    return field.contains(".") || isProtected ? nil : field
   }
   if candidateActions.isEmpty, leftOut.isEmpty {
     if stateType == nil { throw SilError(description: "found no function that changes the state") }

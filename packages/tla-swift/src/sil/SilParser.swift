@@ -71,6 +71,8 @@ struct SilNominal {
   let name: String
   var fields: [(name: String, type: String)] = []
   var cases: [(name: String, payload: String?)] = []
+  /// Fields that code outside the file can't set.
+  var protectedFields: Set<String> = []
 }
 
 struct SilGlobal {
@@ -279,7 +281,14 @@ func parseSil(_ source: String) throws -> SilModule {
       let marker = line.contains(" let ") ? " let " : " var "
       if let range = line.range(of: marker), let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex) {
         let type = String(line[colon.upperBound...]).components(separatedBy: " { ")[0]
-        module.nominals[owner]?.fields.append((String(line[range.upperBound..<colon.lowerBound]), type))
+        let name = String(line[range.upperBound..<colon.lowerBound])
+        module.nominals[owner]?.fields.append((name, type))
+        let modifiers = line[..<range.lowerBound].split(separator: " ")
+        if marker == " let "
+          || !Set(modifiers).isDisjoint(with: ["private", "fileprivate", "private(set)", "fileprivate(set)"])
+        {
+          module.nominals[owner]?.protectedFields.insert(name)
+        }
       }
     } else if line.hasPrefix("case ") || line.hasPrefix("indirect case ") {
       let text = String(line[(line.range(of: "case ")?.upperBound ?? line.startIndex)...])

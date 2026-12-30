@@ -96,4 +96,20 @@ final class SilTests: XCTestCase {
       XCTAssertTrue("\(error)".contains("uppercased"), "\(error)")
     }
   }
+
+  func testOnlyFieldsThatOutsideCodeCanSetAreReported() throws {
+    let source = """
+      struct Form {
+        private(set) var hidden = 0
+        var open = 0
+        mutating func step() { hidden = 1 }
+      }
+      /// @always
+      func ruleHolds(_ form: Form) -> Bool { return form.hidden < 2 }
+      """
+    let file = directory.appendingPathComponent("Source.swift")
+    try source.write(to: file, atomically: true, encoding: .utf8)
+    let notes = try compileSil([file.path], calls: 3).notes.joined(separator: "\n")
+    XCTAssertTrue(notes.contains("code outside that sets open directly"), notes)
+  }
 }
