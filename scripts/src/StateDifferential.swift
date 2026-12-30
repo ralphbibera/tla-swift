@@ -88,12 +88,12 @@ private func readCheckerOutcome(_ run: CommandResult) -> Outcome {
     return .countedAllowedCalls
   case 14 where run.allOutput.contains("\"Swift traps: "): return .trapped("")
   case 0, 12:
-    let states = output.lazy.compactMap { line -> Int? in
+    let states = output.compactMap { line -> Int? in
       guard let end = line.range(of: " distinct states found") else { return nil }
       return Int(
         line[..<end.lowerBound].reversed().prefix { $0.isNumber }.reversed().map(String.init)
           .joined())
-    }.first
+    }.last
     let trace = output.filter { line in
       guard line.hasPrefix("State ") else { return false }
       let rest = line.dropFirst(6).drop { $0.isNumber }
