@@ -157,7 +157,7 @@ Error: Empty.swift:1:1: the Swift source declares no action functions
 
 ## Integer overflow and truncating division
 
-Swift's `Int` is 32 bits wide, so an expression that leaves the `Int32` range fails the check instead of wrapping:
+TLA-swift computes with 32-bit integers, as TLC does. Swift's `Int` is 64 bits wide on macOS and Linux, so an expression that leaves the `Int32` range fails the check even where Swift would not overflow:
 
 ```swift
 var count: Int = 0
