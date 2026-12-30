@@ -697,12 +697,26 @@ final class SilTranslator {
         try call(loop, arguments, instruction)
         return
       }
-      if let effect = silEffect(symbol, type: typeArgument(text)) {
+      if symbol == "@$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF" {
+        let type = typeArgument(text)
+        switch owner.module.nominals[type]?.kind {
+        case .enumeration: bind(instruction, "(\(try value(arguments[0])) = \(try value(arguments[1])))")
+        case .structure where owner.module.nominals[type]?.fields.contains { $0.name == "rawValue" } == true:
+          bind(instruction, "(\(try value(arguments[0])).rawValue = \(try value(arguments[1])).rawValue)")
+        default: throw fail("comparing \(type) by its raw value is not translated yet")
+        }
+        return
+      }
+      let types = typeArguments(text)
+      if let effect = silEffect(symbol, type: types.first ?? "", source: types.dropFirst().first ?? "") {
         try apply(effect, arguments, instruction)
         return
       }
       guard let target = owner.module.functions[symbol], let entry = target.blocks.first else {
         let name = owner.module.externalNames[symbol] ?? symbol
+        if ["@$s10Foundation4DateVACycfC", "@$s10Foundation4UUIDVACycfC"].contains(symbol) {
+          throw fail("\(name) gives a different value each time; take it as a parameter instead")
+        }
         throw fail("the library function \(name) is not described in TLA+ yet")
       }
       if target.isGlobalAccessor {
@@ -738,13 +752,13 @@ final class SilTranslator {
         else { continue }
         throw fail("\(target.name) is given \(name) by address and also uses it directly, which Swift can stop at")
       }
-      let types = SilTranslator.parameterTypes(target.type)
-      let resultAddresses = entry.parameters.count - types.count
+      let parameterTypes = SilTranslator.parameterTypes(target.type)
+      let resultAddresses = entry.parameters.count - parameterTypes.count
       func takeMemory() throws {
         for (index, argument) in arguments.enumerated() where index < entry.parameters.count {
           guard entry.parameters[index].type.hasPrefix("*") else { continue }
           let isReadOnly =
-            index >= resultAddresses && types[index - resultAddresses].contains("@in_guaranteed")
+            index >= resultAddresses && parameterTypes[index - resultAddresses].contains("@in_guaranteed")
           if !isReadOnly { write(try place(argument), "\(answer).c\(entry.parameters[index].id)") }
         }
         if owner.usesGlobals(symbol) { write(Place(root: "g"), "\(answer).g") }
@@ -867,18 +881,20 @@ final class SilTranslator {
       if isTry { try branch(on: answer, instruction) } else { bind(instruction, returnsAddress ? "0" : "\(answer).r") }
     }
 
-    func typeArgument(_ text: String) -> String {
+    func typeArgument(_ text: String) -> String { typeArguments(text).first ?? "" }
+
+    func typeArguments(_ text: String) -> [String] {
       let rest = text.drop { $0 == "%" || $0.isNumber || $0 == " " || $0 == "[" || $0 == "]" || $0.isLetter }
-      guard rest.first == "<" else { return "" }
+      guard rest.first == "<" else { return [] }
       var depth = 0
       for index in rest.indices {
         if rest[index] == "<" { depth += 1 }
         if rest[index] == ">", rest[rest.index(before: index)] != "-" { depth -= 1 }
         if depth == 0 {
-          return silSplit(String(rest[rest.index(after: rest.startIndex)..<index])).first ?? ""
+          return silSplit(String(rest[rest.index(after: rest.startIndex)..<index]))
         }
       }
-      return ""
+      return []
     }
 
     func apply(_ effect: SilEffect, _ arguments: [Int], _ instruction: SilInstruction) throws {

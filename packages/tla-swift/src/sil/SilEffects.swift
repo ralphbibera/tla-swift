@@ -71,7 +71,8 @@ private let sequenceNextEffect = SilEffect(
   result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
   writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
 
-func silEffect(_ symbol: String, type: String) -> SilEffect? {
+/// `type` and `source` are the first two generic arguments of the call.
+func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   switch symbol {
   case "@$ss27_finalizeUninitializedArrayySayxGABnlF": return SilEffect(result: "$0")
   case "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC":
@@ -259,13 +260,10 @@ func silEffect(_ symbol: String, type: String) -> SilEffect? {
     return SilEffect(result: "$0")
 
   case "@$ss17FixedWidthIntegerPsE8clampingxqd___tcSzRd__lufC":
-    guard let result = clampedInteger(type) else { return nil }
-    return SilEffect(result: result)
+    guard let result = clampedInteger(type), let bits = integerBitWidth(source) else { return nil }
+    let value = isUnsignedIntegerType(source) ? "SilU($0, \(bits))" : "$0"
+    return SilEffect(result: result.replacingOccurrences(of: "$0", with: value))
 
-  case "@$s10Foundation4DateV11distantPastACvgZ":
-    return SilEffect(result: "\"date past\"")
-  case "@$s10Foundation4DateV13distantFutureACvgZ":
-    return SilEffect(result: "\"date future\"")
   default: return nil
   }
 }
