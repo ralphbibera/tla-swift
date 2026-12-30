@@ -103,12 +103,61 @@ func tlcRealpath(_ path: String) throws -> String {
   return String(cString: resolved)
 }
 
+private func makePosixFileError(_ path: String, _ number: Int32) -> TlaFileError {
+  let code = tlcErrnoCode(number)
+  let reason = javaFileErrors[code] ?? String(cString: strerror(number))
+  return TlaFileError(path, code, reason)
+}
+
+private func checkPathHasNoNullBytes(_ path: String) throws {
+  if path.utf8.contains(0) {
+    throw TlaFileError(
+      path, "ERR_INVALID_ARG_VALUE", "The path must be a string without null bytes")
+  }
+}
+
+private func writeAllBytes(_ fd: Int32, _ bytes: [UInt8], _ path: String) throws {
+  try bytes.withUnsafeBytes { rawBuffer in
+    guard let base = rawBuffer.baseAddress else { return }
+    var offset = 0
+    while offset < rawBuffer.count {
+      let written = write(fd, base.advanced(by: offset), rawBuffer.count - offset)
+      if written < 0 {
+        if errno == EINTR { continue }
+        throw makePosixFileError(path, errno)
+      }
+      offset += written
+    }
+  }
+}
+
 func tlcReadBytes(_ path: String) throws -> [UInt8] {
-  do {
-    let data = try Data(contentsOf: URL(fileURLWithPath: path))
-    return Array(data)
-  } catch {
-    throw toPosixFileError(path, error)
+  try checkPathHasNoNullBytes(path)
+  var fd: Int32 = -1
+  while true {
+    fd = open(path, O_RDONLY | O_CLOEXEC)
+    if fd >= 0 { break }
+    if errno == EINTR { continue }
+    throw makePosixFileError(path, errno)
+  }
+  defer { close(fd) }
+  var info = stat()
+  if fstat(fd, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR {
+    throw makePosixFileError(path, EISDIR)
+  }
+  var result: [UInt8] = []
+  var buffer = [UInt8](repeating: 0, count: 65536)
+  while true {
+    let count = buffer.withUnsafeMutableBytes { rawBuffer in
+      read(fd, rawBuffer.baseAddress, rawBuffer.count)
+    }
+    if count > 0 {
+      result.append(contentsOf: buffer[0..<count])
+    } else if count == 0 {
+      return result
+    } else if errno != EINTR {
+      throw makePosixFileError(path, errno)
+    }
   }
 }
 
@@ -124,29 +173,6 @@ private func tlcErrnoCode(_ code: Int32) -> String {
   case EACCES: return "EACCES"
   default: return "ERR_\(code)"
   }
-}
-
-/// `getErrorCode` of a file error: Foundation wraps the POSIX error it got.
-private func getPosixCode(_ error: any Error) -> Int32? {
-  var current: NSError? = error as NSError
-  while let nsError = current {
-    if nsError.domain == NSPOSIXErrorDomain { return Int32(nsError.code) }
-    current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
-  }
-  let nsError = error as NSError
-  guard nsError.domain == NSCocoaErrorDomain else { return nil }
-  switch nsError.code {
-  case NSFileReadNoSuchFileError, NSFileNoSuchFileError: return ENOENT
-  case NSFileReadNoPermissionError, NSFileWriteNoPermissionError: return EACCES
-  default: return nil
-  }
-}
-
-private func toPosixFileError(_ path: String, _ error: any Error) -> any Error {
-  guard let number = getPosixCode(error) else { return error }
-  let code = tlcErrnoCode(number)
-  guard let reason = javaFileErrors[code] else { return error }
-  return TlaFileError(path, code, reason)
 }
 
 // TLC creates the metadir before it parses, and prints the real path of each file it extracts there.
@@ -407,43 +433,38 @@ private let javaFileErrors: [String: String] = [
   "EACCES": "Permission denied",
 ]
 
-private func toJavaFileError(_ path: String, _ error: any Error) -> any Error {
-  toPosixFileError(path, error)
-}
-
 func readJavaFile(_ path: String) throws -> [UInt8]? {
   do {
     return try tlcReadBytes(path)
-  } catch {
-    if let fileError = error as? TlaFileError, fileError.code == "ENOENT" {
-      return nil
-    }
-    throw toJavaFileError(path, error)
+  } catch let error as TlaFileError where error.code == "ENOENT" {
+    return nil
   }
 }
 
 func writeJavaFile(_ path: String, _ content: [UInt8]) throws {
-  do {
-    try Data(content).write(to: URL(fileURLWithPath: path))
-  } catch {
-    throw toJavaFileError(path, error)
+  try checkPathHasNoNullBytes(path)
+  var fd: Int32 = -1
+  while true {
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666)
+    if fd >= 0 { break }
+    if errno == EINTR { continue }
+    throw makePosixFileError(path, errno)
   }
+  defer { close(fd) }
+  try writeAllBytes(fd, content, path)
 }
 
 func appendJavaFile(_ path: String, _ content: String) throws {
-  let bytes = Data(content.utf8)
-  do {
-    if FileManager.default.fileExists(atPath: path) {
-      let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-      defer { try? handle.close() }
-      try handle.seekToEnd()
-      try handle.write(contentsOf: bytes)
-    } else {
-      try bytes.write(to: URL(fileURLWithPath: path))
-    }
-  } catch {
-    throw toJavaFileError(path, error)
+  try checkPathHasNoNullBytes(path)
+  var fd: Int32 = -1
+  while true {
+    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o666)
+    if fd >= 0 { break }
+    if errno == EINTR { continue }
+    throw makePosixFileError(path, errno)
   }
+  defer { close(fd) }
+  try writeAllBytes(fd, Array(content.utf8), path)
 }
 
 // Java's File#mkdirs reports a failure only through its result, which TLC ignores.
@@ -452,7 +473,6 @@ func makeJavaDirectory(_ path: String) throws {
     try FileManager.default.createDirectory(
       atPath: path, withIntermediateDirectories: true, attributes: nil)
   } catch {
-    if getPosixCode(error) == nil { throw error }
   }
 }
 
@@ -714,9 +734,9 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
   if let dumpPath = dump?.path {
     do {
       let header = dump.map { $0.dot == true ? getDotHeader($0, version) : "" } ?? ""
-      try Data(header.utf8).write(to: URL(fileURLWithPath: dumpPath))
+      try writeJavaFile(dumpPath, Array(header.utf8))
     } catch {
-      if getPosixCode(error) == nil { throw error }
+      if !(error is TlaFileError) { throw error }
       writeStdout("Error: Unable to write to file \(dumpPath)\n")
       return try printCommandLineError(
         parsed.isTool,

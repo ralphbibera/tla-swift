@@ -253,4 +253,24 @@ final class RegressionClusterTests: XCTestCase {
     XCTAssertTrue(userOutput.contains("hello-userfile"), userOutput)
   }
 
+  func testPosixFileOperationsReportExpectedErrors() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-posix-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let filePath = tempDir.appendingPathComponent("plain.txt").path
+    try writeJavaFile(filePath, Array("ok".utf8))
+    XCTAssertEqual(try tlcReadUtf8File(filePath), "ok")
+    XCTAssertThrowsError(try writeJavaFile(".", [1])) { error in
+      XCTAssertEqual((error as? TlaFileError)?.code, "EISDIR")
+    }
+    XCTAssertThrowsError(try tlcReadBytes(".")) { error in
+      XCTAssertEqual((error as? TlaFileError)?.code, "EISDIR")
+    }
+    XCTAssertThrowsError(try writeJavaFile("\(filePath)/child", [1])) { error in
+      XCTAssertEqual((error as? TlaFileError)?.code, "ENOTDIR")
+    }
+    XCTAssertNoThrow(try makeJavaDirectory("\(filePath)/child"))
+  }
+
 }
