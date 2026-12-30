@@ -41,6 +41,7 @@ enum AuditVerdict: String, Equatable, Sendable {
   case ok
   case falsePass = "FALSE-PASS"
   case missedTrap = "MISSED-TRAP"
+  case falseTrap = "FALSE-TRAP"
   case check
   case timeout = "TIMEOUT"
   case noCompile = "NOCOMPILE"
@@ -49,7 +50,7 @@ enum AuditVerdict: String, Equatable, Sendable {
   var isFailure: Bool {
     switch self {
     case .ok, .check: return false
-    case .falsePass, .missedTrap, .timeout, .noCompile, .nativeUnexpected: return true
+    case .falsePass, .missedTrap, .falseTrap, .timeout, .noCompile, .nativeUnexpected: return true
     }
   }
 }
@@ -72,6 +73,8 @@ func auditVerdict(native: AuditNativeOutcome, checker: AuditCheckerOutcome) -> A
   case .violated where code == 0: return .falsePass
   case .trap where code == 0: return .missedTrap
   case .passed where code == 12: return .check
+  case .passed where code != 0 && code != 255: return .falseTrap
+  case .violated where code != 12 && code != 255: return .falseTrap
   default: return .ok
   }
 }
@@ -178,6 +181,7 @@ func runSwiftAudit(
   var okCount = 0
   var falsePassCount = 0
   var missedTrapCount = 0
+  var falseTrapCount = 0
   var checkCount = 0
   var timeoutCount = 0
   var noCompileCount = 0
@@ -192,6 +196,7 @@ func runSwiftAudit(
     case .ok: okCount += 1
     case .falsePass: falsePassCount += 1
     case .missedTrap: missedTrapCount += 1
+    case .falseTrap: falseTrapCount += 1
     case .check: checkCount += 1
     case .timeout: timeoutCount += 1
     case .noCompile: noCompileCount += 1
@@ -214,7 +219,7 @@ func runSwiftAudit(
   }
 
   print(
-    "SUMMARY total=\(results.count) ok=\(okCount) false_pass=\(falsePassCount) missed_trap=\(missedTrapCount) check=\(checkCount) timeout=\(timeoutCount) nocompile=\(noCompileCount) unexpected=\(unexpectedCount) tla_pass=\(tlaPassCount) tla_violate=\(tlaViolateCount) tla_trap=\(tlaTrapCount) tla_refuse=\(tlaRefuseCount)"
+    "SUMMARY total=\(results.count) ok=\(okCount) false_pass=\(falsePassCount) missed_trap=\(missedTrapCount) false_trap=\(falseTrapCount) check=\(checkCount) timeout=\(timeoutCount) nocompile=\(noCompileCount) unexpected=\(unexpectedCount) tla_pass=\(tlaPassCount) tla_violate=\(tlaViolateCount) tla_trap=\(tlaTrapCount) tla_refuse=\(tlaRefuseCount)"
   )
   return !results.contains { $0.verdict.isFailure }
 }

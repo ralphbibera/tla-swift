@@ -33,7 +33,7 @@ private func isUnsignedIntegerType(_ type: String) -> Bool {
   ["UInt", "UInt8", "UInt16", "UInt32", "UInt64"].contains(type)
 }
 
-private func elements(_ type: String) -> String? {
+func silElements(_ type: String) -> String? {
   if isArrayType(type) { return "$0" }
   if type == "Range<Int>" { return "SilCount($0.lowerBound, $0.upperBound - 1)" }
   if type == "ClosedRange<Int>" { return "SilCount($0.lowerBound, $0.upperBound)" }
@@ -50,9 +50,9 @@ func silEffect(_ symbol: String, type: String) -> SilEffect? {
   case "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC":
     return SilEffect(result: "SubSeq($0, 1, Len($0))")
   case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
-    return elements(type).map { SilEffect(result: $0) }
+    return silElements(type).map { SilEffect(result: $0) }
   case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
-    return elements(type) != nil ? sequenceNextEffect : nil
+    return silElements(type) != nil ? sequenceNextEffect : nil
   case "@$sSa5countSivg", "@$ss10ArraySliceV5countSivg":
     return SilEffect(result: "Len($0)")
   case "@$sSlsE5countSivg" where type.hasPrefix("ReversedCollection<")

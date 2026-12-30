@@ -100,6 +100,10 @@ final class ScriptsTests: XCTestCase {
       auditVerdict(native: .passed, checker: .exited(12, detail: "")), .check)
     XCTAssertEqual(
       auditVerdict(native: .violated, checker: .timedOut), .timeout)
+    XCTAssertEqual(
+      auditVerdict(native: .violated, checker: .exited(14, detail: "")), .falseTrap)
+    XCTAssertEqual(
+      auditVerdict(native: .violated, checker: .exited(255, detail: "")), .ok)
     XCTAssertTrue(AuditVerdict.falsePass.isFailure)
     XCTAssertTrue(AuditVerdict.missedTrap.isFailure)
     XCTAssertFalse(AuditVerdict.ok.isFailure)
