@@ -32,6 +32,12 @@ final class SilFunction {
   var isForeign = false
   var lines: [Substring] = []
   lazy var blocks: [SilBlock] = parseBlocks(lines)
+  lazy var startsChildren = blocks.contains { block in
+    block.instructions.contains {
+      ($0.name == "builtin" && $0.text.hasPrefix("\"startAsyncLet"))
+        || ($0.name == "function_ref" && isSilTaskInit($0.text))
+    }
+  }
 
   init(
     symbol: String, name: String, isPrivate: Bool, isHidden: Bool = false, isLibrary: Bool,

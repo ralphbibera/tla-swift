@@ -8,17 +8,74 @@ private func isAsyncType(_ type: String) -> Bool {
     "@async")
 }
 
+func isSilTaskInit(_ symbol: String) -> Bool {
+  symbol.hasPrefix("@$sScT") && symbol.contains("operation") && symbol.contains("cfC")
+}
+
+func checkSilConcurrency(_ functions: [SilFunction]) throws {
+  let unsupported = [
+    "ThrowingTaskGroup", "DiscardingTaskGroup", "TaskGroup", "CheckedContinuation",
+    "UnsafeContinuation", "CheckedThrowingContinuation", "UnsafeThrowingContinuation",
+    "AsyncStream", "AsyncThrowingStream", "NSRecursiveLock", "NSLock", "NSCondition",
+    "os_unfair_lock", "OSAllocatedUnfairLock", "pthread_mutex", "Mutex",
+  ]
+  for function in functions where !function.isLibrary {
+    for instruction in function.blocks.flatMap(\.instructions)
+    where ["function_ref", "class_method", "objc_method", "builtin", "witness_method"].contains(
+      instruction.name)
+    {
+      let text = instruction.text
+      if let feature = unsupported.first(where: text.contains) {
+        throw SilError(description: "\(function.name): \(feature) is not translated yet")
+      }
+    }
+  }
+}
+
 extension SilFunction {
   var isAsync: Bool { isAsyncType(type) }
 
   func splitSuspensions(isRule: Bool) throws -> [SilBlock] {
     guard isAsync else { return blocks }
     var parts: [SilBlock] = []
+    var waits: Set<Int> = []
+    var taskValues: Set<Int> = []
     for block in blocks {
       var part = SilBlock(label: block.label, parameters: block.parameters)
       for instruction in block.instructions {
+        if instruction.name == "function_ref", let id = instruction.results.first {
+          if instruction.text.hasPrefix("@swift_asyncLet_get ") { waits.insert(id) }
+          if instruction.text.hasPrefix("@$sScTss5NeverORs_rlE5valuexvg ") { taskValues.insert(id) }
+        }
+        let callee = instruction.name == "apply" ? instruction.operands.first : nil
+        let isTaskRead = callee.map(taskValues.contains) == true
+        let isRead = isTaskRead || callee.map(waits.contains) == true
+        let isFinish =
+          instruction.name == "builtin" && instruction.text.hasPrefix("\"finishAsyncLet\"")
+        if isRead || isFinish {
+          let ids = instruction.operands.dropFirst(isRead ? 1 : 0)
+          guard startsChildren, ids.count == 2, let first = ids.first, let last = ids.last else {
+            throw SilError(
+              description: "\(name): waiting on a task from another function is not translated yet")
+          }
+          let (handle, buffer) = isTaskRead ? (last, first) : (first, last)
+          let label = "resume\(parts.count)"
+          part.instructions.append(
+            SilInstruction(
+              results: [], name: "join",
+              text: "%\(handle), resume \(label)", isTupleResult: false))
+          parts.append(part)
+          part = SilBlock(label: label, parameters: [])
+          if isRead {
+            part.instructions.append(
+              SilInstruction(
+                results: instruction.results, name: "child_result",
+                text: "%\(handle), %\(buffer)", isTupleResult: false))
+          }
+          continue
+        }
         if instruction.name == "hop_to_executor" {
-          if isRule || part.instructions.isEmpty
+          if isRule || part.instructions.isEmpty || part.instructions.last?.name == "child_result"
             || (parts.isEmpty
               && !part.instructions.contains(where: {
                 ["apply", "store", "load", "copy_addr", "builtin"].contains($0.name)
@@ -60,6 +117,8 @@ extension SilFunction {
 struct SilAsync {
   private var continuations: [(pc: String, call: String)] = []
   private var callees: [String: Set<String>] = [:]
+  var childResults: [String: String] = [:]
+  var hasChildren: Bool { !childResults.isEmpty }
   var hasSuspensions: Bool { !continuations.isEmpty }
 
   mutating func recordCall(from caller: String, to target: String) throws {
@@ -76,13 +135,15 @@ struct SilAsync {
   }
 
   mutating func frame(
-    _ pc: String, live: [String], parameters: [String], takesReply: Bool = false
+    _ pc: String, live: [String], parameters: [String], takesReply: Bool = false,
+    wait: String? = nil
   ) -> String {
     if !continuations.contains(where: { $0.pc == pc }) {
       var index = 0
       var passed = takesReply ? ["silReply"] : []
       for parameter in parameters {
         switch parameter {
+        case "kids": passed.append("SilChildren")
         case "g": passed.append("G")
         case "h": passed.append("H")
         default:
@@ -93,7 +154,8 @@ struct SilAsync {
       let call = passed.isEmpty ? pc : "\(pc)(\(passed.joined(separator: ", ")))"
       continuations.append((pc, call))
     }
-    return "[pc |-> \"\(pc)\", live |-> <<\(live.joined(separator: ", "))>>]"
+    let waiting = wait.map { ", wait |-> \($0)" } ?? ""
+    return "[pc |-> \"\(pc)\", live |-> <<\(live.joined(separator: ", "))>>\(waiting)]"
   }
 
   var definitions: String {
@@ -115,10 +177,21 @@ struct SilAsync {
           [action |-> silName, stack |-> silRest, reply |-> silDone.r]
         ELSE Assert(FALSE, "tla-swift can't model a throwing await")
       """
+        + (hasChildren
+          ? """
+
+          SilReady(silTask) ==
+            LET firstFrame == Head(silTask.stack) IN
+            IF "wait" \\in DOMAIN firstFrame THEN SilChildren[firstFrame.wait].stack = <<>> ELSE TRUE
+
+          SilSpawned(silDone) ==
+            IF "kids" \\in DOMAIN silDone THEN silDone.kids ELSE SilChildren
+          """ : "")
   }
 }
 
 struct SilSchedule {
+  let hasChildren: Bool
   var definitions: [String] = []
   var steps: [String] = []
   var labels: [String: String] = [:]
@@ -127,6 +200,29 @@ struct SilSchedule {
     _ name: String, arguments: String, quantify: String, call: String, calls: Int,
     updates: [String], canSuspend: Bool
   ) {
+    if hasChildren, definitions.isEmpty {
+      let updates = updates.joined(separator: "\n     /\\ ")
+      definitions.append(
+        """
+        SilChild(i) ==
+          /\\ SilChildren[i].stack # <<>>
+          /\\ SilReady(SilChildren[i])
+          /\\ LET task == SilChildren[i]
+                 done == SilResume(Head(task.stack), task.reply)
+                 next == IF done.k = "ret" /\\ Len(task.stack) = 1
+                         THEN [SilIdle EXCEPT !.reply = done.r]
+                         ELSE SilAdvance(task.action, Tail(task.stack), done)
+             IN
+             /\\ \(updates)
+             /\\ SilStarted' = SilStarted
+             /\\ SilTasks' = SilTasks
+             /\\ SilChildren' = [SilSpawned(done) EXCEPT ![i] = next]
+        """)
+      definitions.append("SilRunChild == \\E i \\in DOMAIN SilChildren : SilChild(i)")
+      steps.append("SilRunChild")
+      labels["SilRunChild"] = "child task runs"
+    }
+    let updates = updates + (hasChildren ? ["SilChildren' = SilSpawned(done)"] : [])
     for slot in 1...2 {
       let task = "SilTasks[\(slot)]"
       let start = "\(name)_call\(slot)_starts"
@@ -149,6 +245,7 @@ struct SilSchedule {
       steps.append(quantify + head)
       guard canSuspend else { continue }
       let resume = "\(name)_call\(slot)_resumes"
+      let ready = hasChildren ? " /\\ SilReady(\(task))" : ""
       let remaining = "Tail(\(task).stack)"
       let next = [
         "SilStarted' = SilStarted",
@@ -158,7 +255,7 @@ struct SilSchedule {
       definitions.append(
         """
         \(resume) ==
-          /\\ \(task).action = "\(name)"
+          /\\ \(task).action = "\(name)"\(ready)
           /\\ LET done == SilResume(Head(\(task).stack), \(task).reply) IN
              /\\ \(resumeUpdates)
         """)

@@ -959,9 +959,13 @@ func makeSilModel(
       return nil
     } catch let error as SilError { return error.description } catch { return "\(error)" }
   }
+  let checked = candidateActions.map(\.function) + rules + starts
+  try checkSilConcurrency(findReachable(checked.map(\.symbol), in: module))
   try candidateActions.removeAll { action in
     guard let reason = untranslated(action.function) else { return false }
-    if action.function.isAsync { throw SilError(description: reason) }
+    if action.function.isAsync || action.function.startsChildren {
+      throw SilError(description: reason)
+    }
     leftOut.append(
       reason.hasPrefix(action.function.name) ? reason : "\(action.function.name) uses \(reason)")
     return true
@@ -1101,6 +1105,7 @@ func makeSilModel(
   try translator.translateReachable()
 
   let isScheduled = translator.scheduler.hasSuspensions
+  let hasChildren = translator.scheduler.hasChildren
   if isScheduled, stateType != nil, !isObject {
     throw SilError(description: "await with a value type as state is not translated yet")
   }
@@ -1108,6 +1113,7 @@ func makeSilModel(
   let variables =
     (stateType == nil ? [] : ["state"]) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
     + pools.map(\.value) + (isScheduled ? ["SilStarted", "SilTasks"] : [])
+    + (hasChildren ? ["SilChildren"] : [])
   func call(
     _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
   ) throws -> String {
@@ -1119,7 +1125,9 @@ func makeSilModel(
   }
 
   var body: [String] = []
-  var firstGlobals = "[" + globals.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
+  var firstGlobals =
+    globals.isEmpty
+    ? "<<>>" : "[" + globals.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
   var firstHeap = "<<>>"
   var firstValues = ""
   var choices: [String] = []
@@ -1211,12 +1219,13 @@ func makeSilModel(
     let prefix = bindings.isEmpty ? "" : "\\E " + bindings.joined(separator: ", ") + " : "
     initial.append(prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
   }
-  var schedule = SilSchedule()
+  var schedule = SilSchedule(hasChildren: hasChildren)
   if isScheduled { body.append(translator.scheduler.definitions) }
   body.append(
     "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
       + pools.map { " /\\ \($0.value) = {}" }.joined()
-      + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : ""))
+      + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : "")
+      + (hasChildren ? " /\\ SilChildren = <<>>" : ""))
 
   var fairness: [String] = []
   let tuple = "<<\(variables.joined(separator: ", "))>>"
