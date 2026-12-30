@@ -384,7 +384,7 @@ public enum TLA {
     if let source = spec.swiftSource {
       do {
         engineOptions.source = try withSwiftFile(source, URL(fileURLWithPath: spec.fileName)) {
-          try makeSilProof($0, name: spec.name)
+          try makeSilProof([$0.path], name: spec.name)
         }
       } catch {
         throw ApiError.unsupported(String(describing: error))

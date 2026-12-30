@@ -203,7 +203,7 @@ func write(_ model: SilModel, to directory: String) throws {
   }
 }
 
-func readSilProgram(_ path: String) throws -> SilModule {
+func readSilProgram(_ paths: [String]) throws -> SilModule {
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
   defer {
@@ -212,7 +212,7 @@ func readSilProgram(_ path: String) throws -> SilModule {
     }
   }
   do {
-    return try emitSil(SilBuild(module: "Program", sources: [path], flags: []), in: directory)
+    return try emitSil(SilBuild(module: "Program", sources: paths, flags: []), in: directory)
   } catch let error as SilCompileError {
     throw error.asSilError
   }

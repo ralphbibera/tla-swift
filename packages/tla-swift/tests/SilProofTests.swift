@@ -21,4 +21,14 @@ final class SilProofTests: XCTestCase {
     let failed = try await TLA.prove(broken, options: options)
     XCTAssertTrue(failed.obligations.contains { $0.status == .failed })
   }
+
+  func testRefusesArrayState() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".swift")
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    try Data("var items: [Int] = []\nfunc empty() -> Bool { items.isEmpty }".utf8).write(to: file)
+    XCTAssertThrowsError(try makeSilProof([file.path], name: "Items")) { error in
+      XCTAssertTrue(String(describing: error).lowercased().contains("array"), "\(error)")
+    }
+  }
 }

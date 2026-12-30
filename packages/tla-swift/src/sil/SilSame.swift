@@ -19,7 +19,7 @@ private struct ComparedFunction {
     guard FileManager.default.fileExists(atPath: path) else {
       throw BadReference(message: "no such file: \(path)")
     }
-    let module = try readSilProgram(path)
+    let module = try readSilProgram([path])
     let matches = callableFunctions(module).filter { $0.name.hasPrefix(target + "(") }
     guard let match = matches.first else {
       throw BadReference(message: "no top-level function \(target) in \(path)")

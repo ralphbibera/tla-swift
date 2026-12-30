@@ -62,10 +62,14 @@ private func orderProofOperators(_ bodies: [String]) throws -> (text: String, na
   )
 }
 
-func makeSilProof(_ file: URL, name: String) throws -> String {
-  let source = try String(contentsOf: file, encoding: .utf8)
-  let tagged = functionsTagged("always", in: source).map(\.name)
-  var module = try readSilProgram(file.path)
+func makeSilProof(_ paths: [String], name: String) throws -> String {
+  var tags = SilTags()
+  for path in paths { try tags.read(String(contentsOfFile: path, encoding: .utf8)) }
+  let tagged = tags.rules
+  for rule in tagged where tags.properties[rule] != .always {
+    throw SilError(description: "only @always is translated for proofs yet (in \(rule))")
+  }
+  var module = try readSilProgram(paths)
   addStaticStarts(to: &module)
   let translator = SilTranslator(module)
   let starts = try findGlobalStarts(nil, in: module, translator)

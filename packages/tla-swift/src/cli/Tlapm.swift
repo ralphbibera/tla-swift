@@ -288,12 +288,12 @@ private func compilePrograms(_ files: [String]) throws -> (
       )
     }
   }
-  for file in swiftFiles {
+  if let file = swiftFiles.last {
     let url = URL(fileURLWithPath: file)
     let stem = url.deletingPathExtension().lastPathComponent
     let base = stem.hasSuffix(".tla") ? String(stem.dropLast(4)) : stem
     do {
-      let source = try makeSilProof(url, name: base)
+      let source = try makeSilProof(Array(swiftFiles.reversed()), name: base)
       let path = url.deletingLastPathComponent().appendingPathComponent("\(base).tla").path
       programs.set(file, TlapmModuleSource(file: path, path: file, source: source))
     } catch {
@@ -916,6 +916,11 @@ func runTlapm(_ args: [String]) async throws -> Int {
     var inputs: [ObligationSource] = []
     var missingFile: String?
     for file in files {
+      if isSwiftSourcePath(file), compiled.programs.get(file) == nil,
+        FileManager.default.fileExists(atPath: file)
+      {
+        continue
+      }
       guard let input = try readModule(file) else {
         missingFile = file
         break
