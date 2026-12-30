@@ -431,4 +431,21 @@ final class RegressionClusterTests: XCTestCase {
       XCTAssertTrue(error is TlaStackOverflowError, "unexpected error: \(error)")
     }
   }
+
+  func testParallelWorkersDoNotMutateSharedIntervalDomain() throws {
+    let source = """
+      ---- MODULE TogglesRace ----
+      EXTENDS Naturals
+      VARIABLE f
+      Init == f = [i \\in 1..16 |-> 0]
+      Next == \\E i \\in 1..16 : f[i] = 0 /\\ f' = [f EXCEPT ![i] = 1]
+      ====
+      """
+    var options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE"))
+    options.workers = 4
+    options.onPrint = { _ in }
+    let result = try parallelCheckWithClock(options, clock)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 65536)
+  }
 }

@@ -89,6 +89,8 @@ nonisolated(unsafe) let isSameValue = createSameValueCheck(false)
 nonisolated(unsafe) let isInterchangeableValue = createSameValueCheck(true)
 
 func canonicalizeElements(_ elements: ValueArray, _ canonicalize: (Value) throws -> Value) throws {
+  // Shared interval domain arrays contain only integers and are reused across worker threads.
+  if elements.interval != nil { return }
   for index in 0..<elements.length { elements[index] = try canonicalize(elements[index]) }
 }
 
