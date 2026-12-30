@@ -2,6 +2,8 @@ import Foundation
 
 private enum Outcome {
   case counted(states: Int?, trace: Int, isViolated: Bool)
+  /// Like `counted`, for a run that says it left out calls that a precondition forbids.
+  case countedAllowedCalls
   case refused(String)
   case trapped(String)
   case exceededLoopLimit
@@ -12,6 +14,7 @@ private enum Outcome {
 private enum Verdict: String {
   case agree
   case refused
+  case forbiddenCall = "forbidden_call"
   case bothStoppedTrap = "both_stopped_trap"
   case bothLoopError = "both_loop_error"
   case missedTrap = "tla_missed_trap"
@@ -22,7 +25,7 @@ private enum Verdict: String {
   case checkerFailed = "tla_error"
 
   var isFailure: Bool {
-    ![.agree, .refused, .bothStoppedTrap, .bothLoopError].contains(self)
+    ![.agree, .refused, .forbiddenCall, .bothStoppedTrap, .bothLoopError].contains(self)
   }
 }
 
@@ -81,6 +84,9 @@ private func readCheckerOutcome(_ run: CommandResult) -> Outcome {
   guard let status = run.exitCode else { return .timedOut }
   let output = lines(of: run.output + "\n" + run.errorOutput)
   switch status {
+  case 0 where run.allOutput.contains("not called when a precondition forbids it"):
+    return .countedAllowedCalls
+  case 14 where run.allOutput.contains("\"Swift traps: "): return .trapped("")
   case 0, 12:
     let states = output.lazy.compactMap { line -> Int? in
       guard let end = line.range(of: " distinct states found") else { return nil }
@@ -115,6 +121,9 @@ private func readHarnessOutcome(_ run: CommandResult) -> Outcome {
 
 private func compare(_ checker: Outcome, _ swift: Outcome) -> Verdict {
   switch (checker, swift) {
+  case (.countedAllowedCalls, .trapped(let message)) where message.contains("Precondition failed"):
+    return .forbiddenCall
+  case (.countedAllowedCalls, _): return .missedTrap
   case (.counted, .trapped): return .missedTrap
   case (
     .counted(let states, let trace, let isViolated),
@@ -126,7 +135,7 @@ private func compare(_ checker: Outcome, _ swift: Outcome) -> Verdict {
     return .agree
   case (.counted, _): return .swiftFailed
   case (.refused, _): return .refused
-  case (.failed(status: 75, _), .trapped): return .bothStoppedTrap
+  case (.trapped, .trapped): return .bothStoppedTrap
   case (.exceededLoopLimit, .timedOut): return .bothLoopError
   default: return .checkerFailed
   }

@@ -62,6 +62,7 @@ extension GeneratedProgram {
       lines += function.lines(prefix: function.isPrivate ? "private " : "", indent: "")
     }
     for invariant in invariants {
+      lines.append("/// @always")
       lines.append("func \(invariant.name)() -> Bool { return \(invariant.expression) }")
     }
     return lines
