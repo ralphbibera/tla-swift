@@ -283,6 +283,8 @@ private final class SilValues {
   let imported: Set<String>
   private(set) var definitions: [String] = []
   private(set) var pools: [String: String] = [:]
+  private(set) var samplesAny = false
+  private(set) var nilParents: Set<String> = []
   private(set) var standIns: Set<String> = []
   private(set) var wholeNumbers: Set<String> = []
   /// Constants that the inits of sample values read.
@@ -395,6 +397,13 @@ private final class SilValues {
     switch type {
     case "Int", "Int8", "Int16", "Int32", "Int64": return basic("-3..3", few: "{-1, 2}", size: 7)
     case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return basic("0..3", few: "{0, 2}", size: 4)
+    case "Character": return basic(#"{"a", "_"}"#, few: #"{"a", "_"}"#, size: 2)
+    case "Any":
+      samplesAny = true
+      let numbers = #"{[t |-> "Int", v |-> n] : n \in {-1, 2}}"#
+      let strings = #"{[t |-> "String", v |-> s] : s \in SilFew(SilStrings)}"#
+      let set = "(\(numbers) \\cup \(strings))"
+      return basic(set, few: "SilFew(\(set))", size: 4)
     case "Bool": return basic("BOOLEAN", few: "BOOLEAN", size: 2)
     case "String": return basic("SilStrings", few: "SilFew(SilStrings)", size: 5)
     case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", few: "{\"uuid 1\", \"uuid 2\"}", size: 2)
@@ -416,6 +425,10 @@ private final class SilValues {
       guard ["Optional 1", "Array 1", "ContiguousArray 1", "Set 1", "Dictionary 2"].contains(kind)
       else {
         throw unknown(type)
+      }
+      if kind == "Optional 1", visiting.contains(arguments[0]) {
+        nilParents.insert(arguments[0])
+        return SilDomain(all: "{SilNone}", few: "{SilNone}", size: 1)
       }
       let parts = try arguments.map { try domain($0, isBeforeCalls: isBeforeCalls) }
       let few = parts[0].few
@@ -1285,6 +1298,10 @@ func makeSilModel(
     notes.append("not called when a precondition forbids it: \(guarded.joined(separator: ", "))")
   }
   if enumStart != nil { notes.append("starts from a value of every case") }
+  if values.samplesAny { notes.append("Any arguments are sampled with Int and String values") }
+  for type in values.nilParents.sorted() {
+    notes.append("NOT COVERED by this result: non-nil recursive arguments when building \(type)")
+  }
   if !values.standIns.isEmpty {
     notes.append(
       "two stand-in values for each type of another module: \(values.standIns.sorted().joined(separator: ", "))"

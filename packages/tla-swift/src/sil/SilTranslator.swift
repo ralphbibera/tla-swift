@@ -1036,8 +1036,12 @@ final class SilTranslator {
         guard let type else { throw fail(text) }
         symbols[id] = .constant("\"\(concrete(type))\"")
       case "init_existential_addr":
-        // Nothing reads the value back: opening or casting an existential is refused.
-        symbols[id] = .address(Place(root: "c\(id)"))
+        guard let raw = silSplit(text).last, raw.hasPrefix("$") else { throw fail(text) }
+        let type = concrete(String(raw.dropFirst()))
+        let base = try place(ids[0])
+        let tag = try existentialTag(type)
+        write(base, "[t |-> \(tag), v |-> \(owner.initialValue(type))]")
+        symbols[id] = .address(base.adding(.payload))
       case "keypath":
         let components = (silBetween(text + "\u{0}", "(root ", "\u{0}") ?? "").dropLast()
           .components(separatedBy: "; ").dropFirst()
@@ -1206,6 +1210,22 @@ final class SilTranslator {
         let error = Place(root: "c\(entry.parameters[entry.parameters.count - types.count - 1].id)")
         output += result("throw", read(error))
       case "br", "cond_br": try translateBranch(instruction)
+      case "checked_cast_addr_br", "unconditional_checked_cast_addr":
+        let parts = silSplit(text)
+        guard ids.count == 2, let raw = silBetween(parts[0], " to ", " in "),
+          let source = silBetween(" " + parts[0], " ", " in ")
+        else { throw fail(text) }
+        let type = concrete(raw)
+        guard source.hasSuffix(" Any") || source == "Any" || source.contains("any "),
+          SilTranslator.isScalar(type) || type == "String" || type == "Character"
+            || owner.module.nominals[type] != nil
+        else { throw fail("casting \(source) to \(type) is not translated yet") }
+        let box = try value(ids[0])
+        let tag = try existentialTag(type)
+        let failure = parts.count == 3 ? jump(parts[2], []) : "SilTrap(\"Could not cast value\")"
+        output += "IF \(box).t # \(tag) THEN \(failure) ELSE\n  "
+        write(try place(ids[1]), "\(box).v")
+        if parts.count == 3 { output += jump(parts[1], []) }
       case "checked_cast_br":
         let parts = silSplit(text)
         guard parts.count == 3, let type = parts[0].components(separatedBy: " to ").last,
@@ -1227,6 +1247,15 @@ final class SilTranslator {
       default:
         throw fail("the SIL instruction \(instruction.name) is not translated yet")
       }
+    }
+
+    func existentialTag(_ type: String) throws -> String {
+      guard !type.contains("@opened"), !type.contains("\""), !type.hasPrefix("Optional<"),
+        owner.module.nominals[type]?.kind != .object
+          || owner.module.nominals[silWithoutArguments(type)]?.isFinalClass == true,
+        !SilTranslator.genericNames(function.type).contains(type)
+      else { throw fail("erasing \(type) is not translated yet") }
+      return "\"\(type)\""
     }
 
     func destination(_ text: String) throws -> String {
@@ -2363,7 +2392,7 @@ extension SilFunction {
     guard let last = block.instructions.last,
       [
         "br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield",
-        "checked_cast_br",
+        "checked_cast_br", "checked_cast_addr_br",
       ]
       .contains(last.name)
     else { return [] }

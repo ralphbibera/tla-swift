@@ -365,6 +365,20 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     }
     return nil
 
+  case "@$sSJ38_builtinExtendedGraphemeClusterLiteral17utf8CodeUnitCount7isASCIISJBp_BwBi1_tcfC",
+    "@$sSSySSSshcfC":
+    return SilEffect(result: "$0")
+  case "@$sSJ2eeoiySbSJ_SJtFZ": return SilEffect(result: "($0 = $1)")
+  case "@$sSlsE5first7ElementQzSgvg" where type == "String":
+    return SilEffect(
+      refuse: "~SilCanCountString($0)",
+      message: "tla-swift can't model String.first outside ASCII without CRLF",
+      result: "(IF Len($0) = 0 THEN SilNone ELSE [t |-> \"some\", v |-> SubSeq($0, 1, 1)])")
+  case "@$sSlsE9dropFirsty11SubSequenceQzSiF" where type == "String":
+    return SilEffect(
+      trap: "$0 < 0", refuse: "~SilCanCountString($1)",
+      message: "String.dropFirst requires a nonnegative count and ASCII without CRLF",
+      result: "(IF $0 >= Len($1) THEN \"\" ELSE SubSeq($1, $0 + 1, Len($1)))")
   case "@$sSS6appendyySSF":
     return SilEffect(writes: [1: "($1 \\o $0)"])
   case "@$sSS5countSivg":

@@ -1,0 +1,4 @@
+var box = Box()
+box.step()
+box.step()
+print(ok(box))
