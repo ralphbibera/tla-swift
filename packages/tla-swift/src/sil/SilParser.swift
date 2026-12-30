@@ -101,6 +101,26 @@ struct SilModule {
   var nominals: [String: SilNominal] = [:]
   var globals: [SilGlobal] = []
   var externalNames: [String: String] = [:]
+  /// Names such as `Queue.push(_:)` that are declared public.
+  var publicNames: Set<String> = []
+}
+
+/// The name of a function or init in its declaration, such as `push(_:)`.
+private func declaredName(_ line: String) -> String? {
+  guard let start = line.range(of: "func ")?.upperBound ?? line.range(of: "init")?.lowerBound,
+    let open = line[start...].firstIndex(of: "(")
+  else { return nil }
+  let name = line[start..<open].prefix { $0 != "<" && $0 != "?" }
+  var depth = 0
+  var end = open
+  for index in line[open...].indices {
+    if line[index] == "(" { depth += 1 }
+    if line[index] == ")" { depth -= 1 }
+    if depth == 0 { end = index; break }
+  }
+  guard end > open else { return nil }
+  let labels = silSplit(String(line[line.index(after: open)..<end])).map { $0.prefix { $0 != ":" && $0 != " " } + ":" }
+  return name + "(" + labels.joined() + ")"
 }
 
 /// The numbers of the `%n` values in a piece of SIL, in order.
@@ -346,6 +366,10 @@ func parseSil(_ source: String) throws -> SilModule {
         name = String(line[range.upperBound...].prefix { $0 != " " && $0 != ":" })
       }
       scope.append(name)
+      continue
+    }
+    if line.split(separator: " ").contains("public"), let name = declaredName(line) {
+      module.publicNames.insert(owner.isEmpty ? name : "\(owner).\(name)")
       continue
     }
     if line.hasPrefix("case ") || line.hasPrefix("indirect case ") {

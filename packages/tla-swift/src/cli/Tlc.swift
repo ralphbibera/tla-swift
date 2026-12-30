@@ -603,7 +603,8 @@ private func checkSwiftWithSil(
   try printWelcome(printer)
   try printStartupBanner(printer, args)
   return try runSwiftModule(
-    "Program", (model.module, model.config), notes: model.notes, modules: [:], isSwiftModel: false,
+    "Program", (model.module, model.config), notes: model.notes,
+    modules: [silLibraryModuleName: silLibraryModule], isSwiftModel: false,
     tlcDirname(paths[0]), args, dump, printer
   ) { try parallelCheckWithClock($0, $1) }
 }

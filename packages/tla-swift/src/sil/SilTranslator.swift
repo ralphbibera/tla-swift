@@ -6,15 +6,33 @@ import Foundation
 let silEmptyArray = "@_swiftEmptyArrayStorage"
 private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
-/// A program for older systems calls newer library functions through a thunk that ends in "Twb".
-private func withoutThunk(_ symbol: String) -> String {
-  symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
+/// The name that the description of a library function goes by. A program for older systems calls
+/// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
+private func canonicalSymbol(_ symbol: String) -> String {
+  let name = symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
+  let contiguous = "@$ss15ContiguousArrayV"
+  switch name {
+  case contiguous + "AByxGycfC": return "@$sS2ayxGycfC"
+  case contiguous + "yAByxGqd__c7ElementQyd__RszSTRd__lufC": return "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC"
+  case contiguous + "9repeating5countAByxGx_SitcfC": return "@$sSa9repeating5countSayxGx_SitcfC"
+  case contiguous + "12arrayLiteralAByxGxd_tcfC": return "@$sSa12arrayLiteralSayxGxd_tcfC"
+  default: return name.hasPrefix(contiguous) ? "@$sSa" + name.dropFirst(contiguous.count) : name
+  }
 }
+
+/// How Comparable makes its other operators from <: whether it swaps the values and negates the answer.
+private let silDerivedOrder: [String: (operation: String, isSwapped: Bool, isNegated: Bool)] = [
+  "@$sSLsE1goiySbx_xtFZ": ("<", true, false),
+  "@$sSLsE2leoiySbx_xtFZ": ("<", true, true),
+  "@$sSLsE2geoiySbx_xtFZ": ("<", false, true),
+]
+
+private let silArrayAccessors: Set<String> = ["@$sSayxSiciM", "@$sSayxSicir"]
 
 /// Whether calls to a library function never use its body.
 private func isSilDescribed(_ symbol: String) -> Bool {
-  let symbol = withoutThunk(symbol)
-  return symbol == silNewArray || silLibrary[symbol] != nil || silFloatLibrary[symbol] != nil
+  let symbol = canonicalSymbol(symbol)
+  return symbol == silNewArray || silArrayAccessors.contains(symbol) || silLibrary[symbol] != nil || silFloatLibrary[symbol] != nil
     || silEffect(symbol, type: "") != nil
 }
 
@@ -633,6 +651,13 @@ final class SilTranslator {
       for instruction in block.instructions { try translate(instruction) }
     }
 
+    /// Whether the field is one that the program declares, and not one inside a type of the library.
+    func isDeclaredField(_ text: String) -> Bool {
+      guard let path = text.components(separatedBy: "#").last, let dot = path.lastIndex(of: ".") else { return false }
+      let field = path[path.index(after: dot)...].prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+      return owner.module.nominals[String(path[..<dot])]?.fields.contains { $0.name == field } == true
+    }
+
     func caseName(_ text: String) -> String {
       let path = silBetween(text, "#", "!enumelt") ?? ""
       return path.split(separator: ".").last.map(String.init) ?? path
@@ -668,8 +693,7 @@ final class SilTranslator {
         guard text.hasPrefix("utf8 ") else { throw fail("string literal \(text)") }
         let literal = String(text.dropFirst(5))
         guard literal.utf8.allSatisfy({ $0 < 0x80 }), !literal.contains("\\u") else {
-          output += "IF TRUE THEN Assert(FALSE, \"tla-swift can't model this Swift string literal\") ELSE\n  "
-          symbols[id] = .constant("\"\"")
+          symbols[id] = .constant("SilNotAscii")
           return
         }
         owner.literals.insert(literal)
@@ -677,7 +701,7 @@ final class SilTranslator {
       case "metatype": symbols[id] = .nothing
       case "function_ref":
         let symbol = String(text.prefix { $0 != " " })
-        symbols[id] = .function(isSilDescribed(symbol) ? withoutThunk(symbol) : symbol)
+        symbols[id] = .function(isSilDescribed(symbol) ? canonicalSymbol(symbol) : symbol)
       case "global_addr":
         let symbol = String(text.prefix { $0 != " " })
         if symbol == silEmptyArray {
@@ -697,11 +721,11 @@ final class SilTranslator {
             Place(root: "h", steps: [.index(try value(ids[0])), .field(field)]))
         } else {
           let base = try place(ids[0])
-          symbols[id] = .address(["_value", "native"].contains(field) ? base : base.adding(.field(field)))
+          symbols[id] = .address(["_value", "native"].contains(field) && !isDeclaredField(text) ? base : base.adding(.field(field)))
         }
       case "struct_extract":
         let field = lastField(text)
-        if ["_value", "_buffer", "_storage", "rawValue", "_guts", "native"].contains(field), !text.contains(".RawValue") {
+        if ["_value", "_buffer", "_storage", "rawValue", "_guts", "native"].contains(field), !text.contains(".RawValue"), !isDeclaredField(text) {
           symbols[id] = try symbol(ids[0])
         } else {
           bind(instruction, "\(try value(ids[0])).\(field)")
@@ -725,6 +749,9 @@ final class SilTranslator {
         target.steps[target.steps.count - 1] = .element(start + offset)
         symbols[id] = .address(target)
       case "begin_apply": try translateYield(instruction)
+      case "init_existential_addr":
+        // Nothing reads the value back: opening or casting an existential is refused.
+        symbols[id] = .address(Place(root: "c\(id)"))
       case "keypath":
         let components = (silBetween(text + "\u{0}", "(root ", "\u{0}") ?? "").dropLast().components(separatedBy: "; ").dropFirst()
         let parts = try components.map { component -> KeyPathPart in
@@ -746,20 +773,12 @@ final class SilTranslator {
           ? .constant("<<\(fields.joined(separator: ", "))>>") : .keyPath(parts)
       case "witness_method":
         let type = concrete(silSplit(text)[0].trimmingCharacters(in: CharacterSet(charactersIn: "$")))
-        guard text.contains("#Equatable.\"==\"") else {
+        let requirement = silBetween(text, "#", " ") ?? ""
+        let operation = silBetween(requirement, "\"", "\"") ?? ""
+        guard requirement == "Equatable.\"==\"" || requirement.hasPrefix("Comparable.\"") else {
           throw fail("a protocol requirement called on \(type) is not translated yet")
         }
-        if SilTranslator.isScalar(type) || ["String", "UUID", "Date"].contains(type) {
-          symbols[id] = .function("@equal")
-          return
-        }
-        guard
-          let witness = owner.module.functions.values.first(where: {
-            $0.name.hasPrefix("protocol witness for static Equatable.==")
-              && $0.name.hasSuffix(" in conformance \(type)")
-          })
-        else { throw fail("comparing two values of \(type) is not translated yet") }
-        symbols[id] = .function(witness.symbol)
+        symbols[id] = try comparison(operation, String(requirement.prefix { $0 != "." }), type)
       case "partial_apply":
         guard case .function(let target) = try symbol(ids[0]) else { throw fail(text) }
         let list = silBetween(String(text[(text.firstIndex(of: "(") ?? text.startIndex)...]), "(", ")") ?? ""
@@ -772,7 +791,7 @@ final class SilTranslator {
           symbols[id] = try symbol(ids[0])
           return
         }
-        if ["_BridgeStorage<", "_ArrayBuffer<", "Array<"].contains(where: type.hasPrefix), ids.count == 1,
+        if ["_BridgeStorage<", "_ArrayBuffer<", "_ContiguousArrayBuffer<", "Array<", "ContiguousArray<"].contains(where: type.hasPrefix), ids.count == 1,
           case .constant("<<>>") = try symbol(ids[0])
         {
           symbols[id] = .constant("<<>>")
@@ -843,7 +862,7 @@ final class SilTranslator {
       case "builtin": try translateBuiltin(instruction)
       case "select_enum", "select_enum_addr":
         let subject = try value(ids[0])
-        var parts = silSplit(text.components(separatedBy: " : $")[0]).dropFirst().reversed().map { $0 }
+        var parts = silSplit(String(text[..<(text.range(of: " : $", options: .backwards)?.lowerBound ?? text.endIndex)])).dropFirst().reversed().map { $0 }
         guard let last = parts.first.flatMap({ silValues($0).last }) else { throw fail(text) }
         var expression = try value(last)
         parts.removeFirst()
@@ -966,6 +985,19 @@ final class SilTranslator {
         } else {
           bind(instruction, expression)
         }
+        return
+      }
+      if let (operation, isSwapped, isNegated) = silDerivedOrder[symbol] {
+        let type = typeArgument(text)
+        guard case .function(let less) = try comparison(operation, "Comparable", type) else { throw fail(text) }
+        let first = try value(arguments[isSwapped ? 1 : 0])
+        let second = try value(arguments[isSwapped ? 0 : 1])
+        let answer = try callComparison(less, first, second)
+        bind(instruction, isNegated ? "(~\(answer))" : answer)
+        return
+      }
+      if symbol == "@$ss5print_9separator10terminatoryypd_S2StF" {
+        symbols[instruction.results[0]] = .constant("0")
         return
       }
       if symbol == silNewArray {
@@ -1113,6 +1145,42 @@ final class SilTranslator {
       output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
       try takeMemory()
       bind(instruction, "\(answer).r")
+    }
+
+    /// The function that compares two values of a type, as its conformance says.
+    func comparison(_ operation: String, _ conformance: String, _ type: String) throws -> Symbol {
+      if SilTranslator.isScalar(type) || ["String", "UUID", "Date"].contains(type) {
+        if operation == "==" { return .function("@equal") }
+        guard type != "UUID" else { throw fail("the order of two UUIDs is not translated yet") }
+        let order = type == "String" ? "text" : type.hasPrefix("UInt") ? "unsigned" : "signed"
+        return .function("@\(order)\(operation)")
+      }
+      let name = "protocol witness for static \(conformance).\(operation) "
+      guard
+        let witness = owner.module.functions.values.first(where: {
+          $0.name.hasPrefix(name) && $0.name.hasSuffix(" in conformance \(type)")
+        })
+      else { throw fail("comparing two values of \(type) is not translated yet") }
+      return .function(witness.symbol)
+    }
+
+    func callComparison(_ symbol: String, _ first: String, _ second: String) throws -> String {
+      if let template = silLibrary[symbol] {
+        return template.replacingOccurrences(of: "$0", with: first).replacingOccurrences(of: "$1", with: second)
+      }
+      guard owner.module.functions[symbol]?.blocks.first?.parameters.count == 3 else { throw fail(symbol) }
+      var values = [first, second, "0"]
+      let usesGlobals = owner.usesGlobals(symbol)
+      let usesHeap = owner.usesHeap(symbol)
+      if usesGlobals { values.append(current["g"] ?? "g") }
+      if usesHeap { values.append(current["h"] ?? "h") }
+      versions += 1
+      let answer = "call\(versions)"
+      output += "LET \(answer) == \(owner.operatorName(symbol))(\(values.joined(separator: ", "))) IN\n  "
+      output += "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
+      if usesGlobals { write(Place(root: "g"), "\(answer).g") }
+      if usesHeap { write(Place(root: "h"), "\(answer).h") }
+      return "\(answer).r"
     }
 
     /// Calls the function that a key path reads a computed property with, and returns what it read.
@@ -1349,7 +1417,7 @@ final class SilTranslator {
     func translateYield(_ instruction: SilInstruction) throws {
       let ids = instruction.operands
       guard case .function(let symbol) = try symbol(ids[0]),
-        symbol == "@$sSayxSiciM" || symbol == "@$sSayxSicir"
+        silArrayAccessors.contains(symbol)
       else { throw fail("a function that yields an address is not translated yet") }
       let array = try place(ids[2])
       let index = try value(ids[1])

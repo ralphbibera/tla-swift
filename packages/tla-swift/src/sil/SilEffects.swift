@@ -9,7 +9,7 @@ struct SilEffect {
 }
 
 private func isArrayType(_ type: String) -> Bool {
-  type.hasPrefix("Array<") || (type.hasPrefix("[") && !type.contains(":"))
+  type.hasPrefix("Array<") || type.hasPrefix("ContiguousArray<") || (type.hasPrefix("[") && !type.contains(":"))
 }
 
 private func isDictionaryType(_ type: String) -> Bool {
@@ -17,8 +17,8 @@ private func isDictionaryType(_ type: String) -> Bool {
 }
 
 private func arrayElementType(_ type: String) -> String? {
-  if type.hasPrefix("Array<"), type.hasSuffix(">") {
-    return String(type.dropFirst(6).dropLast())
+  for kind in ["Array<", "ContiguousArray<"] where type.hasPrefix(kind) && type.hasSuffix(">") {
+    return String(type.dropFirst(kind.count).dropLast())
   }
   if type.hasPrefix("["), type.hasSuffix("]"), !type.contains(":") {
     return String(type.dropFirst().dropLast())
@@ -126,6 +126,12 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return silElements(type).map { SilEffect(result: $0) }
   case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
     return silElements(type) != nil ? sequenceNextEffect : nil
+  case "@$sSa9repeating5countSayxGx_SitcfC":
+    return SilEffect(
+      trap: "$1 < 0", message: "Can't construct Array with count < 0", result: "[silI \\in 1..$1 |-> $0]")
+  case "@$sSa12arrayLiteralSayxGxd_tcfC": return SilEffect(result: "$0")
+  case "@$sSa10startIndexSivg": return SilEffect(result: "0")
+  case "@$sSa8endIndexSivg": return SilEffect(result: "Len($0)")
   case "@$sSa5countSivg", "@$ss10ArraySliceV5countSivg":
     return SilEffect(result: "Len($0)")
   case "@$sSlsE5countSivg" where type.hasPrefix("ReversedCollection<")

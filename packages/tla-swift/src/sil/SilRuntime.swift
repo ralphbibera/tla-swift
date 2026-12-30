@@ -1,5 +1,6 @@
 /// What SIL's builtins and the Swift library do, in TLA+.
 let silRuntimeModule = #"""
+  SilNotAscii == Assert(FALSE, "tla-swift can't model this Swift string literal")
   SilTrap(message) == Assert(FALSE, "Swift traps: " \o message)
   SilPower(n) == IF n = 8 THEN 256 ELSE 65536
   SilSigned(x, n) == LET m == x % SilPower(n) IN IF m >= SilPower(n) \div 2 THEN m - SilPower(n) ELSE m
@@ -93,6 +94,18 @@ let silRuntimeModule = #"""
 /// `$0` is the first argument that is not a result address.
 let silLibrary: [String: String] = [
   "@equal": "($0 = $1)",
+  "@signed<": "($0 < $1)",
+  "@signed>": "($1 < $0)",
+  "@signed<=": "(~($1 < $0))",
+  "@signed>=": "(~($0 < $1))",
+  "@unsigned<": "SilUlt($0, $1)",
+  "@unsigned>": "SilUlt($1, $0)",
+  "@unsigned<=": "(~SilUlt($1, $0))",
+  "@unsigned>=": "(~SilUlt($0, $1))",
+  "@text<": "SilStringLess($0, $1)",
+  "@text>": "SilStringLess($1, $0)",
+  "@text<=": "(~SilStringLess($1, $0))",
+  "@text>=": "(~SilStringLess($0, $1))",
   "@$sScT6cancelyyF": "0",
   "@swift_getAtKeyPath": "SilKeyPath($0, $1)",
   "@$sSS9hasPrefixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, 1, Len($0)) = $0)",

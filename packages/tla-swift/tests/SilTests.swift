@@ -19,8 +19,9 @@ final class SilTests: XCTestCase {
     let file = directory.appendingPathComponent("Source.swift")
     try source.write(to: file, atomically: true, encoding: .utf8)
     let model = try compileSil([file.path], calls: calls)
-    return try parallelCheck(
-      CheckOptions(source: .text(model.module), config: .text(model.config)))
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+    return try parallelCheck(options)
   }
 
   func testSplitKeepsBracketsAndQuotesWhole() {
@@ -194,5 +195,33 @@ final class SilTests: XCTestCase {
       """
     XCTAssertEqual(try check(source.replacingOccurrences(of: "LAST", with: "2")).violation?.name, "ruleHolds")
     XCTAssertEqual(try check(source.replacingOccurrences(of: "LAST", with: "12")).violation?.name, "ruleHolds")
+  }
+
+  func testPublicTagCallsOnlyThePublicFunctions() throws {
+    let source = """
+      public struct Queue<Element> {
+        var items: [Element] = []
+        public init() {}
+        internal init(items: [Element]) { self.items = items }
+        public mutating func push(_ item: Element) { items = [item] }
+        mutating func force(_ item: Element) { items = [item, item] }
+      }
+      /// @always
+      /// TAG
+      func ruleHolds(_ queue: Queue<Int>) -> Bool { return queue.items.count < 2 }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "TAG", with: "@public")).status, .success)
+  }
+
+  func testPrintedTextIsIgnored() throws {
+    let source = """
+      var n: Int = 0
+      func step() { if n < 3 { print("n is", n, "é"); n += 1 } }
+      /// @always
+      func ruleHolds() -> Bool { return n < 1 }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
   }
 }
