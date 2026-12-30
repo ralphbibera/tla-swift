@@ -117,7 +117,7 @@ func small() -> Bool { return count <= 5 }
 ```text
 TLA-swift allows at most 3 instances of each class; a check that reaches the bound stops creating new ones
 Model checking completed. No error has been found.
-7 states generated, 6 distinct states found, 0 states left on queue.
+3 states generated, 3 distinct states found, 0 states left on queue.
 ```
 
 `deinit` and escaping closures are refused with the file, line and reason. They are not modeled.

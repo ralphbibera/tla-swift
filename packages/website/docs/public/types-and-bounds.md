@@ -8,8 +8,7 @@ TLA-swift needs a finite list of values for every action parameter and every sta
 
 | Swift type | Values | Count |
 | --- | --- | --- |
-| `Int`, `Int8`–`Int64` | The integers from -3 to 3 | 7 |
-| `UInt`, `UInt8`–`UInt64` | The integers from 0 to 3 | 4 |
+| `Int` | The integers from -3 to 3 | 7 |
 | `Bool` | `true` and `false` | 2 |
 | `String` | The string literals in the file, or `""`, `"a"` and `"b"` when the file has none | 3 |
 | `[T]` | Every array of `T` values up to 3 long | 15 for `[Bool]` |
@@ -307,13 +306,13 @@ These are the common Swift standard library members TLA-swift models. A refused 
 | `Set` | `insert` as a statement or returning `(inserted, memberAfterInsert)`, `remove` as a statement or returning the removed value, `formUnion`, `formIntersection`, `subtract`, `formSymmetricDifference`, `update(with:)`, `contains`, `union`, `intersection`, `subtracting`, `symmetricDifference`, `isSubset`, `isSuperset`, `count`, `isEmpty` | — |
 | `Dictionary` | subscript reads and writes, `dict[key, default: value]`, `updateValue(_:forKey:)`, `removeValue(forKey:)`, `mapValues`, `for (key, value) in dict`, `keys`, `values`, `count`, `isEmpty`, `contains(where:)`, `allSatisfy`, `map`, `filter`, `reduce` | — |
 | `String` | `count`, `isEmpty`, `hasPrefix`, `hasSuffix`, interpolation for scalar/unit-enum values, `+`, `==`, `!=` | indexing, slicing, case conversion |
-| `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `&+`, `&-`, `&*` (modeled as ordinary integer arithmetic) | `clamped(to:)` |
+| `Int` | `min`, `max`, `abs`, `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)` | `clamped(to:)`, `&+`, `&-`, `&*`, fixed-width and unsigned integer types (`Int8`–`Int64`, `UInt`, `UInt8`–`UInt64`) |
 | `Optional` | `?.` member reads, `??`, `nil` comparisons, `if let`, `guard let`, `map`, `flatMap` | — |
 | `Enum` | explicit pattern matching, `switch`, `CaseIterable.allCases` | raw-value ordering |
 
 ## Changing the bounds
 
-By default, signed integers range from -3 to 3, unsigned integers range from 0 to 3, and arrays/sets/dictionaries hold at most 3 elements. A `String` uses the string literals written in the file; a file with no string literals falls back to `""`, `"a"` and `"b"`.
+By default, `Int` ranges from -3 to 3, and arrays/sets/dictionaries hold at most 3 elements. A `String` uses the string literals written in the file; a file with no string literals falls back to `""`, `"a"` and `"b"`.
 
 Use doc-comment bound tags on exported actions or invariants to override those defaults for all matching parameters or for one named parameter:
 
