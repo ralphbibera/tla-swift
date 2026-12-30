@@ -119,6 +119,8 @@ These are not covered:
 
 - Tasks, actors and code that runs at the same time.
 - Integers outside 32 bits, and decimals that aren't a multiple of 1/1024 below about 2 million. The run stops instead of rounding.
+- Bugs that need a mix of values that wasn't tried. A parameter with many fields gets only a few sample values.
+- Sets, dictionaries and array comparisons of a type that defines its own `==`.
 - Iterating over a `Set` or a `Dictionary`, whose order Swift doesn't define.
 - Code in other packages and in system frameworks, apart from the common parts of the standard library and Foundation.
 
