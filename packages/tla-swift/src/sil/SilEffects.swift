@@ -2,6 +2,7 @@
 /// `$0` is the first argument that is not a result address, before the call.
 struct SilEffect {
   var trap: String?
+  var refuse: String?
   var message = ""
   var result = "0"
   var writes: [Int: String] = [:]
@@ -277,6 +278,11 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
 
   case "@$sSS6appendyySSF":
     return SilEffect(writes: [1: "($1 \\o $0)"])
+  case "@$sSS5countSivg":
+    return SilEffect(
+      refuse: "~SilCanCountString($0)",
+      message: "tla-swift can't model String.count outside ASCII without CRLF",
+      result: "Len($0)")
 
   case "@$ss26DefaultStringInterpolationV15literalCapacity18interpolationCountABSi_SitcfC":
     return SilEffect(result: "\"\"")

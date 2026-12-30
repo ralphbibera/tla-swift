@@ -1184,6 +1184,9 @@ final class SilTranslator {
       if let trap = effect.trap {
         output += "IF \(try fill(trap)) THEN SilTrap(\"\(effect.message)\") ELSE\n  "
       }
+      if let refused = effect.refuse {
+        output += "IF \(try fill(refused)) THEN Assert(FALSE, \"\(effect.message)\") ELSE\n  "
+      }
       let result = try fill(effect.result)
       let writes = try effect.writes.sorted { $0.key < $1.key }.map { ($0.key, try fill($0.value)) }
       let id = instruction.results.first ?? -1

@@ -63,6 +63,10 @@ let silRuntimeModule = #"""
   SilKeyPath(value, path) == IF path = <<>> THEN value ELSE SilKeyPath(value[Head(path)], Tail(path))
   SilAscii == "\t\n\f\r !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
   SilCode(s) == CHOOSE silI \in 1..Len(SilAscii) : SubSeq(SilAscii, silI, silI) = s
+  SilCountCharacters == {SubSeq(SilAscii, i, i) : i \in 1..Len(SilAscii)}
+  SilCanCountString(s) ==
+    /\ \A i \in 1..Len(s) : SubSeq(s, i, i) \in SilCountCharacters
+    /\ \A i \in 1..(Len(s) - 1) : SubSeq(s, i, i + 1) # "\r\n"
   RECURSIVE SilStringLess(_, _)
   SilStringLess(a, b) ==
     IF Len(b) = 0 THEN FALSE ELSE IF Len(a) = 0 THEN TRUE
