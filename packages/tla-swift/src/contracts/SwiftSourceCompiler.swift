@@ -2493,7 +2493,12 @@ public enum SwiftSourceCompiler {
         .union(environment.state.keys)
       let controlFlow = try SwiftControlFlow.lower(
         statements, returnType: nil, preserveLeadingActionGuards: true,
-        reservedNames: reserved, enums: environment.enums, structs: environment.structs)
+        reservedNames: reserved, enums: environment.enums, structs: environment.structs,
+        canPreserveGuard: { statement in
+          !containsStateMutation(
+            [statement], stateNames: Set(environment.stateTypes.keys),
+            helpers: environment.helpers, locals: Set(environment.localTypes.keys))
+        })
       if let exitVariable = controlFlow.exitVariable {
         environment.controlFlowExit = exitVariable
       }
@@ -2820,6 +2825,8 @@ public enum SwiftSourceCompiler {
     let initialIndex: SwiftSourceExpr
     let nextIndex: SwiftSourceExpr
     var whileTurnLimit: SwiftLoopTurnLimit? = nil
+    var postConditionState: [String: SwiftSourceExpr]? = nil
+    var postConditionLocals: [String: SwiftSourceExpr]? = nil
     switch source {
     case .range(let lower, let upper, let inclusive):
       initialIndex = try resolve(
@@ -2901,11 +2908,17 @@ public enum SwiftSourceCompiler {
       bodyEnvironment.locals[variable] = .variable(indexParameter)
       bodyEnvironment.localTypes[variable] = .int
     case .whileLoop(let condition):
+      let preCondState = bodyEnvironment.state
+      let preCondLocals = bodyEnvironment.locals
       let resolvedCondition = try resolve(
         condition, in: &bodyEnvironment, line: line, column: column, expected: .bool)
       initialIndex = .integer(0)
       termination = .binary("==", resolvedCondition, .boolean(false))
       nextIndex = .binary("+", .variable(indexParameter), .integer(1))
+      if bodyEnvironment.state != preCondState || bodyEnvironment.locals != preCondLocals {
+        postConditionState = bodyEnvironment.state
+        postConditionLocals = bodyEnvironment.locals
+      }
       whileTurnLimit = SwiftLoopTurnLimit(
         turns: 10000,
         source: environment.sourceName.isEmpty ? "Swift" : environment.sourceName,
@@ -3003,6 +3016,11 @@ public enum SwiftSourceCompiler {
     mentionParameters(in: nextIndex.contract().tlaText, into: &referenced)
     for name in stateNames {
       let initial = SwiftSourceExpr.variable(stateParameters[name]!)
+      if let post = postConditionState?[name], post != initial {
+        let expression = post.contract()
+        referenced.formUnion(expression.references)
+        mentionParameters(in: expression.tlaText, into: &referenced)
+      }
       if bodyEnvironment.state[name]! != initial {
         let expression = bodyEnvironment.state[name]!.contract()
         referenced.formUnion(expression.references)
@@ -3011,6 +3029,11 @@ public enum SwiftSourceCompiler {
     }
     for name in localNames {
       let initial = SwiftSourceExpr.variable(localParameters[name]!)
+      if let post = postConditionLocals?[name], post != initial {
+        let expression = post.contract()
+        referenced.formUnion(expression.references)
+        mentionParameters(in: expression.tlaText, into: &referenced)
+      }
       if bodyEnvironment.locals[name]! != initial {
         let expression = bodyEnvironment.locals[name]!.contract()
         referenced.formUnion(expression.references)
@@ -3020,29 +3043,39 @@ public enum SwiftSourceCompiler {
     if let exitName = environment.controlFlowExit {
       referenced.insert(localParameters[exitName] ?? exitName)
     }
+    func isStateChanged(_ name: String) -> Bool {
+      let initial = SwiftSourceExpr.variable(stateParameters[name]!)
+      return bodyEnvironment.state[name]! != initial
+        || (postConditionState?[name].map { $0 != initial } ?? false)
+    }
+    func isLocalChanged(_ name: String) -> Bool {
+      let initial = SwiftSourceExpr.variable(localParameters[name]!)
+      return bodyEnvironment.locals[name]! != initial
+        || (postConditionLocals?[name].map { $0 != initial } ?? false)
+    }
     func carriedStateNames() -> [String] {
       stateNames.filter { name in
-        let initial = SwiftSourceExpr.variable(stateParameters[name]!)
-        return bodyEnvironment.state[name]! != initial
-          || referenced.contains(stateParameters[name]!)
+        isStateChanged(name) || referenced.contains(stateParameters[name]!)
       }
     }
     func carriedLocalNames() -> [String] {
       localNames.filter { name in
-        let initial = SwiftSourceExpr.variable(localParameters[name]!)
-        return bodyEnvironment.locals[name]! != initial
-          || referenced.contains(localParameters[name]!)
+        isLocalChanged(name) || referenced.contains(localParameters[name]!)
       }
     }
     let selectedStateNames = carriedStateNames()
     let selectedLocalNames = carriedLocalNames()
     var carried: [SwiftLoopCarriedVariable] = []
+    var terminationValues: [String: ContractExpression] = [:]
     for name in selectedStateNames {
       let parameter = stateParameters[name]!
       let finalValue = bodyEnvironment.state[name]!
       carried.append(
         SwiftLoopCarriedVariable(
           name: name, parameter: parameter, next: finalValue.contract()))
+      if let post = postConditionState?[name], post != .variable(parameter) {
+        terminationValues[name] = post.contract()
+      }
     }
     for name in selectedLocalNames {
       let parameter = localParameters[name]!
@@ -3050,6 +3083,9 @@ public enum SwiftSourceCompiler {
       carried.append(
         SwiftLoopCarriedVariable(
           name: name, parameter: parameter, next: finalValue.contract()))
+      if let post = postConditionLocals?[name], post != .variable(parameter) {
+        terminationValues[name] = post.contract()
+      }
     }
     var effectiveCarried = carried
     let syntheticDummy: Bool
@@ -3073,7 +3109,8 @@ public enum SwiftSourceCompiler {
       termination: termination.contract(),
       nextIndex: nextIndex.contract(),
       carried: effectiveCarried, exitName: environment.controlFlowExit,
-      turnLimit: whileTurnLimit)
+      turnLimit: whileTurnLimit,
+      terminationValues: terminationValues.isEmpty ? nil : terminationValues)
     environment.loopBuilder.add(definition.rendered())
     var initialArgumentList =
       [initialIndex.contract().tlaText]
@@ -3082,17 +3119,11 @@ public enum SwiftSourceCompiler {
     if syntheticDummy { initialArgumentList.append("0") }
     let initialArguments = initialArgumentList
     let call = "\(loopName)(\(initialArguments.joined(separator: ", ")))"
-    for name in stateNames {
-      let initial = SwiftSourceExpr.variable(stateParameters[name]!)
-      if bodyEnvironment.state[name]! != initial {
-        environment.state[name] = .modelValue("\(call).\(name)")
-      }
+    for name in stateNames where isStateChanged(name) {
+      environment.state[name] = .modelValue("\(call).\(name)")
     }
-    for name in localNames {
-      let initial = SwiftSourceExpr.variable(localParameters[name]!)
-      if bodyEnvironment.locals[name]! != initial {
-        environment.locals[name] = .modelValue("\(call).\(name)")
-      }
+    for name in localNames where isLocalChanged(name) {
+      environment.locals[name] = .modelValue("\(call).\(name)")
     }
     if let exitName = environment.controlFlowExit, localParameters[exitName] != nil,
       let exitValue = environment.locals[exitName]
@@ -5136,7 +5167,11 @@ public enum SwiftSourceCompiler {
       let before = environment.state[name]!
       let thenValue = then.state[name]!
       let elseValue = otherwise.state[name]!
-      if thenValue == elseValue {
+      if condition == .boolean(true) {
+        merged.state[name] = thenValue
+      } else if condition == .boolean(false) {
+        merged.state[name] = elseValue
+      } else if thenValue == elseValue {
         merged.state[name] = thenValue
       } else if elseValue == before {
         merged.state[name] = .choose(condition, thenValue, before)
@@ -5150,7 +5185,11 @@ public enum SwiftSourceCompiler {
       guard let before = environment.locals[name], let thenValue = then.locals[name],
         let elseValue = otherwise.locals[name]
       else { continue }
-      if thenValue == elseValue {
+      if condition == .boolean(true) {
+        merged.locals[name] = thenValue
+      } else if condition == .boolean(false) {
+        merged.locals[name] = elseValue
+      } else if thenValue == elseValue {
         merged.locals[name] = thenValue
       } else if elseValue == before {
         merged.locals[name] = .choose(condition, thenValue, before)
@@ -5160,20 +5199,54 @@ public enum SwiftSourceCompiler {
         merged.locals[name] = .choose(condition, thenValue, elseValue)
       }
     }
-    let baseChecks = environment.loopChecks.count
-    let thenChecks = Array(then.loopChecks.dropFirst(baseChecks))
-    let elseChecks = Array(otherwise.loopChecks.dropFirst(baseChecks))
-    if !thenChecks.isEmpty || !elseChecks.isEmpty {
-      let thenGuard = thenChecks.dropFirst().reduce(thenChecks.first ?? .boolean(true)) {
-        .binary("&&", $0, $1)
+    func mergeGuardList(
+      _ base: [SwiftSourceExpr], _ thenAll: [SwiftSourceExpr], _ elseAll: [SwiftSourceExpr]
+    ) -> [SwiftSourceExpr] {
+      let thenExtra = Array(thenAll.dropFirst(base.count))
+      let elseExtra = Array(elseAll.dropFirst(base.count))
+      if condition == .boolean(true) {
+        return base + thenExtra
       }
-      let elseGuard = elseChecks.dropFirst().reduce(elseChecks.first ?? .boolean(true)) {
-        .binary("&&", $0, $1)
+      if condition == .boolean(false) {
+        return base + elseExtra
       }
-      merged.loopChecks =
-        Array(environment.loopChecks) + [.choose(condition, thenGuard, elseGuard)]
+      if !thenExtra.isEmpty || !elseExtra.isEmpty {
+        let thenGuard = thenExtra.dropFirst().reduce(thenExtra.first ?? .boolean(true)) {
+          .binary("&&", $0, $1)
+        }
+        let elseGuard = elseExtra.dropFirst().reduce(elseExtra.first ?? .boolean(true)) {
+          .binary("&&", $0, $1)
+        }
+        return base + [.choose(condition, thenGuard, elseGuard)]
+      }
+      return base
     }
+    merged.loopChecks = mergeGuardList(
+      environment.loopChecks, then.loopChecks, otherwise.loopChecks)
+    merged.heapGuards = mergeGuardList(
+      environment.heapGuards, then.heapGuards, otherwise.heapGuards)
+    merged.closureSerial = max(then.closureSerial, otherwise.closureSerial)
     return merged
+  }
+
+  private static func propagateShortCircuitFlags(
+    into environment: inout Environment, condition: SwiftSourceExpr,
+    then: Environment, otherwise: Environment, line: Int, column: Int
+  ) throws {
+    if condition == .boolean(true) {
+      environment.didThrow = then.didThrow
+      environment.didExitTry = then.didExitTry
+    } else if condition == .boolean(false) {
+      environment.didThrow = otherwise.didThrow
+      environment.didExitTry = otherwise.didExitTry
+    } else if then.didThrow == otherwise.didThrow && then.didExitTry == otherwise.didExitTry {
+      environment.didThrow = then.didThrow
+      environment.didExitTry = then.didExitTry
+    } else {
+      throw SwiftSourceError(
+        "throwing inside a short-circuiting or ternary branch is not supported",
+        line: line, column: column)
+    }
   }
 
   private static func requireBool(
@@ -6663,8 +6736,9 @@ public enum SwiftSourceCompiler {
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     helperEnvironment.referenceClasses = environment.referenceClasses
     helperEnvironment.sourceName = environment.sourceName
-    helperEnvironment.loopChecks = environment.loopChecks
+    helperEnvironment.loopChecks = []
     helperEnvironment.heapVariables = environment.heapVariables
+    helperEnvironment.heapGuards = environment.heapGuards
     if let selfValue {
       helperEnvironment.locals["self"] = selfValue.0
       helperEnvironment.localTypes["self"] = selfValue.1
@@ -6699,6 +6773,8 @@ public enum SwiftSourceCompiler {
       name, statements: helper.body, returnType: returnType, environment: &helperEnvironment,
       depth: depth, line: helper.line, column: helper.column)
     environment.state = helperEnvironment.state
+    environment.heapGuards = helperEnvironment.heapGuards
+    environment.loopChecks.append(contentsOf: helperEnvironment.loopChecks)
     environment.didThrow = environment.didThrow || helperEnvironment.didThrow
     environment.didExitTry = environment.didExitTry || helperEnvironment.didExitTry
     return result
@@ -7018,8 +7094,9 @@ public enum SwiftSourceCompiler {
       proofLoops: environment.proofLoops, catchBody: environment.catchBody)
     helperEnvironment.referenceClasses = environment.referenceClasses
     helperEnvironment.sourceName = environment.sourceName
-    helperEnvironment.loopChecks = environment.loopChecks
+    helperEnvironment.loopChecks = []
     helperEnvironment.heapVariables = environment.heapVariables
+    helperEnvironment.heapGuards = environment.heapGuards
     var valueIndex = 0
     for parameter in helper.parameters {
       if let closure = localClosures[parameter.name] {
@@ -7037,6 +7114,7 @@ public enum SwiftSourceCompiler {
       helper.body, environment: &helperEnvironment, allowGuards: false, guards: &helperGuards,
       depth: depth + 1)
     environment.state = helperEnvironment.state
+    environment.heapGuards = helperEnvironment.heapGuards
     for binding in inoutBindings {
       guard let updated = helperEnvironment.locals[binding.parameter] else { continue }
       if binding.isState {
@@ -7217,8 +7295,9 @@ public enum SwiftSourceCompiler {
       catchBody: environment.catchBody)
     methodEnvironment.referenceClasses = environment.referenceClasses
     methodEnvironment.sourceName = environment.sourceName
-    methodEnvironment.loopChecks = environment.loopChecks
+    methodEnvironment.loopChecks = []
     methodEnvironment.heapVariables = environment.heapVariables
+    methodEnvironment.heapGuards = environment.heapGuards
     methodEnvironment.locals["self"] = resolvedBase
     methodEnvironment.localTypes["self"] = baseType
     let baseName: String = {
@@ -7255,6 +7334,8 @@ public enum SwiftSourceCompiler {
       "\(className).\(method.name)", statements: instanceBody, returnType: returnType,
       environment: &methodEnvironment, depth: depth + 1, line: line, column: column)
     environment.state = methodEnvironment.state
+    environment.heapGuards = methodEnvironment.heapGuards
+    environment.loopChecks.append(contentsOf: methodEnvironment.loopChecks)
     environment.didThrow = environment.didThrow || methodEnvironment.didThrow
     environment.didExitTry = environment.didExitTry || methodEnvironment.didExitTry
     return result
@@ -8061,9 +8142,45 @@ public enum SwiftSourceCompiler {
       if operation == "??" {
         let left = try resolve(
           lhs, in: &environment, line: line, column: column, depth: depth)
+        let isNil = SwiftSourceExpr.binary("==", left, .modelValue("Null"))
+        var rhsEnvironment = environment
         let right = try resolve(
-          rhs, in: &environment, line: line, column: column, depth: depth)
-        return .choose(.binary("==", left, .modelValue("Null")), right, left)
+          rhs, in: &rhsEnvironment, line: line, column: column, depth: depth)
+        let before = environment
+        environment = mergeBranches(
+          environment: before, then: rhsEnvironment, otherwise: before, condition: isNil)
+        try propagateShortCircuitFlags(
+          into: &environment, condition: isNil, then: rhsEnvironment, otherwise: before,
+          line: line, column: column)
+        return .choose(isNil, right, left)
+      }
+      if operation == "&&" {
+        let left = try resolve(
+          lhs, in: &environment, line: line, column: column, depth: depth)
+        var rhsEnvironment = environment
+        let right = try resolve(
+          rhs, in: &rhsEnvironment, line: line, column: column, depth: depth)
+        let before = environment
+        environment = mergeBranches(
+          environment: before, then: rhsEnvironment, otherwise: before, condition: left)
+        try propagateShortCircuitFlags(
+          into: &environment, condition: left, then: rhsEnvironment, otherwise: before,
+          line: line, column: column)
+        return .binary("&&", left, right)
+      }
+      if operation == "||" {
+        let left = try resolve(
+          lhs, in: &environment, line: line, column: column, depth: depth)
+        var rhsEnvironment = environment
+        let right = try resolve(
+          rhs, in: &rhsEnvironment, line: line, column: column, depth: depth)
+        let before = environment
+        environment = mergeBranches(
+          environment: before, then: before, otherwise: rhsEnvironment, condition: left)
+        try propagateShortCircuitFlags(
+          into: &environment, condition: left, then: before, otherwise: rhsEnvironment,
+          line: line, column: column)
+        return .binary("||", left, right)
       }
       let resolvedOperation: String
       switch operation {
@@ -8125,10 +8242,23 @@ public enum SwiftSourceCompiler {
         try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
         try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
     case .choose(let condition, let then, let otherwise):
-      return .choose(
-        try resolve(condition, in: &environment, line: line, column: column, depth: depth),
-        try resolve(then, in: &environment, line: line, column: column, depth: depth),
-        try resolve(otherwise, in: &environment, line: line, column: column, depth: depth))
+      let resolvedCondition = try resolve(
+        condition, in: &environment, line: line, column: column, depth: depth)
+      var thenEnvironment = environment
+      let resolvedThen = try resolve(
+        then, in: &thenEnvironment, line: line, column: column, depth: depth, expected: expected)
+      var elseEnvironment = environment
+      let resolvedElse = try resolve(
+        otherwise, in: &elseEnvironment, line: line, column: column, depth: depth,
+        expected: expected)
+      let before = environment
+      environment = mergeBranches(
+        environment: before, then: thenEnvironment, otherwise: elseEnvironment,
+        condition: resolvedCondition)
+      try propagateShortCircuitFlags(
+        into: &environment, condition: resolvedCondition, then: thenEnvironment,
+        otherwise: elseEnvironment, line: line, column: column)
+      return .choose(resolvedCondition, resolvedThen, resolvedElse)
     case .member(let base, let field):
       if case .variable(let typeName) = base,
         let staticValue = environment.state[

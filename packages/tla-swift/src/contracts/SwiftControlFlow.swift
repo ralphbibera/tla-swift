@@ -13,12 +13,13 @@ enum SwiftControlFlow {
     preserveLeadingActionGuards: Bool,
     reservedNames: Set<String>,
     enums: [String: SwiftSourceEnum],
-    structs: [String: SwiftSourceStruct]
+    structs: [String: SwiftSourceStruct],
+    canPreserveGuard: (SwiftSourceStatement) -> Bool = { _ in true }
   ) throws -> Result {
     var leading: [SwiftSourceStatement] = []
     var rest = statements
     if preserveLeadingActionGuards {
-      while let first = rest.first, isGuard(first) {
+      while let first = rest.first, isGuard(first), canPreserveGuard(first) {
         leading.append(first)
         rest.removeFirst()
       }
@@ -26,7 +27,7 @@ enum SwiftControlFlow {
     if returnType != nil, isSimpleReturn(statements) {
       return Result(statements: statements, exitVariable: nil, valueVariable: nil)
     }
-    guard containsJump(rest, preserveLeadingActionGuards: preserveLeadingActionGuards)
+    guard containsJump(rest, preserveLeadingActionGuards: false)
     else { return Result(statements: statements, exitVariable: nil, valueVariable: nil) }
     let exitVariable = freshName("swiftControlExit", reserved: reservedNames)
     let valueVariable = returnType.map { _ in

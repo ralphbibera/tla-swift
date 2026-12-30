@@ -35,18 +35,26 @@ struct SwiftLoopDefinition {
   let carried: [SwiftLoopCarriedVariable]
   let exitName: String?
   let turnLimit: SwiftLoopTurnLimit?
+  var terminationValues: [String: ContractExpression]? = nil
 
   func rendered() -> String {
     let parameters = [indexParameter] + carried.map(\.parameter)
     let holes = parameters.map { _ in "_" }.joined(separator: ", ")
     let signature = parameters.joined(separator: ", ")
     let record = "[" + carried.map { "\($0.name) |-> \($0.parameter)" }.joined(separator: ", ") + "]"
+    let terminationRecord: String
+    if let terminationValues, !terminationValues.isEmpty {
+      let fields = carried.map { variable in
+        let value = terminationValues[variable.name]?.tlaText ?? variable.parameter
+        return "\(variable.name) |-> \(value)"
+      }
+      terminationRecord = "[" + fields.joined(separator: ", ") + "]"
+    } else {
+      terminationRecord = record
+    }
     let exitParameter = exitName.flatMap { name in
       carried.first(where: { $0.name == name })?.parameter
     }
-    let terminationText = exitParameter.map {
-      "((\(termination.tlaText)) \\/ \($0) >= 2)"
-    } ?? termination.tlaText
     let nextArguments =
       ([nextIndex.tlaText] + carried.map { variable in
         if let exitParameter, variable.parameter == exitParameter {
@@ -95,16 +103,28 @@ struct SwiftLoopDefinition {
         }
         return "[" + fields.joined(separator: ", ") + "]"
       }
+      func terminationRecordAt(_ step: Int) -> String {
+        guard let terminationValues, !terminationValues.isEmpty else { return recordAt(step) }
+        let table = mapping(step)
+        let fields = carried.map { variable in
+          let raw = terminationValues[variable.name]?.tlaText ?? variable.parameter
+          return "\(variable.name) |-> \(substitute(raw, table))"
+        }
+        return "[" + fields.joined(separator: ", ") + "]"
+      }
       let chunkState = carried.map { stepName(chunk, $0) }
       let recursiveCall =
         "(\(name)((\(indexParameter) + \(chunk)), "
         + chunkState.joined(separator: ", ") + "))"
       var tail = recursiveCall
       for step in stride(from: chunk - 1, through: 0, by: -1) {
-        let terminationStep = substitute(terminationText, mapping(step))
-        let failureStep = "\(failure)"
+        let table = mapping(step)
+        let terminationStep = substitute(termination.tlaText, table)
+        let exitCheck = exitParameter.map {
+          "IF \(table[$0] ?? $0) >= 2 THEN \(recordAt(step)) ELSE "
+        } ?? ""
         tail =
-          "IF \(terminationStep) THEN \(recordAt(step)) ELSE IF (\(indexParameter) + \(step)) >= \(turnLimit.turns) THEN \(failureStep) ELSE (\(tail))"
+          "\(exitCheck)IF \(terminationStep) THEN \(terminationRecordAt(step)) ELSE IF (\(indexParameter) + \(step)) >= \(turnLimit.turns) THEN \(failure) ELSE (\(tail))"
       }
       let letBlock = "LET " + lets.joined(separator: "\n    ") + "\n  IN " + tail
       return """
@@ -113,13 +133,18 @@ struct SwiftLoopDefinition {
           \(letBlock)
         """
     }
+    let bodyText: String
+    if let exitParameter {
+      bodyText =
+        "IF \(exitParameter) >= 2 THEN \(record) ELSE IF \(termination.tlaText) THEN \(terminationRecord) ELSE \(name)(\(nextArguments))"
+    } else {
+      bodyText =
+        "IF \(termination.tlaText) THEN \(terminationRecord) ELSE \(name)(\(nextArguments))"
+    }
     return """
       RECURSIVE \(name)(\(holes))
       \(name)(\(signature)) ==
-        IF \(terminationText) THEN
-          \(record)
-        ELSE
-          \(name)(\(nextArguments))
+        \(bodyText)
       """
   }
 }

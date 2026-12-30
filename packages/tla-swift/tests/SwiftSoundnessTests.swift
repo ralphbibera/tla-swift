@@ -458,4 +458,177 @@ final class SwiftSoundnessTests: XCTestCase {
       """
     XCTAssertEqual(try checkSwift(source, name: "RightAssoc").status, .success)
   }
+
+  func testShortCircuitConditionalSideEffects() throws {
+    let cases: [(String, String, TLA.CheckStatus)] = [
+      (
+        "ShortOr",
+        """
+        var n: Int = 0
+        private func f() -> Bool { n += 1; return true }
+        func step() { if n == 0 { let q = true || f(); if q { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 10 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "ShortAnd",
+        """
+        var n: Int = 0
+        private func f() -> Bool { n += 1; return true }
+        func step() { if n == 0 { let q = false && f(); if !q { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 10 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "ShortIf",
+        """
+        var n: Int = 0
+        private func f() -> Bool { n += 1; return true }
+        func step() { if n == 0 { if true || f() { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 10 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "ShortVar",
+        """
+        var n: Int = 0
+        var g: Bool = true
+        private func f() -> Bool { n += 1; return true }
+        func step() { if n == 0 { let q = g || f(); if q { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 10 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "Lazy2",
+        """
+        var n: Int = 0
+        private func f() -> Bool { n += 1; return true }
+        func step() { if n == 0 { let r = false && f(); let q = true || f(); if r || q { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 10 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "TernCall",
+        """
+        var n: Int = 0
+        var g: Bool = true
+        private func f() -> Int { n += 1; return 5 }
+        func step() { if n == 0 { let q = g ? 3 : f(); n += q } }
+        /// @always
+        func ok() -> Bool { return n != 3 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "NilCall",
+        """
+        var n: Int = 0
+        var g: Int? = 3
+        private func f() -> Int { n += 1; return 5 }
+        func step() { if n == 0 { let q = g ?? f(); n += q } }
+        /// @always
+        func ok() -> Bool { return n != 3 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "ShortPure",
+        """
+        var n: Int = 0
+        private func f() -> Bool { return true }
+        func step() { if n == 0 { let q = true || f(); if q { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 10 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "ChainedShortCircuit",
+        """
+        var n: Int = 0
+        var g: Bool = true
+        private func lhs() -> Bool { n += 2; return g }
+        private func rhs() -> Bool { n += 100; return true }
+        func step() { if n == 0 { let q = lhs() || rhs(); if q { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 12 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "TernBothMutate",
+        """
+        var n: Int = 0
+        var g: Bool = false
+        private func a() -> Int { n += 1; return 2 }
+        private func b() -> Int { n += 10; return 4 }
+        func step() { if n == 0 { let q = g ? a() : b(); n += q } }
+        /// @always
+        func ok() -> Bool { return n != 14 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "MutatingGuard",
+        """
+        var n: Int = 0
+        private func bump() -> Bool { n += 1; return false }
+        func step() {
+          guard bump() else { return }
+          n += 10
+        }
+        /// @always
+        func ok() -> Bool { return n == 0 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "MutatingWhile",
+        """
+        var n: Int = 0
+        private func check() -> Bool { n += 1; return n < 2 }
+        func step() { if n == 0 { while check() { n += 10 } } }
+        /// @always
+        func ok() -> Bool { return n != 12 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "MutatingRepeatWhile",
+        """
+        var n: Int = 0
+        private func check() -> Bool { n += 1; return n < 2 }
+        func step() { if n == 0 { repeat { n += 10 } while check() } }
+        /// @always
+        func ok() -> Bool { return n != 11 }
+        """,
+        .invariantViolation
+      ),
+      (
+        "ShortPopLast",
+        """
+        var xs: [Int] = [1]
+        var n: Int = 0
+        func step() { if n == 0 { let q = true || xs.popLast() != nil; if q { n = xs.count } } }
+        /// @always
+        func ok() -> Bool { return n != 1 }
+        """,
+        .invariantViolation
+      ),
+    ]
+    for (name, source, expected) in cases {
+      let result = try checkSwift(source, name: name)
+      XCTAssertEqual(result.status, expected, name)
+    }
+  }
 }
