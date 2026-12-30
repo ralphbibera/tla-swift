@@ -799,4 +799,136 @@ final class SwiftSoundnessTests: XCTestCase {
     XCTAssertEqual(identResult.status, .invariantViolation)
     XCTAssertGreaterThan(identResult.violation?.trace.count ?? 0, 1)
   }
+
+  func testFixedWidthAndUnsignedIntegersAndWrappingOpsRefused() throws {
+    let refused: [(String, String)] = [
+      (
+        "U8c",
+        """
+        var n: UInt8 = 0
+        var m: UInt8 = 200
+        func step() { n = m &+ 100 }
+        /// @always
+        func ok() -> Bool { return n != 44 }
+        """
+      ),
+      (
+        "U8neg",
+        """
+        var n: UInt8 = 1
+        var hit: Bool = false
+        func step() { if !hit { n = n &- 2; hit = true } }
+        /// @always
+        func ok() -> Bool { return n < 10 }
+        """
+      ),
+      (
+        "U8not",
+        """
+        var n: UInt8 = 1
+        var done: Bool = false
+        func step() { if !done { n = ~n; done = true } }
+        /// @always
+        func ok() -> Bool { return n != 254 }
+        """
+      ),
+      (
+        "U8shift",
+        """
+        var n: UInt8 = 200
+        var done: Bool = false
+        func step() { if !done { n = n << 1; done = true } }
+        /// @always
+        func ok() -> Bool { return n != 144 }
+        """
+      ),
+      (
+        "I8",
+        """
+        var n: Int8 = 127
+        var hit: Bool = false
+        func step() { if !hit { n = n + 1; hit = true } }
+        /// @always
+        func ok() -> Bool { return n > 0 }
+        """
+      ),
+      (
+        "UIntState",
+        """
+        var a: UInt = 1
+        func step() { a -= 2 }
+        /// @always
+        func ok() -> Bool { return true }
+        """
+      ),
+      (
+        "UIntLocal",
+        """
+        var a: UInt = 1
+        func step() { let k = a - 2; if k > 0 { a = 0 } }
+        /// @always
+        func ok() -> Bool { return true }
+        """
+      ),
+      (
+        "UIntParam",
+        """
+        var a: UInt = 1
+        private func f(_ x: UInt) -> Bool { return x < 5 }
+        func step() { if f(a - 2) { a = 0 } }
+        /// @always
+        func ok() -> Bool { return true }
+        """
+      ),
+      (
+        "UIntSub",
+        """
+        var a: UInt = 1
+        var b: UInt = 2
+        var d: Bool = false
+        func step() { d = (a - b) < 5 }
+        /// @always
+        func ok() -> Bool { return true }
+        """
+      ),
+      (
+        "IntWrapAdd",
+        """
+        var n: Int = 0
+        func step() { n = n &+ 1 }
+        /// @always
+        func ok() -> Bool { return n < 2 }
+        """
+      ),
+      (
+        "IntWrapSub",
+        """
+        var n: Int = 0
+        func step() { n = n &- 1 }
+        /// @always
+        func ok() -> Bool { return n > -2 }
+        """
+      ),
+      (
+        "IntWrapMul",
+        """
+        var n: Int = 2
+        func step() { n = n &* 2 }
+        /// @always
+        func ok() -> Bool { return n < 8 }
+        """
+      ),
+    ]
+    for (name, source) in refused {
+      XCTAssertThrowsError(try SwiftSourceCompiler.compile(source: source, moduleName: name), name)
+    }
+
+    let shr = """
+      var n: Int = -5
+      func step() { n = -5 >> 1 }
+      /// @always
+      func ok() -> Bool { return n != -3 }
+      """
+    XCTAssertEqual(try checkSwift(shr, name: "U8shr").status, .invariantViolation)
+  }
 }

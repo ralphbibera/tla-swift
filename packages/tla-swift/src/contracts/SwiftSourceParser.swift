@@ -21,10 +21,7 @@ indirect enum SwiftSourceType: Equatable {
 
   var isInteger: Bool {
     switch self {
-    case .int, .uint: return true
-    case .named(let name):
-      return ["Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64"]
-        .contains(name)
+    case .int: return true
     default: return false
     }
   }

@@ -55,7 +55,7 @@ public enum SwiftSourceCompiler {
       throw SwiftSourceError("missing module name", line: 1, column: 1)
     }
     let contract = try build(
-      parsedProgram: normalizingIntegerTypes(program), moduleName: name,
+      parsedProgram: program, moduleName: name,
       sourceDirectory: sourceDirectory,
       proofLoops: proofLoops, calls: calls, forProof: forProof,
       hiddenFunctions: hiddenFunctions)
@@ -126,188 +126,45 @@ public enum SwiftSourceCompiler {
     var loopDepth: Int = 0
   }
 
-  private static func normalizeIntegerType(_ type: SwiftSourceType) -> SwiftSourceType {
+  private static let unsupportedIntegerTypeNames: Set<String> = [
+    "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64",
+  ]
+
+  private static func rejectUnsupportedIntegerType(
+    _ type: SwiftSourceType, line: Int, column: Int
+  ) throws {
     switch type {
-    case .int, .uint, .bool, .string:
-      return type
+    case .uint:
+      throw SwiftSourceError(
+        "fixed-width and unsigned integer type 'UInt' is not supported; use Int",
+        line: line, column: column)
     case .named(let name):
-      switch name {
-      case "Int", "Int8", "Int16", "Int32", "Int64": return .int
-      case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return .uint
-      default: return type
+      if unsupportedIntegerTypeNames.contains(name) {
+        throw SwiftSourceError(
+          "fixed-width and unsigned integer type '\(name)' is not supported; use Int",
+          line: line, column: column)
       }
-    case .optional(let inner):
-      return .optional(normalizeIntegerType(inner))
-    case .array(let element):
-      return .array(normalizeIntegerType(element))
-    case .set(let element):
-      return .set(normalizeIntegerType(element))
+    case .optional(let inner), .array(let inner), .set(let inner):
+      try rejectUnsupportedIntegerType(inner, line: line, column: column)
     case .dictionary(let key, let value):
-      return .dictionary(normalizeIntegerType(key), normalizeIntegerType(value))
+      try rejectUnsupportedIntegerType(key, line: line, column: column)
+      try rejectUnsupportedIntegerType(value, line: line, column: column)
     case .tuple(let elements):
-      return .tuple(elements.map(normalizeIntegerType))
+      for element in elements {
+        try rejectUnsupportedIntegerType(element, line: line, column: column)
+      }
     case .labeledTuple(let fields):
-      return .labeledTuple(
-        fields.map { SwiftSourceTupleField(name: $0.name, type: normalizeIntegerType($0.type)) })
+      for field in fields {
+        try rejectUnsupportedIntegerType(field.type, line: line, column: column)
+      }
     case .function(let parameters, let result):
-      return .function(parameters.map(normalizeIntegerType), normalizeIntegerType(result))
+      for parameter in parameters {
+        try rejectUnsupportedIntegerType(parameter, line: line, column: column)
+      }
+      try rejectUnsupportedIntegerType(result, line: line, column: column)
+    case .int, .bool, .string:
+      break
     }
-  }
-
-  private static func normalizingIntegerTypes(_ statement: SwiftSourceStatement)
-    -> SwiftSourceStatement
-  {
-    switch statement {
-    case .bind(let name, let declaredType, let value, let line, let column):
-      return .bind(
-        name: name, declaredType: declaredType.map(normalizeIntegerType), value: value,
-        line: line, column: column)
-    case .asyncLet(let name, let declaredType, let value, let line, let column):
-      return .asyncLet(
-        name: name, declaredType: declaredType.map(normalizeIntegerType), value: value,
-        line: line, column: column)
-    case .branch(let condition, let then, let otherwise, let line, let column):
-      return .branch(
-        condition: condition, then: then.map(normalizingIntegerTypes),
-        otherwise: otherwise.map(normalizingIntegerTypes), line: line, column: column)
-    case .optionalBranch(let name, let value, let then, let otherwise, let line, let column):
-      return .optionalBranch(
-        name: name, value: value, then: then.map(normalizingIntegerTypes),
-        otherwise: otherwise.map(normalizingIntegerTypes), line: line, column: column)
-    case .caseBranch(let pattern, let value, let then, let otherwise, let line, let column):
-      return .caseBranch(
-        pattern: pattern, value: value, then: then.map(normalizingIntegerTypes),
-        otherwise: otherwise.map(normalizingIntegerTypes), line: line, column: column)
-    case .switchStatement(let value, let cases, let line, let column):
-      return .switchStatement(
-        value: value,
-        cases: cases.map {
-          SwiftSourceSwitchCase(
-            patterns: $0.patterns, body: $0.body.map(normalizingIntegerTypes))
-        }, line: line, column: column)
-    case .block(let body):
-      return .block(body.map(normalizingIntegerTypes))
-    case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line, let column):
-      return .forLoop(
-        variable: variable, lower: lower, upper: upper, inclusive: inclusive,
-        body: body.map(normalizingIntegerTypes), line: line, column: column)
-    case .forEachLoop(let variable, let collection, let body, let line, let column):
-      return .forEachLoop(
-        variable: variable, collection: collection, body: body.map(normalizingIntegerTypes),
-        line: line, column: column)
-    case .tupleForEachLoop(let names, let collection, let body, let line, let column):
-      return .tupleForEachLoop(
-        names: names, collection: collection, body: body.map(normalizingIntegerTypes),
-        line: line, column: column)
-    case .forEachCollection(let base, let parameters, let body, let line, let column):
-      return .forEachCollection(
-        base: base, parameters: parameters, body: body.map(normalizingIntegerTypes),
-        line: line, column: column)
-    case .whileLoop(let condition, let body, let line, let column):
-      return .whileLoop(
-        condition: condition, body: body.map(normalizingIntegerTypes), line: line, column: column)
-    case .repeatWhile(let condition, let body, let line, let column):
-      return .repeatWhile(
-        condition: condition, body: body.map(normalizingIntegerTypes), line: line, column: column)
-    case .tryCatch(let tryBody, let catchBody, let line, let column):
-      return .tryCatch(
-        tryBody: tryBody.map(normalizingIntegerTypes),
-        catchBody: catchBody.map(normalizingIntegerTypes), line: line, column: column)
-    case .labeledStatement(let label, let inner, let line, let column):
-      return .labeledStatement(
-        label: label, statement: normalizingIntegerTypes(inner), line: line, column: column)
-    default:
-      return statement
-    }
-  }
-
-  private static func normalizingIntegerTypes(_ function: SwiftSourceFunction)
-    -> SwiftSourceFunction
-  {
-    SwiftSourceFunction(
-      name: function.name, genericParameters: function.genericParameters,
-      genericConstraints: function.genericConstraints,
-      parameters: function.parameters.map {
-        SwiftSourceParameter(
-          label: $0.label, name: $0.name, type: normalizeIntegerType($0.type),
-          defaultValue: $0.defaultValue, isInout: $0.isInout)
-      },
-      returnType: function.returnType.map(normalizeIntegerType),
-      body: function.body.map(normalizingIntegerTypes), tag: function.tag,
-      boundTags: function.boundTags, isPrivate: function.isPrivate, line: function.line,
-      column: function.column, isAsync: function.isAsync, isMainActor: function.isMainActor)
-  }
-
-  private static func normalizingIntegerTypes(_ program: SwiftSourceProgram) -> SwiftSourceProgram {
-    let variables = program.variables.map {
-      SwiftSourceStateVariable(
-        name: $0.name, isMutable: $0.isMutable,
-        declaredType: $0.declaredType.map(normalizeIntegerType),
-        initial: $0.initial, line: $0.line, column: $0.column)
-    }
-    let functions = program.functions.map(normalizingIntegerTypes)
-    let enums = program.enums.map { declaration in
-      SwiftSourceEnum(
-        name: declaration.name, cases: declaration.cases,
-        associated: declaration.associated.mapValues { values in
-          values.map {
-            SwiftSourceEnumAssociatedValue(label: $0.label, type: normalizeIntegerType($0.type))
-          }
-        },
-        isSymmetric: declaration.isSymmetric, line: declaration.line, column: declaration.column,
-        rawType: declaration.rawType.map(normalizeIntegerType), rawValues: declaration.rawValues,
-        isCaseIterable: declaration.isCaseIterable)
-    }
-    let structs = program.structs.map { declaration in
-      SwiftSourceStruct(
-        name: declaration.name, genericParameters: declaration.genericParameters,
-        genericConstraints: declaration.genericConstraints,
-        conformances: declaration.conformances,
-        fields: declaration.fields.map {
-          SwiftSourceField(
-            name: $0.name, type: normalizeIntegerType($0.type), line: $0.line,
-            column: $0.column, initial: $0.initial)
-        },
-        line: declaration.line, column: declaration.column,
-        isClass: declaration.isClass,
-        initializers: declaration.initializers.map {
-          SwiftSourceClassInitializer(
-            parameters: $0.parameters.map {
-              SwiftSourceParameter(
-                label: $0.label, name: $0.name, type: normalizeIntegerType($0.type),
-                defaultValue: $0.defaultValue, isInout: $0.isInout)
-            },
-            body: $0.body.map(normalizingIntegerTypes), line: $0.line, column: $0.column)
-        })
-    }
-    let classes = program.classes.map { declaration in
-      SwiftSourceClass(
-        name: declaration.name, conformances: declaration.conformances,
-        fields: declaration.fields.map {
-          SwiftSourceClassField(
-            name: $0.name, declaredType: $0.declaredType.map(normalizeIntegerType),
-            initial: $0.initial, isWeak: $0.isWeak,
-            didSet: $0.didSet.map(normalizingIntegerTypes),
-            willSet: $0.willSet.map(normalizingIntegerTypes), line: $0.line, column: $0.column)
-        },
-        initializers: declaration.initializers.map {
-          SwiftSourceClassInitializer(
-            parameters: $0.parameters.map {
-              SwiftSourceParameter(
-                label: $0.label, name: $0.name, type: normalizeIntegerType($0.type),
-                defaultValue: $0.defaultValue, isInout: $0.isInout)
-            },
-            body: $0.body.map(normalizingIntegerTypes), line: $0.line, column: $0.column)
-        },
-        methods: declaration.methods.map(normalizingIntegerTypes),
-        inheritedTypes: declaration.inheritedTypes, line: declaration.line,
-        column: declaration.column, isActor: declaration.isActor,
-        isMainActor: declaration.isMainActor)
-    }
-    let extensions = program.extensions.mapValues { $0.map(normalizingIntegerTypes) }
-    return SwiftSourceProgram(
-      variables: variables, functions: functions, enums: enums, structs: structs,
-      classes: classes, protocols: program.protocols, extensions: extensions)
   }
 
   @_optimize(none)
@@ -327,14 +184,62 @@ public enum SwiftSourceCompiler {
     for variable in parsedProgram.variables {
       if let type = variable.declaredType {
         try rejectProtocolType(type, line: variable.line, column: variable.column)
+        try rejectUnsupportedIntegerType(type, line: variable.line, column: variable.column)
       }
     }
     for function in parsedProgram.functions {
       for parameter in function.parameters {
         try rejectProtocolType(parameter.type, line: function.line, column: function.column)
+        try rejectUnsupportedIntegerType(
+          parameter.type, line: function.line, column: function.column)
       }
       if let type = function.returnType {
         try rejectProtocolType(type, line: function.line, column: function.column)
+        try rejectUnsupportedIntegerType(type, line: function.line, column: function.column)
+      }
+    }
+    for declaration in parsedProgram.structs {
+      for field in declaration.fields {
+        try rejectUnsupportedIntegerType(field.type, line: field.line, column: field.column)
+      }
+      for initializer in declaration.initializers {
+        for parameter in initializer.parameters {
+          try rejectUnsupportedIntegerType(
+            parameter.type, line: initializer.line, column: initializer.column)
+        }
+      }
+    }
+    for declaration in parsedProgram.classes {
+      for field in declaration.fields {
+        if let type = field.declaredType {
+          try rejectUnsupportedIntegerType(type, line: field.line, column: field.column)
+        }
+      }
+      for initializer in declaration.initializers {
+        for parameter in initializer.parameters {
+          try rejectUnsupportedIntegerType(
+            parameter.type, line: initializer.line, column: initializer.column)
+        }
+      }
+      for method in declaration.methods {
+        for parameter in method.parameters {
+          try rejectUnsupportedIntegerType(parameter.type, line: method.line, column: method.column)
+        }
+        if let type = method.returnType {
+          try rejectUnsupportedIntegerType(type, line: method.line, column: method.column)
+        }
+      }
+    }
+    for declaration in parsedProgram.enums {
+      if let rawType = declaration.rawType {
+        try rejectUnsupportedIntegerType(
+          rawType, line: declaration.line, column: declaration.column)
+      }
+      for values in declaration.associated.values {
+        for value in values {
+          try rejectUnsupportedIntegerType(
+            value.type, line: declaration.line, column: declaration.column)
+        }
       }
     }
     let enumMap = Dictionary(
@@ -3271,6 +3176,9 @@ public enum SwiftSourceCompiler {
         guard environment.localTypes[name] == nil else {
           throw SwiftSourceError(
             "duplicate local binding '\(name)'", line: line, column: column)
+        }
+        if let declaredType {
+          try rejectUnsupportedIntegerType(declaredType, line: line, column: column)
         }
         if let className = classConstructorName(value, in: environment) {
           if let declaredType, declaredType != .named(className) {
@@ -6221,7 +6129,11 @@ public enum SwiftSourceCompiler {
         if case .array(let leftElement) = left, left == right { return .array(leftElement) }
       }
       switch operation {
-      case "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "~", "<<", ">>":
+      case "&+", "&-", "&*":
+        throw SwiftSourceError(
+          "wrapping arithmetic operator '\(operation)' is not supported",
+          line: line, column: column)
+      case "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>":
         guard left.isInteger, right == left else {
           throw SwiftSourceError(
             "operator '\(operation)' requires Int operands, found \(left.name) and \(right.name)",
@@ -6922,6 +6834,9 @@ public enum SwiftSourceCompiler {
         guard environment.localTypes[localName] == nil else {
           throw SwiftSourceError(
             "duplicate local binding '\(localName)'", line: line, column: column)
+        }
+        if let declaredType {
+          try rejectUnsupportedIntegerType(declaredType, line: line, column: column)
         }
         let valueType = try expressionType(
           value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
@@ -8327,7 +8242,10 @@ public enum SwiftSourceCompiler {
       switch operation {
       case "===": resolvedOperation = "=="
       case "!==": resolvedOperation = "!="
-      case "&+", "&-", "&*": resolvedOperation = String(operation.dropFirst())
+      case "&+", "&-", "&*":
+        throw SwiftSourceError(
+          "wrapping arithmetic operator '\(operation)' is not supported",
+          line: line, column: column)
       default: resolvedOperation = operation
       }
       if operation == "==" || operation == "!=" {
@@ -10608,8 +10526,7 @@ public enum SwiftSourceCompiler {
       return .named(value)
     }
     switch value {
-    case "Int", "Int8", "Int16", "Int32", "Int64": return .int
-    case "UInt", "UInt8", "UInt16", "UInt32", "UInt64": return .uint
+    case "Int": return .int
     case "Bool": return .bool
     case "String": return .string
     default: return .named(value)
@@ -11599,6 +11516,7 @@ public enum SwiftSourceCompiler {
   private static func validateType(
     _ type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int
   ) throws {
+    try rejectUnsupportedIntegerType(type, line: line, column: column)
     switch type {
     case .int, .uint, .bool, .string:
       return
@@ -11641,6 +11559,7 @@ public enum SwiftSourceCompiler {
     of type: SwiftSourceType, in program: SwiftSourceProgram, line: Int, column: Int,
     avoiding: Set<String> = [], rung: Int = 0, bounds: ParameterBounds = ParameterBounds()
   ) throws -> String {
+    try rejectUnsupportedIntegerType(type, line: line, column: column)
     let used =
       avoiding
       .union(program.variables.map(\.name))

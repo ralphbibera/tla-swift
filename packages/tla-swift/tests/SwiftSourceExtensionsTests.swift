@@ -143,53 +143,30 @@ final class SwiftSourceExtensionsTests: XCTestCase {
       "var x: Int = 0\n/// @range\nfunc step(a: Int) { x = a }\n",
       line: 2, column: 5, message: "requires arguments in parentheses")
     assertError(
-      "var x: UInt8 = 0\n/// @range(-1...2)\nfunc step(a: UInt8) { x = a }\n",
-      line: 2, column: 5, message: "must be non-negative")
-    assertError(
       "var x: Int = 0\n/// @range(0...2)\nprivate func helper(a: Int) -> Int { return a }\n",
       line: 2, column: 5, message: "applies only to exported functions")
   }
 
-  // MARK: - Fixed-width integer types
+  // MARK: - Fixed-width and unsigned integer types
 
-  func testFixedWidthIntegerTypesAndDefaults() throws {
-    let source = """
-      struct Packet {
-        var header: UInt8
-        var offset: Int16
-      }
-      var i8: Int8 = 0
-      var i16: Int16 = 0
-      var i32: Int32 = 0
-      var i64: Int64 = 0
-      var u: UInt = 0
-      var u8: UInt8 = 0
-      var u16: UInt16 = 0
-      var u32: UInt32 = 0
-      var u64: UInt64 = 0
-      var bytes: [UInt8] = []
-      var pkt: Packet = Packet(header: 0, offset: 0)
-
-      func setSigned(a: Int8) { i8 = a }
-      func setUnsigned(b: UInt16) { u16 = b }
-
-      /// @range(2...4)
-      func setCustomUnsigned(c: UInt64) { u64 = c }
-
-      /// @always
-      func valid() -> Bool {
-        return i8 >= -3 && i8 <= 3 && u16 >= 0 && u16 <= 3 && (u64 == 0 || (u64 >= 2 && u64 <= 4))
-          && i16 == 0 && i32 == 0 && i64 == 0 && u == 0 && u8 == 0 && u32 == 0
-          && bytes.isEmpty && pkt.header == 0 && pkt.offset == 0
-      }
-      """
-    let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "FixedInts")
-    let output = try contract.translate()
-    XCTAssertTrue(output.module.contains("a \\in -3..3"), output.module)
-    XCTAssertTrue(output.module.contains("b \\in 0..3"), output.module)
-    XCTAssertTrue(output.module.contains("c \\in 2..4"), output.module)
-    let result = try contract.check()
-    XCTAssertEqual(result.status, .success)
+  func testFixedWidthAndUnsignedIntegerTypesAndWrappingOpsAreRefused() throws {
+    for typeName in ["Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64"]
+    {
+      assertError(
+        "var x: \(typeName) = 0\nfunc step() { x = 1 }\n",
+        line: 1, column: 5, message: "fixed-width and unsigned integer type '\(typeName)'")
+    }
+    assertError(
+      "struct Packet { var header: UInt8 }\nvar pkt: Packet = Packet(header: 0)\nfunc step() {}\n",
+      line: 1, column: 21, message: "fixed-width and unsigned integer type 'UInt8'")
+    assertError(
+      "var x: Int = 0\nfunc step() { let y: Int8 = 0; x = 1 }\n",
+      line: 2, column: 19, message: "fixed-width and unsigned integer type 'Int8'")
+    for op in ["&+", "&-", "&*"] {
+      assertError(
+        "var x: Int = 0\nfunc step() { x = x \(op) 1 }\n",
+        line: 2, column: 15, message: "wrapping arithmetic operator '\(op)'")
+    }
   }
 
   // MARK: - Array slicing
