@@ -7,6 +7,7 @@ You check a struct from an app without changing it. You write one rule in a seco
 `Checkout.swift` is ordinary Swift. It has no tags and doesn't import TLA-swift:
 
 ```swift
+// Checkout.swift
 struct Checkout {
   enum Step { case editing, paying, paid }
 
@@ -39,6 +40,7 @@ struct Checkout {
 A rule is a top-level function that takes the state and returns a `Bool`. Put `/// @always` above it. The type of its parameter tells TLA-swift what to check. Save this as `CheckoutRules.swift`:
 
 ```swift
+// CheckoutRules.swift
 /// @always
 func chargesOnce(_ checkout: Checkout) -> Bool {
   checkout.charges <= 1
@@ -54,6 +56,8 @@ func neverUncharges(_ before: Checkout, _ after: Checkout) -> Bool {
 }
 ```
 
+Code in the same module can also call functions that aren't public. For a library, add `/// @public` to the rule file and only the public functions are called.
+
 ## Run it
 
 Pass both files:
@@ -66,6 +70,7 @@ tla Checkout.swift CheckoutRules.swift
 state: Checkout
 actions: Checkout.pay(), Checkout.finish(), Checkout.fail(_:)
 rules: chargesOnce
+NOT COVERED by this result: code in the module that calls Checkout.init(step:charges:error:)
 search: every order of up to 6 calls
 Starting... (<time>)
 Computing initial states...
@@ -75,20 +80,20 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
 
-State 2: <pay line 278, col 3 to line 279, col 21 of module Program>
+State 2: <pay line 157, col 3 to line 158, col 21 of module Program>
 state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
 
-State 3: <finish line 283, col 3 to line 284, col 21 of module Program>
+State 3: <finish line 162, col 3 to line 163, col 21 of module Program>
 state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
 
-State 4: <pay line 278, col 3 to line 279, col 21 of module Program>
+State 4: <pay line 157, col 3 to line 158, col 21 of module Program>
 state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
 
-State 5: <finish line 283, col 3 to line 284, col 21 of module Program>
+State 5: <finish line 162, col 3 to line 163, col 21 of module Program>
 state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
 ```
 
-The second `pay` runs after the first payment finished, so the customer is charged twice. Change the guard in `pay` to `step == .editing` and the run passes with exit status 0.
+The command exits with status 12. The second `pay` runs after the first payment finished, so the customer is charged twice. Change the guard in `pay` to `step == .editing` and no order of calls breaks the rule.
 
 In a trace, an enum value or an optional is written as `[t |-> "case", v |-> payload]`.
 
@@ -100,7 +105,7 @@ Pass the path of a file inside a package and TLA-swift builds the package first,
 
 TLA-swift asks the Swift compiler for its intermediate form (SIL) and translates that to TLA+. The compiler has already resolved types, overloads, `guard`, `defer`, copies of values and overflow checks, so the model follows what the compiler produced.
 
-- **State:** the type of the rule's parameter. TLA-swift starts from every `init` that other code can call.
+- **State:** the type of the rule's parameter. TLA-swift starts from every `init` that other code can call. Swift also makes an init that sets every stored property, which only the same module can call. It's left out when the type has another init, and the `NOT COVERED` line above says so.
 - **Actions:** the mutating functions that aren't private. TLA-swift calls them with sample values for each parameter.
 - **Values that only your code can make:** if a function returns a token whose `init` is private, TLA-swift passes only tokens that earlier calls returned.
 - **Traps:** a failed `precondition` that comes before any change skips the call. An index out of range or an overflow in the middle of a call fails the run.
