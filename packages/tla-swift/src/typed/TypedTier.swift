@@ -110,6 +110,8 @@ private struct TypedCompileContext {
   var isPrimedAllowed = false
   var inPrime = false
   var inlineDepth = 0
+  var assigned: UInt64 = UInt64.max
+  var isInit = false
 }
 
 private struct TypedVarSlot {
@@ -332,6 +334,9 @@ final class TypedCompiler {
     _ expr: Expression, locals: Set<String>, seen: inout Set<ObjectIdentifier>, depth: Int
   ) throws {
     if depth > 64 { throw TypedDecline() }
+    if substitutedExpressions.has(expr) || substitutionFrames.has(expr) {
+      throw TypedDecline()
+    }
     switch expr.kind {
     case .number:
       guard let n = Int(exactly: expr.value), isTlcInteger(n) else { throw TypedDecline() }
@@ -1897,25 +1902,41 @@ final class TypedCompiler {
       out.append(TypedStmt(.emit, imm: Int64(bitPattern: isInit ? UInt64.max : modified)))
       return
     }
+    var exprCtx = ctx
+    exprCtx.assigned = assigned
+    exprCtx.isInit = isInit
+    let allVarsMask: UInt64 =
+      variables.count == 64 ? UInt64.max : (UInt64(1) << variables.count) - 1
     let expr = exprs[index]
     let rest = Array(exprs[(index + 1)...])
     switch expr.kind {
     case .and:
       try compileRemaining(
         flattenConjunctions(expr.operands) + rest, index: 0, isInit: isInit,
-        assigned: &assigned, modified: modified, ctx: ctx, into: &out)
+        assigned: &assigned, modified: modified, ctx: exprCtx, into: &out)
     case .label:
       guard let body = expr.body else { throw TypedDecline() }
       try compileRemaining(
         [body] + rest, index: 0, isInit: isInit, assigned: &assigned, modified: modified,
-        ctx: ctx, into: &out)
+        ctx: exprCtx, into: &out)
     case .or:
+      if isInit && assigned == allVarsMask {
+        let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
+        guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
+        out.append(
+          TypedStmt(
+            .evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
+        try compileRemaining(
+          exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
+          ctx: exprCtx, into: &out)
+        return
+      }
       var branchRanges: [(Int32, Int32)] = []
       var allAssigned: UInt64?
       for op in expr.operands {
         var bAssigned = assigned
         let (bStart, bEnd) = try compileStmtList(
-          [op] + rest, isInit: isInit, assigned: &bAssigned, modified: modified, ctx: ctx)
+          [op] + rest, isInit: isInit, assigned: &bAssigned, modified: modified, ctx: exprCtx)
         branchRanges.append((bStart, bEnd))
         allAssigned = allAssigned.map { $0 & bAssigned } ?? bAssigned
       }
@@ -1948,14 +1969,14 @@ final class TypedCompiler {
       guard let condExpr = expr.condition, let consExpr = expr.consequent,
         let altExpr = expr.alternative
       else { throw TypedDecline() }
-      let cond = try compileExpr(condExpr, ctx: ctx, expectedShape: .bool)
+      let cond = try compileExpr(condExpr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = cond.kind else { throw TypedDecline() }
       var tAssigned = assigned
       let (tStart, tEnd) = try compileStmtList(
-        [consExpr] + rest, isInit: isInit, assigned: &tAssigned, modified: modified, ctx: ctx)
+        [consExpr] + rest, isInit: isInit, assigned: &tAssigned, modified: modified, ctx: exprCtx)
       var fAssigned = assigned
       let (fStart, fEnd) = try compileStmtList(
-        [altExpr] + rest, isInit: isInit, assigned: &fAssigned, modified: modified, ctx: ctx)
+        [altExpr] + rest, isInit: isInit, assigned: &fAssigned, modified: modified, ctx: exprCtx)
       assigned = tAssigned & fAssigned
       out.append(
         TypedStmt(
@@ -1964,12 +1985,23 @@ final class TypedCompiler {
           childAStart: tStart, childAEnd: tEnd,
           childBStart: fStart, childBEnd: fEnd))
     case .exists:
+      if isInit && assigned == allVarsMask {
+        let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
+        guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
+        out.append(
+          TypedStmt(
+            .evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
+        try compileRemaining(
+          exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
+          ctx: exprCtx, into: &out)
+        return
+      }
       guard let body = expr.body else { throw TypedDecline() }
       try compileExistsStmt(
         bounds: expr.bounds, boundIdx: expr.bounds.count - 1, predicate: body, rest: rest,
-        isInit: isInit, assigned: &assigned, modified: modified, ctx: ctx, into: &out)
+        isInit: isInit, assigned: &assigned, modified: modified, ctx: exprCtx, into: &out)
     case .letIn:
-      var inner = ctx
+      var inner = exprCtx
       for def in expr.definitions {
         if def.params.isEmpty {
           let compiled = try compileExpr(def.body, ctx: inner, expectedShape: nil)
@@ -2002,16 +2034,18 @@ final class TypedCompiler {
       }
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
-        ctx: ctx, into: &out)
+        ctx: exprCtx, into: &out)
     case .apply:
       guard let opName = expr.operatorName else { throw TypedDecline() }
-      if ctx.locals[opName] == nil, let def = getDefinition(opName, environment),
+      if exprCtx.locals[opName] == nil, let def = getDefinition(opName, environment),
         def.kind == .operatorDef
       {
-        var inner = TypedCompileContext(isPrimedAllowed: ctx.isPrimedAllowed, inlineDepth: ctx.inlineDepth + 1)
+        var inner = TypedCompileContext(
+          isPrimedAllowed: exprCtx.isPrimedAllowed, inlineDepth: exprCtx.inlineDepth + 1,
+          assigned: assigned, isInit: isInit)
         if inner.inlineDepth > 32 { throw TypedDecline() }
         for (p, arg) in zip(def.params, expr.args) {
-          inner.locals[p.name] = .param(expr: arg, scope: ctx.locals)
+          inner.locals[p.name] = .param(expr: arg, scope: exprCtx.locals)
         }
         try compileRemaining(
           [def.body] + rest, index: 0, isInit: isInit, assigned: &assigned, modified: modified,
@@ -2026,10 +2060,10 @@ final class TypedCompiler {
         let bit = UInt64(1) << varIdx
         let isIdentityCopy =
           !isInit && expr.args[1].kind == .identifier && expr.args[1].name == variables[varIdx]
-          && ctx.locals[variables[varIdx]] == nil
+          && exprCtx.locals[variables[varIdx]] == nil
         let nextModified = isIdentityCopy ? modified : (modified | bit)
-        let rhs = try compileExpr(expr.args[1], ctx: ctx, expectedShape: shape)
-        guard rhs.wordCount == shape.wordCount else { throw TypedDecline() }
+        let rhs = try compileExpr(expr.args[1], ctx: exprCtx, expectedShape: shape)
+        guard rhs.kind.shape == shape else { throw TypedDecline() }
         if (assigned & bit) != 0 {
           out.append(
             TypedStmt(
@@ -2049,7 +2083,7 @@ final class TypedCompiler {
         }
         try compileRemaining(
           exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: nextModified,
-          ctx: ctx, into: &out)
+          ctx: exprCtx, into: &out)
         return
       }
       if name == "\\in", expr.args.count == 2,
@@ -2068,48 +2102,50 @@ final class TypedCompiler {
           var bodyAssigned = assigned | bit
           let (bStart, bEnd) = try compileLoopBody(
             prefix: bodyOut, rest: rest, isInit: isInit, assigned: &bodyAssigned,
-            modified: modified | bit, ctx: ctx)
+            modified: modified | bit, ctx: exprCtx)
           assigned = bodyAssigned
           out.append(
             try makeLoopStmt(
               setExpr: expr.args[1], elemReg: elemReg, elemShape: shape,
-              bodyStart: bStart, bodyEnd: bEnd, ctx: ctx))
+              bodyStart: bStart, bodyEnd: bEnd, ctx: exprCtx))
           return
         }
       }
-      let guardExpr = try compileExpr(expr, ctx: ctx, expectedShape: .bool)
+      let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
       out.append(
         TypedStmt(.evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
-        ctx: ctx, into: &out)
+        ctx: exprCtx, into: &out)
     case .identifier:
-      if let name = expr.name, ctx.locals[name] == nil, varByName[name] == nil,
+      if let name = expr.name, exprCtx.locals[name] == nil, varByName[name] == nil,
         let def = getDefinition(name, environment), def.kind == .operatorDef, def.params.isEmpty
       {
-        let inner = TypedCompileContext(isPrimedAllowed: ctx.isPrimedAllowed, inlineDepth: ctx.inlineDepth + 1)
+        let inner = TypedCompileContext(
+          isPrimedAllowed: exprCtx.isPrimedAllowed, inlineDepth: exprCtx.inlineDepth + 1,
+          assigned: assigned, isInit: isInit)
         if inner.inlineDepth > 32 { throw TypedDecline() }
         try compileRemaining(
           [def.body] + rest, index: 0, isInit: isInit, assigned: &assigned, modified: modified,
           ctx: inner, into: &out)
         return
       }
-      let guardExpr = try compileExpr(expr, ctx: ctx, expectedShape: .bool)
+      let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
       out.append(
         TypedStmt(.evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
-        ctx: ctx, into: &out)
+        ctx: exprCtx, into: &out)
     default:
-      let guardExpr = try compileExpr(expr, ctx: ctx, expectedShape: .bool)
+      let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
       out.append(
         TypedStmt(.evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
-        ctx: ctx, into: &out)
+        ctx: exprCtx, into: &out)
     }
   }
 
@@ -2341,6 +2377,9 @@ final class TypedCompiler {
         }
       }
       if let varIdx = varByName[name] {
+        if ctx.isInit || ctx.inPrime {
+          guard (ctx.assigned & (UInt64(1) << varIdx)) != 0 else { throw TypedDecline() }
+        }
         let shape = layout.shapes[varIdx]
         let reg = allocRegs(shape.wordCount)
         emit(
@@ -2439,7 +2478,9 @@ final class TypedCompiler {
       patchJump(at: elseJump, to: currentCodePC())
       let elseVal = try compileExprIntoStream(
         altExpr, ctx: ctx, expectedShape: expectedShape ?? thenVal.kind.shape)
-      guard elseVal.wordCount == thenVal.wordCount else { throw TypedDecline() }
+      guard elseVal.kind.shape == thenVal.kind.shape, elseVal.wordCount == thenVal.wordCount else {
+        throw TypedDecline()
+      }
       if elseVal.wordCount == 1 {
         emit(TypedInst(.loadReg, dst: dst, a: elseVal.reg))
       } else {
@@ -2464,7 +2505,9 @@ final class TypedCompiler {
         emit(TypedInst(.jumpIfFalse, a: c.reg))
         let b = try compileExprIntoStream(
           arm.body, ctx: ctx, expectedShape: expectedShape ?? firstBody.kind.shape)
-        guard b.wordCount == firstBody.wordCount else { throw TypedDecline() }
+        guard b.kind.shape == firstBody.kind.shape, b.wordCount == firstBody.wordCount else {
+          throw TypedDecline()
+        }
         emitCopy(dst: dst, src: b.reg, count: b.wordCount)
         endJumps.append(currentCodePC())
         emit(TypedInst(.jump))
@@ -2473,7 +2516,9 @@ final class TypedCompiler {
       if let other = expr.other {
         let o = try compileExprIntoStream(
           other, ctx: ctx, expectedShape: expectedShape ?? firstBody.kind.shape)
-        guard o.wordCount == firstBody.wordCount else { throw TypedDecline() }
+        guard o.kind.shape == firstBody.kind.shape, o.wordCount == firstBody.wordCount else {
+          throw TypedDecline()
+        }
         emitCopy(dst: dst, src: o.reg, count: o.wordCount)
       } else {
         emit(TypedInst(.deopt))
@@ -2888,7 +2933,8 @@ final class TypedCompiler {
       def.kind == .operatorDef
     {
       var inner = TypedCompileContext(
-        isPrimedAllowed: ctx.isPrimedAllowed, inPrime: ctx.inPrime, inlineDepth: ctx.inlineDepth + 1)
+        isPrimedAllowed: ctx.isPrimedAllowed, inPrime: ctx.inPrime,
+        inlineDepth: ctx.inlineDepth + 1, assigned: ctx.assigned, isInit: ctx.isInit)
       if inner.inlineDepth > 32 { throw TypedDecline() }
       for (p, arg) in zip(def.params, expr.args) {
         inner.locals[p.name] = .param(expr: arg, scope: ctx.locals)
@@ -2900,6 +2946,7 @@ final class TypedCompiler {
     case "+", "-", "*", "\\div", "%", "^":
       let l = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: .int)
       let r = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: .int)
+      guard case .scalar(.int) = l.kind, case .scalar(.int) = r.kind else { throw TypedDecline() }
       let dst = allocRegs(1)
       let op: TypedOpcode
       switch name {
@@ -2914,12 +2961,14 @@ final class TypedCompiler {
       return (dst, .scalar(.int), 1)
     case "-.":
       let a = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: .int)
+      guard case .scalar(.int) = a.kind else { throw TypedDecline() }
       let dst = allocRegs(1)
       emit(TypedInst(.negI32, dst: dst, a: a.reg))
       return (dst, .scalar(.int), 1)
     case "<", "<=", ">", ">=":
       let l = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: .int)
       let r = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: .int)
+      guard case .scalar(.int) = l.kind, case .scalar(.int) = r.kind else { throw TypedDecline() }
       let dst = allocRegs(1)
       let op: TypedOpcode
       switch name {
@@ -2932,22 +2981,26 @@ final class TypedCompiler {
       return (dst, .scalar(.bool), 1)
     case "~":
       let a = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: .bool)
+      guard case .scalar(.bool) = a.kind else { throw TypedDecline() }
       let dst = allocRegs(1)
       emit(TypedInst(.notBool, dst: dst, a: a.reg))
       return (dst, .scalar(.bool), 1)
     case "<=>":
       let l = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: .bool)
       let r = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: .bool)
+      guard case .scalar(.bool) = l.kind, case .scalar(.bool) = r.kind else { throw TypedDecline() }
       let dst = allocRegs(1)
       emit(TypedInst(.iffBool, dst: dst, a: l.reg, b: r.reg))
       return (dst, .scalar(.bool), 1)
     case "=>":
       let l = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: .bool)
+      guard case .scalar(.bool) = l.kind else { throw TypedDecline() }
       let dst = allocRegs(1)
       emit(TypedInst(.loadConst, dst: dst, imm: 1))
       let skipJump = currentCodePC()
       emit(TypedInst(.jumpIfFalse, a: l.reg))
       let r = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: .bool)
+      guard case .scalar(.bool) = r.kind else { throw TypedDecline() }
       emit(TypedInst(.loadReg, dst: dst, a: r.reg))
       patchJump(at: skipJump, to: currentCodePC())
       return (dst, .scalar(.bool), 1)
@@ -2971,6 +3024,9 @@ final class TypedCompiler {
         } else {
           r = try compileExprIntoStream(rExpr, ctx: ctx, expectedShape: l.kind.shape)
         }
+      }
+      guard let lShape = l.kind.shape, let rShape = r.kind.shape, lShape == rShape else {
+        throw TypedDecline()
       }
       let dst = allocRegs(1)
       if l.wordCount == 1 && r.wordCount == 1 {
@@ -3260,6 +3316,11 @@ final class TypedCompiler {
       let lhs = try compileExprIntoStream(lhsExpr, ctx: ctx, expectedShape: .int)
       let lo = try compileExprIntoStream(rhsExpr.args[0], ctx: ctx, expectedShape: .int)
       let hi = try compileExprIntoStream(rhsExpr.args[1], ctx: ctx, expectedShape: .int)
+      guard case .scalar(.int) = lhs.kind, case .scalar(.int) = lo.kind,
+        case .scalar(.int) = hi.kind
+      else {
+        throw TypedDecline()
+      }
       let ge = allocRegs(1)
       let le = allocRegs(1)
       emit(TypedInst(.geI32, dst: ge, a: lhs.reg, b: lo.reg))
@@ -3281,7 +3342,9 @@ final class TypedCompiler {
       let fullMask: UInt64 = setShape.count == 64 ? UInt64.max : (UInt64(1) << setShape.count) - 1
       let maskReg = allocRegs(1)
       emit(TypedInst(.loadConst, dst: maskReg, imm: Int64(bitPattern: fullMask)))
-      if case .scalar = lhs.kind, setShape.isHomogeneous, setShape.elementShapes[0].isScalar {
+      if case .scalar(let lhsShape) = lhs.kind, setShape.isHomogeneous,
+        setShape.elementShapes[0] == lhsShape
+      {
         emit(TypedInst(.bitSetContainsScalar, dst: dst, a: lhs.reg, b: maskReg, c: sid))
         return dst
       }
@@ -3304,10 +3367,14 @@ final class TypedCompiler {
       let sid = internSetShape(setShape)
       let lhs = try compileExprIntoStream(lhsExpr, ctx: ctx, expectedShape: nil)
       switch lhs.kind {
-      case .bitSetElement:
+      case .bitSetElement(_, let lhsSetShape):
+        guard lhsSetShape == setShape else { throw TypedDecline() }
         emit(TypedInst(.bitSetContainsElement, dst: dst, a: lhs.reg, b: rhs.reg))
         return dst
-      case .scalar:
+      case .scalar(let lhsShape):
+        guard setShape.isHomogeneous, setShape.elementShapes[0] == lhsShape else {
+          throw TypedDecline()
+        }
         emit(TypedInst(.bitSetContainsScalar, dst: dst, a: lhs.reg, b: rhs.reg, c: sid))
         return dst
       default:
@@ -3319,10 +3386,14 @@ final class TypedCompiler {
       let sid = internSetShape(setShape)
       let lhs = try compileExprIntoStream(lhsExpr, ctx: ctx, expectedShape: nil)
       switch lhs.kind {
-      case .bitSetElement:
+      case .bitSetElement(_, let lhsSetShape):
+        guard lhsSetShape == setShape else { throw TypedDecline() }
         emit(TypedInst(.bitSet128ContainsElement, dst: dst, a: lhs.reg, b: rhs.reg))
         return dst
-      case .scalar:
+      case .scalar(let lhsShape):
+        guard setShape.isHomogeneous, setShape.elementShapes[0] == lhsShape else {
+          throw TypedDecline()
+        }
         emit(TypedInst(.bitSet128ContainsScalar, dst: dst, a: lhs.reg, b: rhs.reg, c: sid))
         return dst
       default:
@@ -3330,8 +3401,11 @@ final class TypedCompiler {
         emit(TypedInst(.bitSet128ContainsElement, dst: dst, a: bitReg, b: rhs.reg))
         return dst
       }
-    case .dynScalarSet:
+    case .dynScalarSet(let elemShape, _):
       let lhs = try compileExprIntoStream(lhsExpr, ctx: ctx, expectedShape: nil)
+      guard case .scalar(let lhsShape) = lhs.kind, lhsShape == elemShape else {
+        throw TypedDecline()
+      }
       emit(TypedInst(.dynSetContainsScalar, dst: dst, a: lhs.reg, b: rhs.reg))
       return dst
     default:
@@ -3400,6 +3474,21 @@ final class TypedCompiler {
   private func compileQuantifierExpr(
     bounds: [Bound], boundIdx: Int, predicate: Expression, isForall: Bool, ctx: TypedCompileContext
   ) throws -> (reg: Int32, kind: TypedExprValueKind, wordCount: Int) {
+    var infos: [IterationSetDesc] = []
+    infos.reserveCapacity(bounds.count)
+    for bound in bounds {
+      guard bound.pattern.kind == .name else { throw TypedDecline() }
+      infos.append(try describeIterationSet(bound.set, ctx: ctx))
+    }
+    return try compileQuantifierLoops(
+      bounds: bounds, infos: infos, boundIdx: boundIdx, predicate: predicate, isForall: isForall,
+      ctx: ctx)
+  }
+
+  private func compileQuantifierLoops(
+    bounds: [Bound], infos: [IterationSetDesc], boundIdx: Int, predicate: Expression,
+    isForall: Bool, ctx: TypedCompileContext
+  ) throws -> (reg: Int32, kind: TypedExprValueKind, wordCount: Int) {
     if boundIdx >= bounds.count {
       return try compileExprIntoStream(predicate, ctx: ctx, expectedShape: .bool)
     }
@@ -3407,13 +3496,14 @@ final class TypedCompiler {
     guard bound.pattern.kind == .name, let name = bound.pattern.name else { throw TypedDecline() }
     let dst = allocRegs(1)
     emit(TypedInst(.loadConst, dst: dst, imm: isForall ? 1 : 0))
-    let info = try describeIterationSet(bound.set, ctx: ctx)
+    let info = infos[boundIdx]
     let elemReg = allocRegs(1)
     var inner = ctx
     inner.locals[name] = .value(reg: elemReg, kind: info.elemKind, wordCount: 1, typeVar: nil)
     let (loopInit, exitPC) = try emitInlineLoopHeader(info, elemReg: elemReg)
-    let pred = try compileQuantifierExpr(
-      bounds: bounds, boundIdx: boundIdx + 1, predicate: predicate, isForall: isForall, ctx: inner)
+    let pred = try compileQuantifierLoops(
+      bounds: bounds, infos: infos, boundIdx: boundIdx + 1, predicate: predicate,
+      isForall: isForall, ctx: inner)
     let shortJump = currentCodePC()
     emit(TypedInst(isForall ? .jumpIfFalse : .jumpIfTrue, a: pred.reg))
     emit(TypedInst(.jump, imm: Int64(loopInit)))

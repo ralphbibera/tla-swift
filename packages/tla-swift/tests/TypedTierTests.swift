@@ -501,4 +501,158 @@ final class TypedTierTests: XCTestCase {
     XCTAssertEqual(divZeroResult.status, .error)
     XCTAssertEqual(divZeroResult.failure?.exitCode, 255)
   }
+
+  func testConformanceRegressionsMatchGeneral() throws {
+    let cases: [(name: String, source: String, config: String)] = [
+      (
+        "InitReadBeforeAssign",
+        """
+        ---- MODULE InitReadBeforeAssign ----
+        EXTENDS Naturals
+        VARIABLES x, y
+        Init == x = y /\\ y = 1
+        Next == UNCHANGED <<x, y>>
+        ====
+        """,
+        "INIT Init\nNEXT Next\n"
+      ),
+      (
+        "NextReadBeforeAssign",
+        """
+        ---- MODULE NextReadBeforeAssign ----
+        EXTENDS Naturals
+        VARIABLES x, y
+        Init == x = 0 /\\ y = 0
+        Next == y' = x' /\\ x' = 1
+        ====
+        """,
+        "INIT Init\nNEXT Next\n"
+      ),
+      (
+        "NextGuardReadsLaterPrime",
+        """
+        ---- MODULE NextGuardReadsLaterPrime ----
+        EXTENDS Naturals
+        VARIABLE x
+        Init == x = 0
+        Next == x' > 0 /\\ x' = 1
+        ====
+        """,
+        "INIT Init\nNEXT Next\n"
+      ),
+      (
+        "LetPrimeReread",
+        """
+        ---- MODULE LetPrimeReread ----
+        EXTENDS Integers
+        VARIABLE x
+        Init == x = 0
+        Next == LET n == x' IN /\\ x' = (x + 1) % 2 /\\ n = (x + 1) % 2
+        Spec == Init /\\ [][Next]_x
+        ====
+        """,
+        "SPECIFICATION Spec\n"
+      ),
+      (
+        "IncomparableIntervalMember",
+        """
+        ---- MODULE IncomparableIntervalMember ----
+        EXTENDS Integers
+        VARIABLE x
+        Init == x = 0
+        Next == UNCHANGED x
+        Inv == "a" \\in 1..2
+        ====
+        """,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n"
+      ),
+      (
+        "IncomparableSetMember",
+        """
+        ---- MODULE IncomparableSetMember ----
+        EXTENDS Integers
+        VARIABLE x
+        Init == x = 0
+        Next == UNCHANGED x
+        Inv == "a" \\in {1, 2}
+        ====
+        """,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n"
+      ),
+      (
+        "ModelValueSetCompare",
+        """
+        ---- MODULE ModelValueSetCompare ----
+        EXTENDS Integers
+        CONSTANT mv
+        VARIABLE x
+        Init == x = 0
+        Next == UNCHANGED x
+        Inv == {mv} # {1} /\\ {1} # {mv} /\\ mv \\notin {1, 2}
+        ====
+        """,
+        "INIT Init\nNEXT Next\nCONSTANT mv = mv\nINVARIANT Inv\n"
+      ),
+      (
+        "EmptyFirstBoundError",
+        """
+        ---- MODULE EmptyFirstBoundError ----
+        EXTENDS Integers
+        VARIABLE x
+        Init == x = 0
+        Next == UNCHANGED x
+        Inv == \\A a \\in {}, b \\in 1 \\div 0 .. 1 : TRUE
+        ====
+        """,
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n"
+      ),
+      (
+        "FunctionToSeqCopy",
+        """
+        ---- MODULE FunctionToSeqCopy ----
+        EXTENDS Integers
+        VARIABLES x, y
+        Init == x = [e \\in {1} |-> 0] /\\ y = <<>>
+        Next == x' = x /\\ y' = x'
+        ====
+        """,
+        "INIT Init\nNEXT Next\n"
+      ),
+      (
+        "InstanceSubPrime",
+        """
+        ---- MODULE InstanceSubPrime ----
+        EXTENDS Naturals
+        VARIABLE x
+        ---- MODULE Inner ----
+        VARIABLE v
+        Same == v' = v
+        ====
+        M == INSTANCE Inner WITH v <- x + 1
+        Init == x = 0
+        Next == x' = 1 - x /\\ M!Same
+        ====
+        """,
+        "INIT Init\nNEXT Next\n"
+      ),
+      (
+        "InitAllAssignedDisjunction",
+        """
+        ---- MODULE InitAllAssignedDisjunction ----
+        VARIABLE x
+        Init == x = 0 /\\ (1 = 1 \\/ 2 = 2 \\/ 3 = 3)
+        Next == UNCHANGED x
+        ====
+        """,
+        "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"
+      ),
+    ]
+    for item in cases {
+      try assertMatchesGeneral(source: item.source, config: item.config)
+    }
+    let allAssignedResult = try runCheck(
+      source: cases[cases.count - 1].source, config: cases[cases.count - 1].config)
+    XCTAssertEqual(allAssignedResult.initialStates?.generated, 1)
+    XCTAssertEqual(allAssignedResult.initialStates?.distinct, 1)
+  }
 }
