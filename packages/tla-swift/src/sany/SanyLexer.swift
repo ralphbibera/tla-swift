@@ -33,24 +33,6 @@ enum SanyLexerResult {
   case error(SanyLexicalError)
 }
 
-struct SanyTokenPattern {
-  let firsts: String
-  let kind: Int
-  let regex: NSRegularExpression
-}
-
-struct SanyPatternSource {
-  let kind: String
-  let firsts: String
-  let rest: String
-
-  init(_ kind: String, _ firsts: String, _ rest: String) {
-    self.kind = kind
-    self.firsts = firsts
-    self.rest = rest
-  }
-}
-
 enum SanyLexerTables {
   static let kinds: [[String]] = [
     ["EOF"],
@@ -998,118 +980,45 @@ enum SanyLexerTables {
     "≀": [1],
   ]
 
-  static let specPatterns: [String: [SanyTokenPattern]] = createPatterns(
-    [
-      SanyPatternSource("_BM0", "-", beginModule),
-      SanyPatternSource("SEPARATOR", "-", "---+"),
-      SanyPatternSource("END_MODULE", "=", "===+"),
-      SanyPatternSource("NUMBER_LITERAL", digits, "[0-9]*"),
-      SanyPatternSource("NUMBER_LITERAL", "\\", "[oO][0-7]+"),
-      SanyPatternSource("NUMBER_LITERAL", "\\", "[bB][01]+"),
-      SanyPatternSource("NUMBER_LITERAL", "\\", "[hH][0-9a-fA-F]+"),
-      SanyPatternSource("STRING_LITERAL", "\"", "(?:[^\"\\n\\r\\\\]|\\\\[ntrf\\\\\"])*\\\""),
-    ] + bandPatterns + borPatterns + identifierPatterns + [
-      SanyPatternSource("ProofStepLexeme", "<", "[0-9]+>\\w+"),
-      SanyPatternSource("ProofImplicitStepLexeme", "<", "[+*]>[A-Za-z0-9]+"),
-      SanyPatternSource("ProofStepDotLexeme", "<", step + "\\w+\\.+"),
-      SanyPatternSource("BareLevelLexeme", "<", step),
-      SanyPatternSource("UnnumberedStepLexeme", "<", step + "(?:\\*\\.*|-\\.*|\\.+)"),
-    ])
-  static let defaultPatterns: [String: [SanyTokenPattern]] = createPatterns([
-    SanyPatternSource("BEGIN_PRAGMA", "-", "-->"),
-    SanyPatternSource("_BM1", "-", beginModule),
-  ])
-  static let pragmaPatterns: [String: [SanyTokenPattern]] = createPatterns(
-    [
-      SanyPatternSource("NUMBER", digits, "[0-9]*"),
-      SanyPatternSource("_BM2", "-", beginModule),
-    ] + bandPatterns + borPatterns + identifierPatterns)
+  static let eofKind = getKind("EOF")
+  static let beginPragmaKind = getKind("BEGIN_PRAGMA")
+  static let bm0Kind = getKind("_BM0")
+  static let bm1Kind = getKind("_BM1")
+  static let bm2Kind = getKind("_BM2")
+  static let separatorKind = getKind("SEPARATOR")
+  static let endModuleKind = getKind("END_MODULE")
+  static let numberKind = getKind("NUMBER")
+  static let numberLiteralKind = getKind("NUMBER_LITERAL")
+  static let stringLiteralKind = getKind("STRING_LITERAL")
+  static let bandKind = getKind("BAND")
+  static let borKind = getKind("BOR")
+  static let identifierKind = getKind("IDENTIFIER")
+  static let proofStepKind = getKind("ProofStepLexeme")
+  static let proofImplicitStepKind = getKind("ProofImplicitStepLexeme")
+  static let proofStepDotKind = getKind("ProofStepDotLexeme")
+  static let bareLevelKind = getKind("BareLevelLexeme")
+  static let unnumberedStepKind = getKind("UnnumberedStepLexeme")
+  static let moduleUnits: [UInt16] = [0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45]
 
-  static let digits = "0123456789"
-  static let uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-  static let lettersButSW: String = {
-    let all = uppercase + uppercase.lowercased()
-    return String(all.filter { $0 != "S" && $0 != "W" })
-  }()
-  static let beginModule = "---+ *MODULE"
-  static let identifierPatterns: [SanyPatternSource] = [
-    SanyPatternSource("IDENTIFIER", "_", "\\w*[A-Za-z]\\w*"),
-    SanyPatternSource("IDENTIFIER", digits, "\\w*[A-Za-z]\\w*"),
-    SanyPatternSource("IDENTIFIER", "WS", "(?:[a-zA-EG-Z_0-9]\\w*)?"),
-    SanyPatternSource("IDENTIFIER", "WS", "F(?:[A-Za-z0-9]\\w*)?"),
-    SanyPatternSource("IDENTIFIER", lettersButSW, "\\w*"),
-    SanyPatternSource("IDENTIFIER", "@ℕℤℝ", ""),
-  ]
-  static func junctionPatterns(_ kind: String, _ junction: String) -> [SanyPatternSource] {
-    [
-      SanyPatternSource(kind, digits, "[A-Za-z0-9]*\(junction)"),
-      SanyPatternSource(kind, "WS", "[a-zA-EG-Z0-9][A-Za-z0-9]*\(junction)"),
-      SanyPatternSource(kind, lettersButSW, "[A-Za-z0-9]*\(junction)"),
-    ]
-  }
-  static let bandPatterns = junctionPatterns("BAND", "\\.\\/\\\\")
-  static let borPatterns = junctionPatterns("BOR", "\\.\\\\\\/")
-  static let step = "(?:[0-9]+|\\+|\\*)>"
-
-  static let stringPrefix = createPattern("\"(?:[^\"\\n\\r\\\\]|\\\\[ntrf\\\\\"])*\\\\?")
-  static let literalPrefixes: Set<String> = {
-    var prefixes: Set<String> = []
-    for image in literalKinds.keys {
+  static let literalsByFirst: [UInt16: [([UInt16], Int)]] = {
+    var result: [UInt16: [([UInt16], Int)]] = [:]
+    for (image, kind) in literalKinds {
       let units = Array(image.utf16)
-      if units.count < 2 { continue }
-      for length in 1..<units.count {
-        prefixes.insert(String(decoding: units[0..<length], as: UTF16.self))
-      }
+      guard let first = units.first else { continue }
+      result[first, default: []].append((units, kind))
     }
-    return prefixes
-  }()
-
-  private static func escapeFirsts(_ firsts: String) -> String {
-    var out = ""
-    for character in firsts {
-      if character == "\\" || character == "]" || character == "^" || character == "-" {
-        out.append("\\")
-      }
-      out.append(character)
-    }
-    return out
-  }
-
-  private static func createPatterns(_ patterns: [SanyPatternSource]) -> [String:
-    [SanyTokenPattern]]
-  {
-    let tokenPatterns = patterns.map { pattern -> SanyTokenPattern in
-      let body = pattern.rest.replacingOccurrences(of: "\\w", with: "[A-Za-z0-9_]")
-      let source = "[\(escapeFirsts(pattern.firsts))]\(body)"
-      return SanyTokenPattern(
-        firsts: pattern.firsts,
-        kind: getKind(pattern.kind),
-        regex: createPattern(source))
-    }
-    var result: [String: [SanyTokenPattern]] = [:]
-    var seen: Set<String> = []
-    for pattern in patterns {
-      for character in pattern.firsts where seen.insert(String(character)).inserted {
-        result[String(character)] = tokenPatterns.filter { $0.firsts.contains(character) }
+    for first in result.keys {
+      result[first]?.sort { left, right in
+        if left.0.count != right.0.count { return left.0.count > right.0.count }
+        return left.1 < right.1
       }
     }
     return result
-  }
+  }()
 }
 
 func getKind(_ name: String) -> Int {
   SanyLexerTables.kindIndexes[name] ?? -1
-}
-
-private func getMatchLength(_ pattern: NSRegularExpression, _ text: String, _ offset: Int) -> Int {
-  let length = text.utf16.count
-  guard offset >= 0, offset <= length else { return 0 }
-  let range = NSRange(location: offset, length: length - offset)
-  guard let match = pattern.firstMatch(in: text, options: [.anchored], range: range) else {
-    return 0
-  }
-  guard match.range.location == offset else { return 0 }
-  return match.range.length
 }
 
 private struct SanyTokenMatch {
@@ -1122,36 +1031,376 @@ private func getLongerMatch(_ best: SanyTokenMatch, _ match: SanyTokenMatch) -> 
     ? match : best
 }
 
-private func matchPatterns(
-  _ patterns: [String: [SanyTokenPattern]], _ ns: NSString, _ text: String, _ offset: Int
-) -> SanyTokenMatch {
-  guard offset >= 0, offset < ns.length else { return SanyTokenMatch(kind: -1, length: 0) }
-  let first = ns.substring(with: NSRange(location: offset, length: 1))
-  guard let candidates = patterns[first] else { return SanyTokenMatch(kind: -1, length: 0) }
-  return candidates.reduce(SanyTokenMatch(kind: -1, length: 0)) { best, pattern in
-    getLongerMatch(
-      best,
-      SanyTokenMatch(kind: pattern.kind, length: getMatchLength(pattern.regex, text, offset)))
+@inline(__always)
+private func isSanyDigit(_ unit: UInt16) -> Bool {
+  unit >= 0x30 && unit <= 0x39
+}
+
+@inline(__always)
+private func isSanyAsciiLetter(_ unit: UInt16) -> Bool {
+  (unit >= 0x41 && unit <= 0x5a) || (unit >= 0x61 && unit <= 0x7a)
+}
+
+@inline(__always)
+private func isSanyWord(_ unit: UInt16) -> Bool {
+  isSanyAsciiLetter(unit) || isSanyDigit(unit) || unit == 0x5f
+}
+
+@inline(__always)
+private func isSanyAlnum(_ unit: UInt16) -> Bool {
+  isSanyAsciiLetter(unit) || isSanyDigit(unit)
+}
+
+@inline(__always)
+private func isSanyLetterButSW(_ unit: UInt16) -> Bool {
+  isSanyAsciiLetter(unit) && unit != 0x53 && unit != 0x57
+}
+
+@inline(__always)
+private func isSanyWsSecond(_ unit: UInt16) -> Bool {
+  isSanyWord(unit) && unit != 0x46
+}
+
+@inline(__always)
+private func isSanyJunctionWsSecond(_ unit: UInt16) -> Bool {
+  isSanyAlnum(unit) && unit != 0x46
+}
+
+@inline(__always)
+private func isSanyOctal(_ unit: UInt16) -> Bool {
+  unit >= 0x30 && unit <= 0x37
+}
+
+@inline(__always)
+private func isSanyBinary(_ unit: UInt16) -> Bool {
+  unit == 0x30 || unit == 0x31
+}
+
+@inline(__always)
+private func isSanyHex(_ unit: UInt16) -> Bool {
+  isSanyDigit(unit) || (unit >= 0x41 && unit <= 0x46) || (unit >= 0x61 && unit <= 0x66)
+}
+
+@inline(__always)
+private func isSanyStringEscape(_ unit: UInt16) -> Bool {
+  unit == 0x6e || unit == 0x74 || unit == 0x72 || unit == 0x66 || unit == 0x5c || unit == 0x22
+}
+
+private func unitsMatch(_ units: [UInt16], _ offset: Int, _ expected: [UInt16]) -> Bool {
+  guard offset + expected.count <= units.count else { return false }
+  for index in 0..<expected.count where units[offset + index] != expected[index] {
+    return false
+  }
+  return true
+}
+
+private func matchBeginModule(_ units: [UInt16], _ offset: Int) -> Int {
+  var index = offset
+  while index < units.count && units[index] == 0x2d { index += 1 }
+  guard index - offset >= 4 else { return 0 }
+  while index < units.count && units[index] == 0x20 { index += 1 }
+  guard unitsMatch(units, index, SanyLexerTables.moduleUnits) else { return 0 }
+  return index + SanyLexerTables.moduleUnits.count - offset
+}
+
+private func matchRepeated(_ units: [UInt16], _ offset: Int, _ unit: UInt16, _ minCount: Int) -> Int
+{
+  var index = offset
+  while index < units.count && units[index] == unit { index += 1 }
+  let length = index - offset
+  return length >= minCount ? length : 0
+}
+
+private func matchStringLiteral(_ units: [UInt16], _ offset: Int, allowIncomplete: Bool) -> Int {
+  guard offset < units.count && units[offset] == 0x22 else { return 0 }
+  var index = offset + 1
+  while index < units.count {
+    let unit = units[index]
+    if unit == 0x22 { return allowIncomplete ? index - offset : index + 1 - offset }
+    if unit == 0x0a || unit == 0x0d { return allowIncomplete ? index - offset : 0 }
+    if unit == 0x5c {
+      if index + 1 < units.count && isSanyStringEscape(units[index + 1]) {
+        index += 2
+        continue
+      }
+      return allowIncomplete ? index + 1 - offset : 0
+    }
+    index += 1
+  }
+  return allowIncomplete ? index - offset : 0
+}
+
+private func matchStep(_ units: [UInt16], _ offset: Int) -> Int {
+  guard offset < units.count else { return 0 }
+  let first = units[offset]
+  var index = offset
+  if isSanyDigit(first) {
+    while index < units.count && isSanyDigit(units[index]) { index += 1 }
+  } else if first == 0x2b || first == 0x2a {
+    index += 1
+  } else {
+    return 0
+  }
+  guard index < units.count && units[index] == 0x3e else { return 0 }
+  return index + 1 - offset
+}
+
+private func matchJunctionSuffix(_ units: [UInt16], _ index: Int, _ best: inout SanyTokenMatch) {
+  guard index + 2 < units.count && units[index] == 0x2e else { return }
+  let second = units[index + 1]
+  let third = units[index + 2]
+  if second == 0x2f && third == 0x5c {
+    best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.bandKind, length: index + 3))
+  } else if second == 0x5c && third == 0x2f {
+    best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.borKind, length: index + 3))
   }
 }
 
-private func matchSpecToken(_ ns: NSString, _ text: String, _ offset: Int) -> SanyTokenMatch {
-  let first = ns.substring(with: NSRange(location: offset, length: 1))
-  var literalLength: Int?
-  for length in SanyLexerTables.literalLengths[first] ?? [] {
-    let clamped = min(length, ns.length - offset)
-    let image = ns.substring(with: NSRange(location: offset, length: clamped))
-    if SanyLexerTables.literalKinds[image] != nil {
-      literalLength = clamped
+private func matchWordOrJunction(
+  _ units: [UInt16], _ offset: Int, _ best: inout SanyTokenMatch, _ isNumberMode: Bool
+) {
+  let count = units.count
+  let first = units[offset]
+  if first == 0x5f {
+    var index = offset + 1
+    var hasLetter = false
+    while index < count && isSanyWord(units[index]) {
+      if isSanyAsciiLetter(units[index]) { hasLetter = true }
+      index += 1
+    }
+    if hasLetter {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: index - offset))
+    }
+    return
+  }
+  if first == 0x40 || first == 0x2115 || first == 0x2124 || first == 0x211d {
+    best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: 1))
+    return
+  }
+  if isSanyDigit(first) {
+    var numEnd = offset + 1
+    while numEnd < count && isSanyDigit(units[numEnd]) { numEnd += 1 }
+    best = getLongerMatch(
+      best,
+      SanyTokenMatch(
+        kind: isNumberMode ? SanyLexerTables.numberKind : SanyLexerTables.numberLiteralKind,
+        length: numEnd - offset))
+    var alnumEnd = offset + 1
+    while alnumEnd < count && isSanyAlnum(units[alnumEnd]) { alnumEnd += 1 }
+    var junctionMatch = SanyTokenMatch(kind: -1, length: 0)
+    matchJunctionSuffix(units, alnumEnd, &junctionMatch)
+    if junctionMatch.length > 0 {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: junctionMatch.kind, length: junctionMatch.length - offset))
+    }
+    var wordEnd = offset + 1
+    var hasLetter = false
+    while wordEnd < count && isSanyWord(units[wordEnd]) {
+      if isSanyAsciiLetter(units[wordEnd]) { hasLetter = true }
+      wordEnd += 1
+    }
+    if hasLetter {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: wordEnd - offset))
+    }
+    return
+  }
+  if first == 0x57 || first == 0x53 {
+    best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: 1))
+    if offset + 1 < count {
+      let second = units[offset + 1]
+      if isSanyWsSecond(second) {
+        var wordEnd = offset + 2
+        while wordEnd < count && isSanyWord(units[wordEnd]) { wordEnd += 1 }
+        best = getLongerMatch(
+          best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: wordEnd - offset))
+        if isSanyJunctionWsSecond(second) {
+          var alnumEnd = offset + 2
+          while alnumEnd < count && isSanyAlnum(units[alnumEnd]) { alnumEnd += 1 }
+          var junctionMatch = SanyTokenMatch(kind: -1, length: 0)
+          matchJunctionSuffix(units, alnumEnd, &junctionMatch)
+          if junctionMatch.length > 0 {
+            best = getLongerMatch(
+              best, SanyTokenMatch(kind: junctionMatch.kind, length: junctionMatch.length - offset))
+          }
+        }
+      } else if second == 0x46 {
+        var wordEnd = offset + 2
+        if wordEnd < count && isSanyAlnum(units[wordEnd]) {
+          wordEnd += 1
+          while wordEnd < count && isSanyWord(units[wordEnd]) { wordEnd += 1 }
+        }
+        best = getLongerMatch(
+          best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: wordEnd - offset))
+      }
+    }
+    return
+  }
+  if isSanyLetterButSW(first) {
+    var alnumEnd = offset + 1
+    while alnumEnd < count && isSanyAlnum(units[alnumEnd]) { alnumEnd += 1 }
+    var junctionMatch = SanyTokenMatch(kind: -1, length: 0)
+    matchJunctionSuffix(units, alnumEnd, &junctionMatch)
+    if junctionMatch.length > 0 {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: junctionMatch.kind, length: junctionMatch.length - offset))
+    }
+    var wordEnd = alnumEnd
+    while wordEnd < count && isSanyWord(units[wordEnd]) { wordEnd += 1 }
+    best = getLongerMatch(
+      best, SanyTokenMatch(kind: SanyLexerTables.identifierKind, length: wordEnd - offset))
+  }
+}
+
+private func matchDefaultPatterns(_ units: [UInt16], _ offset: Int) -> SanyTokenMatch {
+  guard offset < units.count && units[offset] == 0x2d else {
+    return SanyTokenMatch(kind: -1, length: 0)
+  }
+  var best = SanyTokenMatch(kind: -1, length: 0)
+  if offset + 2 < units.count && units[offset + 1] == 0x2d && units[offset + 2] == 0x3e {
+    best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.beginPragmaKind, length: 3))
+  }
+  let bmLength = matchBeginModule(units, offset)
+  if bmLength > 0 {
+    best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.bm1Kind, length: bmLength))
+  }
+  return best
+}
+
+private func matchPragmaPatterns(_ units: [UInt16], _ offset: Int) -> SanyTokenMatch {
+  guard offset < units.count else { return SanyTokenMatch(kind: -1, length: 0) }
+  var best = SanyTokenMatch(kind: -1, length: 0)
+  if units[offset] == 0x2d {
+    let bmLength = matchBeginModule(units, offset)
+    if bmLength > 0 {
+      best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.bm2Kind, length: bmLength))
+    }
+    return best
+  }
+  matchWordOrJunction(units, offset, &best, true)
+  return best
+}
+
+private func matchSpecPatterns(_ units: [UInt16], _ offset: Int) -> SanyTokenMatch {
+  let count = units.count
+  guard offset < count else { return SanyTokenMatch(kind: -1, length: 0) }
+  let first = units[offset]
+  var best = SanyTokenMatch(kind: -1, length: 0)
+  switch first {
+  case 0x2d:
+    let bmLength = matchBeginModule(units, offset)
+    if bmLength > 0 {
+      best = getLongerMatch(best, SanyTokenMatch(kind: SanyLexerTables.bm0Kind, length: bmLength))
+    }
+    let sepLength = matchRepeated(units, offset, 0x2d, 4)
+    if sepLength > 0 {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: SanyLexerTables.separatorKind, length: sepLength))
+    }
+  case 0x3d:
+    let endLength = matchRepeated(units, offset, 0x3d, 4)
+    if endLength > 0 {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: SanyLexerTables.endModuleKind, length: endLength))
+    }
+  case 0x5c:
+    guard offset + 2 < count else { break }
+    let base = units[offset + 1]
+    var index = offset + 2
+    if base == 0x6f || base == 0x4f {
+      while index < count && isSanyOctal(units[index]) { index += 1 }
+    } else if base == 0x62 || base == 0x42 {
+      while index < count && isSanyBinary(units[index]) { index += 1 }
+    } else if base == 0x68 || base == 0x48 {
+      while index < count && isSanyHex(units[index]) { index += 1 }
+    } else {
       break
     }
+    if index > offset + 2 {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: SanyLexerTables.numberLiteralKind, length: index - offset))
+    }
+  case 0x22:
+    let strLength = matchStringLiteral(units, offset, allowIncomplete: false)
+    if strLength > 0 {
+      best = getLongerMatch(
+        best, SanyTokenMatch(kind: SanyLexerTables.stringLiteralKind, length: strLength))
+    }
+  case 0x3c:
+    if offset + 1 < count {
+      let second = units[offset + 1]
+      if isSanyDigit(second) {
+        var digitsEnd = offset + 1
+        while digitsEnd < count && isSanyDigit(units[digitsEnd]) { digitsEnd += 1 }
+        if digitsEnd < count && units[digitsEnd] == 0x3e {
+          var wordEnd = digitsEnd + 1
+          while wordEnd < count && isSanyWord(units[wordEnd]) { wordEnd += 1 }
+          if wordEnd > digitsEnd + 1 {
+            best = getLongerMatch(
+              best, SanyTokenMatch(kind: SanyLexerTables.proofStepKind, length: wordEnd - offset))
+          }
+        }
+      } else if (second == 0x2b || second == 0x2a) && offset + 2 < count
+        && units[offset + 2] == 0x3e
+      {
+        var alnumEnd = offset + 3
+        while alnumEnd < count && isSanyAlnum(units[alnumEnd]) { alnumEnd += 1 }
+        if alnumEnd > offset + 3 {
+          best = getLongerMatch(
+            best,
+            SanyTokenMatch(kind: SanyLexerTables.proofImplicitStepKind, length: alnumEnd - offset))
+        }
+      }
+      let stepLen = matchStep(units, offset + 1)
+      if stepLen > 0 {
+        let afterStep = offset + 1 + stepLen
+        best = getLongerMatch(
+          best, SanyTokenMatch(kind: SanyLexerTables.bareLevelKind, length: afterStep - offset))
+        var wordEnd = afterStep
+        while wordEnd < count && isSanyWord(units[wordEnd]) { wordEnd += 1 }
+        if wordEnd > afterStep && wordEnd < count && units[wordEnd] == 0x2e {
+          var dotEnd = wordEnd
+          while dotEnd < count && units[dotEnd] == 0x2e { dotEnd += 1 }
+          best = getLongerMatch(
+            best,
+            SanyTokenMatch(kind: SanyLexerTables.proofStepDotKind, length: dotEnd - offset))
+        }
+        if afterStep < count {
+          let tail = units[afterStep]
+          if tail == 0x2a || tail == 0x2d {
+            var dotEnd = afterStep + 1
+            while dotEnd < count && units[dotEnd] == 0x2e { dotEnd += 1 }
+            best = getLongerMatch(
+              best,
+              SanyTokenMatch(kind: SanyLexerTables.unnumberedStepKind, length: dotEnd - offset))
+          } else if tail == 0x2e {
+            var dotEnd = afterStep + 1
+            while dotEnd < count && units[dotEnd] == 0x2e { dotEnd += 1 }
+            best = getLongerMatch(
+              best,
+              SanyTokenMatch(kind: SanyLexerTables.unnumberedStepKind, length: dotEnd - offset))
+          }
+        }
+      }
+    }
+  default:
+    matchWordOrJunction(units, offset, &best, false)
   }
-  let pattern = matchPatterns(SanyLexerTables.specPatterns, ns, text, offset)
-  guard let literalLength else { return pattern }
-  let image = ns.substring(with: NSRange(location: offset, length: literalLength))
-  return getLongerMatch(
-    pattern,
-    SanyTokenMatch(kind: SanyLexerTables.literalKinds[image] ?? -1, length: literalLength))
+  return best
+}
+
+private func matchSpecToken(_ units: [UInt16], _ offset: Int) -> SanyTokenMatch {
+  var best = matchSpecPatterns(units, offset)
+  if let literals = SanyLexerTables.literalsByFirst[units[offset]] {
+    for (literalUnits, kind) in literals {
+      if unitsMatch(units, offset, literalUnits) {
+        best = getLongerMatch(best, SanyTokenMatch(kind: kind, length: literalUnits.count))
+        break
+      }
+    }
+  }
+  return best
 }
 
 func getTabStop(_ column: Int) -> Int { column + 8 - (column % 8) }
@@ -1161,15 +1410,16 @@ private struct SanyPositions {
   let columns: [Int]
 }
 
-private func getPositions(_ ns: NSString) -> SanyPositions {
+private func getPositions(_ units: [UInt16]) -> SanyPositions {
   var lines: [Int] = []
   var columns: [Int] = []
+  lines.reserveCapacity(units.count)
+  columns.reserveCapacity(units.count)
   var line = 1
   var column = 0
   var isAfterCr = false
   var isAfterLf = false
-  for index in 0..<ns.length {
-    let unit = ns.character(at: index)
+  for unit in units {
     column += 1
     if isAfterLf {
       isAfterLf = false
@@ -1199,9 +1449,9 @@ private func getPositions(_ ns: NSString) -> SanyPositions {
 
 // SANY's JavaCC lexer places the end of the file at the file's last character.
 func getEndOfFile(_ source: String) -> (line: Int, column: Int) {
-  let ns = source as NSString
-  let positions = getPositions(ns)
-  let index = ns.length - 1
+  let units = Array(source.utf16)
+  let positions = getPositions(units)
+  let index = units.count - 1
   if index < 0 { return (0, 0) }
   return (
     line: positions.lines[index],
@@ -1209,21 +1459,21 @@ func getEndOfFile(_ source: String) -> (line: Int, column: Int) {
   )
 }
 
-private func getTokenPrefix(_ ns: NSString, _ text: String, _ offset: Int) -> String {
+private func getTokenPrefixLength(_ units: [UInt16], _ offset: Int) -> Int {
   var length = 0
-  while true {
-    let end = offset + length + 1
-    if end > ns.length { break }
-    if !SanyLexerTables.literalPrefixes.contains(
-      ns.substring(with: NSRange(location: offset, length: length + 1)))
-    {
-      break
+  if let literals = SanyLexerTables.literalsByFirst[units[offset]] {
+    for (literalUnits, _) in literals {
+      let limit = min(literalUnits.count - 1, units.count - offset)
+      if limit <= length { continue }
+      var matched = 0
+      while matched < limit && units[offset + matched] == literalUnits[matched] {
+        matched += 1
+      }
+      if matched > length { length = matched }
     }
-    length += 1
   }
-  let stringLength = getMatchLength(SanyLexerTables.stringPrefix, text, offset)
-  let total = max(length, stringLength)
-  return ns.substring(with: NSRange(location: offset, length: total))
+  let stringLength = matchStringLiteral(units, offset, allowIncomplete: true)
+  return max(length, stringLength)
 }
 
 private let lexemeEscapes: [UInt16: String] = [
@@ -1268,25 +1518,25 @@ private func formatLexicalError(
 }
 
 private final class SanyLexerState {
-  let text: String
-  let ns: NSString
+  let units: [UInt16]
   let positions: SanyPositions
   var nextOffset = 0
   var mode: String
 
   init(source: String, startMode: String) {
-    self.text = source
-    self.ns = source as NSString
-    self.positions = getPositions(source as NSString)
+    let units = Array(source.utf16)
+    self.units = units
+    self.positions = getPositions(units)
     self.mode = startMode
   }
 
   func createToken(_ kind: Int, _ start: Int, _ length: Int) -> SanyToken {
     let image: String
-    if start < 0 || length <= 0 || start >= ns.length {
+    if start < 0 || length <= 0 || start >= units.count {
       image = ""
     } else {
-      image = ns.substring(with: NSRange(location: start, length: min(length, ns.length - start)))
+      let end = min(start + length, units.count)
+      image = String(decoding: units[start..<end], as: UTF16.self)
     }
     let beginLine = start >= 0 && start < positions.lines.count ? positions.lines[start] : 0
     let beginColumn = start >= 0 && start < positions.columns.count ? positions.columns[start] : 0
@@ -1295,20 +1545,19 @@ private final class SanyLexerState {
   }
 
   func createEndOfFile() -> SanyToken {
-    createToken(getKind("EOF"), ns.length - 1, 0)
+    createToken(SanyLexerTables.eofKind, units.count - 1, 0)
   }
 
   func getLexicalError(_ start: Int, _ end: Int, _ after: String) -> SanyLexicalError {
     let index = end - 1
     let line = index >= 0 && index < positions.lines.count ? positions.lines[index] : 0
     let column = index >= 0 && index < positions.columns.count ? positions.columns[index] : 0
-    let character =
-      index >= 0 && index < ns.length
-      ? ns.substring(with: NSRange(location: index, length: 1)) : ""
+    let unit = index >= 0 && index < units.count ? units[index] : nil
     let message: String
-    if end < ns.length {
+    if end < units.count, let unit {
+      let character = String(decoding: [unit], as: UTF16.self)
       message = formatLexicalError(line, column, character, after)
-    } else if character == "\n" || character == "\r" {
+    } else if unit == 0x0a || unit == 0x0d {
       message = formatLexicalError(line + 1, 0, nil, after)
     } else {
       message = formatLexicalError(line, column + 1, nil, after)
@@ -1317,41 +1566,38 @@ private final class SanyLexerState {
     return SanyLexicalError(message: message, beginLine: beginLine, endLine: line)
   }
 
-  private func startsWith(_ prefix: String, _ offset: Int) -> Bool {
-    let units = Array(prefix.utf16)
-    guard offset >= 0, offset + units.count <= ns.length else { return false }
-    for (index, unit) in units.enumerated() where ns.character(at: offset + index) != unit {
-      return false
-    }
-    return true
+  @inline(__always)
+  private func startsWithPair(_ first: UInt16, _ second: UInt16, _ offset: Int) -> Bool {
+    offset >= 0 && offset + 1 < units.count && units[offset] == first
+      && units[offset + 1] == second
   }
 
   func skipComment() -> SanyLexicalError? {
     let start = nextOffset
-    if startsWith("\\*", start) {
+    if startsWithPair(0x5c, 0x2a, start) {
       var end = -1
       var index = start + 2
-      while index < ns.length {
-        let unit = ns.character(at: index)
+      while index < units.count {
+        let unit = units[index]
         if unit == 0x0a || unit == 0x0d {
           end = index - start
           break
         }
         index += 1
       }
-      if end == -1 { return getLexicalError(start, ns.length, "") }
+      if end == -1 { return getLexicalError(start, units.count, "") }
       nextOffset += end + 1
       return nil
     }
     var depth = 0
     var chainStart = start
     var offset = start
-    while offset < ns.length {
-      if startsWith("(*", offset) {
+    while offset < units.count {
+      if startsWithPair(0x28, 0x2a, offset) {
         depth += 1
         offset += 2
         if depth > 1 { chainStart = offset }
-      } else if startsWith("*)", offset) {
+      } else if startsWithPair(0x2a, 0x29, offset) {
         depth -= 1
         offset += 2
         chainStart = offset
@@ -1364,12 +1610,12 @@ private final class SanyLexerState {
       }
     }
     nextOffset = offset
-    return chainStart == ns.length ? nil : getLexicalError(chainStart, offset, "")
+    return chainStart == units.count ? nil : getLexicalError(chainStart, offset, "")
   }
 
-  private func getSkippingToken(_ patterns: [String: [SanyTokenPattern]]) -> SanyLexerResult {
-    while nextOffset < ns.length {
-      let match = matchPatterns(patterns, ns, text, nextOffset)
+  private func getSkippingToken(_ matcher: ([UInt16], Int) -> SanyTokenMatch) -> SanyLexerResult {
+    while nextOffset < units.count {
+      let match = matcher(units, nextOffset)
       if match.length > 0 {
         let token = createToken(match.kind, nextOffset, match.length)
         nextOffset += match.length
@@ -1384,22 +1630,25 @@ private final class SanyLexerState {
   }
 
   func getNextToken() -> SanyLexerResult {
-    if mode == "DEFAULT" { return getSkippingToken(SanyLexerTables.defaultPatterns) }
-    if mode == "PRAGMA" { return getSkippingToken(SanyLexerTables.pragmaPatterns) }
-    while nextOffset < ns.length {
+    if mode == "DEFAULT" { return getSkippingToken(matchDefaultPatterns) }
+    if mode == "PRAGMA" { return getSkippingToken(matchPragmaPatterns) }
+    while nextOffset < units.count {
       let offset = nextOffset
-      let unit = ns.character(at: offset)
+      let unit = units[offset]
       if unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0d {
         nextOffset += 1
-      } else if startsWith("(*", offset) || startsWith("\\*", offset) {
+      } else if startsWithPair(0x28, 0x2a, offset) || startsWithPair(0x5c, 0x2a, offset) {
         if let error = skipComment() { return .error(error) }
       } else {
-        let match = matchSpecToken(ns, text, offset)
+        let match = matchSpecToken(units, offset)
         if match.length == 0 {
-          let prefix = getTokenPrefix(ns, text, offset)
-          let end = min(offset + prefix.utf16.count + 1, ns.length)
-          let read = ns.substring(with: NSRange(location: offset, length: end - offset))
-          let after = end < ns.length ? prefix : (read.utf16.count > 1 ? read : "")
+          let prefixLength = getTokenPrefixLength(units, offset)
+          let end = min(offset + prefixLength + 1, units.count)
+          let after =
+            end < units.count
+            ? String(decoding: units[offset..<(offset + prefixLength)], as: UTF16.self)
+            : (end - offset > 1
+              ? String(decoding: units[offset..<end], as: UTF16.self) : "")
           return .error(getLexicalError(offset, end, after))
         }
         let token = createToken(match.kind, offset, match.length)
