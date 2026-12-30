@@ -5865,11 +5865,24 @@ public enum SwiftSourceCompiler {
         base, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
         column: column, enums: enums, structs: structs)
       return .bool
+    case .stringConcat(let lhs, let rhs):
+      let leftType = try expressionType(
+        lhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs, expected: .string)
+      let rightType = try expressionType(
+        rhs, stateTypes: stateTypes, localTypes: localTypes, helpers: helpers, line: line,
+        column: column, enums: enums, structs: structs, expected: .string)
+      guard leftType == .string, rightType == .string else {
+        throw SwiftSourceError(
+          "string concatenation requires String operands, found \(leftType.name) and \(rightType.name)",
+          line: line, column: column)
+      }
+      return .string
     case .mapUpdate, .mapAdd, .arrayAppend,
       .arrayInsertAt, .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate,
       .dictionaryUpdate, .dictionaryRemove, .setInsert, .setRemove, .arrayContains, .setContains,
       .setConversion, .setUnion, .setIntersection, .setSubtracting, .setSubset, .arrayConcat,
-      .arrayRemoveAt, .stringLength, .stringHasPrefix, .stringHasSuffix, .stringConcat:
+      .arrayRemoveAt, .stringLength, .stringHasPrefix, .stringHasSuffix:
       throw SwiftSourceError(
         "this expression is only generated internally", line: line, column: column)
     }
@@ -7750,6 +7763,10 @@ public enum SwiftSourceCompiler {
       return .dictionaryRemove(
         try resolve(base, in: &environment, line: line, column: column, depth: depth),
         try resolve(key, in: &environment, line: line, column: column, depth: depth))
+    case .stringConcat(let lhs, let rhs):
+      return .stringConcat(
+        try resolve(lhs, in: &environment, line: line, column: column, depth: depth),
+        try resolve(rhs, in: &environment, line: line, column: column, depth: depth))
     case .stringValue(let value):
       let valueType = try expressionType(
         value, stateTypes: environment.stateTypes, localTypes: environment.localTypes,
@@ -8550,7 +8567,7 @@ public enum SwiftSourceCompiler {
       .collectionIsEmpty, .arrayAppend, .arrayConcat, .arrayInsertAt, .arrayRemoveAt,
       .arrayHead, .arrayTail, .arrayLast, .arrayDropLast, .arrayUpdate, .dictionaryUpdate,
       .dictionaryKeys, .stringLength, .stringHasPrefix, .stringHasSuffix,
-      .stringConcat, .setInsert, .setRemove, .arrayContains, .setContains, .setConversion:
+      .setInsert, .setRemove, .arrayContains, .setContains, .setConversion:
       return expression
     }
   }
