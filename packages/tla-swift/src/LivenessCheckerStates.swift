@@ -195,15 +195,17 @@ extension LiveGraph {
     let stamp = plainSeenStamp
     for (position, successor) in set.enumerated() {
       let target = successor.index
-      if target >= plainSeenStamps.count {
-        var size = max(1024, plainSeenStamps.count * 2)
-        while size <= target { size *= 2 }
-        var grown = [Int32](repeating: 0, count: size)
-        grown.replaceSubrange(0..<plainSeenStamps.count, with: plainSeenStamps)
-        plainSeenStamps = grown
+      if target >= 0 {
+        if target >= plainSeenStamps.count {
+          var size = max(1024, plainSeenStamps.count * 2)
+          while size <= target { size *= 2 }
+          var grown = [Int32](repeating: 0, count: size)
+          grown.replaceSubrange(0..<plainSeenStamps.count, with: plainSeenStamps)
+          plainSeenStamps = grown
+        }
+        if isWritten(behavior, target) && plainSeenStamps[target] == stamp { continue }
+        plainSeenStamps[target] = stamp
       }
-      if isWritten(behavior, target) && plainSeenStamps[target] == stamp { continue }
-      plainSeenStamps[target] = stamp
       if target == index && selfPosition == -1 { selfPosition = successors.count }
       successors.append(target)
       actions.append(position)

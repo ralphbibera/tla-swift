@@ -337,4 +337,59 @@ final class RegressionClusterTests: XCTestCase {
       """
     XCTAssertEqual(try runAssumeSpec(overflowDiv), .assumptionViolation)
   }
+
+  func testPickSuccessorExploredDoesNotTrapOnPendingIndex() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tla-pick-explored-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let specPath = tempDir.appendingPathComponent("PickExplored.tla").path
+    let cfgPath = tempDir.appendingPathComponent("PickExplored.cfg").path
+    let spec = """
+      ---- MODULE PickExplored ----
+      EXTENDS Naturals, TLCExt
+      VARIABLES x, y
+      vars == <<x, y>>
+      Init == x = 0 /\\ y = 0
+      Next == \\/ x = 0 /\\ x' = 1 /\\ UNCHANGED y
+              \\/ y = 0 /\\ y' = 1 /\\ UNCHANGED x
+      Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)
+      Ask == PickSuccessor(FALSE)
+      Unmarked == x + y < 2
+      Settles == <>[](x + y > 0)
+      ====
+      """
+    let cfg = """
+      SPECIFICATION Spec
+      ACTION_CONSTRAINT Ask
+      INVARIANT Unmarked
+      PROPERTY Settles
+      """
+    try writeJavaFile(specPath, Array(spec.utf8))
+    try writeJavaFile(cfgPath, Array(cfg.utf8))
+    let inputBytes = Array("y\ny\ne\n".utf8)
+    var stdinPipe: [Int32] = [0, 0]
+    XCTAssertEqual(pipe(&stdinPipe), 0)
+    let savedStdin = dup(STDIN_FILENO)
+    _ = inputBytes.withUnsafeBytes { raw in
+      write(stdinPipe[1], raw.baseAddress, raw.count)
+    }
+    close(stdinPipe[1])
+    dup2(stdinPipe[0], STDIN_FILENO)
+    close(stdinPipe[0])
+    defer {
+      dup2(savedStdin, STDIN_FILENO)
+      close(savedStdin)
+    }
+    let modulesDir = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("modules").path
+    let java = JavaProperties(
+      systemProperties: OrderedMap(), libraries: [tempDir.path, modulesDir])
+    let (exitCode, _) = try captureStdout {
+      try checkSpecs(["-config", cfgPath, specPath], java)
+    }
+    XCTAssertEqual(exitCode, 0)
+  }
 }
