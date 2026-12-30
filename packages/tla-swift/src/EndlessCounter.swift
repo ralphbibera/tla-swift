@@ -2,6 +2,7 @@
 
 let countedSuccessors = 10_000
 let countedStates = 500_000
+let swiftCountedStates = 1_000
 private let mostUnknownStates = 8
 private let heapPageSize = 256
 
@@ -76,7 +77,9 @@ private func toPath(_ node: PathNode?) -> [Value] {
   return path.reversed()
 }
 
-func findCounter(_ before: ValueArray, _ after: ValueArray) throws -> StateCounter? {
+func findCounter(
+  _ before: ValueArray, _ after: ValueArray, isSwiftModel: Bool = false
+) throws -> StateCounter? {
   var changed: [Int] = []
   for index in 0..<before.length {
     if try index >= after.length || !isSameValue(before[index], after[index]) {
@@ -88,6 +91,9 @@ func findCounter(_ before: ValueArray, _ after: ValueArray) throws -> StateCount
   guard variable < after.length else { return nil }
   var left = before[variable]
   var right = after[variable]
+  if isSwiftModel, case .number(let start) = left, case .number(let end) = right, start != end {
+    return StateCounter(variable: variable, path: [], step: end &- start)
+  }
   var path: [Value] = []
   while true {
     if let start = try getInteger(left), let end = try getInteger(right) {
@@ -212,7 +218,19 @@ private func replaceAt(
   return result
 }
 
-private func getUnknownState(_ state: ValueArray, _ counter: StateCounter) throws -> ValueArray {
+private func getUnknownState(
+  _ state: ValueArray, _ counter: StateCounter, isSwiftModel: Bool = false
+) throws -> ValueArray {
+  if isSwiftModel && counter.path.isEmpty {
+    guard counter.variable >= 0, counter.variable < state.length,
+      case .number = state[counter.variable]
+    else { throw unprovedError }
+    let result = ValueArray()
+    for index in 0..<state.length {
+      result.push(index == counter.variable ? .number(0) : state[index])
+    }
+    return result
+  }
   var copies: [(variable: Int, path: [Value])] = []
   for variable in 0..<state.length {
     for path in try findCounts(state[variable]) { copies.append((variable, path)) }
@@ -259,6 +277,7 @@ struct CounterSearch {
     ) throws -> Int
   var isViolated: (ValueArray) throws -> Bool
   var isDeadlockChecked: Bool
+  var isSwiftModel: Bool = false
 }
 
 private func addSeenState(_ seen: SeenFingerprints, _ state: ValueArray) throws -> Bool {
@@ -279,7 +298,7 @@ func proveCounter(_ counter: StateCounter, _ search: CounterSearch) throws -> Co
   let known = createSeenFingerprints()
   let generated = createSeenFingerprints()
   func add(_ state: ValueArray, _ level: Int, _ parent: Int, _ step: Int) throws -> Bool {
-    let unknown = try getUnknownState(state, counter)
+    let unknown = try getUnknownState(state, counter, isSwiftModel: search.isSwiftModel)
     if !(try addSeenState(known, unknown)) { return false }
     if states.count == mostUnknownStates { throw unprovedError }
     states.append(unknown)
@@ -374,7 +393,245 @@ private func findHolder(_ environments: Value, _ id: Int) throws -> String? {
   return nil
 }
 
-func getCounterName(_ state: ValueArray, _ counter: StateCounter) throws -> String {
+func isPlainCounterSound(
+  _ counter: StateCounter, _ environment: Environment, _ invariants: [StateCheck],
+  _ next: Expression
+) -> Bool {
+  guard counter.path.isEmpty, counter.step != 0,
+    counter.variable >= 0, counter.variable < environment.variables.count
+  else { return false }
+  let name = environment.variables[counter.variable]
+  var sawUpdate = false
+
+  func isTargetVariable(_ expression: Expression) -> Bool {
+    guard expression.kind == .identifier, expression.resolution == nil,
+      let identifier = expression.name
+    else { return false }
+    return identifier == name || environment.variableIndex.get(identifier) == counter.variable
+  }
+
+  func constantInteger(_ expression: Expression) -> Int? {
+    switch expression.kind {
+    case .number:
+      return Int(exactly: expression.value)
+    case .apply where expression.args.count == 1 && expression.operatorName == "-.":
+      guard let inner = constantInteger(expression.args[0]), inner != Int.min else { return nil }
+      return -inner
+    case .apply where expression.args.count == 2 && expression.operatorName == "+":
+      guard let lhs = constantInteger(expression.args[0]),
+        let rhs = constantInteger(expression.args[1])
+      else { return nil }
+      let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+      return overflow ? nil : sum
+    case .apply where expression.args.count == 2 && expression.operatorName == "-":
+      guard let lhs = constantInteger(expression.args[0]),
+        let rhs = constantInteger(expression.args[1])
+      else { return nil }
+      let (diff, overflow) = lhs.subtractingReportingOverflow(rhs)
+      return overflow ? nil : diff
+    default:
+      return nil
+    }
+  }
+
+  func childExpressions(of expression: Expression) -> [Expression] {
+    var children: [Expression] = []
+    children.append(contentsOf: expression.args)
+    if let body = expression.body { children.append(body) }
+    children.append(contentsOf: expression.operands)
+    if let inner = expression.expression { children.append(inner) }
+    if let condition = expression.condition { children.append(condition) }
+    if let consequent = expression.consequent { children.append(consequent) }
+    if let alternative = expression.alternative { children.append(alternative) }
+    for arm in expression.arms {
+      children.append(arm.condition)
+      children.append(arm.body)
+    }
+    if let other = expression.other { children.append(other) }
+    for definition in expression.definitions {
+      children.append(contentsOf: getDefinitionExpressions(definition))
+    }
+    for bound in expression.bounds {
+      children.append(bound.set)
+    }
+    if let set = expression.set { children.append(set) }
+    if let bound = expression.bound { children.append(bound.set) }
+    if let predicate = expression.predicate { children.append(predicate) }
+    if let definition = expression.definition {
+      children.append(contentsOf: getDefinitionExpressions(definition))
+    }
+    children.append(contentsOf: expression.elements)
+    children.append(contentsOf: expression.factors)
+    if let domain = expression.domain { children.append(domain) }
+    if let range = expression.range { children.append(range) }
+    for field in expression.fields { children.append(field.value) }
+    if let function = expression.function { children.append(function) }
+    for update in expression.updates {
+      children.append(update.value)
+      for selector in update.path {
+        children.append(contentsOf: selector.args)
+      }
+    }
+    if let substitution = expression.substitution { children.append(substitution) }
+    if let record = expression.record { children.append(record) }
+    if let action = expression.action { children.append(action) }
+    if let sub = expression.subscript { children.append(sub) }
+    if let enabled = expression.isEnabled { children.append(enabled) }
+    return children
+  }
+
+  func mentionsVariable(_ expression: Expression, visited: inout Set<String>) -> Bool {
+    if isTargetVariable(expression) { return true }
+    if expression.kind == .identifier, expression.resolution == nil,
+      let identifier = expression.name
+    {
+      if identifier == name { return true }
+      if let definition = getDefinition(identifier, environment),
+        visited.insert(identifier).inserted
+      {
+        if getDefinitionExpressions(definition).contains(where: {
+          mentionsVariable($0, visited: &visited)
+        }) {
+          return true
+        }
+      }
+    }
+    if expression.kind == .apply, let operatorName = expression.operatorName {
+      if let definition = getDefinition(operatorName, environment),
+        visited.insert(operatorName).inserted
+      {
+        if getDefinitionExpressions(definition).contains(where: {
+          mentionsVariable($0, visited: &visited)
+        }) {
+          return true
+        }
+      }
+    }
+    if expression.kind == .operatorReference, let operatorName = expression.operatorName {
+      if let definition = getDefinition(operatorName, environment),
+        visited.insert(operatorName).inserted
+      {
+        if getDefinitionExpressions(definition).contains(where: {
+          mentionsVariable($0, visited: &visited)
+        }) {
+          return true
+        }
+      }
+    }
+    return childExpressions(of: expression).contains { mentionsVariable($0, visited: &visited) }
+  }
+
+  var safeDefinitions = Set<String>()
+  var activeDefinitions = Set<String>()
+
+  func isSafeAction(_ expression: Expression) -> Bool {
+    switch expression.kind {
+    case .and, .or:
+      return expression.operands.allSatisfy(isSafeAction)
+    case .exists:
+      for bound in expression.bounds {
+        var visited = Set<String>()
+        if mentionsVariable(bound.set, visited: &visited) { return false }
+      }
+      guard let body = expression.body else { return false }
+      return isSafeAction(body)
+    case .ifThenElse:
+      var visited = Set<String>()
+      guard let condition = expression.condition,
+        let consequent = expression.consequent,
+        let alternative = expression.alternative,
+        !mentionsVariable(condition, visited: &visited)
+      else { return false }
+      return isSafeAction(consequent) && isSafeAction(alternative)
+    case .unchanged:
+      guard let target = expression.expression else { return false }
+      if isTargetVariable(target) { return true }
+      var visited = Set<String>()
+      if target.kind == .tuple {
+        return target.elements.allSatisfy { element in
+          isTargetVariable(element) || !mentionsVariable(element, visited: &visited)
+        }
+      }
+      return !mentionsVariable(target, visited: &visited)
+    case .identifier:
+      if expression.resolution == nil, let identifier = expression.name,
+        let definition = getDefinition(identifier, environment)
+      {
+        if safeDefinitions.contains(identifier) { return true }
+        guard activeDefinitions.insert(identifier).inserted else { return false }
+        defer { activeDefinitions.remove(identifier) }
+        let bodies = getDefinitionExpressions(definition)
+        let ok = bodies.count == 1 && isSafeAction(bodies[0])
+        if ok { safeDefinitions.insert(identifier) }
+        return ok
+      }
+      var visited = Set<String>()
+      return !mentionsVariable(expression, visited: &visited)
+    case .apply:
+      if expression.operatorName == "=", !isLocallyResolved(expression),
+        expression.args.count == 2,
+        expression.args[0].kind == .prime,
+        let target = expression.args[0].expression,
+        isTargetVariable(target)
+      {
+        let rhs = expression.args[1]
+        if isTargetVariable(rhs) { return true }
+        if rhs.kind == .apply, rhs.args.count == 2,
+          let operation = rhs.operatorName, operation == "+" || operation == "-"
+        {
+          if isTargetVariable(rhs.args[0]), let value = constantInteger(rhs.args[1]) {
+            let (delta, overflow) =
+              operation == "+" ? (value, false) : 0.subtractingReportingOverflow(value)
+            if !overflow && delta == counter.step {
+              sawUpdate = true
+              return true
+            }
+          }
+          if operation == "+", isTargetVariable(rhs.args[1]),
+            let value = constantInteger(rhs.args[0]), value == counter.step
+          {
+            sawUpdate = true
+            return true
+          }
+        }
+        return false
+      }
+      if let operatorName = expression.operatorName,
+        let definition = getDefinition(operatorName, environment)
+      {
+        var visited = Set<String>()
+        if expression.args.contains(where: { mentionsVariable($0, visited: &visited) }) {
+          return false
+        }
+        if safeDefinitions.contains(operatorName) { return true }
+        guard activeDefinitions.insert(operatorName).inserted else { return false }
+        defer { activeDefinitions.remove(operatorName) }
+        let bodies = getDefinitionExpressions(definition)
+        let ok = bodies.count == 1 && isSafeAction(bodies[0])
+        if ok { safeDefinitions.insert(operatorName) }
+        return ok
+      }
+      var visited = Set<String>()
+      return !mentionsVariable(expression, visited: &visited)
+    default:
+      var visited = Set<String>()
+      return !mentionsVariable(expression, visited: &visited)
+    }
+  }
+
+  var visited = Set<String>()
+  for invariant in invariants {
+    if mentionsVariable(invariant.expression, visited: &visited) { return false }
+  }
+  return isSafeAction(next) && sawUpdate
+}
+
+func getCounterName(
+  _ state: ValueArray, _ counter: StateCounter, variableNames: [String] = []
+) throws -> String {
+  if counter.path.isEmpty, counter.variable >= 0, counter.variable < variableNames.count {
+    return variableNames[counter.variable]
+  }
   var texts: [String] = []
   for key in counter.path {
     if let text = try getKeyText(key) { texts.append(text) }

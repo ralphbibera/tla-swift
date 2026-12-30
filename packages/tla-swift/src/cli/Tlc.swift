@@ -617,12 +617,18 @@ private func runSwiftContract(
   options.coverage = args.coverage
   options.isWarningEnabled = args.isWarningEnabled
   options.version = version
+  options.isSwiftModel = true
+  var endlessCounter: EndlessCounter?
   options.onProgress = { progress in
+    if case .endlessCounter(let counter) = progress {
+      endlessCounter = counter
+      return
+    }
     try printCheckProgress(printer, progress, timing, directory)
   }
   let clock = Clock { floor(Date().timeIntervalSince1970 * 1000) }
   let result = try contract.check(options: options, clock: clock)
-  try printResult(result, printer, timing)
+  try printResult(result, printer, timing, endlessCounter)
   let runtime = tlcOutputNowMs() - timing.startTime
   try printer.print(
     MessageCode.finished,
@@ -709,6 +715,37 @@ private func checkSwiftFiles(
   }
 }
 
+private func collectSwiftFiles(in directory: String) -> [String] {
+  let root = URL(fileURLWithPath: directory).standardizedFileURL
+  let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+  guard
+    let enumerator = FileManager.default.enumerator(
+      at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [])
+  else {
+    return []
+  }
+  var relativePaths: [String] = []
+  for case let item as URL in enumerator {
+    let standardized = item.standardizedFileURL.path
+    guard standardized.hasPrefix(rootPrefix) else { continue }
+    let relative = String(standardized.dropFirst(rootPrefix.count))
+    let components = relative.split(separator: "/")
+    var isDir: ObjCBool = false
+    FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir)
+    let isDirectory = isDir.boolValue
+    if components.contains(where: { $0.hasPrefix(".") }) {
+      if isDirectory { enumerator.skipDescendants() }
+      continue
+    }
+    if !isDirectory && isSwiftSourcePath(relative) {
+      relativePaths.append(relative)
+    }
+  }
+  return relativePaths
+    .sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
+    .map { resolveModulePath(directory, $0) }
+}
+
 func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
   let version = java.tlcVersion ?? .master
   let parsedResult = try parseTlcArguments(args)
@@ -754,9 +791,23 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
     )
   }
   let inputs = try getInputPaths(parsed.specs)
-  let specPaths = inputs.compactMap { input -> String? in
+  var specPaths: [String] = []
+  for input in inputs {
     let hasTlaOrCfg = input.path.hasSuffix(".tla") || input.path.hasSuffix(".cfg")
     let isSwift = isSwiftSourcePath(input.path)
+    var isDirectory: ObjCBool = false
+    if !hasTlaOrCfg && !isSwift
+      && FileManager.default.fileExists(atPath: input.path, isDirectory: &isDirectory)
+      && isDirectory.boolValue
+    {
+      let swiftFiles = collectSwiftFiles(in: input.path)
+      guard !swiftFiles.isEmpty else {
+        logStderr("Error: no .swift files found in directory \(input.path)")
+        return ExitStatus.error
+      }
+      specPaths.append(contentsOf: swiftFiles)
+      continue
+    }
     let path: String
     if input.isGlobbed || hasTlaOrCfg || isSwift || isProgram(input.path) {
       path =
@@ -765,13 +816,16 @@ func checkSpecs(_ args: [String], _ java: JavaProperties) throws -> Int {
     } else {
       path = "\(input.path).tla"
     }
-    if isSwiftSourcePath(path) || isProgram(path) { return path }
-    guard path.hasSuffix(".tla") else { return nil }
+    if isSwiftSourcePath(path) || isProgram(path) {
+      specPaths.append(path)
+      continue
+    }
+    guard path.hasSuffix(".tla") else { continue }
     if input.isGlobbed && !isConfigured {
       let cfgPath = tlcReplaceTlaExtension(path, ".cfg")
-      if !FileManager.default.fileExists(atPath: cfgPath) { return nil }
+      if !FileManager.default.fileExists(atPath: cfgPath) { continue }
     }
-    return path
+    specPaths.append(path)
   }
   if specPaths.isEmpty {
     return try printCommandLineError(

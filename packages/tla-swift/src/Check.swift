@@ -276,8 +276,8 @@ final class StateSearch {
     runtime.idleWorker = idle
 
     counterTriesRemaining =
-      environment.runtimeModules.size > 0
-        && !environment.runtimeModules.has("ESNative")
+      ((environment.runtimeModules.size > 0 && !environment.runtimeModules.has("ESNative"))
+        || options.isSwiftModel)
         && !isNextSplit
         && coverage == nil
         && stateWriter == nil
@@ -400,7 +400,9 @@ final class StateSearch {
 
   func findFirstCounter(_ parent: ValueArray, _ first: Int) throws -> StateCounter? {
     for index in first..<states.count {
-      if let counter = try findCounter(parent, states[index]) { return counter }
+      if let counter = try findCounter(parent, states[index], isSwiftModel: options.isSwiftModel) {
+        return counter
+      }
     }
     return nil
   }
@@ -426,7 +428,8 @@ final class StateSearch {
             guard let self else { return false }
             return try self.search.findViolatedInvariant(state) != nil
           },
-          isDeadlockChecked: config.checkDeadlock))
+          isDeadlockChecked: config.checkDeadlock,
+          isSwiftModel: options.isSwiftModel))
     }
     return proved.lines.isEmpty ? proved.result : .unproved
   }
@@ -512,22 +515,32 @@ final class StateSearch {
       outcome = try expandQueued(index, next)
       if let outcome { return outcome }
       outDegrees[getOutDegreeBucket()] += 1
-      if counterTriesRemaining > 0 && newStateCount > 0
-        && (runtime.generatedStates - generated >= countedSuccessors
+      let isCounterThreshold =
+        options.isSwiftModel
+        ? runtime.generatedStates >= swiftCountedStates
+        : (runtime.generatedStates - generated >= countedSuccessors
           || runtime.generatedStates >= countedStates)
-      {
+      if counterTriesRemaining > 0 && newStateCount > 0 && isCounterThreshold {
         counterTriesRemaining -= 1
         if let counter = try findFirstCounter(states[index], states.count - newStateCount) {
           counterTriesRemaining = 0
-          let proof = try proveEndlessCounter(counter, index + 1, next)
-          if case .proved(let fault) = proof {
-            if let fault { return try replayCounterFault(index + 1, fault, next) }
-            try options.onProgress?(
-              .endlessCounter(
-                EndlessCounter(
-                  name: try getCounterName(states[index], counter), isCountingUp: counter.step > 0))
-            )
-            return try createResult(.success)
+          let isSound =
+            !options.isSwiftModel || !counter.path.isEmpty
+            || isPlainCounterSound(counter, environment, search.invariants, next)
+          if isSound {
+            let proof = try proveEndlessCounter(counter, index + 1, next)
+            if case .proved(let fault) = proof {
+              if let fault { return try replayCounterFault(index + 1, fault, next) }
+              try options.onProgress?(
+                .endlessCounter(
+                  EndlessCounter(
+                    name: try getCounterName(
+                      states[index], counter,
+                      variableNames: options.isSwiftModel ? environment.variables : []),
+                    isCountingUp: counter.step > 0))
+              )
+              return try createResult(.success)
+            }
           }
         }
       }

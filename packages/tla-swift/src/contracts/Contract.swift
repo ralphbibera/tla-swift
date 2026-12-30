@@ -1198,6 +1198,7 @@ public struct Contract {
     let modules = externalModules
     var checkOptions =
       options ?? CheckOptions(source: .text(output.module), config: .text(output.config))
+    checkOptions.isSwiftModel = true
     checkOptions.referenceTrace = referenceTrace
     checkOptions.swiftAsyncTrace = swiftAsyncTrace
     if checkOptions.loadModule == nil {
