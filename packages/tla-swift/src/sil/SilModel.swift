@@ -7,7 +7,7 @@ let silLibraryModule =
   + silNone + "\n"
   + silRuntimeModule + "\n" + silPointerModule + "\n" + silSliceModule + "\n" + silFloatModule
   + "\n" + silSortingModule
-  + "\n" + silValueModule
+  + "\n" + silFoundationModule + "\n" + silValueModule
   + "\n\n====\n"
 
 struct SilModel {
@@ -421,6 +421,11 @@ private final class SilValues {
       guard !choices.isEmpty else { throw unknown(type) }
       let set = "(" + choices.joined(separator: " \\cup ") + ")"
       return basic(set, few: "SilFew(\(set))", size: choices.count)
+    case "NSNull":
+      return basic("{[silNull |-> TRUE]}", few: "{[silNull |-> TRUE]}", size: 1)
+    case "NSNumber":
+      let set = #"{SilNumber("Int", n) : n \in {-1, 2}}"#
+      return basic(set, few: set, size: 2)
     case "Any":
       samplesAny = true
       let numbers = #"{[t |-> "Int", v |-> n] : n \in {-1, 2}}"#

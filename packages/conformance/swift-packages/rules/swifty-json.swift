@@ -1,2 +1,4 @@
 /// @always @public @skipsCrashes
-func holds(_ j: JSON) -> Bool { j.type != .null || j.isEmpty }
+func readsWhatItSays(_ j: JSON) -> Bool {
+  (j.type == .string) == (j.string != nil) && (j.type == .bool) == (j.bool != nil)
+}

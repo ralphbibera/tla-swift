@@ -171,14 +171,14 @@ final class SilAsyncTests: XCTestCase {
       ("Task.cancel() on a running task", "let t = Task { await Task.yield() }; t.cancel()"),
       ("TaskGroup", "await withTaskGroup(of: Int.self) { group in group.addTask { 1 } }"),
       ("CheckedContinuation", "await withCheckedContinuation { $0.resume() }"),
-      ("NSLock", "let lock = NSLock(); lock.lock(); lock.unlock()"),
+      ("NSLock", "let lock = NSLock(); lock.withLock { value = 2 }; await Task.yield()"),
       ("AsyncStream", "let stream = AsyncStream<Int> { $0.finish() }; for await _ in stream {}"),
     ] {
       let source = """
         import Foundation
         var value = 0
         func step() { value += 1 }
-        func unsupported() \(name == "NSLock" ? "" : "async") { \(code) }
+        func unsupported() async { \(code) }
         /// @always
         func valid() -> Bool { value >= 0 }
         """

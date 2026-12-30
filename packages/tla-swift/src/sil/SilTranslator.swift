@@ -44,6 +44,7 @@ func isSilDescribed(_ symbol: String) -> Bool {
   return isSilTaskInit(symbol) || symbol == silNewArray || silArrayAccessors.contains(symbol)
     || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
+    || silFoundationLibrary[symbol] != nil
     || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
 }
 
@@ -685,7 +686,20 @@ final class SilTranslator {
         order.append(block)
       }
       visit(entry)
+      var direct: Set<String> = []
+      var pending = [entry]
+      while let block = pending.popLast() {
+        guard direct.insert(block.label).inserted else { continue }
+        let next = targets(block)
+        let cast = block.instructions.last?.name == "checked_cast_addr_br"
+        for label in next.dropFirst(cast ? 1 : 0) {
+          if let target = blocks.first(where: { $0.label == label }) { pending.append(target) }
+        }
+      }
       for block in order.reversed() {
+        let wasConditional = owner.isConditional
+        if !direct.contains(block.label) { owner.isConditional = true }
+        defer { owner.isConditional = wasConditional }
         let isEntry = block.label == entry.label
         if !isEntry {
           for (id, _) in block.parameters { symbols[id] = .value("v\(id)") }
@@ -1034,6 +1048,12 @@ final class SilTranslator {
       case "objc_method"
       where text.contains("#NSLock.lock!foreign") || text.contains("#NSLock.unlock!foreign"):
         symbols[id] = .function("@NSLock.operation")
+      case "objc_method":
+        guard let method = silBetween(text, "#", " "), silFoundationLibrary["@" + method] != nil
+        else {
+          throw fail("the Objective-C method \(text.prefix { $0 != ":" }) is not translated yet")
+        }
+        symbols[id] = .function("@" + method)
       case "function_ref":
         let symbol = String(text.prefix { $0 != " " })
         symbols[id] = .function(symbol)
@@ -1370,14 +1390,32 @@ final class SilTranslator {
         else { throw fail(text) }
         let type = concrete(raw)
         guard source.hasSuffix(" Any") || source == "Any" || source.contains("any "),
-          SilTranslator.isScalar(type) || type == "String" || type == "Character"
-            || owner.module.nominals[type] != nil
+          SilTranslator.isScalar(type) || owner.module.nominals[type] != nil
+            || [
+              "String", "Character", "Data", "NSNumber", "NSNull", "Optional<Any>", "Array<Any>",
+              "Dictionary<String, Any>",
+            ].contains(type)
         else { throw fail("casting \(source) to \(type) is not translated yet") }
         let box = try value(ids[0])
-        let tag = try existentialTag(type)
-        let failure = parts.count == 3 ? jump(parts[2], []) : "SilTrap(\"Could not cast value\")"
-        output += "IF \(box).t # \(tag) THEN \(failure) ELSE\n  "
-        write(try place(ids[1]), "\(box).v")
+        let target = try place(ids[1])
+        if type == "Optional<Any>" {
+          write(target, "[t |-> \"some\", v |-> \(box)]")
+        } else {
+          let tag = try existentialTag(type)
+          let failure = parts.count == 3 ? jump(parts[2], []) : "SilTrap(\"Could not cast value\")"
+          var matches = "\(box).t = \(tag)"
+          var contents = "\(box).v"
+          if type == "NSNumber" {
+            matches +=
+              " \\/ \(box).t \\in {\"Int\", \"Int8\", \"UInt8\", \"Int16\", \"UInt16\", \"Int32\", \"UInt32\", \"Int64\", \"UInt64\", \"UInt\", \"Bool\", \"Float\", \"Double\"}"
+            contents = "IF \(box).t = \(tag) THEN \(contents) ELSE SilNumber(\(box).t, \(contents))"
+          } else if SilTranslator.isScalar(type) {
+            output +=
+              "IF \(box).t = \"NSNumber\" THEN Assert(FALSE, \"tla-swift can't unbox NSNumber as \(type)\") ELSE\n  "
+          }
+          output += "IF ~(\(matches)) THEN \(failure) ELSE\n  "
+          write(target, contents)
+        }
         if parts.count == 3 { output += jump(parts[1], []) }
       case "checked_cast_br":
         let parts = silSplit(text)
@@ -1549,7 +1587,7 @@ final class SilTranslator {
         symbols[instruction.results.first ?? -1] = .constant("0")
         return
       }
-      if let template = silLibrary[base] ?? silFloatLibrary[base] {
+      if let template = silLibrary[base] ?? silFloatLibrary[base] ?? silFoundationLibrary[base] {
         let hasResultAddress = text.contains("-> @out ")
         let inputs = hasResultAddress ? Array(arguments.dropFirst()) : arguments
         var expression = template
@@ -1621,6 +1659,9 @@ final class SilTranslator {
       if let pointers = silPointerCall(base) {
         try callWithPointers(pointers, arguments, instruction)
         return
+      }
+      if silClosureLoop(base) != nil {
+        for argument in arguments { symbols[argument] = try withoutThunk(self.symbol(argument)) }
       }
       if let loop = silClosureLoop(base),
         try canLoop(arguments, loop)
@@ -2196,6 +2237,17 @@ final class SilTranslator {
       if let id, !byAddress { write(Place(root: "c\(id)"), try value(result)) }
     }
 
+    /// The function that a closure made by the compiler only passes its arguments to.
+    private func withoutThunk(_ item: Symbol) -> Symbol {
+      guard case .closure(let name, let captured) = item, captured.count == 1,
+        owner.module.functions[name]?.name.hasPrefix("thunk for ") == true
+      else { return item }
+      switch captured[0] {
+      case .function, .closure: return withoutThunk(captured[0])
+      default: return item
+      }
+    }
+
     /// Whether the closures among the arguments captured nothing but values and addresses. If not,
     /// the body of the library function is translated instead.
     func canLoop(_ arguments: [Int], _ loop: SilClosureLoop) throws -> Bool {
@@ -2355,6 +2407,8 @@ final class SilTranslator {
         let selection: String
         switch operation {
         case .filter: selection = "{silItem \\in silItems : silTest(silItem)}"
+        case .mapValues:
+          selection = "[silKey \\in DOMAIN silItems |-> silTest(silItems[silKey])]"
         case .contains: selection = "TRUE \\in {silTest(silItem) : silItem \\in silItems}"
         case .allSatisfy: selection = "FALSE \\notin {silTest(silItem) : silItem \\in silItems}"
         }
@@ -2496,6 +2550,12 @@ final class SilTranslator {
       }
       if name == "initializeDefaultActor" || name == "endAsyncLetLifetime" {
         symbols[instruction.results.first ?? -1] = .nothing
+        return
+      }
+      if name == "canBeClass", let element = silBetween(instruction.text, "<", ">").map(concrete),
+        ["Any", "String"].contains(element) || SilTranslator.isScalar(element)
+      {
+        symbols[instruction.results[0]] = .constant("0")
         return
       }
       if name == "strideof" {
@@ -2695,7 +2755,8 @@ final class SilTranslator {
   }
 
   fileprivate static let ignored: Set<String> = [
-    "debug_value", "debug_step", "retain_value", "release_value", "strong_retain",
+    "debug_value", "debug_step", "retain_value", "release_value", "autorelease_value",
+    "strong_retain",
     "strong_release", "end_access", "dealloc_stack", "destroy_addr", "destroy_value", "end_borrow",
     "alloc_global", "fix_lifetime", "dealloc_existential_box", "dealloc_box", "set_deallocating",
   ]
