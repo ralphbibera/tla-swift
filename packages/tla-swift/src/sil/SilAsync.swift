@@ -1,11 +1,7 @@
 import Foundation
 
 private func isAsyncType(_ type: String) -> Bool {
-  guard let convention = type.range(of: "@convention("),
-    let end = type[convention.upperBound...].firstIndex(of: ")")
-  else { return false }
-  return type[type.index(after: end)...].prefix { $0 != "(" }.split(separator: " ").contains(
-    "@async")
+  type.split(separator: " ").prefix { $0.hasPrefix("@") }.contains("@async")
 }
 
 func isSilTaskInit(_ symbol: String) -> Bool {

@@ -1461,6 +1461,11 @@ final class SilTranslator {
         try spawn(closure, instruction)
         return
       }
+      if base == "@$sScT6cancelyyF", let task = arguments.last,
+        case .task = try self.symbol(task)
+      {
+        throw fail("Task.cancel() on a running task is not translated yet")
+      }
       if base == "@swift_getAtKeyPath", arguments.count == 3,
         case .keyPath(let parts) = try self.symbol(arguments[2])
       {

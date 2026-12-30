@@ -140,6 +140,22 @@ final class SilAsyncTests: XCTestCase {
     }
   }
 
+  func testAwaitedLocalClosureReturnsToCaller() throws {
+    let result = try check(
+      """
+      var count = 0
+      func run() async {
+        let before = count
+        let pause: () async -> Void = { await Task.yield() }
+        await pause()
+        count = before + 1
+      }
+      /// @always
+      func unchanged() -> Bool { count == 0 }
+      """, calls: 1)
+    XCTAssertEqual(result.violation?.name, "unchanged")
+  }
+
   func testTrapAfterSuspensionWithoutGlobals() throws {
     let result = try check(
       """
@@ -152,6 +168,7 @@ final class SilAsyncTests: XCTestCase {
 
   func testUnsupportedConcurrencyIsNamedEvenWithOtherActions() throws {
     for (name, code) in [
+      ("Task.cancel() on a running task", "let t = Task { await Task.yield() }; t.cancel()"),
       ("TaskGroup", "await withTaskGroup(of: Int.self) { group in group.addTask { 1 } }"),
       ("CheckedContinuation", "await withCheckedContinuation { $0.resume() }"),
       ("NSLock", "let lock = NSLock(); lock.lock(); lock.unlock()"),
