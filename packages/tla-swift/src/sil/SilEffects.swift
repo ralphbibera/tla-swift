@@ -74,6 +74,7 @@ private let sequenceNextEffect = SilEffect(
 /// `type` and `source` are the first two generic arguments of the call.
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   switch symbol {
+  case "@$sS2ayxGycfC": return SilEffect(result: "<<>>")
   case "@$ss27_finalizeUninitializedArrayySayxGABnlF": return SilEffect(result: "$0")
   case "@$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC":
     return SilEffect(result: "SubSeq($0, 1, Len($0))")
