@@ -9,6 +9,17 @@ struct SilClosureLoop {
   var early = "silAnswer"
   var takesAnswer = false
   var shouldWriteSource = false
+  enum Unordered { case contains, allSatisfy, filter }
+  var unordered: Unordered?
+
+  func unorderedElements(_ type: String) -> String? {
+    guard let unordered else { return nil }
+    if unordered == .filter || type.hasPrefix("Set<") { return "$0" }
+    if type.hasPrefix("Dictionary<"), type.hasSuffix(">.Values") {
+      return "{($0).silDictionary[silKey] : silKey \\in DOMAIN ($0).silDictionary}"
+    }
+    return nil
+  }
 }
 
 func silClosureLoop(_ symbol: String) -> SilClosureLoop? {
@@ -28,9 +39,13 @@ func silClosureLoop(_ symbol: String) -> SilClosureLoop? {
   case "@$sSTsE6reduceyqd__qd___qd__qd___7ElementQztKXEtKlF":
     return SilClosureLoop(start: "$initial", next: "silOne", takesAnswer: true)
   case "@$sSTsE8contains5whereS2b7ElementQzKXE_tKF":
-    return SilClosureLoop(start: "FALSE", next: "FALSE", stop: "silOne", early: "TRUE")
+    return SilClosureLoop(
+      start: "FALSE", next: "FALSE", stop: "silOne", early: "TRUE", unordered: .contains)
   case "@$sSTsE10allSatisfyyS2b7ElementQzKXEKF":
-    return SilClosureLoop(start: "TRUE", next: "TRUE", stop: "~silOne", early: "FALSE")
+    return SilClosureLoop(
+      start: "TRUE", next: "TRUE", stop: "~silOne", early: "FALSE", unordered: .allSatisfy)
+  case "@$sSh6filteryShyxGSbxqd__YKXEqd__YKs5ErrorRd__lF", "@$sSh6filteryShyxGSbxKXEKF":
+    return SilClosureLoop(start: "{}", next: "silAnswer", unordered: .filter)
   case "@$sSTsE5first5where7ElementQzSgSbADKXE_tKF":
     return SilClosureLoop(
       start: "[t |-> \"none\"]", next: "silAnswer", stop: "silOne",

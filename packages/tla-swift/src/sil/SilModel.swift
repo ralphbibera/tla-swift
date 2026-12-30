@@ -1157,7 +1157,7 @@ func makeSilModel(
         throw SilError(description: "fairness needs fixed parameter domains for \(function.name)")
       }
       fairness.append(
-        prefix.replacingOccurrences(of: "\\E ", with: "\\A ") + "\(kind)_SilVars(\(head))")
+        "(" + prefix.replacingOccurrences(of: "\\E ", with: "\\A ") + "\(kind)_SilVars(\(head)))")
     }
   }
   if steps.isEmpty { steps.append("UNCHANGED <<\(variables.joined(separator: ", "))>>") }

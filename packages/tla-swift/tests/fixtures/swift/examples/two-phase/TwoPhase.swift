@@ -10,7 +10,7 @@ enum TMState {
   case initial, committed, aborted
 }
 
-struct Message: Equatable {
+struct Message: Hashable {
   let kind: String
   let rm: RM?
 }

@@ -302,6 +302,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSh11subtractingyShyxGABF": return SilEffect(result: "($1 \\ $0)")
   case "@$sSh8isSubset2ofSbShyxG_tF": return SilEffect(result: "($1 \\subseteq $0)")
   case "@$sSh10isDisjoint4withSbShyxG_tF": return SilEffect(result: "($1 \\cap $0 = {})")
+  case "@$sSD6valuesSD6ValuesVyxq__Gvg": return SilEffect(result: "[silDictionary |-> $0]")
   case "@$sSD4keysSD4KeysVyxq__Gvg": return SilEffect(result: "(DOMAIN $0)")
   case "@$sSTsSQ7ElementRpzrlE8containsySbABF"
   where type.hasPrefix("Dictionary<") && type.hasSuffix(">.Keys"):

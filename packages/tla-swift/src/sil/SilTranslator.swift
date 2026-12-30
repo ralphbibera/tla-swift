@@ -1357,7 +1357,7 @@ final class SilTranslator {
         return
       }
       if let loop = silClosureLoop(base),
-        try canLoop(arguments, changesSource: loop.shouldWriteSource)
+        try canLoop(arguments, loop)
       {
         try call(loop, arguments, instruction)
         return
@@ -1842,8 +1842,10 @@ final class SilTranslator {
 
     /// Whether the closures among the arguments captured nothing but values and addresses. If not,
     /// the body of the library function is translated instead.
-    func canLoop(_ arguments: [Int], changesSource: Bool) throws -> Bool {
-      guard let type = copiedTypes?.first, silElements(concrete(type)) != nil else {
+    func canLoop(_ arguments: [Int], _ loop: SilClosureLoop) throws -> Bool {
+      guard let type = copiedTypes?.first,
+        silElements(concrete(type)) != nil || loop.unorderedElements(concrete(type)) != nil
+      else {
         return copiedTypes == nil
       }
       return try arguments.map(symbol).allSatisfy { argument in
@@ -1855,7 +1857,7 @@ final class SilTranslator {
         let canThrow = target.flatMap { owner.module.functions[$0] }?.blocks.contains {
           ["throw", "throw_addr"].contains($0.instructions.last?.name ?? "")
         }
-        if changesSource, canThrow == true { return false }
+        if loop.shouldWriteSource, canThrow == true { return false }
         guard case .closure(_, let captured) = argument else { return true }
         return captured.allSatisfy { item in
           switch item {
@@ -1884,7 +1886,8 @@ final class SilTranslator {
         let entry = closure.blocks.first, let source = arguments.last
       else { throw fail("a closure that is not written here is not translated yet") }
       let isIndex = loop.early.contains("silAt")
-      guard let elements = silElements(typeArgument(text)),
+      let unordered = loop.unorderedElements(typeArgument(text))
+      guard let elements = unordered ?? silElements(typeArgument(text)),
         !(isIndex && typeArgument(text).hasPrefix("ArraySlice<"))
       else {
         throw fail(
@@ -1990,16 +1993,35 @@ final class SilTranslator {
         loop.stop.map {
           "IF \($0) THEN [k |-> \"ret\", r |-> \(loop.early)\(after)] ELSE\n  "
         } ?? ""
-      let body = """
-        \(name)(\(names.joined(separator: ", "))) ==
-          IF silAt > Len(silItems) THEN [k |-> "ret", r |-> silAnswer\(before)] ELSE
-          LET silItem == silItems[silAt] IN
-          LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
-          IF silCall.k = "throw" THEN [k |-> "throw", r |-> silCall.r\(after)] ELSE
-          IF silCall.k # "ret" THEN SilTrap("a call that is not allowed") ELSE
-          LET silOne == \(one) IN
-          \(stop)\(name)(\(later.joined(separator: ", ")))
-        """
+      let body: String
+      if unordered != nil, let operation = loop.unordered {
+        let unchanged = memory.map { " /\\ silCall.\($0.field) = \($0.name)" }.joined()
+        let selection: String
+        switch operation {
+        case .filter: selection = "{silItem \\in silItems : silTest(silItem)}"
+        case .contains: selection = "TRUE \\in {silTest(silItem) : silItem \\in silItems}"
+        case .allSatisfy: selection = "FALSE \\notin {silTest(silItem) : silItem \\in silItems}"
+        }
+        body = """
+          \(name)(\(names.joined(separator: ", "))) ==
+            LET silTest(silItem) ==
+              LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
+              IF silCall.k = "ret"\(unchanged) THEN \(one)
+              ELSE Assert(FALSE, "tla-swift can't model a predicate with side effects in unordered iteration")
+            IN [k |-> "ret", r |-> (\(selection))\(before)]
+          """
+      } else {
+        body = """
+          \(name)(\(names.joined(separator: ", "))) ==
+            IF silAt > Len(silItems) THEN [k |-> "ret", r |-> silAnswer\(before)] ELSE
+            LET silItem == silItems[silAt] IN
+            LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
+            IF silCall.k = "throw" THEN [k |-> "throw", r |-> silCall.r\(after)] ELSE
+            IF silCall.k # "ret" THEN SilTrap("a call that is not allowed") ELSE
+            LET silOne == \(one) IN
+            \(stop)\(name)(\(later.joined(separator: ", ")))
+          """
+      }
       owner.add(name, names.count, body)
       let answer = "call\(versions)"
       output += "LET \(answer) == \(name)(\(first.joined(separator: ", "))) IN\n  "

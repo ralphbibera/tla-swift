@@ -37,7 +37,7 @@ func counterStep() {
 func nonCounterStep(_ prisoner: OtherPrisoner) {
   if !switchAUp && timesSwitched[prisoner]! < 2 {
     switchAUp = true
-    timesSwitched[prisoner] += 1
+    timesSwitched[prisoner] = timesSwitched[prisoner]! + 1
   } else {
     switchBUp = !switchBUp
   }
