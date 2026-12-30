@@ -62,6 +62,38 @@ final class SilTagTests: XCTestCase {
     XCTAssertEqual(result.violation?.name, "ok")
   }
 
+  func testNamedValuesOverrideSharedRange() throws {
+    let result = try check(
+      """
+      var n = 0
+      /// @range(5...6)
+      /// @values(y: 8, 9)
+      func store(_ x: Int, _ y: Int) { n = x * 10 + y }
+      /// @always
+      func ok() -> Bool { n == 0 || (n >= 58 && n <= 69) }
+      """)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 5)
+  }
+
+  func testCollectionElementBounds() throws {
+    let result = try check(
+      """
+      var n = 0
+      /// @range(8...9)
+      /// @maxLength(1)
+      func store(_ items: Set<Int>) {
+        if items.contains(8) { n = 8 }
+        if items.contains(9) { n = 9 }
+        if items.count > 1 { n = 10 }
+      }
+      /// @always
+      func ok() -> Bool { n < 10 }
+      """)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 3)
+  }
+
   func testTypo() throws {
     var tags = SilTags()
     XCTAssertThrowsError(try tags.read("/// @eventualy\nfunc ok() -> Bool { true }")) {

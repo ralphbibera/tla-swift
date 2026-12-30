@@ -32,14 +32,16 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
   if build.sources == paths {
     var files = paths
     for (index, text) in texts.enumerated() {
-      let prepared = try tags.prepare(text)
+      let prepared = tags.prepare(text)
       if prepared != text {
         let file = directory.appendingPathComponent("Input\(index).swift")
         try Data(prepared.utf8).write(to: file)
         files[index] = file.path
       }
     }
-    build = SilBuild(module: build.module, sources: files, flags: build.flags)
+    var prepared = SilBuild(module: build.module, sources: files, flags: build.flags)
+    (prepared.dependencies, prepared.cache) = (build.dependencies, build.cache)
+    build = prepared
   }
   func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
     try makeSilModel(module, tags: tags, driver: driver, calls: calls)

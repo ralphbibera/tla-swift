@@ -12,6 +12,25 @@ enum SilBound {
   case strings(String)
   case length(Int)
 
+  enum Kind { case number, string, collection }
+  var kind: Kind {
+    switch self {
+    case .numbers: return .number
+    case .strings: return .string
+    case .length: return .collection
+    }
+  }
+
+  func matches(_ type: String) -> Bool {
+    switch self {
+    case .numbers:
+      return integerBitWidth(type) != nil && (type.hasPrefix("Int") || type.hasPrefix("UInt"))
+    case .strings: return type == "String"
+    case .length:
+      return type.hasPrefix("Array<") || type.hasPrefix("Set<") || type.hasPrefix("Dictionary<")
+    }
+  }
+
   init(_ tag: String, _ body: String) throws {
     let error = SilError(description: "invalid @\(tag)(\(body))")
     func integer(_ text: String) throws -> Int {
@@ -49,7 +68,7 @@ struct SilTags {
   var rules: [String] = []
   var properties: [String: SilRule] = [:]
   var fairness: [String: String] = [:]
-  var bounds: [String: [Int: SilBound]] = [:]
+  var bounds: [String: [(index: Int?, bound: SilBound)]] = [:]
   var isPublicOnly = false
   var areCrashesSkipped = false
   var initial: [String: String] = [:]
@@ -105,20 +124,24 @@ struct SilTags {
           }
           var body = rest.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
           let parameters = silSplit(list).map { $0.prefix { $0 != ":" }.split(separator: " ").last }
-          let index: Int
+          let index: Int?
           if !body.hasPrefix("\""), let colon = body.firstIndex(of: ":") {
             let label = body[..<colon].trimmingCharacters(in: .whitespaces)
             guard let found = parameters.firstIndex(of: Substring(label)) else { throw error }
             index = found
             body = body[body.index(after: colon)...].trimmingCharacters(in: .whitespaces)
           } else {
-            guard parameters.count == 1 else { throw error }
-            index = 0
+            index = nil
           }
-          guard bounds[name]?[index] == nil else { throw error }
-          do { bounds[name, default: [:]][index] = try SilBound(tag, body) } catch {
+          let bound: SilBound
+          do { bound = try SilBound(tag, body) } catch {
             throw SilError(description: "invalid @\(rawTag) on \(name)")
           }
+          guard
+            bounds[name]?.contains(where: { $0.index == index && $0.bound.kind == bound.kind })
+              != true
+          else { throw error }
+          bounds[name, default: []].append((index, bound))
           continue
         case "always": rule = .always
         case "eventually": rule = .eventually
@@ -160,7 +183,7 @@ func checkSilSearch(
 }
 
 extension SilTags {
-  mutating func prepare(_ source: String) throws -> String {
+  mutating func prepare(_ source: String) -> String {
     var lines = source.components(separatedBy: "\n")
     let targets = Set(
       properties.values.compactMap { rule -> String? in

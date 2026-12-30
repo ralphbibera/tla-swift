@@ -37,7 +37,7 @@ private func isUnsignedIntegerType(_ type: String) -> Bool {
   ["UInt", "UInt8", "UInt16", "UInt32", "UInt64"].contains(type)
 }
 
-private func integerBitWidth(_ type: String) -> Int? {
+func integerBitWidth(_ type: String) -> Int? {
   switch type {
   case "Int8", "UInt8": return 8
   case "Int16", "UInt16": return 16

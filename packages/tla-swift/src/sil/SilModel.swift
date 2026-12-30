@@ -346,15 +346,19 @@ private final class SilValues {
     SilDomain(all: all, few: few, size: size, isBuilt: false)
   }
 
-  func bounded(_ type: String, _ bound: SilBound) throws -> SilDomain {
+  func bounded(_ type: String, _ bounds: [SilBound]) throws -> SilDomain {
+    let arguments = silArguments(type)
+    let bound = bounds.first { $0.matches(type) }
+    guard let bound else {
+      if type.hasPrefix("Array<") || type.hasPrefix("Set<") || type.hasPrefix("Dictionary<") {
+        return try bounded(type, bounds + [.length(2)])
+      }
+      return try domain(type, isBeforeCalls: true)
+    }
     let set: String
     switch bound {
     case .numbers(let numbers, let lower, let upper):
-      let widths = [
-        "Int": 64, "UInt": 64, "Int8": 8, "UInt8": 8, "Int16": 16, "UInt16": 16, "Int32": 32,
-        "UInt32": 32, "Int64": 64, "UInt64": 64,
-      ]
-      guard let width = widths[type],
+      guard let width = integerBitWidth(type),
         type.hasPrefix("U")
           ? lower >= 0 && UInt(upper) <= UInt.max >> (64 - width)
           : lower >= Int.min >> (64 - width) && upper <= Int.max >> (64 - width)
@@ -368,7 +372,8 @@ private final class SilValues {
       }
       set = strings
     case .length(let length):
-      let arguments = try silArguments(type).map { try domain($0, isBeforeCalls: true).all }
+      let elements = bounds.filter { $0.kind != .collection }
+      let arguments = try arguments.map { try bounded($0, elements).all }
       if type.hasPrefix("Array<"), let element = arguments.first {
         set = "(UNION {[1..silN -> \(element)] : silN \\in 0..\(length)})"
       } else if type.hasPrefix("Set<"), let element = arguments.first {
@@ -766,7 +771,8 @@ func makeSilModel(
   let candidates = callableFunctions(module)
   let rules = try ruleNames.map { name -> SilFunction in
     let matches = candidates.filter { shortName($0) == name }
-    if let topLevel = matches.first(where: { !$0.name.contains(".") }) { return topLevel }
+    let topLevel = matches.filter { !$0.name.contains(".") }
+    if topLevel.count == 1 { return topLevel[0] }
     guard matches.count == 1, let rule = matches.first,
       let owner = rule.name.split(separator: ".").first,
       module.nominals[String(owner)]?.kind == .object,
@@ -805,7 +811,9 @@ func makeSilModel(
   func parameters(_ function: SilFunction) -> [(type: String, isInout: Bool)] {
     SilTranslator.parameterTypes(function.type).map(removeAttributes)
   }
-  let stateType = tags.initial.isEmpty ? rules.first.flatMap { parameters($0).first?.type } : nil
+  let stateType =
+    tags.initial.isEmpty && !rules.contains(where: { parameters($0).isEmpty })
+    ? rules.first.flatMap { parameters($0).first?.type } : nil
   for rule in rules where stateType != nil && parameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
   }
@@ -1016,10 +1024,30 @@ func makeSilModel(
     }
   }
   for (index, action) in actions.enumerated() {
+    let name = shortName(action.function)
+    guard let bounds = tags.bounds[name] else { continue }
+    var matched: Set<Int> = []
     for (offset, type) in action.parameters.enumerated() {
-      if let bound = tags.bounds[shortName(action.function)]?[offset] {
-        domains[index][offset] = try values.bounded(type, bound)
+      var selected: [SilBound] = []
+      for (position, entry) in bounds.enumerated() where entry.index == nil || entry.index == offset
+      {
+        let collection =
+          type.hasPrefix("Array<") || type.hasPrefix("Set<") || type.hasPrefix("Dictionary<")
+        guard
+          entry.bound.matches(type)
+            || (collection && silArguments(type).contains(where: entry.bound.matches))
+        else { continue }
+        matched.insert(position)
+        if entry.index != nil { selected.removeAll { $0.kind == entry.bound.kind } }
+        if !selected.contains(where: { $0.kind == entry.bound.kind }) {
+          selected.append(entry.bound)
+        }
       }
+      if !selected.isEmpty { domains[index][offset] = try values.bounded(type, selected) }
+    }
+    guard matched.count == bounds.count else {
+      throw SilError(
+        description: "a bound on \(name) does not match any parameter of the required type")
     }
   }
   var startDomains: [[SilDomain]] = []
@@ -1141,6 +1169,9 @@ func makeSilModel(
         "LET g\(index) == [\(firstGlobals) EXCEPT !.\(start.field) = s\(index).r] IN\n  "
       firstGlobals = "g\(index)"
     }
+  }
+  guard choices.count == tags.initial.count else {
+    throw SilError(description: "could not identify the uninitialized globals")
   }
   let firstCall = choices.isEmpty ? "SilFirst" : "SilFirst(" + choices.joined(separator: ", ") + ")"
   let first =
