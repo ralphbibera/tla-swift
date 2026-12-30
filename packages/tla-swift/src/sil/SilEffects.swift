@@ -89,6 +89,9 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSayxSicig":
     return SilEffect(
       trap: "$0 < 0 \\/ $0 >= Len($1)", message: "Index out of range", result: "$1[$0 + 1]")
+  case "@$sSlsE5first7ElementQzSgvg" where isArrayType(type):
+    return SilEffect(
+      result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])")
   case "@$sSa6appendyyxnF": return SilEffect(writes: [1: "Append($1, $0)"])
   case "@$sSa6remove2atxSi_tF":
     return SilEffect(

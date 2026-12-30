@@ -70,6 +70,7 @@ let silRuntimeModule = #"""
 /// Library functions by their mangled names, which do not change between Swift versions.
 /// `$0` is the first argument that is not a result address.
 let silLibrary: [String: String] = [
+  "@equal": "($0 = $1)",
   "@$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC": "$0",
   "@$sSS2eeoiySbSS_SStFZ": "($0 = $1)",
   "@$s10Foundation4UUIDV2eeoiySbAC_ACtFZ": "($0 = $1)",
