@@ -102,6 +102,7 @@ struct SilNominal {
   var fields: [(name: String, type: String)] = []
   /// For a class, the first type it inherits from, which can also be a protocol.
   var superclass: String?
+  var isFinalClass = false
   var cases: [(name: String, payload: String?)] = []
   /// Fields that code outside the file can't set.
   var protectedFields: Set<String> = []
@@ -303,6 +304,7 @@ func parseSil(_ source: String) throws -> SilModule {
     module.nominals[library.name] = nominal
   }
   var scope: [String] = []
+  var extensionAccess = ""
   var comment = ""
   var function: SilFunction?
   var global: SilGlobal?
@@ -377,6 +379,7 @@ func parseSil(_ source: String) throws -> SilModule {
     if line.hasPrefix("import ") { module.imports.append(String(line.dropFirst(7))) }
     // Declarations are indented by scope. Deeper lines are the code of a default argument.
     let level = raw.prefix { $0 == " " }.count / 2
+    if level == 0 { extensionAccess = "" }
     if level < scope.count { scope.removeLast(scope.count - level) }
     if level > scope.count || line == "}" { continue }
     let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
@@ -415,6 +418,8 @@ func parseSil(_ source: String) throws -> SilModule {
         name = String(line[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
         let full = (scope.filter { !$0.isEmpty } + [name]).joined(separator: ".")
         var nominal = SilNominal(kind: kind, name: full)
+        nominal.isFinalClass =
+          word == "class " && line[..<range.lowerBound].split(separator: " ").contains("final")
         let after = line[range.upperBound...].dropFirst(name.count)
         if after.hasPrefix("<"), let clause = silGenericClause(String(after)) {
           nominal.generics = clause
@@ -428,14 +433,20 @@ func parseSil(_ source: String) throws -> SilModule {
       }
       if let range = line.range(of: "extension ") {
         name = String(line[range.upperBound...].prefix { $0 != " " && $0 != ":" })
+        extensionAccess = String(line[..<range.lowerBound])
       }
       scope.append(name)
       continue
     }
+    let access = ["private", "fileprivate", "internal", "public", "package", "open"]
+    let inheritsAccess =
+      level == 1 && !extensionAccess.isEmpty
+      && !line.split(separator: " ").contains { access.contains(String($0)) }
+    let declaration = inheritsAccess ? extensionAccess + line : line
     if line.contains("func ") || line.contains("init") {
-      module.declarations.append(SilDeclaration(owner: owner, text: line))
+      module.declarations.append(SilDeclaration(owner: owner, text: declaration))
     }
-    if line.split(separator: " ").contains("public"), let name = declaredName(line) {
+    if declaration.split(separator: " ").contains("public"), let name = declaredName(declaration) {
       module.publicNames.insert(owner.isEmpty ? name : "\(owner).\(name)")
       continue
     }

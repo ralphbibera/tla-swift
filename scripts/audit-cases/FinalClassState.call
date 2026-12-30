@@ -1,0 +1,4 @@
+let counter = Counter<Int>()
+counter.advance()
+counter.advance()
+print(ok(counter))

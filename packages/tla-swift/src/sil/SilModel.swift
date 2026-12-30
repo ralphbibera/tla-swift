@@ -799,7 +799,19 @@ func makeSilModel(
         "the rule \(rule.name) must take the state, or the states before and after a call")
   }
   let stateName = stateType.map { String($0.prefix { $0 != "<" }) }
+  let nominal = stateName.flatMap { module.nominals[$0] }
+  let isClass = nominal?.isFinalClass == true
+  if let stateName, nominal?.kind == .object, !isClass {
+    throw SilError(description: "the state \(stateName) must be a final class")
+  }
   var own = callableFunctions(module)
+  if isClass, let stateName, driver == nil {
+    own = own.filter { initializedType($0.name) != stateName }.map { function in
+      guard function.name.hasPrefix(stateName + ".__allocating_init(") else { return function }
+      return function.renamed(
+        function.name.replacingOccurrences(of: ".__allocating_init(", with: ".init("))
+    }
+  }
   var leftOut = driver?.leftOut ?? []
   if let driver, let stateName {
     // The driver calls the functions of a generic state.
@@ -827,7 +839,8 @@ func makeSilModel(
     let types = parameters(function)
     if let stateType, let stateName {
       guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<"),
-        let last = types.last, last.isInout, last.type.prefix(while: { $0 != "<" }) == stateName
+        initializedType(function.name) == nil, let last = types.last, last.isInout || isClass,
+        last.type.prefix(while: { $0 != "<" }) == stateName
       else { continue }
       if isGeneric(function) || last.type != stateType {
         leftOut.append("\(function.name) is generic")
@@ -1097,9 +1110,11 @@ func makeSilModel(
       "(\(quantify(names, sets))LET made == \(made) IN \(updates.joined(separator: " /\\ ")))")
     refused.append("~\(quantify(names, sets))\(made).k = \"ret\"")
   }
-  let canAllFail = usedStarts.allSatisfy {
-    translator.guarded.contains($0.symbol) || $0.type.contains("@error")
-  }
+  let canAllFail =
+    translator.skipsMemoryPressure
+    || usedStarts.allSatisfy {
+      translator.guarded.contains($0.symbol) || $0.type.contains("@error")
+    }
   if let enumStart {
     initial.append(
       "(state \\in \(enumStart.all)" + (hasGlobals ? " /\\ G = \(firstGlobals)" : "")
@@ -1135,7 +1150,7 @@ func makeSilModel(
     let head = names.isEmpty ? name : "\(name)(\(names.joined(separator: ", ")))"
     var updates = ["done.k \\in {\"ret\", \"throw\"}"]
     if stateType != nil, let last = function.blocks.first?.parameters.last {
-      updates.append("state' = done.c\(last.id)")
+      updates.append(isClass ? "state' = state" : "state' = done.c\(last.id)")
     }
     if hasGlobals {
       updates.append(translator.usesGlobals(function.symbol) ? "G' = done.g" : "G' = G")
@@ -1244,6 +1259,18 @@ func makeSilModel(
     notes.append("actions: none, because nothing outside changes it after its init")
   } else {
     notes.append("actions: \(actions.map(\.function.name).joined(separator: ", "))")
+  }
+  if translator.usesLocks {
+    notes.append("lock and unlock have no effect because calls do not overlap")
+  }
+  if translator.usesUnmanaged {
+    notes.append(
+      "NOT COVERED by this result: dangling unowned(unsafe) references, because the heap retains objects"
+    )
+  }
+  if translator.skipsMemoryPressure {
+    notes.append(
+      "NOT COVERED by this result: initialization that registers a memory pressure source")
   }
   if areCrashesSkipped {
     notes.append("calls that crash are skipped, as the rule file asks with @skipsCrashes")

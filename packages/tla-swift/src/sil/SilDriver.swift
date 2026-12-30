@@ -33,13 +33,18 @@ struct SilDriver {
     guard let generics = module.nominals[base]?.generics, generics.count == arguments.count else {
       return nil
     }
+    let isClass = module.nominals[base]?.isFinalClass == true
+    let modifier = isClass ? "" : "mutating "
     head =
       "extension \(base) where "
       + zip(generics, arguments).map { "\($0) == \($1)" }.joined(separator: ", ") + " {"
     for declaration in module.declarations where declaration.owner == base {
       if declaration.isPrivate || (isPublicOnly && !declaration.isPublic) { continue }
       guard let parts = SilSignature(declaration.text) else { continue }
-      guard parts.isMutating || parts.name == "init" else { continue }
+      guard
+        parts.isMutating || parts.name == "init"
+          || (isClass && !declaration.text.split(separator: " ").contains("static"))
+      else { continue }
       let target = "\(base).\(parts.name)(\(parts.labels.map { "\($0):" }.joined()))"
       let number = calls.count + 1
       if let reason = parts.reasonNotToCall {
@@ -56,7 +61,7 @@ struct SilDriver {
         calls.append(
           Call(
             name: name, target: target,
-            text: "@discardableResult mutating func \(name)\(parts.parameters)\(parts.effects)"
+            text: "@discardableResult \(modifier)func \(name)\(parts.parameters)\(parts.effects)"
               + "\(parts.result) { \(parts.attempt)self.\(parts.name)(\(parts.arguments)) }"))
       }
     }

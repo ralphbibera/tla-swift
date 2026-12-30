@@ -168,6 +168,9 @@ final class SilTranslator {
   }
 
   let module: SilModule
+  private(set) var usesLocks = false
+  private(set) var usesUnmanaged = false
+  private(set) var skipsMemoryPressure = false
   private(set) var definitions: [String] = []
   private(set) var declarations: [String] = []
   private(set) var literals: Set<String> = []
@@ -217,7 +220,9 @@ final class SilTranslator {
     var pending = [root]
     var callees: [String: [String]] = [:]
     while let symbol = pending.popLast() {
-      if silUsesPointers(canonicalSymbol(origin(symbol))) { touchesHeap.insert(symbol) }
+      if silUsesPointers(canonicalSymbol(origin(symbol))) || symbol == "@$sSo6NSLockCABycfC" {
+        touchesHeap.insert(symbol)
+      }
       guard reached.insert(symbol).inserted, !isSilDescribed(origin(symbol)),
         let function = module.functions[symbol]
       else { continue }
@@ -792,6 +797,11 @@ final class SilTranslator {
     // MARK: Instructions
 
     func translate(_ block: SilBlock) throws {
+      if function.registersMemoryPressure(block) {
+        owner.skipsMemoryPressure = true
+        output += result("skip", "0")
+        return
+      }
       if !finishing.contains(block.label), isPrecondition(block) {
         owner.guarded.insert(function.symbol)
         output += result("skip", "0")
@@ -913,6 +923,9 @@ final class SilTranslator {
         owner.literals.insert(literal)
         symbols[id] = .constant(literal)
       case "metatype": symbols[id] = .nothing
+      case "objc_method"
+      where text.contains("#NSLock.lock!foreign") || text.contains("#NSLock.unlock!foreign"):
+        symbols[id] = .function("@NSLock.operation")
       case "function_ref":
         let symbol = String(text.prefix { $0 != " " })
         symbols[id] = .function(symbol)
@@ -947,6 +960,9 @@ final class SilTranslator {
           output +=
             "IF ~\(isObject(object, of: String(type.drop { $0 == "$" }))) THEN SilTrap(\"Could not cast value\") ELSE\n  "
         }
+        symbols[id] = try symbol(ids[0])
+      case "ref_to_unmanaged", "strong_copy_unmanaged_value", "unmanaged_to_ref":
+        owner.usesUnmanaged = true
         symbols[id] = try symbol(ids[0])
       case "begin_access", "end_init_let_ref",
         "begin_borrow", "copy_value", "move_value", "unchecked_trivial_bit_cast",
@@ -1284,6 +1300,16 @@ final class SilTranslator {
         spare -= 1
         symbols[spare] = value
         arguments.append(spare)
+      }
+      if base == "@$sSo6NSLockCABycfC" {
+        write(Place(root: "h"), "Append(\(current["h"] ?? "h"), [cls |-> \"NSLock\"])")
+        bind(instruction, "Len(\(current["h"] ?? "h"))")
+        return
+      }
+      if base == "@NSLock.operation" {
+        owner.usesLocks = true
+        bind(instruction, "0")
+        return
       }
       if base == "@swift_getAtKeyPath", arguments.count == 3,
         case .keyPath(let parts) = try self.symbol(arguments[2])
@@ -2324,7 +2350,16 @@ final class SilTranslator {
 }
 
 extension SilFunction {
+  fileprivate func registersMemoryPressure(_ block: SilBlock) -> Bool {
+    name.contains(".init(")
+      && block.instructions.contains {
+        $0.name == "function_ref"
+          && $0.text.hasPrefix("@$sSo18OS_dispatch_sourceC8DispatchE24makeMemoryPressureSource")
+      }
+  }
+
   fileprivate func targets(_ block: SilBlock) -> [String] {
+    if registersMemoryPressure(block) { return [] }
     guard let last = block.instructions.last,
       [
         "br", "cond_br", "switch_enum", "switch_enum_addr", "try_apply", "yield",
