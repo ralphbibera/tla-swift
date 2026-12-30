@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SanyGenerationTests: XCTestCase {
@@ -47,7 +48,8 @@ final class SanyGenerationTests: XCTestCase {
       },
       addWarning: { warningLocation, text in
         messages.items.append(
-          SanyMessage(location: .location(warningLocation ?? location), text: text, isWarning: true))
+          SanyMessage(location: .location(warningLocation ?? location), text: text, isWarning: true)
+        )
       },
       getId: {
         nextId += 1
@@ -90,7 +92,8 @@ final class SanyGenerationTests: XCTestCase {
     let module = try parseModule("---- MODULE M ----\nV == 1\n====\n")
     let expression = module.definitions[0].body
     let errors = getDefEntryErrors(file, expression)
-    XCTAssertEqual(errors.map { $0.message }, ["DEF clause entry should describe a defined operator."])
+    XCTAssertEqual(
+      errors.map { $0.message }, ["DEF clause entry should describe a defined operator."])
   }
 
   func testLetBuildsContextAndRestoresLevel() throws {
@@ -431,24 +434,25 @@ final class SanyGenerationTests: XCTestCase {
   func testInstanceTheoremClauseSelectorScope() throws {
     let modules = [
       "Inner": """
-        ---- MODULE Inner ----
-        THEOREM T == ASSUME NEW y, y = 1 PROVE lab:: y = y
-        ====
-        """,
+      ---- MODULE Inner ----
+      THEOREM T == ASSUME NEW y, y = 1 PROVE lab:: y = y
+      ====
+      """,
       "M": """
-        ---- MODULE M ----
-        I == INSTANCE Inner
-        U == I!T!2
-        V == I!T!lab
-        ====
-        """,
+      ---- MODULE M ----
+      I == INSTANCE Inner
+      U == I!T!2
+      V == I!T!lab
+      ====
+      """,
     ]
     let parsed = try parseSanySpecification(modules["M"]!) { modules[$0] }
     let specification = try generateSpec(parsed)
     let texts = specification.messages.map(\.text)
     XCTAssertTrue(
       texts.contains {
-        $0 == "Accessing ASSUME/PROVE clause within the scope of a declaration\n from outside that declaration's scope."
+        $0
+          == "Accessing ASSUME/PROVE clause within the scope of a declaration\n from outside that declaration's scope."
       }, formatMessages(specification.messages))
     XCTAssertTrue(
       texts.contains {

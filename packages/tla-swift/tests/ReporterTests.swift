@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class ReporterTests: XCTestCase {
@@ -94,7 +95,8 @@ final class ReporterTests: XCTestCase {
     XCTAssertEqual(optimistic, "1.0E-5")
     XCTAssertEqual(actual, "2.0E-5")
     XCTAssertEqual(
-      getCodedMessage("The EXCEPT was applied to non-existing fields of the value at\nline 1")?.code,
+      getCodedMessage("The EXCEPT was applied to non-existing fields of the value at\nline 1")?
+        .code,
       MessageCode.exceptAppliedToUnknownField)
     XCTAssertEqual(getCodedMessage("0^0 is undefined.")?.code, 2180)
   }

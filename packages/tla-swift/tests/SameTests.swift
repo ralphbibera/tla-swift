@@ -267,7 +267,8 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(output.status, 12, output.stderr)
     XCTAssertEqual(
       output.stdout,
-      "different: doubleHit and neverHit differ for (12345)\n  doubleHit returns 1\n  neverHit returns 0\n")
+      "different: doubleHit and neverHit differ for (12345)\n  doubleHit returns 1\n  neverHit returns 0\n"
+    )
   }
 
   func testUsesRealIntWidthAndLargeLiterals() {
@@ -307,7 +308,8 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(nearby.status, 12)
     XCTAssertEqual(
       nearby.stdout,
-      "different: lessFour and lessFive differ for (4)\n  lessFour returns false\n  lessFive returns true\n")
+      "different: lessFour and lessFive differ for (4)\n  lessFour returns false\n  lessFive returns true\n"
+    )
 
     let large = SameCommand.run(
       arguments: [reference("lessMillion"), reference("lessMillionInclusive")])
@@ -349,7 +351,6 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(
       output.stdout, "same: textIsA and textIsAlsoA do the same for every input\n")
   }
-
 
   func testMutableLocalAssignment() throws {
     try requireSolver()
@@ -437,7 +438,6 @@ final class SameTests: XCTestCase {
     XCTAssertTrue(different.stdout.contains("differ for (["), different.stdout)
   }
 
-
   func testSignedMinDivideAndRemainderTraps() throws {
     try requireSolver()
     let same = SameCommand.run(
@@ -449,7 +449,6 @@ final class SameTests: XCTestCase {
     XCTAssertTrue(different.stdout.contains("differ for (-9223372036854775808)"), different.stdout)
     XCTAssertTrue(different.stdout.contains("minRemainder traps"), different.stdout)
   }
-
 
   func testLiteralRangeLoopUnrolls() throws {
     try requireSolver()
@@ -471,7 +470,8 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(same.stdout, "")
     XCTAssertTrue(
       same.stderr.contains(
-        "they do the same for every array of up to 3 elements, but it found no proof for longer ones"),
+        "they do the same for every array of up to 3 elements, but it found no proof for longer ones"
+      ),
       same.stderr)
     let different = SameCommand.run(
       arguments: [reference("sumArray"), reference("sumArrayWrong")])
@@ -486,7 +486,8 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(output.stdout, "")
     XCTAssertTrue(
       output.stderr.contains(
-        "they do the same for every array of up to 3 elements, but it found no proof for longer ones"),
+        "they do the same for every array of up to 3 elements, but it found no proof for longer ones"
+      ),
       output.stderr)
   }
 
@@ -505,7 +506,6 @@ final class SameTests: XCTestCase {
     XCTAssertEqual(output.stdout, "")
     XCTAssertTrue(output.stderr.contains("more than 64 times"), output.stderr)
   }
-
 
   func testOptionals() throws {
     try requireSolver()

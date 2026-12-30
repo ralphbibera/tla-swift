@@ -51,7 +51,8 @@ enum SwiftSourceCheckExpression {
           : ContractExpression(
             text: "(IF \(left.value.text) THEN \(right.guardExpression.text) ELSE TRUE)",
             references: left.value.references.union(right.guardExpression.references))
-        return Checked(value: shortValue, guardExpression: conjoin(left.guardExpression, rightGuard))
+        return Checked(
+          value: shortValue, guardExpression: conjoin(left.guardExpression, rightGuard))
       }
       if operation == "||" {
         let shortValue = ContractExpression(
@@ -63,7 +64,8 @@ enum SwiftSourceCheckExpression {
           : ContractExpression(
             text: "(IF \(left.value.text) THEN TRUE ELSE \(right.guardExpression.text))",
             references: left.value.references.union(right.guardExpression.references))
-        return Checked(value: shortValue, guardExpression: conjoin(left.guardExpression, rightGuard))
+        return Checked(
+          value: shortValue, guardExpression: conjoin(left.guardExpression, rightGuard))
       }
       let guardExpression = conjoin(left.guardExpression, right.guardExpression)
       switch operation {
@@ -73,11 +75,13 @@ enum SwiftSourceCheckExpression {
       case "/":
         return Checked(
           value: ContractExpression.swiftDivide(left.value, right.value),
-          guardExpression: conjoin(guardExpression, right.value != ContractExpression(integerLiteral: 0)))
+          guardExpression: conjoin(
+            guardExpression, right.value != ContractExpression(integerLiteral: 0)))
       case "%":
         return Checked(
           value: ContractExpression.swiftRemainder(left.value, right.value),
-          guardExpression: conjoin(guardExpression, right.value != ContractExpression(integerLiteral: 0)))
+          guardExpression: conjoin(
+            guardExpression, right.value != ContractExpression(integerLiteral: 0)))
       case "==": return Checked(value: left.value == right.value, guardExpression: guardExpression)
       case "!=": return Checked(value: left.value != right.value, guardExpression: guardExpression)
       case "<": return Checked(value: left.value < right.value, guardExpression: guardExpression)
@@ -120,7 +124,8 @@ enum SwiftSourceCheckExpression {
       let valid = k.value.isIn("DOMAIN \(b.value.text)")
       return Checked(
         value: b.value.mapUpdate(k.value, path: path, to: v.value),
-        guardExpression: conjoin(conjoin(b.guardExpression, k.guardExpression), conjoin(valid, v.guardExpression)))
+        guardExpression: conjoin(
+          conjoin(b.guardExpression, k.guardExpression), conjoin(valid, v.guardExpression)))
     case .mapAdd(let base, let key, let newValue):
       let b = value(base)
       let k = value(key)

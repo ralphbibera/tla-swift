@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SanyParseErrorTests: XCTestCase {
@@ -82,7 +83,9 @@ extension SanyParseErrorTests {
       if let message = result.failure?.message { output += message }
       return (code, output)
     } catch let error as TlaError {
-      let code = getExitCode(error) ?? (error is TlaSyntaxError ? ExitStatus.specParseError : ExitStatus.error)
+      let code =
+        getExitCode(error)
+        ?? (error is TlaSyntaxError ? ExitStatus.specParseError : ExitStatus.error)
       return (code, output + ((try? error.message) ?? "\(error)"))
     } catch {
       return (ExitStatus.error, output + "\(error)")

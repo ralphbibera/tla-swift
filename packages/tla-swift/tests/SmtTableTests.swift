@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SmtTableTests: XCTestCase {
@@ -10,7 +11,8 @@ final class SmtTableTests: XCTestCase {
     XCTAssertEqual(simple.resolvedFormula, "body")
     XCTAssertEqual(simple.boundNames, [])
     XCTAssertEqual(getAxiomKey(simple), "FunApp [\"f\",2]")
-    let nested = axiom("FunApp", [.array([.string("f"), .number(2)]), .string("x")], "body", nil, false)
+    let nested = axiom(
+      "FunApp", [.array([.string("f"), .number(2)]), .string("x")], "body", nil, false)
     XCTAssertEqual(nested.label, "FunApp f 2 x")
     XCTAssertEqual(nested.key, "FunApp [[\"f\",2],\"x\"]")
     let noArgs = axiom("SetExt", [], "formula", "label")

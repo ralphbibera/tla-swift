@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SanyLinterTests: XCTestCase {
@@ -50,7 +51,8 @@ final class SanyLinterTests: XCTestCase {
     XCTAssertEqual(warnings.count, 1)
     XCTAssertTrue(warnings[0].isWarning)
     XCTAssertTrue(warnings[0].text.contains("The field name \"foo\""))
-    XCTAssertTrue(warnings[0].text.contains("located at line 1, col 1 to line 1, col 2 of module M"))
+    XCTAssertTrue(
+      warnings[0].text.contains("located at line 1, col 1 to line 1, col 2 of module M"))
   }
 
   func testRecordBuiltFromDeclarationIsExempt() {

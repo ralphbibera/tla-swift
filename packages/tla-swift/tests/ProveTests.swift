@@ -1,6 +1,8 @@
 import XCTest
-@testable import TLA
+
 import struct TLA.Method
+
+@testable import TLA
 
 final class ProveTests: XCTestCase {
   private func obligation(prover: String, timeLimitMs: Double, isLimitExact: Bool = true)

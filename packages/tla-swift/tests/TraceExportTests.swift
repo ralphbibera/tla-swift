@@ -483,7 +483,8 @@ final class TraceExportTests: XCTestCase {
     try writer.writeInitialState(s0)
     try writer.writeSuccessor(s0, s1, false, nil)
     try writer.close()
-    XCTAssertTrue(output.contains("2 [label=\"/\\\\ x = 1\",tooltip=\"/\\\\ x = 1\\n/\\\\ y = 10\"];\n"))
+    XCTAssertTrue(
+      output.contains("2 [label=\"/\\\\ x = 1\",tooltip=\"/\\\\ x = 1\\n/\\\\ y = 10\"];\n"))
   }
 
   func testDOTStrictSuppressesDuplicateEdgesAndColorizeAddsLegend() throws {

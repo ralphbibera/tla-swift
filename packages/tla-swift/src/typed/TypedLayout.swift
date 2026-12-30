@@ -289,7 +289,9 @@ final class TypedFunctionShape: Equatable {
     }
     if !valueToPacked.isEmpty {
       let delta = raw - valueToPackedMin
-      if delta >= 0 && delta < Int64(valueToPacked.count) { return Int64(valueToPacked[Int(delta)]) }
+      if delta >= 0 && delta < Int64(valueToPacked.count) {
+        return Int64(valueToPacked[Int(delta)])
+      }
       return -1
     }
     for index in 0..<packedRangeIDs.count where packedRangeIDs[index] == raw {
@@ -482,7 +484,8 @@ final class TypedSetShape: Equatable {
   private static func hashElement(
     shapeID: Int32, words: UnsafePointer<Int64>?, count: Int
   ) -> UInt64 {
-    var h: UInt64 = 0x9e37_79b9_7f4a_7c15 ^ UInt64(bitPattern: Int64(shapeID)) &* 0xbf58_476d_1ce4_e5b9
+    var h: UInt64 =
+      0x9e37_79b9_7f4a_7c15 ^ UInt64(bitPattern: Int64(shapeID)) &* 0xbf58_476d_1ce4_e5b9
     if let words {
       for offset in 0..<count {
         h ^= UInt64(bitPattern: words[offset]) &+ 0x9e37_79b9_7f4a_7c15 &+ (h << 6) &+ (h >> 2)
@@ -785,7 +788,8 @@ indirect enum TypedShape: Equatable {
       for field in fields {
         names.push(.string(TlaString.get(field.name)))
         values.push(
-          field.shape.decodeValue(words.advanced(by: field.wordOffset), atoms: atoms, seqPool: seqPool))
+          field.shape.decodeValue(
+            words.advanced(by: field.wordOffset), atoms: atoms, seqPool: seqPool))
       }
       return .object(createSortedRecord(names, values))
     case .function(let fnShape):

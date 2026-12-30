@@ -286,7 +286,8 @@ extension SwiftSourceExpr {
       preconditionFailure("Unresolved method call \(name)")
     case .closure:
       preconditionFailure("Unresolved closure")
-    case .collectionClosure(let operation, let base, let initial, let kind, let parameters, let body):
+    case .collectionClosure(
+      let operation, let base, let initial, let kind, let parameters, let body):
       return ContractExpression.closureOperation(
         operation, base: base.contract(), initial: initial?.contract(), kind: kind,
         parameters: parameters, body: body.contract())
@@ -386,7 +387,8 @@ extension SwiftSourceExpr {
       return base.contract().arrayDropLastCount(count.contract())
     case .intRange(let lower, let upper, let inclusive, let indexName):
       return ContractExpression.intRange(
-        lower: lower.contract(), upper: upper.contract(), inclusive: inclusive, indexName: indexName)
+        lower: lower.contract(), upper: upper.contract(), inclusive: inclusive, indexName: indexName
+      )
     }
   }
 }

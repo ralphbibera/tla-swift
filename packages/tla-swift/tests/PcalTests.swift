@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class PcalTests: XCTestCase {
@@ -145,7 +146,8 @@ final class PcalTests: XCTestCase {
     XCTAssertEqual(results.items, [.pcalDivergenceExists, .tlaDivergenceExists])
     XCTAssertTrue(
       logged().hasPrefix(
-        "\nUnrecoverable error:\n -- Assignment to undeclared variable y\n    at line 5, column 6.\n"),
+        "\nUnrecoverable error:\n -- Assignment to undeclared variable y\n    at line 5, column 6.\n"
+      ),
       logged())
   }
 
@@ -506,7 +508,8 @@ final class PcalTests: XCTestCase {
     XCTAssertTrue(output.contains("In module W"), output)
     XCTAssertTrue(
       output.contains(
-        "Both the PlusCal algorithm and its TLA+ translation in module W have changed since the last translation."),
+        "Both the PlusCal algorithm and its TLA+ translation in module W have changed since the last translation."
+      ),
       output)
   }
 }

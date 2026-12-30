@@ -454,7 +454,8 @@ final class ModelCheckerTests: XCTestCase {
     assertSummary(output, generated: 3, distinct: 3, depth: 3)
     check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE")
     check(model, checksDeadlock: false)
-    check(model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", status: 11, checksDeadlock: false)
+    check(
+      model, config: "INIT Init\nNEXT Next\nCHECK_DEADLOCK TRUE", status: 11, checksDeadlock: false)
   }
 
   func testIncompleteSuccessorIncludesMissingVariablesAndPartialState() {
@@ -631,7 +632,9 @@ final class ModelCheckerTests: XCTestCase {
       (255, [0, MessageCode.general, MessageCode.stackOverflow, -1]),
     ]
     for (status, codes) in categories {
-      for code in codes { XCTAssertEqual(getMessageExitStatus(code), status, "TLC message \(code)") }
+      for code in codes {
+        XCTAssertEqual(getMessageExitStatus(code), status, "TLC message \(code)")
+      }
     }
   }
 
@@ -714,7 +717,8 @@ final class ModelCheckerTests: XCTestCase {
       Next == x' = x
       """, status: 75, tool: true)
     XCTAssertTrue(
-      output.contains("In computing initial states, TLC expected a boolean expression,\nbut instead found 3.\n3"),
+      output.contains(
+        "In computing initial states, TLC expected a boolean expression,\nbut instead found 3.\n3"),
       output)
   }
 
@@ -943,7 +947,8 @@ final class ModelCheckerTests: XCTestCase {
       """
     let options = makeOptions()
     options.files.writeFile = { path, bytes in
-      let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : directory.appendingPathComponent(path)
+      let url =
+        path.hasPrefix("/") ? URL(fileURLWithPath: path) : directory.appendingPathComponent(path)
       try Data(bytes).write(to: url)
     }
     let modulesDir = URL(fileURLWithPath: #filePath)
@@ -962,7 +967,9 @@ final class ModelCheckerTests: XCTestCase {
       return name == "IOUtils" ? included : nil
     }
     XCTAssertEqual(result, 0, output)
-    XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("out.ndjson"), encoding: .utf8), "1\n")
+    XCTAssertEqual(
+      try String(contentsOf: directory.appendingPathComponent("out.ndjson"), encoding: .utf8), "1\n"
+    )
   }
   func testLivenessLeadsToAlwaysReportsViolationWithAndWithoutFairness() {
     for fairness in ["", " /\\ WF_x(Next)"] {
@@ -1319,7 +1326,8 @@ final class ModelCheckerTests: XCTestCase {
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 151, output)
     XCTAssertTrue(
-      output.contains("In the configuration file, the identifier T does not appear in the specification."),
+      output.contains(
+        "In the configuration file, the identifier T does not appear in the specification."),
       output)
   }
 
@@ -1386,7 +1394,8 @@ final class ModelCheckerTests: XCTestCase {
       """
     let (result, output) = runSpec(
       module: "M",
-      config: "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\nCHECK_DEADLOCK FALSE\nCONSTANT View <- [M] View2"
+      config:
+        "INIT Init\nNEXT Next\nINVARIANT Inv\nVIEW View\nCHECK_DEADLOCK FALSE\nCONSTANT View <- [M] View2"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 0, output)
   }
@@ -1397,15 +1406,15 @@ final class ModelCheckerTests: XCTestCase {
       "P2": "---- MODULE P2 ----\nVARIABLE y\nf2 == y\n====\n",
       "Q": "---- MODULE Q ----\nEXTENDS P1, P2\nval == <<f1, f2, y>>\n====\n",
       "M": """
-        ---- MODULE M ----
-        EXTENDS Naturals
-        VARIABLE y, z
-        I == INSTANCE Q WITH y <- z
-        Init == y = 1 /\\ z = 2
-        Next == UNCHANGED <<y, z>>
-        Inv == I!val = <<2, 1, 2>>
-        ====
-        """,
+      ---- MODULE M ----
+      EXTENDS Naturals
+      VARIABLE y, z
+      I == INSTANCE Q WITH y <- z
+      Init == y = 1 /\\ z = 2
+      Next == UNCHANGED <<y, z>>
+      Inv == I!val = <<2, 1, 2>>
+      ====
+      """,
     ]
     let (result, output) = runSpec(
       module: "M", config: "INIT Init\nNEXT Next\nINVARIANT Inv"
@@ -1567,7 +1576,8 @@ final class ModelCheckerTests: XCTestCase {
       module: "M", config: "SPECIFICATION Spec\nPROPERTY Prop"
     ) { $0 == "M" ? source : nil }
     XCTAssertEqual(result, 255, output)
-    XCTAssertTrue(output.contains("Attempted to check equality of integer 0 with non-integer"),
+    XCTAssertTrue(
+      output.contains("Attempted to check equality of integer 0 with non-integer"),
       output)
   }
 

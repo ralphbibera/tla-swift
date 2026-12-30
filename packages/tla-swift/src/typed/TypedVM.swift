@@ -300,7 +300,9 @@ final class TypedRuntimeTables: @unchecked Sendable {
 
     varOffsetsCount = layout.wordOffsets.count
     let offBuf = UnsafeMutablePointer<Int>.allocate(capacity: max(layout.wordOffsets.count, 1))
-    for i in 0..<layout.wordOffsets.count { offBuf.advanced(by: i).initialize(to: layout.wordOffsets[i]) }
+    for i in 0..<layout.wordOffsets.count {
+      offBuf.advanced(by: i).initialize(to: layout.wordOffsets[i])
+    }
     if layout.wordOffsets.isEmpty { offBuf.initialize(to: 0) }
     varOffsetsPtr = UnsafePointer(offBuf)
 
@@ -550,7 +552,9 @@ private let tlcIntMin: Int64 = -2_147_483_648
 private let tlcIntMax: Int64 = 2_147_483_647
 
 @inline(__always)
-private func fastKeyIndex(_ fn: TypedPackedFnDesc, _ scalarKey: Int64, _ layout: TypedLayout) -> Int32 {
+private func fastKeyIndex(_ fn: TypedPackedFnDesc, _ scalarKey: Int64, _ layout: TypedLayout)
+  -> Int32
+{
   if fn.isKeyContiguous {
     let delta = scalarKey - fn.minScalarKey
     return delta >= 0 && delta < fn.keyCount ? Int32(delta) : -1
@@ -608,7 +612,8 @@ private func fastLookupElement(
     let shapeIDs = s.perElemShapeIDPtr, let offsets = s.keyOffsetsPtr,
     let lengths = s.keyLengthsPtr, let flatKeys = s.flatKeysPtr
   else { return -1 }
-  var h: UInt64 = 0x9e37_79b9_7f4a_7c15 ^ UInt64(bitPattern: Int64(shapeID)) &* 0xbf58_476d_1ce4_e5b9
+  var h: UInt64 =
+    0x9e37_79b9_7f4a_7c15 ^ UInt64(bitPattern: Int64(shapeID)) &* 0xbf58_476d_1ce4_e5b9
   var i = 0
   while i < count {
     h ^= UInt64(bitPattern: words[i]) &+ 0x9e37_79b9_7f4a_7c15 &+ (h << 6) &+ (h >> 2)
@@ -961,7 +966,8 @@ func evalTypedCode(
       regs[dst] = Int64(bit)
     case .bitSetLookupElement:
       guard let sets = setDescs else { return false }
-      let bit = fastLookupElement(sets[c], shapeID: Int32(inst.imm), words: regs.advanced(by: a), count: b)
+      let bit = fastLookupElement(
+        sets[c], shapeID: Int32(inst.imm), words: regs.advanced(by: a), count: b)
       if bit < 0 { return false }
       regs[dst] = Int64(bit)
     case .bitSetAddBit:

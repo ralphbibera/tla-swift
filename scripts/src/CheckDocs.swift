@@ -63,7 +63,8 @@ private let namedExamples: [(page: String, prefix: String, file: String)] = [
 ]
 
 private let snippetPrefixes = [
-  "import TLA", "dependencies: [", "let result = try await TLA.prove", "let module = try TLA.parseModule",
+  "import TLA", "dependencies: [", "let result = try await TLA.prove",
+  "let module = try TLA.parseModule",
   "var config = try TLA.parseConfig", "// Deviation",
 ]
 
@@ -99,7 +100,8 @@ func missingLines(expected: String, actual: String) throws -> [String] {
 
 func isConfigBlock(_ block: DocBlock) throws -> Bool {
   let keyword = try Pattern(
-    #"^(INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|CONSTANT|CONSTRAINTS|SYMMETRY|VIEW|ALIAS|CHECK_DEADLOCK)\b"#)
+    #"^(INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|CONSTANT|CONSTRAINTS|SYMMETRY|VIEW|ALIAS|CHECK_DEADLOCK)\b"#
+  )
   return ["text", "properties", "cfg"].contains(block.language)
     && keyword.isFound(in: block.body.trimmingCharacters(in: .whitespacesAndNewlines))
     && !block.body.contains("---- MODULE")
@@ -115,13 +117,16 @@ func configName(in prose: String) throws -> String? {
 
 func exitCodes(in prose: String, subject: String) throws -> Set<Int32> {
   let status = try Pattern(
-    #"\b(?:exit(?:s|ed)?\s+(?:with\s+)?(?:status\s+)?|exit code is\s+|exit status is\s+|status is\s+)\d+"#)
+    #"\b(?:exit(?:s|ed)?\s+(?:with\s+)?(?:status\s+)?|exit code is\s+|exit status is\s+|status is\s+)\d+"#
+  )
   let general = try Pattern(
     #"\b(?:command|run|it|the exit code|the exit status)\b"#, ignoringCase: true)
   let number = try Pattern(#"\b(\d{1,3})\b"#)
   var codes: Set<Int32> = []
   for sentence in try Pattern(#"(?<=[.!?])\s+|\n"#).split(prose)
-  where status.isFound(in: sentence) && (sentence.contains(subject) || general.isFound(in: sentence)) {
+  where status.isFound(in: sentence)
+    && (sentence.contains(subject) || general.isFound(in: sentence))
+  {
     codes.formUnion(number.matches(in: sentence).compactMap { $0[1].flatMap(Int32.init) })
   }
   return codes
@@ -392,7 +397,8 @@ struct DocsChecker {
 
   // SwiftPM writes a library on macOS and only object files on Linux.
   private func libraryFlags(_ build: URL) -> [String] {
-    let paths = FileManager.default.enumerator(at: build, includingPropertiesForKeys: nil)?
+    let paths =
+      FileManager.default.enumerator(at: build, includingPropertiesForKeys: nil)?
       .compactMap { $0 as? URL } ?? []
     func parents(_ urls: [URL]) -> [String] {
       Set(urls.map { $0.deletingLastPathComponent().path }).sorted()
@@ -404,7 +410,7 @@ struct DocsChecker {
         $0.pathExtension == "o"
           && $0.pathComponents.contains { $0 == "TLA.build" || $0 == "TLA-t.build" }
       }
-        .map(\.path).sorted()
+      .map(\.path).sorted()
       : parents(libraries).flatMap { ["-L", $0] } + ["-lTLA"]
     if link.isEmpty { return [] }
     let modules = parents(paths.filter { $0.lastPathComponent == "TLA.swiftmodule" })
@@ -452,14 +458,16 @@ struct DocsChecker {
         report.checked += 1
         let label = "tla-ts \(name) \(module)"
         if ours.exitCode != theirs.exitCode {
-          report.errors.append("\(label): exit codes differ\n\(ours.allOutput)\n\(theirs.allOutput)")
+          report.errors.append(
+            "\(label): exit codes differ\n\(ours.allOutput)\n\(theirs.allOutput)")
           continue
         }
         let left = try comparableOutput(ours.allOutput)
         let right = try comparableOutput(theirs.allOutput)
         if left != right {
           report.errors.append(
-            "\(label): outputs differ\n  tla-swift: \(left.prefix(6))\n  tla-ts: \(right.prefix(6))")
+            "\(label): outputs differ\n  tla-swift: \(left.prefix(6))\n  tla-ts: \(right.prefix(6))"
+          )
         }
       }
     }
@@ -482,7 +490,8 @@ func shellCommands(_ lines: [String]) -> [String] {
 
 func comparableOutput(_ text: String) throws -> [String] {
   let banner = try Pattern(
-    #"^(TLC2 Version|Running breadth-first|Parsing file|Semantic processing of module|Linting of module|Finished in|Progress\(|Trace exploration spec path|Starting SANY|SANY finished|@!@!@)"#)
+    #"^(TLC2 Version|Running breadth-first|Parsing file|Semantic processing of module|Linting of module|Finished in|Progress\(|Trace exploration spec path|Starting SANY|SANY finished|@!@!@)"#
+  )
   return try normalizedOutput(text).filter { !isBlank($0) && !banner.isFound(in: $0) }
 }
 
@@ -500,7 +509,8 @@ func checkDocs() throws -> Bool {
   let binary = ProcessInfo.processInfo.environment["TLA_BIN"] ?? ".build/debug/tla"
   let tla = URL(fileURLWithPath: binary)
   guard FileManager.default.isExecutableFile(atPath: tla.path) else {
-    throw ScriptError("check-docs: missing \(tla.path); run swift build in the repository root first")
+    throw ScriptError(
+      "check-docs: missing \(tla.path); run swift build in the repository root first")
   }
   var checker = DocsChecker(root: root, tla: tla)
   let user = try checker.checkUserDocs()

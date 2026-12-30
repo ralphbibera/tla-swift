@@ -47,8 +47,9 @@ struct SwiftSourceLexer {
   private var interpolationDepths: [Int] = []
 
   init(_ source: String, line: Int = 1) {
-    characters = Array(source.replacingOccurrences(of: "\r\n", with: "\n")
-      .replacingOccurrences(of: "\r", with: "\n"))
+    characters = Array(
+      source.replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n"))
     self.line = line
   }
 
@@ -289,7 +290,9 @@ struct SwiftSourceLexer {
         }
         advance()
       } else {
-        guard character.utf16.count == 1, "a\(character)".count == 2 else { throw makeCharacterError() }
+        guard character.utf16.count == 1, "a\(character)".count == 2 else {
+          throw makeCharacterError()
+        }
         value.append(character)
         advance()
       }

@@ -135,7 +135,8 @@ enum SwiftControlFlow {
       case .returnExpression(let expression, let line, let column):
         if let valueVariable = context.valueVariable {
           output.append(
-            .assign(name: valueVariable, operator: "=", value: expression, line: line,
+            .assign(
+              name: valueVariable, operator: "=", value: expression, line: line,
               column: column))
         }
         output.append(
@@ -156,21 +157,24 @@ enum SwiftControlFlow {
         let code = loopTarget(label: label, context: context)?.breakCode ?? 2
         output.append(
           .assign(
-            name: context.exitVariable, operator: "=", value: .integer(SwiftSourceInteger(String(code))), line: line,
+            name: context.exitVariable, operator: "=",
+            value: .integer(SwiftSourceInteger(String(code))), line: line,
             column: column))
         return output
       case .continueStatement(let label, let line, let column):
         let code = loopTarget(label: label, context: context)?.continueCode ?? 1
         output.append(
           .assign(
-            name: context.exitVariable, operator: "=", value: .integer(SwiftSourceInteger(String(code))), line: line,
+            name: context.exitVariable, operator: "=",
+            value: .integer(SwiftSourceInteger(String(code))), line: line,
             column: column))
         return output
       case .throwStatement(_, let line, let column):
         if !context.loopStack.isEmpty && context.tryDepth == 0 {
           output.append(
             .assign(
-              name: context.exitVariable, operator: "=", value: .integer(SwiftSourceInteger("4")), line: line,
+              name: context.exitVariable, operator: "=", value: .integer(SwiftSourceInteger("4")),
+              line: line,
               column: column))
           return output
         }
@@ -219,7 +223,8 @@ enum SwiftControlFlow {
           appendRest(rest, to: &output, context: &context, line: line, column: column)
           return output
         }
-      case .optionalBranch(let name, let value, let thenBody, let otherwiseBody, let line,
+      case .optionalBranch(
+        let name, let value, let thenBody, let otherwiseBody, let line,
         let column):
         let thenTransformed = transform(thenBody, context: &context)
         let otherwiseTransformed = transform(otherwiseBody, context: &context)
@@ -231,7 +236,8 @@ enum SwiftControlFlow {
           appendRest(rest, to: &output, context: &context, line: line, column: column)
           return output
         }
-      case .caseBranch(let pattern, let value, let thenBody, let otherwiseBody, let line,
+      case .caseBranch(
+        let pattern, let value, let thenBody, let otherwiseBody, let line,
         let column):
         let thenTransformed = transform(thenBody, context: &context)
         let otherwiseTransformed = transform(otherwiseBody, context: &context)
@@ -264,9 +270,11 @@ enum SwiftControlFlow {
           appendRest(rest, to: &output, context: &context, line: 0, column: 0)
           return output
         }
-      case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
+      case .forLoop(
+        let variable, let lower, let upper, let inclusive, let body, let line,
         let column):
-        let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
+        let loop = transformLoop(
+          body: body, label: nil, context: &context, line: line, column: column)
         output.append(
           .forLoop(
             variable: variable, lower: lower, upper: upper, inclusive: inclusive,
@@ -277,7 +285,8 @@ enum SwiftControlFlow {
           return output
         }
       case .forEachLoop(let variable, let collection, let body, let line, let column):
-        let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
+        let loop = transformLoop(
+          body: body, label: nil, context: &context, line: line, column: column)
         output.append(
           .forEachLoop(
             variable: variable, collection: collection, body: loop.body, line: line,
@@ -288,7 +297,8 @@ enum SwiftControlFlow {
           return output
         }
       case .tupleForEachLoop(let names, let collection, let body, let line, let column):
-        let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
+        let loop = transformLoop(
+          body: body, label: nil, context: &context, line: line, column: column)
         output.append(
           .tupleForEachLoop(
             names: names, collection: collection, body: loop.body, line: line,
@@ -299,7 +309,8 @@ enum SwiftControlFlow {
           return output
         }
       case .forEachCollection(let base, let parameters, let body, let line, let column):
-        let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
+        let loop = transformLoop(
+          body: body, label: nil, context: &context, line: line, column: column)
         output.append(
           .forEachCollection(
             base: base, parameters: parameters, body: loop.body, line: line,
@@ -310,7 +321,8 @@ enum SwiftControlFlow {
           return output
         }
       case .whileLoop(let condition, let body, let line, let column):
-        let loop = transformLoop(body: body, label: nil, context: &context, line: line, column: column)
+        let loop = transformLoop(
+          body: body, label: nil, context: &context, line: line, column: column)
         output.append(
           .whileLoop(
             condition: condition, body: loop.body, line: line, column: column))
@@ -438,37 +450,43 @@ enum SwiftControlFlow {
     _ statement: SwiftSourceStatement, label: String, context: inout Context
   ) -> [SwiftSourceStatement] {
     switch statement {
-    case .forLoop(let variable, let lower, let upper, let inclusive, let body, let line,
+    case .forLoop(
+      let variable, let lower, let upper, let inclusive, let body, let line,
       let column):
-      let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
+      let loop = transformLoop(
+        body: body, label: label, context: &context, line: line, column: column)
       return [
         .forLoop(
           variable: variable, lower: lower, upper: upper, inclusive: inclusive,
           body: loop.body, line: line, column: column)
       ] + loop.after
     case .forEachLoop(let variable, let collection, let body, let line, let column):
-      let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
+      let loop = transformLoop(
+        body: body, label: label, context: &context, line: line, column: column)
       return [
         .forEachLoop(
           variable: variable, collection: collection, body: loop.body, line: line,
           column: column)
       ] + loop.after
     case .tupleForEachLoop(let names, let collection, let body, let line, let column):
-      let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
+      let loop = transformLoop(
+        body: body, label: label, context: &context, line: line, column: column)
       return [
         .tupleForEachLoop(
           names: names, collection: collection, body: loop.body, line: line,
           column: column)
       ] + loop.after
     case .forEachCollection(let base, let parameters, let body, let line, let column):
-      let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
+      let loop = transformLoop(
+        body: body, label: label, context: &context, line: line, column: column)
       return [
         .forEachCollection(
           base: base, parameters: parameters, body: loop.body, line: line,
           column: column)
       ] + loop.after
     case .whileLoop(let condition, let body, let line, let column):
-      let loop = transformLoop(body: body, label: label, context: &context, line: line, column: column)
+      let loop = transformLoop(
+        body: body, label: label, context: &context, line: line, column: column)
       return [
         .whileLoop(
           condition: condition, body: loop.body, line: line, column: column)

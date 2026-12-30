@@ -85,7 +85,8 @@ public enum SwiftMultiFileCompiler {
         hiddenFunctions: hiddenFunctions)
       for action in hiddenActions {
         contract.notes.append(
-          "TLA-swift does not run `\(action.name)` from \((action.path as NSString).lastPathComponent):\(action.line) as an action: only functions declared in the model file become actions; call it from a model action or move it to \((modelPath as NSString).lastPathComponent)")
+          "TLA-swift does not run `\(action.name)` from \((action.path as NSString).lastPathComponent):\(action.line) as an action: only functions declared in the model file become actions; call it from a model action or move it to \((modelPath as NSString).lastPathComponent)"
+        )
       }
       return contract
     } catch let error as SwiftSourceError {

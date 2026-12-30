@@ -34,7 +34,8 @@ func checkPackages(
   in directory: URL, checkouts: URL, checker: [String], filter: String?
 ) throws -> Bool {
   let cases = try JSONDecoder().decode(
-    [PackageCase].self, from: try Data(contentsOf: directory.appendingPathComponent("packages.json"))
+    [PackageCase].self,
+    from: try Data(contentsOf: directory.appendingPathComponent("packages.json"))
   ).filter { filter.map($0.name.contains) ?? true }
   guard !cases.isEmpty else { throw ScriptError("No package matches \(filter ?? "")") }
   var isSame = true
@@ -44,13 +45,17 @@ func checkPackages(
     try fetch(item, to: checkout)
     let rule = directory.appendingPathComponent("rules/\(item.name).swift").path
     let run = try runCommand(
-      checker + ["-calls", "3", "-noGenerateSpecTE", checkout.appendingPathComponent(item.file).path, rule],
+      checker + [
+        "-calls", "3", "-noGenerateSpecTE", checkout.appendingPathComponent(item.file).path, rule,
+      ],
       timeout: 600)
     let result = packageResult(run)
     if result != .refused { working += 1 }
     let reason =
       result == .refused || result != item.result
-      ? run.allOutput.split(separator: "\n").first { $0.contains("rror") }.map { " \($0.prefix(300))" } ?? "" : ""
+      ? run.allOutput.split(separator: "\n").first { $0.contains("rror") }.map {
+        " \($0.prefix(300))"
+      } ?? "" : ""
     let change = result == item.result ? "" : " (recorded: \(item.result.rawValue))"
     print("\(result.rawValue)\(change) \(item.name) \(Int(run.seconds))s\(reason)")
     if result != item.result { isSame = false }

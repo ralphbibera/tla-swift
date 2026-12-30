@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SVGTests: XCTestCase {
@@ -55,12 +56,15 @@ final class SVGTests: XCTestCase {
   }
 
   func testInvalidElementsReportErrors() throws {
-    XCTAssertTrue(message(try run("SVGElemToString", [tuple([])])).contains(
-      "An SVG element must be a record. Value given is of type: tlc2.value.impl.TupleValue"))
-    XCTAssertTrue(message(try run("SVGElemToString", [record([("name", str("g"))])])).contains(
-      "Attempted to access nonexistent field 'attrs' of record"))
-    XCTAssertTrue(message(try run("SVGElemToString", [element(attrs: tuple([int(1)]))])).contains(
-      "Was unable to convert element to a record: <<1>>"))
+    XCTAssertTrue(
+      message(try run("SVGElemToString", [tuple([])])).contains(
+        "An SVG element must be a record. Value given is of type: tlc2.value.impl.TupleValue"))
+    XCTAssertTrue(
+      message(try run("SVGElemToString", [record([("name", str("g"))])])).contains(
+        "Attempted to access nonexistent field 'attrs' of record"))
+    XCTAssertTrue(
+      message(try run("SVGElemToString", [element(attrs: tuple([int(1)]))])).contains(
+        "Was unable to convert element to a record: <<1>>"))
     XCTAssertTrue(
       message(try run("SVGElemToString", [element(children: .object(emptySet))])).contains(
         "Was unable to convert element to a tuple or (function) record: {}"))

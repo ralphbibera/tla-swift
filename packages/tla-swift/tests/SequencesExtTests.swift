@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class SequencesExtTests: XCTestCase {
@@ -223,7 +224,8 @@ final class SequencesExtTests: XCTestCase {
       int(2))
     assertValue(
       try callBuiltin(
-        "SelectLastInSubSeq", [seq(int(1), int(1), int(2)), int(1), int(3), equalsPredicate(int(1))]),
+        "SelectLastInSubSeq",
+        [seq(int(1), int(1), int(2)), int(1), int(3), equalsPredicate(int(1))]),
       int(2))
     assertValue(
       try callBuiltin(

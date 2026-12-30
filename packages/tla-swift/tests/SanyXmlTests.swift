@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 #if canImport(Darwin)
@@ -42,7 +43,9 @@ final class SanyXmlTests: XCTestCase {
     return specification
   }
 
-  private func runExportXml(_ arguments: [String]) throws -> (status: Int, stdout: String, stderr: String) {
+  private func runExportXml(_ arguments: [String]) throws -> (
+    status: Int, stdout: String, stderr: String
+  ) {
     var stdoutPipe: [Int32] = [0, 0]
     var stderrPipe: [Int32] = [0, 0]
     XCTAssertEqual(pipe(&stdoutPipe), 0)
@@ -63,8 +66,10 @@ final class SanyXmlTests: XCTestCase {
     dup2(savedStderr, STDERR_FILENO)
     close(savedStdout)
     close(savedStderr)
-    let outData = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true).readDataToEndOfFile()
-    let errData = FileHandle(fileDescriptor: stderrPipe[0], closeOnDealloc: true).readDataToEndOfFile()
+    let outData = FileHandle(fileDescriptor: stdoutPipe[0], closeOnDealloc: true)
+      .readDataToEndOfFile()
+    let errData = FileHandle(fileDescriptor: stderrPipe[0], closeOnDealloc: true)
+      .readDataToEndOfFile()
     return (
       status,
       String(decoding: outData, as: UTF8.self),
@@ -85,11 +90,13 @@ final class SanyXmlTests: XCTestCase {
       """
     let xml = try exportSanyXml(generate(source))
     let lines = xml.components(separatedBy: "\n")
-    XCTAssertEqual(Array(lines.prefix(3)), [
-      "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>",
-      "<modules>",
-      "  <RootModule>Probe</RootModule>",
-    ])
+    XCTAssertEqual(
+      Array(lines.prefix(3)),
+      [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>",
+        "<modules>",
+        "  <RootModule>Probe</RootModule>",
+      ])
     XCTAssertTrue(xml.contains("<OpDeclNode>"))
     XCTAssertTrue(xml.contains("<uniquename>Init</uniquename>"))
     XCTAssertTrue(xml.contains("<pre-comments><![CDATA[\\* Starts at zero.]]></pre-comments>"))
@@ -109,8 +116,10 @@ final class SanyXmlTests: XCTestCase {
       generate(source),
       XmlExportOptions(
         version: .master, isRestricted: true, isUncommented: true, isTerse: true))
-    XCTAssertTrue(xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><modules>"))
-    XCTAssertTrue(xml.contains("<pre-comments><![CDATA[First line.\nSecond line.]]></pre-comments>"))
+    XCTAssertTrue(
+      xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><modules>"))
+    XCTAssertTrue(
+      xml.contains("<pre-comments><![CDATA[First line.\nSecond line.]]></pre-comments>"))
     XCTAssertTrue(xml.contains("<uniquename>A</uniquename>"))
   }
 
@@ -165,7 +174,8 @@ final class SanyXmlTests: XCTestCase {
 
     let invalid = try runExportXml(["-x", "Probe.tla"])
     XCTAssertEqual(invalid.status, 1)
-    XCTAssertTrue(invalid.stderr.hasPrefix("ERROR: Only one TLA file to check allowed!\n"), invalid.stderr)
+    XCTAssertTrue(
+      invalid.stderr.hasPrefix("ERROR: Only one TLA file to check allowed!\n"), invalid.stderr)
   }
 
   func testCommandExportsAFileFromTheCurrentDirectory() throws {

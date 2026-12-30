@@ -1,9 +1,9 @@
 import Foundation
 
 #if canImport(Glibc)
-import Glibc
+  import Glibc
 #elseif canImport(Darwin)
-import Darwin
+  import Darwin
 #endif
 
 struct ProcessResult {
@@ -45,20 +45,23 @@ private func drain(_ fd: Int32, into buffer: inout Data?) -> Bool {
 private func makeControlSocket() throws -> [Int32] {
   var descriptors: [Int32] = [0, 0]
   #if canImport(Glibc)
-  let kind = Int32(SOCK_STREAM.rawValue)
+    let kind = Int32(SOCK_STREAM.rawValue)
   #else
-  let kind = SOCK_STREAM
+    let kind = SOCK_STREAM
   #endif
   guard socketpair(AF_UNIX, kind, 0, &descriptors) == 0 else {
     throw ReplayError("Unable to open checker control socket")
   }
   #if canImport(Darwin)
-  var enabled: Int32 = 1
-  guard setsockopt(descriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled,
-    socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-    for fd in descriptors { close(fd) }
-    throw ReplayError("Unable to configure checker control socket")
-  }
+    var enabled: Int32 = 1
+    guard
+      setsockopt(
+        descriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled,
+        socklen_t(MemoryLayout<Int32>.size)) == 0
+    else {
+      for fd in descriptors { close(fd) }
+      throw ReplayError("Unable to configure checker control socket")
+    }
   #endif
   for fd in descriptors { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
   setNonBlocking(descriptors[0])
@@ -67,9 +70,9 @@ private func makeControlSocket() throws -> [Int32] {
 
 private func sendRequest(_ request: Data, from offset: Int, to fd: Int32) -> Int {
   #if canImport(Glibc)
-  let flags = Int32(MSG_NOSIGNAL)
+    let flags = Int32(MSG_NOSIGNAL)
   #else
-  let flags: Int32 = 0
+    let flags: Int32 = 0
   #endif
   return request.withUnsafeBytes { bytes in
     send(fd, bytes.baseAddress?.advanced(by: offset), bytes.count - offset, flags)
@@ -137,9 +140,9 @@ private func launchChecker(
   }
   for fd in [outFD[0], errFD[0]] { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
   #if canImport(Darwin)
-  var actions: posix_spawn_file_actions_t? = nil
+    var actions: posix_spawn_file_actions_t? = nil
   #else
-  var actions = posix_spawn_file_actions_t()
+    var actions = posix_spawn_file_actions_t()
   #endif
   posix_spawn_file_actions_init(&actions)
   defer { posix_spawn_file_actions_destroy(&actions) }
@@ -153,9 +156,9 @@ private func launchChecker(
   posix_spawn_file_actions_addclose(&actions, errFD[1])
 
   #if canImport(Darwin)
-  var attributes: posix_spawnattr_t? = nil
+    var attributes: posix_spawnattr_t? = nil
   #else
-  var attributes = posix_spawnattr_t()
+    var attributes = posix_spawnattr_t()
   #endif
   posix_spawnattr_init(&attributes)
   defer { posix_spawnattr_destroy(&attributes) }
@@ -204,11 +207,14 @@ private func launchChecker(
 func runProcess(
   executable: URL, arguments: [String], directory: URL, timeout: Int, worker: CheckerWorker? = nil
 ) throws -> ProcessResult {
-  let request = worker == nil ? Data() : try JSONEncoder().encode([directory.path] + arguments) + [10]
-  let child = try worker?.child ?? launchChecker(
-    executable: executable, arguments: worker == nil ? arguments : [],
-    directory: worker == nil ? directory : executable.deletingLastPathComponent(),
-    reusable: worker != nil)
+  let request =
+    worker == nil ? Data() : try JSONEncoder().encode([directory.path] + arguments) + [10]
+  let child =
+    try worker?.child
+    ?? launchChecker(
+      executable: executable, arguments: worker == nil ? arguments : [],
+      directory: worker == nil ? directory : executable.deletingLastPathComponent(),
+      reusable: worker != nil)
   worker?.child = nil
   let pid = child.pid
   var sent = 0
@@ -236,7 +242,8 @@ func runProcess(
           child.completed += 1
           // Bound retention of cyclic graphs from completed checks.
           if child.completed < 128 { worker.child = child }
-          return ProcessResult(stdout: stdoutData ?? Data(), exitCode: Int32(code), signal: nil, timedOut: false)
+          return ProcessResult(
+            stdout: stdoutData ?? Data(), exitCode: Int32(code), signal: nil, timedOut: false)
         }
       }
     }

@@ -196,8 +196,7 @@ indirect enum SameTerm: Equatable {
   static func conjunction(_ terms: [SameTerm]) -> SameTerm {
     var flat: [SameTerm] = []
     for term in terms {
-      if case .and(let nested) = term { flat.append(contentsOf: nested) }
-      else { flat.append(term) }
+      if case .and(let nested) = term { flat.append(contentsOf: nested) } else { flat.append(term) }
     }
     if flat.contains(.boolean(false)) { return .boolean(false) }
     let rest = flat.filter { $0 != .boolean(true) }
@@ -208,8 +207,7 @@ indirect enum SameTerm: Equatable {
   static func disjunction(_ terms: [SameTerm]) -> SameTerm {
     var flat: [SameTerm] = []
     for term in terms {
-      if case .or(let nested) = term { flat.append(contentsOf: nested) }
-      else { flat.append(term) }
+      if case .or(let nested) = term { flat.append(contentsOf: nested) } else { flat.append(term) }
     }
     if flat.contains(.boolean(true)) { return .boolean(true) }
     let rest = flat.filter { $0 != .boolean(false) }

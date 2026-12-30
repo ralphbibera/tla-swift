@@ -1005,9 +1005,10 @@ func runTlapm(_ args: [String]) async throws -> Int {
       lines = start == 0 ? wholeModule : LineRange(start: start, end: start)
     }
   }
-  let compiled: (
-    programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool, swiftFiles: [String]
-  )
+  let compiled:
+    (
+      programs: OrderedMap<String, TlapmModuleSource>, isCompiled: Bool, swiftFiles: [String]
+    )
   do {
     compiled = try compilePrograms(files)
   } catch let error as SwiftCompileError {

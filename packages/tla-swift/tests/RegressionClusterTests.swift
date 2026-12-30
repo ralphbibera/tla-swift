@@ -422,7 +422,8 @@ final class RegressionClusterTests: XCTestCase {
       Prop == LET RECURSIVE F F == F /\\ <>(x = 1) IN F
       ====
       """
-    let options = CheckOptions(source: .text(source), config: .text("SPECIFICATION Spec\nPROPERTY Prop"))
+    let options = CheckOptions(
+      source: .text(source), config: .text("SPECIFICATION Spec\nPROPERTY Prop"))
     XCTAssertThrowsError(
       try withThreadStackLimit {
         try checkSequentially(options, 0, clock)
@@ -441,7 +442,8 @@ final class RegressionClusterTests: XCTestCase {
       Next == \\E i \\in 1..16 : f[i] = 0 /\\ f' = [f EXCEPT ![i] = 1]
       ====
       """
-    var options = CheckOptions(source: .text(source), config: .text("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE"))
+    var options = CheckOptions(
+      source: .text(source), config: .text("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE"))
     options.workers = 4
     options.onPrint = { _ in }
     let result = try parallelCheckWithClock(options, clock)

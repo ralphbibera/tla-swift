@@ -43,7 +43,8 @@ func silFloatLiteral(_ text: String) -> SilFloatLiteral {
     let bits = UInt64(text[start.upperBound...].prefix { $0.isHexDigit }, radix: 16)
   else { return .inexact }
   let value =
-    text.contains("FPIEEE32") ? Double(Float(bitPattern: UInt32(truncatingIfNeeded: bits))) : Double(bitPattern: bits)
+    text.contains("FPIEEE32")
+    ? Double(Float(bitPattern: UInt32(truncatingIfNeeded: bits))) : Double(bitPattern: bits)
   guard value.isFinite else { return .inexact }
   let scaled = value * 1024
   if abs(scaled) >= 2_147_483_647 { return .huge(isNegative: value < 0) }
@@ -58,7 +59,9 @@ func silFloatBuiltin(_ name: String, _ values: [String]) -> String? {
   if name.hasPrefix("sitofp_"), name.contains("_FPIEEE") { return "SilFloat(\(a) * 1024, \(bits))" }
   if name == "fpext_FPIEEE32_FPIEEE64" { return a }
   if name == "fptrunc_FPIEEE64_FPIEEE32" { return "SilFloat(\(a), 32)" }
-  if name.hasPrefix("fptosi_FPIEEE"), let to = name.components(separatedBy: "Int").last.flatMap({ Int($0) }) {
+  if name.hasPrefix("fptosi_FPIEEE"),
+    let to = name.components(separatedBy: "Int").last.flatMap({ Int($0) })
+  {
     let whole = "(SilFloatTrunc(\(a)) \\div 1024)"
     return to > 16 ? whole : nil
   }

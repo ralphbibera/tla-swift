@@ -18,7 +18,9 @@ private func declaresGlobalVariable(_ source: String) -> Bool {
   source.split(separator: "\n").contains { line in
     guard line.first?.isWhitespace == false else { return false }
     let words = line.split(separator: " ")
-    return words.first { !["public", "internal", "private", "fileprivate", "package"].contains($0) } == "var"
+    return words.first {
+      !["public", "internal", "private", "fileprivate", "package"].contains($0)
+    } == "var"
   }
 }
 
@@ -49,7 +51,8 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
   let rules = texts.flatMap { functionsTagged("always", in: $0).map(\.name) }
   let isPublicOnly = texts.contains { !functionsTagged("public", in: $0).isEmpty }
   do {
-    return try makeSilModel(try emitSil(build, in: directory), rules: rules, isPublicOnly: isPublicOnly, calls: calls)
+    return try makeSilModel(
+      try emitSil(build, in: directory), rules: rules, isPublicOnly: isPublicOnly, calls: calls)
   } catch let missing as SilMissingInit {
     let caller = directory.appendingPathComponent("TlaSwiftInit.swift")
     try Data("func tlaSwiftInit() { _ = \(missing.type)() }\n".utf8).write(to: caller)
@@ -60,7 +63,9 @@ func compileSil(_ paths: [String], calls: Int) throws -> SilModel {
     do { module = try emitSil(extended, in: directory) } catch is SilError {
       throw SilError(description: "\(missing.type) has no init that takes no arguments")
     }
-    do { return try makeSilModel(module, rules: rules, isPublicOnly: isPublicOnly, calls: calls) } catch is SilMissingInit {
+    do {
+      return try makeSilModel(module, rules: rules, isPublicOnly: isPublicOnly, calls: calls)
+    } catch is SilMissingInit {
       throw SilError(description: "found no init for \(missing.type)")
     }
   }
@@ -71,14 +76,17 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
   var program = SilBuild(
     module: build.module, sources: build.sources, flags: build.flags + ["-enable-testing"])
   program.cache = build.cache
-  var module = try parseSil(try compileModule(program, to: directory.appendingPathComponent("program.sil")))
+  var module = try parseSil(
+    try compileModule(program, to: directory.appendingPathComponent("program.sil")))
   for dependency in build.dependencies {
     guard let cache = build.cache else { continue }
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-    let settings = try getTemporaryName((dependency.flags + dependency.sources).joined(separator: "\n"))
+    let settings = try getTemporaryName(
+      (dependency.flags + dependency.sources).joined(separator: "\n"))
     let kept = cache.appendingPathComponent("\(dependency.module)-\(settings).sil")
     func changed(_ path: String) throws -> Date {
-      try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date ?? .distantFuture
+      try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+        ?? .distantFuture
     }
     let isCurrent =
       try FileManager.default.fileExists(atPath: kept.path)
@@ -86,16 +94,19 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
     module.add(
       try parseSil(
         isCurrent
-          ? try String(contentsOf: kept, encoding: .utf8) : try compileModule(dependency, to: kept)))
+          ? try String(contentsOf: kept, encoding: .utf8) : try compileModule(dependency, to: kept))
+    )
   }
   return module
 }
 
 private func compileModule(_ build: SilBuild, to output: URL) throws -> String {
   let compiled = try runSwiftTool(
-    ["swiftc", "-emit-sil", "-Onone", "-wmo", "-parse-as-library", "-module-name", build.module,
+    [
+      "swiftc", "-emit-sil", "-Onone", "-wmo", "-parse-as-library", "-module-name", build.module,
       // Older compilers call copies of library functions made for one type, whose names differ.
-      "-Xllvm", "-sil-disable-pass=use-prespecialized", "-suppress-warnings", "-o", output.path] + build.flags + build.sources)
+      "-Xllvm", "-sil-disable-pass=use-prespecialized", "-suppress-warnings", "-o", output.path,
+    ] + build.flags + build.sources)
   guard compiled.status == 0 else {
     throw SilError(description: "the Swift compiler can't compile this:\n\(compiled.errors)")
   }
@@ -134,11 +145,14 @@ func prepareSilRun(_ args: [String]) throws -> [String] {
   }
   let folder = URL(
     fileURLWithPath: directory
-      ?? FileManager.default.temporaryDirectory.appendingPathComponent("tla-sil-\(UUID().uuidString)").path)
+      ?? FileManager.default.temporaryDirectory.appendingPathComponent(
+        "tla-sil-\(UUID().uuidString)"
+      ).path)
   try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
   let file = folder.appendingPathComponent("Program.tla")
   try Data(model.module.utf8).write(to: file)
-  try Data(silLibraryModule.utf8).write(to: folder.appendingPathComponent("\(silLibraryModuleName).tla"))
+  try Data(silLibraryModule.utf8).write(
+    to: folder.appendingPathComponent("\(silLibraryModuleName).tla"))
   try Data(model.config.utf8).write(to: folder.appendingPathComponent("Program.cfg"))
   for note in model.notes { logStdout(note) }
   return options + [file.path]

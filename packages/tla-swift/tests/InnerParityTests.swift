@@ -2068,12 +2068,12 @@ final class InnerParityTlapmCacheTests: XCTestCase {
         guard let proofError = error as? TlaProofError else {
           return XCTFail("Expected TlaProofError, got \(error)")
         }
-      do {
-        let message = try proofError.message
-        XCTAssertEqual(message, "corrupted fingerprint file", name)
-      } catch {
-        XCTFail("Failed to read message: \(error)")
-      }
+        do {
+          let message = try proofError.message
+          XCTAssertEqual(message, "corrupted fingerprint file", name)
+        } catch {
+          XCTFail("Failed to read message: \(error)")
+        }
       }
     }
   }

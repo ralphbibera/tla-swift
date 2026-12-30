@@ -109,7 +109,8 @@ let silLibrary: [String: String] = [
   "@$sScT6cancelyyF": "0",
   "@swift_getAtKeyPath": "SilKeyPath($0, $1)",
   "@$sSS9hasPrefixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, 1, Len($0)) = $0)",
-  "@$sSS9hasSuffixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)",
+  "@$sSS9hasSuffixySbSSF":
+    "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)",
   "@$sSS1loiySbSS_SStFZ": "SilStringLess($0, $1)",
   "@$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF":
     "(IF $2.t = \"equal\" THEN $0 = $1 ELSE SilStringLess($0, $1))",

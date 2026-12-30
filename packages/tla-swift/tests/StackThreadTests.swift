@@ -1,8 +1,9 @@
 import Foundation
 import XCTest
 
-@testable import TLA
 import class TLA.Port
+
+@testable import TLA
 
 final class StackThreadTests: XCTestCase {
   func testConfigureCheckAndResetEngineStackLimit() throws {

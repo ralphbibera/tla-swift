@@ -24,7 +24,9 @@ final class SwiftSoundnessTests: XCTestCase {
     return url
   }
 
-  private func captureCheckSpecs(_ args: [String]) throws -> (status: Int, stdout: String, stderr: String) {
+  private func captureCheckSpecs(_ args: [String]) throws -> (
+    status: Int, stdout: String, stderr: String
+  ) {
     let outPipe = Pipe()
     let errPipe = Pipe()
     let outFD = dup(STDOUT_FILENO)
@@ -107,7 +109,8 @@ final class SwiftSoundnessTests: XCTestCase {
       func missed(_ x: Double) -> Int { n = 2; return n }
       func ok() -> Bool { return n < 2 }
       """
-    XCTAssertThrowsError(try SwiftProofModule.module(source: omit, moduleName: "ProofOmit")) { error in
+    XCTAssertThrowsError(try SwiftProofModule.module(source: omit, moduleName: "ProofOmit")) {
+      error in
       XCTAssertTrue("\(error)".contains("missed"), "\(error)")
       XCTAssertTrue("\(error)".contains("Double"), "\(error)")
     }
@@ -152,7 +155,8 @@ final class SwiftSoundnessTests: XCTestCase {
         func ok() -> Bool { return self.n < 2 }
       }
       """
-    let checkContract = try SwiftSourceCompiler.compile(source: checkClass, moduleName: "CheckClass")
+    let checkContract = try SwiftSourceCompiler.compile(
+      source: checkClass, moduleName: "CheckClass")
     XCTAssertTrue(checkContract.actions.contains { $0.name == "Store_corrupt" })
     XCTAssertEqual(try checkSwift(checkClass, name: "CheckClass").status, .invariantViolation)
 
@@ -230,7 +234,8 @@ final class SwiftSoundnessTests: XCTestCase {
         func small() -> Bool { return self.count < 1004 }
       }
       """
-    let overSpec = try TLA.compile(source: overLimit, fileName: directory.appendingPathComponent("OverLimit.swift").path)
+    let overSpec = try TLA.compile(
+      source: overLimit, fileName: directory.appendingPathComponent("OverLimit.swift").path)
     let overResult = TLA.check(overSpec)
     XCTAssertEqual(overResult.status, .error)
     XCTAssertEqual(overResult.failure?.exitCode, 75)
@@ -240,7 +245,8 @@ final class SwiftSoundnessTests: XCTestCase {
       func step() { if n < 3 { n += 1 } }
       func ok() -> Bool { return n <= 3 }
       """
-    let counterSpec = try TLA.compile(source: counter, fileName: directory.appendingPathComponent("Counter.swift").path)
+    let counterSpec = try TLA.compile(
+      source: counter, fileName: directory.appendingPathComponent("Counter.swift").path)
     let proved = try await TLA.prove(counterSpec, options: .init(isCacheDisabled: true))
     XCTAssertGreaterThan(proved.obligations.count, 0)
 
@@ -250,7 +256,8 @@ final class SwiftSoundnessTests: XCTestCase {
       func missed(_ x: Double) -> Int { n = 2; return n }
       func ok() -> Bool { return n < 2 }
       """
-    let omitSpec = try TLA.compile(source: omit, fileName: directory.appendingPathComponent("ProofOmit.swift").path)
+    let omitSpec = try TLA.compile(
+      source: omit, fileName: directory.appendingPathComponent("ProofOmit.swift").path)
     do {
       _ = try await TLA.prove(omitSpec, options: .init(isCacheDisabled: true))
       XCTFail("expected TLA.prove to refuse ProofOmit")
@@ -419,7 +426,9 @@ final class SwiftSoundnessTests: XCTestCase {
       func ok() -> Bool { return n < 2 }
       """)
     let empty = try write("Empty.swift", "func helper() -> Int { return 1 }\n")
-    let run = try captureCheckSpecs(["-noGenerateSpecTE", "-fp", "0", "-seed", "1", actor.path, empty.path])
+    let run = try captureCheckSpecs([
+      "-noGenerateSpecTE", "-fp", "0", "-seed", "1", actor.path, empty.path,
+    ])
     XCTAssertEqual(run.status, 0)
     XCTAssertTrue(run.stdout.contains("TLA-swift calls no bad"), run.stdout)
   }
@@ -437,7 +446,10 @@ final class SwiftSoundnessTests: XCTestCase {
     XCTAssertEqual(invRun.status, 12, invRun.stdout)
 
     let simRun = try captureCheckSpecs(
-      ["-noGenerateSpecTE", "-fp", "0", "-seed", "1", "-simulate", "num=3", "-depth", "1", counter.path])
+      [
+        "-noGenerateSpecTE", "-fp", "0", "-seed", "1", "-simulate", "num=3", "-depth", "1",
+        counter.path,
+      ])
     XCTAssertEqual(simRun.status, 0, simRun.stdout)
     XCTAssertTrue(simRun.stdout.contains("Running Random Simulation"), simRun.stdout)
     XCTAssertTrue(simRun.stdout.contains("3 traces generated"), simRun.stdout)
@@ -1028,7 +1040,9 @@ final class SwiftSoundnessTests: XCTestCase {
         /// @always
         func ok() -> Bool { return n != 2 }
         """
-      XCTAssertThrowsError(try SwiftSourceCompiler.compile(source: source, moduleName: "Refused"), body) {
+      XCTAssertThrowsError(
+        try SwiftSourceCompiler.compile(source: source, moduleName: "Refused"), body
+      ) {
         XCTAssertTrue("\($0)".contains(reason), "\($0)")
       }
     }

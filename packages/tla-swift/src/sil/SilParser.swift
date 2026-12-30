@@ -34,7 +34,8 @@ final class SilFunction {
   lazy var blocks: [SilBlock] = parseBlocks(lines)
 
   init(
-    symbol: String, name: String, isPrivate: Bool, isHidden: Bool = false, isLibrary: Bool, isGlobalAccessor: Bool,
+    symbol: String, name: String, isPrivate: Bool, isHidden: Bool = false, isLibrary: Bool,
+    isGlobalAccessor: Bool,
     type: String
   ) {
     self.symbol = symbol
@@ -57,9 +58,12 @@ private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
       let instruction = parseInstruction(line)
       // Listed as references so that everything a key path calls is reached like any other call.
       if instruction.name == "keypath" {
-        blocks[blocks.count - 1].instructions += instruction.text.components(separatedBy: "getter ").dropFirst().map {
-          SilInstruction(results: [], name: "function_ref", text: String($0.prefix { $0 != "," && $0 != ")" }), isTupleResult: false)
-        }
+        blocks[blocks.count - 1].instructions += instruction.text.components(separatedBy: "getter ")
+          .dropFirst().map {
+            SilInstruction(
+              results: [], name: "function_ref", text: String($0.prefix { $0 != "," && $0 != ")" }),
+              isTupleResult: false)
+          }
       }
       blocks[blocks.count - 1].instructions.append(instruction)
       continue
@@ -67,7 +71,9 @@ private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
     var parameters: [(Int, String)] = []
     if let open = line.firstIndex(of: "("), let close = line.lastIndex(of: ")") {
       for part in silSplit(String(line[line.index(after: open)..<close])) {
-        guard let id = silValues(part).first, let dollar = part.firstIndex(of: "$") else { continue }
+        guard let id = silValues(part).first, let dollar = part.firstIndex(of: "$") else {
+          continue
+        }
         parameters.append((id, String(part[part.index(after: dollar)...])))
       }
     }
@@ -116,10 +122,15 @@ private func declaredName(_ line: String) -> String? {
   for index in line[open...].indices {
     if line[index] == "(" { depth += 1 }
     if line[index] == ")" { depth -= 1 }
-    if depth == 0 { end = index; break }
+    if depth == 0 {
+      end = index
+      break
+    }
   }
   guard end > open else { return nil }
-  let labels = silSplit(String(line[line.index(after: open)..<end])).map { $0.prefix { $0 != ":" && $0 != " " } + ":" }
+  let labels = silSplit(String(line[line.index(after: open)..<end])).map {
+    $0.prefix { $0 != ":" && $0 != " " } + ":"
+  }
   return name + "(" + labels.joined() + ")"
 }
 
@@ -229,7 +240,9 @@ extension SilModule {
       guard functions[symbol] == nil, let function = other.functions[symbol] else { continue }
       if !clashing.isEmpty {
         let isAmbiguous = function.lines.contains { line in
-          clashing.contains { line.contains("$\($0)") || line.contains("#\($0).") || line.contains("<\($0)") }
+          clashing.contains {
+            line.contains("$\($0)") || line.contains("#\($0).") || line.contains("<\($0)")
+          }
         }
         if isAmbiguous || clashing.contains(where: function.type.contains) { continue }
       }
@@ -247,8 +260,10 @@ func parseSil(_ source: String) throws -> SilModule {
   var module = SilModule()
   module.nominals["FloatingPointRoundingRule"] = SilNominal(
     kind: .enumeration, name: "FloatingPointRoundingRule",
-    cases: ["toNearestOrAwayFromZero", "toNearestOrEven", "up", "down", "towardZero", "awayFromZero"]
-      .map { ($0, nil) })
+    cases: [
+      "toNearestOrAwayFromZero", "toNearestOrEven", "up", "down", "towardZero", "awayFromZero",
+    ]
+    .map { ($0, nil) })
   for name in ["Range<Int>", "ClosedRange<Int>"] {
     module.nominals[name] = SilNominal(
       kind: .structure, name: name, fields: [("lowerBound", "Int"), ("upperBound", "Int")])
@@ -309,7 +324,8 @@ func parseSil(_ source: String) throws -> SilModule {
       isInHeader = false
       guard let colon = line.range(of: " : $") else { throw SilError(description: "SIL: \(line)") }
       let head = String(line[..<colon.lowerBound])
-      let symbol = String(head[(head.range(of: "@", options: .backwards)?.lowerBound ?? head.endIndex)...])
+      let symbol = String(
+        head[(head.range(of: "@", options: .backwards)?.lowerBound ?? head.endIndex)...])
       let type = String(line[colon.upperBound...])
       if type.hasSuffix(" {") {
         function = SilFunction(
@@ -331,14 +347,18 @@ func parseSil(_ source: String) throws -> SilModule {
     let owner = scope.filter { !$0.isEmpty }.joined(separator: ".")
     if line.contains("@_hasStorage"), !line.contains(" static ") {
       let marker = line.contains(" let ") ? " let " : " var "
-      if let range = line.range(of: marker), let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex) {
+      if let range = line.range(of: marker),
+        let colon = line.range(of: ": ", range: range.upperBound..<line.endIndex)
+      {
         var type = String(line[colon.upperBound...]).components(separatedBy: " { ")[0]
         if type.hasSuffix(" {") { type.removeLast(2) }
         let name = String(line[range.upperBound..<colon.lowerBound])
         module.nominals[owner]?.fields.append((name, type))
         let modifiers = line[..<range.lowerBound].split(separator: " ")
         if marker == " let "
-          || !Set(modifiers).isDisjoint(with: ["private", "fileprivate", "private(set)", "fileprivate(set)"])
+          || !Set(modifiers).isDisjoint(with: [
+            "private", "fileprivate", "private(set)", "fileprivate(set)",
+          ])
         {
           module.nominals[owner]?.protectedFields.insert(name)
         }

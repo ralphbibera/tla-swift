@@ -538,8 +538,9 @@ public enum SwiftSourceCompiler {
         let methodMutates = containsStateMutation(
           method.body, stateNames: classStateNames, helpers: methodHelpers,
           locals: Set(method.parameters.map(\.name)))
-        guard method.returnType == nil || method.returnType == .bool || method.isAsync
-          || method.isPrivate || methodMutates
+        guard
+          method.returnType == nil || method.returnType == .bool || method.isAsync
+            || method.isPrivate || methodMutates
         else {
           continue
         }
@@ -587,8 +588,9 @@ public enum SwiftSourceCompiler {
         let methodMutates = containsStateMutation(
           method.body, stateNames: classStateNames, helpers: methodHelpers,
           locals: Set(method.parameters.map(\.name)))
-        guard method.returnType == nil || method.returnType == .bool || method.isAsync
-          || method.isPrivate || methodMutates
+        guard
+          method.returnType == nil || method.returnType == .bool || method.isAsync
+            || method.isPrivate || methodMutates
         else {
           continue
         }
@@ -838,7 +840,8 @@ public enum SwiftSourceCompiler {
         "generic struct '\(declaration.name)' is skipped: it is never used with a concrete type")
     }
     var usedNames = variableNames
-    for function in program.functions where !function.isPrivate && !hiddenFunctions.contains(function.name) {
+    for function in program.functions
+    where !function.isPrivate && !hiddenFunctions.contains(function.name) {
       usedNames.insert(function.name)
       if !function.genericParameters.isEmpty {
         notes.append(
@@ -1324,11 +1327,13 @@ public enum SwiftSourceCompiler {
             parameterRungs[parameter.name] = 0
             continue
           }
-          guard let rung = narrowingRung(
-            for: parameter.type, in: program, bounds: parameterBounds)
+          guard
+            let rung = narrowingRung(
+              for: parameter.type, in: program, bounds: parameterBounds)
           else {
-            let count = valueCount(
-              of: parameter.type, in: program, rung: 2, bounds: parameterBounds) ?? 0
+            let count =
+              valueCount(
+                of: parameter.type, in: program, rung: 2, bounds: parameterBounds) ?? 0
             unlistable =
               "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(parameter.type.name) isn't finite: it has \(groupedNumber(count)) values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
             break
@@ -1493,11 +1498,13 @@ public enum SwiftSourceCompiler {
               rung: 0, bounds: parameterBounds)))
         continue
       }
-      guard let rung = narrowingRung(
-        for: parameter.type, in: program, bounds: parameterBounds)
+      guard
+        let rung = narrowingRung(
+          for: parameter.type, in: program, bounds: parameterBounds)
       else {
-        let count = valueCount(
-          of: parameter.type, in: program, rung: 2, bounds: parameterBounds) ?? 0
+        let count =
+          valueCount(
+            of: parameter.type, in: program, rung: 2, bounds: parameterBounds) ?? 0
         return (
           [], [:],
           "its parameter '\(parameter.name)' takes values TLA-swift can't list: \(parameter.type.name) isn't finite: it has \(groupedNumber(count)) values with numbers as 0..1, more than the 1,000,000 TLA-swift lists"
@@ -1601,7 +1608,8 @@ public enum SwiftSourceCompiler {
           || expressionMutates(body, currentLocals: currentLocals.union(parameters))
       case .call(let name, let arguments):
         if loggingCalls.contains(name) { return false }
-        if arguments.contains(where: { expressionMutates($0.value, currentLocals: currentLocals) }) {
+        if arguments.contains(where: { expressionMutates($0.value, currentLocals: currentLocals) })
+        {
           return true
         }
         if let helper = helpers[name], !visitedHelpers.contains(name) {
@@ -1623,7 +1631,8 @@ public enum SwiftSourceCompiler {
         return false
       case .methodCall(let base, let method, let arguments):
         if expressionMutates(base, currentLocals: currentLocals)
-          || arguments.contains(where: { expressionMutates($0.value, currentLocals: currentLocals) })
+          || arguments.contains(where: { expressionMutates($0.value, currentLocals: currentLocals) }
+          )
         {
           return true
         }
@@ -2426,7 +2435,8 @@ public enum SwiftSourceCompiler {
       let resolvedReturn = try resolve(
         trailingReturn, in: &environment, line: function.line, column: function.column)
       if expressionCanTrap(resolvedReturn) {
-        environment.loopChecks.append(.modelValue("_TlaSwiftKeep(\(resolvedReturn.contract().tlaText))"))
+        environment.loopChecks.append(
+          .modelValue("_TlaSwiftKeep(\(resolvedReturn.contract().tlaText))"))
       }
     }
 

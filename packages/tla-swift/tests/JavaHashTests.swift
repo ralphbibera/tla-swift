@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class JavaHashTests: XCTestCase {
@@ -11,9 +12,9 @@ final class JavaHashTests: XCTestCase {
     XCTAssertEqual(getJavaHashCode(TlaString.get("Foo")), 70822)
     XCTAssertEqual(getJavaHashCode(TlaString.get("Bar")), 66547)
     XCTAssertEqual(getJavaHashCode(TlaString.get("x")), 120)
-    XCTAssertEqual(getJavaHashCode(TlaString.get("Hashtable")), -1962536096)
+    XCTAssertEqual(getJavaHashCode(TlaString.get("Hashtable")), -1_962_536_096)
     XCTAssertEqual(getJavaHashCode(TlaString.get("")), 0)
-    XCTAssertEqual(getLongHash(0x1234567890abcdef), -2103469161)
+    XCTAssertEqual(getLongHash(0x1234_5678_90ab_cdef), -2_103_469_161)
     XCTAssertEqual(getLongHash(-1), 0)
     XCTAssertEqual(getHashMapCapacity(20), 32)
     XCTAssertEqual(getHashMapCapacity(11), 16)

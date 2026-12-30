@@ -216,7 +216,8 @@ indirect enum SwiftSourceStatement {
   case repeatWhile(
     condition: SwiftSourceExpr, body: [SwiftSourceStatement], line: Int, column: Int)
   case throwStatement(SwiftSourceExpr, line: Int, column: Int)
-  case tryCatch(tryBody: [SwiftSourceStatement], catchBody: [SwiftSourceStatement], line: Int, column: Int)
+  case tryCatch(
+    tryBody: [SwiftSourceStatement], catchBody: [SwiftSourceStatement], line: Int, column: Int)
   case returnVoid(line: Int, column: Int)
   case returnExpression(SwiftSourceExpr, line: Int, column: Int)
   case breakStatement(label: String?, line: Int, column: Int)
@@ -347,20 +348,29 @@ struct SwiftSourceParser {
           if matchSymbol("(") {
             var depth = 1
             while depth > 0 {
-              if matchSymbol("(") { depth += 1 }
-              else if matchSymbol(")") { depth -= 1 }
-              else if current.kind == .endOfFile { break }
-              else { advance() }
+              if matchSymbol("(") {
+                depth += 1
+              } else if matchSymbol(")") {
+                depth -= 1
+              } else if current.kind == .endOfFile {
+                break
+              } else {
+                advance()
+              }
             }
           }
           continue
         }
         guard Self.harmlessAttributes.contains(name) else {
           if name == "invariant" {
-            throw error("attribute @invariant is not supported; write `/// @always` above the function", at: attribute)
+            throw error(
+              "attribute @invariant is not supported; write `/// @always` above the function",
+              at: attribute)
           }
           if SwiftSourceTags.knownTags.contains(name) {
-            throw error("attribute @\(name) is not supported; write `/// @\(name)` above the function", at: attribute)
+            throw error(
+              "attribute @\(name) is not supported; write `/// @\(name)` above the function",
+              at: attribute)
           }
           throw error("attribute @\(name) is not supported", at: attribute)
         }
@@ -485,7 +495,8 @@ struct SwiftSourceParser {
           tag: tag, boundTags: boundTags, isPrivate: isPrivate, isMainActor: isMainActor)
         guard functionNames.insert(function.name).inserted else {
           throw SwiftSourceError(
-            "duplicate function '\(function.name)'; rename or remove one definition", line: function.line,
+            "duplicate function '\(function.name)'; rename or remove one definition",
+            line: function.line,
             column: function.column)
         }
         functions.append(function)
@@ -852,7 +863,10 @@ struct SwiftSourceParser {
     while true {
       if matchSymbol("}") { break }
       if matchSymbol(";") { continue }
-      if case .docComment = current.kind { advance(); continue }
+      if case .docComment = current.kind {
+        advance()
+        continue
+      }
       if isKeyword("func") {
         advance()
         let (methodName, methodToken) = try expectIdentifier("method name")
@@ -1046,12 +1060,14 @@ struct SwiftSourceParser {
             throw error(
               "static property '\(fieldName)' needs an initial value", at: fieldToken)
           }
-          let staticType = declaredType ?? {
-            if case .call(let callee, let arguments) = initial, arguments.isEmpty {
-              return SwiftSourceType.named(callee)
-            }
-            return nil
-          }()
+          let staticType =
+            declaredType
+            ?? {
+              if case .call(let callee, let arguments) = initial, arguments.isEmpty {
+                return SwiftSourceType.named(callee)
+              }
+              return nil
+            }()
           guard let staticType else {
             throw error(
               "static property '\(fieldName)' needs a type or a class initializer",
@@ -2155,7 +2171,8 @@ struct SwiftSourceParser {
       try expectSymbol("=")
       let value = try parseExpression()
       _ = try parseGuardReturn()
-      return .guardOptionalBind(name: name, value: value, line: keyword.line, column: keyword.column)
+      return .guardOptionalBind(
+        name: name, value: value, line: keyword.line, column: keyword.column)
     }
     let condition = try parseConditionExpression()
     if isKeyword("else") {
@@ -2577,7 +2594,7 @@ struct SwiftSourceParser {
       } else if name == "nil" {
         advance()
         expression = .nilLiteral
-      } else if (name == "Set" || name == "Array"), case .symbol("(") = peek(1).kind {
+      } else if name == "Set" || name == "Array", case .symbol("(") = peek(1).kind {
         advance()
         let arguments = try parseCallArguments()
         expression = .call(name, arguments)
@@ -2726,7 +2743,7 @@ struct SwiftSourceParser {
           } else {
             if isSlice(expression), sliceIndexMembers.contains(field) { throw makeSliceError() }
             if !suppressTrailingClosures,
-              (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
+              field == "reduce" || field == "sorted" || field == "min" || field == "max",
               case .symbol("{") = current.kind
             {
               let closure = try parseClosure()
@@ -2749,7 +2766,7 @@ struct SwiftSourceParser {
         } else if case .symbol("(") = current.kind {
           var arguments = try parseCallArguments()
           if !suppressTrailingClosures,
-            (field == "reduce" || field == "sorted" || field == "min" || field == "max"),
+            field == "reduce" || field == "sorted" || field == "min" || field == "max",
             case .symbol("{") = current.kind
           {
             let closure = try parseClosure()

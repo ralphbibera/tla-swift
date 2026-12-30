@@ -92,7 +92,10 @@ struct Fields {
     var index = 0
     while index < lines.count {
       let line = lines[index]
-      if line.isEmpty || line.hasPrefix(" ") { index += 1; continue }
+      if line.isEmpty || line.hasPrefix(" ") {
+        index += 1
+        continue
+      }
       guard let colon = line.firstIndex(of: ":") else {
         throw ReplayError("Invalid mapping for \(key)")
       }
@@ -127,7 +130,6 @@ struct Fields {
     }
     return entries
   }
-
 
   private func decodeYamlMultilineQuote(_ value: String) -> String {
     var lines = value.components(separatedBy: "\n")
@@ -175,7 +177,9 @@ struct Fields {
       case "\"": result.append("\"")
       case "/": result.append("/")
       case " ": result.append(" ")
-      default: result.append("\\"); result.append(next)
+      default:
+        result.append("\\")
+        result.append(next)
       }
     }
     return result

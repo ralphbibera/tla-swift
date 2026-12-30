@@ -139,7 +139,8 @@ func resolveCheckerCommand(_ rawCommand: String?) throws -> [String] {
     throw ScriptError("--tla needs a non-empty command")
   }
   if first.contains("/") && !first.hasPrefix("/") {
-    parts[0] = URL(fileURLWithPath: first, relativeTo: URL(fileURLWithPath: cwd))
+    parts[0] =
+      URL(fileURLWithPath: first, relativeTo: URL(fileURLWithPath: cwd))
       .standardizedFileURL.path
   }
   return parts
@@ -159,7 +160,8 @@ func runSwiftAudit(
   let entries = try files.contentsOfDirectory(
     at: casesDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
   )
-  let names = entries
+  let names =
+    entries
     .filter { $0.pathExtension == "swift" }
     .map { $0.deletingPathExtension().lastPathComponent }
     .filter { name in
@@ -276,7 +278,8 @@ private func runAuditCases(
   if jobs == 1 {
     return try names.map { name in
       try runSingleAuditCase(
-        name: name, casesDirectory: casesDirectory, checkerCommand: checkerCommand, timeout: timeout)
+        name: name, casesDirectory: casesDirectory, checkerCommand: checkerCommand, timeout: timeout
+      )
     }
   }
   let queue = AuditWorkQueue(names: names)
@@ -336,12 +339,14 @@ private func runSingleAuditCase(
     verdict: auditVerdict(native: native, checker: checker))
 }
 
-private func runNativeCase(mainFile: URL, binary: URL, in scratch: URL) throws -> AuditNativeOutcome {
+private func runNativeCase(mainFile: URL, binary: URL, in scratch: URL) throws -> AuditNativeOutcome
+{
   let compiled = try runCommand(
     ["swiftc", "-swift-version", "5", "-Onone", mainFile.path, "-o", binary.path],
     in: scratch, timeout: 30)
   guard compiled.exitCode == 0 else {
-    let message = lines(of: compiled.errorOutput).first { $0.contains("error:") }
+    let message =
+      lines(of: compiled.errorOutput).first { $0.contains("error:") }
       ?? lines(of: compiled.errorOutput).first ?? "swiftc failed"
     return .noCompile(String(message.prefix(110)))
   }

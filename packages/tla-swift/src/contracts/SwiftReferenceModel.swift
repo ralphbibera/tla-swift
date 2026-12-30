@@ -63,23 +63,30 @@ enum SwiftReferenceModel {
           field.type, classes: classes, structs: structs, into: &result, visited: seen)
       }
     case .optional(let inner), .array(let inner), .set(let inner):
-      collectClassReferences(inner, classes: classes, structs: structs, into: &result, visited: visited)
+      collectClassReferences(
+        inner, classes: classes, structs: structs, into: &result, visited: visited)
     case .dictionary(let key, let value):
-      collectClassReferences(key, classes: classes, structs: structs, into: &result, visited: visited)
-      collectClassReferences(value, classes: classes, structs: structs, into: &result, visited: visited)
+      collectClassReferences(
+        key, classes: classes, structs: structs, into: &result, visited: visited)
+      collectClassReferences(
+        value, classes: classes, structs: structs, into: &result, visited: visited)
     case .tuple(let elements):
       for element in elements {
-        collectClassReferences(element, classes: classes, structs: structs, into: &result, visited: visited)
+        collectClassReferences(
+          element, classes: classes, structs: structs, into: &result, visited: visited)
       }
     case .labeledTuple(let fields):
       for field in fields {
-        collectClassReferences(field.type, classes: classes, structs: structs, into: &result, visited: visited)
+        collectClassReferences(
+          field.type, classes: classes, structs: structs, into: &result, visited: visited)
       }
     case .function(let parameters, let returnType):
       for parameter in parameters {
-        collectClassReferences(parameter, classes: classes, structs: structs, into: &result, visited: visited)
+        collectClassReferences(
+          parameter, classes: classes, structs: structs, into: &result, visited: visited)
       }
-      collectClassReferences(returnType, classes: classes, structs: structs, into: &result, visited: visited)
+      collectClassReferences(
+        returnType, classes: classes, structs: structs, into: &result, visited: visited)
     case .int, .uint, .bool, .string:
       break
     }
@@ -203,7 +210,8 @@ enum SwiftReferenceModel {
         })
     case .closure(let parameters, let body):
       return .closure(parameters: parameters, body: replacingClassIDs(body, ids: ids))
-    case .collectionClosure(let operation, let base, let initial, let kind, let parameters, let body):
+    case .collectionClosure(
+      let operation, let base, let initial, let kind, let parameters, let body):
       return .collectionClosure(
         operation: operation, base: replacingClassIDs(base, ids: ids),
         initial: initial.map { replacingClassIDs($0, ids: ids) }, kind: kind,
@@ -445,47 +453,65 @@ enum SwiftReferenceModel {
       case .fieldSubscriptStatement(_, _, let index, _, let value, _, _):
         if containsClassConstruction(index, classes: classes)
           || containsClassConstruction(value, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .branch(let condition, let then, let otherwise, _, _):
         if containsClassConstruction(condition, classes: classes)
           || containsClassConstruction(then, classes: classes)
           || containsClassConstruction(otherwise, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .caseBranch(_, let value, let then, let otherwise, _, _):
         if containsClassConstruction(value, classes: classes)
           || containsClassConstruction(then, classes: classes)
           || containsClassConstruction(otherwise, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .optionalBranch(_, let value, let then, let otherwise, _, _):
         if containsClassConstruction(value, classes: classes)
           || containsClassConstruction(then, classes: classes)
           || containsClassConstruction(otherwise, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .switchStatement(let value, let cases, _, _):
         if containsClassConstruction(value, classes: classes)
           || cases.contains(where: { containsClassConstruction($0.body, classes: classes) })
-        { return true }
+        {
+          return true
+        }
       case .block(let body):
         if containsClassConstruction(body, classes: classes) { return true }
       case .forLoop(_, let lower, let upper, _, let body, _, _):
         if containsClassConstruction(lower, classes: classes)
           || containsClassConstruction(upper, classes: classes)
           || containsClassConstruction(body, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .forEachLoop(_, let collection, let body, _, _),
         .tupleForEachLoop(_, let collection, let body, _, _):
         if containsClassConstruction(collection, classes: classes)
           || containsClassConstruction(body, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .whileLoop(let condition, let body, _, _),
         .repeatWhile(let condition, let body, _, _):
         if containsClassConstruction(condition, classes: classes)
           || containsClassConstruction(body, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .tryCatch(let tryBody, let catchBody, _, _):
         if containsClassConstruction(tryBody, classes: classes)
           || containsClassConstruction(catchBody, classes: classes)
-        { return true }
+        {
+          return true
+        }
       case .methodStatement(_, _, let arguments, _, _),
         .fieldMethodStatement(_, _, _, let arguments, _, _):
         if arguments.contains(where: { containsClassConstruction($0.value, classes: classes) }) {
@@ -518,7 +544,8 @@ enum SwiftReferenceModel {
     classes: [String: SwiftSourceClass], structs: [String: SwiftSourceStruct]
   ) -> Bool {
     func check(_ expr: SwiftSourceExpr) -> Bool {
-      containsClassAliasingOrIdentity(expr, classVars: classVars, classes: classes, structs: structs)
+      containsClassAliasingOrIdentity(
+        expr, classVars: classVars, classes: classes, structs: structs)
     }
     switch expression {
     case .integer, .boolean, .string, .enumCase, .nilLiteral, .modelValue:
@@ -584,10 +611,12 @@ enum SwiftReferenceModel {
     classes: [String: SwiftSourceClass], structs: [String: SwiftSourceStruct]
   ) -> Bool {
     func checkExpr(_ expr: SwiftSourceExpr) -> Bool {
-      containsClassAliasingOrIdentity(expr, classVars: classVars, classes: classes, structs: structs)
+      containsClassAliasingOrIdentity(
+        expr, classVars: classVars, classes: classes, structs: structs)
     }
     func checkStmts(_ body: [SwiftSourceStatement]) -> Bool {
-      containsClassAliasingOrIdentity(body, classVars: classVars, classes: classes, structs: structs)
+      containsClassAliasingOrIdentity(
+        body, classVars: classVars, classes: classes, structs: structs)
     }
     for statement in statements {
       switch statement {
@@ -723,9 +752,11 @@ enum SwiftReferenceModel {
     for function in program.functions {
       if function.parameters.contains(where: {
         containsClassReference($0.type, classes: classes, structs: structs)
-      }) || (function.returnType.map {
-        containsClassReference($0, classes: classes, structs: structs)
-      } ?? false) {
+      })
+        || (function.returnType.map {
+          containsClassReference($0, classes: classes, structs: structs)
+        } ?? false)
+      {
         needsHeap = true
       }
       if containsClassConstruction(function.body, classes: stateClassNames)
@@ -849,7 +880,8 @@ enum SwiftReferenceModel {
         classes[name] != nil
       {
         guard let declaration = classes[name] else {
-          throw SwiftSourceError("unknown class '\(name)'", line: variable.line, column: variable.column)
+          throw SwiftSourceError(
+            "unknown class '\(name)'", line: variable.line, column: variable.column)
         }
         var fields: [SwiftSourceRecordField] = []
         for field in declaration.fields {
@@ -917,9 +949,10 @@ enum SwiftReferenceModel {
     let needsCanonicalization =
       heapClasses.contains(where: { className in
         let hasWeak = classes[className]?.fields.contains(where: \.isWeak) == true
-        return hasWeak || program.functions.contains {
-          containsClassConstruction($0.body, classes: [className])
-        }
+        return hasWeak
+          || program.functions.contains {
+            containsClassConstruction($0.body, classes: [className])
+          }
       })
     return SwiftReferencePlan(
       classes: heapClasses, heapVariables: heapVariables,

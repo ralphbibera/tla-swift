@@ -118,7 +118,9 @@ final class SimulationTests: XCTestCase {
       }
     )
     let (exitCode, printed) = try captureStdout { try simulate(options) }
-    var combined = printed.isEmpty ? [] : printed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    var combined =
+      printed.isEmpty
+      ? [] : printed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     if combined.last == "" { combined.removeLast() }
     return SimRun(
       exitCode: exitCode, lastCode: lastCode, trace: trace, statistics: statistics,

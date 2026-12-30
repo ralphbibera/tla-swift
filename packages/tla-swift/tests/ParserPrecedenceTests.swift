@@ -1,6 +1,8 @@
 import XCTest
-@testable import TLA
+
 import class TLA.Expression
+
+@testable import TLA
 
 final class ParserPrecedenceTests: XCTestCase {
   private func parseBody(_ expression: String) throws -> Expression {
@@ -12,11 +14,14 @@ final class ParserPrecedenceTests: XCTestCase {
     return definition.body
   }
 
-  private func assertConflict(_ expression: String, file: StaticString = #filePath, line: UInt = #line) {
+  private func assertConflict(
+    _ expression: String, file: StaticString = #filePath, line: UInt = #line
+  ) {
     XCTAssertThrowsError(try parseBody(expression), file: file, line: line) { error in
       let message = (error as? TlaError).flatMap { try? $0.message } ?? "\(error)"
       XCTAssertTrue(
-        message.contains("Precedence conflict"), "Unexpected error: \(message)", file: file, line: line)
+        message.contains("Precedence conflict"), "Unexpected error: \(message)", file: file,
+        line: line)
     }
   }
 

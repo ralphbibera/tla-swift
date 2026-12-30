@@ -52,7 +52,8 @@ final class SwiftDeferTests: XCTestCase {
         func step() { do { try f() } catch { n = 0 } }
         """)
     ) { error in
-      XCTAssertTrue("\(error)".contains("a throwing call after 'defer' is not supported"), "\(error)")
+      XCTAssertTrue(
+        "\(error)".contains("a throwing call after 'defer' is not supported"), "\(error)")
     }
   }
 }

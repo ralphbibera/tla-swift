@@ -61,7 +61,7 @@ final class TypedTierTests: XCTestCase {
       (TlaString.get("from"), .object(modelP1)),
     ])
     let recB = try createRecord([
-      (TlaString.get("kind"), .string(TlaString.get("commit"))),
+      (TlaString.get("kind"), .string(TlaString.get("commit")))
     ])
     let setSorted = try sortLikeTlc(ValueArray([.object(recA), .object(recB)]))
     var setValues: [Value] = []
@@ -96,7 +96,8 @@ final class TypedTierTests: XCTestCase {
       .smallSeq(seqShape),
     ]
     let seqVal = Value.object(createTuple(ValueArray([.object(modelP2), .object(modelP1)])))
-    guard let packedSeqWord = shapes[7].encodeValue(seqVal, atoms: atoms, seqPool: nil)?.first else {
+    guard let packedSeqWord = shapes[7].encodeValue(seqVal, atoms: atoms, seqPool: nil)?.first
+    else {
       return XCTFail("Failed to encode packed sequence")
     }
     let packedFnVal = Value.object(

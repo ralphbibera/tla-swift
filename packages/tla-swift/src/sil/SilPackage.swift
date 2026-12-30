@@ -73,7 +73,9 @@ private func selectModuleFlags(_ arguments: [String]) -> [String] {
   return flags
 }
 
-private func readSwiftCommand(_ module: String, in file: URL) throws -> PackageBuildDescription.Command {
+private func readSwiftCommand(_ module: String, in file: URL) throws
+  -> PackageBuildDescription.Command
+{
   let commands: [String: PackageBuildDescription.Command]
   do {
     commands = try JSONDecoder().decode(
@@ -86,7 +88,8 @@ private func readSwiftCommand(_ module: String, in file: URL) throws -> PackageB
   // SwiftPM lists a module that a macro or plugin also uses twice, and ends the host build in "-tool".
   let name = names.first { !$0.hasSuffix("-tool.module") } ?? names.first
   guard let name, let command = commands[name] else {
-    throw SilError(description: "SwiftPM's build description \(file.path) doesn't compile \(module)")
+    throw SilError(
+      description: "SwiftPM's build description \(file.path) doesn't compile \(module)")
   }
   return command
 }
@@ -123,7 +126,8 @@ func runSwiftTool(_ arguments: [String]) throws -> (status: Int32, output: Data,
 func findPackageBuild(_ file: String) throws -> SilBuild? {
   let path = URL(fileURLWithPath: file).standardizedFileURL.path
   var folder = URL(fileURLWithPath: path).deletingLastPathComponent()
-  while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("Package.swift").path) {
+  while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("Package.swift").path)
+  {
     if folder.path == "/" { return nil }
     folder.deleteLastPathComponent()
   }
@@ -152,7 +156,9 @@ func findPackageBuild(_ file: String) throws -> SilBuild? {
     ])
   guard built.status == 0 else {
     throw SilError(
-      description: "Swift can't build \(target.name):\n\(String(decoding: built.output, as: UTF8.self))\(built.errors)")
+      description:
+        "Swift can't build \(target.name):\n\(String(decoding: built.output, as: UTF8.self))\(built.errors)"
+    )
   }
   func resolve(_ source: String) -> String {
     URL(fileURLWithPath: source).resolvingSymlinksInPath().path

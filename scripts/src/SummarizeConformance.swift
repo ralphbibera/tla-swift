@@ -21,7 +21,8 @@ struct ConformanceRecord {
   }
 }
 
-func parseConformanceLog(_ text: String) throws -> (records: [ConformanceRecord], isComplete: Bool) {
+func parseConformanceLog(_ text: String) throws -> (records: [ConformanceRecord], isComplete: Bool)
+{
   let total = try Pattern(#"^\d+ passed, \d+ failed$"#)
   var records: [ConformanceRecord] = []
   var isComplete = false

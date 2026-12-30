@@ -243,7 +243,8 @@ final class TypedCompiler {
       var reads: UInt64 = 0
       var readSeen = Set<ObjectIdentifier>()
       collectReadVars(con.expression, locals: [], reads: &reads, seen: &readSeen, depth: 0)
-      let compiled = try compileExpr(con.expression, ctx: TypedCompileContext(), expectedShape: .bool)
+      let compiled = try compileExpr(
+        con.expression, ctx: TypedCompileContext(), expectedShape: .bool)
       guard case .scalar(.bool) = compiled.kind else { throw TypedDecline() }
       constraints.append(
         TypedPredicate(
@@ -310,7 +311,8 @@ final class TypedCompiler {
 
   private func patchJump(at pc: Int32, to target: Int32) {
     let old = code[Int(pc)]
-    code[Int(pc)] = TypedInst(old.op, dst: old.dst, a: old.a, b: old.b, c: old.c, imm: Int64(target))
+    code[Int(pc)] = TypedInst(
+      old.op, dst: old.dst, a: old.a, b: old.b, c: old.c, imm: Int64(target))
   }
 
   private func appendStmt(_ stmt: TypedStmt) -> Int32 {
@@ -369,7 +371,8 @@ final class TypedCompiler {
       throw TypedDecline()
     case .apply:
       guard let opName = expr.operatorName else { throw TypedDecline() }
-      if !locals.contains(opName), let def = getDefinition(opName, environment), def.kind == .operatorDef,
+      if !locals.contains(opName), let def = getDefinition(opName, environment),
+        def.kind == .operatorDef,
         !def.isRecursive
       {
         guard def.params.count == expr.args.count else { throw TypedDecline() }
@@ -685,7 +688,8 @@ final class TypedCompiler {
     return val
   }
 
-  private func hasDynamicReference(_ expr: Expression, locals: [String: TypedInferBinding]) -> Bool {
+  private func hasDynamicReference(_ expr: Expression, locals: [String: TypedInferBinding]) -> Bool
+  {
     var seen = Set<ObjectIdentifier>()
     return hasDynamicReference(expr, locals: locals, seen: &seen)
   }
@@ -895,7 +899,8 @@ final class TypedCompiler {
       if let name = expr.name, ctx.locals[name] == nil, varByName[name] == nil,
         let def = getDefinition(name, environment), def.kind == .operatorDef, def.params.isEmpty
       {
-        var inner = TypedInferContext(isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
+        var inner = TypedInferContext(
+          isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
         try inferStmt(def.body, &inner)
         return
       }
@@ -905,7 +910,8 @@ final class TypedCompiler {
       if ctx.locals[opName] == nil, let def = getDefinition(opName, environment),
         def.kind == .operatorDef
       {
-        var inner = TypedInferContext(isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
+        var inner = TypedInferContext(
+          isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
         for (p, arg) in zip(def.params, expr.args) {
           let argTV = try inferExpr(arg, &ctx, asConstraintHint: false)
           inner.locals[p.name] = .variable(argTV)
@@ -914,7 +920,7 @@ final class TypedCompiler {
         return
       }
       let name = resolveBuiltinName(expr) ?? opName
-      if (name == "=" || name == "\\in"), expr.args.count == 2 {
+      if name == "=" || name == "\\in", expr.args.count == 2 {
         let lhs = expr.args[0]
         let rhs = expr.args[1]
         if let varIdx = targetVarIndex(lhs, isInit: ctx.isInit) {
@@ -1092,7 +1098,8 @@ final class TypedCompiler {
         switch local {
         case .variable(let tv): return tv
         case .opParam(let body, let scope):
-          var c = TypedInferContext(locals: scope, isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
+          var c = TypedInferContext(
+            locals: scope, isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
           return try inferExpr(body, &c, asConstraintHint: false)
         }
       }
@@ -1184,7 +1191,8 @@ final class TypedCompiler {
         let elemTV = TypedTypeVar()
         try unify(setTV, TypedTypeVar(.set(elemTV)))
         if !setTV.find().hint.constantSetValues.isEmpty {
-          elemTV.find().hint.scalarCandidates.append(contentsOf: setTV.find().hint.constantSetValues)
+          elemTV.find().hint.scalarCandidates.append(
+            contentsOf: setTV.find().hint.constantSetValues)
         }
         inner.locals[name] = .variable(elemTV)
       }
@@ -1350,7 +1358,8 @@ final class TypedCompiler {
       if ctx.locals[opName] == nil, let def = getDefinition(opName, environment),
         def.kind == .operatorDef
       {
-        var inner = TypedInferContext(isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
+        var inner = TypedInferContext(
+          isInit: ctx.isInit, inPrime: ctx.inPrime, depth: ctx.depth + 1)
         for (p, arg) in zip(def.params, expr.args) {
           let argTV = try inferExpr(arg, &ctx, asConstraintHint: false)
           inner.locals[p.name] = .variable(argTV)
@@ -1520,7 +1529,9 @@ final class TypedCompiler {
     return out
   }
 
-  private func finalizeShape(_ tv: TypedTypeVar, visited: Set<ObjectIdentifier>) throws -> TypedShape {
+  private func finalizeShape(_ tv: TypedTypeVar, visited: Set<ObjectIdentifier>) throws
+    -> TypedShape
+  {
     let root = tv.find()
     let id = ObjectIdentifier(root)
     if visited.contains(id) { throw TypedDecline() }
@@ -1575,7 +1586,8 @@ final class TypedCompiler {
             if domain.count * bits <= 64 {
               var ok = true
               for val in unique {
-                guard let encoded = rngShape.encodeValue(val, atoms: atoms, seqPool: nil)?.first else {
+                guard let encoded = rngShape.encodeValue(val, atoms: atoms, seqPool: nil)?.first
+                else {
                   ok = false
                   break
                 }
@@ -1717,7 +1729,9 @@ final class TypedCompiler {
     return id
   }
 
-  private func internFieldColumn(setShapeID: Int32, setShape: TypedSetShape, fieldName: String) throws -> Int32 {
+  private func internFieldColumn(setShapeID: Int32, setShape: TypedSetShape, fieldName: String)
+    throws -> Int32
+  {
     let key = "\(setShapeID):\(fieldName)"
     if let existing = fieldColumnIndex[key] { return existing }
     guard let col = setShape.fieldColumns[fieldName] else { throw TypedDecline() }
@@ -1789,15 +1803,23 @@ final class TypedCompiler {
         collectReadVars(op, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
       }
     case .ifThenElse:
-      if let c = expr.condition { collectReadVars(c, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
-      if let t = expr.consequent { collectReadVars(t, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
-      if let e = expr.alternative { collectReadVars(e, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let c = expr.condition {
+        collectReadVars(c, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
+      if let t = expr.consequent {
+        collectReadVars(t, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
+      if let e = expr.alternative {
+        collectReadVars(e, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .caseOf:
       for arm in expr.arms {
         collectReadVars(arm.condition, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
         collectReadVars(arm.body, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
       }
-      if let o = expr.other { collectReadVars(o, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let o = expr.other {
+        collectReadVars(o, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .letIn:
       var inner = locals
       for def in expr.definitions {
@@ -1806,19 +1828,27 @@ final class TypedCompiler {
         collectReadVars(def.body, locals: bLoc, reads: &reads, seen: &seen, depth: depth + 1)
         inner.insert(def.name)
       }
-      if let b = expr.body { collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let b = expr.body {
+        collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .forall, .exists:
       var inner = locals
       for b in expr.bounds {
         collectReadVars(b.set, locals: inner, reads: &reads, seen: &seen, depth: depth + 1)
         if let n = b.pattern.name { inner.insert(n) }
       }
-      if let b = expr.body { collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let b = expr.body {
+        collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .choose:
-      if let s = expr.set { collectReadVars(s, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let s = expr.set {
+        collectReadVars(s, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
       var inner = locals
       if let n = expr.pattern?.name { inner.insert(n) }
-      if let b = expr.body { collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let b = expr.body {
+        collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .setEnumeration, .tuple:
       for el in expr.elements {
         collectReadVars(el, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
@@ -1829,29 +1859,47 @@ final class TypedCompiler {
         collectReadVars(b.set, locals: inner, reads: &reads, seen: &seen, depth: depth + 1)
         if let n = b.pattern.name { inner.insert(n) }
       }
-      if let b = expr.body { collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let b = expr.body {
+        collectReadVars(b, locals: inner, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .functionSet:
-      if let d = expr.domain { collectReadVars(d, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
-      if let r = expr.range { collectReadVars(r, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let d = expr.domain {
+        collectReadVars(d, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
+      if let r = expr.range {
+        collectReadVars(r, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .record, .recordSet:
       for f in expr.fields {
         collectReadVars(f.value, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
       }
     case .except:
-      if let f = expr.function { collectReadVars(f, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let f = expr.function {
+        collectReadVars(f, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
       for u in expr.updates {
         for s in u.path {
-          for a in s.args { collectReadVars(a, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+          for a in s.args {
+            collectReadVars(a, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+          }
         }
         collectReadVars(u.value, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
       }
     case .functionApplication:
-      if let f = expr.function { collectReadVars(f, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
-      for a in expr.args { collectReadVars(a, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let f = expr.function {
+        collectReadVars(f, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
+      for a in expr.args {
+        collectReadVars(a, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .fieldAccess:
-      if let r = expr.record { collectReadVars(r, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let r = expr.record {
+        collectReadVars(r, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .label:
-      if let b = expr.body { collectReadVars(b, locals: locals, reads: &reads, seen: &seen, depth: depth + 1) }
+      if let b = expr.body {
+        collectReadVars(b, locals: locals, reads: &reads, seen: &seen, depth: depth + 1)
+      }
     case .prime, .unchanged:
       reads = UInt64.max
     default:
@@ -1869,7 +1917,8 @@ final class TypedCompiler {
     let flattened = flattenConjunctions(exprs)
     var built: [TypedStmt] = []
     try compileRemaining(
-      flattened, index: 0, isInit: isInit, assigned: &assigned, modified: modified, ctx: ctx, into: &built)
+      flattened, index: 0, isInit: isInit, assigned: &assigned, modified: modified, ctx: ctx,
+      into: &built)
     let start = Int32(stmts.count)
     stmts.append(contentsOf: built)
     return (start, Int32(stmts.count))
@@ -2028,7 +2077,8 @@ final class TypedCompiler {
         if (assigned & bit) != 0 {
           throw TypedDecline()
         } else {
-          out.append(TypedStmt(.unchangedVar, target: Int32(varIdx), secondary: Int32(shape.wordCount)))
+          out.append(
+            TypedStmt(.unchangedVar, target: Int32(varIdx), secondary: Int32(shape.wordCount)))
           assigned |= bit
         }
       }
@@ -2071,7 +2121,8 @@ final class TypedCompiler {
               codeStart: rhs.start, codeEnd: rhs.end, reg: rhs.reg,
               target: Int32(varIdx), secondary: Int32(shape.wordCount)))
         } else if isIdentityCopy {
-          out.append(TypedStmt(.unchangedVar, target: Int32(varIdx), secondary: Int32(shape.wordCount)))
+          out.append(
+            TypedStmt(.unchangedVar, target: Int32(varIdx), secondary: Int32(shape.wordCount)))
           assigned |= bit
         } else {
           out.append(
@@ -2114,7 +2165,8 @@ final class TypedCompiler {
       let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
       out.append(
-        TypedStmt(.evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
+        TypedStmt(
+          .evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
         ctx: exprCtx, into: &out)
@@ -2134,7 +2186,8 @@ final class TypedCompiler {
       let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
       out.append(
-        TypedStmt(.evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
+        TypedStmt(
+          .evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
         ctx: exprCtx, into: &out)
@@ -2142,7 +2195,8 @@ final class TypedCompiler {
       let guardExpr = try compileExpr(expr, ctx: exprCtx, expectedShape: .bool)
       guard case .scalar(.bool) = guardExpr.kind else { throw TypedDecline() }
       out.append(
-        TypedStmt(.evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
+        TypedStmt(
+          .evalGuard, codeStart: guardExpr.start, codeEnd: guardExpr.end, reg: guardExpr.reg))
       try compileRemaining(
         exprs, index: index + 1, isInit: isInit, assigned: &assigned, modified: modified,
         ctx: exprCtx, into: &out)
@@ -2493,7 +2547,8 @@ final class TypedCompiler {
       let firstCond = try compileExprIntoStream(firstArm.condition, ctx: ctx, expectedShape: .bool)
       var nextArmJump = currentCodePC()
       emit(TypedInst(.jumpIfFalse, a: firstCond.reg))
-      let firstBody = try compileExprIntoStream(firstArm.body, ctx: ctx, expectedShape: expectedShape)
+      let firstBody = try compileExprIntoStream(
+        firstArm.body, ctx: ctx, expectedShape: expectedShape)
       let dst = allocRegs(firstBody.wordCount)
       emitCopy(dst: dst, src: firstBody.reg, count: firstBody.wordCount)
       var endJumps: [Int32] = [currentCodePC()]
@@ -2707,7 +2762,10 @@ final class TypedCompiler {
         guard let field = fields.first(where: { $0.name == fname }) else { throw TypedDecline() }
         let dst = allocRegs(field.shape.wordCount)
         emitCopy(dst: dst, src: rec.reg + Int32(field.wordOffset), count: field.shape.wordCount)
-        return (dst, field.shape.isScalar ? .scalar(field.shape) : .composite(field.shape), field.shape.wordCount)
+        return (
+          dst, field.shape.isScalar ? .scalar(field.shape) : .composite(field.shape),
+          field.shape.wordCount
+        )
       case .bitSetElement(let sid, let setShape):
         let colID = try internFieldColumn(setShapeID: sid, setShape: setShape, fieldName: fname)
         var inferredFieldShape: TypedShape = .int
@@ -2817,7 +2875,8 @@ final class TypedCompiler {
         return (
           dst,
           fnShape.range.isScalar ? .scalar(fnShape.range) : .composite(fnShape.range),
-          fnShape.range.wordCount)
+          fnShape.range.wordCount
+        )
       case .composite(.smallSeq(let seqShape)):
         let sid = internSeqShape(seqShape)
         let dst = allocRegs(1)
@@ -2833,7 +2892,8 @@ final class TypedCompiler {
           dst,
           seqShape.elementShape.isScalar
             ? .scalar(seqShape.elementShape) : .composite(seqShape.elementShape),
-          seqShape.elementShape.wordCount)
+          seqShape.elementShape.wordCount
+        )
       default:
         throw TypedDecline()
       }
@@ -2883,7 +2943,8 @@ final class TypedCompiler {
     }
     if step.kind == .index, step.args.count == 1, case .function(let fnShape) = baseShape {
       let fnShapeID = internFnShape(fnShape)
-      let key = try compileExprIntoStream(step.args[0], ctx: ctx, expectedShape: fnShape.domainShape)
+      let key = try compileExprIntoStream(
+        step.args[0], ctx: ctx, expectedShape: fnShape.domainShape)
       let oldReg = allocRegs(fnShape.range.wordCount)
       if fnShape.isPacked {
         emit(TypedInst(.packedFnGet, dst: oldReg, a: baseReg, b: key.reg, c: fnShapeID))
@@ -2900,7 +2961,8 @@ final class TypedCompiler {
           reg: oldReg,
           kind: fnShape.range.isScalar ? .scalar(fnShape.range) : .composite(fnShape.range),
           wordCount: fnShape.range.wordCount, typeVar: nil)
-        let compiled = try compileExprIntoStream(valueExpr, ctx: inner, expectedShape: fnShape.range)
+        let compiled = try compileExprIntoStream(
+          valueExpr, ctx: inner, expectedShape: fnShape.range)
         newReg = compiled.reg
       } else {
         try compileExceptUpdate(
@@ -3034,7 +3096,8 @@ final class TypedCompiler {
         return (dst, .scalar(.bool), 1)
       }
       guard l.wordCount == r.wordCount else { throw TypedDecline() }
-      emit(TypedInst(isEq ? .eqWords : .neWords, dst: dst, a: l.reg, b: r.reg, c: Int32(l.wordCount)))
+      emit(
+        TypedInst(isEq ? .eqWords : .neWords, dst: dst, a: l.reg, b: r.reg, c: Int32(l.wordCount)))
       return (dst, .scalar(.bool), 1)
     case "\\in", "\\notin":
       let negate = name == "\\notin"
@@ -3065,7 +3128,8 @@ final class TypedCompiler {
       case .bitSet(let s):
         let r = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: setShape)
         let dst = allocRegs(1)
-        let op: TypedOpcode = name == "\\cup" ? .bitSetUnion : (name == "\\cap" ? .bitSetIntersect : .bitSetDiff)
+        let op: TypedOpcode =
+          name == "\\cup" ? .bitSetUnion : (name == "\\cap" ? .bitSetIntersect : .bitSetDiff)
         emit(TypedInst(op, dst: dst, a: l.reg, b: r.reg))
         _ = s
         return (dst, .composite(setShape), 1)
@@ -3073,7 +3137,8 @@ final class TypedCompiler {
         let r = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: setShape)
         let dst = allocRegs(2)
         let op: TypedOpcode =
-          name == "\\cup" ? .bitSet128Union : (name == "\\cap" ? .bitSet128Intersect : .bitSet128Diff)
+          name == "\\cup"
+          ? .bitSet128Union : (name == "\\cap" ? .bitSet128Intersect : .bitSet128Diff)
         emit(TypedInst(op, dst: dst, a: l.reg, b: r.reg))
         _ = s
         return (dst, .composite(setShape), 2)
@@ -3119,12 +3184,14 @@ final class TypedCompiler {
         return (dst, .scalar(seqShape.elementShape), 1)
       case .composite(.pooledSeq(let seqShape)):
         let dst = allocRegs(seqShape.elementShape.wordCount)
-        emit(TypedInst(.pooledSeqHead, dst: dst, a: s.reg, c: Int32(seqShape.elementShape.wordCount)))
+        emit(
+          TypedInst(.pooledSeqHead, dst: dst, a: s.reg, c: Int32(seqShape.elementShape.wordCount)))
         return (
           dst,
           seqShape.elementShape.isScalar
             ? .scalar(seqShape.elementShape) : .composite(seqShape.elementShape),
-          seqShape.elementShape.wordCount)
+          seqShape.elementShape.wordCount
+        )
       default:
         throw TypedDecline()
       }
@@ -3138,7 +3205,8 @@ final class TypedCompiler {
         return (dst, s.kind, 1)
       case .composite(.pooledSeq(let seqShape)):
         let dst = allocRegs(1)
-        emit(TypedInst(.pooledSeqTail, dst: dst, a: s.reg, c: Int32(seqShape.elementShape.wordCount)))
+        emit(
+          TypedInst(.pooledSeqTail, dst: dst, a: s.reg, c: Int32(seqShape.elementShape.wordCount)))
         return (dst, s.kind, 1)
       default:
         throw TypedDecline()
@@ -3147,13 +3215,15 @@ final class TypedCompiler {
       let s = try compileExprIntoStream(expr.args[0], ctx: ctx, expectedShape: expectedShape)
       switch s.kind {
       case .composite(.smallSeq(let seqShape)):
-        let v = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: seqShape.elementShape)
+        let v = try compileExprIntoStream(
+          expr.args[1], ctx: ctx, expectedShape: seqShape.elementShape)
         let sid = internSeqShape(seqShape)
         let dst = allocRegs(1)
         emit(TypedInst(.seqAppend, dst: dst, a: s.reg, b: v.reg, c: sid))
         return (dst, s.kind, 1)
       case .composite(.pooledSeq(let seqShape)):
-        let v = try compileExprIntoStream(expr.args[1], ctx: ctx, expectedShape: seqShape.elementShape)
+        let v = try compileExprIntoStream(
+          expr.args[1], ctx: ctx, expectedShape: seqShape.elementShape)
         let dst = allocRegs(1)
         emit(
           TypedInst(
@@ -3257,7 +3327,8 @@ final class TypedCompiler {
         } else {
           let base = slot * fnShape.keyWordCount
           for w in 0..<fnShape.keyWordCount {
-            emit(TypedInst(.loadConst, dst: keyReg + Int32(w), imm: fnShape.flatDomainKeys[base + w]))
+            emit(
+              TypedInst(.loadConst, dst: keyReg + Int32(w), imm: fnShape.flatDomainKeys[base + w]))
           }
         }
         let valReg = allocRegs(fnShape.range.wordCount)
@@ -3351,11 +3422,15 @@ final class TypedCompiler {
       if let sh = lhs.kind.shape, let shapeID = setShape.elementShapes.firstIndex(of: sh) {
         let bitReg = allocRegs(1)
         let saved = currentCodePC()
-        emit(TypedInst(.bitSetLookupElement, dst: bitReg, a: lhs.reg, b: Int32(lhs.wordCount), c: sid, imm: Int64(shapeID)))
+        emit(
+          TypedInst(
+            .bitSetLookupElement, dst: bitReg, a: lhs.reg, b: Int32(lhs.wordCount), c: sid,
+            imm: Int64(shapeID)))
         _ = saved
         // For membership test against constant set, missing element means false (not deopt).
         code.removeLast()
-        let okReg = try compileConstantElementMembership(lhsReg: lhs.reg, lhsShape: sh, setShape: setShape)
+        let okReg = try compileConstantElementMembership(
+          lhsReg: lhs.reg, lhsShape: sh, setShape: setShape)
         emit(TypedInst(.loadReg, dst: dst, a: okReg))
         return dst
       }
@@ -3685,9 +3760,18 @@ final class TypedStateStore {
     let dst = dataPtr.advanced(by: Int(idx) * stride)
     switch stride {
     case 1: dst[0] = words[0]
-    case 2: dst[0] = words[0]; dst[1] = words[1]
-    case 3: dst[0] = words[0]; dst[1] = words[1]; dst[2] = words[2]
-    case 4: dst[0] = words[0]; dst[1] = words[1]; dst[2] = words[2]; dst[3] = words[3]
+    case 2:
+      dst[0] = words[0]
+      dst[1] = words[1]
+    case 3:
+      dst[0] = words[0]
+      dst[1] = words[1]
+      dst[2] = words[2]
+    case 4:
+      dst[0] = words[0]
+      dst[1] = words[1]
+      dst[2] = words[2]
+      dst[3] = words[3]
     default: dst.update(from: words, count: stride)
     }
     parentsPtr[Int(idx)] = parent
@@ -3701,9 +3785,18 @@ final class TypedStateStore {
     let src = dataPtr.advanced(by: index * stride)
     switch stride {
     case 1: dst[0] = src[0]
-    case 2: dst[0] = src[0]; dst[1] = src[1]
-    case 3: dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]
-    case 4: dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = src[3]
+    case 2:
+      dst[0] = src[0]
+      dst[1] = src[1]
+    case 3:
+      dst[0] = src[0]
+      dst[1] = src[1]
+      dst[2] = src[2]
+    case 4:
+      dst[0] = src[0]
+      dst[1] = src[1]
+      dst[2] = src[2]
+      dst[3] = src[3]
     default: dst.update(from: src, count: stride)
     }
   }

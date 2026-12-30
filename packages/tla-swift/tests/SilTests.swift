@@ -143,7 +143,8 @@ final class SilTests: XCTestCase {
       func ruleHolds(_ before: Clock, _ after: Clock) -> Bool { return after.time >= before.time }
       """
     XCTAssertEqual(try check(source).status, .success)
-    let broken = try check(source.replacingOccurrences(of: "if value >= time { time = value }", with: "time = value"))
+    let broken = try check(
+      source.replacingOccurrences(of: "if value >= time { time = value }", with: "time = value"))
     XCTAssertEqual(broken.violation?.name, "ruleHolds")
   }
 
@@ -175,7 +176,8 @@ final class SilTests: XCTestCase {
     }
     XCTAssertTrue(try selects("struct Door { var opens = 0 }\n" + rule))
     XCTAssertFalse(try selects("public var opens = 0\nstruct Door {}\n" + rule))
-    XCTAssertFalse(try selects("var opens = 0\n/// @always\nfunc small() -> Bool { return opens < 3 }\n"))
+    XCTAssertFalse(
+      try selects("var opens = 0\n/// @always\nfunc small() -> Bool { return opens < 3 }\n"))
   }
 
   func testSampleOfACaseWithOneLabeledValueCanBeRead() throws {
@@ -193,8 +195,10 @@ final class SilTests: XCTestCase {
       /// @always
       func ruleHolds(_ board: Board) -> Bool { return board.last != LAST }
       """
-    XCTAssertEqual(try check(source.replacingOccurrences(of: "LAST", with: "2")).violation?.name, "ruleHolds")
-    XCTAssertEqual(try check(source.replacingOccurrences(of: "LAST", with: "12")).violation?.name, "ruleHolds")
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LAST", with: "2")).violation?.name, "ruleHolds")
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LAST", with: "12")).violation?.name, "ruleHolds")
   }
 
   func testPublicTagCallsOnlyThePublicFunctions() throws {

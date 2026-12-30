@@ -26,22 +26,29 @@ private let TLAPM_BACKEND_EXTENSIONS: [String: String] = [
 ]
 
 private let TEMPORARY_NAME_RE = (try? NSRegularExpression(pattern: #"\btlapm_[0-9a-f]{6}\b"#))!
-private let TIME_USED_RE = (try? NSRegularExpression(
-  pattern: #"; time-used: [\d.]+ \(\d+%\)"#))!
-private let BACKTRACE_LINE_RE = (try? NSRegularExpression(
-  pattern: #"^(Raised at|Raised by primitive operation at|Called from|Re-raised at) .*\n"#,
-  options: [.anchorsMatchLines]))!
-private let ZENON_COMMAND_RE = (try? NSRegularExpression(
-  pattern: #"(\(\* BEGIN ZENON INPUT\n);; .*\n"#))!
-private let MISSING_EXECUTABLE_RE = (try? NSRegularExpression(
-  pattern: #"(not found in this PATH:\n).*\n"#))!
-private let SHELL_NOT_FOUND_RE = (try? NSRegularExpression(
-  pattern: #"^sh: .*type: \S+: not found\n"#, options: [.anchorsMatchLines]))!
-private let CONFIG_DUMP_RE = (try? NSRegularExpression(
-  pattern: #"^version == ".*"\n((?!@!!).*\S.*\n)*"#, options: [.anchorsMatchLines]))!
-private let TOOLBOX_BLOCK_RE = (try? NSRegularExpression(
-  pattern: #"@!!BEGIN\n([\s\S]*?)@!!END\n?"#,
-  options: [.dotMatchesLineSeparators]))!
+private let TIME_USED_RE =
+  (try? NSRegularExpression(
+    pattern: #"; time-used: [\d.]+ \(\d+%\)"#))!
+private let BACKTRACE_LINE_RE =
+  (try? NSRegularExpression(
+    pattern: #"^(Raised at|Raised by primitive operation at|Called from|Re-raised at) .*\n"#,
+    options: [.anchorsMatchLines]))!
+private let ZENON_COMMAND_RE =
+  (try? NSRegularExpression(
+    pattern: #"(\(\* BEGIN ZENON INPUT\n);; .*\n"#))!
+private let MISSING_EXECUTABLE_RE =
+  (try? NSRegularExpression(
+    pattern: #"(not found in this PATH:\n).*\n"#))!
+private let SHELL_NOT_FOUND_RE =
+  (try? NSRegularExpression(
+    pattern: #"^sh: .*type: \S+: not found\n"#, options: [.anchorsMatchLines]))!
+private let CONFIG_DUMP_RE =
+  (try? NSRegularExpression(
+    pattern: #"^version == ".*"\n((?!@!!).*\S.*\n)*"#, options: [.anchorsMatchLines]))!
+private let TOOLBOX_BLOCK_RE =
+  (try? NSRegularExpression(
+    pattern: #"@!!BEGIN\n([\s\S]*?)@!!END\n?"#,
+    options: [.dotMatchesLineSeparators]))!
 private let TOOLBOX_FIELD_RE = (try? NSRegularExpression(pattern: #"^@!!([a-z]+):(.*)$"#))!
 
 struct ToolboxMessageField: Equatable {
@@ -78,8 +85,10 @@ private func replaceRegex(
   let range = NSRange(location: 0, length: ns.length)
   if firstOnly {
     guard let match = regex.firstMatch(in: text, range: range) else { return text }
-    return ns.replacingCharacters(in: match.range, with: regex.replacementString(
-      for: match, in: text, offset: 0, template: template))
+    return ns.replacingCharacters(
+      in: match.range,
+      with: regex.replacementString(
+        for: match, in: text, offset: 0, template: template))
   }
   return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
 }
@@ -117,7 +126,8 @@ func formatToolboxMessage(_ fields: ToolboxMessage) -> String {
 }
 
 func normalizeTlapmTranscript(_ output: String, _ directory: String) -> String {
-  var text = output
+  var text =
+    output
     .replacingOccurrences(of: "/private\(directory)", with: "")
     .replacingOccurrences(of: directory, with: "")
   text = replaceRegex(TEMPORARY_NAME_RE, text, with: "tlapm_<id>")
@@ -189,8 +199,9 @@ func getTlapmStatuses(_ transcript: String) -> String {
 }
 
 private func getTlapmBackend(_ path: String) -> String? {
-  TLAPM_BACKEND_EXTENSIONS[(path as NSString).pathExtension.isEmpty
-    ? "" : "." + (path as NSString).pathExtension]
+  TLAPM_BACKEND_EXTENSIONS[
+    (path as NSString).pathExtension.isEmpty
+      ? "" : "." + (path as NSString).pathExtension]
 }
 
 func getEncodings(_ cacheDirectory: String, _ moduleName: String) -> String {
@@ -332,14 +343,16 @@ private func checkTlapmReplay(
   let actual = encodings.isEmpty ? transcript : "\(transcript)\n\n\(encodings)"
   if getTlapmStatuses(actual) != getTlapmStatuses(test.expectedTranscript) {
     throw ReplayError(
-      "TLAPM status mismatch\n- \(getTlapmStatuses(test.expectedTranscript))\n+ \(getTlapmStatuses(actual))")
+      "TLAPM status mismatch\n- \(getTlapmStatuses(test.expectedTranscript))\n+ \(getTlapmStatuses(actual))"
+    )
   }
   if actual != test.expectedTranscript {
     let left = test.expectedTranscript.components(separatedBy: "\n")
     let right = actual.components(separatedBy: "\n")
     let index = zip(left, right).prefix(while: ==).count
     throw ReplayError(
-      "Transcript line \(index + 1)\n- \(index < left.count ? left[index] : "<end>")\n+ \(index < right.count ? right[index] : "<end>")")
+      "Transcript line \(index + 1)\n- \(index < left.count ? left[index] : "<end>")\n+ \(index < right.count ? right[index] : "<end>")"
+    )
   }
 }
 

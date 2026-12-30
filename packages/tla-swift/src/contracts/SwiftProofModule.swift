@@ -264,7 +264,9 @@ public enum SwiftProofModule {
       for field in fields { collectBaseDomains(field.type, in: program, into: &domains) }
     case .named(let name):
       if let declaration = genericStructDeclaration(named: name, in: program.structs) {
-        for field in declaration.fields { collectBaseDomains(field.type, in: program, into: &domains) }
+        for field in declaration.fields {
+          collectBaseDomains(field.type, in: program, into: &domains)
+        }
       } else if let declaration = program.classes.first(where: { $0.name == name }) {
         for field in declaration.fields {
           if let declared = field.declaredType {
@@ -367,7 +369,8 @@ public enum SwiftProofModule {
     case .named(let name):
       if let replacement = mapping[name] { return replacement }
       if let (base, arguments) = parseGenericName(name) {
-        let encoded = "\(base)<\(arguments.map { substituteGenericType($0, mapping).name }.joined(separator: ","))>"
+        let encoded =
+          "\(base)<\(arguments.map { substituteGenericType($0, mapping).name }.joined(separator: ","))>"
         return .named(encoded)
       }
       return type
@@ -613,7 +616,8 @@ private func formatProofModule(_ parts: ModuleParts) -> String {
     } else {
       let bounds = action.parameters.map { "\($0.name) \\in \($0.domain)" }.joined(
         separator: ", NEW ")
-      assumed = "NEW \(bounds), \(formatCall(ProofOperator(name: action.name, parameters: action.parameters)))"
+      assumed =
+        "NEW \(bounds), \(formatCall(ProofOperator(name: action.name, parameters: action.parameters)))"
     }
     let step = "<2>\(index + 1)"
     steps.append(
@@ -841,6 +845,5 @@ extension SwiftProofModule {
       return arguments.contains { expressionUsesIntArithmetic($0.value) }
     }
   }
-
 
 }

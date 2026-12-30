@@ -29,7 +29,9 @@ final class ReuseTests: XCTestCase {
     }
     if shadow { try write("Integers.tla", "---- MODULE Integers ----\nLocalValue == 42\n====") }
     try write("M.cfg", "")
-    try write("M.tla", """
+    try write(
+      "M.tla",
+      """
       ---- MODULE M ----
       EXTENDS Integers, TLC
       ASSUME \(expression)
@@ -37,14 +39,16 @@ final class ReuseTests: XCTestCase {
       """)
     let arguments = ["-tool", "-seed", String(seed), "-fp", "0", "-noGenerateSpecTE", "M.tla"]
     func run(_ worker: CheckerWorker?) throws -> ProcessResult {
-      try runProcess(executable: checker(), arguments: arguments, directory: directory,
+      try runProcess(
+        executable: checker(), arguments: arguments, directory: directory,
         timeout: timeout, worker: worker)
     }
     let result = try run(worker)
     if let signal = result.signal { return (-signal, result.timedOut ? "timeout" : "signal") }
     let fresh = try run(nil)
     func transcript(_ result: ProcessResult) throws -> String {
-      try normalize(String(decoding: result.stdout, as: UTF8.self), directory: directory, model: true)
+      try normalize(
+        String(decoding: result.stdout, as: UTF8.self), directory: directory, model: true)
     }
     XCTAssertNil(fresh.signal)
     XCTAssertFalse(result.timedOut)

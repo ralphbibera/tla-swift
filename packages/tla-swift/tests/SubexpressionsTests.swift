@@ -1,9 +1,11 @@
 import XCTest
 
-@testable import TLA
 import class TLA.Expression
 
-private func evaluateModuleExpression(_ expression: Expression, _ context: Context) throws -> Value {
+@testable import TLA
+
+private func evaluateModuleExpression(_ expression: Expression, _ context: Context) throws -> Value
+{
   try evaluate(expression, context)
 }
 

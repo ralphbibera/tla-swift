@@ -10,7 +10,8 @@ final class ScriptsTests: XCTestCase {
   ) throws -> ConformanceSummary {
     let parsed = try parseConformanceLog(log)
     return ConformanceSummary(
-      records: parsed.records, logCount: 1, incompleteLogs: parsed.isComplete ? [] : ["result-a.log"],
+      records: parsed.records, logCount: 1,
+      incompleteLogs: parsed.isComplete ? [] : ["result-a.log"],
       expectedShards: 1, commit: "abc", previousCommit: previousCommit,
       previousFailures: previousFailures, commitsBetween: [])
   }
@@ -62,14 +63,16 @@ final class ScriptsTests: XCTestCase {
   func testMissingLinesKeepsOrderAndIgnoresTimes() throws {
     let actual = "one\nFinished in 12s at (2026-01-02 03:04:05)\ntwo\n"
     XCTAssertEqual(
-      try missingLines(expected: "one\nFinished in 0s at (2025-01-01 00:00:00)", actual: actual), [])
+      try missingLines(expected: "one\nFinished in 0s at (2025-01-01 00:00:00)", actual: actual), []
+    )
     XCTAssertEqual(try missingLines(expected: "Finished in 0s at (<time>)", actual: actual), [])
     XCTAssertEqual(try missingLines(expected: "two\n\none", actual: actual), ["one"])
   }
 
   func testExitCodesComeFromSentencesAboutTheCommand() throws {
     XCTAssertEqual(
-      try exitCodes(in: "The command exits with status 12. It has 3 states.", subject: "A.swift"), [12])
+      try exitCodes(in: "The command exits with status 12. It has 3 states.", subject: "A.swift"),
+      [12])
     XCTAssertEqual(try exitCodes(in: "Another tool exits with 7.", subject: "A.swift"), [])
   }
 

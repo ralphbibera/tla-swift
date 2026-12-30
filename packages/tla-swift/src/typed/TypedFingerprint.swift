@@ -495,7 +495,8 @@ indirect enum TypedFPNode {
     case .int(let offset):
       return tables.extendIntScalar(initialFP, Int32(truncatingIfNeeded: state[offset]))
     case .bool(let offset):
-      return tables.extendFragment(initialFP, state[offset] != 0 ? boolFragments.1 : boolFragments.0)
+      return tables.extendFragment(
+        initialFP, state[offset] != 0 ? boolFragments.1 : boolFragments.0)
     case .string(let offset):
       return tables.extendFragment(initialFP, stringFragments[Int(state[offset])])
     case .model(let offset):
@@ -524,7 +525,8 @@ indirect enum TypedFPNode {
           fp, state, tables, stringFragments, modelFragments, boolFragments, seqPool)
       }
       return fp
-    case .packedFunction(let wordOffset, let bitsPerEntry, let entryMask, let keyFrags, let rangeFrags):
+    case .packedFunction(
+      let wordOffset, let bitsPerEntry, let entryMask, let keyFrags, let rangeFrags):
       var fp = tables.extendFunctionHeader(initialFP, Int32(keyFrags.count))
       let packed = UInt64(bitPattern: state[wordOffset])
       for index in 0..<keyFrags.count {
@@ -580,7 +582,9 @@ indirect enum TypedFPNode {
       var fp = tables.extendFunctionHeader(initialFP, Int32(length))
       for index in 0..<length {
         fp = tables.extendIntScalar(fp, Int32(index + 1))
-        fp = seqPool.withElementPointer(handle: handle, index: index, elementWordCount: elementWordCount) { ptr in
+        fp = seqPool.withElementPointer(
+          handle: handle, index: index, elementWordCount: elementWordCount
+        ) { ptr in
           elementNode.extend(
             fp, ptr, tables, stringFragments, modelFragments, boolFragments, seqPool)
         }

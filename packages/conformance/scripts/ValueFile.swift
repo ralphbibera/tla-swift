@@ -39,14 +39,18 @@ private func decodeValues(_ data: Data) -> String {
     var low: Int32
   }
   var frames: [Frame] = []
-  func readByte() -> Int { defer { position += 1 }; return Int(Int8(bitPattern: bytes[position])) }
+  func readByte() -> Int {
+    defer { position += 1 }
+    return Int(Int8(bitPattern: bytes[position]))
+  }
   func readShort() -> Int16 {
     let value = Int16(bitPattern: UInt16(bytes[position]) << 8 | UInt16(bytes[position + 1]))
     position += 2
     return value
   }
   func readInt() -> Int32 {
-    let value = UInt32(bytes[position]) << 24 | UInt32(bytes[position + 1]) << 16
+    let value =
+      UInt32(bytes[position]) << 24 | UInt32(bytes[position + 1]) << 16
       | UInt32(bytes[position + 2]) << 8 | UInt32(bytes[position + 3])
     position += 4
     return Int32(bitPattern: value)
@@ -75,9 +79,10 @@ private func decodeValues(_ data: Data) -> String {
   }
   func formatFrame(_ frame: Frame) -> String {
     if frame.kind == "interval" {
-      return "(" + frame.parts.enumerated().map { (offset: Int, part: String) -> String in
-        "\(frame.low + Int32(offset)) :> \(part)"
-      }.joined(separator: " @@ ") + ")"
+      return "("
+        + frame.parts.enumerated().map { (offset: Int, part: String) -> String in
+          "\(frame.low + Int32(offset)) :> \(part)"
+        }.joined(separator: " @@ ") + ")"
     }
     if frame.kind == "set" { return "{" + frame.parts.joined(separator: ", ") + "}" }
     if frame.kind == "tuple" { return "<<" + frame.parts.joined(separator: ", ") + ">>" }
@@ -100,19 +105,36 @@ private func decodeValues(_ data: Data) -> String {
     if kind == 0 { return .some(readByte() == 0 ? "FALSE" : "TRUE") }
     if kind == 1 { return .some(String(readInt())) }
     if kind == 21 { return .some("<model value \(readShort())>") }
-    if kind == 23 { let low = readInt(); let high = readInt(); return .some("\(low)..\(high)") }
+    if kind == 23 {
+      let low = readInt()
+      let high = readInt()
+      return .some("\(low)..\(high)")
+    }
     if kind == 26 { return .some(readHandle() ?? "") }
     if kind == 3 {
       let text = readString()
-      let quoted = "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+      let quoted =
+        "\""
+        + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
+          of: "\"", with: "\\\"") + "\""
       handles.append(quoted)
       return .some(quoted)
     }
     let index = handles.count
     handles.append(nil)
-    if kind == 4 { frames.append(Frame(kind: "record", index: index, count: 2 * abs(Int(readInt())), parts: [], low: 0)); return nil }
-    if kind == 5 { frames.append(Frame(kind: "set", index: index, count: abs(Int(readInt())), parts: [], low: 0)); return nil }
-    if kind == 7 { frames.append(Frame(kind: "tuple", index: index, count: readNat(), parts: [], low: 0)); return nil }
+    if kind == 4 {
+      frames.append(
+        Frame(kind: "record", index: index, count: 2 * abs(Int(readInt())), parts: [], low: 0))
+      return nil
+    }
+    if kind == 5 {
+      frames.append(Frame(kind: "set", index: index, count: abs(Int(readInt())), parts: [], low: 0))
+      return nil
+    }
+    if kind == 7 {
+      frames.append(Frame(kind: "tuple", index: index, count: readNat(), parts: [], low: 0))
+      return nil
+    }
     if kind == 9 {
       let count = readNat()
       if readByte() != 0 {
@@ -134,7 +156,9 @@ private func decodeValues(_ data: Data) -> String {
         if frame.kind == "record" && frame.parts.count % 2 == 0 {
           let byte = readByte()
           var part: String?
-          if byte == 26 { part = readHandle() } else {
+          if byte == 26 {
+            part = readHandle()
+          } else {
             part = readString()
             handles.append(part)
           }

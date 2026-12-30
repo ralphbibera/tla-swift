@@ -1895,8 +1895,10 @@ enum SwiftSourceAsync {
         rewriteExpression(length, locals: locals, frameVar: frameVar, classLocals: classLocals))
     case .intRange(let lower, let upper, let inclusive, let indexName):
       return .intRange(
-        lower: rewriteExpression(lower, locals: locals, frameVar: frameVar, classLocals: classLocals),
-        upper: rewriteExpression(upper, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        lower: rewriteExpression(
+          lower, locals: locals, frameVar: frameVar, classLocals: classLocals),
+        upper: rewriteExpression(
+          upper, locals: locals, frameVar: frameVar, classLocals: classLocals),
         inclusive: inclusive, indexName: indexName)
     case .dictionaryRemove(let base, let key):
       return .dictionaryRemove(

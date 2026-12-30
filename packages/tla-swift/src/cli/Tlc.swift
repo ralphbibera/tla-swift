@@ -583,7 +583,8 @@ private func runSwiftContract(
   }
   let output = try contract.translate()
   return try runSwiftModule(
-    contract.name, output, notes: contract.notes, modules: contract.externalModules, isSwiftModel: true,
+    contract.name, output, notes: contract.notes, modules: contract.externalModules,
+    isSwiftModel: true,
     directory, args, dump, printer
   ) { try contract.check(options: $0, clock: $1) }
 }
@@ -597,7 +598,9 @@ private func checkSwiftWithSil(
       "A Swift source file is checked with its generated configuration; -config is not supported.")
   }
   let model: SilModel
-  do { model = try compileSil(paths, calls: args.calls ?? silDefaultCalls) } catch let error as SilError {
+  do { model = try compileSil(paths, calls: args.calls ?? silDefaultCalls) } catch let error
+    as SilError
+  {
     throw TlaError("tla-swift can't check this: \(error.description)")
   }
   try printWelcome(printer)
@@ -849,7 +852,8 @@ private func collectSwiftFiles(in directory: String) -> [String] {
       relativePaths.append(relative)
     }
   }
-  return relativePaths
+  return
+    relativePaths
     .sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
     .map { resolveModulePath(directory, $0) }
 }

@@ -42,7 +42,8 @@ struct SwiftLoopDefinition {
     let parameters = [indexParameter] + snapshotParameters + carried.map(\.parameter)
     let holes = parameters.map { _ in "_" }.joined(separator: ", ")
     let signature = parameters.joined(separator: ", ")
-    let record = "[" + carried.map { "\($0.name) |-> \($0.parameter)" }.joined(separator: ", ") + "]"
+    let record =
+      "[" + carried.map { "\($0.name) |-> \($0.parameter)" }.joined(separator: ", ") + "]"
     let terminationRecord: String
     if let terminationValues, !terminationValues.isEmpty {
       let fields = carried.map { variable in
@@ -57,7 +58,8 @@ struct SwiftLoopDefinition {
       carried.first(where: { $0.name == name })?.parameter
     }
     let nextArguments =
-      ([nextIndex.tlaText] + snapshotParameters + carried.map { variable in
+      ([nextIndex.tlaText] + snapshotParameters
+      + carried.map { variable in
         if let exitParameter, variable.parameter == exitParameter {
           let next = variable.next.tlaText
           return "IF (\(next)) = 1 THEN 0 ELSE (\(next))"
@@ -121,9 +123,10 @@ struct SwiftLoopDefinition {
       for step in stride(from: chunk - 1, through: 0, by: -1) {
         let table = mapping(step)
         let terminationStep = substitute(termination.tlaText, table)
-        let exitCheck = exitParameter.map {
-          "IF \(table[$0] ?? $0) >= 2 THEN \(recordAt(step)) ELSE "
-        } ?? ""
+        let exitCheck =
+          exitParameter.map {
+            "IF \(table[$0] ?? $0) >= 2 THEN \(recordAt(step)) ELSE "
+          } ?? ""
         tail =
           "\(exitCheck)IF \(terminationStep) THEN \(terminationRecordAt(step)) ELSE IF (\(indexParameter) + \(step)) >= \(turnLimit.turns) THEN \(failure) ELSE (\(tail))"
       }

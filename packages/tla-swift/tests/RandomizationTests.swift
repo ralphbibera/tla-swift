@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 final class RandomizationTests: XCTestCase {
@@ -54,7 +55,7 @@ final class RandomizationTests: XCTestCase {
 
     random.setSeed(42)
     XCTAssertEqual(random.nextInt(5), 0)
-    XCTAssertEqual(nextPrime(random), 1278131)
+    XCTAssertEqual(nextPrime(random), 1_278_131)
   }
 
   func testRandomSubsetMatchesTlcLcgSequence() throws {

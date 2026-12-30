@@ -92,7 +92,8 @@ final class SwiftSourceExtensionsTests: XCTestCase {
     let contract = try SwiftSourceCompiler.compile(source: source, moduleName: "MaxLen")
     let output = try contract.translate()
     XCTAssertTrue(output.module.contains("\\in 0..2"), output.module)
-    XCTAssertTrue(output.module.contains("Cardinality(") && output.module.contains("<= 1"), output.module)
+    XCTAssertTrue(
+      output.module.contains("Cardinality(") && output.module.contains("<= 1"), output.module)
     let result = try contract.check()
     XCTAssertEqual(result.status, .success)
   }
@@ -150,8 +151,9 @@ final class SwiftSourceExtensionsTests: XCTestCase {
   // MARK: - Fixed-width and unsigned integer types
 
   func testFixedWidthAndUnsignedIntegerTypesAndWrappingOpsAreRefused() throws {
-    for typeName in ["Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64"]
-    {
+    for typeName in [
+      "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64",
+    ] {
       assertError(
         "var x: \(typeName) = 0\nfunc step() { x = 1 }\n",
         line: 1, column: 5, message: "fixed-width and unsigned integer type '\(typeName)'")
@@ -208,7 +210,9 @@ final class SwiftSourceExtensionsTests: XCTestCase {
     let result = try contract.check()
     XCTAssertEqual(result.status, .success)
 
-    for call in ["items.prefix(-1)", "items.suffix(-1)", "items.dropFirst(-1)", "items.dropLast(-1)"] {
+    for call in [
+      "items.prefix(-1)", "items.suffix(-1)", "items.dropFirst(-1)", "items.dropLast(-1)",
+    ] {
       let bad = """
         var items: [Int] = [1, 2]
         func step() { items = \(call) }
@@ -415,7 +419,8 @@ final class SwiftSourceExtensionsTests: XCTestCase {
     try fm.createDirectory(at: sub, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: dir) }
 
-    try "var count: Int = 0\n/// @always\nfunc ok() -> Bool { return count <= 1 }\nfunc inc() { if count < 1 { count = nextVal(count) } }\n"
+    try
+      "var count: Int = 0\n/// @always\nfunc ok() -> Bool { return count <= 1 }\nfunc inc() { if count < 1 { count = nextVal(count) } }\n"
       .write(to: dir.appendingPathComponent("Model.tla.swift"), atomically: true, encoding: .utf8)
     try "private func nextVal(_ n: Int) -> Int { return n + 1 }\n"
       .write(to: sub.appendingPathComponent("Helper.swift"), atomically: true, encoding: .utf8)

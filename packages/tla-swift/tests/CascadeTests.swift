@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import TLA
 
 private final class StepRecorder {
