@@ -43,8 +43,13 @@ struct SilNominals {
       arguments += silSplit(String(rest[rest.index(after: rest.startIndex)..<end]))
       rest = rest[rest.index(after: end)...]
     }
-    guard let generic = known[base], generic.generics.count == arguments.count else { return nil }
-    let names = Dictionary(zip(generic.generics, arguments)) { first, _ in first }
+    // The parameters of the type and of those around it.
+    let parts = base.split(separator: ".")
+    let generics = parts.indices.flatMap { index in
+      known[parts[...index].joined(separator: ".")]?.generics ?? []
+    }
+    guard let generic = known[base], generics.count == arguments.count else { return nil }
+    let names = Dictionary(zip(generics, arguments)) { first, _ in first }
     var made = SilNominal(
       kind: generic.kind, name: type,
       fields: generic.fields.map { ($0.name, silReplaceNames($0.type, names)) },
@@ -81,20 +86,51 @@ let silLibraryStructs:
         [("_sequence1", "Sequence1"), ("_sequence2", "Sequence2")]
       ),
       (
-        "Zip2Sequence.Iterator", ["Sequence1", "Sequence2"],
+        "Zip2Sequence.Iterator", [],
         [
           ("_baseStream1", "Sequence1.Iterator"), ("_baseStream2", "Sequence2.Iterator"),
           ("_reachedEnd", "Bool"),
         ]
       ),
+      (
+        "UnsafeMutableBufferPointer", ["Element"],
+        [("_position", "Optional<UnsafeMutablePointer<Element>>"), ("count", "Int")]
+      ),
+      (
+        "UnsafeBufferPointer", ["Element"],
+        [("_position", "Optional<UnsafePointer<Element>>"), ("count", "Int")]
+      ),
+      (
+        "UnsafeBufferPointer.Iterator", [],
+        [
+          ("_position", "Optional<UnsafePointer<Element>>"),
+          ("_end", "Optional<UnsafePointer<Element>>"),
+        ]
+      ),
+      (
+        "UnsafeMutableRawBufferPointer", [],
+        [
+          ("_position", "Optional<UnsafeMutableRawPointer>"),
+          ("_end", "Optional<UnsafeMutableRawPointer>"),
+        ]
+      ),
+      ("PartialRangeFrom", ["Bound"], [("lowerBound", "Bound")]),
+      ("PartialRangeUpTo", ["Bound"], [("upperBound", "Bound")]),
+      ("PartialRangeThrough", ["Bound"], [("upperBound", "Bound")]),
+      ("Repeated", ["Element"], [("count", "Int"), ("repeatedValue", "Element")]),
+      ("EmptyCollection", ["Element"], []),
+      ("EmptyCollection.Iterator", [], []),
+      ("CollectionOfOne", ["Element"], [("_element", "Element")]),
+      ("Unicode.Scalar", [], [("_value", "UInt32")]),
+      ("SystemRandomNumberGenerator", [], []),
       ("EnumeratedSequence", ["Base"], [("_base", "Base")]),
       (
-        "EnumeratedSequence.Iterator", ["Base"], [("_base", "Base.Iterator"), ("_count", "Int")]
+        "EnumeratedSequence.Iterator", [], [("_base", "Base.Iterator"), ("_count", "Int")]
       ),
       ("ReversedCollection", ["Base"], [("_base", "Base")]),
-      ("ReversedCollection.Index", ["Base"], [("base", "Base.Index")]),
+      ("ReversedCollection.Index", [], [("base", "Base.Index")]),
       (
-        "ReversedCollection.Iterator", ["Base"],
+        "ReversedCollection.Iterator", [],
         [("_iterator", "Base"), ("_position", "Base.Index")]
       ),
     ]

@@ -6,6 +6,8 @@ struct SilEffect {
   var message = ""
   var result = "0"
   var writes: [Int: String] = [:]
+  /// The heap after the call, for functions that work with pointers.
+  var heap: String?
 }
 
 private func isArrayType(_ type: String) -> Bool {
@@ -69,7 +71,10 @@ private func interpolatedInteger(_ type: String) -> String? {
 }
 
 func silElements(_ type: String) -> String? {
-  if isArrayType(type) || type.hasPrefix("ArraySlice<") { return "$0" }
+  if isArrayType(type) { return "$0" }
+  if type.hasPrefix("ArraySlice<") { return "$0.s" }
+  if type.hasPrefix("Repeated<") { return "SilRepeat($0.repeatedValue, $0.count)" }
+  if type.hasPrefix("EmptyCollection<") { return "<<>>" }
   if type == "Range<Int>" { return "SilCount($0.lowerBound, $0.upperBound - 1)" }
   if type == "ClosedRange<Int>" { return "SilCount($0.lowerBound, $0.upperBound)" }
   return nil
@@ -79,7 +84,7 @@ private func isArrayBackedCollection(_ type: String) -> Bool {
   let base =
     type.hasPrefix("ReversedCollection<") && type.hasSuffix(">")
     ? String(type.dropFirst("ReversedCollection<".count).dropLast()) : type
-  return isArrayType(base) || base.hasPrefix("ArraySlice<")
+  return isArrayType(base)
 }
 
 /// The elements of argument `index` as a TLA+ set.
@@ -91,20 +96,25 @@ private func elementSet(_ type: String, _ index: Int) -> String? {
   return silElements(type).map { "SilToSet(\($0.replacingOccurrences(of: "$0", with: argument)))" }
 }
 
-private func part(_ from: String, _ to: String, of value: String, count: String, _ message: String)
-  -> SilEffect
-{
-  SilEffect(
-    trap: "\(count) < 0", message: message, result: "SubSeq(\(value), \(from), \(to))")
-}
-
 private let sequenceNextEffect = SilEffect(
   result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
   writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
 
 /// `type` and `source` are the first two generic arguments of the call.
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
+  if let effect = silPointerEffect(symbol) { return effect }
+  if let effect = silSliceEffect(symbol, type: type, source: source) { return effect }
   switch symbol {
+  case "@$sSa21_makeMutableAndUniqueyyF", "@$ss22_ContiguousArrayBufferV14endCOWMutationyyF",
+    "@$ss12_ArrayBufferV14endCOWMutationyyF", "@$sSa12_endMutationyyF":
+    return SilEffect()
+  case "@$ss12_ArrayBufferV7_buffer19shiftedToStartIndexAByxGs011_ContiguousaB0VyxG_SitcfC":
+    return SilEffect(result: "$0")
+  // A hash only has to be the same for equal values, and Swift picks others in every run.
+  case "@$ss6HasherV5_hash4seed_S2i_s6UInt64VtFZ", "@$ss6HasherV5_hash4seed_S2i_SutFZ":
+    return SilEffect(result: "$1")
+  // Whether an object is shared isn't tracked, and copying it is always allowed.
+  case "@$ss27isKnownUniquelyReferencedySbxzRlzClF": return SilEffect(result: "FALSE")
   case "@$sS2ayxGycfC": return SilEffect(result: "<<>>")
   case "@$sS2hyxGycfC", "@$sSh15minimumCapacityShyxGSi_tcfC": return SilEffect(result: "{}")
   case "@$sS2Dyxq_GycfC", "@$sSD15minimumCapacitySDyxq_GSi_tcfC":
@@ -128,21 +138,6 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "1")
   case "@$sSa9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "<<>>"])
   case "@$sSh9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "{}"])
-  case "@$sSlsE9dropFirsty11SubSequenceQzSiF"
-  where isArrayBackedCollection(type) && !type.hasPrefix("Rev"):
-    return part(
-      "$0 + 1", "Len($1)", of: "$1", count: "$0",
-      "Can't drop a negative number of elements from a collection")
-  case "@$sSKsE8dropLasty11SubSequenceQzSiF", "@$sSlsE8dropLasty11SubSequenceQzSiF":
-    guard isArrayBackedCollection(type) && !type.hasPrefix("Rev") else { return nil }
-    return part(
-      "1", "Len($1) - $0", of: "$1", count: "$0",
-      "Can't drop a negative number of elements from a collection")
-  case "@$sSKsE6suffixy11SubSequenceQzSiF"
-  where isArrayBackedCollection(type) && !type.hasPrefix("Rev"):
-    return part(
-      "(IF $0 < Len($1) THEN Len($1) - $0 + 1 ELSE 1)", "Len($1)", of: "$1", count: "$0",
-      "Can't take a suffix of negative length from a collection")
   case "@$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF" where isArrayType(type):
     return SilEffect(result: "SilIndexOf($1, $0, FALSE)")
   case "@$sSKsSQ7ElementRpzrlE9lastIndex2of0C0QzSgAB_tF" where isArrayType(type):
@@ -158,7 +153,7 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSa12arrayLiteralSayxGxd_tcfC": return SilEffect(result: "$0")
   case "@$sSa10startIndexSivg": return SilEffect(result: "0")
   case "@$sSa8endIndexSivg": return SilEffect(result: "Len($0)")
-  case "@$sSa5countSivg", "@$ss10ArraySliceV5countSivg":
+  case "@$sSa5countSivg":
     return SilEffect(result: "Len($0)")
   case "@$sSlsE5countSivg"
   where type.hasPrefix("ReversedCollection<")
@@ -232,10 +227,6 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     }
     let isMax = symbol == "@$sSTsSL7ElementRpzrlE3maxABSgyF" ? "TRUE" : "FALSE"
     return SilEffect(result: "SilExtreme($0, \(less), \(isMax))")
-  case "@$sSlsE6prefixy11SubSequenceQzSiF" where isArrayType(type):
-    return SilEffect(
-      trap: "$0 < 0", message: "Can't take a prefix of negative length from a collection",
-      result: "SubSeq($1, 1, IF $0 < Len($1) THEN $0 ELSE Len($1))")
   case "@$sSksSx5IndexRpzSnyABG7IndicesRtzSiAA_6StrideRTzrlE7indicesACvg" where isArrayType(type):
     return SilEffect(result: "[lowerBound |-> 0, upperBound |-> Len($0)]")
   case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where isArrayType(type):

@@ -94,12 +94,14 @@ private func parseBlocks(_ lines: [Substring]) -> [SilBlock] {
 }
 
 struct SilNominal {
-  /// The generic parameters of the type and of the types around it.
+  /// The generic parameters of the type itself, without those of the types around it.
   var generics: [String] = []
   enum Kind { case structure, enumeration, object }
   let kind: Kind
   let name: String
   var fields: [(name: String, type: String)] = []
+  /// For a class, the first type it inherits from, which can also be a protocol.
+  var superclass: String?
   var cases: [(name: String, payload: String?)] = []
   /// Fields that code outside the file can't set.
   var protectedFields: Set<String> = []
@@ -413,11 +415,13 @@ func parseSil(_ source: String) throws -> SilModule {
         name = String(line[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
         let full = (scope.filter { !$0.isEmpty } + [name]).joined(separator: ".")
         var nominal = SilNominal(kind: kind, name: full)
-        let outer = scope.filter { !$0.isEmpty }.joined(separator: ".")
-        nominal.generics = module.nominals[outer]?.generics ?? []
         let after = line[range.upperBound...].dropFirst(name.count)
         if after.hasPrefix("<"), let clause = silGenericClause(String(after)) {
-          nominal.generics += clause
+          nominal.generics = clause
+        }
+        if kind == .object, let colon = after.range(of: ": ") {
+          let first = after[colon.upperBound...].prefix { $0 != "," && $0 != "<" && $0 != " " }
+          nominal.superclass = String(first)
         }
         module.nominals[full] = nominal
         break

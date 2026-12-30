@@ -5,7 +5,9 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule =
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n\n"
   + silNone + "\n"
-  + silRuntimeModule + "\n" + silFloatModule + "\n" + silValueModule + "\n\n====\n"
+  + silRuntimeModule + "\n" + silPointerModule + "\n" + silSliceModule + "\n" + silFloatModule
+  + "\n" + silValueModule
+  + "\n\n====\n"
 
 struct SilModel {
   let module: String
@@ -183,7 +185,7 @@ private func initializedType(_ name: String) -> String? {
 }
 
 /// `Queue.push<A>(_:)` and `Queue<>.push(_:)` as `Queue.push(_:)`.
-private func withoutTypeArguments(_ name: String) -> String {
+func silWithoutArguments(_ name: String) -> String {
   var depth = 0
   return name.filter { character in
     if character == "<" { depth += 1 }
@@ -195,6 +197,18 @@ private func withoutTypeArguments(_ name: String) -> String {
 /// Whether the compiler wrote this init, which gives every stored property a value.
 private func isMemberwise(_ start: SilFunction) -> Bool {
   start.lines.contains { $0.hasPrefix("// %0 \"$implicit_value\"") }
+}
+
+/// The type arguments in a type such as `Queue<Int>.Index`.
+func silArguments(_ type: String) -> [String] {
+  guard let open = type.firstIndex(of: "<") else { return [] }
+  var depth = 0
+  for index in type[open...].indices {
+    if type[index] == "<" { depth += 1 }
+    if type[index] == ">", type[type.index(before: index)] != "-" { depth -= 1 }
+    if depth == 0 { return silSplit(String(type[type.index(after: open)..<index])) }
+  }
+  return []
 }
 
 /// Functions that code outside the file can call.
@@ -754,14 +768,14 @@ func makeSilModel(
       guard name.hasPrefix(stateName + ".") || name.hasPrefix(stateName + "<") else {
         return function
       }
-      let method = withoutTypeArguments(name).dropFirst(stateName.count + 1).prefix { $0 != "(" }
+      let method = silWithoutArguments(name).dropFirst(stateName.count + 1).prefix { $0 != "(" }
       return targets[String(method)].map { function.renamed($0) }
     }
   } else if isPublicOnly, let stateName {
     own.removeAll { function in
       guard function.name.hasPrefix(stateName + ".") || function.name.hasPrefix(stateName + "<")
       else { return false }
-      return !module.publicNames.contains(withoutTypeArguments(function.name))
+      return !module.publicNames.contains(silWithoutArguments(function.name))
     }
   }
 
