@@ -18,17 +18,24 @@ The prompt has three instructions:
 
 ## What llms.txt gives the agent
 
-`https://ralphbibera.github.io/tla-swift/llms.txt` is a short index written for language models. It states that TLA-swift ships as a Swift package and links every page of these docs as Markdown. It lists no installer; the agent builds the package with `swift build` and runs `.build/debug/tla` on one or more `.swift` files or a quoted glob.
+`https://ralphbibera.github.io/tla-swift/llms.txt` is a short index written for language models. It includes an `Install` section pointing to the one-line installer (`curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh`), [GitHub Releases](https://github.com/ralphbibera/tla-swift/releases), and the source build fallback (`swift build -c release`), followed by links to every page of these docs as Markdown.
+
+If `tla` is not already on `PATH`, the agent installs the verified release binary via `install.sh` (macOS arm64, Linux x86_64, Linux arm64), or falls back to building from source with `swift build -c release`.
 
 The linked pages cover how to model the code, run the check and report a failure, plus the [Limits](/limits) page that says which Swift constructs the translator accepts.
 
 ## What the agent runs
 
-The agent runs one command per file, after building the package:
+If `tla` is missing, the agent installs it first:
 
 ```shell
-swift build
-.build/debug/tla counter.swift
+curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh
+```
+
+Then the agent runs one command per file or quoted glob:
+
+```shell
+tla counter.swift
 ```
 
 TLA-swift translates the file to TLA+ and model checks it. The translation is an ordinary program and not a model call, so the run itself costs no tokens. The agent spends tokens only to read the output.

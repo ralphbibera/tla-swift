@@ -1,48 +1,46 @@
 # Installation
 
-TLA-swift ships as a Swift package, which provides the `tla` command and a library. This page shows how to build it, add it to a project, and confirm what you are running.
+Install the prebuilt `tla` binary with one command, download a release archive directly, add the `TLA` Swift package, or build from source. This page covers each option and how to confirm what you are running.
 
-## Run it without installing
+## Install a release binary
 
-You need a Swift 6 toolchain. Clone the repository and build:
+On macOS (arm64), Linux (x86_64), or Linux (arm64), install the latest release binary into `$HOME/.local/bin`:
 
 ```shell
-git clone https://github.com/ralphbibera/tla-swift
-cd tla-swift
-swift build -c release -j 4
+curl -fsSL https://ralphbibera.github.io/tla-swift/install.sh | sh
 ```
 
-The release target builds without whole-module optimization, so a machine with 4 GB of memory can build it. Use `.build/release/tla`; for a faster debug build use `swift build -j 2` and `.build/debug/tla`.
+The installer downloads the matching archive and `SHA256SUMS` from [GitHub Releases](https://github.com/ralphbibera/tla-swift/releases), verifies the SHA-256 checksum using `sha256sum` or `shasum -a 256`, and installs `tla` into `TLA_INSTALL_DIR` (default `$HOME/.local/bin`). Set `TLA_VERSION=v0.1.0` to pin a specific release.
+
+You can also download archives directly from [GitHub Releases](https://github.com/ralphbibera/tla-swift/releases):
+
+| Platform | Archive |
+| --- | --- |
+| macOS (Apple silicon, arm64) | `tla-swift-macos-arm64.tar.gz` |
+| Linux (x86_64) | `tla-swift-linux-x86_64.tar.gz` |
+| Linux (arm64) | `tla-swift-linux-arm64.tar.gz` |
+
+Each release includes `SHA256SUMS` and a `.sha256` file per archive so you can verify downloads before extracting. Linux archives link the Swift standard library statically, and every archive embeds the standard TLA+ modules, so `tla` needs neither a Swift toolchain nor a separate modules directory. The macOS archive targets arm64 only, not a universal binary.
 
 The command checks Swift files and TLA+ specs:
 
 ```shell
 # translate Swift to TLA+ and check it
-.build/debug/tla counter.swift
+tla counter.swift
 
 # check a TLA+ spec
-.build/debug/tla Counter.tla
+tla Counter.tla
 ```
 
 `tla tlapm` checks proofs in TLA+ modules with the provers it finds on your `PATH`, such as Z3 and Zenon; it runs the tlapm proof manager in process and does not need an installed `tlapm`. `tla tlapm File.swift` proves a Swift file's invariants by induction; the proof treats `Int` as unbounded, so it does not cover integer overflow. [Proving TLA+](/proving) shows the status.
 
-
-## Download a release binary
-
-Tagged releases and manual workflow runs publish standalone `tla` archives for Linux x86_64,
-Linux arm64, and Apple silicon macOS (`tla-swift-macos-arm64`). Each archive has a matching
-`.sha256` file. Extract the archive and run the included `tla` binary; the embedded standard
-modules mean the binary does not need a Swift toolchain or a separate modules directory.
-
-The macOS asset is built for the arm64 runner architecture, not as a universal binary.
-
 ## Add it to a project
 
-Add the package as a dependency when you want a fixed version of the library:
+Add the package as a dependency in `Package.swift`:
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/ralphbibera/tla-swift", branch: "main")
+  .package(url: "https://github.com/ralphbibera/tla-swift", from: "0.1.0")
 ]
 ```
 
@@ -52,9 +50,21 @@ The package exports the `TLA` library: `compile`, `check`, `prove`, `parseModule
 import TLA
 ```
 
+## Build from source
+
+You need a Swift 6 toolchain. Clone the repository and build a release binary:
+
+```shell
+git clone https://github.com/ralphbibera/tla-swift
+cd tla-swift
+swift build -c release
+```
+
+Use `.build/release/tla`. On machines with 4 GB of memory, pass `-j 4`; for a faster debug build, use `swift build -j 2` and `.build/debug/tla`.
+
 ## Which Swift version you need
 
-The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It has no external dependencies. It was built and tested here with Swift 6.0.3 and Swift 6.3.3 on Ubuntu 24.04.
+The package uses `swift-tools-version: 6.0` and declares macOS 13 or later. It has no external dependencies. It was built and tested with Swift 6.0.3 and Swift 6.3.3 on Ubuntu 24.04.
 
 ## Confirm the version
 
