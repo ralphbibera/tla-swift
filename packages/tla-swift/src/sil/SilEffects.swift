@@ -153,7 +153,9 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSa12arrayLiteralSayxGxd_tcfC": return SilEffect(result: "$0")
   case "@$sSa10startIndexSivg": return SilEffect(result: "0")
   case "@$sSa8endIndexSivg": return SilEffect(result: "Len($0)")
-  case "@$sSa5countSivg":
+  case "@$sSa9_getCountSiyF", "@$ss12_ArrayBufferV5countSivg",
+    "@$ss12_ArrayBufferV14immutableCountSivg", "@$ss22_ContiguousArrayBufferV5countSivg",
+    "@$sSa5countSivg":
     return SilEffect(result: "Len($0)")
   case "@$sSlsE5countSivg"
   where type.hasPrefix("ReversedCollection<")

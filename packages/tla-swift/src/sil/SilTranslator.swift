@@ -1766,7 +1766,11 @@ final class SilTranslator {
     /// The class that a metatype stands for, when it is written in this function.
     private func className(_ metatype: Int) -> String {
       for instruction in function.blocks.flatMap(\.instructions)
-      where instruction.results.contains(metatype) && instruction.name == "metatype" {
+      where instruction.results.contains(metatype) {
+        if instruction.name == "upcast", let source = instruction.operands.first {
+          return className(source)
+        }
+        guard instruction.name == "metatype" else { continue }
         if let type = silBetween(instruction.text, "$@thick ", ".Type")
           ?? silBetween(instruction.text, "$@thin ", ".Type")
         {

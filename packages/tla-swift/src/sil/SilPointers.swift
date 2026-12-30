@@ -32,6 +32,20 @@ func silPointerCall(_ symbol: String) -> SilPointerCall? {
   }
   if symbol.hasPrefix("@$ss24withUnsafeMutablePointer2to") { return .value(isMutable: true) }
   if symbol.hasPrefix("@$ss17withUnsafePointer2to") { return .value(isMutable: false) }
+  if symbol.hasPrefix("@$ss20ManagedBufferPointerV") {
+    // The mangled names shorten the words that the type's name has too.
+    if symbol.contains("11bufferClass15minimumCapacity16makingHeaderWith") { return .makeBuffer }
+    if symbol.contains("017withUnsafeMutableC8ToHeader") {
+      return .buffer(header: true, elements: false)
+    }
+    if symbol.contains("017withUnsafeMutableC10ToElements") {
+      return .buffer(header: false, elements: true)
+    }
+    if symbol.contains("25withUnsafeMutablePointers") {
+      return .buffer(header: true, elements: true)
+    }
+    return nil
+  }
   guard symbol.hasPrefix("@$ss13ManagedBufferC") else { return nil }
   if symbol.contains("6create15minimumCapacity16makingHeaderWith") { return .makeBuffer }
   if symbol.contains("32withUnsafeMutablePointerToHeader") {
@@ -74,7 +88,15 @@ func silPointerEffect(_ symbol: String) -> SilEffect? {
   case "@$sSp8allocate8capacitySpyxGSi_tFZ", "@$sSpsRi_zrlE8allocate8capacitySpyxGSi_tFZ":
     return SilEffect(
       result: "[o |-> Len($h) + 1, i |-> 0]", heap: "Append($h, SilRepeat(0, $0))")
-  case "@$ss13ManagedBufferC8capacitySivg", "@$ss13ManagedBufferCsRi__rlE8capacitySivg":
+  case "@$ss20ManagedBufferPointerV06unsafeB6ObjectAByxq_GyXl_tcfC",
+    "@$ss20ManagedBufferPointerV6bufferyXlvg",
+    "@$ss20ManagedBufferPointerV25_uncheckedUnsafeBufferObjectAByxq_GyXl_tcfC":
+    return SilEffect(result: "$0")
+  case "@$ss20ManagedBufferPointerV17isUniqueReferenceSbyF": return SilEffect(result: "FALSE")
+  case "@$ss20ManagedBufferPointerV6headerxvg":
+    return SilEffect(result: "$h[$h[$0].header][1]", heap: "$h")
+  case "@$ss20ManagedBufferPointerV8capacitySivg", "@$ss13ManagedBufferC8capacitySivg",
+    "@$ss13ManagedBufferCsRi__rlE8capacitySivg":
     return SilEffect(result: "Len($h[$h[$0].tail])", heap: "$h")
   default: return nil
   }
