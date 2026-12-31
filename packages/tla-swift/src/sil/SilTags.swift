@@ -71,6 +71,19 @@ enum SilBound {
   }
 }
 
+/// A tag in a comment that isn't a documentation comment.
+private func findIgnoredTag(_ line: String) -> String? {
+  guard line.hasPrefix("//") || line.hasPrefix("/*") || line.hasPrefix("*") else { return nil }
+  let text = line.drop { "/* \t".contains($0) }
+  guard text.hasPrefix("@") else { return nil }
+  let tag = String(text.dropFirst().prefix { $0.isLetter })
+  let known = [
+    "always", "eventually", "alwaysEventually", "eventuallyAlways", "leadsTo", "constraint",
+    "view", "refines",
+  ]
+  return known.contains(tag) ? tag : nil
+}
+
 struct SilTags {
   var symmetric: [String] = []
   /// Every tagged function, contracts included.
@@ -82,7 +95,9 @@ struct SilTags {
   var areCrashesSkipped = false
   var initial: [String: String] = [:]
 
-  mutating func read(_ source: String, directory: URL = URL(fileURLWithPath: ".")) throws {
+  mutating func read(
+    _ source: String, directory: URL = URL(fileURLWithPath: "."), file: String = "Swift source"
+  ) throws {
     // Other tags mean something else in a file without rules, such as the code under test.
     let hasRules =
       ["always", "eventually", "leadsTo", "constraint", "view"].contains {
@@ -93,12 +108,30 @@ struct SilTags {
           source.contains("/// @\($0)")
         }
     var pending: [String] = []
-    for raw in source.split(whereSeparator: \.isNewline) {
+    var ignored: (line: Int, tag: String)?
+    let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    for (number, raw) in lines.enumerated() {
       let line = raw.trimmingCharacters(in: .whitespaces)
+      if line.isEmpty { continue }
       if line.hasPrefix("///") {
         let tag = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-        if tag.hasPrefix("@") { pending += tag.dropFirst().components(separatedBy: " @") }
-        continue
+        if tag.hasPrefix("@") {
+          pending += tag.dropFirst().components(separatedBy: " @")
+          continue
+        }
+      }
+      if let tag = findIgnoredTag(line) { ignored = (number + 1, tag) }
+      if ["//", "/*", "*"].contains(where: line.hasPrefix) { continue }
+      if let found = ignored, !line.hasPrefix("@") {
+        // Without this, a rule in a plain comment would become an action and never be checked.
+        let isUnfinished = line.hasSuffix("(") || line.hasSuffix(",")
+        if line.contains("func "), line.contains("-> Bool") || isUnfinished {
+          throw SilError(
+            description:
+              "\(file):\(found.line): @\(found.tag) works only in a comment that starts with ///, so this rule would not be checked"
+          )
+        }
+        ignored = nil
       }
       guard !pending.isEmpty else { continue }
       if !hasRules, !(line.contains("func ") && line.contains("-> Bool")) {

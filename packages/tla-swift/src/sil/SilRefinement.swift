@@ -60,7 +60,8 @@ extension SilTags {
       }
       let source = try String(contentsOf: url, encoding: .utf8)
       var tags = SilTags()
-      try tags.read(source, directory: url.deletingLastPathComponent())
+      try tags.read(
+        source, directory: url.deletingLastPathComponent(), file: url.lastPathComponent)
       try tags.checkAbstractTags(file)
       for name in tags.rules where properties[name] != nil {
         throw SilError(description: "the rule \(name) is also declared in \(file); rename one")

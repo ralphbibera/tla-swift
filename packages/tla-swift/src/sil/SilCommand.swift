@@ -32,7 +32,8 @@ func compileSil(
   var tags = SilTags()
   for (path, text) in zip(paths, texts) {
     try tags.read(
-      text, directory: sourceDirectory ?? URL(fileURLWithPath: path).deletingLastPathComponent())
+      text, directory: sourceDirectory ?? URL(fileURLWithPath: path).deletingLastPathComponent(),
+      file: URL(fileURLWithPath: path).lastPathComponent)
   }
   if build.sources == paths {
     var files = paths

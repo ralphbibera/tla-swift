@@ -118,4 +118,33 @@ final class SilNoteTests: XCTestCase {
     XCTAssertEqual(
       try check(source.replacingOccurrences(of: "LIMIT", with: "2")).violation?.trace.count, 4)
   }
+
+  func testRuleInAPlainCommentIsRefused() throws {
+    for comment in ["// @always", "/** @always */", "/*\n * @always\n */", "//// @always"] {
+      let source = """
+        var n = 0
+        func up() { if n < 5 { n += 1 } }
+        \(comment)
+        func small() -> Bool { n < 3 }
+        /// @always
+        func fine() -> Bool { n >= 0 }
+        """
+      let line = comment.hasPrefix("/*\n") ? 4 : 3
+      XCTAssertThrowsError(try compile(source), comment) {
+        XCTAssertEqual(
+          "\($0)",
+          "Source.swift:\(line): @always works only in a comment that starts with ///, so this rule would not be checked"
+        )
+      }
+    }
+    let prose = """
+      var n = 0
+      // @always keep this small
+      func up() { if n < 5 { n += 1 } }
+      /// @always
+      // The rule can have a comment.
+      func fine() -> Bool { n < 5 }
+      """
+    XCTAssertEqual(try check(prose).violation?.name, "fine")
+  }
 }
