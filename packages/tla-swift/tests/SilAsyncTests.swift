@@ -725,11 +725,23 @@ final class SilAsyncTests: XCTestCase {
       @MainActor func neverNegative(_ shop: Shop) -> Bool { shop.seen >= 0 }
       """, by: "await Task.yield(); cash -= 1", "cash -= 1; await Task.yield()",
       rule: "neverNegative")
+    try assertFixed(
+      """
+      nonisolated(unsafe) var low = 0
+      actor Bank {
+        private var cash = 1
+        func pay() async { if cash > 0 { await Task.yield(); cash -= 1; low = min(low, cash) } }
+      }
+      let bank = Bank()
+      func rest() async { await Task.yield() }
+      /// @always
+      func neverNegative() -> Bool { low >= 0 }
+      """, by: "await Task.yield(); cash -= 1", "cash -= 1; await Task.yield()",
+      rule: "neverNegative")
     assertRefused(
       """
-      actor Bank { private var cash = 1; func pay() async { cash -= 1 } }
-      let bank = Bank()
-      var seen = 0
+      nonisolated(unsafe) var seen = 0
+      actor Bank { func pay() async { seen -= 1 } }
       func look() async { seen += 1 }
       /// @always
       func valid() -> Bool { seen >= 0 }

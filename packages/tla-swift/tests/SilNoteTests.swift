@@ -51,7 +51,7 @@ final class SilNoteTests: XCTestCase {
     XCTAssertFalse(whole.contains { $0.contains("NOT COVERED") || $0.contains("calls 2") })
   }
 
-  func testMethodOfAGlobalObjectThatNothingCallsIsNamed() throws {
+  func testMethodsOfAGlobalObjectAreCalled() throws {
     let notes = try compile(
       """
       final class Ledger {
@@ -66,10 +66,9 @@ final class SilNoteTests: XCTestCase {
       """
     ).notes
     XCTAssertTrue(
-      notes.contains(
-        "NOT COVERED by this result: Ledger.drop() is a method that no called function uses"),
+      notes.contains("actions: sell(), Ledger.add() on ledger, Ledger.drop() on ledger"),
       "\(notes)")
-    XCTAssertFalse(notes.contains { $0.contains("Ledger.add()") }, "\(notes)")
+    XCTAssertFalse(notes.contains { $0.contains("NOT COVERED") }, "\(notes)")
   }
 
   func testConstraintIsNotListedAsARule() throws {
