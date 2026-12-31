@@ -65,6 +65,31 @@ final class MultiWorkerTests: XCTestCase {
     }
   }
 
+  func testConcurrentBooleanSetHashes() {
+    setEngineMultiThreaded(true)
+    defer { setEngineMultiThreaded(false) }
+    DispatchQueue.concurrentPerform(iterations: 8) { _ in
+      do {
+        let boolean = try XCTUnwrap(coreOperators.first { $0.name == "BOOLEAN" })
+        let result = try boolean.evaluate(ValueArray(), nil)
+        let expected = createSortedSet(ValueArray([.boolean(false), .boolean(true)]))
+        XCTAssertEqual(try getValueHash(result), try getValueHash(.object(expected)))
+      } catch {
+        XCTFail(String(describing: error))
+      }
+    }
+  }
+
+  func testBooleanSetInWorkerStates() {
+    let definitions = #"""
+      Init == x \in 1..32 /\ y = {}
+      Next == x' = x /\ y' = BOOLEAN
+      """#
+    let parallel = run(definitions, workers: 4, status: 0)
+    XCTAssertEqual(parallel.distinctStates, 64)
+    XCTAssertEqual(parallel, run(definitions, workers: 1, status: 0))
+  }
+
   func testGridSearchMatchesOneWorker() {
     let definitions = #"""
       Init == x = 0 /\ y = 0

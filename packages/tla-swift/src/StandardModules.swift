@@ -123,7 +123,7 @@ nonisolated(unsafe) let coreOperators: [Builtin] =
   [
     defineConstant("TRUE", .boolean(true)),
     defineConstant("FALSE", .boolean(false)),
-    defineConstant("BOOLEAN", .object(getBooleanSet())),
+    defineOperator("BOOLEAN", 0) { _ in .object(getBooleanSet()) },
     overrideWithJava(
       defineConstant("STRING", .object(InfiniteSetValue(.string))),
       "public static tlc2.value.impl.Value tlc2.module.Strings.STRING()"
