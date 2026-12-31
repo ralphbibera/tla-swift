@@ -566,7 +566,7 @@ final class SilTranslator {
   }
 
   private func isApart(_ target: SilFunction) throws -> Bool {
-    let blocks = try target.splitSuspensions(isRule: false)
+    let blocks = try target.splitSuspensions()
     return blocks.first.map { isApart(target, from: $0.label, in: blocks) } == true
   }
 
@@ -874,7 +874,7 @@ final class SilTranslator {
     }
 
     func run() throws {
-      blocks = try function.splitSuspensions(isRule: owner.rules.contains(function.symbol)).map {
+      blocks = try function.splitSuspensions().map {
         guard let chosen = $0.branchForThisSystem else { return $0 }
         owner.choosesSystem = true
         return chosen

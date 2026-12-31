@@ -1364,7 +1364,7 @@ func makeSilModel(
   let candidates = callableFunctions(module).filter { silGenericTypes($0.name) == nil }
   let names = SilTranslator(module)
   let globalFields = module.globals.map { (names.globalField($0.symbol), $0.type) }
-  let tagged = try ruleNames.map { name -> SilFunction in
+  var tagged = try ruleNames.map { name -> SilFunction in
     let matches = candidates.filter { shortName($0) == name }
     let topLevel = matches.filter { !$0.name.contains(".") }
     if topLevel.count == 1 { return topLevel[0] }
@@ -1381,6 +1381,20 @@ func makeSilModel(
     }
     return rule
   }
+  let settled = tagged.flatMap { rule -> [SilFunction] in
+    switch tags.properties[shortName(rule)] {
+    case .refines, .view: return []
+    case .leadsTo(let target):
+      let targets = module.order.compactMap { module.functions[$0] }
+      return [rule]
+        + targets.filter {
+          $0.name.hasPrefix(target + "(") && !$0.isLibrary && $0.type == rule.type
+        }
+    default: return [rule]
+    }
+  }
+  try module.settleRules(settled)
+  tagged = tagged.map { module.functions[$0.symbol] ?? $0 }
   /// Whether calls can change what the functions read. The objects of a global constant can change.
   func readsState(_ symbols: [String]) -> Bool {
     usesVariables(findReachable(symbols, in: module))

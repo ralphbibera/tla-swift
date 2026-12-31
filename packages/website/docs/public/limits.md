@@ -30,6 +30,7 @@ The checker supports actors, `@MainActor` classes, functions and variables, `asy
 - A stream keeps up to 10 values that wait, and the check stops at the next one. A stream that drops values with `bufferingNewest` or `bufferingOldest`, `onTermination` and `AsyncStream(unfolding:)` are refused.
 - When two senders on different actors each send several values to one stream without an `await` between them, the values can mix in more ways than the checker tries. A `NOT COVERED` line names the functions.
 - Recursive async functions are refused.
+- A rule can await a property, a method or an async function that only reads. One that waits, starts a task or changes state is refused by name, and so is one that awaits a closure or a function of a protocol.
 
 Rules about the future work with async calls when the state is finite. A call or a task that has started goes on when it can. Nothing makes a call start, unless its function has `@fair`. The search has no call bound, so a counter that only grows is refused.
 
