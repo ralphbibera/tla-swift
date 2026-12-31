@@ -78,6 +78,19 @@ func isSilDescribed(_ symbol: String) -> Bool {
     || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
 }
 
+/// Global variables and stored properties that an accessor has opened.
+struct SilHeldStorage {
+  var fields: Set<String> = []
+  var globals: Set<String> = []
+  var isChanging = false
+
+  mutating func formUnion(_ other: SilHeldStorage) {
+    fields.formUnion(other.fields)
+    globals.formUnion(other.globals)
+    isChanging = isChanging || other.isChanging
+  }
+}
+
 final class SilTranslator {
   private enum Step {
     case field(String)
@@ -480,6 +493,40 @@ final class SilTranslator {
     return used
   }
 
+  /// The storage that an accessor still accesses while it lends a value.
+  fileprivate func storageHeld(by symbol: String) -> SilHeldStorage {
+    var held = SilHeldStorage()
+    guard let function = module.functions[symbol], function.type.contains("@yields ") else {
+      return held
+    }
+    var places: [Int: SilInstruction] = [:]
+    for block in function.blocks {
+      let lending = block.instructions.firstIndex { $0.name == "yield" }
+      for (index, instruction) in block.instructions.enumerated() {
+        for id in instruction.results { places[id] = instruction }
+        if instruction.name == "function_ref" {
+          held.formUnion(storageHeld(by: String(instruction.text.prefix { $0 != " " })))
+        }
+        guard instruction.name == "begin_access", instruction.text.contains("[dynamic]"),
+          let source = instruction.operands.first.flatMap({ places[$0] })
+        else { continue }
+        let isOver = block.instructions[index...].enumerated().contains { offset, end in
+          end.name == "end_access" && end.operands == instruction.results
+            && index + offset < lending ?? .max
+        }
+        guard !isOver else { continue }
+        held.isChanging = held.isChanging || !instruction.text.hasPrefix("[read]")
+        if source.name == "global_addr" {
+          held.globals.insert(globalField(String(source.text.prefix { $0 != " " })))
+        } else if source.name == "ref_element_addr" {
+          let field = source.text.split(separator: ".").last ?? ""
+          held.fields.insert(String(field.prefix { $0.isLetter || $0.isNumber || $0 == "_" }))
+        }
+      }
+    }
+    return held
+  }
+
   /// Whether a call can change what its caller sees.
   func canChangeState(_ symbol: String) -> Bool {
     findReachable([symbol], in: module).flatMap(\.blocks).flatMap(\.instructions).contains {
@@ -769,6 +816,9 @@ final class SilTranslator {
     var made = 10_000_000
     /// For each block that lends a value, how the function goes on afterwards.
     var resumptions: [(label: String, text: String)] = []
+    /// What accessors have lent and not taken back yet, by the token of each.
+    private var loans: [(token: Int, storage: SilHeldStorage)] = []
+    private var loansBefore: [String: [(token: Int, storage: SilHeldStorage)]] = [:]
     /// The accesses that Swift checks when the program runs, by the number of each.
     private var accesses: [(id: Int, place: Place, isChanging: Bool)] = []
     /// The values from other blocks that this block knows.
@@ -988,6 +1038,7 @@ final class SilTranslator {
         }
         output = ""
         accesses = accessesBefore[block.label] ?? []
+        loans = loansBefore[block.label] ?? []
         openedHere = []
         namesOutside = isEntry ? [] : Set(inputs(block.label))
         do {
@@ -1009,6 +1060,7 @@ final class SilTranslator {
         }
         for target in targets(block) where accessesBefore[target] == nil {
           accessesBefore[target] = accesses
+          loansBefore[target] = loans
         }
         let parameters = isEntry ? head : block.parameters.map { "v\($0.id)" } + inputs(block.label)
         let name = isEntry ? prefix : "\(prefix)_\(block.label)"
@@ -2213,6 +2265,7 @@ final class SilTranslator {
           silBetween(String(text[(text.firstIndex(of: "(") ?? text.startIndex)...]), "(", ")") ?? ""
         symbols[id] = .closure(target, try silValues(list).map(symbol))
       case "end_apply", "abort_apply":
+        loans.removeAll { $0.token == ids[0] }
         if case .accessor(let accessor) = try symbol(ids[0]) {
           finish(accessor, isAborted: instruction.name == "abort_apply")
         }
@@ -2456,6 +2509,14 @@ final class SilTranslator {
 
     /// Swift stops when two accesses to one variable or property overlap and one of them changes it.
     private func open(_ id: Int, _ place: Place, isChanging: Bool) throws {
+      if let (name, _) = checkedStorage(place) {
+        for (_, storage) in loans where isChanging || storage.isChanging {
+          guard !(place.root == "g" ? storage.globals : storage.fields).contains(name) else {
+            throw fail(
+              "\(name) is lent by its accessor and also used directly, which Swift can stop at")
+          }
+        }
+      }
       for other in accesses where isChanging || other.isChanging {
         guard other.place.root == place.root,
           let (name, object) = checkedStorage(place),
@@ -2470,6 +2531,26 @@ final class SilTranslator {
       }
       accesses.append((id, place, isChanging))
       openedHere.insert(id)
+    }
+
+    /// While an accessor lends a property, Swift stops at any other access to it.
+    private func requireApartFromLoans(_ symbol: String, _ arguments: [Symbol]) throws {
+      guard !loans.isEmpty else { return }
+      func closures(_ item: Symbol) -> [String] {
+        guard let (target, captured) = closureParts(item) else { return [] }
+        return [target] + captured.flatMap(closures)
+      }
+      for called in [symbol] + arguments.flatMap(closures) {
+        let isChanging = owner.canChangeState(called)
+        for (_, storage) in loans where isChanging || storage.isChanging {
+          let shared = storage.fields.intersection(owner.objectFieldsUsed(called))
+            .union(storage.globals.intersection(owner.globalsUsed(called)))
+          if let name = shared.min() {
+            throw fail(
+              "\(name) is lent by its accessor and also used directly, which Swift can stop at")
+          }
+        }
+      }
     }
 
     /// The global variable, or the stored property and its object, that an access is checked for.
@@ -2563,6 +2644,7 @@ final class SilTranslator {
       }
       let base = owner.module.libraryName(symbol)
       copiedTypes = owner.module.copies[symbol]?.types
+      try requireApartFromLoans(symbol, instruction.operands.dropFirst().map(self.symbol))
       let isTry = instruction.name == "try_apply"
       guard let open = text.firstIndex(of: "(") else { throw fail(text) }
       var argumentText = String(text[open...])
@@ -3027,6 +3109,8 @@ final class SilTranslator {
           output += "LET v\(lent) == \(answer).r IN\n  "
           symbols[lent] = .value("v\(lent)")
         }
+        let storage = owner.storageHeld(by: symbol)
+        if !storage.fields.isEmpty || !storage.globals.isEmpty { loans.append((token, storage)) }
         symbols[token] = .accessor(
           Accessor(
             name: name, answer: "v\(token)", lent: isAddress ? "c\(lent)" : nil, writes: writes,
