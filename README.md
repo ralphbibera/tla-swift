@@ -77,6 +77,20 @@ The first three timing columns disable trace exploration output with `-noGenerat
 
 [Reproduce the measurements](https://ralphbibera.github.io/tla-swift/benchmarks) with the [benchmark runner](scripts/benchmark.mjs).
 
+### Seven more models from TLA+ Examples
+
+Both checkers matched the state counts on all ten models in the tla-ts README. These additional measurements use one worker, one run per checker and `-noGenerateSpecTE`. Some runs overlapped with other work. [Run the full comparison](scripts/benchmark-examples.mjs) to check counts and peak resident memory.
+
+| Model | Generated | Distinct | TLA-ts (s) | Swift (s) | TLA-ts peak MiB | Swift peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GameOfLife | 131,072 | 65,536 | 0.600 | 36.97 | 97.8 | 62.9 |
+| MCBakery | 3,403,584 | 655,200 | 1.559 | 25.45 | 148.4 | 223.3 |
+| MCLamportMutex | 2,729,079 | 724,274 | 1.717 | 43.74 | 154.0 | 261.0 |
+| MCbtree | 2,820,091 | 374,727 | 1.640 | 33.75 | 193.3 | 169.2 |
+| EWD840 | 4,615,557 | 172,286 | 2.050 | 79.65 | 249.1 | 242.4 |
+| FastPaxos | 320,053 | 25,617 | 1.032 | 189.85 | 115.6 | 59.3 |
+| PaxosCommit | 16,959,159 | 1,321,761 | 9.238 | 184.72 | 233.5 | 1215.8 |
+
 ## More
 
 - [Check app code](https://ralphbibera.github.io/tla-swift/app-code)

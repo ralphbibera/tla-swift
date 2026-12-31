@@ -25,9 +25,33 @@ Eligible models use typed search with either setting. With default settings, if 
 | Philosophers | 524,551 | 128,889 |
 | Commit | 2,304,538 | 282,251 |
 
-The [tla-ts README](https://github.com/aidenybai/tla-ts/blob/15a97a1d6121c510acdf4bb942bef34030910605/README.md#benchmarks) also includes seven models from the TLA+ Examples repository. This table covers only the three shipped with tla-ts.
+## All ten models from the tla-ts README
 
-## Reproduce the table
+The two checkers agreed on generated and distinct state counts and finished with empty queues on all ten models. These are single runs on one worker on the same M4, including startup, with trace exploration output disabled. Some runs overlapped with other work. Use them to identify large differences. The table above uses repeated runs for a more precise comparison. Peak memory is the maximum resident set size of each process from `/usr/bin/time`.
+
+| Model | Generated | Distinct | TLA-ts (s) | Swift (s) | TLA-ts peak MiB | Swift peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Queue | 87,361 | 44,044 | 0.206 | 0.031 | 90.7 | 19.8 |
+| Philosophers | 524,551 | 128,889 | 0.221 | 0.200 | 92.2 | 26.2 |
+| Commit | 2,304,538 | 282,251 | 0.288 | 0.542 | 103.4 | 57.0 |
+| GameOfLife | 131,072 | 65,536 | 0.600 | 36.97 | 97.8 | 62.9 |
+| MCBakery | 3,403,584 | 655,200 | 1.559 | 25.45 | 148.4 | 223.3 |
+| MCLamportMutex | 2,729,079 | 724,274 | 1.717 | 43.74 | 154.0 | 261.0 |
+| MCbtree | 2,820,091 | 374,727 | 1.640 | 33.75 | 193.3 | 169.2 |
+| EWD840 | 4,615,557 | 172,286 | 2.050 | 79.65 | 249.1 | 242.4 |
+| FastPaxos | 320,053 | 25,617 | 1.032 | 189.85 | 115.6 | 59.3 |
+| PaxosCommit | 16,959,159 | 1,321,761 | 9.238 | 184.72 | 233.5 | 1215.8 |
+
+The seven additional models come from [TLA+ Examples at 59fd4c8](https://github.com/tlaplus/Examples/tree/59fd4c8/specifications). EWD840 uses `N = 7` to match the [published state count](https://github.com/aidenybai/tla-ts/blob/15a97a1d6121c510acdf4bb942bef34030910605/README.md#benchmarks). The original configuration uses `N = 3` and yields 302 distinct states. The runner changes only its temporary copy.
+
+Set `EXAMPLES` to that checkout, `TLAPS` to [TLAPS.tla](https://github.com/tlaplus/tlapm/blob/7f1d135690205487eeeead1c26f71be25bc72eaa/library/TLAPS.tla) and `RELATION` to [Relation.tla](https://github.com/tlaplus/CommunityModules/blob/1208ecff78e617762ca5d85d2bcdd75a06cc7a13/modules/Relation.tla). Build both checkers as described below. The runner requires macOS or GNU time on Linux and fails on any nonzero exit, incorrect count or unfinished queue.
+
+```shell
+node scripts/benchmark-examples.mjs "$TLA_TS" "$EXAMPLES" "$TLAPS" "$RELATION" ts
+node scripts/benchmark-examples.mjs "$TLA_TS" "$EXAMPLES" "$TLAPS" "$RELATION" swift
+```
+
+## Reproduce the three-model table
 
 Use a release build of TLA-swift at `54706c8d` with the benchmark script from this checkout. We used Apple Swift 6.4.2, Node 26.13.1 with a 6 GB heap, and [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) on OpenJDK 21.0.13 with a 4 GB heap and Parallel GC.
 
