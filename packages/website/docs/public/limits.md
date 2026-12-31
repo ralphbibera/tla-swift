@@ -102,7 +102,7 @@ This command exits with status 14.
 
 A closure that sorts, compares, merges or groups elements, or that runs over a set or dictionary, can't throw or change anything outside it. The check stops if it does. `sort(by:)` also stops when the closure is not a strict order, such as `$0 >= $1` with equal elements.
 
-Swift also stops when a closure uses a variable that its caller has passed on as `inout`. The checker refuses such a function by name, and stops with `overlapping accesses` when two `inout` arguments are one property of the same object.
+Swift also stops when two accesses to one variable or property overlap and one of them changes it, as in `items.sort { items.count > 0 && $0 < $1 }` on a class. The checker names such a function in a `NOT COVERED` line instead of checking it. This covers properties of classes and actors, global variables and captured variables, for `inout` arguments, mutating methods, `withUnsafeMutableBufferPointer` and accessors. Some correct functions are named too, because the checker doesn't compare the objects or ask whether the closure runs. A release build can leave out a check that a debug build makes, and the checker follows the debug build. When two `inout` arguments are one property of the same object, the check stops with `overlapping accesses`.
 
 ## Arguments
 
