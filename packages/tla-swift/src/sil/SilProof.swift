@@ -361,12 +361,12 @@ final class SilProofMaker {
     let variables = module.globals.filter { used.contains($0.symbol) && !$0.isConstant }
     let symbols = Set(variables.map(\.symbol))
     // Code outside uses these to set the variable, which a note says.
-    let outside = variables.filter { !isProtected($0) }.flatMap { global in
-      [".setter", ".modify"].map { shortName(global) + $0 }
-    }
-    return coverage.functionsToCover { coverage.writesGlobal(symbols, $0) }.filter { function in
-      !outside.contains(function.name) && !rules.contains { $0 === function }
-    }
+    let outside = Set(
+      variables.filter { !isProtected($0) }.flatMap { global in
+        [".setter", ".modify"].map { shortName(global) + $0 }
+      })
+    return coverage.functionsToCover(uncovered: outside) { coverage.writesGlobal(symbols, $0) }
+      .filter { function in !rules.contains { $0 === function } }
   }
 
   /// Swift runs the initial value when the variable is first used, which can be after other calls.

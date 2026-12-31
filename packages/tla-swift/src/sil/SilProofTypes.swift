@@ -141,7 +141,8 @@ extension SilProofMaker {
   /// Every init that the declaration shows must have a theorem.
   private func checkInits(_ nominal: SilNominal, _ covered: [SilFunction]) throws {
     let type = nominal.name
-    var names = Set(covered.map(\.name))
+    // The declaration doesn't say that a memberwise init is private. Its callers are covered.
+    var names = Set((covered + coverage.functions.filter { !coverage.isCallable($0) }).map(\.name))
     if nominal.kind == .object {
       // It makes the object and leaves the rest to one of the inits above.
       names.formUnion(

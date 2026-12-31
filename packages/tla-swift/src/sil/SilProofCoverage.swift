@@ -68,9 +68,13 @@ struct SilProofCoverage {
   }
 
   /// The functions that can be called and that write, themselves or through functions that can't.
-  func functionsToCover(_ isWriter: (SilFunction) -> Bool) -> [SilFunction] {
+  /// Calls of the `uncovered` functions count as writes of their callers.
+  func functionsToCover(
+    uncovered: Set<String> = [], _ isWriter: (SilFunction) -> Bool
+  ) -> [SilFunction] {
     var writers = Set(functions.filter(isWriter).map(\.symbol))
-    let inner = Set(functions.filter { !isCallable($0) }.map(\.symbol))
+    let inner = Set(
+      functions.filter { !isCallable($0) || uncovered.contains($0.name) }.map(\.symbol))
     var isChanged = true
     while isChanged {
       isChanged = false
@@ -82,7 +86,7 @@ struct SilProofCoverage {
         }
       }
     }
-    return functions.filter { writers.contains($0.symbol) && isCallable($0) }
+    return functions.filter { writers.contains($0.symbol) && !inner.contains($0.symbol) }
   }
 
   /// Whether the function does more than read one of the global variables.

@@ -109,6 +109,8 @@ final class SilProofTests: XCTestCase {
       private struct Wiper: Runner { func run() { balance = -5 } }
       func make() -> any Runner { Wiper() }
       """,
+      "private var hook = 0 { didSet { balance = -1 } }\nfunc touch() { hook += 1 }",
+      "var hook = 0 { didSet { balance = -1 } }\nfunc touch() { hook += 1 }",
       "var lowered: Int { get { balance } set { balance = newValue - 1 } }",
     ] {
       try await assertNotProved("private(set) var balance = 0\n" + writer + solvent)
@@ -287,6 +289,13 @@ final class SilProofTests: XCTestCase {
       account("private mutating func one() { balance -= 1 }\nmutating func two() { one() }"),
       account("func split() -> Account { var made = self; made.balance = -5; return made }"),
       account("func split() -> Account? { var made = self; made.balance = -5; return made }"),
+      """
+      struct Account {
+        private var amount = 0
+        var balance: Int { amount }
+        static func bad() -> Account { Account(amount: -5) }
+      }
+      """ + solventAccount,
       account("subscript(i: Int) -> Int { get { balance } set { balance = newValue } }"),
       account(
         "mutating func add(_ n: Int) throws { balance -= 1; throw Late() }",
