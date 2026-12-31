@@ -187,7 +187,7 @@ final class SilProofMaker {
         continue
       }
       guard types.count == 1,
-        let nominal = module.nominals[first], nominal.kind == .structure
+        let nominal = module.nominals[first], nominal.kind != .enumeration
       else {
         throw SilError(
           description:
@@ -225,10 +225,11 @@ final class SilProofMaker {
   }
 
   func call(
-    _ function: SilFunction, _ arguments: [String], _ state: String
+    _ function: SilFunction, _ arguments: [String], _ state: String, heap: String = "<<>>"
   ) -> String {
     let inputs =
       arguments + (translator.usesGlobals(function.symbol) ? [state] : [])
+      + (translator.usesHeap(function.symbol) ? [heap] : [])
     let op = translator.operatorName(function.symbol)
     return inputs.isEmpty ? op : "\(op)(\(inputs.joined(separator: ", ")))"
   }
@@ -456,7 +457,7 @@ final class SilProofMaker {
 
   /// Refuses what the translation leaves out or only approximates.
   @discardableResult
-  func checkBodies(of root: SilFunction) throws -> [SilFunction] {
+  func checkBodies(of root: SilFunction, allowsObject: Bool = false) throws -> [SilFunction] {
     let bodies = try completedBodies(of: root)
     try checkSilConcurrency(bodies)
     for function in bodies {
@@ -486,7 +487,7 @@ final class SilProofMaker {
           throw refuse("an error thrown while a property is lent out skips its observers")
         case "alloc_ref":
           throw refuse("making an object is not translated for proofs yet")
-        case "ref_element_addr":
+        case "ref_element_addr" where !allowsObject:
           throw refuse("classes are not translated for proofs yet")
         case "begin_apply":
           throw refuse(

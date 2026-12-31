@@ -370,4 +370,72 @@ final class SilProofTests: XCTestCase {
         "NOT COVERED by this result: an init that another file adds to Account, which can set id",
       ])
   }
+
+  // MARK: Classes
+
+  func testFinalClass() async throws {
+    try requireSolver()
+    let source = """
+      struct Refusal: Error {}
+      final class Account {
+        private(set) var balance: Int
+        init(_ amount: Int) { balance = amount < 0 ? 0 : amount }
+        convenience init() { self.init(3) }
+        private func add(_ amount: Int) { balance += amount }
+        func deposit(_ amount: Int) { if amount > 0 { add(amount) } }
+        func withdraw(_ amount: Int) throws {
+          guard amount > 0, amount <= balance else { throw Refusal() }
+          balance -= amount
+        }
+      }
+      """
+    try await assertProved(source + solventAccount)
+    for (part, broken) in [
+      ("amount < 0 ? 0 : amount", "amount"),
+      ("if amount > 0 { add", "if amount != 0 { add"),
+      ("amount <= balance else", "amount <= balance + 1 else"),
+      ("private(set) var", "var"),
+    ] {
+      let changed = source.replacingOccurrences(of: part, with: broken)
+      XCTAssertNotEqual(changed, source)
+      try await assertNotProved(changed + solventAccount)
+    }
+    try await assertNotProved(
+      """
+      final class Account { fileprivate(set) var balance = 0 }
+      func wipe(_ account: Account) { account.balance = -5 }
+      """ + solventAccount)
+  }
+
+  func testClassesThatCanNotBeFollowed() throws {
+    for (source, reason) in [
+      ("class Account { fileprivate(set) var balance = 0 }", "final class"),
+      (
+        """
+        final class Account {
+          private(set) var balance = 0
+          func move(to other: Account) { other.balance = 0; balance -= 1 }
+        }
+        """, "one object"
+      ),
+      (
+        """
+        final class Account {
+          private(set) var balance = 0
+          func copy() -> Account { let made = Account(); made.balance = -5; return made }
+        }
+        """, "making an object"
+      ),
+      ("final class Account { private(set) var balance = 0; deinit { print(balance) } }", "deinit"),
+      (
+        """
+        final class Node { var x = 0 }
+        final class Account { private let node = Node(); var balance: Int { node.x } }
+        """, "Account"
+      ),
+      ("protocol Held {}\nfinal class Account: Held { private(set) var balance = 0 }", "Held"),
+    ] {
+      assertRefused(source + solventAccount, reason)
+    }
+  }
 }

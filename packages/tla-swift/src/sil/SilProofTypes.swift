@@ -1,20 +1,25 @@
-/// The theorems about rules that take a struct.
+/// The theorems about rules that take a struct or an object of a final class.
 extension SilProofMaker {
   func proveType(_ nominal: SilNominal, _ rules: [SilFunction], number: Int) throws {
     let type = nominal.name
+    let isObject = nominal.kind == .object
     guard nominal.generics.isEmpty, !type.contains("<") else {
       throw SilError(description: "the generic type \(type) is not translated for proofs yet")
     }
+    if isObject { try checkClass(nominal) }
     let domain = try proofRecord(nominal, in: module)
     let holds = "Holds\(number)"
-    try defineRules(rules, nominal, holds: holds)
+    try defineRules(rules, nominal, holds: holds, isObject: isObject)
     let open = coverage.openFields(of: nominal)
     let functions = try findFunctions(nominal, open: open)
       .filter { function in !rules.contains { $0 === function } }
     try checkInits(nominal, functions)
     var made: [String] = []
     for function in functions {
-      let goal = try makeValueGoal(function, nominal, holds)
+      let goal =
+        isObject
+        ? try makeObjectGoal(function, nominal, holds)
+        : try makeValueGoal(function, nominal, holds)
       if let goal { made.append(goal) }
     }
     for field in open {
@@ -33,7 +38,7 @@ extension SilProofMaker {
         "Note: other code can set \(open.joined(separator: ", ")) of \(type) directly, so the rules must hold after any value"
       )
     }
-    if !nominal.constantFields.isEmpty {
+    if !isObject, !nominal.constantFields.isEmpty {
       notes.append(
         "NOT COVERED by this result: an init that another file adds to \(type), which can set \(nominal.constantFields.sorted().joined(separator: ", "))"
       )
@@ -47,18 +52,33 @@ extension SilProofMaker {
     return try proofDomain(found.type, in: module)
   }
 
+  private func checkClass(_ nominal: SilNominal) throws {
+    let protocols = [
+      "Equatable", "Hashable", "Identifiable", "Sendable", "@unchecked", "CustomStringConvertible",
+    ]
+    guard nominal.isFinalClass, !nominal.isActor, !nominal.fields.isEmpty else {
+      throw SilError(
+        description: "a proof about \(nominal.name) needs a final class with stored properties")
+    }
+    if let parent = nominal.superclass, !protocols.contains(parent) {
+      throw SilError(
+        description: "\(nominal.name) inherits from \(parent), which proofs can't look into yet")
+    }
+  }
+
   private func defineRules(
-    _ rules: [SilFunction], _ nominal: SilNominal, holds: String
+    _ rules: [SilFunction], _ nominal: SilNominal, holds: String, isObject: Bool
   ) throws {
     var conditions: [String] = []
     for rule in rules {
       let constants = try readConstants(rule)
-      if try checkBodies(of: rule).contains(where: {
+      if try checkBodies(of: rule, allowsObject: isObject).contains(where: {
         coverage.writesType(nominal, except: [], $0)
       }) {
         throw SilError(description: "the rule \(rule.name) makes or changes a \(nominal.name)")
       }
-      let result = call(rule, ["value"], constants)
+      let arguments = isObject ? ["1"] : ["value"]
+      let result = call(rule, arguments, constants, heap: "<<value>>")
       conditions.append("(\(result).k = \"ret\" /\\ \(result).r)")
     }
     definitions.append("\(holds)(value) == \(conditions.joined(separator: " /\\ "))")
@@ -89,7 +109,14 @@ extension SilProofMaker {
   /// Every init that the declaration shows must have a theorem.
   private func checkInits(_ nominal: SilNominal, _ covered: [SilFunction]) throws {
     let type = nominal.name
-    let names = Set(covered.map(\.name))
+    var names = Set(covered.map(\.name))
+    if nominal.kind == .object {
+      // It makes the object and leaves the rest to one of the inits above.
+      names.formUnion(
+        coverage.functions.map(\.name).filter { $0.hasPrefix("\(type).__allocating_init(") }.map {
+          $0.replacingOccurrences(of: ".__allocating_init(", with: ".init(")
+        })
+    }
     for declaration in module.declarations
     where declaration.owner == type && !declaration.isPrivate
       && declaration.text.split(separator: " ").contains(where: { word in
@@ -136,6 +163,43 @@ extension SilProofMaker {
     let conditions = assumed + ["done.k \\in {\"ret\", \"throw\"}"]
     let result = call(function, parameters.arguments, constants)
     return makeTheorem(parameters.domains, result, conditions, results)
+  }
+
+  /// The heap holds one object. No other reference to it can be used during the call.
+  private func makeObjectGoal(
+    _ function: SilFunction, _ nominal: SilNominal, _ holds: String
+  ) throws -> String? {
+    let type = nominal.name
+    let isInit = function.name.hasPrefix("\(type).init(")
+    let parameters = try readParameters(function, state: nominal)
+    let constants = try readConstants(function)
+    try checkBodies(of: function, allowsObject: true)
+    try checkErrors(function, type)
+    let objects = parameters.types.indices.filter { parameters.types[$0].type == type }
+    guard objects.count == 1, let index = objects.first, !parameters.types[index].isInout else {
+      throw SilError(
+        description:
+          "\(function.name) must take one object of \(type): proofs can't tell whether two are the same"
+      )
+    }
+    let returned = returnedType(function)
+    guard isInit ? returned == type : !canHold(returned, type) else {
+      throw SilError(
+        description: "\(function.name) returns a \(returned), where proofs don't look for a \(type)"
+      )
+    }
+    guard translator.usesHeap(function.symbol) else { return nil }
+    let object = parameters.arguments[index]
+    var arguments = parameters.arguments
+    arguments[index] = "1"
+    let empty = nominal.fields.map { "\($0.name) |-> \(translator.initialValue($0.type))" }
+    let heap = isInit ? "<<[\(empty.joined(separator: ", "))]>>" : "<<\(object)>>"
+    let result = call(function, arguments, constants, heap: heap)
+    let domains = parameters.domains.filter { !isInit || !$0.hasPrefix("\(object) ") }
+    let conditions =
+      isInit ? ["done.k = \"ret\""] : ["\(holds)(\(object))", "done.k \\in {\"ret\", \"throw\"}"]
+    let results = (isInit ? ["done.r = 1"] : []) + ["\(holds)(done.h[1])"]
+    return makeTheorem(domains, result, conditions, results)
   }
 
   private func makeTheorem(
