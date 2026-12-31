@@ -3,13 +3,17 @@ import XCTest
 @testable import TLA
 
 final class SilAsyncTests: XCTestCase {
-  private func check(_ source: String, calls: Int = 2) throws -> CheckResult {
+  private func compile(_ source: String, calls: Int = 2) throws -> SilModel {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try source.write(to: file, atomically: true, encoding: .utf8)
     defer {
       do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") }
     }
-    let model = try compileSil([file.path], calls: calls)
+    return try compileSil([file.path], calls: calls)
+  }
+
+  private func check(_ source: String, calls: Int = 2) throws -> CheckResult {
+    let model = try compile(source, calls: calls)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
@@ -186,5 +190,100 @@ final class SilAsyncTests: XCTestCase {
         XCTAssertTrue("\(error)".contains("\(name) is not translated yet"), "\(error)")
       }
     }
+  }
+
+  private func assertRefused(
+    _ source: String, _ reason: String, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    XCTAssertThrowsError(try compile(source), file: file, line: line) { error in
+      XCTAssertTrue("\(error)".contains(reason), "\(error)", file: file, line: line)
+    }
+  }
+
+  func testOverlappingFunctionIsNeverLeftOut() {
+    let leftOut = "can overlap other calls, so it can't be left out, but it "
+    for (action, reason) in [
+      (
+        "func move(to other: Account) async { await other.deposit(); balance -= 1 }",
+        leftOut + "takes a"
+      ),
+      ("func move(to other: Account) { Task { await other.deposit() } }", leftOut + "takes a"),
+      ("func move<T>(_ value: T) async { balance -= 1 }", leftOut + "is generic"),
+      ("func move(to other: Account) { start(other) }", "a synchronous helper that starts tasks"),
+      ("func move() { DispatchQueue.main.async { print(1) } }", "OS_dispatch_queue.main.getter"),
+    ] {
+      assertRefused(
+        """
+        import Dispatch
+        actor Account {
+          private var balance = 1
+          private func deposit() { balance += 1 }
+          private func start(_ other: Account) { Task { await other.deposit() } }
+          \(action)
+          func touch() {}
+          /// @always
+          func notNegative() -> Bool { balance >= 0 }
+        }
+        """, reason)
+    }
+    assertRefused(
+      """
+      final class Box<Element> {
+        var count = 0
+        init() {}
+        func add() { count += 1 }
+        func remove() async { count -= 1 }
+      }
+      /// @always
+      func valid(_ box: Box<Int>) -> Bool { box.count >= 0 }
+      """, "Box.remove() is async")
+  }
+
+  func testParallelCodeIsNotCovered() throws {
+    let note =
+      "NOT COVERED by this result: code between awaits is treated as one step, although it can run in parallel in "
+    let counter = """
+      final class Counter: @unchecked Sendable {
+        var stock = 1
+        var sold = 0
+        init() {}
+        private func take() { stock -= 1; sold += 1 }
+        func buy() async { if stock > 0 { take() } }
+        /// @always
+        func neverOversold() -> Bool { sold <= 1 }
+      }
+      """
+    XCTAssertTrue(try compile(counter).notes.contains(note + "Counter.buy()"))
+    let global = """
+      var stock = 1
+      func buy() async { if stock > 0 { stock -= 1 } }
+      func restock() { Task { stock = 1 } }
+      /// @always
+      func valid() -> Bool { stock >= 0 }
+      """
+    XCTAssertTrue(try compile(global).notes.contains(note + "buy(), closure #1 in restock()"))
+    let actor = counter.replacingOccurrences(
+      of: "final class Counter: @unchecked Sendable", with: "actor Counter")
+    XCTAssertFalse(try compile(actor).notes.contains { $0.hasPrefix(note) })
+  }
+
+  func testLockedCallsAreNotCovered() throws {
+    let notes = try compile(
+      """
+      import Foundation
+      final class Tally: @unchecked Sendable {
+        private var total = 0
+        private let lock = NSLock()
+        init() {}
+        func add() { lock.lock(); total += 1; lock.unlock() }
+        /// @always
+        func valid() -> Bool { total >= 0 }
+      }
+      """
+    ).notes
+    XCTAssertTrue(
+      notes.contains {
+        $0.hasPrefix("NOT COVERED by this result: what goes wrong when calls overlap")
+      })
   }
 }

@@ -34,8 +34,64 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
   }
 }
 
+/// The actor whose code a function is part of.
+enum SilIsolation: Equatable {
+  /// Any thread can run it.
+  case none
+  /// The actor that the function takes as its isolated parameter.
+  case parameter
+  case global(String)
+}
+
+extension SilModule {
+  /// Whether other calls can run before everything that a call does is done.
+  func canOverlap(_ function: SilFunction) -> Bool {
+    findReachable([function.symbol], in: self).contains {
+      $0.isAsync || $0.startsChildren || $0.usesDispatchQueue
+    }
+  }
+
+  /// The async functions that use variables from any thread, by themselves or through a call.
+  func parallelFunctions(_ functions: [SilFunction]) -> [String] {
+    let names = functions.filter { root in
+      guard root.isAsync, root.isolation == .none, !root.isLibrary else { return false }
+      var seen: Set<String> = []
+      var pending = [root]
+      while let function = pending.popLast() {
+        guard seen.insert(function.symbol).inserted else { continue }
+        let usesVariables = function.blocks.flatMap(\.instructions).contains {
+          $0.name == "begin_access" && $0.text.contains("[dynamic]")
+        }
+        if usesVariables { return true }
+        pending += references(function).compactMap { self.functions[$0] }.filter {
+          !$0.isAsync && $0.isolation == .none
+        }
+      }
+      return false
+    }.map(\.name)
+    return Set(names).sorted()
+  }
+}
+
 extension SilFunction {
   var isAsync: Bool { isAsyncType(type) }
+
+  var isolation: SilIsolation {
+    if type.contains("@sil_isolated ") { return .parameter }
+    if let actor = silBetween(isolationNote + "\n", "global_actor. type: ", "\n") {
+      return .global(actor)
+    }
+    return .none
+  }
+
+  fileprivate var usesDispatchQueue: Bool {
+    blocks.flatMap(\.instructions).contains { instruction in
+      instruction.name == "function_ref"
+        && ["5async", "10asyncAfter"].contains {
+          instruction.text.hasPrefix("@$sSo17OS_dispatch_queueC8DispatchE" + $0)
+        }
+    }
+  }
 
   func splitSuspensions(isRule: Bool) throws -> [SilBlock] {
     guard isAsync else { return blocks }

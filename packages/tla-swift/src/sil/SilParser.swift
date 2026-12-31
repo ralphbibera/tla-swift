@@ -30,6 +30,8 @@ final class SilFunction {
   let type: String
   /// Belongs to another module, so its name says nothing about what the file under test offers.
   var isForeign = false
+  /// What the compiler says about the actor that the function runs on, such as `nonisolated`.
+  var isolationNote = ""
   var lines: [Substring] = []
   lazy var blocks: [SilBlock] = parseBlocks(lines)
   lazy var startsChildren = blocks.contains { block in
@@ -60,6 +62,7 @@ extension SilFunction {
       symbol: symbol, name: name, isPrivate: isPrivate, isHidden: isHidden, isLibrary: isLibrary,
       isGlobalAccessor: isGlobalAccessor, type: type)
     copy.lines = lines
+    copy.isolationNote = isolationNote
     return copy
   }
 }
@@ -329,6 +332,7 @@ func parseSil(_ text: String) throws -> SilModule {
   var scope: [String] = []
   var extensionAccess = ""
   var comment = ""
+  var isolationNote = ""
   var reference: String?
   var function: SilFunction?
   var global: SilGlobal?
@@ -357,7 +361,9 @@ func parseSil(_ text: String) throws -> SilModule {
       continue
     }
     if raw.hasPrefix("// ") || raw.hasPrefix("  // function_ref ") {
-      if raw.hasPrefix("// "), !raw.hasPrefix("// %"), !raw.hasPrefix("// Isolation") {
+      if raw.hasPrefix("// Isolation: ") {
+        isolationNote = String(raw.dropFirst(14))
+      } else if raw.hasPrefix("// "), !raw.hasPrefix("// %") {
         comment = String(raw.dropFirst(3))
       } else if raw.hasPrefix("  // function_ref ") {
         comment = String(raw.dropFirst(18))
@@ -443,9 +449,11 @@ func parseSil(_ text: String) throws -> SilModule {
           isHidden: head.contains("sil hidden"),
           isLibrary: head.contains("_external") || head.contains("sil shared"),
           isGlobalAccessor: head.contains("[global_init]"), type: String(type.dropLast(2)))
+        function?.isolationNote = isolationNote
       } else {
         module.externalNames[symbol] = comment
       }
+      isolationNote = ""
       continue
     }
     if raw.hasPrefix("sil_"), !raw.hasPrefix("sil_stage") { isInHeader = false }

@@ -24,6 +24,7 @@ struct SilDriver {
   var calls: [Call] = []
   /// What could not be called, with the reason.
   var leftOut: [String] = []
+  private(set) var asyncFunction: String?
   private let head: String
 
   init?(state: String, module: SilModule, isPublicOnly: Bool) {
@@ -49,6 +50,7 @@ struct SilDriver {
       let target =
         "\(isStatic ? "static " : "")\(base).\(parts.name)(\(parts.labels.map { "\($0):" }.joined()))"
       let number = calls.count + 1
+      if parts.isAsync { asyncFunction = asyncFunction ?? target }
       if let reason = parts.reasonNotToCall {
         leftOut.append("\(target) \(reason)")
       } else if parts.name == "init" {
@@ -110,6 +112,7 @@ private struct SilSignature {
   private(set) var arguments = ""
   let effects: String
   let result: String
+  let isAsync: Bool
   private(set) var reasonNotToCall: String?
 
   var attempt: String { effects.isEmpty ? "" : "try " }
@@ -141,7 +144,7 @@ private struct SilSignature {
     let before = arrow.map { rest[..<$0.lowerBound] } ?? rest[...]
     effects = before.contains("throws") ? " throws" : ""
     result = arrow.map { " -> \(concrete(String(rest[$0.upperBound...])))" } ?? ""
-    if before.contains("async") { reasonNotToCall = "is async" }
+    isAsync = before.contains("async")
     if head.contains("?") || head.contains("!") { reasonNotToCall = "can fail" }
     var declared: [String] = []
     var passed: [String] = []

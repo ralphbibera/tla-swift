@@ -1158,6 +1158,19 @@ func makeSilModel(
     function.name.contains(".") || !proofOnly.contains(shortName(function))
   }
   var leftOut = driver?.leftOut ?? []
+  func leaveOut(_ function: SilFunction, _ reason: String) throws {
+    guard !module.canOverlap(function) else {
+      throw SilError(
+        description:
+          "\(function.name) can overlap other calls, so it can't be left out, but it \(reason)")
+    }
+    leftOut.append("\(function.name) \(reason)")
+  }
+  if let name = driver?.asyncFunction {
+    throw SilError(
+      description:
+        "\(name) is async, and a generic state with async functions is not translated yet")
+  }
   if let driver, let stateName {
     // The driver calls the functions of a generic state.
     let targets = Dictionary(uniqueKeysWithValues: driver.calls.map { ($0.name, $0.target) })
@@ -1198,7 +1211,7 @@ func makeSilModel(
         last.type.prefix(while: { $0 != "<" }) == stateName
       else { continue }
       if isGeneric(function) || last.type != stateType {
-        leftOut.append("\(function.name) is generic")
+        try leaveOut(function, "is generic")
       } else {
         candidateActions.append(methodAction(function, types))
       }
@@ -1215,7 +1228,7 @@ func makeSilModel(
             "\(function.name) takes an inout parameter; make it private or a rule can't call it")
       }
       if isGeneric(function) {
-        leftOut.append("\(function.name) is generic")
+        try leaveOut(function, "is generic")
       } else {
         candidateActions.append(
           SilAction(
@@ -1338,7 +1351,7 @@ func makeSilModel(
   try checkSilConcurrency(findReachable(checked.map(\.symbol), in: module))
   try candidateActions.removeAll { action in
     guard let reason = untranslated(action.function) else { return false }
-    if action.function.isAsync || action.function.startsChildren {
+    if module.canOverlap(action.function) {
       throw SilError(description: reason)
     }
     leftOut.append(
@@ -1412,7 +1425,7 @@ func makeSilModel(
         kept.append(action)
         domains.append(sets)
       } catch let error as SilError {
-        leftOut.append("\(action.function.name) \(error.description)")
+        try leaveOut(action.function, error.description)
       }
     }
     let didLeaveOut = kept.count < actions.count
@@ -2320,7 +2333,16 @@ func makeSilModel(
     notes.append("starts: \(usedStarts.map(\.name).joined(separator: ", "))")
   }
   if translator.usesLocks {
-    notes.append("lock and unlock have no effect because calls do not overlap")
+    notes.append(
+      "NOT COVERED by this result: what goes wrong when calls overlap, such as a lost update. The checker runs one call at a time, so lock and unlock have no effect"
+    )
+  }
+  let parallel = module.parallelFunctions(
+    findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) })
+  if !parallel.isEmpty {
+    notes.append(
+      "NOT COVERED by this result: code between awaits is treated as one step, although it can run in parallel in \(parallel.joined(separator: ", "))"
+    )
   }
   if translator.usesUnmanaged {
     notes.append(
