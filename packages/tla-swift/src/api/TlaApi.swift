@@ -81,6 +81,7 @@ public enum TLA {
 
   public enum CheckStatus: String, Sendable, Equatable {
     case success
+    case traceMismatch = "trace-mismatch"
     case assumptionViolation = "assumption-violation"
     case invariantViolation = "invariant-violation"
     case propertyViolation = "property-violation"
@@ -139,6 +140,7 @@ public enum TLA {
       case off
     }
 
+    public var trace: String?
     public var seed: Int64?
     public var workers: Int?
     public var livenessCheck: LivenessCheck?
@@ -156,7 +158,21 @@ public enum TLA {
     public init() {}
   }
 
+  public struct TraceMismatch: Sendable, Equatable {
+    public enum Reason: String, Sendable {
+      case initialState = "initial-state"
+      case transition, action
+    }
+    public let step: Int
+    public let reason: Reason
+    public let state: [String: String]
+    public let action: String?
+    public let message: String
+    public let trace: [TraceStep]
+  }
+
   public struct CheckResult: Sendable, Equatable {
+    public let mismatch: TraceMismatch?
     public let status: CheckStatus
     public let violation: Violation?
     public let failure: EvaluationFailure?
@@ -318,9 +334,15 @@ public enum TLA {
           _ = resetStringOrder()
           apiCheckLock.unlock()
         }
-        let result = try engineCheck(
-          engineOptions, clock: clock, isSwift: spec.isSwift)
-        converted = convertResult(result)
+        if let trace = options.trace {
+          engineOptions.allowsWideIntegers = spec.isSwift
+          converted = try convertTraceResult(
+            validateTrace(engineOptions, parseObservedTrace(trace, "trace")))
+        } else {
+          let result = try engineCheck(
+            engineOptions, clock: clock, isSwift: spec.isSwift)
+          converted = convertResult(result)
+        }
       }
       if let onProgress, options.isContinued != true, let violation = converted.violation {
         onProgress(
@@ -339,7 +361,7 @@ public enum TLA {
       let message = describeEngineError(error)
       let exitCode = getErrorExitCode(error)
       return CheckResult(
-        status: .error,
+        mismatch: nil, status: .error,
         violation: nil,
         failure: EvaluationFailure(
           code: exitCode,
@@ -355,9 +377,9 @@ public enum TLA {
         initialStates: nil
       )
     } catch {
-      let message = String(describing: error)
+      let message = (error as? TlaTraceError)?.message ?? String(describing: error)
       return CheckResult(
-        status: .error,
+        mismatch: nil, status: .error,
         violation: nil,
         failure: EvaluationFailure(
           code: ExitStatus.error,
@@ -557,9 +579,43 @@ private func convertFailure(_ failure: EvaluationFailure) -> TLA.EvaluationFailu
   )
 }
 
+private func convertTraceResult(_ result: TraceValidation) -> TLA.CheckResult {
+  let status: TLA.CheckStatus
+  let depth: Int
+  var mismatch: TLA.TraceMismatch?
+  var violation: TLA.Violation?
+  switch result.verdict {
+  case .allowed(let steps):
+    status = .success
+    depth = steps
+  case .assumption(let failed):
+    status = .assumptionViolation
+    depth = 0
+    violation = convertViolation(failed)
+  case .invariant(let failed):
+    status = .invariantViolation
+    depth = failed.trace.count - 1
+    violation = convertViolation(failed)
+  case .mismatch(let message, let index, let step, let prefix):
+    status = .traceMismatch
+    depth = index
+    var state: [String: String] = [:]
+    for entry in step.state.entries {
+      state[String(decoding: entry.key, as: UTF16.self)] = formatObserved(entry.value)
+    }
+    mismatch = TLA.TraceMismatch(
+      step: index, reason: index == 0 ? .initialState : step.action == nil ? .transition : .action,
+      state: state, action: step.action, message: message, trace: convertTrace(prefix))
+  }
+  return TLA.CheckResult(
+    mismatch: mismatch, status: status, violation: violation, failure: nil,
+    generatedStates: result.generated, distinctStates: result.distinct, queuedStates: 0,
+    depth: depth, initialStates: nil)
+}
+
 private func convertResult(_ result: CheckResult) -> TLA.CheckResult {
   TLA.CheckResult(
-    status: convertStatus(result.status),
+    mismatch: nil, status: convertStatus(result.status),
     violation: result.violation.map(convertViolation),
     failure: result.failure.map(convertFailure),
     generatedStates: result.generatedStates,

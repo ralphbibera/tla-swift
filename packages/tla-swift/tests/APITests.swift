@@ -37,6 +37,34 @@ final class APITests: XCTestCase {
     XCTAssertTrue(trace.dropFirst().allSatisfy { $0.action == "Next" })
   }
 
+  func testCheckRecordedTrace() throws {
+    let spec = try TLA.compile(
+      source: counterSource, fileName: "CounterApi.tla", config: counterConfig)
+    var options = TLA.CheckOptions()
+    options.trace = #"[{"count":0},{"count":1}]"#
+    let accepted = TLA.check(spec, options: options)
+    XCTAssertEqual(accepted.status, .success)
+    XCTAssertEqual(accepted.depth, 2)
+    options.trace = "{}\n{\"action\":\"Next\",\"state\":{\"count\":2}}"
+    let bad = TLA.check(spec, options: options)
+    XCTAssertEqual(bad.status, .traceMismatch)
+    XCTAssertEqual(bad.mismatch?.step, 1)
+    XCTAssertEqual(bad.mismatch?.reason, .action)
+    XCTAssertEqual(bad.mismatch?.action, "Next")
+    XCTAssertEqual(bad.mismatch?.state["count"], "2")
+    XCTAssertEqual(bad.mismatch?.trace.first?.state["count"]?.text, "0")
+    options.trace = #"[{"count":9}]"#
+    XCTAssertEqual(TLA.check(spec, options: options).mismatch?.reason, .initialState)
+    options.trace = #"[{},{"count":1},{"count":2},{"count":3}]"#
+    let violation = TLA.check(spec, options: options)
+    XCTAssertEqual(violation.status, .invariantViolation)
+    XCTAssertEqual(violation.violation?.trace.count, 4)
+    options.trace = "[]"
+    let empty = TLA.check(spec, options: options)
+    XCTAssertEqual(empty.status, .error)
+    XCTAssertTrue(empty.failure?.message.contains("no steps") == true)
+  }
+
   func testCompileAndCheckSwiftFile() throws {
     let source = """
       var count: Int = 0
@@ -56,6 +84,11 @@ final class APITests: XCTestCase {
     XCTAssertEqual(result.status, .invariantViolation)
     XCTAssertEqual(result.violation?.name, "small")
     XCTAssertFalse(result.violation?.trace.isEmpty ?? true)
+    var options = TLA.CheckOptions()
+    options.trace = #"[{},{"action":"increment"},{"action":"increment"}]"#
+    XCTAssertEqual(TLA.check(spec, options: options).status, .success)
+    options.trace = #"[{},{"action":"increment"},{"action":"increment"},{"action":"increment"}]"#
+    XCTAssertEqual(TLA.check(spec, options: options).violation?.name, "small")
   }
 
   func testCoverageIsReturnedWhenRequested() throws {

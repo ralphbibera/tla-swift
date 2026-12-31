@@ -6,7 +6,11 @@ func readTraceFile(_ path: String) throws -> [ObservedState] {
   guard FileManager.default.fileExists(atPath: path) else {
     throw TlaTraceError("The trace file \(path) doesn't exist")
   }
-  var text = try String(contentsOfFile: path, encoding: .utf8)
+  return try parseObservedTrace(String(contentsOfFile: path, encoding: .utf8), path)
+}
+
+func parseObservedTrace(_ source: String, _ path: String) throws -> [ObservedState] {
+  var text = source
   if text.first == "\u{feff}" { text.removeFirst() }
   func parseStep(_ text: String, _ place: String) throws -> JsonElement {
     do {

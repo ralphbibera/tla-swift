@@ -125,6 +125,7 @@ Finished in 00s at <time>
 
 | Option | Description |
 | --- | --- |
+| `trace` | JSON array or newline-delimited JSON text to validate against the compiled model (`String?`) |
 | `seed` | Seed for the randomization operators (`Int64?`) |
 | `workers` | Number of worker threads (`Int?`) |
 | `livenessCheck` | TLC's `-lncheck`: `.default`, `.final`, or `.off` |
@@ -144,6 +145,7 @@ The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift
 | `CheckResult` field | Description |
 | --- | --- |
 | `status` | A `CheckStatus`, listed below |
+| `mismatch` | The first unmatched observation and the matching prefix, or `nil` |
 | `violation` | The `Violation`, or `nil` |
 | `failure` | An `EvaluationFailure` when checking or evaluation failed, or `nil` |
 | `generatedStates` | The number of states generated |
@@ -155,6 +157,7 @@ The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift
 `CheckStatus` is one of these strings:
 
 - `success`
+- `trace-mismatch`
 - `assumption-violation`
 - `invariant-violation`
 - `property-violation`
@@ -163,6 +166,8 @@ The internal engine `CheckOptions` in `packages/tla-swift/src/CheckOptions.swift
 - `periodic-violation`
 - `deadlock`
 - `error`
+
+When `trace` is set, a successful check establishes that at least one behavior matches the observed steps. It makes no claim about unobserved behavior. For Swift models, use the generated state variables or record action names. A `TraceMismatch` includes the zero-based `step`, the `reason` (`initial-state`, `transition` or `action`), the observed `state` as display strings, optional `action`, diagnostic `message` and matching `trace` prefix. Malformed input returns `.error`. An invariant failure on a matching path returns `.invariantViolation`.
 
 A `Violation` has a `name`, a `trace`, a `loopStart`, and an optional `message`. Each `TraceStep` of the trace has these fields:
 
