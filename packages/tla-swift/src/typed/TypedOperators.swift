@@ -85,7 +85,8 @@ extension TypedCompiler {
       return try materialize { isTaken, jumps in
         var failures: [Int32] = []
         let truth = try self.compileJump(arguments[0], context, false, &failures)
-        if !self.isConstant(arguments[1], context.scope) { _ = try get(1) }
+        // TLC evaluates the message whether the test holds or not.
+        _ = try get(1)
         switch truth {
         case .constant(true): break
         case .dynamic:

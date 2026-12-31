@@ -900,12 +900,14 @@ final class TypedTierTests: XCTestCase {
       ("argument outside of a definition's domain", "x' = Half[x + 3]"),
       ("comparison of kinds", "x' = IF x = \"a\" THEN 1 ELSE 2"),
       ("no case", "x' = CASE x = 7 -> 1"),
+      ("message of an assertion that holds", "Assert(TRUE, Head(<<>>)) /\\ x' = x"),
+      ("assertion that fails", "x' = x + 1 /\\ Assert(x < 3, <<\"x\", x>>)"),
       ("lazy definition that is read", "LET bad == Head(<<>>) IN x = 0 /\\ x' = bad"),
     ]
     for (name, next) in cases {
       let source = """
         ---- MODULE Failing ----
-        EXTENDS Integers, Sequences
+        EXTENDS Integers, Sequences, TLC
         Half[i \\in 0..2] == i \\div 2
         VARIABLE x
         Init == x = 0
