@@ -3,6 +3,9 @@
 struct TypedModel {
   let source: String
   let configuration: String
+  /// The state where the typed engine has to hand over in one more run.
+  let handover: String
+  let workers: Int
 }
 
 private func stringExpression(_ random: inout SeededRandom) -> String {
@@ -79,6 +82,54 @@ private func setAssignment(_ random: inout SeededRandom) -> String {
   ])
 }
 
+/// What a model checks besides its invariant.
+private struct ModelChecks {
+  var definitions: [String] = []
+  var configuration: [String] = []
+}
+
+private func generateChecks(_ random: inout SeededRandom, _ branchCount: Int) -> ModelChecks {
+  var checks = ModelChecks()
+  var specification = #"Init /\ [][Next]_vars"#
+  let isSymmetric = random.fraction() < 0.2
+  let isLive = !isSymmetric && random.fraction() < 0.5
+  if isLive {
+    let branch = "A" + String(random.integer(in: 1...branchCount))
+    specification += random.choice([
+      "", #" /\ WF_vars(Next)"#, #" /\ WF_vars(\#(branch))"#, #" /\ SF_vars(\#(branch))"#,
+      #" /\ WF_vars(Next) /\ SF_vars(\#(branch))"#,
+    ])
+    let left = condition(&random, false)
+    let right = condition(&random, false)
+    checks.definitions.append(
+      "Live == "
+        + random.choice([
+          "<>(\(left))", "[]<>(\(left))", "<>[](\(left))", "(\(left)) ~> (\(right))",
+          "[](\(left)) \\/ <>(\(right))", "<>(n = 5)", "[]<>(\(left)) => <>(\(right))",
+        ]))
+    checks.configuration.append("PROPERTY Live")
+  }
+  if isSymmetric { checks.configuration.append("SYMMETRY Symmetry") }
+  if random.fraction() < 0.3 {
+    let step = random.choice([
+      "n' # n => b", "r.a' >= r.a \\/ r.a' = 0", "s' # s", "~b => n' < 2", "n' \\in 0..2",
+      "o' # o => n # n'",
+    ])
+    checks.definitions.append("Step == [][\(step)]_vars")
+    checks.configuration.append("PROPERTY Step")
+  }
+  if random.fraction() < 0.3 {
+    let limit = random.choice([
+      "n < 2", "Cardinality(s) < 2", "r.a + n < 4", "Cardinality(q) < 2", "b \\/ n # 0", "n > 5",
+    ])
+    checks.definitions.append("Limit == \(limit)")
+    checks.configuration.append("CONSTRAINT Limit")
+  }
+  if random.fraction() < 0.4 { checks.configuration.append("CHECK_DEADLOCK FALSE") }
+  checks.definitions.append("Spec == \(specification)")
+  return checks
+}
+
 func generateModel(_ random: inout SeededRandom) -> TypedModel {
   let isDeadlocked = random.fraction() < 0.05
   let hasFalseInvariant = random.fraction() < 0.12
@@ -121,6 +172,12 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
       "r' = (\(nextR))",
       "f' = (\(nextF))",
       "s' = (\(nextS))",
+      random.choice([
+        #"q' = q /\ o' = o"#, #"\E p \in P: q' = q \cup {p} /\ o' = p"#,
+        #"\E p \in q: q' = q \ {p} /\ UNCHANGED o"#, #"q' = {o} /\ o' = o"#,
+        #"q' = (IF Cardinality(q) = 0 THEN {o} ELSE q) /\ o' = o"#,
+        #"q' = P \ q /\ o' \in P"#,
+      ]),
     ]
     for item in body {
       lines.append(prefix + #"/\ "# + item)
@@ -137,7 +194,9 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
     + "  /\\ \(nextInitW)\n"
     + #"  /\ r = [a |-> 0, c |-> "a"]"# + "\n"
     + #"  /\ f = [i \in 0..1 |-> 0]"# + "\n"
-    + "  /\\ \(nextInitS)"
+    + "  /\\ \(nextInitS)\n"
+    + random.choice([#"  /\ q = {}"#, #"  /\ q \in SUBSET P"#, #"  /\ q = P"#]) + "\n"
+    + #"  /\ o \in P"#
   let setConstraint = #"\A x \in s: x \in 0..1"#
   let invariant: String
   if hasFalseInvariant {
@@ -155,14 +214,26 @@ func generateModel(_ random: inout SeededRandom) -> TypedModel {
   }
   let nextExpr =
     #"Next == \/ "# + (0..<branchCount).map { "A" + String($0 + 1) }.joined(separator: #" \/ "#)
+  let checks = generateChecks(&random, branchCount)
   let source =
     "---- MODULE M ----\n"
-    + "EXTENDS Integers\n"
-    + "VARIABLES n, b, w, r, f, s\n"
+    + "EXTENDS Integers, FiniteSets, TLC\n"
+    + "CONSTANT P\n"
+    + "VARIABLES n, b, w, r, f, s, q, o\n"
+    + "vars == <<n, b, w, r, f, s, q, o>>\n"
+    + "Symmetry == Permutations(P)\n"
     + initText + "\n\n"
     + branches.joined(separator: "\n\n") + "\n\n"
     + nextExpr + "\n\n"
     + invariant + "\n"
+    + checks.definitions.joined(separator: "\n") + "\n"
     + "====\n"
-  return TypedModel(source: source, configuration: "INIT Init\nNEXT Next\nINVARIANT Inv\n")
+  let configuration =
+    (["SPECIFICATION Spec", "INVARIANT Inv", "CONSTANT P = {p1, p2}"] + checks.configuration)
+    .joined(separator: "\n") + "\n"
+  let stop = random.choice([0, 1, 2, random.integer(in: 3...40)])
+  return TypedModel(
+    source: source, configuration: configuration,
+    handover: random.choice(["init", "\(stop)", "\(stop)+", "\(stop)", "\(stop)+"]),
+    workers: random.integer(in: 2...4))
 }
