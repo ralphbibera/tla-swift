@@ -117,12 +117,12 @@ tla Sources/MyCore                   # every Swift file in a folder
 tla -checkDeadlock Counter.swift     # also find a state that no call can change
 tla -frame Counter.swift             # print the TLA+ module first
 tla sil -out generated Counter.swift # save the TLA+ module
-tla same old.swift:clamp new.swift:clamp # look for an input where two functions differ
+tla same old.swift:clamp new.swift:clamp # find a difference, or prove there is none
 tla tlapm Ledger.swift               # prove @always rules for every value with Z3
 tla Lamp.tla -config Lamp.cfg        # check a TLA+ module
 ```
 
-`tla same` exits with 0 only when it tried every input. For an `Int` it can't, so it exits with 75 when it finds no difference. TLC options take one dash, such as `-help`.
+`tla same` exits with 0 only when it tried every input or Z3 proved it, with 12 and an example when the functions differ, and with 75 when it can't tell. Two functions are the same if they return equal values, throw equal errors, or both crash. Report the `Assumed:` line. TLC options take one dash, such as `-help`.
 
 ## Draw a state chart
 

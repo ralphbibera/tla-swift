@@ -39,7 +39,7 @@ private final class AsyncResult<Value>: @unchecked Sendable {
 }
 
 /// `await` on the thread that runs the command.
-private func waitForAsync<Value>(_ run: @escaping @Sendable () async throws -> Value) throws
+func waitForAsync<Value>(_ run: @escaping @Sendable () async throws -> Value) throws
   -> Value
 {
   let done = DispatchSemaphore(value: 0)

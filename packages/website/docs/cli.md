@@ -142,7 +142,7 @@ This example breaks its rule, so the command exits with status 12.
 
 ## Compare two functions
 
-`tla same` runs two functions on the same inputs and looks for a difference. Name each one as `<file>:<function>`. Save this as `Clamp.swift`.
+`tla same` looks for an input where two functions differ. If it finds none, it proves with Z3 that they do the same for every input. Name each one as `<file>:<function>`. Save this as `Clamp.swift`.
 
 ```swift
 func clamp(_ x: Int) -> Int { x < 0 ? 0 : x }
@@ -157,12 +157,25 @@ tla same Clamp.swift:clamp Clamp.swift:clampToOne
 ```
 
 ```text
-different: clamp and clampToOne differ for (-3)
+different: clamp and clampToOne differ for (0)
   clamp returns 0
   clampToOne returns 1
 ```
 
-The command exits with status 12. For `Bool` parameters, enums without payloads and structs of those, it tries every input.
+The command exits with status 12. It tries −3 through 3, the numbers next to those in the code and, for up to three parameters, numbers near the limits of `Int`.
+
+```shell
+tla same Clamp.swift:clamp Clamp.swift:clampWithMax
+```
+
+```text
+same: clamp and clampWithMax do the same for every input
+  Assumed: Int has 64 bits.
+```
+
+This run exits with status 0. Two functions are the same if, for every input, they return equal values, throw equal errors, or both crash. An `Assumed:` line says what the answer takes for granted.
+
+For `Bool` parameters, enums without payloads and structs of those, it tries every input and needs no prover.
 
 ```shell
 tla same Clamp.swift:either Clamp.swift:neitherNot
@@ -172,17 +185,7 @@ tla same Clamp.swift:either Clamp.swift:neitherNot
 same: either and neitherNot do the same for every input
 ```
 
-This run exits with status 0. For an `Int` it tries −3 through 3 and the numbers next to those in the code. That isn't every input, so without a difference it doesn't claim that the functions are the same.
-
-```shell
-tla same Clamp.swift:clamp Clamp.swift:clampWithMax
-```
-
-```text
-TlaComparisonError: cannot tell: no difference found for clamp and clampWithMax on Int from -3 to 3 and literal samples, but that is not every input
-```
-
-This run exits with status 75. Functions that throw, are generic, take `inout` parameters, or use global variables, classes or collections are refused with the same status. A bad file or function name gives status 255.
+This run exits with status 0. When the command can't tell, it exits with status 75. That happens when Z3 is not installed or finds no proof, and when it doesn't see everything that a function does. It refuses functions with loops, recursion, generic or `inout` parameters, global variables, classes, collections or floating-point numbers, functions that print, that call `exit`, or that use `assert`. A bad file or function name gives status 255.
 
 ## Exit status
 

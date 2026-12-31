@@ -6,7 +6,7 @@ struct SilProof {
   let notes: [String]
 }
 
-private let proofArithmetic = [
+let proofArithmetic = [
   #"SilTrap(message) == [k |-> "trap"]"#,
   "SilHalf(n) == IF n = 64 THEN 4294967296 * 2147483648 ELSE 2 ^ (n - 1)",
   #"SilChecked(z, n) == LET half == SilHalf(n) overflow == z < -half \/ z >= half IN <<IF overflow THEN ((z + half) % (2 * half)) - half ELSE z, overflow>>"#,
@@ -48,7 +48,7 @@ func proofRecord(_ nominal: SilNominal, in module: SilModule, depth: Int = 0) th
 }
 
 /// Operators in an order where each comes after those that it uses.
-private struct ProofOperators {
+struct ProofOperators {
   private var bodies: [String: String] = [:]
   private var words: [String: Set<String>] = [:]
   private var order: [String] = []
@@ -124,6 +124,26 @@ func makeSilProof(_ paths: [String], name: String) throws -> SilProof {
   }
 }
 
+/// Refuses names that stand for more than one type, and code that runs when a value goes away.
+private func requireClearTypes(_ module: SilModule, _ functions: [SilFunction]) throws {
+  if let type = module.repeatedTypes.min() {
+    throw SilError(description: "two types are named \(type), which proofs can't tell apart yet")
+  }
+  let scalars = ["Int", "Bool", "Optional", "String"]
+  for (type, _) in module.nominals.declared
+  where scalars.contains(type.components(separatedBy: ".").last ?? "") {
+    throw SilError(description: "\(type) has the name of a library type")
+  }
+  let known: Set<String> = ["debug_value", "unchecked_ref_cast", "return"]
+  for function in functions
+  where function.name.hasSuffix(".deinit") && !function.isLibrary {
+    guard function.blocks.flatMap(\.instructions).allSatisfy({ known.contains($0.name) }) else {
+      throw SilError(
+        description: "\(function.name) runs code, and proofs don't follow when it runs")
+    }
+  }
+}
+
 /// Writes the theorems that together say that the rules hold after every completed call.
 final class SilProofMaker {
   let module: SilModule
@@ -148,22 +168,7 @@ final class SilProofMaker {
     let tagged = tags.rules
     translator = SilTranslator(module)
     coverage = SilProofCoverage(module)
-    if let type = module.repeatedTypes.min() {
-      throw SilError(description: "two types are named \(type), which proofs can't tell apart yet")
-    }
-    let scalars = ["Int", "Bool", "Optional", "String"]
-    for (type, _) in module.nominals.declared
-    where scalars.contains(type.components(separatedBy: ".").last ?? "") {
-      throw SilError(description: "\(type) has the name of a library type")
-    }
-    let known: Set<String> = ["debug_value", "unchecked_ref_cast", "return"]
-    for function in coverage.functions
-    where function.name.hasSuffix(".deinit") && !function.isLibrary {
-      guard function.blocks.flatMap(\.instructions).allSatisfy({ known.contains($0.name) }) else {
-        throw SilError(
-          description: "\(function.name) runs code, and proofs don't follow when it runs")
-      }
-    }
+    try requireClearTypes(module, coverage.functions)
     let candidates = callableFunctions(module).filter {
       !$0.name.contains(".") && $0.type.contains("@convention(thin)")
     }
@@ -220,6 +225,15 @@ final class SilProofMaker {
     }
   }
 
+  /// For the checks and the translation of one function, without rules.
+  init(_ module: SilModule, prefix: String) throws {
+    self.module = module
+    translator = SilTranslator(module, prefix: prefix)
+    coverage = SilProofCoverage(module)
+    (rules, loopInvariants, assumptions) = ([], [], [])
+    try requireClearTypes(module, coverage.functions)
+  }
+
   func makeProof(_ name: String) throws -> SilProof {
     var global: [SilFunction] = []
     var typed: [(nominal: SilNominal, rules: [SilFunction])] = []
@@ -257,13 +271,8 @@ final class SilProofMaker {
     try translator.translateReachable()
     let turns = try defineLoops()
     try translator.translateReachable()
-    // The unfolder refuses a name without a definition, if a path ever comes to it.
-    let translated = translator.definitions.map {
-      $0.replacingOccurrences(
-        of: "Assert(FALSE, \"tla-swift can't resume this accessor\")", with: "NoSuchYield")
-    }
     let operators = try ProofOperators(
-      proofArithmetic + translated + definitions, loops: Set(loops.keys))
+      proofArithmetic + translatedOperators + definitions, loops: Set(loops.keys))
     if !loops.isEmpty { notes.append("assumed: each loop that has a @loopInvariant ends") }
     let formulas =
       examples.enumerated().map { "Example\($0) == \($1.formula)" }
@@ -294,6 +303,14 @@ final class SilProofMaker {
 
       """
     return SilProof(source: source, notes: notes)
+  }
+
+  /// The unfolder refuses a name without a definition, if a path ever comes to it.
+  var translatedOperators: [String] {
+    translator.definitions.map {
+      $0.replacingOccurrences(
+        of: "Assert(FALSE, \"tla-swift can't resume this accessor\")", with: "NoSuchYield")
+    }
   }
 
   func call(

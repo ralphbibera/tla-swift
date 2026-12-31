@@ -69,7 +69,8 @@ final class SilProofUnfolder {
     operators = Dictionary(definitions.map { ($0.name, $0) }) { first, _ in first }
   }
 
-  func unfold(_ goal: Expression) throws -> String {
+  /// `isInRange` keeps each integer that the theorem is about within the limits of `Int`.
+  func unfold(_ goal: Expression, isInRange: Bool = false) throws -> String {
     usedNames = []
     splits = 0
     required = []
@@ -83,8 +84,14 @@ final class SilProofUnfolder {
         values[name] = try makeValue(name, of: bound.set, &bounds)
       }
     }
+    var start = UnfoldedPath()
+    for bound in bounds where isInRange && bound.hasSuffix(" \\in Int") {
+      let name = bound.dropLast(" \\in Int".count)
+      start.steps.append(.assume("(\(name) >= -(4294967296 * 2147483648))"))
+      start.steps.append(.assume("(\(name) < 4294967296 * 2147483648)"))
+    }
     var formulas: [String] = []
-    for (value, path) in try evaluate(body, values, UnfoldedPath()) {
+    for (value, path) in try evaluate(body, values, start) {
       switch value {
       case .bool(true): continue
       case .bool, .truth: formulas.append(path.formula(ending: try text(value)))

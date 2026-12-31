@@ -546,7 +546,7 @@ private func engineMakeProveOptions(
   return engineOptions
 }
 
-private func describeEngineError(_ error: any Error) -> String {
+func describeEngineError(_ error: any Error) -> String {
   guard let tlaError = error as? TlaError else { return String(describing: error) }
   do {
     return try tlaError.message

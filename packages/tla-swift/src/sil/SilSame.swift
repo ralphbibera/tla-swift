@@ -9,6 +9,7 @@ private struct ComparedFunction {
   let function: SilFunction
   let translator: SilTranslator
   let parameters: [String]
+  let prefix: String
 
   init(_ reference: String, prefix: String) throws {
     guard let split = reference.lastIndex(of: ":"), split != reference.startIndex,
@@ -24,10 +25,11 @@ private struct ComparedFunction {
     guard let match = matches.first else {
       throw BadReference(message: "no top-level function \(target) in \(path)")
     }
-    guard matches.count == 1, !isGeneric(match), !match.type.contains("@error"),
+    guard matches.count == 1, !isGeneric(match), !match.isAsync,
       !match.type.contains("@out"), !match.type.contains("@inout")
     else { throw SilError(description: "\(reference) has an unsupported signature") }
     name = target
+    self.prefix = prefix
     function = match
     parameters = SilTranslator.parameterTypes(match.type).map { removeAttributes($0).type }
     translator = SilTranslator(module, prefix: prefix)
@@ -84,8 +86,12 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     returnedType(left.function) == returnedType(right.function)
   else { throw SilError(description: "\(pair) have different types") }
   var numbers = Set(-3...3)
+  // A difference in how two functions overflow shows only near the limits.
+  let limits = [Int.min, Int.min + 1, Int.max / 2 + 1, Int.max - 1, Int.max]
   try left.collectNumbers(&numbers)
   try right.collectNumbers(&numbers)
+  let hasFewInputs = left.parameters.count <= 3
+  if hasFewInputs { numbers.formUnion(limits) }
   var isComplete = true
   func domain(_ type: String, depth: Int = 0) throws -> String {
     if type == "Bool" { return "BOOLEAN" }
@@ -106,6 +112,16 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     return "[" + fields.joined(separator: ", ") + "]"
   }
   let result = returnedType(left.function)
+  let thrown = Set(
+    try [left, right].flatMap { side in
+      findReachable([side.function.symbol], in: side.translator.module).flatMap(\.blocks)
+        .flatMap(\.instructions).filter { $0.name == "alloc_existential_box" }.compactMap {
+          silSplit($0.text).last.map { String($0.dropFirst()) }
+        }
+    })
+  for type in thrown.sorted() where !isSameType(type, left, right) {
+    throw SilError(description: "both throw \(type), which isn't the same type in both")
+  }
   if result != "()" { _ = try domain(result) }
   isComplete = true
   let inputs = left.parameters.indices.map { "arg\($0)" }
@@ -118,7 +134,9 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     \(try left.translate(inputs, as: "First"))
     \(try right.translate(inputs, as: "Second"))
     \(domains.enumerated().map { "Inputs\($0.offset) == \($0.element)" }.joined(separator: "\n"))
-    Equal == IF First.k # Second.k THEN FALSE ELSE First.r = Second.r
+    Equal == IF First.k # Second.k THEN FALSE ELSE IF First.k = "throw" /\\ "t" \\in DOMAIN First.r /\\ First.r.t # Second.r.t THEN FALSE ELSE First.r = Second.r
+    FirstThrow == First.k = "throw"
+    SecondThrow == Second.k = "throw"
     FirstCrash == First.k = "skip"
     SecondCrash == Second.k = "skip"
     FirstValue == First.r
@@ -128,11 +146,16 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
   let previous = allowsWideIntegers
   allowsWideIntegers = true
   defer { allowsWideIntegers = previous }
+  let library: (String) -> String? = { $0 == silLibraryModuleName ? silLibraryModule : nil }
+  let order = try createTlcOrder(.text(source), library)
+  let config = try parseConfig("", .master)
+  // Strings inside records are compared by identity, so equal ones must be shared first.
+  try order.collectStringOrder(config, [], [], resetStringOrder())
   let spec = try createEnvironment(
-    try parseConfig("", .master),
+    config,
     EnvironmentOptions(
-      source: .text(source), loadModule: { $0 == silLibraryModuleName ? silLibraryModule : nil },
-      print: { _ in }, files: FileSystem()))
+      source: .text(source), loadModule: library, order: order, print: { _ in },
+      files: FileSystem()))
   let env = spec.environment
   func read(_ name: String, _ state: State) throws -> Value {
     guard let key = env.rootKeys.get(name), let definition = env.definitions.get(key) else {
@@ -141,7 +164,16 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     return try evaluate(
       definition.body, Context(environment: env, scope: nil, state: state, next: nil))
   }
-  let samples = try inputs.indices.map { try enumerateSet(read("Inputs\($0)", emptyState)).items }
+  func distance(_ value: Value) -> UInt {
+    if case .number(let number) = value { return UInt(number.magnitude) }
+    return 0
+  }
+  // Small numbers first, because they make the clearest example.
+  let samples = try inputs.indices.map {
+    try enumerateSet(read("Inputs\($0)", emptyState)).items.enumerated().sorted {
+      (distance($0.element), $0.offset) < (distance($1.element), $1.offset)
+    }.map(\.element)
+  }
   guard samples.allSatisfy({ !$0.isEmpty }) else {
     throw SilError(description: "empty input domain")
   }
@@ -149,8 +181,15 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
   while true {
     let values = inputs.indices.map { samples[$0][indices[$0]] }
     let state = ValueArray(values)
-    guard case .boolean(let equal) = try read("Equal", state) else {
-      throw SilError(description: "comparison did not return a Boolean")
+    let equal: Bool
+    do {
+      guard case .boolean(let answer) = try read("Equal", state) else {
+        throw SilError(description: "comparison did not return a Boolean")
+      }
+      equal = answer
+    } catch is TlaEvaluationError where !isComplete {
+      // The evaluator can't compute some values near the limits. The proof still covers them.
+      equal = true
     }
     if !equal {
       func display(_ value: Value) throws -> String {
@@ -159,7 +198,11 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
       }
       func outcome(_ label: String) throws -> String {
         if case .boolean(true) = try read(label + "Crash", state) { return "traps" }
-        return "returns " + (try display(read(label + "Value", state)))
+        let value = try read(label + "Value", state)
+        if case .boolean(true) = try read(label + "Throw", state) {
+          return "throws \(try formatError(value) ?? display(value))"
+        }
+        return "returns \(try display(value))"
       }
       let given = try values.map { try display($0) }.joined(separator: ", ")
       return (
@@ -177,13 +220,140 @@ private func compareSil(_ references: [String]) throws -> (Int, String) {
     indices[i] += 1
     for j in indices.indices where j > i { indices[j] = 0 }
   }
-  guard isComplete else {
+  let assumptions = try requireComparable(left, right)
+  let answer = "same: \(pair) do the same for every input\(assumptions)"
+  if isComplete { return (0, answer) }
+  let tried =
+    "no difference found for \(pair) on Int from -3 to 3, \(hasFewInputs ? "near its limits " : "")and literal samples"
+  let proof = try proveSame(left, right)
+  if case .missing? = findSolvers(ProcessInfo.processInfo.environment)["z3"] {
     throw SilError(
-      description:
-        "no difference found for \(pair) on Int from -3 to 3 and literal samples, but that is not every input"
-    )
+      description: "\(tried), and the proof for every input needs Z3, which is not installed")
   }
-  return (0, "same: \(pair) do the same for every input")
+  let isProved = try waitForAsync {
+    var options = ProveOptions(source: proof)
+    options.cache = .disabled
+    let result = try await prove(options)
+    return !result.obligations.isEmpty
+      && result.obligations.allSatisfy { $0.status == .proved || $0.status == .trivial }
+  }
+  guard isProved else {
+    throw SilError(description: "\(tried), and Z3 found no proof for every input")
+  }
+  return (0, answer)
+}
+
+/// Whether both programs declare the type in the same way, with everything inside it.
+private func isSameType(
+  _ type: String, _ left: ComparedFunction, _ right: ComparedFunction, within: Set<String> = []
+) -> Bool {
+  if SilTranslator.isScalar(type) || type == "String" || within.contains(type) { return true }
+  guard let a = left.translator.module.nominals[type],
+    let b = right.translator.module.nominals[type], a.kind == b.kind, a.kind != .object,
+    a.fields.elementsEqual(b.fields, by: ==), a.cases.elementsEqual(b.cases, by: ==)
+  else { return false }
+  let parts = a.fields.map(\.type) + a.cases.compactMap(\.payload).flatMap(silSplit)
+  return parts.allSatisfy { part in
+    let plain = part.components(separatedBy: ": ").last ?? part
+    return isSameType(plain, left, right, within: within.union([type]))
+  }
+}
+
+/// An error as Swift writes it, such as `Refusal.funds`.
+private func formatError(_ value: Value) throws -> String? {
+  let text = try formatValue(value)
+  let pattern = #/^\[\s*t \|-> "([\w.]+)",\s*v \|-> \[\s*t \|-> "(\w+)"\s*\]\s*\]$/#
+  if let match = try pattern.wholeMatch(in: text) { return "\(match.1).\(match.2)" }
+  let empty = #/^\[\s*t \|-> "([\w.]+)",\s*v \|-> 0\s*\]$/#
+  return try empty.wholeMatch(in: text).map { String($0.1) }
+}
+
+/// Refuses code whose effects the comparison doesn't see, and says what it takes for granted.
+private func requireComparable(_ left: ComparedFunction, _ right: ComparedFunction) throws
+  -> String
+{
+  var hasNumbers = false
+  var hasCrash = false
+  for side in [left, right] {
+    let maker = try SilProofMaker(side.translator.module, prefix: side.prefix)
+    try maker.checkBodies(of: side.function)
+    for function in findReachable([side.function.symbol], in: side.translator.module)
+    where !function.isLibrary {
+      let instructions = function.blocks.flatMap(\.instructions)
+      if instructions.contains(where: { $0.text.hasPrefix("@$ss5print_") }) {
+        throw SilError(description: "\(function.name) prints, which the comparison doesn't see")
+      }
+      // A call that never returns can crash, end the program or wait forever.
+      let completed = maker.completedInstructions(function).count
+      for instruction in instructions where completed < instructions.count {
+        guard instruction.name == "function_ref" else { continue }
+        let symbol = String(instruction.text.prefix { $0 != " " })
+        guard side.translator.module.functions[symbol] == nil,
+          instruction.text.contains(" -> Never"), !symbol.hasPrefix("@$ss17_assertionFailure")
+        else { continue }
+        throw SilError(
+          description:
+            "\(function.name) calls \(side.translator.module.externalNames[symbol] ?? symbol), which never returns"
+        )
+      }
+      if instructions.contains(where: { $0.text.contains("Builtin.Int64") }) { hasNumbers = true }
+      if instructions.contains(where: { ["cond_fail", "unreachable"].contains($0.name) }) {
+        hasCrash = true
+      }
+    }
+  }
+  let assumed = [
+    hasNumbers ? "Int has 64 bits" : nil, hasCrash ? "two crashes are the same" : nil,
+  ].compactMap { $0 }
+  return assumed.isEmpty ? "" : "\n  Assumed: \(assumed.joined(separator: ", and "))."
+}
+
+/// A theorem that says that both functions return the same, throw the same or both crash.
+private func proveSame(_ left: ComparedFunction, _ right: ComparedFunction) throws -> String {
+  var operators: [String] = []
+  var calls: [String] = []
+  var domains: [String] = []
+  for side in [left, right] {
+    let maker = try SilProofMaker(side.translator.module, prefix: side.prefix)
+    let parameters = try maker.readParameters(side.function)
+    domains = parameters.domains
+    calls.append(maker.call(side.function, parameters.arguments, ""))
+    try maker.translator.translateReachable()
+    operators += maker.translatedOperators
+  }
+  let ends = #"{"ret", "throw"}"#
+  let same =
+    #"(left.k = "ret" /\ right.k = "ret" /\ left.r = right.r) \/ (left.k = "throw" /\ right.k = "throw" /\ left.r = right.r)"#
+    + " \\/ (left.k \\notin \(ends) /\\ right.k \\notin \(ends))"
+  let bounds = domains.isEmpty ? "" : "\\A \(domains.joined(separator: ", ")) : "
+  return try withLargeStack {
+    let text = try ProofOperators(proofArithmetic + operators, loops: []).text
+    let parsed = try parseModule(
+      """
+      ---- MODULE Comparison ----
+      EXTENDS Integers
+
+      \(text)
+
+      Goal == \(bounds)LET left == \(calls[0]) right == \(calls[1]) IN \(same)
+      ====
+
+      """)
+    guard let goal = parsed.definitions.last else {
+      throw SilError(description: "missing proof goal")
+    }
+    let unfolder = SilProofUnfolder(parsed.definitions, loops: [:], objects: [:])
+    return """
+      ---- MODULE Comparison ----
+      EXTENDS Integers, TLAPS
+
+      THEOREM
+        \(try unfolder.unfold(goal.body, isInRange: true))
+        BY Z3
+      ====
+
+      """
+  }
 }
 
 func runSame(_ args: [String]) -> Int {
@@ -195,7 +365,8 @@ func runSame(_ args: [String]) -> Int {
     writeStderr("\(error.message)\n")
     return 255
   } catch {
-    writeStderr("TlaComparisonError: cannot tell: \(error)\n")
+    let reason = (error as? TlaError).map(describeEngineError) ?? "\(error)"
+    writeStderr("TlaComparisonError: cannot tell: \(reason)\n")
     return 75
   }
 }
