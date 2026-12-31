@@ -5,7 +5,7 @@ import XCTest
 
 final class SilTagTests: XCTestCase {
   private func check(
-    _ text: String, calls: Int = 1, isDeadlockChecked: Bool = false
+    _ text: String, calls: Int = 1, isDeadlockChecked: Bool = false, isContinued: Bool = false
   ) throws -> CheckResult {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try text.write(to: file, atomically: true, encoding: .utf8)
@@ -13,6 +13,7 @@ final class SilTagTests: XCTestCase {
     let model = try compileSil([file.path], calls: calls, isDeadlockChecked: isDeadlockChecked)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
+    options.isContinued = isContinued
     options.loadModule = { $0 == silLibraryModuleName ? silLibraryModule : nil }
     return try checkSilSearch(options, check: parallelCheck, bounded: { _ in })
   }
@@ -106,6 +107,18 @@ final class SilTagTests: XCTestCase {
     XCTAssertEqual(try check(source, isDeadlockChecked: true).status, .deadlock)
     let looping = source.replacingOccurrences(of: "n += 1 }", with: "n += 1 } else { n = 0 }")
     XCTAssertEqual(try check(looping, isDeadlockChecked: true).status, .success)
+  }
+
+  func testContinuedSearchKeepsAViolationWhenItStartsAgain() throws {
+    let source = """
+      var n = 0
+      func up() { n += 1 }
+      /// @always
+      func ok() -> Bool { n != 8 }
+      """
+    let result = try check(source, calls: 2, isContinued: true)
+    XCTAssertEqual(result.status, .invariantViolation)
+    XCTAssertEqual(result.violation?.name, "ok")
   }
 
   func testBounds() throws {

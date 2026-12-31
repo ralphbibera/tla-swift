@@ -205,7 +205,13 @@ func checkSilSearch(
   _ options: CheckOptions, check: (CheckOptions) throws -> CheckResult,
   bounded: (String) throws -> Void
 ) throws -> CheckResult {
-  let result = try checkReachesStates(options, check)
+  var reported: ViolationProgress?
+  var unbounded = options
+  unbounded.onProgress = { progress in
+    if case .violation(let violation) = progress { reported = reported ?? violation }
+    try options.onProgress?(progress)
+  }
+  let result = try checkReachesStates(unbounded, check)
   guard result.failure?.message.contains(silSearchLimit) == true,
     case .text(let config) = options.config, config.contains("CONSTRAINT SilWithinStates")
   else { return result }
@@ -214,7 +220,13 @@ func checkSilSearch(
     of: "CONSTRAINT SilWithinStates", with: "CONSTRAINT SilWithinCalls")
   limited.config = .text(replacement)
   try bounded(replacement)
-  return try checkReachesStates(limited, check)
+  var retried = try checkReachesStates(limited, check)
+  // A continued search reports a violation and goes on, so the shorter one must not hide it.
+  if let reported, retried.status == .success {
+    retried.status = reported.status
+    retried.violation = reported.violation
+  }
+  return retried
 }
 
 private func checkReachesStates(
