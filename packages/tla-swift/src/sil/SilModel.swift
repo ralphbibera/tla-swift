@@ -2,13 +2,11 @@ import Foundation
 
 /// The operators that every translated program uses, apart from it so that they don't move its lines.
 let silLibraryModuleName = "SwiftLibrary"
-let silLibraryModule =
-  "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n\n"
-  + silNone + "\n"
-  + silRuntimeModule + "\n" + silPointerModule + "\n" + silSliceModule + "\n" + silFloatModule
-  + "\n" + silSortingModule
-  + "\n" + silFoundationModule + "\n" + silValueModule
-  + "\n\n====\n"
+let silLibraryModule = [
+  "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
+  silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
+  silSortingModule, silUnorderedModule, silFoundationModule, silValueModule, "\n====\n",
+].joined(separator: "\n")
 
 struct SilModel {
   let module: String
@@ -143,7 +141,7 @@ private func canonicalType(_ type: String) -> String {
   return text
 }
 
-private func tupleTypes(_ list: String) -> [String] {
+func tupleTypes(_ list: String) -> [String] {
   silSplit(list).map { part in
     canonicalType(labelLength(part).map { String(part.dropFirst($0)) } ?? part)
   }

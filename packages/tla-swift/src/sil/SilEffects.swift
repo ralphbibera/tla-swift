@@ -2,13 +2,20 @@
 /// `$0` is the first argument that is not a result address, before the call.
 struct SilEffect {
   var trap: String?
-  var refuse: String?
   var message = ""
+  /// When the model does not cover the arguments, the check stops with `refusal`.
+  var refuse: String?
+  var refusal = ""
+  /// The arguments that must be left out, because the model covers only their default.
+  var defaults: [Int] = []
   var result = "0"
   var writes: [Int: String] = [:]
   /// The heap after the call, for functions that work with pointers.
   var heap: String?
 }
+
+/// Stands for the value of a default argument that no model reads.
+let silDefaultArgument = "SilDefault"
 
 private func isArrayType(_ type: String) -> Bool {
   type.hasPrefix("Array<") || type.hasPrefix("ContiguousArray<")
@@ -19,14 +26,11 @@ private func isDictionaryType(_ type: String) -> Bool {
   type.hasPrefix("Dictionary<") || (type.hasPrefix("[") && type.contains(":"))
 }
 
-private func arrayElementType(_ type: String) -> String? {
-  for kind in ["Array<", "ContiguousArray<"] where type.hasPrefix(kind) && type.hasSuffix(">") {
-    return String(type.dropFirst(kind.count).dropLast())
-  }
-  if type.hasPrefix("["), type.hasSuffix("]"), !type.contains(":") {
-    return String(type.dropFirst().dropLast())
-  }
-  return nil
+/// The operator that orders values of a type whose equal values are the same value.
+private func totalOrder(_ type: String) -> String? {
+  if isUnsignedIntegerType(type) { return "SilUlt" }
+  if isSignedIntegerType(type) || type == "Date" { return "SilLt" }
+  return ["String", "Substring", "Character"].contains(type) ? "SilStringLess" : nil
 }
 
 private func isSignedIntegerType(_ type: String) -> Bool {
@@ -63,13 +67,6 @@ private func clampedInteger(_ type: String, isSourceUnsigned: Bool) -> String? {
   return "SilNarrow(SilClamp(\(source), 0, SilPower(\(bits)) - 1), \(bits))"
 }
 
-private func interpolatedInteger(_ type: String) -> String? {
-  guard let bits = integerBitWidth(type) else { return nil }
-  if isUnsignedIntegerType(type) { return "SilUIntToString($0, \(bits))" }
-  if isSignedIntegerType(type) { return "SilIntToString($0)" }
-  return nil
-}
-
 func silElements(_ type: String) -> String? {
   if isArrayType(type) { return "$0" }
   if type.hasPrefix("ArraySlice<") { return "$0.s" }
@@ -77,7 +74,32 @@ func silElements(_ type: String) -> String? {
   if type.hasPrefix("EmptyCollection<") { return "<<>>" }
   if type == "Range<Int>" { return "SilCount($0.lowerBound, $0.upperBound - 1)" }
   if type == "ClosedRange<Int>" { return "SilCount($0.lowerBound, $0.upperBound)" }
+  if isSilText(type) { return "SilCharacters($0)" }
+  if type == "String.UTF8View" { return "SilUtf8($0)" }
+  // These are sequences too, but not arrays.
+  if ["StrideTo<Int>", "StrideThrough<Int>"].contains(type) { return "($0)" }
+  let arguments = silArguments(type)
+  if type.hasPrefix("ReversedCollection<"), isArrayType(arguments[0]) || isSilText(arguments[0]) {
+    return "($0)"
+  }
+  if type.hasPrefix("EnumeratedSequence<"), silElements(arguments[0]) != nil { return "($0)" }
+  if type.hasPrefix("FlattenSequence<"), silFlattened(arguments[0]) != nil { return "($0)" }
+  if type.hasPrefix("Zip2Sequence<"), arguments.count == 2,
+    let first = silElements(arguments[0]), let second = silElements(arguments[1])
+  {
+    let left = first.replacingOccurrences(of: "$0", with: "($0._sequence1)")
+    return "SilZip(\(left), \(second.replacingOccurrences(of: "$0", with: "($0._sequence2)")))"
+  }
   return nil
+}
+
+/// The elements of the sequences inside a sequence, one after the other.
+private func silFlattened(_ type: String) -> String? {
+  guard let outer = silElements(type), let part = silElementType(type).flatMap(silElements) else {
+    return nil
+  }
+  return "SilFlatten([silI \\in 1..Len(\(outer)) |-> "
+    + part.replacingOccurrences(of: "$0", with: "\(outer)[silI]") + "])"
 }
 
 private func isArrayBackedCollection(_ type: String) -> Bool {
@@ -109,7 +131,9 @@ private let sequenceNextEffect = SilEffect(
 /// `type` and `source` are the first two generic arguments of the call.
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   if let effect = silPointerEffect(symbol) { return effect }
+  if let effect = silStringEffect(symbol, type: type, source: source) { return effect }
   if let effect = silSliceEffect(symbol, type: type, source: source) { return effect }
+  if let effect = silUnorderedEffect(symbol, type: type, source: source) { return effect }
   switch symbol {
   case "@$s28InternalCollectionsUtilities12_immortalizeyxxnRlzClF":
     return SilEffect(result: "$0")
@@ -144,6 +168,18 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$sSlsE9dropFirsty11SubSequenceQzSiFfA_", "@$sSKsE8dropLasty11SubSequenceQzSiFfA_",
     "@$sSlsE8dropLasty11SubSequenceQzSiFfA_":
     return SilEffect(result: "1")
+  case "@$sSTsE6suffixySay7ElementQzGSiF" where isArrayType(type):
+    return SilEffect(
+      trap: "$0 < 0", message: "Can't take a suffix of negative length from a sequence",
+      result: "SubSeq($1, (IF $0 < Len($1) THEN Len($1) - $0 ELSE 0) + 1, Len($1))")
+  case "@$sSTsE8dropLastySay7ElementQzGSiF" where isArrayType(type):
+    return SilEffect(
+      trap: "$0 < 0", message: "Can't drop a negative number of elements from a sequence",
+      result: "SubSeq($1, 1, IF $0 < Len($1) THEN Len($1) - $0 ELSE 0)")
+  case "@$sSTsE8dropLastySay7ElementQzGSiFfA_": return SilEffect(result: "1")
+  case "@$sSd14_roundSlowPathyys25FloatingPointRoundingRuleOF",
+    "@$sSf14_roundSlowPathyys25FloatingPointRoundingRuleOF":
+    return SilEffect(refuse: "TRUE", refusal: "tla-swift can't model this rounding rule")
   case "@$sSa9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "<<>>"])
   case "@$sSh9removeAll15keepingCapacityySb_tF": return SilEffect(writes: [1: "{}"])
   case "@$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF" where isArrayType(type):
@@ -223,26 +259,26 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
       message: "Index out of range",
       writes: [2: "[$2 EXCEPT ![$0 + 1] = $2[$1 + 1], ![$1 + 1] = $2[$0 + 1]]"])
   case "@$sSTsSL7ElementRpzrlE3minABSgyF", "@$sSTsSL7ElementRpzrlE3maxABSgyF":
-    guard let element = arrayElementType(type) else { return nil }
-    let less: String
-    if isUnsignedIntegerType(element) {
-      less = "SilUlt"
-    } else if integerBitWidth(element) != nil || element == "Date" {
-      less = "SilLt"
-    } else {
-      return nil
-    }
+    guard let element = silElementType(type), let less = totalOrder(element),
+      let elements = silAnySequence(type) ?? silElements(type)
+    else { return nil }
     let isMax = symbol == "@$sSTsSL7ElementRpzrlE3maxABSgyF" ? "TRUE" : "FALSE"
-    return SilEffect(result: "SilExtreme($0, \(less), \(isMax))")
+    return SilEffect(result: "SilExtreme(\(elements), \(less), \(isMax))")
   case "@$sSksSx5IndexRpzSnyABG7IndicesRtzSiAA_6StrideRTzrlE7indicesACvg" where isArrayType(type):
     return SilEffect(result: "[lowerBound |-> 0, upperBound |-> Len($0)]")
   case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where isArrayType(type):
     return SilEffect(result: "(\\E silI \\in 1..Len($1) : $1[silI] = $0)")
+  case "@$sSTsSQ7ElementRpzrlE8containsySbABF" where silElements(type) != nil:
+    return elementSet(type, 1).map { SilEffect(result: "($0 \\in \($0))") }
   case "@$sSKsE8reverseds18ReversedCollectionVyxGyF" where isArrayType(type):
     return SilEffect(result: "SilReverse($0)")
-  case "@$ss18ReversedCollectionV12makeIteratorAB0D0Vyx_GyF" where isArrayType(type):
+  case "@$sSTsE8reversedSay7ElementQzGyF":
+    return silElements(type).map { SilEffect(result: "SilReverse(\($0))") }
+  case "@$ss18ReversedCollectionV12makeIteratorAB0D0Vyx_GyF"
+  where isArrayType(type) || isSilText(type):
     return SilEffect(result: "$0")
-  case "@$ss18ReversedCollectionV8IteratorV4next7ElementQzSgyF" where isArrayType(type):
+  case "@$ss18ReversedCollectionV8IteratorV4next7ElementQzSgyF"
+  where isArrayType(type) || isSilText(type):
     return sequenceNextEffect
   case "@$sSMsSKRzrlE7reverseyyF" where isArrayType(type):
     return SilEffect(writes: [0: "SilReverse($0)"])
@@ -305,6 +341,36 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return elementSet(source, 0).map { SilEffect(result: "($1 \\ \($0))") }
   case "@$sSh12intersectionyShyxGABF": return SilEffect(result: "($1 \\cap $0)")
   case "@$sSh11subtractingyShyxGABF": return SilEffect(result: "($1 \\ $0)")
+  case "@$sSh19symmetricDifferenceyShyxGqd__n7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "SilSymmetric($1, \($0))") }
+  case "@$sSh23formSymmetricDifferenceyyShyxGnF":
+    return SilEffect(writes: [1: "SilSymmetric($1, $0)"])
+  case "@$sSh23formSymmetricDifferenceyyqd__n7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(writes: [1: "SilSymmetric($1, \($0))"]) }
+  case "@$sSh8subtractyyShyxGF": return SilEffect(writes: [1: "($1 \\ $0)"])
+  case "@$sSh8isSubset2ofSbqd___t7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "($1 \\subseteq \($0))") }
+  case "@$sSh10isSuperset2ofSbShyxG_tF": return SilEffect(result: "($0 \\subseteq $1)")
+  case "@$sSh10isSuperset2ofSbqd__n_t7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "(\($0) \\subseteq $1)") }
+  case "@$sSh14isStrictSubset2ofSbShyxG_tF":
+    return SilEffect(result: "($1 \\subseteq $0 /\\ $1 # $0)")
+  case "@$sSh16isStrictSuperset2ofSbShyxG_tF":
+    return SilEffect(result: "($0 \\subseteq $1 /\\ $0 # $1)")
+  case "@$sSh14isStrictSubset2ofSbqd___t7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map {
+      SilEffect(result: "($1 \\subseteq \($0) /\\ $1 # \($0))")
+    }
+  case "@$sSh16isStrictSuperset2ofSbqd___t7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map {
+      SilEffect(result: "(\($0) \\subseteq $1 /\\ \($0) # $1)")
+    }
+  case "@$sSh10isDisjoint4withSbqd___t7ElementQyd__RszSTRd__lF":
+    return elementSet(source, 0).map { SilEffect(result: "($1 \\cap \($0) = {})") }
+  case "@$sSh6update4withxSgxn_tF":
+    return SilEffect(
+      result: "(IF $0 \\in $1 THEN [t |-> \"some\", v |-> $0] ELSE [t |-> \"none\"])",
+      writes: [1: "($1 \\cup {$0})"])
   case "@$sSh8isSubset2ofSbShyxG_tF": return SilEffect(result: "($1 \\subseteq $0)")
   case "@$sSh10isDisjoint4withSbShyxG_tF": return SilEffect(result: "($1 \\cap $0 = {})")
   case "@$sSD6valuesSD6ValuesVyxq__Gvg": return SilEffect(result: "[silDictionary |-> $0]")
@@ -345,13 +411,19 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     return SilEffect(result: "$0")
   case "@$ss21StrideThroughIteratorV4nextxSgyF" where type == "Int":
     return sequenceNextEffect
-  case "@$sSTsE10enumerateds18EnumeratedSequenceVyxGyF" where isArrayType(type):
-    return SilEffect(result: "SilEnumerate($0)")
-  case "@$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF" where isArrayType(type):
-    return SilEffect(result: "$0")
-  case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF"
-  where isArrayType(type):
-    return sequenceNextEffect
+  case "@$sSTsE10enumerateds18EnumeratedSequenceVyxGyF":
+    return silElements(type).map { SilEffect(result: "SilEnumerate(\($0))") }
+  case "@$sSS8IteratorV4nextSJSgyF": return sequenceNextEffect
+  case "@$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF":
+    return silElements(type).map { _ in SilEffect(result: "$0") }
+  case "@$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF":
+    return silElements(type).map { _ in sequenceNextEffect }
+  case "@$sSTsST7ElementRpzrlE6joineds15FlattenSequenceVyxGyF":
+    return silFlattened(type).map { SilEffect(result: $0) }
+  case "@$ss15FlattenSequenceV12makeIteratorAB0D0Vyx_GyF":
+    return silFlattened(type).map { _ in SilEffect(result: "$0") }
+  case "@$ss15FlattenSequenceV8IteratorV4next7Element_AFQZSgyF":
+    return silFlattened(type).map { _ in sequenceNextEffect }
 
   case "@$ss3maxyxx_xtSLRzlF":
     if isSignedIntegerType(type) || type == "Date" {
@@ -360,6 +432,9 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     if isUnsignedIntegerType(type) {
       return SilEffect(result: "(IF SilUlt($0, $1) THEN $1 ELSE $0)")
     }
+    if type == "String" {
+      return SilEffect(result: "(IF SilStringLess($0, $1) THEN $1 ELSE $0)")
+    }
     return nil
   case "@$ss3minyxx_xtSLRzlF":
     if isSignedIntegerType(type) || type == "Date" {
@@ -367,6 +442,9 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     }
     if isUnsignedIntegerType(type) {
       return SilEffect(result: "(IF SilUlt($0, $1) THEN $0 ELSE $1)")
+    }
+    if type == "String" {
+      return SilEffect(result: "(IF SilStringLess($1, $0) THEN $1 ELSE $0)")
     }
     return nil
 
@@ -377,26 +455,16 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
     let upper = symbol == "@$sSS10uppercasedSSyF"
     return SilEffect(
       refuse: "~SilCanCountString($0)",
-      message:
+      refusal:
         "tla-swift can't model String.\(upper ? "uppercased" : "lowercased") outside ASCII without CRLF",
       result: "SilChangeCase($0, \(upper ? "TRUE" : "FALSE"))")
   case "@$sSJ2eeoiySbSJ_SJtFZ": return SilEffect(result: "($0 = $1)")
-  case "@$sSlsE5first7ElementQzSgvg" where type == "String":
-    return SilEffect(
-      refuse: "~SilCanCountString($0)",
-      message: "tla-swift can't model String.first outside ASCII without CRLF",
-      result: "(IF Len($0) = 0 THEN SilNone ELSE [t |-> \"some\", v |-> SubSeq($0, 1, 1)])")
-  case "@$sSlsE9dropFirsty11SubSequenceQzSiF" where type == "String":
-    return SilEffect(
-      trap: "$0 < 0", refuse: "~SilCanCountString($1)",
-      message: "String.dropFirst requires a nonnegative count and ASCII without CRLF",
-      result: "(IF $0 >= Len($1) THEN \"\" ELSE SubSeq($1, $0 + 1, Len($1)))")
   case "@$sSS6appendyySSF":
     return SilEffect(writes: [1: "($1 \\o $0)"])
   case "@$sSS5countSivg":
     return SilEffect(
       refuse: "~SilCanCountString($0)",
-      message: "tla-swift can't model String.count outside ASCII without CRLF",
+      refusal: "tla-swift can't model String.count outside ASCII without CRLF",
       result: "Len($0)")
 
   case "@$ss26DefaultStringInterpolationV15literalCapacity18interpolationCountABSi_SitcfC":
@@ -404,10 +472,10 @@ func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect
   case "@$ss26DefaultStringInterpolationV13appendLiteralyySSF":
     return SilEffect(writes: [1: "($1 \\o $0)"])
   case "@$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzlF":
-    guard let text = interpolatedInteger(type) else { return nil }
+    guard let text = silInterpolated(type) else { return nil }
     return SilEffect(writes: [1: "($1 \\o \(text))"])
   case "@$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzs20TextOutputStreamableRzlF":
-    guard type == "String" else { return nil }
+    guard ["String", "Substring", "Character"].contains(type) else { return nil }
     return SilEffect(writes: [1: "($1 \\o $0)"])
   case "@$sSS19stringInterpolationSSs013DefaultStringB0V_tcfC":
     return SilEffect(result: "$0")

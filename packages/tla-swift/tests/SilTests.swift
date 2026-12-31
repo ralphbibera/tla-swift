@@ -364,4 +364,191 @@ final class SilTests: XCTestCase {
       """
     XCTAssertEqual(try check(source).violation?.name, "ruleHolds")
   }
+
+  /// Checks that `source` passes, and that it fails when `bug` replaces `code`.
+  private func checkBug(_ source: String, _ code: String, _ bug: String, line: UInt = #line) throws
+  {
+    XCTAssertTrue(source.contains(code), line: line)
+    XCTAssertEqual(try check(source, calls: 2).status, .success, line: line)
+    let buggy = source.replacingOccurrences(of: code, with: bug)
+    XCTAssertEqual(try check(buggy, calls: 2).violation?.name, "valid", line: line)
+  }
+
+  private func checkRefusal(_ source: String, _ reason: String, line: UInt = #line) throws {
+    let result = try check(source, calls: 2)
+    XCTAssertEqual(result.status, .error, line: line)
+    let message = result.failure.map { String(describing: $0) } ?? ""
+    XCTAssertTrue(message.contains(reason), message, line: line)
+  }
+
+  func testSplitsAndJoinsText() throws {
+    try checkBug(
+      """
+      import Foundation
+      struct Settings {
+        var pairs: [String: String] = [:]
+        mutating func read() {
+          for line in "a=1\\n b = 2=3\\n\\nbad".split(separator: "\\n") {
+            let parts = line.split(separator: "=", maxSplits: 1)
+              .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2 else { continue }
+            pairs[parts[0]] = parts[1]
+          }
+        }
+        var text: String { pairs.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined(separator: ",") }
+      }
+      /// @always
+      func valid(_ s: Settings) -> Bool { s.text.isEmpty || s.text == "a1,b2=3" }
+      """, ", maxSplits: 1", "")
+  }
+
+  func testIndexesText() throws {
+    let source = """
+      struct Reader {
+        var text = "ab c"
+        var word = ""
+        mutating func next() {
+          guard let space = text.firstIndex(of: " ") else { return }
+          word = String(text[..<space])
+          text = String(text[text.index(after: space)...])
+        }
+      }
+      /// @always
+      func valid(_ r: Reader) -> Bool { !r.text.contains(" ") || r.word.isEmpty }
+      """
+    try checkBug(source, "text[text.index(after: space)...]", "text[space...]")
+    let bad = source.replacingOccurrences(
+      of: "text.index(after: space)", with: "text.index(after: text.endIndex)")
+    try checkRefusal(bad, "String index is out of bounds")
+    try checkRefusal(source.replacingOccurrences(of: "ab c", with: "a\\r\\nb c"), "without CRLF")
+  }
+
+  func testReadsNumbersFromText() throws {
+    let source = """
+      struct Field {
+        var value = 0
+        mutating func enter(_ digits: Bool) { value = Int(digits ? "-07" : "7up") ?? 1 }
+      }
+      /// @always
+      func valid(_ f: Field) -> Bool { f.value == 0 || f.value == 1 || f.value == -7 }
+      """
+    try checkBug(source, "?? 1", "?? 2")
+    try checkRefusal(
+      """
+      struct Field {
+        var value = 0.5
+        var text = "0.1"
+        mutating func enter() { value = Double(text) ?? 1 }
+      }
+      /// @always
+      func valid(_ f: Field) -> Bool { f.value < 1 }
+      """, "Double exactly")
+  }
+
+  func testReadsEnumsFromText() throws {
+    try checkBug(
+      """
+      enum Role: String { case viewer, admin = "root" }
+      struct User {
+        var role = Role.viewer
+        mutating func load(_ isRoot: Bool) { role = Role(rawValue: isRoot ? "admin" : "viewer") ?? .viewer }
+      }
+      /// @always
+      func valid(_ user: User) -> Bool { user.role == .viewer }
+      """, "? \"admin\"", "? \"root\"")
+  }
+
+  func testSortsWithClosures() throws {
+    let source = """
+      struct Score { var name: String; var points: Int }
+      struct Board {
+        var scores: [Score] = []
+        mutating func add() {
+          scores = [Score(name: "a", points: 1), Score(name: "b", points: 2), Score(name: "c", points: 2)]
+          scores.sort { $0.points > $1.points }
+        }
+        var best: String? { scores.max { $0.points < $1.points }?.name }
+      }
+      /// @always
+      func valid(_ b: Board) -> Bool { b.scores.isEmpty || b.scores[0].name == "b" && b.best == "b" }
+      """
+    try checkBug(source, "$0.points > $1.points", "$0.points < $1.points")
+    let unordered = source.replacingOccurrences(
+      of: "$0.points > $1.points", with: "$0.points >= $1.points")
+    try checkRefusal(unordered, "a < that is not an order")
+  }
+
+  func testChangesDictionaryEntriesInPlace() throws {
+    try checkBug(
+      """
+      struct Stock {
+        var counts: [String: Int] = [:]
+        mutating func add(_ item: String) { counts[item, default: 0] += 1 }
+        mutating func take(_ item: String) {
+          guard let count = counts[item], count > 0 else { return }
+          counts[item]! -= 1
+          if counts[item] == 0 { counts[item] = nil }
+        }
+      }
+      /// @always
+      func valid(_ s: Stock) -> Bool { s.counts.values.allSatisfy { $0 > 0 } }
+      """, "if counts[item] == 0 { counts[item] = nil }", "")
+  }
+
+  func testRefusesResultsThatDependOnDictionaryOrder() throws {
+    let source = """
+      struct Poll {
+        var votes = ["a": 1, "b": 2]
+        var winner = "b"
+        mutating func close() { winner = votes.max { $0.value < $1.value }?.key ?? "" }
+        mutating func vote() { votes["a", default: 0] += 1 }
+      }
+      /// @always
+      func valid(_ p: Poll) -> Bool { p.winner == "b" }
+      """
+    try checkRefusal(source, "which of several elements")
+    try checkBug(
+      source.replacingOccurrences(of: "+= 1", with: "+= 0"), "$0.value < $1.value",
+      "$0.value > $1.value")
+    let joined = """
+      struct Names {
+        var text = ""
+        mutating func join() { text = Set(["a", "b"]).reduce("") { $0 + $1 } }
+      }
+      /// @always
+      func valid(_ n: Names) -> Bool { n.text != "ab" }
+      """
+    try checkRefusal(joined, "depends on the order of a set or dictionary")
+    let total = joined.replacingOccurrences(of: "$0 + $1", with: "String($0.count + $1.count)")
+    XCTAssertEqual(try check(total).status, .success)
+  }
+
+  func testMergesAndGroups() throws {
+    try checkBug(
+      """
+      struct Ledger {
+        var totals = ["a": 1]
+        mutating func merge() { totals.merge(["a": 2, "b": 3]) { $0 + $1 } }
+        mutating func group() {
+          let groups = Dictionary(grouping: [1, 2, 3]) { $0 > 1 ? "a" : "b" }
+          totals = groups.mapValues { $0.reduce(0, +) }
+        }
+      }
+      /// @always
+      func valid(_ l: Ledger) -> Bool { l.totals["a", default: 0] != 2 }
+      """, "{ $0 + $1 }", "{ $1 }")
+  }
+
+  func testClosuresInsideExpressionsStillStopTheProgram() throws {
+    let source = """
+      struct Prices {
+        var all = ["a": 1]
+        mutating func check() { _ = all.mapValues { value -> Int in precondition(value > LIMIT); return value } }
+      }
+      /// @always
+      func valid(_ p: Prices) -> Bool { true }
+      """
+    XCTAssertEqual(try check(source.replacingOccurrences(of: "LIMIT", with: "0")).status, .success)
+    try checkRefusal(source.replacingOccurrences(of: "LIMIT", with: "5"), "Swift traps")
+  }
 }

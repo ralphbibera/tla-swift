@@ -133,11 +133,6 @@ let silRuntimeModule = #"""
     IF Len(b) = 0 THEN FALSE ELSE IF Len(a) = 0 THEN TRUE
     ELSE LET x == SilCode(SubSeq(a, 1, 1))  y == SilCode(SubSeq(b, 1, 1))
          IN IF x = y THEN SilStringLess(SubSeq(a, 2, Len(a)), SubSeq(b, 2, Len(b))) ELSE x < y
-  SilIsSpace(s) == s \in {" ", "\t", "\n", "\r", "\f"}
-  RECURSIVE SilTrimStart(_)
-  SilTrimStart(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, 1, 1)) THEN SilTrimStart(SubSeq(s, 2, Len(s))) ELSE s
-  RECURSIVE SilTrimEnd(_)
-  SilTrimEnd(s) == IF Len(s) > 0 /\ SilIsSpace(SubSeq(s, Len(s), Len(s))) THEN SilTrimEnd(SubSeq(s, 1, Len(s) - 1)) ELSE s
   SilClamp(x, lo, hi) == IF x < lo THEN lo ELSE IF x > hi THEN hi ELSE x
   SilDigit(d) == SubSeq("0123456789", d + 1, d + 1)
   RECURSIVE SilNatToString(_)
@@ -164,9 +159,6 @@ let silLibrary: [String: String] = [
   "@text>=": "(~SilStringLess($0, $1))",
   "@$sScT6cancelyyF": "0",
   "@swift_getAtKeyPath": "SilKeyPath($0, $1)",
-  "@$sSS9hasPrefixySbSSF": "(Len($1) >= Len($0) /\\ SubSeq($1, 1, Len($0)) = $0)",
-  "@$sSS9hasSuffixySbSSF":
-    "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)",
   "@$sSS1loiySbSS_SStFZ": "SilStringLess($0, $1)",
   "@$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF":
     "(IF $2.t = \"equal\" THEN $0 = $1 ELSE SilStringLess($0, $1))",
@@ -175,7 +167,4 @@ let silLibrary: [String: String] = [
   "@$s10Foundation4UUIDV2eeoiySbAC_ACtFZ": "($0 = $1)",
   "@$s10Foundation4DateV2eeoiySbAC_ACtFZ": "($0 = $1)",
   "@$sSS7isEmptySbvg": "($0 = \"\")",
-  "@$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ": "\"whitespacesAndNewlines\"",
-  "@$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF":
-    "(IF $0 = \"whitespacesAndNewlines\" THEN SilTrimEnd(SilTrimStart($1)) ELSE Assert(FALSE, \"tla-swift can't trim this CharacterSet\"))",
 ]

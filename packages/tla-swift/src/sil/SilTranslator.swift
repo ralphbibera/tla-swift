@@ -4,6 +4,8 @@ import Foundation
 /// recursion. Memory a function changes is passed in and returned.
 /// The storage that every empty array shares.
 let silEmptyArray = "@_swiftEmptyArrayStorage"
+/// How the names of the storage of empty arrays, sets and dictionaries start.
+private let silEmptyStorage = "@_swiftEmpty"
 private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
 /// The name that the description of a library function goes by. A program for older systems calls
@@ -43,6 +45,11 @@ private let silDerivedOrder: [String: (operation: String, isSwapped: Bool, isNeg
 
 private let silArrayAccessors: Set<String> = ["@$sSayxSiciM", "@$sSayxSicir"]
 
+/// The accessors of a dictionary's entries, and whether they lend an Optional.
+private let silDictionaryAccessors = [
+  "@$sSDyq_SgxciM": true, "@$sSD_7defaultq_x_q_yXKtciM": false,
+]
+
 /// Whether calls to a library function never use its body.
 func isSilDescribed(_ symbol: String) -> Bool {
   let symbol = canonicalSymbol(symbol)
@@ -50,6 +57,8 @@ func isSilDescribed(_ symbol: String) -> Bool {
     || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
     || silFoundationLibrary[symbol] != nil
+    || silDictionaryAccessors[symbol] != nil || silPureCalls[symbol] != nil
+    || silOrderRefusal(symbol) != nil
     || symbol == silSorted || silEffect(symbol, type: "") != nil || silPointerCall(symbol) != nil
 }
 
@@ -61,6 +70,8 @@ final class SilTranslator {
     case index(String)
     /// The memory that a pointer points to: an object of the heap, and a place in it.
     case pointer(String)
+    /// The bits of the String.Index at the place.
+    case indexBits
 
     /// The path as it follows a value or stands after `EXCEPT !`.
     var path: String {
@@ -70,6 +81,7 @@ final class SilTranslator {
       case .payload: return ".v"
       case .index(let name): return "[\(name)]"
       case .pointer(let name): return "[\(name).o][\(name).i + 1]"
+      case .indexBits: return ""
       }
     }
 
@@ -83,6 +95,7 @@ final class SilTranslator {
 
   private enum KeyPathPart {
     case field(String)
+    case element(Int)
     case getter(String)
   }
 
@@ -90,6 +103,10 @@ final class SilTranslator {
     var root: String
     var steps: [Step] = []
     func adding(_ step: Step) -> Place { Place(root: root, steps: steps + [step]) }
+    var isIndexBits: Bool {
+      if case .indexBits = steps.last { return true }
+      return false
+    }
   }
 
   private struct Accessor {
@@ -103,6 +120,14 @@ final class SilTranslator {
     let usesHeap: Bool
   }
 
+  private struct Entry {
+    let dictionary: Place
+    let key: String
+    /// Where the caller sees the value, which is an Optional unless the access has a default.
+    let slot: Place
+    let isOptional: Bool
+  }
+
   private enum Symbol {
     case value(String)
     case task(String)
@@ -110,6 +135,8 @@ final class SilTranslator {
     case wide(isNegative: Bool)
     /// The bits of a Double or Float, of which only the sign and exponent are known.
     case floatBits(String, bias: Int)
+    /// The bits of a String.Index, of which only the order is known.
+    case indexBits(String)
     case address(Place)
     case box(Place)
     case function(String)
@@ -120,6 +147,8 @@ final class SilTranslator {
     /// An accessor that lends a value and goes on when the caller is done with it.
     case accessor(Accessor)
     case nothing
+    /// An entry of a dictionary that is changed in place.
+    case entry(Entry)
     /// The size of a type in memory, known only as what a difference of addresses is divided by.
     case stride
     /// A new array and the pointer to its elements.
@@ -236,7 +265,7 @@ final class SilTranslator {
       callees[symbol] = module.references(function)
       pending += callees[symbol] ?? []
       for instruction in function.blocks.flatMap(\.instructions) {
-        if instruction.name == "global_addr", !instruction.text.hasPrefix(silEmptyArray) {
+        if instruction.name == "global_addr", !instruction.text.hasPrefix(silEmptyStorage) {
           touchesGlobals.insert(symbol)
         }
         if ["alloc_ref", "ref_element_addr"].contains(instruction.name)
@@ -624,6 +653,9 @@ final class SilTranslator {
             names.formUnion(write.place.steps.compactMap(\.variable))
           }
         case .closure(_, let captured): names.formUnion(captured.flatMap(namesUsed))
+        case .entry(let entry):
+          names.formUnion([entry.key, entry.slot.root, entry.dictionary.root])
+          names.formUnion(entry.dictionary.steps.compactMap(\.variable))
         default: break
         }
       }
@@ -796,7 +828,11 @@ final class SilTranslator {
       switch item {
       case .value(let text), .constant(let text): return text
       case .wide: return "SilWide"
-      case .address(let place): return read(place)
+      case .address(let place):
+        if place.isIndexBits {
+          throw fail("the bits of a String.Index are used, which is not translated yet")
+        }
+        return read(place)
       case .box: throw fail("using a box as a value is not translated yet")
       case .function(let target): return try storedValue(.closure(target, []))
       case .closure(let target, let captured):
@@ -812,8 +848,10 @@ final class SilTranslator {
       case .nothing: return "0"
       case .stride: throw fail("the size of a type in memory is not translated yet")
       case .floatBits: throw fail("the bits of a Double are used, which is not translated yet")
+      case .indexBits:
+        throw fail("the bits of a String.Index are used, which is not translated yet")
       case .newArray: throw fail("uses a new array before it is filled")
-      case .accessor: throw fail("uses an accessor as a value")
+      case .accessor, .entry: throw fail("uses an accessor as a value")
       case .task:
         throw fail("using a task handle other than to await its value is not translated yet")
       case .unsupported(let message): throw fail(message)
@@ -997,6 +1035,7 @@ final class SilTranslator {
           case .pointer(let name):
             kept.append(name)
             return "[silLive[\(kept.count)].o][silLive[\(kept.count)].i + 1]"
+          case .indexBits: return ""
           }
         }.joined()
         passed[index] = path.isEmpty ? "silNew" : "[\(passed[index]) EXCEPT !\(path) = silNew]"
@@ -1024,6 +1063,51 @@ final class SilTranslator {
       if accessor.usesGlobals { write(Place(root: "g"), "\(done).g") }
       if accessor.usesHeap { write(Place(root: "h"), "\(done).h") }
       for write in accessor.writes { self.write(write.place, "\(done).\(write.field)") }
+    }
+
+    /// Puts back the entry of a dictionary that the caller has changed.
+    func finish(_ entry: Entry) {
+      let dictionary = read(entry.dictionary)
+      let slot = read(entry.slot)
+      let value = entry.isOptional ? "\(slot).v" : slot
+      let changed = "SilDictSet(\(dictionary), \(entry.key), \(value))"
+      write(
+        entry.dictionary,
+        entry.isOptional
+          ? "(IF \(slot).t = \"none\" THEN SilDictRemove(\(dictionary), \(entry.key)) ELSE \(changed))"
+          : changed)
+    }
+
+    /// Lends the entry of a dictionary, or the default, which is made only when there is no entry.
+    func lendEntry(_ instruction: SilInstruction, isOptional: Bool) throws {
+      let ids = instruction.operands
+      try requireLibraryEquality(Array(typeArguments(instruction.text).prefix(1)))
+      guard let last = ids.last else { throw fail(instruction.text) }
+      let dictionary = try place(last)
+      let key = "v\(instruction.results[1])"
+      output += "LET \(key) == \(try value(ids[1])) IN\n  "
+      let known = "\(read(dictionary))[\(key)]"
+      let slot = Place(root: "c\(instruction.results[0])")
+      let missing: String
+      if isOptional {
+        missing = "SilNone"
+      } else {
+        let type = typeArguments(instruction.text).last ?? ""
+        missing = try pureCall(ids[2], taking: [], returning: type)([])
+      }
+      let found = isOptional ? "[t |-> \"some\", v |-> \(known)]" : known
+      write(slot, "(IF \(key) \\in DOMAIN \(read(dictionary)) THEN \(found) ELSE \(missing))")
+      readNow(read(slot))
+      symbols[instruction.results[0]] = .address(slot)
+      symbols[instruction.results[1]] = .entry(
+        Entry(dictionary: dictionary, key: key, slot: slot, isOptional: isOptional))
+    }
+
+    func requireLibraryEquality(_ types: [String]) throws {
+      if let type = owner.typeWithOwnEquality(in: types) {
+        throw fail(
+          "\(type) defines its own ==, and collections that compare it are not translated yet")
+      }
     }
 
     /// Whether the field is one that the program declares, and not one inside a type of the library.
@@ -1055,6 +1139,11 @@ final class SilTranslator {
       let ids = instruction.operands
       let id = instruction.results.first ?? -1
       if SilTranslator.ignored.contains(instruction.name) { return }
+      if instruction.name.hasPrefix("struct"),
+        text.contains("#Substring.") || text.hasPrefix("$Substring ")
+      {
+        throw fail("the indices of a Substring are not translated yet")
+      }
       switch instruction.name {
       case "integer_literal":
         let number = silSplit(text).last ?? ""
@@ -1080,6 +1169,11 @@ final class SilTranslator {
           return
         }
         owner.literals.insert(literal)
+        // The descriptions of library functions name their arguments with a dollar sign.
+        if literal.contains("$") {
+          bind(instruction, literal)
+          return
+        }
         symbols[id] = .constant(literal)
       case "metatype": symbols[id] = .nothing
       case "objc_method"
@@ -1099,6 +1193,9 @@ final class SilTranslator {
         if symbol == silEmptyArray {
           symbols[id] = .constant("<<>>")
           return
+        }
+        guard !symbol.hasPrefix(silEmptyStorage) else {
+          throw fail("the storage of a set or dictionary is not translated yet")
         }
         symbols[id] = .address(Place(root: "g", steps: [.field(owner.globalField(symbol))]))
       case "pointer_to_address":
@@ -1150,14 +1247,21 @@ final class SilTranslator {
             Place(root: "h", steps: [.index(try value(ids[0])), .field(field)]))
         } else {
           let base = try place(ids[0])
+          if text.contains("#String.Index._rawBits") {
+            symbols[id] = .address(base.adding(.indexBits))
+            return
+          }
           symbols[id] = .address(
             ["_value", "native", "_rawValue"].contains(field) && !isDeclaredField(text)
               ? base : base.adding(.field(field)))
         }
       case "struct_extract":
         let field = lastField(text)
-        if ["_value", "_buffer", "_storage", "rawValue", "_guts", "native", "_rawValue"].contains(
-          field),
+        if text.contains("#String.Index._rawBits") {
+          symbols[id] = .indexBits(try value(ids[0]))
+        } else if ["_value", "_buffer", "_storage", "rawValue", "_guts", "native", "_rawValue"]
+          .contains(
+            field),
           !text.contains(".RawValue"), !isDeclaredField(text)
         {
           symbols[id] = try symbol(ids[0])
@@ -1241,6 +1345,11 @@ final class SilTranslator {
           if component.hasPrefix("stored_property #") {
             return .field(lastField(component.components(separatedBy: " : ")[0]))
           }
+          if component.hasPrefix("tuple_element #"),
+            let index = silBetween(component, "#", " ").flatMap({ Int($0) })
+          {
+            return .element(index + 1)
+          }
           guard
             component.hasPrefix("gettable_property ") || component.hasPrefix("settable_property "),
             let getter = silBetween(component, "getter ", " : "), !component.contains(", indices ")
@@ -1252,8 +1361,11 @@ final class SilTranslator {
           return .getter(getter)
         }
         let fields = parts.compactMap { part -> String? in
-          if case .field(let name) = part { return "\"\(name)\"" }
-          return nil
+          switch part {
+          case .field(let name): return "\"\(name)\""
+          case .element(let index): return "\(index)"
+          case .getter: return nil
+          }
         }
         symbols[id] =
           fields.count == parts.count
@@ -1287,12 +1399,21 @@ final class SilTranslator {
         symbols[id] = .closure(target, try silValues(list).map(symbol))
       case "end_apply", "abort_apply":
         if case .accessor(let accessor) = try symbol(ids[0]) { finish(accessor) }
+        if case .entry(let entry) = try symbol(ids[0]) { finish(entry) }
         symbols[id] = .constant("0")
       case "struct":
         guard let open = text.range(of: " (") else { throw fail(text) }
         let type = String(text[text.index(after: text.startIndex)..<open.lowerBound])
         if SilTranslator.isScalar(type) {
           symbols[id] = try symbol(ids[0])
+          return
+        }
+        if type == "StaticString",
+          let pointer = function.blocks.flatMap(\.instructions).first(where: {
+            $0.results == [ids[0]] && $0.text.hasPrefix("\"ptrtoint_Word\"")
+          })?.operands.first
+        {
+          symbols[id] = try symbol(pointer)
           return
         }
         if isSilPointerType(type) {
@@ -1368,8 +1489,19 @@ final class SilTranslator {
       case "project_existential_box":
         guard let box = ids.first else { throw fail(text) }
         symbols[id] = try symbol(box)
-      case "load": bind(instruction, read(try place(ids[0])))
-      case "store": write(try place(ids[1]), try value(ids[0]))
+      case "load":
+        let source = try place(ids[0])
+        if source.isIndexBits {
+          symbols[id] = .indexBits(read(source))
+        } else {
+          bind(instruction, read(source))
+        }
+      case "store":
+        let target = try place(ids[1])
+        guard !target.isIndexBits else {
+          throw fail("the bits of a String.Index are changed, which is not translated yet")
+        }
+        write(target, try value(ids[0]))
       case "copy_addr": write(try place(ids[1]), read(try place(ids[0])))
       case "alloc_ref":
         let type = String(text[(text.lastIndex(of: "$") ?? text.startIndex)...].dropFirst())
@@ -1617,6 +1749,7 @@ final class SilTranslator {
         for part in parts {
           switch part {
           case .field(let name): read += ".\(name)"
+          case .element(let index): read += "[\(index)]"
           case .getter(let getter): read = try callGetter(getter, read)
           }
         }
@@ -1682,16 +1815,24 @@ final class SilTranslator {
         return
       }
       if base == silSorted, let type = typeArguments(text).first {
-        let set = silUnordered(type)
-        if let elements = set.map({ "SilAnyOrder(\($0))" }) ?? silElements(type),
-          let element = silSortedElement(type)
+        let unordered = silAnySequence(type)
+        if let elements = unordered ?? silElements(type),
+          let element = silElementType(type)
         {
           let items = elements.replacingOccurrences(of: "$0", with: try value(arguments[0]))
           let less = try pureComparison("<", element)
-          let isStrict = set != nil || strictSorts.contains(instruction.results.first ?? -1)
+          let isStrict = unordered != nil || strictSorts.contains(instruction.results.first ?? -1)
           bind(instruction, "SilSort(\(items), \(less), \(isStrict ? "TRUE" : "FALSE"))")
           return
         }
+      }
+      if let reason = silOrderRefusal(base) { throw fail(reason) }
+      if let kind = silPureCalls[base] {
+        if base.hasPrefix("@$sSD") {
+          try requireLibraryEquality(Array(typeArguments(text).prefix(1)))
+        }
+        try call(kind, arguments, instruction)
+        return
       }
       if let pointers = silPointerCall(base) {
         try callWithPointers(pointers, arguments, instruction)
@@ -1700,11 +1841,14 @@ final class SilTranslator {
       if silClosureLoop(base) != nil {
         for argument in arguments { symbols[argument] = try withoutThunk(self.symbol(argument)) }
       }
-      if let loop = silClosureLoop(base),
-        try canLoop(arguments, loop)
-      {
-        try call(loop, arguments, instruction)
-        return
+      if let loop = silClosureLoop(base) {
+        if loop.unordered == nil, silAnySequence(typeArguments(text).first ?? "") != nil {
+          throw fail(silChangingOrder)
+        }
+        if try canLoop(arguments, loop) {
+          try call(loop, arguments, instruction)
+          return
+        }
       }
       if base == "@$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF" {
         let type = typeArgument(text)
@@ -1725,12 +1869,9 @@ final class SilTranslator {
       }
       let types = typeArguments(text)
       // The mangled names of Set, Dictionary, and anything that needs Equatable.
-      if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ"),
-        let type = owner.typeWithOwnEquality(
-          in: base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types)
-      {
-        throw fail(
-          "\(type) defines its own ==, and collections that compare it are not translated yet")
+      if ["@$sSh", "@$sSD"].contains(where: base.hasPrefix) || base.contains("SQ") {
+        try requireLibraryEquality(
+          base.hasPrefix("@$sSD") && !base.contains("SQ") ? Array(types.prefix(1)) : types)
       }
       if let effect = silEffect(
         base, type: types.first ?? "", source: types.dropFirst().first ?? "")
@@ -1989,7 +2130,7 @@ final class SilTranslator {
 
     /// The function that compares two values of a type, as its conformance says.
     func comparison(_ operation: String, _ conformance: String, _ type: String) throws -> Symbol {
-      if SilTranslator.isScalar(type) || ["String", "UUID", "Date"].contains(type) {
+      if SilTranslator.isScalar(type) || ["String", "String.Index", "UUID", "Date"].contains(type) {
         if operation == "==" { return .function("@equal") }
         guard type != "UUID" else { throw fail("the order of two UUIDs is not translated yet") }
         let order = type == "String" ? "text" : type.hasPrefix("UInt") ? "unsigned" : "signed"
@@ -2002,23 +2143,31 @@ final class SilTranslator {
       return .function(witness.symbol)
     }
 
-    /// `operation` as an operator of two values that can be given to an operator of the runtime.
+    /// `<` as an operator of two values that can be given to an operator of the runtime.
     func pureComparison(_ operation: String, _ type: String) throws -> String {
-      guard !["Double", "Float", "CGFloat"].contains(type),
-        case .function(let symbol) = try comparison(operation, "Comparable", type)
-      else {
+      let compare = try pureOrder(operation, type)
+      return "LAMBDA silA, silB : (\(compare("silA", "silB")))"
+    }
+
+    func pureOrder(_ operation: String, _ type: String) throws -> (String, String) -> String {
+      guard case .function(let symbol) = try comparison(operation, "Comparable", type) else {
         throw fail("comparing two values of \(type) is not translated yet")
       }
       if let template = silLibrary[symbol] {
-        let text = template.replacingOccurrences(of: "$0", with: "silA")
-        return "LAMBDA silA, silB : (\(text.replacingOccurrences(of: "$1", with: "silB")))"
+        return { first, second in
+          template.replacingOccurrences(of: "$0", with: first)
+            .replacingOccurrences(of: "$1", with: second)
+        }
       }
       guard owner.module.functions[symbol]?.blocks.first?.parameters.count == 3,
         !owner.usesGlobals(symbol), !owner.usesHeap(symbol)
       else { throw fail("sorting \(type) with its own < is not translated yet") }
-      return "LAMBDA silA, silB : (LET silCall == \(owner.operatorName(symbol))(silA, silB, 0) IN "
-        + "IF silCall.k = \"ret\" THEN silCall.r "
-        + "ELSE Assert(FALSE, \"tla-swift can't model a < that stops the program\"))"
+      let name = owner.operatorName(symbol)
+      return { first, second in
+        "LET silCall == \(name)(\(first), \(second), 0) IN "
+          + "IF silCall.k = \"ret\" THEN silCall.r "
+          + "ELSE Assert(FALSE, \"tla-swift can't model a < that stops the program\")"
+      }
     }
 
     func callComparison(_ symbol: String, _ first: String, _ second: String) throws -> String {
@@ -2300,9 +2449,7 @@ final class SilTranslator {
     /// Whether the closures among the arguments captured nothing but values and addresses. If not,
     /// the body of the library function is translated instead.
     func canLoop(_ arguments: [Int], _ loop: SilClosureLoop) throws -> Bool {
-      guard let type = copiedTypes?.first,
-        silElements(concrete(type)) != nil || loop.unorderedElements(concrete(type)) != nil
-      else {
+      guard let type = copiedTypes?.first, loop.accepts(concrete(type)) else {
         return copiedTypes == nil
       }
       return try arguments.map(symbol).allSatisfy { argument in
@@ -2328,159 +2475,79 @@ final class SilTranslator {
     /// A library function that calls a closure for each element becomes a recursive operator.
     func call(_ loop: SilClosureLoop, _ arguments: [Int], _ instruction: SilInstruction) throws {
       let text = instruction.text
-      var target: String?
-      var captured: [Symbol] = []
-      var closureIndex = 0
-      for (index, argument) in arguments.enumerated() {
-        switch try symbol(argument) {
-        case .function(let name): (target, closureIndex) = (name, index)
-        case .closure(let name, let values):
-          (target, captured, closureIndex) = (name, values, index)
-        default: break
-        }
-      }
-      guard let target, let closure = owner.module.functions[target],
-        let entry = closure.blocks.first, let source = arguments.last
+      guard let closureIndex = try arguments.lastIndex(where: isClosure), let last = arguments.last
       else { throw fail("a closure that is not written here is not translated yet") }
-      let isIndex = loop.early.contains("silAt")
-      let unordered = loop.unorderedElements(typeArgument(text))
-      guard let elements = unordered ?? silElements(typeArgument(text)),
-        !(isIndex && typeArgument(text).hasPrefix("ArraySlice<"))
-      else {
-        throw fail(
-          "calling a closure for each element of \(typeArgument(text)) is not translated yet")
+      let generics = typeArguments(text)
+      let type = generics.first ?? ""
+      guard loop.accepts(type) else {
+        throw fail("calling a closure for each element of \(type) is not translated yet")
       }
-      let sourcePlace = loop.shouldWriteSource ? try place(source) : nil
-      if let sourcePlace {
-        if captured.contains(where: {
-          switch $0 {
-          case .address(let place), .box(let place): return overlaps(place, sourcePlace)
-          default: return false
-          }
-        }) {
-          throw fail(
-            "removeAll(where:) with a capture that shares storage with the array is not translated yet"
-          )
-        }
-        if sourcePlace.root == "g", case .field(let name) = sourcePlace.steps.first,
-          owner.globalsUsed(target).contains(name)
-        {
-          throw fail(
-            "removeAll(where:) with a predicate that accesses the array is not translated yet")
-        }
-        if sourcePlace.root == "h", owner.usesHeap(target) {
-          throw fail(
-            "removeAll(where:) with a predicate that accesses heap storage is not translated yet")
-        }
+      let source = try value(last)
+      if let operation = loop.unordered, let elements = loop.unorderedElements(type) {
+        let items = "(" + elements.replacingOccurrences(of: "$0", with: source) + ")"
+        let result = try callUnordered(
+          operation, items, generics, arguments, closureIndex, changesAnswer: loop.changesAnswer)
+        try finish(instruction, arguments, result)
+        return
       }
-      let items = elements.replacingOccurrences(of: "$0", with: try value(source))
-      let types = SilTranslator.parameterTypes(closure.type)
-      let results = entry.parameters.count - types.count
-      let hasResultAddress = closure.type.contains("(@out ") || closure.type.contains("-> @out ")
-      let one = hasResultAddress ? "silCall.c\(entry.parameters[0].id)" : "silCall.r"
-      let fixed = loop.takesAnswer ? 2 : 1
-      guard results >= 0, types.count == fixed + captured.count else {
-        throw fail("the closure \(closure.name) has a form that is not translated yet")
-      }
+      guard let elements = silElements(type), let element = silElementType(type),
+        let (target, captured) = closureParts(try symbol(arguments[closureIndex]))
+      else { throw fail("calling a closure for each element of \(type) is not translated yet") }
+      let sourcePlace = loop.shouldWriteSource ? try place(last) : nil
+      if let sourcePlace { try requireApart(sourcePlace, target, captured) }
+      let all = elements.replacingOccurrences(of: "$0", with: source)
+      let items = loop.isReversed ? "SilReverse(\(all))" : all
 
-      var names = ["silAt", "silItems", "silAnswer"]
-      var first = [
-        "1", items, loop.takesAnswer ? try value(arguments[closureIndex - 1]) : loop.start,
-      ]
-      var later = ["silAt + 1", "silItems", "(\(loop.next))"]
-      var given =
-        entry.parameters.prefix(results).map { owner.initialValue(String($0.type.dropFirst())) }
-        + (loop.takesAnswer ? ["silAnswer"] : []) + ["silItem"]
-      var memory: [(field: String, name: String, place: Place)] = []
-      var called = Version()
-      var capturedBoxes: Set<String> = []
-      for (index, item) in captured.enumerated() {
-        if case .keyPath(let parts) = item {
-          called.keyPaths[entry.parameters[results + fixed + index].id] = parts
-          continue
+      var next = loop.next
+      if next.contains("$segment") {
+        let part = generics.count > 1 ? generics[1] : ""
+        guard let segment = silElements(part) else {
+          throw fail("joining the elements of \(part) is not translated yet")
         }
-        let name = "silGiven\(index)"
-        names.append(name)
-        given.append(name)
-        switch item {
-        case .address(let place), .box(let place):
-          let isBox: Bool
-          if case .box = item { isBox = true } else { isBox = false }
-          if capturedBoxes.contains(place.root)
-            || (isBox && memory.contains(where: { $0.place.root == place.root }))
-          {
-            throw fail("capturing a box and an alias is not translated yet")
-          }
-          if isBox { capturedBoxes.insert(place.root) }
-          first.append(read(place))
-          let field = "c\(entry.parameters[results + fixed + index].id)"
-          later.append("silCall.\(field)")
-          memory.append((field, name, place))
-        default:
-          guard case .value(let text) = item else {
-            if case .nothing = item {
-              first.append("0")
-            } else if case .constant(let text) = item {
-              first.append(text)
-            } else {
-              throw fail("a closure that captures another closure is not translated yet")
-            }
-            later.append(name)
-            continue
-          }
-          first.append(text)
-          later.append(name)
+        next = next.replacingOccurrences(
+          of: "$segment", with: segment.replacingOccurrences(of: "$0", with: "(silOne)"))
+      }
+      let answerType = loop.changesAnswer || generics.count < 2 ? "" : generics[1]
+      var taken: [(type: String, text: String)] = [(element, "silItem")]
+      if loop.takesAnswer { taken.insert((answerType, "silAnswer"), at: 0) }
+      let start = loop.takesAnswer ? try value(arguments[closureIndex - 1]) : loop.start
+      var captures = SilCaptures()
+      let step: String
+      if captured.isEmpty, let described = describedCall(target) {
+        step = "LET silOne == \(described(taken.map(\.text))) IN\n    "
+      } else {
+        guard let closure = owner.module.functions[target], let entry = closure.blocks.first else {
+          throw fail("a closure that is not written here is not translated yet")
         }
+        var called = Version()
+        captures = try readCaptures(target, captured, entry, &called)
+        let given = try closureArguments(closure, entry, taken, captured.count) + captures.names
+        let one = try closureResult(
+          closure, entry, changesFirst: loop.changesAnswer,
+          returning: generics.count > 1 ? generics[1] : "")
+        step = """
+          LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
+              IF silCall.k = "throw" THEN [k |-> "throw", r |-> silCall.r\(captures.after)] ELSE
+              IF silCall.k # "ret" THEN SilTrap("a call that is not allowed") ELSE
+              LET silOne == \(one) IN
+              
+          """
       }
-      for (root, isUsed) in [
-        ("g", owner.usesGlobals(target, called)), ("h", owner.usesHeap(target, called)),
-      ]
-      where isUsed {
-        names.append(root)
-        given.append(root)
-        first.append(current[root] ?? root)
-        later.append("silCall.\(root)")
-        memory.append((root, root, Place(root: root)))
-      }
+      let names = ["silAt", "silItems", "silAnswer"] + captures.names
+      let first = ["1", items, start] + captures.given
+      let later = ["silAt + 1", "silItems", "(\(next))"] + captures.later
       versions += 1
       let name = "\(prefix)_each\(instruction.results.first ?? versions)_\(versions)"
-      let before = memory.map { ", \($0.field) |-> \($0.name)" }.joined()
-      let after = memory.map { ", \($0.field) |-> silCall.\($0.field)" }.joined()
       let stop =
         loop.stop.map {
-          "IF \($0) THEN [k |-> \"ret\", r |-> \(loop.early)\(after)] ELSE\n  "
+          "IF \($0) THEN [k |-> \"ret\", r |-> \(loop.early)\(captures.after)] ELSE\n    "
         } ?? ""
-      let body: String
-      if unordered != nil, let operation = loop.unordered {
-        let unchanged = memory.map { " /\\ silCall.\($0.field) = \($0.name)" }.joined()
-        let selection: String
-        switch operation {
-        case .filter: selection = "{silItem \\in silItems : silTest(silItem)}"
-        case .mapValues:
-          selection = "[silKey \\in DOMAIN silItems |-> silTest(silItems[silKey])]"
-        case .contains: selection = "TRUE \\in {silTest(silItem) : silItem \\in silItems}"
-        case .allSatisfy: selection = "FALSE \\notin {silTest(silItem) : silItem \\in silItems}"
-        }
-        body = """
-          \(name)(\(names.joined(separator: ", "))) ==
-            LET silTest(silItem) ==
-              LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
-              IF silCall.k = "ret"\(unchanged) THEN \(one)
-              ELSE Assert(FALSE, "tla-swift can't model a predicate with side effects in unordered iteration")
-            IN [k |-> "ret", r |-> (\(selection))\(before)]
-          """
-      } else {
-        body = """
-          \(name)(\(names.joined(separator: ", "))) ==
-            IF silAt > Len(silItems) THEN [k |-> "ret", r |-> silAnswer\(before)] ELSE
-            LET silItem == silItems[silAt] IN
-            LET silCall == \(owner.operatorName(target, called))(\(given.joined(separator: ", "))) IN
-            IF silCall.k = "throw" THEN [k |-> "throw", r |-> silCall.r\(after)] ELSE
-            IF silCall.k # "ret" THEN SilTrap("a call that is not allowed") ELSE
-            LET silOne == \(one) IN
-            \(stop)\(name)(\(later.joined(separator: ", ")))
-          """
-      }
+      let body = """
+        \(name)(\(names.joined(separator: ", "))) ==
+          IF silAt > Len(silItems) THEN [k |-> "ret", r |-> silAnswer\(captures.before)] ELSE
+          LET silItem == silItems[silAt] IN
+          \(step)\(stop)\(name)(\(later.joined(separator: ", ")))
+        """
       owner.add(name, names.count, body)
       let answer = "call\(versions)"
       output += "LET \(answer) == \(name)(\(first.joined(separator: ", "))) IN\n  "
@@ -2489,19 +2556,416 @@ final class SilTranslator {
         output +=
           "IF \(answer).k # \"ret\" THEN SilTrap(\"an error that was not handled\") ELSE\n  "
       }
-      for item in memory { write(item.place, "\(answer).\(item.field)") }
+      for item in captures.memory { write(item.place, "\(answer).\(item.field)") }
       if let sourcePlace { write(sourcePlace, "\(answer).r") }
       let returnsAddress = text.components(separatedBy: " -> ").last?.contains("@out ") == true
-      if returnsAddress { write(try place(arguments[0]), "\(answer).r") }
+      let made = loop.cut.map { cut($0, source, all, type, "\(answer).r") } ?? "\(answer).r"
+      if returnsAddress { write(try place(arguments[0]), made) }
       if !returnsAddress, closureIndex > 0, !loop.takesAnswer {
-        write(try place(arguments[0]), "\(answer).r")
+        write(try place(arguments[0]), made)
       }
-      let result = returnsAddress || sourcePlace != nil ? "0" : "\(answer).r"
+      let result = returnsAddress || sourcePlace != nil ? "0" : made
       if isTry {
-        try branch(on: answer, normalValue: sourcePlace == nil ? nil : result, instruction)
+        try branch(
+          on: answer, normalValue: sourcePlace == nil && loop.cut == nil ? nil : result, instruction
+        )
       } else {
         bind(instruction, result)
       }
+    }
+
+    /// What `prefix(while:)` or `drop(while:)` returns when the first `count` elements match.
+    private func cut(
+      _ kind: SilClosureLoop.Cut, _ source: String, _ elements: String, _ type: String,
+      _ count: String
+    ) -> String {
+      if isSilText(type) {
+        return kind == .prefix
+          ? "SubSeq(\(source), 1, \(count))" : "SubSeq(\(source), \(count) + 1, Len(\(source)))"
+      }
+      let base = type.hasPrefix("ArraySlice<") ? "\(source).b" : "0"
+      let middle = "\(base) + \(count)"
+      return kind == .prefix
+        ? "SilPart(\(elements), \(base), \(middle), \(base))"
+        : "SilPart(\(elements), \(middle), \(base) + Len(\(elements)), \(base))"
+    }
+
+    private func isClosure(_ id: Int) throws -> Bool {
+      switch try symbol(id) {
+      case .function, .closure: return true
+      default: return false
+      }
+    }
+
+    private func closureParts(_ item: Symbol) -> (target: String, captured: [Symbol])? {
+      switch item {
+      case .function(let name): return (name, [])
+      case .closure(let name, let captured): return (name, captured)
+      default: return nil
+      }
+    }
+
+    /// `removeAll(where:)` changes the array while it calls the closure.
+    private func requireApart(_ source: Place, _ target: String, _ captured: [Symbol]) throws {
+      let isShared = captured.contains {
+        switch $0 {
+        // Swift refuses a closure that reads the array through the value that contains it.
+        case .address(let place):
+          return overlaps(place, source) && place.steps.count >= source.steps.count
+        case .box(let place): return overlaps(place, source)
+        default: return false
+        }
+      }
+      if isShared {
+        throw fail(
+          "removeAll(where:) with a capture that shares storage with the array is not translated yet"
+        )
+      }
+      if source.root == "g", case .field(let name) = source.steps.first,
+        owner.globalsUsed(target).contains(name)
+      {
+        throw fail(
+          "removeAll(where:) with a predicate that accesses the array is not translated yet")
+      }
+      if source.root == "h", owner.usesHeap(target) {
+        throw fail(
+          "removeAll(where:) with a predicate that accesses heap storage is not translated yet")
+      }
+    }
+
+    /// What a closure captured, for an operator that calls it.
+    private struct SilCaptures {
+      var names: [String] = []
+      var given: [String] = []
+      /// The captured values after a call.
+      var later: [String] = []
+      var memory: [(field: String, name: String, place: Place)] = []
+
+      var before: String { memory.map { ", \($0.field) |-> \($0.name)" }.joined() }
+      var after: String { memory.map { ", \($0.field) |-> silCall.\($0.field)" }.joined() }
+      var isUnchanged: String {
+        memory.map { " /\\ silCall.\($0.field) = \($0.name)" }.joined()
+      }
+    }
+
+    private func readCaptures(
+      _ target: String, _ captured: [Symbol], _ entry: SilBlock, _ called: inout Version
+    ) throws -> SilCaptures {
+      var found = SilCaptures()
+      var capturedBoxes: Set<String> = []
+      let parameters = entry.parameters.suffix(captured.count)
+      for (index, (item, parameter)) in zip(captured, parameters).enumerated() {
+        if case .keyPath(let parts) = item {
+          called.keyPaths[parameter.id] = parts
+          continue
+        }
+        let name = "silGiven\(index)"
+        found.names.append(name)
+        switch item {
+        case .address(let place), .box(let place):
+          let isBox: Bool
+          if case .box = item { isBox = true } else { isBox = false }
+          if capturedBoxes.contains(place.root)
+            || (isBox && found.memory.contains(where: { $0.place.root == place.root }))
+          {
+            throw fail("capturing a box and an alias is not translated yet")
+          }
+          if isBox { capturedBoxes.insert(place.root) }
+          found.given.append(read(place))
+          let field = "c\(parameter.id)"
+          found.later.append("silCall.\(field)")
+          found.memory.append((field, name, place))
+          continue
+        case .value(let text), .constant(let text): found.given.append(text)
+        case .nothing: found.given.append("0")
+        default: throw fail("a closure that captures another closure is not translated yet")
+        }
+        found.later.append(name)
+      }
+      for (root, isUsed) in [
+        ("g", owner.usesGlobals(target, called)), ("h", owner.usesHeap(target, called)),
+      ]
+      where isUsed {
+        found.names.append(root)
+        found.given.append(current[root] ?? root)
+        found.later.append("silCall.\(root)")
+        found.memory.append((root, root, Place(root: root)))
+      }
+      return found
+    }
+
+    /// The arguments of a closure before those it captured. A closure takes each part of a tuple.
+    private func closureArguments(
+      _ closure: SilFunction, _ entry: SilBlock, _ values: [(type: String, text: String)],
+      _ captured: Int
+    ) throws -> [String] {
+      let types = SilTranslator.parameterTypes(closure.type)
+      let results = entry.parameters.count - types.count
+      let count = types.count - captured
+      let parts = values.flatMap { silTupleParts($0.type, $0.text) }
+      guard results >= 0, count == values.count || count == parts.count else {
+        throw fail("the closure \(closure.name) has a form that is not translated yet")
+      }
+      return entry.parameters.prefix(results).map {
+        owner.initialValue(String($0.type.dropFirst()))
+      } + (count == values.count ? values.map(\.text) : parts)
+    }
+
+    /// The value of a call of a closure that is named silCall.
+    private func closureResult(
+      _ closure: SilFunction, _ entry: SilBlock, changesFirst: Bool, returning result: String
+    ) throws -> String {
+      if changesFirst {
+        let types = SilTranslator.parameterTypes(closure.type)
+        return "silCall.c\(entry.parameters[entry.parameters.count - types.count].id)"
+      }
+      guard closure.type.contains("(@out ") || closure.type.contains("-> @out ") else {
+        // SIL returns the parts of all tuples in one list.
+        guard silTupleParts(result, "").count == silTupleSize(result) else {
+          throw fail("a closure that returns a tuple inside a tuple is not translated yet")
+        }
+        return "silCall.r"
+      }
+      let type = closure.type.components(separatedBy: " for <")[0]
+      let list = type.components(separatedBy: " -> ").last ?? ""
+      let results = silSplit(list.hasPrefix("(") ? String(list.dropFirst().dropLast()) : list)
+      guard results.filter({ !$0.hasPrefix("@error") }).count == 1 else {
+        throw fail("the closure \(closure.name) has a form that is not translated yet")
+      }
+      return "silCall.c\(entry.parameters[0].id)"
+    }
+
+    /// A library function that has a description, given to another function as a closure.
+    private func describedCall(_ symbol: String) -> (([String]) -> String)? {
+      let base = canonicalSymbol(owner.origin(symbol))
+      let types = owner.module.copies[symbol]?.types ?? []
+      func fill(_ template: String, _ values: [String]) -> String {
+        values.enumerated().reversed().reduce(template) {
+          $0.replacingOccurrences(of: "$\($1.offset)", with: $1.element)
+        }
+      }
+      if let template = silLibrary[base] ?? silFloatLibrary[base] {
+        return { fill(template, $0) }
+      }
+      guard
+        let effect = silEffect(
+          base, type: types.first ?? "", source: types.dropFirst().first ?? ""),
+        effect.trap == nil, effect.writes.isEmpty, effect.heap == nil, effect.defaults.isEmpty
+      else { return nil }
+      return { values in
+        let refuse =
+          effect.refuse.map { "IF \($0) THEN Assert(FALSE, \"\(effect.refusal)\") ELSE " } ?? ""
+        return "(" + fill(refuse + effect.result, values) + ")"
+      }
+    }
+
+    /// Calls a closure inside an expression, where it may not throw or change memory.
+    private func pureCall(
+      _ argument: Int, taking types: [String], returning result: String = "",
+      changesFirst: Bool = false
+    ) throws -> ([String]) -> String {
+      guard let (target, captured) = closureParts(withoutThunk(try symbol(argument))) else {
+        throw fail("a closure that is not written here is not translated yet")
+      }
+      if captured.isEmpty, let described = describedCall(target) { return described }
+      let base = canonicalSymbol(owner.origin(target))
+      if let order = silDerivedOrder[base], let type = owner.module.copies[target]?.types.first {
+        let compare = try pureOrder(order.operation, type)
+        return { values in
+          let answer =
+            order.isSwapped ? compare(values[1], values[0]) : compare(values[0], values[1])
+          return order.isNegated ? "(~(\(answer)))" : "(\(answer))"
+        }
+      }
+      guard let closure = owner.module.functions[target], let entry = closure.blocks.first else {
+        throw fail("a closure that is not written here is not translated yet")
+      }
+      var called = Version()
+      let captures = try readCaptures(target, captured, entry, &called)
+      let names = types.indices.map { "silArgument\($0)" }
+      let given =
+        try closureArguments(
+          closure, entry, zip(types, names).map { (type: $0, text: $1) }, captured.count)
+        + captures.names
+      let one = try closureResult(
+        closure, entry, changesFirst: changesFirst, returning: result)
+      versions += 1
+      let name = "\(prefix)_pure\(versions)"
+      let all = captures.names + names
+      let list = given.isEmpty ? "" : "(\(given.joined(separator: ", ")))"
+      owner.add(
+        name, all.count,
+        """
+        \(name)\(all.isEmpty ? "" : "(\(all.joined(separator: ", ")))") ==
+          LET silCall == \(owner.operatorName(target, called))\(list) IN
+          IF silCall.k = "skip" THEN SilTrap("a call that is not allowed") ELSE
+          IF silCall.k = "ret"\(captures.isUnchanged) THEN \(one)
+          ELSE Assert(FALSE, "tla-swift can't model a closure that throws or has side effects in this call")
+        """)
+      return { values in
+        let arguments = captures.given + values
+        return arguments.isEmpty ? name : "\(name)(\(arguments.joined(separator: ", ")))"
+      }
+    }
+
+    private func callUnordered(
+      _ operation: SilClosureLoop.Unordered, _ items: String, _ generics: [String],
+      _ arguments: [Int], _ closureIndex: Int, changesAnswer: Bool
+    ) throws -> String {
+      let closure = arguments[closureIndex]
+      let type = generics.first ?? ""
+      let element = silElementType(type) ?? type
+      switch operation {
+      case .contains, .allSatisfy, .first, .filter:
+        let test = try pureCall(closure, taking: [element])(["silItem"])
+        switch operation {
+        case .contains: return "(TRUE \\in {\(test) : silItem \\in \(items)})"
+        case .allSatisfy: return "(FALSE \\notin {\(test) : silItem \\in \(items)})"
+        case .first: return "SilOnly({silItem \\in \(items) : \(test)})"
+        default: return "{silItem \\in \(items) : \(test)}"
+        }
+      case .filterPairs:
+        let test = try pureCall(
+          closure, taking: ["(\(generics.prefix(2).joined(separator: ", ")))"])
+        let kept = "{silK \\in DOMAIN \(items) : \(test(["<<silK, \(items)[silK]>>"]))}"
+        return "[silKey \\in \(kept) |-> \(items)[silKey]]"
+      case .mapValues, .compactMapValues:
+        let change = try pureCall(
+          closure, taking: [generics.count > 1 ? generics[1] : ""],
+          returning: generics.count > 2 ? generics[2] : "")
+        let made = "[silKey \\in DOMAIN \(items) |-> \(change(["\(items)[silKey]"]))]"
+        return operation == .mapValues ? made : "SilPresent(\(made))"
+      case .reduce:
+        let answer = changesAnswer || generics.count < 2 ? "" : generics[1]
+        let next = try pureCall(
+          closure, taking: [answer, element], returning: answer, changesFirst: changesAnswer)
+        let start = try value(arguments[closureIndex - 1])
+        return """
+          (LET silItems == SilFewPlaces(\(items))
+               silFold[silLeft \\in SUBSET DOMAIN silItems] ==
+                 IF silLeft = {} THEN {\(start)}
+                 ELSE UNION {{\(next(["silBefore", "silItems[silPlace]"])) : silBefore \\in silFold[silLeft \\ {silPlace}]} : silPlace \\in silLeft}
+           IN SilSame(silFold[DOMAIN silItems]))
+          """
+      }
+    }
+
+    /// Calls a library function that orders or combines elements with a closure.
+    private func call(
+      _ kind: SilPureCall, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      let generics = typeArguments(instruction.text)
+      guard let last = arguments.last, let type = generics.first else {
+        throw fail(instruction.text)
+      }
+      let closureIndex = try arguments.lastIndex(where: isClosure)
+      func closure(_ types: [String], returning result: String = "") throws -> ([String]) -> String
+      {
+        guard let closureIndex else {
+          throw fail("a closure that is not written here is not translated yet")
+        }
+        return try pureCall(arguments[closureIndex], taking: types, returning: result)
+      }
+      func lambda(_ type: String, returning result: String) throws -> String {
+        let call = try closure([type, type], returning: result)
+        return "LAMBDA silA, silB : (\(call(["silA", "silB"])))"
+      }
+      /// The elements of the sequence before the closure, or before the type when there is none.
+      func sequence(_ type: String) throws -> String {
+        let index = closureIndex.map { $0 - 1 } ?? 0
+        guard let elements = silElements(type) ?? silPairs(type), index >= 0 else {
+          throw fail("reading \(type) into a dictionary is not translated yet")
+        }
+        return elements.replacingOccurrences(of: "$0", with: try value(arguments[index]))
+      }
+      switch kind {
+      case .sorted, .sort, .first:
+        guard let element = silElementType(type),
+          let elements = silAnySequence(type) ?? silElements(type),
+          kind != .sort || elements == "$0"
+        else { throw fail("sorting \(type) is not translated yet") }
+        let isUnordered = silAnySequence(type) != nil
+        let items = elements.replacingOccurrences(of: "$0", with: try value(last))
+        if case .first(let isMax) = kind {
+          let rule = isUnordered ? "SilOnlyBy" : "SilFirstBy"
+          let result =
+            "\(rule)(\(items), \(try lambda(element, returning: "Bool")), \(isMax ? "TRUE" : "FALSE"))"
+          try finish(instruction, arguments, result)
+          return
+        }
+        let result =
+          "SilSort(\(items), \(try lambda(element, returning: "Bool")), \(isUnordered ? "TRUE" : "FALSE"))"
+        try finish(instruction, arguments, result, changing: kind == .sort ? last : nil)
+      case .merge, .merging:
+        let pairs = try sequence(generics.count > 2 && generics[2] != "Never" ? generics[2] : "")
+        let result =
+          "SilMerge(\(try value(last)), \(pairs), \(try lambda(generics[1], returning: generics[1])))"
+        try finish(instruction, arguments, result, changing: kind == .merge ? last : nil)
+      case .mergeDictionary, .mergingDictionary:
+        let pairs = try sequence("Dictionary<\(type), \(generics[1])>")
+        let result =
+          "SilMerge(\(try value(last)), \(pairs), \(try lambda(generics[1], returning: generics[1])))"
+        try finish(instruction, arguments, result, changing: kind == .mergeDictionary ? last : nil)
+      case .fromPairs:
+        let pairs = try sequence(generics.count > 2 ? generics[2] : "")
+        let result =
+          "SilMerge([silK \\in {} |-> 0], \(pairs), \(try lambda(generics[1], returning: generics[1])))"
+        try finish(instruction, arguments, result)
+      case .fromUniquePairs:
+        let pairs = try sequence(generics.count > 2 ? generics[2] : "")
+        output += "IF SilHasDupKey(\(pairs)) THEN SilTrap(\"Duplicate values for key\") ELSE\n  "
+        try finish(instruction, arguments, "SilDictFromPairs(\(pairs))")
+      case .grouping:
+        // Swift calls these <Key, Value, Source>, and Value is an array of the elements.
+        let source =
+          generics.dropFirst().first { silElements($0) != nil && $0 != generics[1] }
+          ?? generics.dropFirst().first ?? ""
+        guard silElements(source) != nil, let element = silElementType(source) else {
+          throw fail("grouping \(source) is not translated yet")
+        }
+        let items = try sequence(source)
+        let key = try closure([element])(["\(items)[silI]"])
+        let keys = "[silI \\in 1..Len(\(items)) |-> \(key)]"
+        try finish(instruction, arguments, "SilGroup(\(items), \(keys))")
+      case .defaultValue:
+        guard let closureIndex, closureIndex > 0 else { throw fail(instruction.text) }
+        let key = try value(arguments[closureIndex - 1])
+        let dictionary = try value(last)
+        try finish(
+          instruction, arguments,
+          "(IF \(key) \\in DOMAIN \(dictionary) THEN \(dictionary)[\(key)] ELSE \(try closure([], returning: generics[1])([])))"
+        )
+      }
+    }
+
+    /// TLC reads a value only when it is used, and one that a closure made can stop the program.
+    private func readNow(_ value: String) {
+      output += "IF ~SilIsRead(\(value)) THEN SilTrap(\"unreachable code\") ELSE\n  "
+    }
+
+    /// Passes on the result of a call that can't throw.
+    private func finish(
+      _ instruction: SilInstruction, _ arguments: [Int], _ result: String, changing: Int? = nil
+    ) throws {
+      made += 1
+      output += "LET v\(made) == \(result) IN\n  "
+      readNow("v\(made)")
+      var value = "v\(made)"
+      let returnsAddress =
+        instruction.text.components(separatedBy: " -> ").last?.contains("@out ") == true
+      if let target = changing ?? (returnsAddress ? arguments[0] : nil) {
+        write(try place(target), value)
+        value = "0"
+      }
+      guard instruction.name == "try_apply" else {
+        bind(instruction, value)
+        return
+      }
+      guard let normal = silBetween(instruction.text + ",", "normal ", ",") else {
+        throw fail(instruction.text)
+      }
+      let takes = function.blocks.first { $0.label == normal }?.parameters.isEmpty == false
+      output += jump(normal, takes ? [value] : [])
     }
 
     func typeArgument(_ text: String) -> String { typeArguments(text).first ?? "" }
@@ -2533,11 +2997,18 @@ final class SilTranslator {
         }
         return text.replacingOccurrences(of: "$h", with: current["h"] ?? "h")
       }
+      if effect.result == silDefaultArgument {
+        symbols[instruction.results.first ?? -1] = .constant(silDefaultArgument)
+        return
+      }
+      for index in effect.defaults where try value(inputs[index]) != silDefaultArgument {
+        throw fail(effect.refusal)
+      }
       if let trap = effect.trap {
         output += "IF \(try fill(trap)) THEN SilTrap(\"\(effect.message)\") ELSE\n  "
       }
       if let refused = effect.refuse {
-        output += "IF \(try fill(refused)) THEN Assert(FALSE, \"\(effect.message)\") ELSE\n  "
+        output += "IF \(try fill(refused)) THEN Assert(FALSE, \"\(effect.refusal)\") ELSE\n  "
       }
       let result = try fill(effect.result)
       if let heap = effect.heap {
@@ -2566,9 +3037,17 @@ final class SilTranslator {
     /// Array elements changed in place. The yielded address is the element itself.
     func translateYield(_ instruction: SilInstruction) throws {
       let ids = instruction.operands
-      guard case .function(let symbol) = try symbol(ids[0]),
-        silArrayAccessors.contains(canonicalSymbol(owner.origin(symbol)))
-      else {
+      guard case .function(let symbol) = try symbol(ids[0]) else {
+        try translateCall(instruction)
+        return
+      }
+      copiedTypes = owner.module.copies[symbol]?.types
+      let base = canonicalSymbol(owner.origin(symbol))
+      if let isOptional = silDictionaryAccessors[base] {
+        try lendEntry(instruction, isOptional: isOptional)
+        return
+      }
+      guard silArrayAccessors.contains(base) else {
         try translateCall(instruction)
         return
       }
@@ -2686,6 +3165,19 @@ final class SilTranslator {
         bind(instruction, "SilFloatHigh(\(bits), \(bias))")
         return
       }
+      if name == "lshr_Int64" || name == "lshr_Int32",
+        case .floatBits(let bits, let bias) = try symbol(ids[0]),
+        try value(ids[1]) == (bias == 1023 ? "63" : "31")
+      {
+        bind(instruction, "SilFloatSign(\(bits))")
+        return
+      }
+      if name == "lshr_Int64", case .indexBits(let index) = try symbol(ids[0]),
+        try value(ids[1]) == "14"
+      {
+        bind(instruction, "(\(index) * 4)")
+        return
+      }
       if name.contains("FPIEEE") {
         if name.hasPrefix("fcmp_"), let kind = name.components(separatedBy: "_").dropFirst().first {
           for (index, item) in try ids.prefix(2).map(symbol).enumerated() {
@@ -2797,8 +3289,12 @@ final class SilTranslator {
       case "shl": expression = "SilShl(\(a), \(b), \(bits))"
       case "lshr": expression = "SilLshr(\(a), \(b), \(bits))"
       case "ashr": expression = "SilAshr(\(a), \(b))"
-      case "truncOrBitCast", "trunc": expression = "SilNarrow(\(a), \(bits))"
-      case "sextOrBitCast", "sext": expression = a
+      case "truncOrBitCast", "trunc":
+        expression = bits == 1 ? "(\(a) % 2 = 1)" : "SilNarrow(\(a), \(bits))"
+      case "sextOrBitCast", "sext":
+        expression = name.contains("_Int1_") ? "(IF \(a) THEN -1 ELSE 0)" : a
+      case "zextOrBitCast" where name.contains("_Int1_"), "zext" where name.contains("_Int1_"):
+        expression = "(IF \(a) THEN 1 ELSE 0)"
       case "zextOrBitCast", "zext":
         expression = parts.count > 2 ? width(parts[1]).map { "SilU(\(a), \($0))" } : nil
       default: expression = nil

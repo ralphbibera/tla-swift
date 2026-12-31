@@ -25,6 +25,15 @@ let silFloatModule = #"""
   SilFloatRoot(a) ==
     IF a < 0 THEN SilInexact ELSE LET r == SilRoot(a * 1024, 0, 46340) IN IF r * r = a * 1024 THEN r ELSE SilInexact
   SilHypot(a, b) == LET s == a * a + b * b  r == SilRoot(s, 0, 46340) IN IF r * r = s THEN r ELSE SilInexact
+  SilFloatSign(a) == IF a = 0 THEN Assert(FALSE, "tla-swift can't model the sign of a zero") ELSE IF a < 0 THEN 1 ELSE 0
+  RECURSIVE SilFloatPower(_, _)
+  SilFloatPower(a, k) ==
+    IF k = 0 THEN 1024
+    ELSE LET rest == SilFloatPower(a, k - 1) IN IF rest > 4194304 * 1024 \/ rest < -(4194304 * 1024) THEN SilInexact ELSE SilFloatMul(a, rest, 64)
+  SilFloatPow(a, b) ==
+    IF b % 1024 # 0 \/ b > 64 * 1024 \/ b < -(64 * 1024) THEN SilInexact
+    ELSE IF b < 0 THEN SilFloatDiv(1024, SilFloatPower(a, -(b \div 1024)), 64)
+    ELSE SilFloatPower(a, b \div 1024)
   RECURSIVE SilLog2(_)
   SilLog2(x) == IF x < 2 THEN 0 ELSE 1 + SilLog2(x \div 2)
   SilFloatHigh(a, bias) ==
@@ -95,6 +104,8 @@ let silFloatLibrary: [String: String] = [
   "@$sSdySdSfcfC": "$0",
   "@$sSo5hypotyS2d_SdtFTo": "SilHypot($0, $1)",
   "@hypot": "SilHypot($0, $1)",
+  "@$sSo3powyS2d_SdtFTo": "SilFloatPow($0, $1)",
+  "@pow": "SilFloatPow($0, $1)",
   "@$s10Foundation4DateV21timeIntervalSince1970ACSd_tcfC": "$0",
   "@$s10Foundation4DateV21timeIntervalSince1970Sdvg": "$0",
   "@$s10Foundation4DateV17timeIntervalSinceySdACF": "($1 - $0)",

@@ -6,15 +6,22 @@ let silSortingModule = #"""
   SilAnyOrder(set) ==
     IF set = {} THEN <<>>
     ELSE LET one == CHOOSE silItem \in set : TRUE IN <<one>> \o SilAnyOrder(set \ {one})
+  SilSmaller(s, less(_, _)) ==
+    [silI \in 1..Len(s) |-> {silJ \in 1..Len(s) : silI # silJ /\ less(s[silJ], s[silI])}]
+  SilIsOrder(s, less(_, _)) ==
+    LET before == SilSmaller(s, less)
+        places == 1..Len(s)
+    IN /\ ~\E silI, silJ \in places : silI \in before[silJ] /\ silJ \in before[silI]
+       /\ ~\E silI, silJ, silK \in places :
+            silI # silK /\ silI \in before[silJ] /\ silI \notin before[silK] /\ silK \notin before[silJ]
   SilSort(s, less(_, _), isStrict) ==
     LET places == 1..Len(s)
-        before == [silI \in places |-> {silJ \in places : less(s[silJ], s[silI])}]
+        before == SilSmaller(s, less)
         rank == [silI \in places |->
           Cardinality(before[silI] \cup {silJ \in places : silJ <= silI /\ silI \notin before[silJ]})]
-    IN IF \/ \E silI, silJ \in places : silI \in before[silJ] /\ silJ \in before[silI]
-          \/ \E silI, silJ, silK \in places : silI \in before[silJ] /\ silI \notin before[silK] /\ silK \notin before[silJ]
+    IN IF ~SilIsOrder(s, less)
        THEN Assert(FALSE, "tla-swift can't model sorting with a < that is not an order")
-       ELSE IF isStrict /\ \E silI, silJ \in places : silI # silJ /\ silI \notin before[silJ] /\ silJ \notin before[silI]
+       ELSE IF isStrict /\ \E silI, silJ \in places : s[silI] # s[silJ] /\ silI \notin before[silJ] /\ silJ \notin before[silI]
        THEN Assert(FALSE, "tla-swift can't model the order of equal elements of a set")
        ELSE [silN \in places |-> s[CHOOSE silI \in places : rank[silI] = silN]]
   """#
@@ -24,18 +31,12 @@ extension SilModule {
   func isDescribed(_ symbol: String) -> Bool {
     guard let copy = copies[symbol] else { return isSilDescribed(symbol) }
     return isSilDescribed(copy.base)
+      || silEffect(
+        canonicalSymbol(copy.base), type: copy.types.first ?? "",
+        source: copy.types.dropFirst().first ?? "") != nil
       || canonicalSymbol(copy.base) == silArrayOfSequence
         && copy.types.count > 1 && silUnordered(copy.types[1]) != nil
   }
-}
-
-func silSortedElement(_ type: String) -> String? {
-  if type.hasPrefix("Dictionary<"), type.hasSuffix(">.Keys") {
-    return silSplit(String(type.dropFirst("Dictionary<".count).dropLast(">.Keys".count))).first
-  }
-  let kinds = ["Array<", "ContiguousArray<", "ArraySlice<", "Set<"]
-  guard let kind = kinds.first(where: type.hasPrefix), type.hasSuffix(">") else { return nil }
-  return String(type.dropFirst(kind.count).dropLast())
 }
 
 /// The calls of sorted() that are the only readers of the array that `made` returned, or nil when
