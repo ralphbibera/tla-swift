@@ -156,7 +156,7 @@ To try the values that matter to you, bound the arguments.
 
 ## Choose the arguments
 
-Write bounds in doc comments above the action. An unnamed bound applies to matching parameters. A named bound overrides it for that parameter.
+Write bounds in doc comments above the action, or above an init of the type that the rules take. An unnamed bound applies to matching parameters. A named bound overrides it for that parameter.
 
 Save this as `Bounds.swift`.
 
