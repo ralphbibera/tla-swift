@@ -359,7 +359,7 @@ private final class SilValues {
   }
 
   func parameter(
-    _ type: String, isBeforeCalls: Bool, takesObjects: Bool = false
+    _ type: String, isBeforeCalls: Bool, takesObjects: Bool = false, isInSubscript: Bool = false
   ) throws -> SilDomain {
     do {
       if takesObjects, readable == nil, findObject(in: type, module.nominals) != nil {
@@ -369,7 +369,7 @@ private final class SilValues {
         )
       }
       let made = takesObjects ? try prepared(type, isBeforeCalls) : nil
-      return reduce(try made ?? argument(type, isBeforeCalls), type)
+      return reduce(try made ?? argument(type, isBeforeCalls), type, isInSubscript)
     } catch let error
       as SilError
     {
@@ -380,12 +380,14 @@ private final class SilValues {
   }
 
   /// On the last rung, an argument made of parts takes only a few samples.
-  private func reduce(_ made: SilDomain, _ type: String) -> SilDomain {
+  private func reduce(
+    _ made: SilDomain, _ type: String, _ isInSubscript: Bool
+  ) -> SilDomain {
     let nominal = module.nominals[canonicalType(type)]
     let isPlainEnum =
       nominal?.kind == .enumeration && nominal?.cases.allSatisfy { $0.payload == nil } == true
     guard rung.rawValue >= SilRung.few.rawValue, made.fewSize < made.size,
-      reducesPlainValues || !isLeaf(canonicalType(type)), !isPlainEnum
+      reducesPlainValues || isInSubscript || !isLeaf(canonicalType(type)), !isPlainEnum
     else { return made }
     return SilDomain(
       all: made.few, few: made.few, size: made.fewSize, fewSize: made.fewSize,
@@ -1599,13 +1601,31 @@ func makeSilModel(
         !isPublicOnly || isPublic
       else { continue }
       let types = silParameters(function)
-      if !isObject, driver == nil, isPublic, !isGeneric(function),
-        let last = types.last, last.isInout, last.type == stateType
+      // A setter with code of its own is a method in all but name.
+      let isStored = module.nominals[stateName]?.fields.contains { $0.name == field } == true
+      let isCalled = isStored ? isPublic && !isObject : isPublic || abstract == nil
+      if isCalled, driver == nil, !isGeneric(function),
+        let last = types.last, last.isInout || isObject, last.type == stateType
       {
         candidateActions.append(methodAction(function, types))
-      } else {
+      } else if !candidateActions.contains(where: { $0.function.name == function.name }) {
         settable.append(field)
       }
+    }
+  }
+  if stateType == nil, !isStateless {
+    let stored = Set(module.globals.map(\.name))
+    for function in module.order.compactMap({ module.functions[$0] })
+    where function.name.hasSuffix(".setter") && function.type.hasPrefix("@convention(thin)")
+      && !function.isPrivate && !function.isForeign && !function.isLibrary
+    {
+      let field = String(function.name.dropLast(7))
+      guard !field.contains("."), !stored.contains(field),
+        !isPublicOnly || module.publicNames.contains(".\(function.name)")
+      else { continue }
+      candidateActions.append(
+        SilAction(
+          function: function, arguments: silParameters(function).map { .sampled($0.type) }))
     }
   }
   var other = SilOtherPaths()
@@ -1813,7 +1833,10 @@ func makeSilModel(
       do {
         let types = action.parameters.map { canonicalType($0.type) }
         var sets = try types.map {
-          try values.parameter($0, isBeforeCalls: false, takesObjects: true)
+          // An index and a value multiply each other in every state.
+          try values.parameter(
+            $0, isBeforeCalls: false, takesObjects: true,
+            isInSubscript: action.function.name.hasSuffix(".subscript.setter"))
         }
         for (index, type) in types.enumerated() where sets[index].maker != nil {
           sets[index].repeatArguments(types[..<index].indices.filter { types[$0] == type })

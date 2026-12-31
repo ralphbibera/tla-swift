@@ -613,7 +613,7 @@ func parseSil(_ text: String) throws -> SilModule {
       level == 1 && !extensionAccess.isEmpty
       && !line.split(separator: " ").contains { access.contains(String($0)) }
     let declaration = inheritsAccess ? extensionAccess + line : line
-    if line.contains("func ") || line.contains("init") {
+    if line.contains("func ") || line.contains("init") || line.contains("subscript(") {
       module.declarations.append(SilDeclaration(owner: owner, text: declaration))
     }
     if declaration.split(separator: " ").contains("public"), let name = declaredName(declaration) {

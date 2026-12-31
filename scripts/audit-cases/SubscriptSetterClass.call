@@ -1,0 +1,1 @@
+let c = Cache(); c["a"] = 3; print(ok(c))

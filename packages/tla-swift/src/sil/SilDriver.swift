@@ -40,11 +40,21 @@ struct SilDriver {
       return nil
     }
     let holdsObjects = module.nominals.canHoldObjects(state)
+    let isObject = module.nominals[state]?.kind == .object
     head =
       "extension \(base) where "
       + zip(generics, arguments).map { "\($0) == \($1)" }.joined(separator: ", ") + " {"
     for declaration in module.declarations where declaration.owner == base {
       if declaration.isPrivate || (isPublicOnly && !declaration.isPublic) { continue }
+      if let setter = SilSubscript(declaration.text) {
+        let name = "tlaSwiftCall\(calls.count + 1)"
+        calls.append(
+          Call(
+            name: name, target: "\(base).subscript.setter",
+            text: "\(isObject ? "" : "mutating ")func \(name)\(setter.parameters) "
+              + "{ self[\(setter.arguments)] = value }"))
+        continue
+      }
       guard let parts = SilSignature(declaration.text) else { continue }
       let isStatic = declaration.text.split(separator: " ").contains("static")
       let result = String(parts.result.dropFirst(4).prefix { $0 != "<" && $0 != "?" })
@@ -116,6 +126,30 @@ func silRefusedLines(
     reasons[number - first] = reasons[number - first] ?? String(line[mark.upperBound...])
   }
   return reasons.isEmpty ? nil : reasons
+}
+
+/// The parts of a declaration such as `subscript(_ i: Int) -> T? { get set }`.
+private struct SilSubscript {
+  let parameters: String
+  let arguments: String
+
+  init?(_ text: String) {
+    let words = text.split(separator: " ")
+    guard !words.contains("func"), !words.contains("static"),
+      !words.contains(where: { $0.hasSuffix("(set)") }), text.hasSuffix("{ get set }"),
+      let start = text.range(of: "subscript("),
+      let close = findClosing(text.index(before: start.upperBound), in: text)
+    else { return nil }
+    // A parameter of a subscript has a label only when it is written with two names.
+    let items = silSplit(String(text[start.upperBound..<close])).map {
+      $0.prefix { $0 != ":" }.contains(" ") ? $0 : "_ " + $0
+    }
+    let result = text[text.index(after: close)...].dropLast(" { get set }".count)
+    let method = "mutating func subscript(\(items.joined(separator: ", ")))\(result)"
+    guard let parts = SilSignature(method), parts.reasonNotToCall == nil else { return nil }
+    parameters = "(_ value: \(parts.result.dropFirst(4)), \(parts.parameters.dropFirst())"
+    arguments = parts.arguments
+  }
 }
 
 /// The parts of a printed declaration such as `mutating func push<S>(_ all: S) throws -> Int where …`.

@@ -324,4 +324,40 @@ final class SilArgumentTests: XCTestCase {
         rule: "true"
       ).result.status, .error)
   }
+
+  func testSettersWithCodeAreCalled() throws {
+    let source = """
+      KIND Grid {
+        private var cells = [0, 0]
+        var open = 0
+        init() {}
+        subscript(_ i: Int) -> Int {
+          get { GUARD ? cells[i] : 0 }
+          set { if GUARD { cells[i] = newValue } }
+        }
+        var first: Int { get { self[0] } set { self[0] = newValue * 5 } }
+      }
+      /// @always
+      func ok(_ grid: Grid) -> Bool { RULE }
+      """
+    func grid(_ kind: String, _ rule: String, guard isInside: String) throws -> CheckResult {
+      let result = try check(
+        source.replacingOccurrences(of: "KIND", with: kind)
+          .replacingOccurrences(of: "RULE", with: rule)
+          .replacingOccurrences(of: "GUARD", with: isInside))
+      XCTAssertEqual(result.notes, ["code outside that sets open directly"], kind)
+      return result.result
+    }
+    let isInside = "cells.indices.contains(i)"
+    for kind in ["struct", "final class"] {
+      XCTAssertEqual(
+        try grid(kind, "grid[1] != 3", guard: isInside).violation?.trace.last?.action,
+        "set_subscript", kind)
+      XCTAssertEqual(
+        try grid(kind, "grid.first != 15", guard: isInside).violation?.trace.last?.action,
+        "set_first", kind)
+      XCTAssertEqual(try grid(kind, "grid[1] < 4", guard: isInside).status, .success, kind)
+      XCTAssertEqual(try grid(kind, "true", guard: "i < 2").status, .error, kind)
+    }
+  }
 }
