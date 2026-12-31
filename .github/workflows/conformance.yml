@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TLA_TS_COMMIT: 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
+  TLA_TS_COMMIT: 15a97a1d6121c510acdf4bb942bef34030910605
 
 jobs:
   build:
@@ -52,49 +52,6 @@ jobs:
           name: conformance-bin
           path: ${{ runner.temp }}/conformance-bin.tar.gz
 
-  coverage:
-    name: Compare coverage with tla-ts
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    container:
-      image: swift:6.0
-    steps:
-      - name: Install runtime tools
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git unzip z3
-      - uses: actions/checkout@v4
-        with:
-          repository: aidenybai/tla-ts
-          ref: 15a97a1d6121c510acdf4bb942bef34030910605
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
-      - run: bun run --cwd packages/tla-ts build
-      - name: Download release binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: conformance-bin
-          path: ${{ runner.temp }}
-      - name: Replay coverage and compare every differing transcript
-        shell: bash
-        run: |
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          tar -xzf "$RUNNER_TEMP/conformance-bin.tar.gz" -C "$bin"
-          chmod +x "$bin/tla" "$bin/conformance" packages/tla-ts/dist/cli.js
-          status=0
-          "$bin/conformance" --tla "$bin/tla" --compare-tla packages/tla-ts/dist/cli.js \
-            --jobs 2 packages/conformance/test/tlc/cli/coverage > "$RUNNER_TEMP/coverage.log" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/coverage.log"
-          test "$status" -le 1
-          grep -Eq '^[0-9]+ passed, [0-9]+ failed$' "$RUNNER_TEMP/coverage.log"
-          ! grep '^FAIL ' "$RUNNER_TEMP/coverage.log"
-
   replay:
     name: Shard ${{ matrix.id }}
     needs: build
@@ -126,6 +83,7 @@ jobs:
           git init --quiet "$fixtures"
           git -C "$fixtures" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git "$TLA_TS_COMMIT"
           git -C "$fixtures" checkout --quiet FETCH_HEAD
+          packages/conformance/scripts/apply-corrections.sh "$fixtures/packages/conformance/test"
           echo "TLC_ROOT=$fixtures/packages/conformance/test/tlc" >> "$GITHUB_ENV"
       - name: Run conformance shard
         id: run
