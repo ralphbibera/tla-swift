@@ -501,7 +501,6 @@ final class SilAsyncTests: XCTestCase {
         "NSRecursiveLock",
         "let lock = NSRecursiveLock(); lock.lock(); value = 2; await Task.yield()"
       ),
-      ("AsyncStream", "let stream = AsyncStream<Int> { $0.finish() }; for await _ in stream {}"),
     ] {
       let source = """
         import Foundation
@@ -1193,5 +1192,91 @@ final class SilAsyncTests: XCTestCase {
     XCTAssertEqual(endless.status, .error)
     XCTAssertTrue(
       endless.failure?.message.contains("liveness requires a finite state graph") == true)
+  }
+
+  func testStreamsEndAsInCompiledSwift() throws {
+    let source = """
+      struct Fault: Error {}
+      actor Hub {
+        private var got = 0
+        func run(_ fails: Bool) async {
+          got = 0
+          let (stream, sender) = AsyncThrowingStream.makeStream(of: Int.self)
+          let task = Task {
+            sender.yield(1)
+            await Task.yield()
+            sender.yield(2)
+            sender.finish(throwing: fails ? Fault() : nil)
+          }
+          do { for try await n in stream { got += n }; got += 10 } catch { got += 20 }
+          await task.value
+        }
+        func cancel() async {
+          got = 0
+          let (stream, sender) = AsyncStream.makeStream(of: Int.self)
+          let task = Task { () -> Int in var sum = 0; for await n in stream { sum += n }; return sum }
+          await Task.yield()
+          task.cancel()
+          sender.yield(5)
+          got = 100 + (await task.value)
+        }
+        /// @always
+        func rule() -> Bool { got != RESULT }
+      }
+      """
+    // One value never overtakes another, so only 11 is impossible. Compiled Swift reaches 105 too, in 8
+    // of 50,933 rounds.
+    for (result, status) in [
+      (13, CheckStatus.invariantViolation), (23, .invariantViolation), (100, .invariantViolation),
+      (105, .invariantViolation), (12, .invariantViolation), (11, .success),
+    ] {
+      XCTAssertEqual(
+        try check(source.replacingOccurrences(of: "RESULT", with: "\(result)"), calls: 1).status,
+        status, "\(result)")
+    }
+  }
+
+  func testReaderOfAStreamLetsOtherCallsIn() throws {
+    try assertFixed(
+      """
+      actor Hub {
+        private var sender: AsyncStream<Bool>.Continuation?
+        private var sum = 0
+        private var added = 0
+        func listen() async {
+          if sender != nil { return }
+          let stream = AsyncStream<Bool> { sender = $0 }
+          for await _ in stream { let old = sum; await Task.yield(); sum = old + 1; added += 1 }
+        }
+        func send() { sender?.yield(true) }
+        func add() { sum += 1; added += 1 }
+        /// @always
+        func countsAll() -> Bool { sum == added }
+      }
+      """, by: "let old = sum; await Task.yield(); sum = old + 1",
+      "await Task.yield(); sum += 1", rule: "countsAll")
+  }
+
+  func testStreamsNeverDropAValue() throws {
+    for (policy, count, message) in [
+      (".bufferingNewest(1)", 1, "an AsyncStream that drops values"),
+      (".unbounded", 11, "more than 10 values that wait in an AsyncStream"),
+    ] {
+      let result = try check(
+        """
+        var sum = 0
+        func run() async {
+          let stream = AsyncStream(Int.self, bufferingPolicy: \(policy)) { sender in
+            for n in 0..<\(count) { sender.yield(n) }
+            sender.finish()
+          }
+          for await n in stream { sum = n }
+        }
+        /// @always
+        func valid() -> Bool { sum >= 0 }
+        """, calls: 1)
+      XCTAssertEqual(result.status, .error, policy)
+      XCTAssertTrue(result.failure?.message.contains(message) == true, policy)
+    }
   }
 }

@@ -290,6 +290,7 @@ extension SilModule {
           let symbol = String(line[start...].prefix { $0 != " " })
           if case .with? = SilGroupCall(symbol) { return true }
           if case .with? = SilContinuationCall(symbol) { return true }
+          if SilStreamCall(symbol) != nil { return true }
           return isSilTaskInit(symbol)
         }
     }
@@ -344,6 +345,12 @@ func parseSil(_ text: String) throws -> SilModule {
     ]
     .map { ($0, nil) })
   module.nominals["CancellationError"] = SilNominal(kind: .structure, name: "CancellationError")
+  for stream in ["AsyncStream", "AsyncThrowingStream"] {
+    let name = "\(stream).Continuation.BufferingPolicy"
+    module.nominals[name] = SilNominal(
+      kind: .enumeration, name: name,
+      cases: [("unbounded", nil), ("bufferingOldest", "Int"), ("bufferingNewest", "Int")])
+  }
   for library in silLibraryStructs {
     var nominal = SilNominal(kind: .structure, name: library.name, fields: library.fields)
     nominal.generics = library.generics

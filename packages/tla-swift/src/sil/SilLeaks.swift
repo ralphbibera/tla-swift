@@ -16,6 +16,11 @@ struct SilLeaks {
     if ["CheckedContinuation<", "UnsafeContinuation<"].contains(where: name.hasPrefix) {
       return "{<<\"continuation\", \(value)>>}"
     }
+    if ["AsyncStream<", "AsyncThrowingStream<"].contains(where: name.hasPrefix),
+      let item = silArguments(name).first, !module.nominals.canHoldObjects(item)
+    {
+      return nil
+    }
     if name.hasPrefix("Task<") || name == "NSLock" { return nil }
     let refusal = SilError(description: "a \(name) can hold one")
     guard depth < 8 else { throw refusal }

@@ -612,6 +612,7 @@ final class SilTranslator {
     if type.hasSuffix("?") {
       return "[t |-> \"unset\", v |-> \(initialValue(String(type.dropLast())))]"
     }
+    if type.hasSuffix(".Continuation.BufferingPolicy") { return "[t |-> \"unset\", v |-> 0]" }
     guard let nominal = module.nominals[type] else { return "0" }
     switch nominal.kind {
     case .enumeration: return "[t |-> \"unset\", v |-> 0]"
@@ -1372,7 +1373,9 @@ final class SilTranslator {
         let isTry = instruction.name == "try_await"
         let label = try isTry ? outcomes(instruction).normal : resumption(instruction)
         output +=
-          "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, ["[t |-> \"none\"]"])) ELSE\n  "
+          inheritsActor(instruction)
+          ? "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, ["[t |-> \"none\"]"])) ELSE\n  "
+          : ""
         try leave("await", awaiting: instruction, waiting: "group |-> \(group)")
       case .wait:
         let group = try value(last)
@@ -1380,7 +1383,9 @@ final class SilTranslator {
         let label = try isTry ? outcomes(instruction).normal : resumption(instruction)
         let takes = blocks.first { $0.label == label }?.parameters.isEmpty == false
         output +=
-          "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, takes ? ["0"] : [])) ELSE\n  "
+          inheritsActor(instruction)
+          ? "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, takes ? ["0"] : [])) ELSE\n  "
+          : ""
         try leave("await", awaiting: instruction, waiting: "all |-> \(group)")
       case .cancelAll:
         write(kids, "SilCancelGroup(\(currentTasks()), \(try value(last)))")
@@ -1458,6 +1463,99 @@ final class SilTranslator {
       try leave("await", awaiting: instruction, waiting: "continuation |-> \(wait)")
     }
 
+    /// Whether a library function runs on its caller's actor, so that it can answer without a hop.
+    private func inheritsActor(_ instruction: SilInstruction) -> Bool {
+      instruction.text.contains("(@sil_isolated ")
+    }
+
+    private func useStream(
+      _ call: SilStreamCall, _ symbol: String, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      let kids = Place(root: "kids")
+      let result = instruction.results.first ?? -1
+      func open(_ policy: Int) throws -> String {
+        output +=
+          "IF \(try value(policy)).t # \"unbounded\" THEN Assert(FALSE, \"tla-swift can't model an AsyncStream that drops values\") ELSE\n  "
+        write(kids, "SilOpenStream(\(currentTasks()))")
+        versions += 1
+        output += "LET stream\(versions) == Len(\(currentTasks()).streams) IN\n  "
+        return "stream\(versions)"
+      }
+      switch call {
+      case .unbounded:
+        // The other default argument is a type.
+        if let policy = arguments.first { write(try place(policy), "[t |-> \"unbounded\"]") }
+        symbols[result] = .constant("0")
+      case .make:
+        guard let closure = try arguments.last(where: { try self.symbol($0).isClosure }),
+          let at = arguments.firstIndex(of: closure), at > 0
+        else { throw fail("this AsyncStream is not translated yet") }
+        let stream = try open(arguments[at - 1])
+        made += 2
+        let (given, answer) = (made - 1, made)
+        current["c\(given)"] = stream
+        symbols[given] = .address(Place(root: "c\(given)"))
+        try translateCall(
+          SilInstruction(
+            results: [answer], name: "apply", text: "%\(closure)(%\(given)) : $closure",
+            isTupleResult: false))
+        write(try place(arguments[0]), stream)
+        symbols[result] = .constant("0")
+      case .makePair:
+        let policy = try arguments.dropFirst(2).last {
+          if case .address = try self.symbol($0) { return true }
+          return false
+        }
+        guard let policy else { throw fail("this AsyncStream is not translated yet") }
+        let stream = try open(policy)
+        write(try place(arguments[0]), stream)
+        write(try place(arguments[1]), stream)
+        symbols[result] = .constant("0")
+      case .iterate:
+        write(try place(arguments[0]), try value(arguments[1]))
+        symbols[result] = .constant("0")
+      case .yield:
+        guard arguments.count == 3 else { throw fail("this yield is not translated yet") }
+        let stream = try value(arguments[2])
+        let isOpen = "\(currentTasks()).streams[\(stream)].isOpen"
+        write(try place(arguments[0]), "[t |-> IF \(isOpen) THEN \"enqueued\" ELSE \"terminated\"]")
+        write(kids, "SilYield(\(currentTasks()), \(stream), \(try value(arguments[1])))")
+        symbols[result] = .constant("0")
+      case .finish, .fail:
+        guard let last = arguments.last else { throw fail(instruction.text) }
+        var error = "<<>>"
+        if case .fail = call {
+          let given = try value(arguments[0])
+          error = "(IF \(given).t = \"some\" THEN <<\(given).v>> ELSE <<>>)"
+        }
+        write(kids, "SilFinish(\(currentTasks()), \(try value(last)), \(error))")
+        symbols[result] = .constant("0")
+      case .next:
+        guard let last = arguments.last else { throw fail(instruction.text) }
+        let stream = try value(last)
+        write(
+          kids,
+          "IF \(currentTasks()).now THEN SilFinish(\(currentTasks()), \(stream), <<>>) ELSE \(currentTasks())"
+        )
+        if inheritsActor(instruction) {
+          let before = currentTasks()
+          versions += 1
+          let read = "read\(versions)"
+          output += "LET \(read) == \(before).streams[\(stream)] IN\n  "
+          write(kids, "IF SilCanRead(\(read)) THEN SilAdvance(\(before), \(stream)) ELSE \(before)")
+          if instruction.name == "await" {
+            output +=
+              "IF SilCanRead(\(read)) THEN \(jump(try resumption(instruction), ["SilRead(\(read))"])) ELSE\n  "
+          } else {
+            let (normal, failure) = try outcomes(instruction)
+            output +=
+              "IF SilHasError(\(read)) THEN \(jump(failure, ["\(read).error[1]"])) ELSE IF SilCanRead(\(read)) THEN \(jump(normal, ["SilRead(\(read))"])) ELSE\n  "
+          }
+        }
+        try leave("await", awaiting: instruction, waiting: "stream |-> \(stream)")
+      }
+    }
+
     private func closureParts(_ symbol: Symbol) throws -> (name: String, captured: [Symbol]) {
       switch symbol {
       case .function(let name): return (name, [])
@@ -1487,6 +1585,14 @@ final class SilTranslator {
         callee: "<<\(frame)Assert(FALSE, \"tla-swift can't model this indirect call\")>>")
     }
 
+    /// Whether a closure keeps a copy of a value that it captured by address.
+    private func takesCopy(_ closure: SilFunction, _ index: Int) -> Bool {
+      let types = SilTranslator.parameterTypes(closure.type)
+      let place = index - ((closure.blocks.first?.parameters.count ?? 0) - types.count)
+      guard types.indices.contains(place) else { return false }
+      return types[place].contains("@in_guaranteed ") || types[place].contains("@in ")
+    }
+
     func spawn(_ closure: Int, _ instruction: SilInstruction, group: String? = nil) throws {
       let symbol: String
       let captures: [Symbol]
@@ -1513,6 +1619,9 @@ final class SilTranslator {
           guard setters.isEmpty else {
             throw fail("a task capturing a weak variable that changes is not translated yet")
           }
+          values.append(read(place))
+        case .address(let place)
+        where takesCopy(target, entry.parameters.firstIndex { $0.id == parameter.id } ?? 0):
           values.append(read(place))
         default: throw fail("a task capturing mutable storage is not translated yet")
         }
@@ -2292,6 +2401,10 @@ final class SilTranslator {
         symbols[instruction.results.first ?? -1] = .constant("0")
         return
       }
+      if let call = SilStreamCall(base) {
+        try useStream(call, base, arguments, instruction)
+        return
+      }
       if let call = SilContinuationCall(base) {
         try useContinuation(call, arguments, instruction)
         return
@@ -2725,6 +2838,10 @@ final class SilTranslator {
 
     /// The function that compares two values of a type, as its conformance says.
     func comparison(_ operation: String, _ conformance: String, _ type: String) throws -> Symbol {
+      // The compiler compares these to tell nil from a value. Each one has its own number.
+      if operation == "==", type.hasSuffix(">.Continuation"), type.hasPrefix("Async") {
+        return .function("@equal")
+      }
       if SilTranslator.isScalar(type) || ["String", "String.Index", "UUID", "Date"].contains(type) {
         if operation == "==" { return .function("@equal") }
         guard type != "UUID" else { throw fail("the order of two UUIDs is not translated yet") }

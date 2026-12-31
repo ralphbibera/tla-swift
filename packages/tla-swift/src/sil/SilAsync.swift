@@ -81,9 +81,33 @@ enum SilContinuationCall {
   }
 }
 
+/// Functions of AsyncStream and AsyncThrowingStream.
+enum SilStreamCall {
+  case make, makePair, unbounded, iterate, next, yield, finish, fail
+
+  init?(_ symbol: String) {
+    guard symbol.hasPrefix("@$sScS") || symbol.hasPrefix("@$sScs") else { return nil }
+    let name = symbol.dropFirst(6)
+    if name.contains("fA0_") || name.contains("fA1_") {
+      self = .unbounded
+      return
+    }
+    guard !name.contains("fA_") else { return nil }
+    let known: [(String, SilStreamCall)] = [
+      ("_15bufferingPolicy", .make), ("10makeStream", .makePair),
+      ("17makeAsyncIterator", .iterate), ("8IteratorV4next", .next),
+      ("12ContinuationV5yieldyAB", .yield), ("12ContinuationV6finishyyF", .finish),
+      ("12ContinuationV6finish8throwing", .fail),
+    ]
+    guard let call = known.first(where: { name.hasPrefix($0.0) }) else { return nil }
+    self = call.1
+  }
+}
+
 /// Whether a call of a library function reads or changes the child tasks.
 func isSilTaskCall(_ symbol: String) -> Bool {
-  SilContinuationCall(symbol) != nil || SilCancellation.all.contains(symbol)
+  if SilStreamCall(symbol) != nil { return true }
+  return SilContinuationCall(symbol) != nil || SilCancellation.all.contains(symbol)
     || SilGroupCall(symbol) != nil
 }
 
@@ -108,7 +132,7 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
   // Without await, a call runs from start to end, and then a lock changes nothing.
   let isConcurrent = functions.contains { $0.isAsync || $0.startsChildren }
   let tasks = [
-    "DiscardingTaskGroup", "AsyncStream", "AsyncThrowingStream",
+    "DiscardingTaskGroup"
   ]
   let locks = [
     "NSRecursiveLock", "NSCondition", "os_unfair_lock", "OSAllocatedUnfairLock",
@@ -462,6 +486,21 @@ extension SilFunction {
                 isTupleResult: false))
             answerBlocks.append(answer)
           }
+          let hasErrorPlace =
+            text.components(separatedBy: " : $").last?.components(separatedBy: " -> ").last?
+            .contains("@error_indirect ") == true
+          if hasErrorPlace, let failure = silBetween(text + ",", ", error ", ",") {
+            let place = instruction.operands[out == nil ? 1 : 2]
+            resumptions += 1
+            let label = "answer\(resumptions)"
+            text = text.replacingOccurrences(of: ", error \(failure)", with: ", error \(label)")
+            var answer = SilBlock(label: label, parameters: [(9_000_000 + resumptions, "")])
+            answer.instructions = [
+              deliver(place, [])[0],
+              SilInstruction(results: [], name: "br", text: failure, isTupleResult: false),
+            ]
+            answerBlocks.append(answer)
+          }
           part.instructions.append(
             SilInstruction(results: [], name: "try_await", text: text, isTupleResult: false))
           continue
@@ -534,10 +573,10 @@ enum SilPlace {
 /// then late: until it arrives, the task runs as before, but not on the actor in `avoid`, where the
 /// code that cancels it still runs.
 let silTaskModule = #"""
-  SilNoChildren == [held |-> <<>>, loose |-> <<>>, groups |-> <<>>, waits |-> <<>>]
+  SilNoChildren == [held |-> <<>>, loose |-> <<>>, groups |-> <<>>, waits |-> <<>>, streams |-> <<>>]
   SilActive(silKids, silMe, silNow, silOn, silAvoid) ==
-    [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, waits |-> silKids.waits, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
-  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, waits |-> silKids.waits]
+    [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, waits |-> silKids.waits, streams |-> silKids.streams, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
+  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, waits |-> silKids.waits, streams |-> silKids.streams]
   SilFirstFree(silUsed) == CHOOSE silId \in 1..(Cardinality(silUsed) + 1) :
     silId \notin silUsed /\ \A silOther \in 1..(silId - 1) : silOther \in silUsed
   SilFreeId(silKids) == SilFirstFree(DOMAIN silKids.held)
@@ -574,13 +613,21 @@ let silTaskModule = #"""
   SilCancelled(silHeld, silIds) ==
     TLCEval([silOther \in DOMAIN silHeld |->
       IF silOther \in silIds /\ silHeld[silOther].stack # <<>> THEN [silHeld[silOther] EXCEPT !.cancel = "yes", !.avoid = 0] ELSE silHeld[silOther]])
+  SilStopReading(silKids, silIds) ==
+    LET read == {silS \in 1..Len(silKids.streams) : \E silId \in silIds :
+          LET stack == silKids.held[silId].stack IN
+          stack # <<>> /\ (IF "stream" \in DOMAIN Head(stack) THEN Head(stack).stream = silS ELSE FALSE)}
+    IN IF read = {} THEN silKids
+       ELSE [silKids EXCEPT !.streams = [silS \in 1..Len(@) |-> IF silS \in read THEN [@[silS] EXCEPT !.isOpen = FALSE] ELSE @[silS]]]
   SilCancel(silKids, silId) ==
     IF silKids.held[silId].stack = <<>> THEN silKids
     ELSE IF silId \in silKids.born /\ silKids.held[silId].cancel = "no"
     THEN [silKids EXCEPT !.held[silId].cancel = "late", !.held[silId].avoid = IF silKids.on \in {-3, -2} THEN 0 ELSE silKids.on]
     ELSE LET ids == SilFamily(silKids.held, {silId}) IN
-      [silKids EXCEPT !.held = SilCancelled(@, ids), !.now = @ \/ silKids.me \in ids]
-  SilArrive(silKids, silId) == [silKids EXCEPT !.held = SilCancelled(@, SilFamily(@, {silId}))]
+      [SilStopReading(silKids, ids) EXCEPT !.held = SilCancelled(@, ids), !.now = @ \/ silKids.me \in ids]
+  SilArrive(silKids, silId) ==
+    LET ids == SilFamily(silKids.held, {silId}) IN
+    [SilStopReading(silKids, ids) EXCEPT !.held = SilCancelled(@, ids)]
   SilLate(silKids) == {silId \in DOMAIN silKids.held : silKids.held[silId].stack # <<>> /\ silKids.held[silId].cancel = "late"}
   SilMembers(silKids, silGroup) == {silId \in DOMAIN silKids.held : silKids.held[silId].group = silGroup}
   SilHasEnded(silKids, silGroup) == \A silId \in SilMembers(silKids, silGroup) : silKids.held[silId].stack = <<>>
@@ -606,6 +653,21 @@ let silTaskModule = #"""
     ELSE IF silFrame.pc = "SilGroupFail"
     THEN SilLeaveGroup("throw", silFrame.live[1], silReply, SilCancelGroup(silKids, silFrame.live[1]))
     ELSE [k |-> silFrame.live[1], r |-> silFrame.live[3], kids |-> SilCloseGroup(silKids, silFrame.live[2])]
+  SilOpenStream(silKids) == [silKids EXCEPT !.streams = Append(@, [items |-> <<>>, isOpen |-> TRUE, error |-> <<>>])]
+  SilYield(silKids, silStream, silValue) ==
+    IF ~silKids.streams[silStream].isOpen THEN silKids
+    ELSE IF Len(silKids.streams[silStream].items) >= 10
+    THEN Assert(FALSE, "tla-swift can't model more than 10 values that wait in an AsyncStream")
+    ELSE [silKids EXCEPT !.streams[silStream].items = Append(@, silValue)]
+  SilFinish(silKids, silStream, silError) ==
+    IF silKids.streams[silStream].isOpen
+    THEN [silKids EXCEPT !.streams[silStream].isOpen = FALSE, !.streams[silStream].error = silError] ELSE silKids
+  SilCanRead(silStream) == silStream.items # <<>> \/ ~silStream.isOpen
+  SilHasError(silStream) == silStream.items = <<>> /\ silStream.error # <<>>
+  SilRead(silStream) == IF silStream.items = <<>> THEN [t |-> "none"] ELSE [t |-> "some", v |-> Head(silStream.items)]
+  SilAdvance(silKids, silStream) ==
+    [silKids EXCEPT !.streams[silStream] =
+      IF @.items # <<>> THEN [@ EXCEPT !.items = Tail(@)] ELSE [@ EXCEPT !.error = <<>>]]
   SilOpenWait(silKids) == [silKids EXCEPT !.waits = Append(@, [isOpen |-> TRUE, didReturn |-> TRUE, reply |-> 0])]
   SilEndWait(silKids, silWait, silDidReturn, silReply) ==
     [silKids EXCEPT !.waits[silWait] = [isOpen |-> FALSE, didReturn |-> silDidReturn, reply |-> silReply]]
@@ -686,7 +748,7 @@ struct SilAsync {
 
       SilIsFree(silStack) ==
         silStack # <<>> /\\ Head(silStack).on = \(SilPlace.apart)
-          /\\ DOMAIN Head(silStack) \\cap {"wait", "sleep", "group", "all", "continuation"} = {}
+          /\\ DOMAIN Head(silStack) \\cap {"wait", "sleep", "group", "all", "continuation", "stream"} = {}
 
       SilIdle == [stack |-> <<>>, reply |-> 0]
 
@@ -732,9 +794,10 @@ struct SilAsync {
           ELSE IF "wait" \\in DOMAIN first THEN IF silKids.held[first.wait].stack = <<>> THEN {0} ELSE {}
           ELSE IF "sleep" \\in DOMAIN first
             THEN IF first.sleep = "cancelled" THEN {1} ELSE IF silIsCancelled THEN {0, 1} ELSE {0}
+            ELSE IF "stream" \\in DOMAIN first THEN IF SilCanRead(silKids.streams[first.stream]) THEN {0} ELSE {}
             ELSE IF "continuation" \\in DOMAIN first THEN IF silKids.waits[first.continuation].isOpen THEN {} ELSE {0}
             ELSE IF "group" \\in DOMAIN first
-            THEN {silId \\in SilMembers(silKids, first.group) : silKids.held[silId].stack = <<>>}
+            THEN IF SilMembers(silKids, first.group) = {} THEN {0} ELSE {silId \\in SilMembers(silKids, first.group) : silKids.held[silId].stack = <<>>}
             ELSE IF "all" \\in DOMAIN first
             THEN IF ~SilHasEnded(silKids, first.all) THEN {}
                  ELSE LET failed == {silId \\in SilMembers(silKids, first.all) : ~silKids.held[silId].didReturn}
@@ -747,12 +810,18 @@ struct SilAsync {
                 child == silKids.held[silWay]
             IN
             IF silWay = -1 THEN SilRun(silStack, silReply, \(SilPlace.anywhere), silKids, silG, silH)
+            ELSE IF "stream" \\in DOMAIN first
+            THEN LET stream == silKids.streams[first.stream]
+                     kids == SilAdvance(silKids, first.stream)
+                 IN IF SilHasError(stream) THEN SilRun(failed, stream.error[1], first.on, kids, silG, silH)
+                    ELSE SilRun(silStack, SilRead(stream), first.on, kids, silG, silH)
             ELSE IF "continuation" \\in DOMAIN first
             THEN LET wait == silKids.waits[first.continuation]
                      kids == [silKids EXCEPT !.waits[first.continuation].reply = 0]
                  IN SilRun(IF wait.didReturn THEN silStack ELSE failed, wait.reply, first.on, kids, silG, silH)
             ELSE IF "group" \\in DOMAIN first
-            THEN IF child.didReturn
+            THEN IF silWay = 0 THEN SilRun(silStack, [t |-> "none"], first.on, silKids, silG, silH)
+            ELSE IF child.didReturn
                  THEN SilRun(silStack, [t |-> "some", v |-> child.reply], first.on, SilDrop(silKids, {silWay}), silG, silH)
                  ELSE SilRun(failed, child.reply, first.on, SilDrop(silKids, {silWay}), silG, silH)
             ELSE IF "all" \\in DOMAIN first /\\ first.pc # "SilGroupEnded"

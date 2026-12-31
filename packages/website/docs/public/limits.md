@@ -15,7 +15,7 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 
 ## Async code
 
-The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`, and checked and unsafe continuations. These cases are not covered or are refused:
+The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`, and `withTaskGroup` and `withThrowingTaskGroup`, checked and unsafe continuations, and `AsyncStream` and `AsyncThrowingStream`. These cases are not covered or are refused:
 
 - Code outside an actor can run in parallel with itself between two `await`s. The checker runs that code as one step, so it misses races on single reads and writes. A `NOT COVERED` line names the functions.
 - A synchronous class that uses `NSLock` is checked one call at a time. A `NOT COVERED` line says that lost updates between overlapping calls are missed. In a program with async calls, the line says that threads can overlap between two `await`s. Taking an `NSLock` that is already held stops the check, because it blocks the thread. Other locks are refused.
@@ -25,7 +25,8 @@ The checker supports actors, `@MainActor` classes, functions and variables, `asy
 - Library code that waits, such as `URLSession`, is refused. Call it through a protocol, and check the program with a fake that conforms to the protocol. The checker lets other calls run while a fake outside an actor is awaited, even when the fake returns at once.
 - `next()` of a task group can return any finished child. A group whose body changes a variable from outside the group is refused, and so is a discarding group.
 - Resuming a continuation twice counts as a crash. The rule `ContinuationsAreResumed` fails when a call waits for a continuation that the program has dropped. It doesn't report one that the program still holds and never resumes.
-- `AsyncStream` and recursive async functions are refused.
+- A stream keeps up to 10 values that wait, and the check stops at the next one. A stream that drops values with `bufferingNewest` or `bufferingOldest`, `onTermination` and `AsyncStream(unfolding:)` are refused.
+- Recursive async functions are refused.
 
 Rules about the future work with async calls when the state is finite. A call or a task that has started goes on when it can. Nothing makes a call start, unless its function has `@fair`. The search has no call bound, so a counter that only grows is refused.
 
