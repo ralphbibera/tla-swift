@@ -16,17 +16,17 @@ extension ConstantOperatorAnalysis {
       return try walkName(expression.operatorName!, expression.args, exceptAt)
     case .and, .or:
       return try apply(
-        expression.kind == .and ? andLevels : orLevels,
+        expression.kind == .and ? analyzer.andLevels : analyzer.orLevels,
         expression.operands,
         exceptAt)
     case .ifThenElse:
       return try apply(
-        ifLevels,
+        analyzer.ifLevels,
         [expression.condition!, expression.consequent!, expression.alternative!],
         exceptAt)
     case .caseOf:
       return try apply(
-        caseLevels,
+        analyzer.caseLevels,
         expression.arms.flatMap { [$0.condition, $0.body] }
           + (expression.other.map { [$0] } ?? []),
         exceptAt)
@@ -64,32 +64,32 @@ extension ConstantOperatorAnalysis {
       return body
     case .forall, .exists:
       return try applyBound(
-        expression.kind == .forall ? forallLevels : existsLevels,
+        expression.kind == .forall ? analyzer.forallLevels : analyzer.existsLevels,
         [expression.body!],
         expression.bounds.map(\.set),
         expression.bounds.map(\.pattern),
         exceptAt)
     case .choose:
       return try applyBound(
-        expression.set != nil ? boundedChooseLevels : unboundedChooseLevels,
+        expression.set != nil ? analyzer.boundedChooseLevels : analyzer.unboundedChooseLevels,
         [expression.body!],
         expression.set.map { [$0] } ?? [],
         [expression.pattern!],
         exceptAt)
     case .setEnumeration:
-      return try apply(setEnumerateLevels, expression.elements, exceptAt)
+      return try apply(analyzer.setEnumerateLevels, expression.elements, exceptAt)
     case .tuple:
-      return try apply(tupleLevels, expression.elements, exceptAt)
+      return try apply(analyzer.tupleLevels, expression.elements, exceptAt)
     case .setFilter:
       return try applyBound(
-        subsetOfLevels,
+        analyzer.subsetOfLevels,
         [expression.predicate!],
         [expression.bound!.set],
         [expression.bound!.pattern],
         exceptAt)
     case .setMap:
       return try applyBound(
-        setOfAllLevels,
+        analyzer.setOfAllLevels,
         [expression.expression!],
         expression.bounds.map(\.set),
         expression.bounds.map(\.pattern),
@@ -97,21 +97,21 @@ extension ConstantOperatorAnalysis {
     case .functionConstruction:
       if isRecursiveConstruction(expression) { return nil }
       return try applyBound(
-        fcnConstructorLevels,
+        analyzer.fcnConstructorLevels,
         [expression.body!],
         expression.bounds.map(\.set),
         expression.bounds.map(\.pattern),
         exceptAt)
     case .record:
       return try apply(
-        rcdConstructorLevels,
+        analyzer.rcdConstructorLevels,
         expression.fields.map { field in field.value },
         exceptAt)
     case .except:
       guard var params = try walk(expression.function!, exceptAt) else { return nil }
       var isApplying = applied != nil
       var appliedParams = applied ?? params
-      constrain(params, getMaxLevel(exceptLevels, 0))
+      constrain(params, getMaxLevel(analyzer.exceptLevels, 0))
       for update in expression.updates {
         let before = params
         let operands =
@@ -127,7 +127,7 @@ extension ConstantOperatorAnalysis {
           if applied != nil { isApplying = true }
           appliedParams |= applied ?? operand
           params |= operand
-          constrain(operand, getMaxLevel(exceptLevels, 0))
+          constrain(operand, getMaxLevel(analyzer.exceptLevels, 0))
         }
       }
       applied = isApplying ? appliedParams : nil
@@ -140,11 +140,11 @@ extension ConstantOperatorAnalysis {
       if expression.args.count == 1 {
         args = try walk(expression.args[0], exceptAt)
       } else {
-        args = try apply(tupleLevels, expression.args, exceptAt)
+        args = try apply(analyzer.tupleLevels, expression.args, exceptAt)
       }
       guard let args else { return nil }
-      constrain(innerApplied, getMaxLevel(applyLevels, 0))
-      constrain(args, getMaxLevel(applyLevels, 1))
+      constrain(innerApplied, getMaxLevel(analyzer.applyLevels, 0))
+      constrain(args, getMaxLevel(analyzer.applyLevels, 1))
       applied =
         fnApplied == nil && applied == nil
         ? nil
@@ -152,7 +152,7 @@ extension ConstantOperatorAnalysis {
       return innerApplied | args
     case .fieldAccess:
       let record = try walk(expression.record!, exceptAt)
-      if record != nil { constrain(record!, getMaxLevel(selectLevels, 0)) }
+      if record != nil { constrain(record!, getMaxLevel(analyzer.selectLevels, 0)) }
       return record
     default:
       return nil
