@@ -3,6 +3,7 @@ struct UnfoldedLoopShape {
   var changed: Set<String> = []
   var unbounded: Set<String> = []
   var forms: [String: [UnfoldedValue]] = [:]
+  var moves: [String: Int?] = [:]
 }
 
 /// A loop that the first function ran to its end.
@@ -22,27 +23,34 @@ final class SilLockstep {
   let loops: [String: Set<String>]
   let isSecond: (String) -> Bool
   var dropped: Set<String> = []
+  /// How many calls of `map` and `filter` in a row leave their work to the loop that comes next.
+  let mostFused: Int
+  fileprivate var chains: [ArraySlice<(step: UnfoldedElementStep, isFilter: Bool)>] = []
   fileprivate(set) var guesses: [(key: String, formula: String)] = []
   fileprivate var active: Set<String> = []
   fileprivate var isScouting = false
   /// The loop of which only single turns are followed, so that code after it doesn't count.
   fileprivate var single: String?
-  /// How each number moves in a turn, where nil isn't always the same direction.
+  /// By how much each turn moves each number, where nil isn't always the same.
   fileprivate var moves: [String: [String: Int?]] = [:]
 
-  init(loops: [String: Set<String>], isSecond: @escaping (String) -> Bool) {
+  init(
+    loops: [String: Set<String>], mostFused: Int, isSecond: @escaping (String) -> Bool
+  ) {
+    self.mostFused = mostFused
     self.loops = loops
     self.isSecond = isSecond
   }
 
   func start() {
     (guesses, moves, active, isScouting, single) = ([], [:], [], false, nil)
+    chains = []
   }
 
   /// A number that moves one way in every turn reaches the end of `Int`, where the call stops.
   func requireEnds() throws {
     for (name, places) in moves.sorted(by: { $0.key < $1.key })
-    where !places.values.contains(where: { $0 != nil }) {
+    where !places.values.contains(where: { $0 != nil && $0 != 0 }) {
       let function = name.drop { $0 != "_" }.dropFirst().prefix { $0 != "_" }
       throw SilError(description: "it can't tell whether a loop in \(function) ends")
     }
@@ -72,6 +80,20 @@ extension SilProofUnfolder {
       ended.ended = ("", [:])
       return [(.missing, ended)]
     }
+    var given = given
+    if lockstep.mostFused > 0, Self.isElementLoop(name),
+      case .array(let items)? = given["silItems"]
+    {
+      let (source, steps) = try findSource(items)
+      if steps.count < lockstep.mostFused, let made = try runBuilder(definition, given, path) {
+        return made
+      }
+      if !steps.isEmpty, let at = given["silAt"], number(at) == 1 {
+        lockstep.chains.append(steps[...])
+        given["silItems"] = .array(source)
+        given["silChain"] = integer(lockstep.chains.count - 1)
+      }
+    }
     let shape = try findShape(definition, given, path, lockstep)
     if lockstep.isScouting {
       return try forget(
@@ -92,7 +114,38 @@ extension SilProofUnfolder {
   ) throws -> [Outcome] {
     lockstep.active.insert(definition.name)
     defer { lockstep.active.remove(definition.name) }
-    return try evaluate(definition.body, start, path)
+    guard let chain = start["silChain"], let index = number(chain), let at = start["silAt"],
+      case .array(let source)? = start["silItems"]
+    else { return try evaluate(definition.body, start, path) }
+    func turn(_ item: UnfoldedValue?, _ path: UnfoldedPath) throws -> [Outcome] {
+      var one = start
+      one["silChain"] = nil
+      one["silAt"] = integer(1)
+      one["silItems"] = .tuple(item.map { [$0] } ?? [])
+      return try evaluate(definition.body, one, path).map { value, path in
+        guard let end = path.ended, end.loop == definition.name else { return (value, path) }
+        return (value, try finish(end.values, path))
+      }
+    }
+    func finish(_ values: Values, _ path: UnfoldedPath) throws -> UnfoldedPath {
+      var (values, path) = (values, path)
+      values["silChain"] = chain
+      values["silAt"] = try add(at, integer(1))
+      values["silItems"] = .array(source)
+      path.ended = (definition.name, values)
+      return path
+    }
+    guard let isOver = try combine(">", [at, try count(source)]) else { throw refuseArray() }
+    return try split((isOver, path)).flatMap { isOver, path -> [Outcome] in
+      if isOver { return try turn(nil, path) }
+      let position = try add(source.start, try subtract(at, integer(1)))
+      return try read(source, at: position, path).flatMap { value, path in
+        try apply(lockstep.chains[index], to: value, path).flatMap { item, path -> [Outcome] in
+          if let item { return try turn(item, path) }
+          return [(.missing, try finish(start, path))]
+        }
+      }
+    }
   }
 
   private func findShape(
@@ -105,9 +158,11 @@ extension SilProofUnfolder {
     while true {
       let count = shape.unbounded.count + shape.forms.values.map(\.count).reduce(0, +)
       shape.changed = []
+      var turns: [(start: Values, end: Values)] = []
       for (start, next) in try forget(given, definition, nil, shape.unbounded, shape.forms, path) {
         for outcome in try follow(definition, start, next, lockstep) {
           guard let end = outcome.path.ended, end.loop == definition.name else { continue }
+          turns.append((start, end.values))
           for parameter in definition.params.map(\.name) {
             guard let before = start[parameter], let after = end.values[parameter] else { continue }
             try compareTurn(
@@ -116,6 +171,9 @@ extension SilProofUnfolder {
         }
       }
       if count == shape.unbounded.count + shape.forms.values.map(\.count).reduce(0, +) {
+        for turn in turns {
+          try noteMoves(definition, turn.start, turn.end, shape, &shape.moves)
+        }
         return shape
       }
     }
@@ -146,7 +204,7 @@ extension SilProofUnfolder {
         var path = outcome.path
         path.ended = nil
         try requireTurn(definition, given, end.values, shape, path, lockstep)
-        try noteMoves(definition, start, end.values, shape, lockstep)
+        try noteMoves(definition, start, end.values, shape, &lockstep.moves[name, default: [:]])
       }
     }
     return found
@@ -243,6 +301,7 @@ extension SilProofUnfolder {
     for (index, leaf) in findLeaves(definition, given, shape).enumerated() {
       let nearest = try others.enumerated().filter {
         Self.kind($0.element.value) == Self.kind(leaf.value)
+          && run.shape.moves[$0.element.place] == shape.moves[leaf.place]
       }.map { place, other in
         (
           other: other, change: try findChange(other.value, leaf.value),
@@ -447,24 +506,21 @@ extension SilProofUnfolder {
     }
   }
 
+  /// Adds how a turn moves each number: by the same amount in every turn, or nil.
   private func noteMoves(
     _ definition: Definition, _ start: Values, _ end: Values, _ shape: UnfoldedLoopShape,
-    _ lockstep: SilLockstep
+    _ known: inout [String: Int?]
   ) throws {
     let after = Dictionary(
       findLeaves(definition, end, shape).map { ($0.place, $0.value) }
     ) { $1 }
-    var known = lockstep.moves[definition.name] ?? [:]
     for leaf in findLeaves(definition, start, shape) where Self.kind(leaf.value) == .integer {
-      var sign: Int?
-      if let value = after[leaf.place], Self.kind(value) == .integer,
-        let change = number(try subtract(value, leaf.value)), change != 0
-      {
-        sign = change.signum()
+      var change: Int?
+      if let value = after[leaf.place], Self.kind(value) == .integer {
+        change = number(try subtract(value, leaf.value))
       }
-      if let earlier = known[leaf.place], earlier != sign { sign = nil }
-      known[leaf.place] = .some(sign)
+      if let earlier = known[leaf.place], earlier != change { change = nil }
+      known[leaf.place] = .some(change)
     }
-    lockstep.moves[definition.name] = known
   }
 }
