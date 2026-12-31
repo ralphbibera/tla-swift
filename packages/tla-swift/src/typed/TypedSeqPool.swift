@@ -2,7 +2,7 @@ import Foundation
 
 final class TypedSeqPool {
   private var data: ContiguousArray<Int64> = []
-  private var offsets: ContiguousArray<Int32> = [0]
+  private var offsets: ContiguousArray<Int> = [0]
   private var lengths: ContiguousArray<Int32> = [0]
   private var hashSlots: ContiguousArray<Int32>
   private var entryHashes: ContiguousArray<UInt64> = [0]
@@ -24,7 +24,7 @@ final class TypedSeqPool {
   func withElementPointer<R>(
     handle: Int, index: Int, elementWordCount: Int, _ body: (UnsafePointer<Int64>) -> R
   ) -> R {
-    let start = Int(offsets[handle]) + index * elementWordCount
+    let start = offsets[handle] + index * elementWordCount
     return data.withUnsafeBufferPointer { buffer in
       guard let base = buffer.baseAddress else {
         var dummy: Int64 = 0
@@ -36,12 +36,12 @@ final class TypedSeqPool {
 
   @inline(__always)
   func readWord(handle: Int, wordIndex: Int) -> Int64 {
-    data[Int(offsets[handle]) + wordIndex]
+    data[offsets[handle] + wordIndex]
   }
 
   @inline(__always)
   func copyWords(handle: Int, into destination: UnsafeMutablePointer<Int64>, count: Int) {
-    let start = Int(offsets[handle])
+    let start = offsets[handle]
     data.withUnsafeBufferPointer { buffer in
       guard let base = buffer.baseAddress, count > 0 else { return }
       destination.update(from: base.advanced(by: start), count: count)
@@ -60,7 +60,7 @@ final class TypedSeqPool {
       if existing == -1 { break }
       let idx = Int(existing)
       if Int(lengths[idx]) == length && entryHashes[idx] == hash {
-        let start = Int(offsets[idx])
+        let start = offsets[idx]
         var equal = true
         for offset in 0..<totalWords {
           if data[start + offset] != words[offset] {
@@ -78,8 +78,7 @@ final class TypedSeqPool {
     }
     let handle = size
     size += 1
-    let start = Int32(data.count)
-    offsets.append(start)
+    offsets.append(data.count)
     lengths.append(Int32(length))
     entryHashes.append(hash)
     for offset in 0..<totalWords { data.append(words[offset]) }
@@ -92,7 +91,7 @@ final class TypedSeqPool {
     var nextSlots = ContiguousArray<Int32>(repeating: -1, count: nextCount)
     let mask = nextCount - 1
     for handle in 0..<size {
-      var slot = Int(entryHashes[handle]) & mask
+      var slot = Int(truncatingIfNeeded: entryHashes[handle]) & mask
       while nextSlots[slot] != -1 { slot = (slot + 1) & mask }
       nextSlots[slot] = Int32(handle)
     }

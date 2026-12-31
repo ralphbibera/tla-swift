@@ -1119,6 +1119,38 @@ final class TypedTierTests: XCTestCase {
     }
   }
 
+  func testThousandsOfSequencesMatchGeneral() throws {
+    let source = """
+      ---- MODULE Arr ----
+      EXTENDS Integers, Sequences
+      VARIABLE s
+      Init == s = <<>>
+      Next == \\E x \\in 0..2 : Len(s) < 7 /\\ s' = Append(s, x)
+      TypeOK == s \\in Seq(Int)
+      ====
+      """
+    let config = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nCHECK_DEADLOCK FALSE"
+    XCTAssertTrue(try compileTyped(source: source, config: config).usesSeqPool)
+    try assertMatchesGeneral(source: source, config: config, expectedDistinct: 3280)
+  }
+
+  func testPoolKeepsItsSequencesWhenItGrows() {
+    let pool = TypedSeqPool(initialCapacity: 16)
+    let handles = (0..<5_000).map { number in
+      withUnsafePointer(to: Int64(number)) {
+        pool.intern(words: $0, length: 1, elementWordCount: 1)
+      }
+    }
+    XCTAssertEqual(Set(handles).count, 5_000)
+    for (number, handle) in handles.enumerated() {
+      XCTAssertEqual(pool.readWord(handle: Int(handle), wordIndex: 0), Int64(number))
+      let found = withUnsafePointer(to: Int64(number)) {
+        pool.intern(words: $0, length: 1, elementWordCount: 1)
+      }
+      XCTAssertEqual(found, handle)
+    }
+  }
+
   func testWideIntegers() throws {
     let source = """
       ---- MODULE Wide ----
