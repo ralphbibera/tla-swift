@@ -173,4 +173,91 @@ final class SilTagTests: XCTestCase {
       XCTAssertTrue(String(describing: $0).contains("@eventualy"))
     }
   }
+
+  func testBoundsOnAnInitChooseItsArguments() throws {
+    let source = """
+      final class Cart {
+        let limit: Int
+        private(set) var n = 0
+        /// @values(1, 2)
+        init(limit: Int) { self.limit = limit }
+        init?(text: String) { return nil }
+        func add() { if n < limit { n += 1 } }
+      }
+      /// @always
+      func ok(_ cart: Cart) -> Bool { cart.limit > 0 && cart.n <= 2 }
+      """
+    let result = try check(source, calls: 3)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "/// @values(1, 2)", with: "")).violation?.name,
+      "ok")
+    let value = source.replacingOccurrences(of: "final class", with: "struct")
+      .replacingOccurrences(of: "func add", with: "mutating func add")
+      .replacingOccurrences(of: "@values(1, 2)", with: "@range(limit: 1...2)")
+    XCTAssertEqual(try check(value, calls: 3).status, .success)
+    XCTAssertThrowsError(
+      try check(source.replacingOccurrences(of: "@values(1", with: "@values(cap: 1")))
+    let elsewhere =
+      source + "\nstruct Other { let a: Int\n/// @values(1)\ninit(a: Int) { self.a = a } }"
+    XCTAssertThrowsError(try check(elsewhere)) {
+      XCTAssertTrue("\($0)".contains("init(a:) must be one init of the type"), "\($0)")
+    }
+  }
+
+  func testConstraintWithoutParametersLimitsTheSearchOfAType() throws {
+    let source = """
+      final class Cart {
+        nonisolated(unsafe) static var count = 0
+        private(set) var items = 0
+        init() {}
+        func add() { items += 1; Cart.count += 1 }
+      }
+      /// @constraint
+      func few() -> Bool { Cart.count < LIMIT }
+      /// @always
+      func small(_ cart: Cart) -> Bool { cart.items < 4 }
+      """
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LIMIT", with: "3"), calls: 6).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "LIMIT", with: "4"), calls: 6).violation?.name,
+      "small")
+  }
+
+  func testAStateRuleBesideARuleAboutGlobalsIsRefused() throws {
+    let source = """
+      nonisolated(unsafe) var seen = 0
+      struct Count { private(set) var n = 0; init() {}; mutating func up() { n += 1; seen += 1 } }
+      /// @always
+      func small(_ count: Count) -> Bool { count.n < 3 }
+      """
+    XCTAssertEqual(try check(source, calls: 4).violation?.name, "small")
+    XCTAssertThrowsError(
+      try check(source + "\n/// @always\nfunc fine() -> Bool { seen >= 0 }", calls: 4)
+    ) {
+      XCTAssertTrue(
+        "\($0)".contains("small(_:) takes a Count, but fine() reads global variables"), "\($0)")
+    }
+  }
+
+  func testAContinuedSearchThatNeverEndsStops() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
+    try "var n = 0\nfunc up() { n += 1 }\n/// @always\nfunc low() -> Bool { n < 3 }".write(
+      to: file, atomically: true, encoding: .utf8)
+    defer { do { try FileManager.default.removeItem(at: file) } catch { XCTFail("\(error)") } }
+    let model = try compileSil([file.path], calls: 6)
+    var options = CheckOptions(source: .text(model.module), config: .text(model.config))
+    options.allowsWideIntegers = true
+    options.isContinued = true
+    options.loadModule = { model.modules[$0] }
+    var reported = 0
+    options.onProgress = { if case .violation = $0 { reported += 1 } }
+    var isBounded = false
+    let result = try checkSilSearch(
+      options, check: parallelCheck, bounded: { _ in isBounded = true })
+    XCTAssertTrue(isBounded)
+    XCTAssertEqual(result.status, .invariantViolation)
+    XCTAssertEqual(reported, 4)
+  }
 }
