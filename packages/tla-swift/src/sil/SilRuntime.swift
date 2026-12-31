@@ -158,6 +158,9 @@ let silLibrary: [String: String] = [
   "@text<=": "(~SilStringLess($1, $0))",
   "@text>=": "(~SilStringLess($0, $1))",
   "@$sScT6cancelyyF": "0",
+  "@swift_willThrowTyped": "0",
+  "@$s20swift_willThrowTyped": "0",
+  "@swift_willThrowTypedImpl": "0",
   "@swift_getAtKeyPath": "SilKeyPath($0, $1)",
   "@$sSS1loiySbSS_SStFZ": "SilStringLess($0, $1)",
   "@$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF":

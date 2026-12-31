@@ -224,6 +224,19 @@ final class SilTests: XCTestCase {
     XCTAssertEqual(try check(nonASCII).status, .error)
   }
 
+  func testTypedThrow() throws {
+    let source = """
+      enum Late: Error { case one }
+      var n = 0
+      func go(_ x: Int) throws(Late) { n = 1; if x == 0 { throw .one }; n = 0 }
+      /// @always
+      func clean() -> Bool { n == 0 }
+      """
+    XCTAssertEqual(try check(source).violation?.name, "clean")
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "n = 1; ", with: "")).status, .success)
+  }
+
   func testTrapFailsAndUnknownLibraryCallIsNamed() throws {
     let result = try check(
       """
