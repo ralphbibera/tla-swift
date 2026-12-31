@@ -2246,6 +2246,15 @@ func makeSilModel(
   // Objects that nothing in the state leads to can't be seen by a later call.
   let keepsObjects = !values.pools.isEmpty || holdsObjects
   translator.rules = Set(tagged.map(\.symbol))
+  for name in tags.loopInvariants.map(\.function) {
+    let function = try findNamedFunction(name, in: module)
+    if translator.loopTests[function.symbol] != nil { continue }
+    let stated = try tags.loopInvariants.filter {
+      try findNamedFunction($0.function, in: module) === function
+    }
+    translator.loopTests[function.symbol] = try matchLoops(
+      function, stated.map { try findCondition($0.name, in: module) })
+  }
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
 
@@ -3180,8 +3189,16 @@ func makeSilModel(
       "NOT COVERED by this result: what \(deinits.joined(separator: ", ")) does, because the checker never runs a deinit"
     )
   }
-  if !proofOnly.isEmpty {
-    notes.append("only tla tlapm uses \(proofOnly.sorted().joined(separator: ", "))")
+  if !tags.assumptions.isEmpty {
+    let names = Set(tags.assumptions.map(\.name)).sorted()
+    notes.append("only tla tlapm uses \(names.joined(separator: ", "))")
+  }
+  for test in translator.loopTests.values.joined().map(\.invariant).sorted(by: { $0.name < $1.name }
+  )
+  where !translator.testedLoops.contains(test.symbol) {
+    notes.append(
+      "NOT COVERED by this result: the @loopInvariant \(test.name), because no call reaches its loop"
+    )
   }
   if areCrashesSkipped {
     notes.append("calls that crash are skipped, as the rule file asks with @skipsCrashes")

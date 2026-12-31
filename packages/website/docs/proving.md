@@ -294,6 +294,8 @@ The proof shows that the condition holds when the loop starts, and that each tur
 
 A parameter takes the variable of the same name. In a `for` loop over a range, `i` is the next number. A parameter of the struct or class that a method belongs to is its `self`, and `@loopInvariant Account.fill` names a method. Give a function with several loops one condition for each, in the order of the loops.
 
+`tla Loop.swift` tests the condition too, at the start of each turn and when the loop ends. It stops with status 14 where the condition is false.
+
 ## Prove a rule about each element
 
 Use `allSatisfy` or `contains(where:)` to say something about every element of an array. A loop in a rule is refused. Save this as `Cart.swift`.
@@ -395,7 +397,7 @@ assumed: isPositive(amount:) holds at each call of add(_:)
 
 Read the `assumed:` lines, because the proof holds only where they do. Calls inside the file are not trusted: a function that calls `add(-5)` makes the proof fail. An assumption that none of a few small values meets is refused, because the proof could say nothing.
 
-The checker does not use these two tags.
+The checker doesn't use `@assume`.
 
 ## What a Swift proof refuses
 
@@ -441,6 +443,8 @@ var stage = 0
 func advance() { if stage < 3 { stage += 1 } }
 /// @eventually
 func finishes() -> Bool { stage == 3 }
+/// @always
+func ordered() -> Bool { stage >= 0 && stage <= 3 }
 ```
 
 ```shell

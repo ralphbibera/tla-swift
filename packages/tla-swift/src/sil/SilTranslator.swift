@@ -262,6 +262,9 @@ final class SilTranslator {
   fileprivate(set) var guarded: Set<String> = []
   /// Code that some call may reach, and that then stops the check.
   fileprivate(set) var unmodeled: [String] = []
+  /// What the rule file says about the start of each turn of the loops of a function.
+  var loopTests: [String: [(head: String, invariant: SilFunction)]] = [:]
+  fileprivate(set) var testedLoops: Set<String> = []
   /// What each function that only passes a call on calls.
   fileprivate var forwards: [String: String] = [:]
 
@@ -1018,6 +1021,9 @@ final class SilTranslator {
           accessesBefore[target] = accesses
         }
         let parameters = isEntry ? head : block.parameters.map { "v\($0.id)" } + inputs(block.label)
+        for test in owner.loopTests[function.symbol] ?? [] where test.head == block.label {
+          output = try self.test(test.invariant, parameters) + output
+        }
         let name = isEntry ? prefix : "\(prefix)_\(block.label)"
         let list = parameters.isEmpty ? "" : "(\(parameters.joined(separator: ", ")))"
         owner.add(name, parameters.count, "\(name)\(list) ==\n  \(output)")
@@ -1030,6 +1036,33 @@ final class SilTranslator {
         owner.add(
           "\(prefix)_resume", 5, "\(prefix)_resume(silAt, silLive, silNew, g, h) ==\n  \(text)")
       }
+    }
+
+    /// Stops the check at the start of a turn for which the condition is false.
+    private func test(_ invariant: SilFunction, _ parameters: [String]) throws -> String {
+      let known = function.findNamedVariables().filter { parameters.contains($0.name) }
+      var arguments = try matchVariables(invariant, of: function, known)
+      let readsObjects = findReachable([invariant.symbol], in: owner.module).contains {
+        !$0.isLibrary
+          && $0.blocks.flatMap(\.instructions).contains { $0.name == "ref_element_addr" }
+      }
+      for (name, isUsed, isNeeded) in [
+        ("g", owner.usesGlobals(invariant.symbol), true),
+        ("h", owner.usesHeap(invariant.symbol), readsObjects),
+      ] where isUsed {
+        guard parameters.contains(name) || !isNeeded else {
+          throw SilError(
+            description: "\(invariant.name) reads state that \(function.name) doesn't use there")
+        }
+        arguments.append(parameters.contains(name) ? name : "<<>>")
+      }
+      owner.testedLoops.insert(invariant.symbol)
+      let call = owner.operatorName(invariant.symbol)
+      let list = arguments.isEmpty ? "" : "(\(arguments.joined(separator: ", ")))"
+      let message =
+        "the @loopInvariant \(invariant.name) is false at the start of a turn of \(function.name)"
+      return
+        "IF ~(LET silSaid == \(call)\(list) IN silSaid.k = \"ret\" /\\ silSaid.r) THEN Assert(FALSE, \"\(message)\") ELSE\n  "
     }
 
     /// A failed `precondition` before the function has changed anything means the call is not allowed.
@@ -2863,6 +2896,12 @@ final class SilTranslator {
       if base == "@$ss26DefaultStringInterpolationV06appendC0yyxlF", let last = arguments.last {
         let text = try describe(types.first ?? "", try value(arguments[0]))
         try finish(instruction, arguments, "(\(try value(last)) \\o \(text))", changing: last)
+        return
+      }
+      if owner.loopTests[function.symbol] != nil,
+        let effect = silTestedIterator(base, type: types.first ?? "")
+      {
+        try apply(effect, arguments, instruction)
         return
       }
       if let effect = silEffect(

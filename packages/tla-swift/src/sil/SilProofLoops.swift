@@ -81,6 +81,85 @@ extension SilFunction {
   }
 }
 
+/// The variables that a stated condition takes, by the names of its parameters.
+func matchVariables(
+  _ condition: SilFunction, of function: SilFunction,
+  _ known: [(source: String, name: String, type: String)]
+) throws -> [String] {
+  let wanted = condition.findNamedVariables().filter { $0.name.hasPrefix("v") }
+  let types = SilTranslator.parameterTypes(condition.type).map { removeAttributes($0).type }
+  var arguments: [String] = []
+  for (index, type) in types.enumerated() {
+    let id = condition.blocks.first?.parameters[index].id
+    guard let source = wanted.first(where: { $0.name == "v\(id ?? -1)" })?.source else {
+      throw SilError(description: "\(condition.name) needs a name for each parameter")
+    }
+    let own = known.filter { $0.source == source }
+    let iterators = known.filter {
+      $0.source == "$\(source)$generator" && isRangeIterator($0.type)
+    }
+    let me = known.filter { $0.source == "self" && $0.type == type }
+    if own.count == 1, own[0].type == type {
+      arguments.append(own[0].name)
+    } else if own.isEmpty, iterators.count == 1, type == "Int" {
+      arguments.append("\(iterators[0].name).at")
+    } else if own.isEmpty, iterators.isEmpty, me.count == 1 {
+      arguments.append(me[0].name)
+    } else {
+      throw SilError(
+        description:
+          "\(condition.name) names \(source), and \(function.name) has no single \(type) of that name there"
+      )
+    }
+  }
+  return arguments
+}
+
+/// The top-level function that a tag is above and that returns a condition.
+func findCondition(_ name: String, in module: SilModule) throws -> SilFunction {
+  let found = callableFunctions(module).filter {
+    !$0.name.contains(".") && $0.type.contains("@convention(thin)")
+      && SilTranslator.identifier($0.name) == name
+  }
+  guard found.count == 1, returnedType(found[0]) == "Bool", !isGeneric(found[0]),
+    !found[0].isAsync, !found[0].type.contains("@error"), !found[0].type.contains("@inout")
+  else {
+    throw SilError(description: "\(name) must be one top-level function that returns Bool")
+  }
+  try requireReadOnly(found[0], in: module)
+  if case .possible(let type) = findWrite(of: found[0], in: module) {
+    throw SilError(description: "\(name) can change a \(type), and a condition may only read")
+  }
+  return found[0]
+}
+
+/// The function that a tag names, such as `sum` or `Cart.sum`.
+func findNamedFunction(_ name: String, in module: SilModule) throws -> SilFunction {
+  let found = module.order.compactMap { module.functions[$0] }.filter { function in
+    !function.isLibrary && !function.name.contains(" #")
+      && (SilTranslator.identifier(function.name) == name
+        || function.name.prefix { $0 != "(" } == name)
+  }
+  guard found.count == 1 else {
+    throw SilError(description: "\(found.count) functions are named \(name)")
+  }
+  return found[0]
+}
+
+/// The condition for each loop of a function, which needs one for every loop.
+func matchLoops(
+  _ function: SilFunction, _ stated: [SilFunction]
+) throws -> [(head: String, invariant: SilFunction)] {
+  let heads = try function.findLoopHeads()
+  guard stated.count == heads.count else {
+    throw SilError(
+      description:
+        "\(function.name) has \(heads.count) \(heads.count == 1 ? "loop" : "loops") and \(stated.count) of them have a @loopInvariant: state what holds at the start of each turn"
+    )
+  }
+  return zip(heads, stated).map { ($0, $1) }
+}
+
 extension SilProofMaker {
   /// Gives each loop that a completed call runs the invariant that the rule file states for it.
   func addLoops(of functions: [SilFunction]) throws {
@@ -99,14 +178,8 @@ extension SilProofMaker {
         }
         continue
       }
-      guard stated.count == heads.count else {
-        throw SilError(
-          description:
-            "\(function.name) has \(heads.count) \(heads.count == 1 ? "loop" : "loops") and \(stated.count) of them have a @loopInvariant: state what holds at the start of each turn"
-        )
-      }
       loopFunctions.insert(function.symbol)
-      for (head, invariant) in zip(heads, stated) {
+      for (head, invariant) in try matchLoops(function, stated) {
         loops["\(translator.operatorName(function.symbol))_\(head)"] = (function, invariant)
       }
     }
@@ -254,32 +327,7 @@ extension SilProofMaker {
     _ known: [(source: String, name: String, type: String)], _ available: [String],
     state: String = "g", heap: String = "h"
   ) throws -> String {
-    let wanted = condition.findNamedVariables().filter { $0.name.hasPrefix("v") }
-    let types = SilTranslator.parameterTypes(condition.type).map { removeAttributes($0).type }
-    var arguments: [String] = []
-    for (index, type) in types.enumerated() {
-      let id = condition.blocks.first?.parameters[index].id
-      guard let source = wanted.first(where: { $0.name == "v\(id ?? -1)" })?.source else {
-        throw SilError(description: "\(condition.name) needs a name for each parameter")
-      }
-      let own = known.filter { $0.source == source }
-      let iterators = known.filter {
-        $0.source == "$\(source)$generator" && isRangeIterator($0.type)
-      }
-      let me = known.filter { $0.source == "self" && $0.type == type }
-      if own.count == 1, own[0].type == type {
-        arguments.append(own[0].name)
-      } else if own.isEmpty, iterators.count == 1, type == "Int" {
-        arguments.append("\(iterators[0].name).at")
-      } else if own.isEmpty, iterators.isEmpty, me.count == 1 {
-        arguments.append(me[0].name)
-      } else {
-        throw SilError(
-          description:
-            "\(condition.name) names \(source), and \(function.name) has no single \(type) of that name there"
-        )
-      }
-    }
+    let arguments = try matchVariables(condition, of: function, known)
     try checkBodies(of: condition, allowsObject: true)
     // The bodies of some library functions use memory that the translation doesn't need.
     let readsObjects = try completedBodies(of: condition).contains {

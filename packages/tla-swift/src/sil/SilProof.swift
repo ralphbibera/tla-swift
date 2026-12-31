@@ -269,35 +269,20 @@ final class SilProofMaker {
     let named = tagged.map { tag in
       candidates.filter { SilTranslator.identifier($0.name) == tag }
     }
-    func findCondition(_ name: String) throws -> SilFunction {
-      let found = candidates.filter { SilTranslator.identifier($0.name) == name }
-      guard found.count == 1, returnedType(found[0]) == "Bool", !isGeneric(found[0]),
-        !found[0].isAsync, !found[0].type.contains("@error"), !found[0].type.contains("@inout")
-      else {
-        throw SilError(description: "\(name) must be one top-level function that returns Bool")
-      }
-      return found[0]
-    }
-    func findFunction(_ name: String) throws -> SilFunction {
-      let found = module.order.compactMap { module.functions[$0] }.filter { function in
-        !function.isLibrary && !function.name.contains(" #")
-          && (SilTranslator.identifier(function.name) == name
-            || function.name.prefix { $0 != "(" } == name)
-      }
-      guard found.count == 1 else {
-        throw SilError(description: "\(found.count) functions are named \(name)")
-      }
-      return found[0]
-    }
     contracts = try tags.rules.compactMap { name in
       guard case .contract(let contract) = tags.properties[name] else { return nil }
-      return (try findCondition(name), contract)
+      return (try findCondition(name, in: module), contract)
     }
     loopInvariants = try tags.loopInvariants.map {
-      (try findCondition($0.name), try findFunction($0.function))
+      (
+        try findCondition($0.name, in: module), try findNamedFunction($0.function, in: module)
+      )
     }
     assumptions = try tags.assumptions.map {
-      (try findCondition($0.name), try $0.function.map(findFunction))
+      (
+        try findCondition($0.name, in: module),
+        try $0.function.map { try findNamedFunction($0, in: module) }
+      )
     }
     let statements = [
       loopInvariants.map(\.invariant), assumptions.map(\.condition), contracts.map(\.rule),

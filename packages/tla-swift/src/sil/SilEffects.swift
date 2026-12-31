@@ -134,6 +134,21 @@ private let sequenceNextEffect = SilEffect(
   result: "(IF Len($0) = 0 THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> Head($0)])",
   writes: [0: "(IF Len($0) = 0 THEN $0 ELSE Tail($0))"])
 
+/// An iterator over a range that still knows its next number after the last one.
+func silTestedIterator(_ symbol: String, type: String) -> SilEffect? {
+  guard ["Range<Int>", "ClosedRange<Int>"].contains(type) else { return nil }
+  switch symbol {
+  case "@$sSlss16IndexingIteratorVyxG0B0RtzrlE04makeB0ACyF":
+    let end = type == "Range<Int>" ? "$0.upperBound" : "($0.upperBound + 1)"
+    return SilEffect(result: "[at |-> $0.lowerBound, end |-> \(end)]")
+  case "@$ss16IndexingIteratorV4next7ElementQzSgyF":
+    return SilEffect(
+      result: "(IF $0.at >= $0.end THEN [t |-> \"none\"] ELSE [t |-> \"some\", v |-> $0.at])",
+      writes: [0: "(IF $0.at >= $0.end THEN $0 ELSE [$0 EXCEPT !.at = @ + 1])"])
+  default: return nil
+  }
+}
+
 /// `type` and `source` are the first two generic arguments of the call.
 func silEffect(_ symbol: String, type: String, source: String = "") -> SilEffect? {
   if let effect = silPointerEffect(symbol) { return effect }
