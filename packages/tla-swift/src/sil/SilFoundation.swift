@@ -1,6 +1,7 @@
 let silFoundationLibrary = [
   "@$sSo6NSNullCABycfC": "[silNull |-> TRUE]",
-  "@$sSo8NSNumberC10FoundationE14integerLiteralABSi_tcfC": "SilNumber(\"Int\", $0)",
+  "(extension in Foundation):__C.NSNumber.init(integerLiteral: Int) -> __C.NSNumber":
+    "SilNumber(\"Int\", $0)",
   "@$sSo8NSNumberC5valueABSb_tcfC": "SilNumber(\"Bool\", $0)",
   "@$sSo8NSNumberC5valueABSi_tcfC": "SilNumber(\"Int\", $0)",
   "@$sSo8NSNumberC5valueABSu_tcfC": "SilNumber(\"UInt\", $0)",

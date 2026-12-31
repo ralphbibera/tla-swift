@@ -140,11 +140,11 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     return countable(
       [0, 1], "(Len($1) >= Len($0) /\\ SubSeq($1, Len($1) - Len($0) + 1, Len($1)) = $0)")
   // Foundation finds nothing when it looks for an empty string, and the standard library does.
-  case "@$sSy10FoundationE8containsySbqd__SyRd__lF":
+  case "(extension in Foundation):StringProtocol.contains<A where A1: StringProtocol>(A1) -> Bool":
     return countable([0, 1], "(Len($0) > 0 /\\ SilFind($1, $0, 1) # 0)")
   case "@$sSy17_StringProcessingE8containsySbSSF", "@$sSy17_StringProcessingE8containsySbSsF":
     return countable([0, 1], "(SilFind($1, $0, 1) # 0)")
-  case "@$sSy10FoundationE32localizedCaseInsensitiveContainsySbqd__SyRd__lF":
+  case "(extension in Foundation):StringProtocol.localizedCaseInsensitiveContains<A where A1: StringProtocol>(A1) -> Bool":
     // Whether i and I are the same letter depends on the language of the device.
     var effect = countable(
       [0, 1], "(Len($0) > 0 /\\ SilFind(SilChangeCase($1, FALSE), SilChangeCase($0, FALSE), 1) # 0)"
@@ -153,7 +153,7 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
     effect.refusal =
       "tla-swift can't model localizedCaseInsensitiveContains with the letter i or text outside ASCII without CRLF"
     return effect
-  case "@$sSy10FoundationE5range2of7optionsAB6localeSnySS5IndexVGSgqd___So22NSStringCompareOptionsVAiA6LocaleVSgtSyRd__lF"
+  case "(extension in Foundation):StringProtocol.range<A where A1: StringProtocol>(of: A1, options: __C.NSStringCompareOptions, range: Range<String.Index>?, locale: Foundation.Locale?) -> Range<String.Index>?"
   where type == "String":
     let found =
       "[lowerBound |-> SilFind($4, $0, 1) - 1, upperBound |-> SilFind($4, $0, 1) - 1 + Len($0)]"
@@ -168,18 +168,18 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
   case "@$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF":
     return SilEffect(
       result: "(LET at == SilIndexOf($0, $1, FALSE) IN IF at.t = \"none\" THEN -1 ELSE at.v)")
-  case "@$sSy10FoundationE10components11separatedBySaySSGqd___tSyRd__lF":
+  case "(extension in Foundation):StringProtocol.components<A where A1: StringProtocol>(separatedBy: A1) -> [String]":
     return countable([0, 1], "SilComponents($1, $0)")
-  case "@$sSy10FoundationE10components11separatedBySaySSGAA12CharacterSetV_tF":
+  case "(extension in Foundation):StringProtocol.components(separatedBy: Foundation.CharacterSet) -> [String]":
     return SilEffect(
       refuse: notScalars, refusal: refusal, result: "SilComponentsIn($1, $0, 1)")
-  case "@$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF":
+  case "(extension in Foundation):StringProtocol.trimmingCharacters(in: Foundation.CharacterSet) -> String":
     return SilEffect(
       refuse: notScalars, refusal: refusal, result: "SilTrimEnd(SilTrimStart($1, $0), $0)")
-  case "@$sSy10FoundationE20replacingOccurrences2of4with7options5rangeSSqd___qd_0_So22NSStringCompareOptionsVSnySS5IndexVGSgtSyRd__SyRd_0_r0_lFfA1_",
-    "@$sSy10FoundationE5range2of7optionsAB6localeSnySS5IndexVGSgqd___So22NSStringCompareOptionsVAiA6LocaleVSgtSyRd__lFfA0_":
+  case "default argument 2 of (extension in Foundation):StringProtocol.replacingOccurrences<A, B where A1: StringProtocol, B1: StringProtocol>(of: A1, with: B1, options: __C.NSStringCompareOptions, range: Range<String.Index>?) -> String",
+    "default argument 1 of (extension in Foundation):StringProtocol.range<A where A1: StringProtocol>(of: A1, options: __C.NSStringCompareOptions, range: Range<String.Index>?, locale: Foundation.Locale?) -> Range<String.Index>?":
     return SilEffect(result: silDefaultArgument)
-  case "@$sSy10FoundationE20replacingOccurrences2of4with7options5rangeSSqd___qd_0_So22NSStringCompareOptionsVSnySS5IndexVGSgtSyRd__SyRd_0_r0_lF":
+  case "(extension in Foundation):StringProtocol.replacingOccurrences<A, B where A1: StringProtocol, B1: StringProtocol>(of: A1, with: B1, options: __C.NSStringCompareOptions, range: Range<String.Index>?) -> String":
     var effect = countable([0, 4], "SilJoin(SilComponents($4, $0), $1)")
     effect.refuse? += " \\/ $3.t # \"none\""
     effect.defaults = [2]
@@ -306,15 +306,16 @@ func silStringEffect(_ symbol: String, type: String, source: String) -> SilEffec
       result: "(IF $0 \\in {\"true\", \"false\"} THEN \(some("($0 = \"true\")")) ELSE SilNone)")
   case "@$sSysE2eeoiySbx_qd__tSyRd__lFZ": return SilEffect(result: "($0 = $1)")
 
-  case "@$s10Foundation12CharacterSetV12charactersInACSSh_tcfC":
+  case "Foundation.CharacterSet.init(charactersIn: String) -> Foundation.CharacterSet":
     return SilEffect(result: "SilScalars($0)")
-  case "@$s10Foundation12CharacterSetV8invertedACvg":
+  case "Foundation.CharacterSet.inverted.getter : Foundation.CharacterSet":
     return SilEffect(result: "(SilCountCharacters \\ $0)")
   default: break
   }
-  let sets = "@$s10Foundation12CharacterSetV"
-  guard symbol.hasPrefix(sets), symbol.hasSuffix("ACvgZ") else { return nil }
-  let name = symbol.dropFirst(sets.count).dropLast("ACvgZ".count).drop(while: \.isNumber)
+  let sets = "static Foundation.CharacterSet."
+  let end = ".getter : Foundation.CharacterSet"
+  guard symbol.hasPrefix(sets), symbol.hasSuffix(end) else { return nil }
+  let name = symbol.dropFirst(sets.count).dropLast(end.count)
   guard
     [
       "whitespaces", "newlines", "whitespacesAndNewlines", "decimalDigits", "letters",

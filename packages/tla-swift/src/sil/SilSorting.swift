@@ -29,13 +29,12 @@ let silSortingModule = #"""
 extension SilModule {
   /// Whether calls to a function never use its body.
   func isDescribed(_ symbol: String) -> Bool {
-    guard let copy = copies[symbol] else { return isSilDescribed(symbol) }
-    return isSilDescribed(copy.base)
-      || silEffect(
-        canonicalSymbol(copy.base), type: copy.types.first ?? "",
-        source: copy.types.dropFirst().first ?? "") != nil
-      || canonicalSymbol(copy.base) == silArrayOfSequence
-        && copy.types.count > 1 && silUnordered(copy.types[1]) != nil
+    let name = libraryName(symbol)
+    let types = copies[symbol]?.types ?? []
+    let source = types.dropFirst().first ?? ""
+    return isSilDescribed(name)
+      || silEffect(name, type: types.first ?? "", source: source) != nil
+      || name == silArrayOfSequence && silUnordered(source) != nil
   }
 }
 

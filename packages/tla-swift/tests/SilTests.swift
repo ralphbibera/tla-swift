@@ -575,4 +575,42 @@ final class SilTests: XCTestCase {
     let wrong = source.replacingOccurrences(of: "seen != 100", with: "seen != 3")
     XCTAssertEqual(try check(wrong).violation?.name, "known")
   }
+
+  func testNamesOfLibraryFunctionsAreTheSameOnEveryToolchain() {
+    let grouping =
+      "Dictionary.init<A where B == [A1.Element], A1: Sequence>"
+      + "(grouping: A1, by: (A1.Element) throws -> A) throws -> [A : [A1.Element]]"
+    let components =
+      "(extension in Foundation):StringProtocol.components"
+      + "<A where A1: StringProtocol>(separatedBy: A1) -> [String]"
+    for (signature, name) in [
+      (
+        "Swift.Dictionary.init<A, B where B == [A1.Element], A1: Swift.Sequence, B1: Swift.Error>(grouping: __owned A1, by: (A1.Element) throws(B1) -> A) throws(B1) -> [A : [A1.Element]]",
+        grouping
+      ),
+      (
+        "Swift.Dictionary.init<A where B == [A1.Element], A1: Swift.Sequence>(grouping: __owned A1, by: (A1.Element) throws -> A) throws -> [A : [A1.Element]]",
+        grouping
+      ),
+      (
+        "Swift.Set.filter<A where A1: Swift.Error>((A) throws(A1) -> Swift.Bool) throws(A1) -> Swift.Set<A>",
+        "Set.filter((A) throws -> Bool) throws -> Set<A>"
+      ),
+      (
+        "(extension in Foundation):Swift.StringProtocol.components<A where A1: Swift.StringProtocol>(separatedBy: A1) -> [Swift.String]",
+        components
+      ),
+      (
+        "(extension in FoundationEssentials):Swift.StringProtocol.components<A where A1: Swift.StringProtocol>(separatedBy: A1) -> [Swift.String]",
+        components
+      ),
+    ] {
+      XCTAssertEqual(portableSignature(signature), name)
+    }
+    XCTAssertNotNil(silPureCalls[grouping])
+    XCTAssertNotNil(silStringEffect(components, type: "String", source: "String"))
+    let own =
+      "(extension in Program):Swift.StringProtocol.contains<A where A1: Swift.StringProtocol>(A1) -> Swift.Bool"
+    XCTAssertNil(silStringEffect(portableSignature(own), type: "String", source: "String"))
+  }
 }

@@ -135,6 +135,8 @@ struct SilModule {
   var imports: [String] = []
   /// Generic functions that the compiler copied for certain types.
   var copies: [String: SilCopy] = [:]
+  /// The names of library functions whose symbols differ between compilers and systems.
+  var libraryNames: [String: String] = [:]
   /// Names such as `Queue.push(_:)` that are declared public.
   var publicNames: Set<String> = []
 }

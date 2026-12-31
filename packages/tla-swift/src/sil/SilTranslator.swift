@@ -10,12 +10,7 @@ private let silNewArray = "@$ss27_allocateUninitializedArrayySayxG_BptBwlF"
 
 /// The name that the description of a library function goes by. A program for older systems calls
 /// newer functions through a thunk that ends in "Twb", and ContiguousArray works as Array does.
-/// Outside Apple's systems most of Foundation is in a module named FoundationEssentials.
 func canonicalSymbol(_ symbol: String) -> String {
-  let essentials = "@$s20FoundationEssentials"
-  if symbol.hasPrefix(essentials) {
-    return canonicalSymbol("@$s10Foundation" + symbol.dropFirst(essentials.count))
-  }
   let name = symbol.hasSuffix("Twb") ? String(symbol.dropLast(3)) : symbol
   let contiguous = "@$ss15ContiguousArrayV"
   switch name {
@@ -52,7 +47,6 @@ private let silDictionaryAccessors = [
 
 /// Whether calls to a library function never use its body.
 func isSilDescribed(_ symbol: String) -> Bool {
-  let symbol = canonicalSymbol(symbol)
   return isSilTaskInit(symbol) || symbol == silNewArray || silArrayAccessors.contains(symbol)
     || silLibrary[symbol] != nil
     || silFloatLibrary[symbol] != nil
@@ -256,7 +250,7 @@ final class SilTranslator {
     var pending = [root]
     var callees: [String: [String]] = [:]
     while let symbol = pending.popLast() {
-      if silUsesPointers(canonicalSymbol(origin(symbol))) || symbol == "@$sSo6NSLockCABycfC" {
+      if silUsesPointers(module.libraryName(symbol)) || symbol == "@$sSo6NSLockCABycfC" {
         touchesHeap.insert(symbol)
       }
       guard reached.insert(symbol).inserted, !module.isDescribed(symbol),
@@ -293,9 +287,6 @@ final class SilTranslator {
     }
     isMemoryKnown.formUnion(reached)
   }
-
-  /// The function that a copy for certain types was made from, or the function itself.
-  private func origin(_ symbol: String) -> String { module.copies[symbol]?.base ?? symbol }
 
   /// The classes whose objects are also objects of `type`.
   fileprivate func classes(under type: String) -> [String] {
@@ -1685,7 +1676,7 @@ final class SilTranslator {
         return
       default: throw fail("a call through a value is not translated yet")
       }
-      let base = canonicalSymbol(owner.origin(symbol))
+      let base = owner.module.libraryName(symbol)
       copiedTypes = owner.module.copies[symbol]?.types
       let isTry = instruction.name == "try_apply"
       guard let open = text.firstIndex(of: "(") else { throw fail(text) }
@@ -1805,7 +1796,7 @@ final class SilTranslator {
         let sorts = silSortsReading(made, in: function) { callee in
           function.blocks.flatMap(\.instructions).contains {
             $0.name == "function_ref" && $0.results == [callee]
-              && canonicalSymbol(owner.origin(String($0.text.prefix { $0 != " " }))) == silSorted
+              && owner.module.libraryName(String($0.text.prefix { $0 != " " })) == silSorted
           }
         }
         guard let sorts else {
@@ -1831,7 +1822,7 @@ final class SilTranslator {
       }
       if let reason = silOrderRefusal(base) { throw fail(reason) }
       if let kind = silPureCalls[base] {
-        if base.hasPrefix("@$sSD") {
+        if kind.usesKeys {
           try requireLibraryEquality(Array(typeArguments(text).prefix(1)))
         }
         try call(kind, arguments, instruction)
@@ -1884,7 +1875,9 @@ final class SilTranslator {
       }
       guard let target = owner.module.functions[symbol], let entry = target.blocks.first else {
         let name = owner.module.externalNames[symbol] ?? symbol
-        if ["@$s10Foundation4DateVACycfC", "@$s10Foundation4UUIDVACycfC"].contains(base) {
+        if [
+          "Foundation.Date.init() -> Foundation.Date", "Foundation.UUID.init() -> Foundation.UUID",
+        ].contains(base) {
           throw fail("\(name) gives a different value each time; take it as a parameter instead")
         }
         throw fail("the library function \(name) is not described in TLA+ yet")
@@ -2740,7 +2733,7 @@ final class SilTranslator {
 
     /// A library function that has a description, given to another function as a closure.
     private func describedCall(_ symbol: String) -> (([String]) -> String)? {
-      let base = canonicalSymbol(owner.origin(symbol))
+      let base = owner.module.libraryName(symbol)
       let types = owner.module.copies[symbol]?.types ?? []
       func fill(_ template: String, _ values: [String]) -> String {
         values.enumerated().reversed().reduce(template) {
@@ -2771,7 +2764,7 @@ final class SilTranslator {
         throw fail("a closure that is not written here is not translated yet")
       }
       if captured.isEmpty, let described = describedCall(target) { return described }
-      let base = canonicalSymbol(owner.origin(target))
+      let base = owner.module.libraryName(target)
       if let order = silDerivedOrder[base], let type = owner.module.copies[target]?.types.first {
         let compare = try pureOrder(order.operation, type)
         return { values in
@@ -3045,7 +3038,7 @@ final class SilTranslator {
         return
       }
       copiedTypes = owner.module.copies[symbol]?.types
-      let base = canonicalSymbol(owner.origin(symbol))
+      let base = owner.module.libraryName(symbol)
       if let isOptional = silDictionaryAccessors[base] {
         try lendEntry(instruction, isOptional: isOptional)
         return

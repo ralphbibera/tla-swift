@@ -164,7 +164,7 @@ let silLibrary: [String: String] = [
     "(IF $2.t = \"equal\" THEN $0 = $1 ELSE SilStringLess($0, $1))",
   "@$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC": "$0",
   "@$sSS2eeoiySbSS_SStFZ": "($0 = $1)",
-  "@$s10Foundation4UUIDV2eeoiySbAC_ACtFZ": "($0 = $1)",
-  "@$s10Foundation4DateV2eeoiySbAC_ACtFZ": "($0 = $1)",
+  "static Foundation.UUID.== infix(Foundation.UUID, Foundation.UUID) -> Bool": "($0 = $1)",
+  "static Foundation.Date.== infix(Foundation.Date, Foundation.Date) -> Bool": "($0 = $1)",
   "@$sSS7isEmptySbvg": "($0 = \"\")",
 ]

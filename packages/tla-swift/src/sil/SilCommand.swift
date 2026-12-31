@@ -156,9 +156,12 @@ private func emitSil(_ build: SilBuild, in directory: URL) throws -> SilModule {
     )
   }
   let modules = Set(
-    module.imports + build.dependencies.map(\.module) + [build.module, "Swift", "__C"])
+    module.imports + build.dependencies.map(\.module) + [
+      build.module, "Swift", "__C", "FoundationEssentials",
+    ])
   let copies = Set(module.order + module.externalNames.keys).filter(isSilCopy).sorted()
   module.copies = try readCopies(copies, modules: modules)
+  try module.readLibraryNames()
   return module
 }
 
