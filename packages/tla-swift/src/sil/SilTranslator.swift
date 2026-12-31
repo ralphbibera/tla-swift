@@ -210,6 +210,7 @@ final class SilTranslator {
   private(set) var usesLocks = false
   private(set) var usesWeak = false
   private(set) var sleeps = false
+  private(set) var readsCancellation = false
   private(set) var usesUnmanaged = false
   private(set) var skipsMemoryPressure = false
   private(set) var definitions: [String] = []
@@ -418,13 +419,13 @@ final class SilTranslator {
     return touchesHeap.contains(symbol)
   }
 
-  private var taskStarters: [String: Bool] = [:]
+  private var taskUsers: [String: Bool] = [:]
   /// Functions whose callers keep the tasks that they start.
   private var tasksKept: Set<String> = []
 
-  /// Whether a call starts tasks before it returns or first waits.
-  func startsTasks(_ root: String) -> Bool {
-    if let known = taskStarters[root] { return known }
+  /// Whether a call reads or changes the child tasks before it returns or first waits.
+  func usesTasks(_ root: String) -> Bool {
+    if let known = taskUsers[root] { return known }
     var seen: Set<String> = []
     var pending = [root]
     var found = false
@@ -432,16 +433,16 @@ final class SilTranslator {
       guard seen.insert(symbol).inserted, !module.isDescribed(symbol),
         let function = module.functions[symbol], symbol == root || !function.isAsync
       else { continue }
-      found = function.startsChildren
+      found = function.usesTasks
       pending += module.references(function)
     }
-    taskStarters[root] = found
+    taskUsers[root] = found
     return found
   }
 
-  private func startsTasks(_ symbol: String, _ version: Version) -> Bool {
-    startsTasks(symbol)
-      || version.closures.values.flatMap(\.all).contains { startsTasks($0.target) }
+  private func usesTasks(_ symbol: String, _ version: Version) -> Bool {
+    usesTasks(symbol)
+      || version.closures.values.flatMap(\.all).contains { usesTasks($0.target) }
   }
 
   /// Whether code from the start of a block until the function next leaves uses nothing that other
@@ -461,13 +462,13 @@ final class SilTranslator {
       for instruction in block.instructions {
         switch instruction.name {
         case "global_addr", "ref_element_addr", "ref_tail_addr", "alloc_ref", "load_weak",
-          "begin_apply", "pointer_to_address", "main_run":
+          "begin_apply", "pointer_to_address", "main_run", "cancel_child":
           return false
         case "apply", "try_apply":
-          guard let symbol = instruction.operands.first.flatMap({ called[$0] }) else {
-            return false
-          }
-          if usesHeap(symbol) || usesGlobals(symbol) || startsTasks(symbol) { return false }
+          guard let symbol = instruction.operands.first.flatMap({ called[$0] }),
+            !SilCancellation.all.contains(symbol)
+          else { return false }
+          if usesHeap(symbol) || usesGlobals(symbol) || usesTasks(symbol) { return false }
         default: break
         }
       }
@@ -485,11 +486,22 @@ final class SilTranslator {
     -> String
   {
     if target.isThunk { return caller == nil ? SilPlace.anywhere : SilPlace.same }
+    if target.isAsync, caller == nil || target.executor == .anywhere {
+      return try isApart(target) ? SilPlace.apart : actor(of: target, values, from: caller)
+    }
+    return actor(of: target, values, from: caller)
+  }
+
+  private func isApart(_ target: SilFunction) throws -> Bool {
+    let blocks = try target.splitSuspensions(isRule: false)
+    return blocks.first.map { isApart(target, from: $0.label, in: blocks) } == true
+  }
+
+  private func actor(of target: SilFunction, _ values: [String], from caller: SilFunction?)
+    -> String
+  {
     switch target.executor {
-    case .anywhere:
-      let blocks = try target.splitSuspensions(isRule: false)
-      let isApart = blocks.first.map { self.isApart(target, from: $0.label, in: blocks) } == true
-      return isApart ? SilPlace.apart : SilPlace.anywhere
+    case .anywhere: return SilPlace.anywhere
     case .main: return SilPlace.main
     default: break
     }
@@ -808,14 +820,15 @@ final class SilTranslator {
         }
       }
       head += captures
-      if owner.startsTasks(function.symbol, version) {
+      if owner.usesTasks(function.symbol, version) {
         guard !owner.rules.contains(function.symbol) else {
-          throw fail("starting a task in a rule is not translated yet")
+          throw fail("using tasks in a rule is not translated yet")
         }
         guard owner.tasksKept.contains(function.symbol) else {
           throw fail(
-            "starting a task in a function that is called indirectly is not translated yet")
+            "using tasks in a function that is called indirectly is not translated yet")
         }
+        owner.scheduler.hasChildren = true
         returned.append("kids")
         head.append("kids")
       }
@@ -1049,12 +1062,31 @@ final class SilTranslator {
       }
     }
 
+    /// The number of a child task. A task that was stored is known by its number alone.
     func childIndex(_ id: Int) throws -> String {
-      guard case .task(let index) = try symbol(id) else {
-        throw fail("waiting on a task from another function is not translated yet")
-      }
-      return index
+      if case .task(let index) = try symbol(id) { return index }
+      return try value(id)
     }
+
+    /// Whether the handle of a task is used for more than to wait for the task or to cancel it here.
+    private func escapes(_ handle: Int) -> Bool {
+      let known = Set(
+        function.blocks.flatMap(\.instructions).filter { instruction in
+          instruction.name == "function_ref"
+            && SilCancellation.all.contains(String(instruction.text.prefix { $0 != " " }))
+        }.flatMap(\.results))
+      return blocks.flatMap(\.instructions).contains { instruction in
+        guard instruction.operands.contains(handle),
+          !SilTranslator.ignored.contains(instruction.name),
+          !["join", "joined", "child_result", "child_branch", "cancel_child"]
+            .contains(instruction.name)
+        else { return false }
+        return instruction.name != "apply"
+          || instruction.operands.first.map(known.contains) != true
+      }
+    }
+
+    private func currentTasks() -> String { current["kids"] ?? "kids" }
 
     /// Where the function goes on once something that it awaited is done.
     private func ownPlace(_ labels: [String]) -> String {
@@ -1069,7 +1101,7 @@ final class SilTranslator {
     /// Leaves the function. With "go" it goes on in the same step if it can stay on its actor.
     private func leave(
       _ kind: String, to label: String, on place: String, callee: String? = nil,
-      failure: String? = nil, wait: String? = nil
+      failure: String? = nil, wait: String? = nil, isAsleep: Bool = false
     ) throws {
       func point(_ label: String) throws -> String {
         guard let block = blocks.first(where: { $0.label == label }) else { throw fail(label) }
@@ -1082,6 +1114,7 @@ final class SilTranslator {
       var frame = "\(try point(label)), on |-> \(place)"
       if let failure { frame += ", err |-> [\(try point(failure))]" }
       if let wait { frame += ", wait |-> \(wait)" }
+      if isAsleep { frame += ", sleep |-> \"asleep\"" }
       let stack = [callee, "[\(frame)]"].compactMap { $0 }.joined(separator: ", ")
       output += result(
         kind, "<<\(stack)>>", keepingTasksOf: [label] + (failure.map { [$0] } ?? []))
@@ -1101,16 +1134,18 @@ final class SilTranslator {
       return (normal, failure)
     }
 
-    private func leave(_ kind: String, awaiting instruction: SilInstruction, callee: String? = nil)
-      throws
-    {
+    private func leave(
+      _ kind: String, awaiting instruction: SilInstruction, callee: String? = nil,
+      isAsleep: Bool = false
+    ) throws {
       if instruction.name == "await" {
         let label = try resumption(instruction)
         try leave(kind, to: label, on: ownPlace([label]), callee: callee)
       } else {
         let (normal, failure) = try outcomes(instruction)
         try leave(
-          kind, to: normal, on: ownPlace([normal, failure]), callee: callee, failure: failure)
+          kind, to: normal, on: ownPlace([normal, failure]), callee: callee, failure: failure,
+          isAsleep: isAsleep)
       }
     }
 
@@ -1128,6 +1163,30 @@ final class SilTranslator {
           ? SilTranslator.place(ofOptional: actor) : actor
       }
       try leave("go", to: resumption(instruction), on: place)
+    }
+
+    private func useCancellation(
+      _ symbol: String, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      switch symbol {
+      case SilCancellation.cancel:
+        guard let task = arguments.last else { throw fail(instruction.text) }
+        write(Place(root: "kids"), "SilCancel(\(currentTasks()), \(try childIndex(task)))")
+        symbols[instruction.results.first ?? -1] = .constant("0")
+      case SilCancellation.isCurrentCancelled:
+        owner.readsCancellation = true
+        bind(instruction, "\(currentTasks()).now")
+      case SilCancellation.check:
+        owner.readsCancellation = true
+        guard instruction.name == "try_apply" else { throw fail(instruction.text) }
+        let (normal, failure) = try outcomes(instruction)
+        func passed(_ label: String, _ value: String) -> [String] {
+          function.blocks.first { $0.label == label }?.parameters.isEmpty == false ? [value] : []
+        }
+        output +=
+          "IF \(currentTasks()).now THEN \(jump(failure, passed(failure, "SilCancellationError"))) ELSE \(jump(normal, passed(normal, "0")))"
+      default: throw fail(instruction.text)
+      }
     }
 
     /// Calls the closure given to `MainActor.run`, which returns by address.
@@ -1198,12 +1257,16 @@ final class SilTranslator {
       let name = owner.operatorName(target.symbol)
       try owner.scheduler.recordCall(from: prefix, to: name)
       var parameters = entry.parameters.map { "v\($0.id)" }
-      if owner.startsTasks(target.symbol) { parameters.append("kids") }
+      if owner.usesTasks(target.symbol) { parameters.append("kids") }
       if owner.usesGlobals(target.symbol) { parameters.append("g") }
       if owner.usesHeap(target.symbol) { parameters.append("h") }
       let point = owner.scheduler.point(name, live: values, parameters: parameters)
       let place = try owner.place(of: target, values, from: isNewTask ? nil : function)
-      return "[\(point), on |-> \(place)]"
+      // The compiler leaves out the hop to an actor whose state isn't used, so such code runs there
+      // only when its caller does.
+      let isApart =
+        try !isNewTask && !target.isThunk && target.executor != .anywhere && owner.isApart(target)
+      return "[\(point), on |-> \(place)\(isApart ? ", apart |-> TRUE" : "")]"
     }
 
     /// The frame of an async function, if a call can await it.
@@ -1272,8 +1335,9 @@ final class SilTranslator {
       let kids = Place(root: "kids")
       let list = read(kids)
       bind(instruction, "SilFreeId(\(list))")
-      write(kids, "SilSpawn(\(list), \(frame))")
-      if let id = instruction.results.first {
+      let isStructured = instruction.name == "builtin"
+      write(kids, "SilSpawn(\(list), \(frame), \(isStructured ? "TRUE" : "FALSE"))")
+      if let id = instruction.results.first, !escapes(id) {
         symbols[id] = .task("v\(id)")
         tasks.insert(id)
       }
@@ -1900,6 +1964,8 @@ final class SilTranslator {
       case "hop": try hop(instruction)
       case "join": try waitForChild(instruction)
       case "joined": symbols[id] = .nothing
+      case "cancel_child":
+        write(Place(root: "kids"), "SilCancel(\(currentTasks()), \(try childIndex(ids[0])))")
       case "child_result", "child_branch": try readChild(instruction)
       default:
         throw fail("the SIL instruction \(instruction.name) is not translated yet")
@@ -2032,7 +2098,9 @@ final class SilTranslator {
       if isAwait {
         if base == silYieldSymbol || isSilSleep(base) {
           if isSilSleep(base) { owner.sleeps = true }
-          try leave("await", awaiting: instruction)
+          try leave(
+            "await", awaiting: instruction,
+            isAsleep: isSilSleep(base) && instruction.name == "try_await")
           return
         }
         let isLibrary = base.hasPrefix("@$ss") || base.hasPrefix("@$sSc")
@@ -2057,10 +2125,9 @@ final class SilTranslator {
         try spawn(closure, instruction)
         return
       }
-      if base == "@$sScT6cancelyyF", let task = arguments.last,
-        case .task = try self.symbol(task)
-      {
-        throw fail("Task.cancel() on a running task is not translated yet")
+      if SilCancellation.all.contains(base) {
+        try useCancellation(base, arguments, instruction)
+        return
       }
       if base == "@swift_getAtKeyPath", arguments.count == 3,
         case .keyPath(let parts) = try self.symbol(arguments[2])
@@ -2292,8 +2359,8 @@ final class SilTranslator {
       }
       let usesGlobals = owner.usesGlobals(symbol, called)
       let usesHeap = owner.usesHeap(symbol, called)
-      let startsTasks = owner.startsTasks(symbol, called)
-      if startsTasks {
+      let usesTasks = owner.usesTasks(symbol, called)
+      if usesTasks {
         owner.tasksKept.insert(symbol)
         values.append(current["kids"] ?? "kids")
       }
@@ -2328,7 +2395,7 @@ final class SilTranslator {
         )
       }
       func takeMemory() throws {
-        if startsTasks { write(Place(root: "kids"), "\(answer).kids") }
+        if usesTasks { write(Place(root: "kids"), "\(answer).kids") }
         // The callee returns its own copy of memory, without what it wrote to the caller's places.
         if usesGlobals { write(Place(root: "g"), "\(answer).g") }
         if usesHeap { write(Place(root: "h"), "\(answer).h") }
@@ -2345,8 +2412,8 @@ final class SilTranslator {
         }
       }
       if instruction.name == "begin_apply" {
-        guard !startsTasks else {
-          throw fail("starting a task in an accessor is not translated yet")
+        guard !usesTasks else {
+          throw fail("using tasks in an accessor is not translated yet")
         }
         guard instruction.results.count == 2 else {
           throw fail("\(target.name) lends several values, which is not translated yet")

@@ -160,7 +160,6 @@ let silOrderModule = #"""
 
 /// The part of the check that runs calls of the program.
 func silOrderSteps(starts: [String], tasks: [String], hasChildren: Bool) -> String {
-  let kids = hasChildren ? "SilNoChildren" : "0"
   let isDone =
     hasChildren
     ? "(\\A silI \\in DOMAIN silKids.held : silKids.held[silI].stack = <<>>) /\\ DOMAIN silKids.loose = {}"
@@ -171,11 +170,17 @@ func silOrderSteps(starts: [String], tasks: [String], hasChildren: Bool) -> Stri
   let children =
     hasChildren
     ? """
-       \\cup (UNION {SilEnds(LET next == SilRunHeld(silI, silRun.kids, silRun.g, silRun.h) IN [silRun EXCEPT !.kids = next.kids, !.g = next.g, !.h = next.h]) :
-                silI \\in {silI \\in DOMAIN silRun.kids.held : silRun.kids.held[silI].stack # <<>> /\\ SilReady(silRun.kids.held[silI].stack, silRun.kids)}})
-       \\cup (UNION {SilEnds(LET next == SilRunLoose(silTask, silRun.kids, silRun.g, silRun.h) IN [silRun EXCEPT !.kids = next.kids, !.g = next.g, !.h = next.h]) :
-                silTask \\in {silTask \\in DOMAIN silRun.kids.loose : SilReady(silTask[2], silRun.kids)}})
+       \\cup (UNION {UNION {SilEnds(LET next == SilRunHeld(silWay, silI, silRun.kids, silRun.g, silRun.h) IN [silRun EXCEPT !.kids = next.kids, !.g = next.g, !.h = next.h]) :
+                silWay \\in SilWays(silRun.kids.held[silI].stack, silRun.kids.held[silI].cancel = "yes", silRun.kids.held[silI].avoid, silRun.kids)} :
+                silI \\in {silI \\in DOMAIN silRun.kids.held : silRun.kids.held[silI].stack # <<>>}})
+       \\cup (UNION {UNION {SilEnds(LET next == SilRunLoose(silWay, silTask, silRun.kids, silRun.g, silRun.h) IN [silRun EXCEPT !.kids = next.kids, !.g = next.g, !.h = next.h]) :
+                silWay \\in SilWays(silTask[2], silTask[4], 0, silRun.kids)} : silTask \\in DOMAIN silRun.kids.loose})
+       \\cup (UNION {SilEnds([silRun EXCEPT !.kids = SilArrive(@, silI)]) : silI \\in SilLate(silRun.kids)})
     """ : ""
+  let run =
+    hasChildren
+    ? "UNION {SilEnds(SilGoOn(silWay, silRun.stack, silRun.reply, SilActive(silRun.kids, 0, FALSE, 0, 0), silRun.g, silRun.h)) : silWay \\in SilWays(silRun.stack, FALSE, 0, silRun.kids)}"
+    : "SilEnds(SilRun(silRun.stack, silRun.reply, Head(silRun.stack).on, silRun.kids, silRun.g, silRun.h))"
   return """
     RECURSIVE SilEnds(_)
     SilAlone(silCall, silG, silH) ==
@@ -188,8 +193,7 @@ func silOrderSteps(starts: [String], tasks: [String], hasChildren: Bool) -> Stri
     SilEnds(silRun) ==
       IF silRun.k = "skip" THEN {}
       ELSE IF silRun.stack = <<>> /\\ SilNothingRuns(silRun.kids) THEN {[gave |-> <<silRun.k, silRun.reply>>, g |-> silRun.g, h |-> silRun.h]}
-      ELSE LET ends == (IF silRun.stack = <<>> \\/ ~SilReady(silRun.stack, silRun.kids) THEN {}
-                ELSE SilEnds(SilRun(silRun.stack, silRun.reply, Head(silRun.stack).on, silRun.kids, silRun.g, silRun.h)))
+      ELSE LET ends == (IF silRun.stack = <<>> THEN {} ELSE \(run))
               \(children)
       IN IF ends = {} THEN Assert(FALSE, "tla-swift can't compare a call with a run of it alone, because alone it never finishes") ELSE ends
 

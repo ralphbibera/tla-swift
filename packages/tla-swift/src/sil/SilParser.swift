@@ -327,6 +327,7 @@ func parseSil(_ text: String) throws -> SilModule {
       "toNearestOrAwayFromZero", "toNearestOrEven", "up", "down", "towardZero", "awayFromZero",
     ]
     .map { ($0, nil) })
+  module.nominals["CancellationError"] = SilNominal(kind: .structure, name: "CancellationError")
   for library in silLibraryStructs {
     var nominal = SilNominal(kind: .structure, name: library.name, fields: library.fields)
     nominal.generics = library.generics

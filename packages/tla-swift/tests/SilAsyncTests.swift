@@ -276,7 +276,7 @@ final class SilAsyncTests: XCTestCase {
       try assertFixed(source, by: "loads += 1", "if loads == 0 { loads += 1 }", rule: "once")
       XCTAssertTrue(
         try compile(source).notes.contains {
-          $0.hasPrefix("NOT COVERED by this result: cancellation")
+          $0.hasPrefix("NOT COVERED by this result: code outside that cancels a task")
         })
     }
   }
@@ -493,7 +493,6 @@ final class SilAsyncTests: XCTestCase {
 
   func testUnsupportedConcurrencyIsNamedEvenWithOtherActions() throws {
     for (name, code) in [
-      ("Task.cancel() on a running task", "let t = Task { await Task.yield() }; t.cancel()"),
       ("TaskGroup", "await withTaskGroup(of: Int.self) { group in group.addTask { 1 } }"),
       ("CheckedContinuation", "await withCheckedContinuation { $0.resume() }"),
       ("NSLock", "let lock = NSLock(); lock.withLock { value = 2 }; await Task.yield()"),
@@ -731,5 +730,121 @@ final class SilAsyncTests: XCTestCase {
       /// @always
       func valid() -> Bool { seen >= 0 }
       """, "Bank.pay() can overlap other calls, so it can't be left out")
+  }
+
+  func testLatestSearchWins() throws {
+    try assertFixed(
+      """
+      @MainActor final class Search {
+        private var task: Task<Void, Never>?
+        private var latest = 0
+        private var isFresh = true
+        init() {}
+        private func ask(_ n: Int) async -> Int { await Task.yield(); return n }
+        func type() {
+          latest += 1
+          let n = latest
+          task?.cancel()
+          task = Task {
+            let answer = await ask(n)
+            _ = 0
+            isFresh = answer == latest
+          }
+        }
+        /// @always
+        func latestWins() -> Bool { isFresh }
+      }
+      """, by: "_ = 0", "if Task.isCancelled { return }", rule: "latestWins")
+  }
+
+  func testCancelledSleepCanEndEitherWay() throws {
+    let source = """
+      actor Saver {
+        private var task: Task<Void, Error>?
+        private var isOpen = true
+        private var wasLate = false
+        private var threw = false
+        func edit() {
+          if !isOpen { return }
+          task?.cancel()
+          task = Task {
+            do { try await Task.sleep(nanoseconds: 1) } catch { threw = true; throw error }
+            _ = 0
+            if !isOpen { wasLate = true }
+          }
+        }
+        func close() { isOpen = false; task?.cancel() }
+        /// @always
+        func neverSavesLate() -> Bool { RULE }
+      }
+      """
+    let late = source.replacingOccurrences(of: "RULE", with: "!wasLate")
+    try assertFixed(
+      late, by: "_ = 0", "try Task.checkCancellation()", rule: "neverSavesLate", calls: 1)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "RULE", with: "!threw"), calls: 1).violation?.name,
+      "neverSavesLate")
+  }
+
+  func testOnlyStructuredTasksInheritCancellation() throws {
+    try assertFixed(
+      """
+      actor Parent {
+        private var sawCancel = false
+        private func work() async { await Task.yield(); if Task.isCancelled { sawCancel = true } }
+        func run() async {
+          let task = Task { async let child: Void = work(); await child }
+          await Task.yield()
+          task.cancel()
+          await task.value
+        }
+        /// @always
+        func isUnseen() -> Bool { !sawCancel }
+      }
+      """, by: "async let child: Void = work(); await child", "await Task { await work() }.value",
+      rule: "isUnseen", calls: 1)
+  }
+
+  func testCancellationCanArriveAfterTheTaskStarts() throws {
+    let source = """
+      actor Scope {
+        private var ended = 0
+        private func work() async {
+          do { try await Task.sleep(nanoseconds: 1); ended = 1 } catch { ended = 2 }
+        }
+        func run(_ waits: Bool) async { async let child: Void = work(); if waits { await child } }
+        /// @always
+        func rule() -> Bool { ended != RESULT }
+      }
+      """
+    for result in ["1", "2"] {
+      XCTAssertEqual(
+        try check(
+          source.replacingOccurrences(of: "RESULT", with: result)
+            .replacingOccurrences(of: "if waits { await child }", with: "_ = waits"), calls: 1
+        ).violation?.name, "rule")
+    }
+    XCTAssertEqual(
+      try check(
+        source.replacingOccurrences(of: "RESULT", with: "2")
+          .replacingOccurrences(of: "if waits { await child }", with: "await child"), calls: 1
+      ).status, .success)
+  }
+
+  func testRepeatedCancellationChecksAreNotCovered() throws {
+    let source = """
+      var done = 0
+      private func work() async {
+        for _ in 0..<2 { if Task.isCancelled { return }; done += 1 }
+      }
+      func run() async { let task = Task { await work() }; task.cancel(); await task.value }
+      /// @always
+      func valid() -> Bool { done >= 0 }
+      """
+    let note = "NOT COVERED by this result: a cancellation that arrives between two checks"
+    XCTAssertTrue(
+      try compile(source).notes.contains { $0.hasPrefix(note) && $0.contains("work()") })
+    let once = source.replacingOccurrences(of: "for _ in 0..<2 { if", with: "do { if")
+    XCTAssertFalse(try compile(once).notes.contains { $0.hasPrefix(note) })
   }
 }

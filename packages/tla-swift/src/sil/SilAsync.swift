@@ -26,6 +26,14 @@ func isSilSleep(_ symbol: String) -> Bool {
   symbol.hasPrefix("@$sScTss5NeverORszABRs_rlE5sleep")
 }
 
+/// Functions that read or set whether a task is cancelled.
+enum SilCancellation {
+  static let cancel = "@$sScT6cancelyyF"
+  static let isCurrentCancelled = "@$sScTss5NeverORszABRs_rlE11isCancelledSbvgZ"
+  static let check = "@$sScTss5NeverORszABRs_rlE17checkCancellationyyKFZ"
+  static let all = [cancel, isCurrentCancelled, check]
+}
+
 private func isTaskValue(_ symbol: Substring) -> Bool {
   ["@$sScTss5NeverORs_rlE5valuexvg", "@$sScT5valuexvg", "@$sScT6_valuexvg"].contains {
     symbol.hasPrefix($0)
@@ -39,7 +47,8 @@ private func isMainActorRun(_ symbol: Substring) -> Bool {
 /// The parts of Swift's concurrency library that the scheduler does itself.
 func isSilConcurrency(_ symbol: String) -> Bool {
   isSilTaskInit(symbol) || isSilSleep(symbol) || isTaskValue(symbol[...])
-    || isMainActorRun(symbol[...]) || symbol == silMainActorSymbol
+    || SilCancellation.all.contains(symbol) || isMainActorRun(symbol[...])
+    || symbol == silMainActorSymbol
 }
 
 func checkSilConcurrency(_ functions: [SilFunction]) throws {
@@ -81,8 +90,58 @@ extension SilModule {
   /// Whether other calls can run before everything that a call does is done.
   func canOverlap(_ function: SilFunction) -> Bool {
     findReachable([function.symbol], in: self).contains {
-      $0.isAsync || $0.startsChildren || $0.usesDispatchQueue
+      $0.isAsync || $0.usesTasks || $0.usesDispatchQueue
     }
+  }
+
+  /// The functions that can ask twice whether they are cancelled before other code can run.
+  func repeatedCancellationChecks(_ functions: [SilFunction]) -> [String] {
+    var known: [String: Bool] = [:]
+    func reads(_ symbol: String) -> Bool {
+      if [SilCancellation.isCurrentCancelled, SilCancellation.check].contains(symbol) {
+        return true
+      }
+      if let answer = known[symbol] { return answer }
+      known[symbol] = false
+      guard let function = self.functions[symbol], !function.isAsync, !function.isLibrary else {
+        return false
+      }
+      let answer = references(function).contains(where: reads)
+      known[symbol] = answer
+      return answer
+    }
+    return functions.filter { function in
+      guard !function.isLibrary else { return false }
+      var called: [Int: String] = [:]
+      for instruction in function.blocks.flatMap(\.instructions)
+      where instruction.name == "function_ref" {
+        for id in instruction.results { called[id] = String(instruction.text.prefix { $0 != " " }) }
+      }
+      /// Looks for a check from an instruction on, and stops where the function can wait.
+      func canReach(_ block: SilBlock, _ start: Int, _ seen: inout Set<String>) -> Bool {
+        for instruction in block.instructions.dropFirst(start) {
+          if instruction.name == "hop_to_executor" || function.isAsyncCall(instruction) {
+            return false
+          }
+          if instruction.operands.first.flatMap({ called[$0] }).map(reads) == true { return true }
+        }
+        for label in function.targets(block, in: function.blocks) where seen.insert(label).inserted
+        {
+          guard let next = function.blocks.first(where: { $0.label == label }) else { continue }
+          if canReach(next, 0, &seen) { return true }
+        }
+        return false
+      }
+      return function.blocks.contains { block in
+        block.instructions.indices.contains { index in
+          guard ["apply", "try_apply"].contains(block.instructions[index].name),
+            block.instructions[index].operands.first.flatMap({ called[$0] }).map(reads) == true
+          else { return false }
+          var seen: Set<String> = []
+          return canReach(block, index + 1, &seen)
+        }
+      }
+    }.map(\.name).sorted()
   }
 
   /// The async functions that use variables from any thread, by themselves or through a call.
@@ -134,6 +193,16 @@ extension SilFunction {
     return isWeakParameter == true
       || blocks.flatMap(\.instructions).contains {
         $0.name == "alloc_box" && $0.results == [id] && $0.text.contains("@sil_weak ")
+      }
+  }
+
+  /// Whether it starts a task, waits for one, or reads or sets whether one is cancelled.
+  var usesTasks: Bool {
+    startsChildren
+      || blocks.flatMap(\.instructions).contains { instruction in
+        guard instruction.name == "function_ref" else { return false }
+        let symbol = instruction.text.prefix { $0 != " " }
+        return isTaskValue(symbol) || SilCancellation.all.contains(String(symbol))
       }
   }
 
@@ -253,13 +322,18 @@ extension SilFunction {
         if isRead || isFinish {
           let ids = instruction.operands.dropFirst(isRead || isFinishCall ? 1 : 0)
           // A copy of `Task.value` for one type returns the value itself, without a buffer.
-          guard startsChildren, ids.count == 2 || isTaskRead && ids.count == 1,
+          guard ids.count == 2 || isTaskRead && ids.count == 1,
             let first = ids.first, let last = ids.last
           else {
             throw SilError(
               description: "\(name): waiting on a task from another function is not translated yet")
           }
           let handle = isTaskRead ? last : first
+          if isFinish {
+            part.instructions.append(
+              SilInstruction(
+                results: [], name: "cancel_child", text: "%\(handle)", isTupleResult: false))
+          }
           let buffer = ids.count == 1 ? "" : ", %\(isTaskRead ? first : last)"
           end("join", "%\(handle)", on: start)
           let labels = instruction.text.components(separatedBy: ", normal ").dropFirst().last
@@ -323,7 +397,7 @@ extension SilFunction {
     return parts
   }
 
-  private func isAsyncCall(_ instruction: SilInstruction) -> Bool {
+  func isAsyncCall(_ instruction: SilInstruction) -> Bool {
     guard ["apply", "try_apply"].contains(instruction.name),
       let type = instruction.text.components(separatedBy: " : $").last
     else { return false }
@@ -360,19 +434,35 @@ enum SilPlace {
   static let apart = "(-3)"
 }
 
-/// The child tasks. `held` has those that a function can still wait for, by number. `loose` has the
-/// others, with how many of each there are, because nothing can tell two equal ones apart. The names
-/// of the places where a loose task goes on come first in it, so that two tasks with values of
-/// different types are never compared.
+/// The child tasks. `held` has those that a function can still wait for or cancel, by number.
+/// `loose` has the others, with how many of each there are, because nothing can tell two equal ones
+/// apart. The names of the places where a loose task goes on come first in it, so that two tasks
+/// with values of different types are never compared. `parent` is the task that cancels this one when
+/// it is cancelled itself. While a task runs, `me` is its number, or 0 when it has none, `now` says
+/// whether it is cancelled, `on` is the actor it runs on, and `born` has the tasks that it started.
+///
+/// A task can start on another thread before the code that started it cancels it. Its cancellation is
+/// then late: until it arrives, the task runs as before, but not on the actor in `avoid`, where the
+/// code that cancels it still runs.
 let silTaskModule = #"""
   SilNoChildren == [held |-> <<>>, loose |-> <<>>]
+  SilActive(silKids, silMe, silNow, silOn, silAvoid) ==
+    [held |-> silKids.held, loose |-> silKids.loose, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
+  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose]
   SilFreeId(silKids) == CHOOSE silId \in 1..(Cardinality(DOMAIN silKids.held) + 1) :
     silId \notin DOMAIN silKids.held /\ \A silOther \in 1..(silId - 1) : silOther \in DOMAIN silKids.held
-  SilSpawn(silKids, silFrame) ==
-    LET new == SilFreeId(silKids) IN
-    [silKids EXCEPT !.held = TLCEval([silId \in DOMAIN silKids.held \cup {new} |->
-      IF silId = new THEN [stack |-> <<silFrame>>, reply |-> 0, didReturn |-> TRUE] ELSE silKids.held[silId]])]
-  SilLoose(silStack, silReply) == <<TLCEval([silI \in 1..Len(silStack) |-> silStack[silI].pc]), silStack, silReply>>
+  SilSpawn(silKids, silFrame, silIsStructured) ==
+    LET new == SilFreeId(silKids)
+        cancel == IF ~silIsStructured THEN "no" ELSE IF silKids.now THEN "yes" ELSE IF silKids.avoid # 0 THEN "late" ELSE "no"
+    IN
+    [silKids EXCEPT !.born = @ \cup {new}, !.held = TLCEval([silId \in DOMAIN silKids.held \cup {new} |->
+      IF silId = new
+      THEN [stack |-> <<silFrame>>, reply |-> 0, didReturn |-> TRUE, cancel |-> cancel,
+            avoid |-> IF cancel = "late" THEN silKids.avoid ELSE 0,
+            parent |-> IF silIsStructured THEN silKids.me ELSE 0]
+      ELSE silKids.held[silId]])]
+  SilLoose(silStack, silReply, silIsCancelled) ==
+    <<TLCEval([silI \in 1..Len(silStack) |-> silStack[silI].pc]), silStack, silReply, silIsCancelled>>
   SilLooseAdd(silBag, silTask) ==
     TLCEval([silItem \in DOMAIN silBag \cup {silTask} |->
       (IF silItem \in DOMAIN silBag THEN silBag[silItem] ELSE 0) + (IF silItem = silTask THEN 1 ELSE 0)])
@@ -381,16 +471,36 @@ let silTaskModule = #"""
     ELSE TLCEval([silItem \in DOMAIN silBag \ {silTask} |-> silBag[silItem]])
   SilRelease(silKids, silId) ==
     LET task == silKids.held[silId] IN
-    [held |-> TLCEval([silOther \in DOMAIN silKids.held \ {silId} |-> silKids.held[silOther]]),
-     loose |-> IF task.stack = <<>> THEN silKids.loose
-               ELSE SilLooseAdd(silKids.loose, SilLoose(task.stack, task.reply))]
+    IF task.stack # <<>> /\ task.cancel = "late" THEN silKids ELSE
+    [silKids EXCEPT
+      !.held = TLCEval([silOther \in DOMAIN @ \ {silId} |->
+        [@[silOther] EXCEPT !.parent = IF @ = silId THEN 0 ELSE @]]),
+      !.loose = IF task.stack = <<>> THEN @
+                ELSE SilLooseAdd(@, SilLoose(task.stack, task.reply, task.cancel = "yes"))]
+  RECURSIVE SilFamily(_, _)
+  SilFamily(silHeld, silIds) ==
+    LET more == {silId \in DOMAIN silHeld \ silIds : silHeld[silId].parent \in silIds} IN
+    IF more = {} THEN silIds ELSE SilFamily(silHeld, silIds \cup more)
+  SilCancelled(silHeld, silIds) ==
+    TLCEval([silOther \in DOMAIN silHeld |->
+      IF silOther \in silIds /\ silHeld[silOther].stack # <<>> THEN [silHeld[silOther] EXCEPT !.cancel = "yes", !.avoid = 0] ELSE silHeld[silOther]])
+  SilCancel(silKids, silId) ==
+    IF silKids.held[silId].stack = <<>> THEN silKids
+    ELSE IF silId \in silKids.born /\ silKids.held[silId].cancel = "no"
+    THEN [silKids EXCEPT !.held[silId].cancel = "late", !.held[silId].avoid = IF silKids.on \in {-3, -2} THEN 0 ELSE silKids.on]
+    ELSE LET ids == SilFamily(silKids.held, {silId}) IN
+      [silKids EXCEPT !.held = SilCancelled(@, ids), !.now = @ \/ silKids.me \in ids]
+  SilArrive(silKids, silId) == [silKids EXCEPT !.held = SilCancelled(@, SilFamily(@, {silId}))]
+  SilLate(silKids) == {silId \in DOMAIN silKids.held : silKids.held[silId].stack # <<>> /\ silKids.held[silId].cancel = "late"}
+  SilCancellationError == [t |-> "CancellationError", v |-> 0]
   """#
 
 struct SilAsync {
   private var continuations: [(pc: String, call: String)] = []
   private var callees: [String: Set<String>] = [:]
   var childResults: [String: String] = [:]
-  var hasChildren: Bool { !childResults.isEmpty }
+  /// Whether some function starts, awaits or cancels a task, or asks whether one is cancelled.
+  var hasChildren = false
   var hasSuspensions: Bool { !continuations.isEmpty }
 
   mutating func recordCall(from caller: String, to target: String) throws {
@@ -433,7 +543,20 @@ struct SilAsync {
     let dispatch = continuations.map {
       "IF silFrame.pc = \"\($0.pc)\" THEN \($0.call) ELSE"
     }.joined(separator: "\n  ")
-    return """
+    let asleep =
+      hasChildren
+      ? """
+      SilAsleep(silFrames, silIsCancelled) ==
+        [silI \\in 1..Len(silFrames) |->
+          IF silI = 1 /\\ "sleep" \\in DOMAIN silFrames[1] /\\ silIsCancelled
+          THEN [silFrames[1] EXCEPT !.sleep = "cancelled"] ELSE silFrames[silI]]
+
+
+      """ : ""
+    let here = hasChildren ? "[silKids EXCEPT !.on = silOn]" : "silKids"
+    // Code can't enter the actor on which the code that cancels it still runs.
+    let isAvoided = hasChildren ? "~(on = kids.avoid /\\ on # 0) /\\ " : ""
+    return asleep + """
       SilResume(silFrame, silReply, silKids, silG, silH) ==
         \(dispatch)
         Assert(FALSE, "tla-swift can't model an unknown suspension point")
@@ -442,7 +565,7 @@ struct SilAsync {
 
       RECURSIVE SilThen(_, _, _, _, _, _)
       SilRun(silStack, silReply, silOn, silKids, silG, silH) ==
-        SilThen(SilResume(Head(silStack), silReply, silKids, silG, silH), Tail(silStack), silOn, silKids, silG, silH)
+        SilThen(SilResume(Head(silStack), silReply, \(here), silG, silH), Tail(silStack), silOn, \(here), silG, silH)
 
       SilThen(silDone, silRest, silOn, silKids, silG, silH) ==
         LET kids == IF "kids" \\in DOMAIN silDone THEN silDone.kids ELSE silKids
@@ -451,16 +574,17 @@ struct SilAsync {
             stop(k, stack, reply) == [k |-> k, stack |-> stack, reply |-> reply, kids |-> kids, g |-> g, h |-> h]
             enter(stack, reply) ==
               LET on == Head(stack).on
-                  next == IF on = \(SilPlace.same) \\/ (on = \(SilPlace.apart) /\\ silOn = \(SilPlace.apart)) THEN silOn
-                          ELSE IF on = \(SilPlace.apart) THEN \(SilPlace.anywhere) ELSE on
+                  isApart == on = \(SilPlace.apart) \\/ "apart" \\in DOMAIN Head(stack)
+                  next == IF on \\in {\(SilPlace.same), silOn} \\/ (isApart /\\ silOn = \(SilPlace.apart)) THEN silOn
+                          ELSE IF isApart THEN \(SilPlace.anywhere) ELSE on
               IN
-              IF on \\in {\(SilPlace.same), \(SilPlace.apart)} \\/ silOn = \(SilPlace.apart) \\/ (on = silOn /\\ on # \(SilPlace.anywhere))
+              IF on = \(SilPlace.same) \\/ isApart \\/ (\(isAvoided)(silOn = \(SilPlace.apart) \\/ (on = silOn /\\ on # \(SilPlace.anywhere))))
               THEN SilRun(stack, reply, next, kids, g, h)
               ELSE stop("await", stack, reply)
         IN
         IF silDone.k = "go" THEN enter(silDone.r \\o silRest, 0)
         ELSE IF silDone.k = "await" THEN
-          stop("await", [silDone.r EXCEPT ![1].on = IF @ = \(SilPlace.same) THEN silOn ELSE @] \\o silRest, 0)
+          stop("await", [\(hasChildren ? "SilAsleep(silDone.r, kids.now)" : "silDone.r") EXCEPT ![1].on = IF @ = \(SilPlace.same) THEN silOn ELSE @] \\o silRest, 0)
         ELSE IF silDone.k \\notin {"ret", "throw"} THEN stop(SilTrap("a call that is not allowed").k, <<>>, 0)
         ELSE IF silRest = <<>> THEN stop(silDone.k, <<>>, silDone.r)
         ELSE IF silDone.k = "ret" THEN enter(silRest, silDone.r)
@@ -469,31 +593,38 @@ struct SilAsync {
 
       SilTask(silNext) == [stack |-> silNext.stack, reply |-> IF silNext.stack = <<>> THEN 0 ELSE silNext.reply]
       """
-        + (hasChildren
-          ? """
+      + (hasChildren
+        ? """
 
 
-          SilReady(silStack, silKids) ==
-            LET first == Head(silStack) IN
-            IF "wait" \\in DOMAIN first THEN silKids.held[first.wait].stack = <<>> ELSE TRUE
+        SilWays(silStack, silIsCancelled, silAvoid, silKids) ==
+          LET first == Head(silStack) IN
+          IF silAvoid # 0 /\\ first.on = silAvoid THEN {}
+          ELSE IF "wait" \\in DOMAIN first THEN IF silKids.held[first.wait].stack = <<>> THEN {0} ELSE {}
+          ELSE IF "sleep" \\in DOMAIN first
+          THEN IF first.sleep = "cancelled" THEN {1} ELSE IF silIsCancelled THEN {0, 1} ELSE {0}
+          ELSE {0}
 
-          SilRunHeld(silId, silKids, silG, silH) ==
-            LET task == silKids.held[silId]
-                next == SilRun(task.stack, task.reply, Head(task.stack).on, silKids, silG, silH)
-            IN [next EXCEPT !.kids.held[silId] =
-                 [stack |-> next.stack, reply |-> next.reply, didReturn |-> next.k # "throw"]]
+        SilGoOn(silWay, silStack, silReply, silKids, silG, silH) ==
+          LET first == Head(silStack) IN
+          IF silWay = 0 THEN SilRun(silStack, silReply, first.on, silKids, silG, silH)
+          ELSE SilRun(<<[pc |-> first.err.pc, live |-> first.err.live, on |-> first.on]>> \\o Tail(silStack), SilCancellationError, first.on, silKids, silG, silH)
 
-          SilRunLoose(silTask, silKids, silG, silH) ==
-            LET others == [silKids EXCEPT !.loose = SilLooseTake(@, silTask)]
-                next == SilRun(silTask[2], silTask[3], Head(silTask[2]).on, others, silG, silH)
-            IN IF next.stack = <<>> THEN next
-               ELSE [next EXCEPT !.kids.loose = SilLooseAdd(@, SilLoose(next.stack, next.reply))]
-          """
-          : """
+        SilRunHeld(silWay, silId, silKids, silG, silH) ==
+          LET task == silKids.held[silId]
+              next == SilGoOn(silWay, task.stack, task.reply, SilActive(silKids, silId, task.cancel = "yes", 0, task.avoid), silG, silH)
+          IN [next EXCEPT !.kids = SilRest([@ EXCEPT !.held[silId] =
+               [stack |-> next.stack, reply |-> next.reply, didReturn |-> next.k # "throw",
+                cancel |-> IF next.stack = <<>> THEN "no" ELSE @.cancel,
+                avoid |-> IF next.stack = <<>> THEN 0 ELSE @.avoid, parent |-> IF next.stack = <<>> THEN 0 ELSE @.parent]])]
 
-
-          SilReady(silStack, silKids) == TRUE
-          """)
+        SilRunLoose(silWay, silTask, silKids, silG, silH) ==
+          LET others == SilActive([silKids EXCEPT !.loose = SilLooseTake(@, silTask)], 0, silTask[4], 0, 0)
+              next == SilGoOn(silWay, silTask[2], silTask[3], others, silG, silH)
+          IN [next EXCEPT !.kids = SilRest([@ EXCEPT
+               !.loose = IF next.stack = <<>> THEN @ ELSE SilLooseAdd(@, SilLoose(next.stack, next.reply, silTask[4]))])]
+        """
+        : "")
   }
 }
 
@@ -518,24 +649,23 @@ struct SilSchedule {
   private func join(_ updates: [String]) -> String { updates.joined(separator: "\n     /\\ ") }
 
   /// Adds the step in which any child task goes on.
-  mutating func addChildren(updates: [String]) {
-    let updates =
-      updates + ["SilStarted' = SilStarted", "SilTasks' = SilTasks", "SilChildren' = next.kids"]
-      + observe()
+  mutating func addChildren(updates: [String], unchanged: [String]) {
+    let kept = ["SilStarted' = SilStarted", "SilTasks' = SilTasks"]
+    let updates = updates + kept + ["SilChildren' = next.kids"] + observe()
     definitions.append(
       """
       SilHeldChild(i) ==
         /\\ SilChildren.held[i].stack # <<>>
-        /\\ SilReady(SilChildren.held[i].stack, SilChildren)
-        /\\ LET next == SilRunHeld(i, SilChildren, \(memory)) IN
+        /\\ \\E way \\in SilWays(SilChildren.held[i].stack, SilChildren.held[i].cancel = "yes", SilChildren.held[i].avoid, SilChildren) :
+           LET next == SilRunHeld(way, i, SilChildren, \(memory)) IN
            /\\ next.k # "skip"
            /\\ \(join(updates))
       """)
     definitions.append(
       """
       SilLooseChild(task) ==
-        /\\ SilReady(task[2], SilChildren)
-        /\\ LET next == SilRunLoose(task, SilChildren, \(memory)) IN
+        /\\ \\E way \\in SilWays(task[2], task[4], 0, SilChildren) :
+           LET next == SilRunLoose(way, task, SilChildren, \(memory)) IN
            /\\ next.k # "skip"
            /\\ \(join(updates))
       """)
@@ -545,7 +675,18 @@ struct SilSchedule {
         \\/ \\E i \\in DOMAIN SilChildren.held : SilHeldChild(i)
         \\/ \\E task \\in DOMAIN SilChildren.loose : SilLooseChild(task)
       """)
+    let same =
+      unchanged.map { "\($0)' = \($0)" } + kept + ["SilChildren' = SilArrive(SilChildren, i)"]
+      + observe()
+    definitions.append(
+      """
+      SilCancelChild ==
+        \\E i \\in SilLate(SilChildren) :
+           /\\ \(join(same))
+      """)
+    labels["SilCancelChild"] = "cancellation reaches a child task"
     steps.append("SilRunChild")
+    steps.append("SilCancelChild")
     for name in ["SilRunChild", "SilHeldChild", "SilLooseChild"] {
       labels[name] = "child task runs"
     }
@@ -572,10 +713,12 @@ struct SilSchedule {
   private mutating func addAlone(_ name: String, _ call: String, _ executor: String) {
     guard isOrderChecked else { return }
     alone.append(
-      "IF silCall[1] = \"\(name)\" THEN LET done == \(call) IN IF done.k = \"skip\" THEN {} ELSE SilEnds(SilThen(done, <<>>, \(executor), \(hasChildren ? "SilNoChildren" : "0"), silG, silH)) ELSE"
+      "IF silCall[1] = \"\(name)\" THEN LET done == \(call) IN IF done.k = \"skip\" THEN {} ELSE SilEnds(SilThen(done, <<>>, \(executor), \(hasChildren ? "SilActive(SilNoChildren, 0, FALSE, \(executor), 0)" : "0"), silG, silH)) ELSE"
     )
   }
-  private var children: String { hasChildren ? "SilChildren" : "0" }
+  private func children(on place: String) -> String {
+    hasChildren ? "SilActive(SilChildren, 0, FALSE, \(place), 0)" : "0"
+  }
 
   /// Adds a function that runs from start to end, whatever else is waiting.
   mutating func addCall(
@@ -587,7 +730,7 @@ struct SilSchedule {
     var updates = updates + ["SilStarted' = SilStarted + 1", "SilTasks' = SilTasks"]
     if hasChildren {
       updates.append(
-        "SilChildren' = IF \"kids\" \\in DOMAIN done THEN done.kids ELSE SilChildren")
+        "SilChildren' = IF \"kids\" \\in DOMAIN done THEN SilRest(done.kids) ELSE SilChildren")
     }
     let call = identity(name, 0, arguments)
     updates += observe(started: "{\(call)}", returned: "{<<\(call), <<done.k, done.r>>>>}")
@@ -608,7 +751,7 @@ struct SilSchedule {
   ) {
     names.append(name)
     addAlone(name, alone, executor)
-    let updates = updates + (hasChildren ? ["SilChildren' = next.kids"] : [])
+    let updates = updates + (hasChildren ? ["SilChildren' = SilRest(next.kids)"] : [])
     for slot in 1...slots {
       let task = "SilTasks.\(name)[\(slot)]"
       let start = "\(name)_call\(slot)_starts"
@@ -622,7 +765,7 @@ struct SilSchedule {
         \(start)\(arguments) ==
           /\\ SilStarted < \(starts) /\\ \(earlier)\(task).stack = <<>>
           /\\ LET done == \(call)
-                 next == SilThen(done, <<>>, \(executor), \(children), \(memory))
+                 next == SilThen(done, <<>>, \(executor), \(children(on: executor)), \(memory))
              IN
              /\\ done.k # "skip"
              /\\ next.k # "skip"
@@ -631,12 +774,15 @@ struct SilSchedule {
       labels[start] = "\(name) (call \(slot)) starts"
       steps.append(quantify + start + arguments)
       let resume = "\(name)_call\(slot)_resumes"
-      let ready = hasChildren ? " /\\ SilReady(\(task).stack, SilChildren)" : ""
+      let run =
+        hasChildren
+        ? "\\E way \\in SilWays(\(task).stack, FALSE, 0, SilChildren) :\n     LET next == SilGoOn(way, \(task).stack, \(task).reply, \(children(on: "0")), \(memory)) IN"
+        : "LET next == SilRun(\(task).stack, \(task).reply, Head(\(task).stack).on, 0, \(memory)) IN"
       definitions.append(
         """
         \(resume) ==
-          /\\ \(task).stack # <<>>\(ready)
-          /\\ LET next == SilRun(\(task).stack, \(task).reply, Head(\(task).stack).on, \(children), \(memory)) IN
+          /\\ \(task).stack # <<>>
+          /\\ \(run)
              /\\ next.k # "skip"
              /\\ \(join(updates + ["SilStarted' = SilStarted", change] + resumed))
         """)

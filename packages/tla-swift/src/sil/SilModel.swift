@@ -1672,8 +1672,8 @@ func makeSilModel(
   try translator.translateReachable()
 
   // A task that a call starts goes on after it, so its steps are scheduled as well.
-  let isScheduled = translator.scheduler.hasSuspensions
   let hasChildren = translator.scheduler.hasChildren
+  let isScheduled = translator.scheduler.hasSuspensions || hasChildren
   if isScheduled, stateType != nil, !isObject {
     throw SilError(description: "await with a value type as state is not translated yet")
   }
@@ -1713,7 +1713,7 @@ func makeSilModel(
     children: String = "SilChildren"
   ) throws -> String {
     var values = try resultAddresses(function, translator) + arguments
-    if translator.startsTasks(function.symbol) { values.append(children) }
+    if translator.usesTasks(function.symbol) { values.append(children) }
     if translator.usesGlobals(function.symbol) { values.append(globals) }
     if translator.usesHeap(function.symbol) { values.append(heap) }
     let name = translator.operatorName(function.symbol)
@@ -1932,22 +1932,28 @@ func makeSilModel(
     // Each combination of arguments gets a fairness condition of its own.
     let choice = choose(action.label, sets, kind == nil ? nil : silFairLimit)
     let prefix = choice.quantify("\\E", names)
-    let invocation = try call(function, action.values(names))
+    func isolate(_ given: [String]) throws -> String {
+      isScheduled
+        ? try translator.place(of: function, resultAddresses(function, translator) + given) : ""
+    }
+    let place = try isolate(action.values(names))
+    let invocation = try call(
+      function, action.values(names), children: "SilActive(SilChildren, 0, FALSE, \(place), 0)")
     if isScheduled {
       guard pools.isEmpty else {
         throw SilError(
           description: "sampling results from asynchronous calls is not translated yet")
       }
-      let recorded = names.indices.map { "silCall[3][\($0 + 1)]" }
+      let recorded = action.values(names.indices.map { "silCall[3][\($0 + 1)]" }).map {
+        $0.replacingOccurrences(of: "H[", with: "silH[")
+      }
       let alone = try call(
-        function, action.values(recorded).map { $0.replacingOccurrences(of: "H[", with: "silH[") },
-        globals: "silG", heap: "silH", children: "SilNoChildren")
+        function, recorded, globals: "silG", heap: "silH",
+        children: "SilActive(SilNoChildren, 0, FALSE, \(try isolate(recorded)), 0)")
       if isTask {
-        let values =
-          try resultAddresses(function, translator) + action.values(names)
         schedule.addTask(
-          name, arguments: arguments, quantify: prefix, call: invocation,
-          executor: try translator.place(of: function, values), alone: alone, updates: updates)
+          name, arguments: arguments, quantify: prefix, call: invocation, executor: place,
+          alone: alone, updates: updates)
       } else {
         schedule.addCall(
           name, arguments: arguments, quantify: prefix, call: invocation, alone: alone,
@@ -1972,7 +1978,10 @@ func makeSilModel(
     if !apart.isEmpty { updates.append("\(silTried)' = <<>>") }
     if hasGlobals { updates.append("G' = next.g") }
     if hasHeap { updates.append("H' = next.h") }
-    schedule.addChildren(updates: updates)
+    schedule.addChildren(
+      updates: updates,
+      unchanged: (isObject ? ["state"] : []) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
+        + (apart.isEmpty ? [] : [silTried]))
   }
   var starting = ["(\(initial.joined(separator: " \\/ ")))"] + pools.map { "\($0.value) = {}" }
   if !apart.isEmpty { starting.append("\(silTried) = <<>>") }
@@ -2425,9 +2434,16 @@ func makeSilModel(
       "NOT COVERED by this result: code between awaits is treated as one step, although it can run in parallel in \(parallel.joined(separator: ", "))"
     )
   }
-  if translator.sleeps {
+  if translator.sleeps || translator.readsCancellation {
     notes.append(
-      "NOT COVERED by this result: cancellation, so Task.sleep always ends without an error")
+      "NOT COVERED by this result: code outside that cancels a task while it calls an action")
+  }
+  let repeated = module.repeatedCancellationChecks(
+    findReachable(called.map(\.symbol), in: module).filter { !isSilCopy($0.symbol) })
+  if !repeated.isEmpty {
+    notes.append(
+      "NOT COVERED by this result: a cancellation that arrives between two checks without an await between them in \(repeated.joined(separator: ", "))"
+    )
   }
   if translator.usesWeak {
     notes.append(

@@ -15,11 +15,12 @@ Read the action list, search bound and every `NOT COVERED` line. A pass applies 
 
 ## Async code
 
-The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep` and `try await`. These cases are not covered or are refused:
+The checker supports actors, `@MainActor` classes, functions and variables, `async let`, `Task { }`, `Task.detached`, `MainActor.run`, `Task.yield()`, `Task.sleep`, `try await`, and cancellation with `Task.cancel()`, `Task.isCancelled` and `Task.checkCancellation()`. These cases are not covered or are refused:
 
 - Code outside an actor can run in parallel with itself between two `await`s. The checker runs that code as one step, so it misses races on single reads and writes. A `NOT COVERED` line names the functions.
 - A synchronous class that uses `NSLock` is checked one call at a time. A `NOT COVERED` line says that lost updates between overlapping calls are missed. Locks in a program with async calls are refused.
-- Nothing cancels a task, so `Task.sleep` always ends normally. `Task.cancel()` on a running task is refused.
+- A cancelled `Task.sleep` can throw or still end normally, because the two can race. Only `async let` children inherit cancellation. Code outside that cancels a task while it calls your function isn't tried, and `isCancelled` of a stored task is refused.
+- A cancellation that arrives between two checks with no `await` between them is missed. A `NOT COVERED` line names the functions, such as a loop that checks `Task.isCancelled` each time.
 - A weak reference never becomes `nil`, because the checker doesn't free objects.
 - Library code that waits, such as `URLSession`, is refused. Call it through a protocol, and check the program with a fake that conforms to the protocol. The checker lets other calls run while a fake outside an actor is awaited, even when the fake returns at once.
 - Task groups, continuations, `AsyncStream` and recursive async functions are refused.
