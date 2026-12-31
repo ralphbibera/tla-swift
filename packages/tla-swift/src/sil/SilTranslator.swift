@@ -1065,6 +1065,58 @@ final class SilTranslator {
         "IF ~(LET silSaid == \(call)\(list) IN silSaid.k = \"ret\" /\\ silSaid.r) THEN Assert(FALSE, \"\(message)\") ELSE\n  "
     }
 
+    /// What the compiled program prints when it stops in a block, as far as the block says.
+    private func trapText(_ start: SilBlock) -> String {
+      let unknown = "a failed precondition or fatal error"
+      // The block can lead there through others.
+      var reached: Set<String> = [start.label]
+      var pending = [start]
+      var ends: [SilBlock] = []
+      while let next = pending.popLast() {
+        if next.instructions.last?.name == "unreachable" { ends.append(next) }
+        for label in targets(next) where reached.insert(label).inserted {
+          pending += blocks.filter { $0.label == label }
+        }
+      }
+      guard ends.count == 1, let block = ends.first else { return unknown }
+      if block.instructions.contains(where: { $0.text.hasPrefix("@swift_unexpectedError ") }) {
+        return "Fatal error: 'try\u{21}' expression unexpectedly raised an error"
+      }
+      // The compiler can keep what a block uses in an earlier one.
+      var made: [Int: SilInstruction] = [:]
+      for instruction in function.blocks.flatMap(\.instructions) {
+        if let id = instruction.results.first { made[id] = instruction }
+      }
+      var texts: [String] = []
+      var seen: Set<Int> = []
+      func collect(_ instruction: SilInstruction) {
+        if instruction.name == "string_literal",
+          let text = silBetween(instruction.text + "\n", "utf8 \"", "\"\n")
+        {
+          texts.append(text)
+        }
+        for id in instruction.operands where seen.insert(id).inserted {
+          if let source = made[id] { collect(source) }
+        }
+      }
+      if let call = block.instructions.last(where: { $0.name == "apply" }) { collect(call) }
+      let kinds = ["Fatal error", "Precondition failed", "Assertion failed"]
+      guard let kind = texts.first(where: kinds.contains) else {
+        return unknown
+      }
+      let isBuilt = reached.contains { label in
+        blocks.first { $0.label == label }?.instructions.contains {
+          $0.text.contains("DefaultStringInterpolation")
+        } == true
+      }
+      let said = texts.first { text in
+        !text.isEmpty && !kinds.contains(text) && !text.hasSuffix(".swift")
+          && !text.hasSuffix(".swiftinterface")
+      }
+      guard let said, !isBuilt, said.allSatisfy({ $0.isASCII && $0 != "\\" }) else { return kind }
+      return "\(kind): \(said)"
+    }
+
     /// A failed `precondition` before the function has changed anything means the call is not allowed.
     func isPrecondition(_ block: SilBlock) -> Bool {
       guard block.instructions.contains(where: { $0.text == "utf8 \"Precondition failed\"" }) else {
@@ -1221,7 +1273,7 @@ final class SilTranslator {
         return
       }
       if !finishing.contains(block.label) {
-        output += "SilTrap(\"a failed precondition or fatal error\")"
+        output += "SilTrap(\"\(trapText(block))\")"
         return
       }
       for instruction in block.instructions {
