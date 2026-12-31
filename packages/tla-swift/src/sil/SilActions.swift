@@ -453,3 +453,64 @@ func findHiddenWriters(
     }
   return (leftOut + closures.map { ($0, closureReason) }, deinits)
 }
+
+/// What a rule changes that is still there after it.
+enum SilRuleWrite {
+  case none
+  /// The variable or property.
+  case certain(String)
+  /// The class of an object that can be one that the rule made for itself.
+  case possible(String)
+}
+
+/// A rule may fill what it made itself, but only read what it was given.
+func findWrite(of rule: SilFunction, in module: SilModule) -> SilRuleWrite {
+  let coverage = SilProofCoverage(module)
+  var bodies = coverage.reached(from: rule)
+  // An object that the rule makes goes away with it, and then its deinit runs.
+  var made: Set<String> = []
+  while let type = bodies.flatMap(\.blocks).flatMap(\.instructions).lazy
+    .filter({ $0.name == "alloc_ref" })
+    .compactMap({ $0.text.split(separator: "$").last.map(String.init) })
+    .first(where: { !made.contains($0) })
+  {
+    made.insert(type)
+    for ending in coverage.functions where ending.name == type + ".deinit" {
+      bodies += coverage.reached(from: ending)
+    }
+  }
+  let used = Set(
+    bodies.flatMap(\.blocks).flatMap(\.instructions).filter { $0.name == "global_addr" }
+      .map { String($0.text.prefix { $0 != " " }) })
+  let globals = module.globals.filter {
+    used.contains($0.symbol) && $0.symbol.hasPrefix("@$s") && !$0.type.hasPrefix("Builtin.")
+  }
+  for global in globals where !global.isConstant {
+    if bodies.contains(where: { coverage.writesGlobal([global.symbol], $0) }) {
+      return .certain(global.name)
+    }
+  }
+  let given = silParameters(rule)
+  if let parameter = given.first(where: \.isInout) { return .certain("its \(parameter.type)") }
+  let holdsObjects = (given.map(\.type) + globals.map(\.type)).contains {
+    module.nominals.canHoldObjects($0)
+  }
+  var possible: String?
+  for (type, nominal) in module.nominals.declared
+  where nominal.kind == .object && !nominal.isForeign {
+    for body in bodies
+    where !isInit(body, of: type, in: module) && body.name != type + ".deinit" {
+      guard let field = coverage.writtenField(of: nominal, body) else { continue }
+      if !made.contains(type) { return .certain("\(type).\(field)") }
+      if holdsObjects { possible = possible ?? type }
+    }
+  }
+  return possible.map { .possible($0) } ?? .none
+}
+
+func requireReadOnly(_ rule: SilFunction, in module: SilModule) throws {
+  if case .certain(let name) = findWrite(of: rule, in: module) {
+    throw SilError(
+      description: "a rule may only read the state, and \(rule.name) changes \(name)")
+  }
+}

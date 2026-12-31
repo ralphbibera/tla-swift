@@ -1496,6 +1496,12 @@ func makeSilModel(
       targets[shortName(rule)] = function
     }
   }
+  // Deviation from tla-ts: when a called function changes the state, it prints a note and passes.
+  var changers: [String: String] = [:]
+  for rule in tagged + targets.values.sorted(by: { $0.symbol < $1.symbol }) {
+    try requireReadOnly(rule, in: module)
+    if case .possible(let name) = findWrite(of: rule, in: module) { changers[rule.symbol] = name }
+  }
   func takesState(_ rule: SilFunction) -> Bool {
     !silParameters(rule).isEmpty && previousValues[rule.symbol] == nil
       && !takesPlainValues(rule, in: module)
@@ -2779,9 +2785,23 @@ func makeSilModel(
     body.append("SilUntried == DOMAIN \(silTried) = {}")
     config += "CONSTRAINT SilUntried\n"
   }
+  /// The answer of a rule. One that can change an object is compared with the objects before it.
+  func ask(_ rule: SilFunction, _ arguments: [String]) throws -> String {
+    let answer = try call(rule, arguments)
+    guard let type = changers[rule.symbol] else { return "\(answer).r" }
+    let message = "a rule may only read the state, and \(rule.name) changes a \(type)"
+    return
+      "(LET said == \(answer) IN IF \"h\" \\in DOMAIN said /\\ SubSeq(said.h, 1, Len(H)) # H THEN Assert(FALSE, \"\(message)\") ELSE said.r)"
+  }
   for rule in rules {
     let name = shortName(rule)
     let property = tags.properties[name] ?? .always
+    var isSimple = previousValues[rule.symbol] == nil && !comparesStates(rule)
+    if case .refines = property { isSimple = false }
+    if let type = changers[rule.symbol], !isSimple || property == .view {
+      throw SilError(
+        description: "a rule may only read the state, and \(rule.name) can change a \(type)")
+    }
     if let before = previousValues[rule.symbol] {
       guard !holdsObjects || !translator.usesHeap(rule.symbol) else {
         throw SilError(
@@ -2872,7 +2892,7 @@ func makeSilModel(
       }
       continue
     }
-    let predicate = try call(rule, arguments) + ".r"
+    let predicate = try ask(rule, arguments)
     let prefix = names.isEmpty ? "" : choose(rule.name, sets).quantify("\\A", names)
     let expression: String
     switch property {
@@ -2933,7 +2953,7 @@ func makeSilModel(
       guard let function = targets[name] else {
         throw SilError(description: "unknown @leadsTo target \(target)")
       }
-      expression = "(\(predicate)) ~> (\(try call(function, arguments)).r)"
+      expression = "(\(predicate)) ~> (\(try ask(function, arguments)))"
     }
     body.append("\(name) == \(prefix)\(expression)")
     config +=

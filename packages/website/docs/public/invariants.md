@@ -1,6 +1,6 @@
 # Invariants and checks
 
-Put `/// @always` above a top-level function that returns `Bool`. Write the rule so it only reads state.
+Put `/// @always` above a top-level function that returns `Bool`. A rule may only [read the state](#avoid-side-effects).
 
 - With one state parameter, check the initial state and every reached state.
 - With two parameters of the same state type, compare the state before and after a call.
@@ -260,7 +260,7 @@ A [proof](/proving) covers contracts and rules with `before` too, and also contr
 
 ## Avoid side effects
 
-The checker currently accepts this rule even though it changes `count`.
+A rule that changes the state would hide what it should find, so the checker refuses it. This rule overwrites the value that it should inspect.
 
 Save this as `mut.swift`.
 
@@ -276,9 +276,7 @@ tla mut.swift
 ```
 
 ```text
-search: all reachable states, or every order of up to 6 calls if there are more than 10000
-Model checking completed. No error has been found.
-4 states generated, 3 distinct states found, 0 states left on queue.
+TlaError: tla-swift can't check this: a rule may only read the state, and small() changes count
 ```
 
-This is a checker limitation. The rule overwrites the value it should inspect and returns `true` unconditionally. The pass gives no evidence that the counter stays small.
+The same holds for `@constraint`, `@view`, `@refines`, contracts and loop invariants, and for a change inside a function, closure, setter or method that the rule calls. A rule may fill its own variables, a copy of a struct, and an object that it makes. When a rule makes an object of the same class as the state, the checker compares the state before and after the rule in every state it reaches.

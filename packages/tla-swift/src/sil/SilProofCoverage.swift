@@ -36,12 +36,9 @@ struct SilProofCoverage {
           } else {
             detached.insert(symbol)
           }
-        } else if instruction.name == "class_method",
-          let method = silBetween(instruction.text, "#", " :"),
-          let type = method.lastIndex(of: "."),
-          let target = module.nominals[String(method[..<type])]?.methods[method]
-        {
-          called.append(target)
+        } else if let method = silLookedUpMethod(instruction) {
+          // A subclass can override the method.
+          called += module.nominals.declared.compactMap { $0.value.methods[method] }
         } else {
           called += module.dispatch.targets(instruction).map(\.symbol)
         }
@@ -111,6 +108,16 @@ struct SilProofCoverage {
       }
     }
     return writers
+  }
+
+  /// The function and whatever it can call, without the code that gives a global its first value.
+  func reached(from function: SilFunction) -> [SilFunction] {
+    var seen: Set<String> = []
+    var pending = [function.symbol]
+    while let symbol = pending.popLast() {
+      if seen.insert(symbol).inserted, accessors[symbol] == nil { pending += calls[symbol] ?? [] }
+    }
+    return functions.filter { seen.contains($0.symbol) }
   }
 
   /// Whether the function does more than read one of the global variables.

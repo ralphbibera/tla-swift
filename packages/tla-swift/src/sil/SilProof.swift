@@ -302,6 +302,7 @@ final class SilProofMaker {
     let statements = [
       loopInvariants.map(\.invariant), assumptions.map(\.condition), contracts.map(\.rule),
     ]
+    for condition in statements.joined() { try requireReadOnly(condition, in: module) }
     let stated = Set(statements.joined().map(\.symbol))
     rules =
       tags.rules.isEmpty
