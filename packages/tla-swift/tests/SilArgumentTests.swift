@@ -360,4 +360,12 @@ final class SilArgumentTests: XCTestCase {
       XCTAssertEqual(try grid(kind, "true", guard: "i < 2").status, .error, kind)
     }
   }
+
+  func testABoundHoldsTheLargestUnsignedNumbers() throws {
+    for (type, value) in [("UInt8", 255), ("UInt8", 128), ("UInt16", 65535), ("UInt32", 7)] {
+      let source = "/// @values(\(value))\nfunc f(_ x: \(type)) { if x == \(value) { n = Int(x) } }"
+      XCTAssertEqual(try check(source, rule: "n != \(value)").result.violation?.name, "ok", type)
+      XCTAssertEqual(try check(source, rule: "n < \(value + 1)").result.status, .success, type)
+    }
+  }
 }

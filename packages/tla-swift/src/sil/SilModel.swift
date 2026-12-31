@@ -465,7 +465,9 @@ private final class SilValues {
       else {
         throw SilError(description: "integer bound outside the range of \(type)")
       }
-      set = numbers
+      let isStoredSigned = type.hasPrefix("U") && width < 64 && upper >= 1 << (width - 1)
+      set =
+        isStoredSigned ? "{SilSigned(silOne, \(width)) : silOne \\in \(numbers)}" : numbers
     case .strings(let strings):
       guard type == "String" else {
         throw SilError(description: "string @values requires String, got \(type)")
