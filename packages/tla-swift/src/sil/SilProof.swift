@@ -180,6 +180,7 @@ final class SilProofMaker {
   func makeProof(_ name: String) throws -> SilProof {
     var global: [SilFunction] = []
     var typed: [(nominal: SilNominal, rules: [SilFunction])] = []
+    var plain: [SilFunction] = []
     for rule in rules {
       let types = SilTranslator.parameterTypes(rule.type).map { removeAttributes($0).type }
       guard let first = types.first else {
@@ -189,10 +190,8 @@ final class SilProofMaker {
       guard types.count == 1,
         let nominal = module.nominals[first], nominal.kind != .enumeration
       else {
-        throw SilError(
-          description:
-            "the rule \(rule.name) takes something else than its state, which proofs don't follow yet"
-        )
+        plain.append(rule)
+        continue
       }
       if let index = typed.firstIndex(where: { $0.nominal.name == first }) {
         typed[index].rules.append(rule)
@@ -204,6 +203,7 @@ final class SilProofMaker {
     for (index, item) in typed.enumerated() {
       try proveType(item.nominal, item.rules, number: index + 1)
     }
+    for rule in plain { try provePlain(rule) }
     try translator.translateReachable()
     let operators = try ProofOperators(proofArithmetic + translator.definitions + definitions)
     let named = goals.enumerated().map { "Goal\($0) == \($1)" }.joined(separator: "\n\n")
@@ -232,6 +232,18 @@ final class SilProofMaker {
       + (translator.usesHeap(function.symbol) ? [heap] : [])
     let op = translator.operatorName(function.symbol)
     return inputs.isEmpty ? op : "\(op)(\(inputs.joined(separator: ", ")))"
+  }
+
+  /// A rule about every value of its parameters.
+  private func provePlain(_ rule: SilFunction) throws {
+    let parameters = try readParameters(rule)
+    let constants = try readConstants(rule)
+    for body in try checkBodies(of: rule) where completedInstructions(body).isEmpty {
+      throw SilError(description: "\(body.name) never returns, so a proof would say nothing")
+    }
+    let bounds = parameters.domains.joined(separator: ", ")
+    let result = call(rule, parameters.arguments, constants)
+    goals.append("\\A \(bounds) : LET done == \(result) IN done.k = \"ret\" => done.r")
   }
 
   /// The global constants that a function reads, as the record that it takes them in.

@@ -438,4 +438,40 @@ final class SilProofTests: XCTestCase {
       assertRefused(source + solventAccount, reason)
     }
   }
+
+  // MARK: Rules about functions and steps
+
+  func testPlainFunctions() async throws {
+    try requireSolver()
+    let clamp = """
+      func clamp(_ x: Int, _ low: Int, _ high: Int) -> Int { x < low ? low : x > high ? high : x }
+      /// @always
+      func inside(_ x: Int, _ low: Int, _ high: Int) -> Bool {
+
+      """
+    try await assertProved(
+      clamp + "low > high || (clamp(x, low, high) >= low && clamp(x, low, high) <= high) }")
+    try await assertNotProved(clamp + "clamp(x, low, high) >= low && clamp(x, low, high) <= high }")
+    try await assertNotProved("/// @always\nfunc grows(_ x: Int) -> Bool { x &+ 1 > x }")
+    let turn = """
+      enum Side { case north, east, south
+        var next: Side { switch self { case .north: .east; case .east: .south; case .south: .north } }
+      }
+      /// @always
+      func loops(_ side: Side) -> Bool {
+
+      """
+    try await assertProved(turn + "side.next.next.next == side }")
+    try await assertNotProved(turn + "side.next.next == side }")
+  }
+
+  func testPlainRulesThatSayNothingOrReadVariables() throws {
+    for (rule, reason) in [
+      ("func never(_ x: Int) -> Bool { fatalError(\"no\") }", "never returns"),
+      ("func fixed(_ x: Int) -> Bool { limit == 3 }\nvar limit = 3", "limit"),
+      ("func even(_ x: Int) -> Bool { x & 1 == 0 }", "SilBitwise in even"),
+    ] {
+      assertRefused("/// @always\n" + rule, reason)
+    }
+  }
 }
