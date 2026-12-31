@@ -25,7 +25,9 @@ extension SilProofMaker {
       ? findOtherPaths(
         callableFunctions(module), in: module, stateType: type, stateName: type, excluding: [],
         isPublicOnly: false) : SilOtherPaths()
-    notes += paths.leftOut.map { "NOT COVERED by this result: \($0)" }
+    notes += paths.leftOut.map {
+      "NOT COVERED by this result: \($0.function.name) \($0.reason)"
+    }
     let compared = Set(paths.actions.map(\.function.symbol))
     let returning = Set(paths.actions.filter(\.isReturningState).map(\.function.symbol))
     let needed = Set(
