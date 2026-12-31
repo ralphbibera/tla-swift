@@ -169,16 +169,16 @@ search: every order of up to 6 calls
 Error: Invariant withdrawn is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ state = [balance |-> 2]
 /\ tried = <<>>
+/\ state = [balance |-> 2]
 
 State 2: <withdraw_breaks_withdrawn(2) line 157, col 3 to line 164, col 255 of module Program>
-/\ state = [balance |-> 1]
 /\ tried = [ withdrawn |->
       [ call |-> "withdraw",
         arguments |-> [amount |-> 2],
         alsoModified |-> {},
         returned |-> 1 ] ]
+/\ state = [balance |-> 1]
 
 9 states generated, 3 distinct states found, 1 states left on queue.
 ```
