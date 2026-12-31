@@ -19,6 +19,11 @@ final class SilSameLoopTests: XCTestCase {
     func double(_ xs: [Int]) -> [Int] { xs.map { $0 * 2 } }
     func doubleEach(_ xs: [Int]) -> [Int] { var o: [Int] = []; xs.forEach { o.append($0 + $0) }; return o }
     func doubleBut(_ xs: [Int]) -> [Int] { var o: [Int] = []; for x in xs { o.append(x == 999 ? 0 : x * 2) }; return o }
+    func kept(_ xs: [Int]) -> [Int] { xs.filter { $0 > 0 }.map { $0 * 2 } }
+    func keptInOneLoop(_ xs: [Int]) -> [Int] { var o: [Int] = []; for x in xs { if !(x > 0) { continue }; o.append(x * 2) }; return o }
+    func keptFew(_ xs: [Int]) -> [Int] { var o: [Int] = []; for x in xs { if x > 0 && o.count < 2 { o.append(x * 2) } }; return o }
+    func tidy(_ xs: [Int]) throws -> [Int] { try xs.map { if $0 < 0 { throw Bad.low($0) }; return $0 }.map { $0 * 2 } }
+    func tidyInOneLoop(_ xs: [Int]) throws -> [Int] { var o: [Int] = []; for x in xs { if x < 0 { throw Bad.low(x) }; o.append(x * 2) }; return o }
     func pairs(_ xs: [Int]) -> Int { var c = 0; for x in xs { for y in xs { if x < y { c += 1 } } }; return c }
     func pairsTurned(_ xs: [Int]) -> Int { var c = 0; for x in xs { for y in xs { if y > x { c += 1 } } }; return c }
     func lastOn(_ ms: [Mode]) -> Mode { var m = Mode.idle; for x in ms { if case .on = x { m = x } }; return m }
@@ -58,16 +63,19 @@ final class SilSameLoopTests: XCTestCase {
       ("sum", "sumReduced"), ("sum", "sumFrom1"), ("find", "findFirst"), ("check", "checkFirst"),
       ("double", "doubleEach"), ("pairs", "pairsTurned"), ("lastOn", "lastOnAgain"),
       ("count", "countAgain"), ("join", "joinReduced"), ("greet", "greetAgain"),
-      ("atMost", "notAfter"),
+      ("atMost", "notAfter"), ("kept", "keptInOneLoop"), ("keptInOneLoop", "kept"),
     ] {
       XCTAssertEqual(try compare(left, right), 0, "\(left) \(right)")
     }
   }
 
   func testLoopsThatDiffer() throws {
+    try requireSolver()
     for (left, right) in [
       ("sum", "sumStop"), ("double", "doubleBut"), ("join", "joinBack"), ("atMost", "before"),
-      ("rare", "never"),
+      ("rare", "never"), ("kept", "keptFew"),
+      // Two passes throw before the second can crash.
+      ("tidy", "tidyInOneLoop"),
     ] {
       XCTAssertEqual(try compare(left, right), 12, "\(left) \(right)")
     }

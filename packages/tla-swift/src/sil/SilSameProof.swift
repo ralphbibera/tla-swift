@@ -53,24 +53,36 @@ struct SilSameGoal {
         }
         if loops.isEmpty { return false }
       }
-      let lockstep = SilLockstep(loops: loops) { $0.hasPrefix("Right") }
-      while true {
-        lockstep.start()
-        let unfolder = makeUnfolder(lockstep)
-        let formula = try unfolder.unfold(goal, isInRange: true)
-        try lockstep.requireEnds()
-        var keys: [String] = []
-        var guesses: [String: [String]] = [:]
-        for guess in lockstep.guesses {
-          if guesses[guess.key] == nil { keys.append(guess.key) }
-          guesses[guess.key, default: []].append(guess.formula)
+      let paired = Result { try isProvedByTurns(mostFused: 0) }
+      if case .success(true) = paired { return true }
+      if loops.keys.filter(SilProofUnfolder.isElementLoop).count > 1 {
+        for mostFused in [1, .max] {
+          let fused = Result { try isProvedByTurns(mostFused: mostFused) }
+          if case .success(true) = fused { return true }
         }
-        let answers = try decide(
-          keys.map { unfolder.bounded(guesses[$0, default: []].joined(separator: "\n  /\\ ")) })
-        let refused = zip(keys, answers).filter { !$0.1 }.map(\.0)
-        if refused.isEmpty { return try decide([formula]) == [true] }
-        lockstep.dropped.formUnion(refused)
       }
+      return try paired.get()
+    }
+  }
+
+  private func isProvedByTurns(mostFused: Int) throws -> Bool {
+    let lockstep = SilLockstep(loops: loops, mostFused: mostFused) { $0.hasPrefix("Right") }
+    while true {
+      lockstep.start()
+      let unfolder = makeUnfolder(lockstep)
+      let formula = try unfolder.unfold(goal, isInRange: true)
+      try lockstep.requireEnds()
+      var keys: [String] = []
+      var guesses: [String: [String]] = [:]
+      for guess in lockstep.guesses {
+        if guesses[guess.key] == nil { keys.append(guess.key) }
+        guesses[guess.key, default: []].append(guess.formula)
+      }
+      let answers = try decide(
+        keys.map { unfolder.bounded(guesses[$0, default: []].joined(separator: "\n  /\\ ")) })
+      let refused = zip(keys, answers).filter { !$0.1 }.map(\.0)
+      if refused.isEmpty { return try decide([formula]) == [true] }
+      lockstep.dropped.formUnion(refused)
     }
   }
 
@@ -120,11 +132,14 @@ struct SilSameGoal {
   func findCandidate(_ isReal: ([String]) throws -> Bool) throws -> [String]? {
     guard case .installed(let solver)? = findSolvers(ProcessInfo.processInfo.environment)["z3"]
     else { return nil }
-    let unfolder = makeUnfolder(unrolled: UnrolledLoops(names: Set(loops.keys), most: 6))
-    let failures = try withLargeStack { try unfolder.findFailures(goal, mostElements: 2) }
+    let unfolder = makeUnfolder(unrolled: UnrolledLoops(names: Set(loops.keys), most: 16))
+    let arrays = goal.bounds.filter { $0.set.operatorName == "Array" }.count
+    let failures = try withLargeStack {
+      try unfolder.findFailures(goal, mostElements: arrays == 1 ? 3 : 2)
+    }
     let workspace = try openWorkspace()
     defer { workspace.close() }
-    for failure in failures {
+    for failure in failures.prefix(200) {
       guard let query = try SilModelQuery(failure) else { continue }
       for isSmall in [true, false] {
         let file = try workspace.writeFile("query.smt2", query.script(isSmall: isSmall))

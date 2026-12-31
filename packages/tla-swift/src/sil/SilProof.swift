@@ -678,7 +678,13 @@ final class SilProofMaker {
       )
     }
     let types = SilTranslator.parameterTypes(function.type).map(removeAttributes)
-    guard !isGeneric(function), !function.isAsync, !function.type.contains("@yields "),
+    if function.isAsync {
+      throw SilError(
+        description:
+          "\(function.name) is async: other calls can run while it waits, which a proof doesn't cover. Check it with tla instead"
+      )
+    }
+    guard !isGeneric(function), !function.type.contains("@yields "),
       function.blocks.first?.parameters.count == types.count
     else { throw SilError(description: "\(function.name) is not translated for proofs yet") }
     var arguments: [String] = []

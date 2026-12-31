@@ -359,7 +359,7 @@ extension SilProofUnfolder {
   }
 
   /// `map` and `filter`: the elements of the result are found when they are read.
-  private func runBuilder(
+  func runBuilder(
     _ definition: Definition, _ given: [String: UnfoldedValue], _ path: UnfoldedPath
   ) throws -> [UnfoldedOutcome]? {
     guard let parts = readElementCall(definition), let next = parts.rest, next.kind == .apply,
@@ -408,6 +408,48 @@ extension SilProofUnfolder {
         base: addBase(.filtered(source, step, count: kept)), start: zero(), end: kept)
     }
     return found + [(finish("ret", .array(made)), path)]
+  }
+
+  /// The array whose elements a chain of `map` and `filter` goes over, and the steps of the chain.
+  func findSource(
+    _ array: UnfoldedArray
+  ) throws -> (source: UnfoldedArray, steps: [(step: UnfoldedElementStep, isFilter: Bool)]) {
+    var source = array
+    var steps: [(step: UnfoldedElementStep, isFilter: Bool)] = []
+    while source.writes.isEmpty, number(source.start) == 0 {
+      let next: UnfoldedArray
+      let size: UnfoldedValue
+      switch bases[source.base] {
+      case .mapped(let inner, let step):
+        (next, size) = (inner, try count(inner))
+        steps.insert((step, false), at: 0)
+      case .filtered(let inner, let step, let count):
+        (next, size) = (inner, count)
+        steps.insert((step, true), at: 0)
+      default: return (source, steps)
+      }
+      guard case .bool(true) = try compare(source.end, size) else {
+        return (source, Array(steps.dropFirst()))
+      }
+      source = next
+    }
+    return (source, steps)
+  }
+
+  /// What the chain makes of one element, or nil on the paths that leave it out.
+  func apply(
+    _ steps: ArraySlice<(step: UnfoldedElementStep, isFilter: Bool)>, to value: UnfoldedValue,
+    _ path: UnfoldedPath
+  ) throws -> [(value: UnfoldedValue?, path: UnfoldedPath)] {
+    guard let first = steps.first else { return [(value, path)] }
+    // The chain had a result, so no closure stopped or threw.
+    return try run(first.step, on: value, path).filter { $0.kind == "ret" }.flatMap {
+      made -> [(value: UnfoldedValue?, path: UnfoldedPath)] in
+      if !first.isFilter { return try apply(steps.dropFirst(), to: made.value, made.path) }
+      return try split((made.value, made.path)).flatMap { isKept, path in
+        isKept ? try apply(steps.dropFirst(), to: value, path) : [(nil, path)]
+      }
+    }
   }
 
   /// How the closure can end for one element, with what it returns or throws.
