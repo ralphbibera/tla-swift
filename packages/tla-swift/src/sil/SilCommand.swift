@@ -2,11 +2,13 @@ import Foundation
 
 let silCommandName = "sil"
 let silDefaultCalls = 6
+/// The most calls of each async function at once, as in tla-ts.
+let silDefaultSlots = 2
 
 /// Reads Swift with the Swift compiler and writes the TLA+ module that describes it. A file in a
 /// Swift package is compiled with the rest of its module.
 func compileSil(
-  _ paths: [String], calls: Int, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
+  _ paths: [String], calls: Int?, sourceDirectory: URL? = nil, isDeadlockChecked: Bool = false
 ) throws -> SilModel {
   let directory = FileManager.default.temporaryDirectory
     .appendingPathComponent("tla-sil-\(UUID().uuidString)", isDirectory: true)

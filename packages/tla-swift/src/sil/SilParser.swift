@@ -32,6 +32,8 @@ final class SilFunction {
   var isForeign = false
   /// What the compiler says about the actor that the function runs on, such as `nonisolated`.
   var isolationNote = ""
+  /// Made by the compiler to pass a call on.
+  var isThunk = false
   var lines: [Substring] = []
   lazy var blocks: [SilBlock] = parseBlocks(lines)
   lazy var startsChildren = blocks.contains { block in
@@ -63,6 +65,7 @@ extension SilFunction {
       isGlobalAccessor: isGlobalAccessor, type: type)
     copy.lines = lines
     copy.isolationNote = isolationNote
+    copy.isThunk = isThunk
     return copy
   }
 }
@@ -450,6 +453,7 @@ func parseSil(_ text: String) throws -> SilModule {
           isLibrary: head.contains("_external") || head.contains("sil shared"),
           isGlobalAccessor: head.contains("[global_init]"), type: String(type.dropLast(2)))
         function?.isolationNote = isolationNote
+        function?.isThunk = head.contains("thunk]")
       } else {
         module.externalNames[symbol] = comment
       }

@@ -21,6 +21,11 @@ let silFoundationLibrary = [
   "@NSNumber.compare!foreign":
     #"[t |-> IF $1.number = $0.number THEN "orderedSame" ELSE IF $1.number < $0.number THEN "orderedAscending" ELSE "orderedDescending"]"#,
   "@$sSo18NSComparisonResultVSQSCSQ2eeoiySbx_xtFZTW": "($0 = $1)",
+  // A Duration is its number of nanoseconds.
+  "@$ss8DurationV7secondsyABxSzRzlFZ": "($0 * 1000000000)",
+  "@$ss8DurationV12millisecondsyABxSzRzlFZ": "($0 * 1000000)",
+  "@$ss8DurationV12microsecondsyABxSzRzlFZ": "($0 * 1000)",
+  "@$ss8DurationV11nanosecondsyABxSzRzlFZ": "$0",
 ]
 
 let silFoundationModule = #"""

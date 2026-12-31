@@ -583,7 +583,7 @@ private func checkSwift(
   let model: SilModel
   do {
     model = try compileSil(
-      paths, calls: args.calls ?? silDefaultCalls, isDeadlockChecked: args.isModuleDeadlockChecked)
+      paths, calls: args.calls, isDeadlockChecked: args.isModuleDeadlockChecked)
   } catch let error as SilError {
     throw TlaError("tla-swift can't check this: \(error.description)")
   }

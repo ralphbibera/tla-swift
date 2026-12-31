@@ -5,7 +5,7 @@ let silLibraryModuleName = "SwiftLibrary"
 let silLibraryModule = [
   "---- MODULE \(silLibraryModuleName) ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\n",
   silNone, silRuntimeModule, silPointerModule, silSliceModule, silFloatModule, silStringModule,
-  silSortingModule, silUnorderedModule, silFoundationModule, silValueModule, "\n====\n",
+  silSortingModule, silUnorderedModule, silFoundationModule, silTaskModule, silValueModule, "\n====\n",
 ].joined(separator: "\n")
 
 struct SilModel {
@@ -965,11 +965,14 @@ private func checkAbstract(
 }
 
 func makeSilModel(
-  _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls: Int,
+  _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls givenCalls: Int?,
   isDeadlockChecked: Bool = false, rung: SilRung = .all,
   abstractPrograms: [String: SilAbstractProgram] = [:],
   abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
+  let calls = givenCalls ?? silDefaultCalls
+  let slots = givenCalls ?? silDefaultSlots
+  let asyncStarts = 3 * slots
   let ruleNames = tags.rules
   let isPublicOnly = tags.isPublicOnly
   let areCrashesSkipped = tags.areCrashesSkipped
@@ -1265,7 +1268,7 @@ func makeSilModel(
     other = findOtherPaths(
       own, in: module, stateType: stateType, stateName: stateName,
       excluding: Set(known.map(\.symbol)), isPublicOnly: isPublicOnly)
-    leftOut += other.leftOut
+    for item in other.leftOut { try leaveOut(item.function, item.reason) }
   }
   if candidateActions.isEmpty, other.actions.isEmpty, leftOut.isEmpty, !isStateless,
     !contracts.contains(where: \.isMethod)
@@ -1360,6 +1363,7 @@ func makeSilModel(
   }
   for action in other.actions {
     if let reason = reasonNotToCall(action.function) {
+      guard !module.canOverlap(action.function) else { throw SilError(description: reason) }
       leftOut.append(reason)
     } else {
       candidateActions.append(action)
@@ -1629,8 +1633,8 @@ func makeSilModel(
 
   let called = actions.map(\.function) + predicates + targeted + usedStarts
   if stateType == nil, !isStateless {
-    leftOut += findUncalledMethods(own, called: called, in: module).map {
-      "\($0) is a method that no called function uses"
+    for function in findUncalledMethods(own, called: called, in: module) {
+      try leaveOut(function, "is a method that no called function uses")
     }
   }
   let globals = try findGlobalStarts(
@@ -1656,6 +1660,7 @@ func makeSilModel(
   for function in called { _ = translator.operatorName(function.symbol) }
   try translator.translateReachable()
 
+  // A task that a call starts goes on after it, so its steps are scheduled as well.
   let isScheduled = translator.scheduler.hasSuspensions
   let hasChildren = translator.scheduler.hasChildren
   if isScheduled, stateType != nil, !isObject {
@@ -1680,6 +1685,7 @@ func makeSilModel(
     _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
   ) throws -> String {
     var values = try resultAddresses(function, translator) + arguments
+    if translator.startsTasks(function.symbol) { values.append("SilChildren") }
     if translator.usesGlobals(function.symbol) { values.append(globals) }
     if translator.usesHeap(function.symbol) { values.append(heap) }
     let name = translator.operatorName(function.symbol)
@@ -1811,14 +1817,10 @@ func makeSilModel(
     let prefix = bindings.isEmpty ? "" : "\\E " + bindings.joined(separator: ", ") + " : "
     initial.append(prefix + "G = \(firstGlobals)" + (hasHeap ? " /\\ H = \(firstHeap)" : ""))
   }
-  var schedule = SilSchedule(hasChildren: hasChildren)
+  let scheduled = (hasGlobals ? "G" : "0") + ", " + (hasHeap ? "H" : "0")
+  var schedule = SilSchedule(
+    hasChildren: hasChildren, slots: slots, starts: asyncStarts, memory: scheduled)
   if isScheduled { body.append(translator.scheduler.definitions) }
-  let firstTried = apart.isEmpty ? "" : " /\\ \(silTried) = <<>>"
-  body.append(
-    "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
-      + pools.map { " /\\ \($0.value) = {}" }.joined() + firstTried
-      + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : "")
-      + (hasChildren ? " /\\ SilChildren = <<>>" : ""))
 
   if isDeadlockChecked, isScheduled {
     throw SilError(description: "-checkDeadlock with async calls is not translated yet")
@@ -1830,9 +1832,8 @@ func makeSilModel(
   var usedNames = Set(tagged.map(shortName))
   /// What is true in the state after a call.
   func updates(_ function: SilFunction, _ change: SilAction.Change) throws -> [String] {
-    var updates = [
-      isScheduled ? #"done.k \in {"ret", "throw", "await"}"# : #"done.k \in {"ret", "throw"}"#
-    ]
+    let isTask = isScheduled && function.isAsync
+    var updates = isTask ? [] : [#"done.k \in {"ret", "throw"}"#]
     switch change {
     case .none where stateType == nil: break
     case .none: updates.append("state' = state")
@@ -1843,13 +1844,19 @@ func makeSilModel(
         throw SilError(description: "\(function.name) has parameters that are not translated yet")
       }
       updates.append("state' = done.c\(entry[place].id)")
+    case .result where isTask:
+      throw SilError(
+        description: "\(function.name) returns the state after an await, which is not translated yet")
     case .result:
       let value = returnedValue(function, "done")
       let isOptional = returnedType(function) != stateType
       let isMade = "done.k = \"ret\"" + (isOptional ? " /\\ \(value).t = \"some\"" : "")
       updates.append("state' = IF \(isMade) THEN \(value)\(isOptional ? ".v" : "") ELSE state")
     }
-    if isScheduled {
+    if isTask {
+      if hasGlobals { updates.append("G' = next.g") }
+      if hasHeap { updates.append("H' = next.h") }
+    } else if isScheduled {
       if hasGlobals { updates.append(#"G' = IF "g" \in DOMAIN done THEN done.g ELSE G"#) }
       if hasHeap { updates.append(#"H' = IF "h" \in DOMAIN done THEN done.h ELSE H"#) }
     } else {
@@ -1881,6 +1888,7 @@ func makeSilModel(
     }
     let arguments = names.isEmpty ? "" : "(\(names.joined(separator: ", ")))"
     let head = name + arguments
+    let isTask = isScheduled && function.isAsync
     var updates = try updates(function, action.change)
     for (type, pool) in pools {
       updates.append(
@@ -1900,10 +1908,16 @@ func makeSilModel(
         throw SilError(
           description: "sampling results from asynchronous calls is not translated yet")
       }
-      schedule.add(
-        name, arguments: arguments, quantify: prefix,
-        call: invocation,
-        calls: calls, updates: updates, canSuspend: function.isAsync)
+      if isTask {
+        let values =
+          try resultAddresses(function, translator) + action.values(names)
+        schedule.addTask(
+          name, arguments: arguments, quantify: prefix, call: invocation,
+          executor: try translator.place(of: function, values), updates: updates)
+      } else {
+        schedule.addCall(
+          name, arguments: arguments, quantify: prefix, call: invocation, updates: updates)
+      }
     } else {
       body.append(
         "\(head) ==\n  LET done == \(invocation) IN\n  /\\ "
@@ -1918,6 +1932,19 @@ func makeSilModel(
       }
     }
   }
+  if hasChildren {
+    var updates = isObject ? ["state' = state"] : []
+    if !apart.isEmpty { updates.append("\(silTried)' = <<>>") }
+    if hasGlobals { updates.append("G' = next.g") }
+    if hasHeap { updates.append("H' = next.h") }
+    schedule.addChildren(updates: updates)
+  }
+  let firstTried = apart.isEmpty ? "" : " /\\ \(silTried) = <<>>"
+  body.append(
+    "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
+      + pools.map { " /\\ \($0.value) = {}" }.joined() + firstTried
+      + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = \(schedule.initialTasks)" : "")
+      + (hasChildren ? " /\\ SilChildren = SilNoChildren" : ""))
   var silentContracts: [(definition: String, config: String)] = []
   var contractNames: [[String]] = []
   for (contract, sets) in zip(contracts, contractSets) {
@@ -2344,6 +2371,15 @@ func makeSilModel(
       "NOT COVERED by this result: code between awaits is treated as one step, although it can run in parallel in \(parallel.joined(separator: ", "))"
     )
   }
+  if translator.sleeps {
+    notes.append(
+      "NOT COVERED by this result: cancellation, so Task.sleep always ends without an error")
+  }
+  if translator.usesWeak {
+    notes.append(
+      "NOT COVERED by this result: weak references that become nil, because the heap retains objects"
+    )
+  }
   if translator.usesUnmanaged {
     notes.append(
       "NOT COVERED by this result: dangling unowned(unsafe) references, because the heap retains objects"
@@ -2476,7 +2512,7 @@ func makeSilModel(
   if isStateless {
     notes.append("search: only the values tried")
   } else if isBounded || isScheduled {
-    notes.append("search: every order of up to \(calls) calls")
+    notes.append("search: every order of up to \(isScheduled ? asyncStarts : calls) calls")
   } else if hasLiveness {
     notes.append("search: all reachable states, without a call bound")
   } else {
@@ -2484,7 +2520,11 @@ func makeSilModel(
       "search: all reachable states, or every order of up to \(calls) calls if there are more than 10000"
     )
   }
-  if isScheduled { notes.append("up to 2 calls in flight, interleaved at each await") }
+  if isScheduled {
+    notes.append(
+      "up to \(slots) \(slots == 1 ? "call" : "calls") of each async function at once, interleaved where an await can let other code run"
+    )
+  }
   return SilModel(
     module: text, config: config, notes: notes, actionLabels: schedule.labels, modules: modules,
     canNarrow: canNarrow)

@@ -3,7 +3,7 @@ import XCTest
 @testable import TLA
 
 final class SilAsyncTests: XCTestCase {
-  private func compile(_ source: String, calls: Int = 2) throws -> SilModel {
+  private func compile(_ source: String, calls: Int? = 2) throws -> SilModel {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).swift")
     try source.write(to: file, atomically: true, encoding: .utf8)
     defer {
@@ -12,7 +12,7 @@ final class SilAsyncTests: XCTestCase {
     return try compileSil([file.path], calls: calls)
   }
 
-  private func check(_ source: String, calls: Int = 2) throws -> CheckResult {
+  private func check(_ source: String, calls: Int? = 2) throws -> CheckResult {
     let model = try compile(source, calls: calls)
     var options = CheckOptions(source: .text(model.module), config: .text(model.config))
     options.allowsWideIntegers = true
@@ -42,11 +42,22 @@ final class SilAsyncTests: XCTestCase {
     XCTAssertEqual(try check(fixed).status, .success)
   }
 
+  /// Checks that a program breaks its rule, and that it holds after `old` becomes `new`.
+  private func assertFixed(
+    _ source: String, by old: String, _ new: String, rule: String, calls: Int? = nil,
+    line: UInt = #line
+  ) throws {
+    XCTAssertTrue(source.contains(old), line: line)
+    XCTAssertEqual(try check(source, calls: calls).violation?.name, rule, line: line)
+    let fixed = try check(source.replacingOccurrences(of: old, with: new), calls: calls)
+    XCTAssertEqual(fixed.status, .success, fixed.failure?.message ?? "", line: line)
+  }
+
   func testActorRechecksAfterAwait() throws {
     let source = """
       actor Cache {
         var loads = 0
-        private func fetch() async {}
+        private func fetch() async { await Task.yield() }
         func load() async {
           if loads > 0 { return }
           await fetch()
@@ -56,9 +67,325 @@ final class SilAsyncTests: XCTestCase {
         func once() -> Bool { loads <= 1 }
       }
       """
-    XCTAssertEqual(try check(source).violation?.name, "once")
-    let fixed = source.replacingOccurrences(of: "loads += 1", with: "if loads == 0 { loads += 1 }")
-    XCTAssertEqual(try check(fixed).status, .success)
+    try assertFixed(source, by: "loads += 1", "if loads == 0 { loads += 1 }", rule: "once")
+  }
+
+  func testAwaitOnTheSameActorGoesOnInTheSameStep() throws {
+    for head in ["actor Cache", "@MainActor final class Cache"] {
+      let source = """
+        \(head) {
+          private(set) var loads = 0
+          init() {}
+          private func deep() async { loads += 1; loads -= 1 }
+          private func fetch() async { await deep() }
+          func load() async { if loads > 0 { return }; await fetch(); loads += 1 }
+          /// @always
+          func once() -> Bool { loads <= 1 }
+        }
+        """
+      XCTAssertEqual(try check(source).status, .success)
+      // The body is empty, but it stands for code that another thread can run.
+      let away = source.replacingOccurrences(
+        of: "private func fetch() async { await deep() }",
+        with: "private nonisolated func fetch() async {}")
+      XCTAssertEqual(try check(away).violation?.name, "once")
+    }
+  }
+
+  func testAwaitOnAnotherActorLetsOtherCallsIn() throws {
+    try assertFixed(
+      """
+      actor Server { func fetch() async {} }
+      actor Cache {
+        private let server = Server()
+        private var isLoading = false
+        private var loads = 0
+        func load() async {
+          if loads > 0 { return }
+          await server.fetch()
+          loads += 1
+        }
+        /// @always
+        func once() -> Bool { loads <= 1 }
+      }
+      """, by: "if loads > 0 { return }", "if isLoading { return }; isLoading = true", rule: "once")
+  }
+
+  func testMainActorGlobals() throws {
+    try assertFixed(
+      """
+      @MainActor var stock = 1
+      @MainActor var sold = 0
+      @MainActor private func check() async { await Task.yield() }
+      @MainActor func buy() async { if stock > 0 { await check(); stock -= 1; sold += 1 } }
+      /// @always
+      @MainActor func neverOversold() -> Bool { sold <= 1 }
+      """, by: "await Task.yield()", "", rule: "neverOversold")
+  }
+
+  func testViewModelTasks() throws {
+    for start in [
+      "Task { await load() }", "Task { [weak self] in await self?.load() }",
+      "Task { [weak self] in guard let self else { return }; await self.load() }", "begin()",
+    ] {
+      try assertFixed(
+        """
+        @MainActor final class Feed {
+          private(set) var loads = 0
+          private var isLoading = false
+          init() {}
+          private func fetch() async -> Int { await Task.yield(); return 1 }
+          private func begin() { Task { await load() } }
+          private func load() async {
+            if isLoading { return }
+            let more = await fetch()
+            isLoading = true
+            loads += more
+          }
+          func appear() { \(start) }
+          /// @always
+          func once() -> Bool { loads <= 1 }
+        }
+        """, by: "let more = await fetch()\n    isLoading = true",
+        "isLoading = true\n    let more = await fetch()", rule: "once")
+    }
+  }
+
+  func testMainActorRunIsOneStep() throws {
+    try assertFixed(
+      """
+      @MainActor final class Feed {
+        private var shown = 0
+        private var loads = 0
+        init() {}
+        func start() { Task.detached { await self.load() } }
+        private nonisolated func load() async {
+          let old = await MainActor.run { self.shown }
+          await MainActor.run { self.shown = old + 1; self.loads += 1 }
+        }
+        /// @always
+        func showsAll() -> Bool { shown == loads }
+      }
+      """, by: "self.shown = old + 1", "self.shown += 1", rule: "showsAll", calls: 1)
+  }
+
+  func testTaskInAnActorRunsLater() throws {
+    try assertFixed(
+      """
+      actor Counter {
+        private var count = 0
+        private var seen = 0
+        func add() { let old = count; Task { count = old + 1 }; seen += 1 }
+        func isBehind() {}
+        /// @always
+        func neverLosesOne() -> Bool { count <= seen && (seen < 2 || count != 1) }
+      }
+      """, by: "Task { count = old + 1 }", "count = old + 1", rule: "neverLosesOne", calls: 1)
+  }
+
+  func testThrowingAwaitUnwinds() throws {
+    let store = """
+      enum Fault: Error { case offline }
+      actor Store {
+        private var isOnline = true
+        private var isBusy = false
+        private var isDone = false
+        private var saved = 0
+        func flip() { isOnline.toggle() }
+        private func send() async throws -> Int {
+          await Task.yield()
+          if !isOnline { throw Fault.offline }
+          return 1
+        }
+        private func forward() async throws -> Int { try await send() }
+        func save() async {
+          if isBusy { return }
+          isBusy = true
+          isDone = false
+          BODY
+          isDone = true
+        }
+        /// @always
+        func neverStuck() -> Bool { !(isBusy && isDone) }
+      }
+      """
+    for (broken, fixed) in [
+      (
+        "do { saved = try await forward(); isBusy = false } catch {}",
+        "do { saved = try await forward(); isBusy = false } catch { isBusy = false }"
+      ),
+      (
+        "if let more = try? await forward() { saved = more; isBusy = false }",
+        "if let more = try? await forward() { saved = more }; isBusy = false"
+      ),
+    ] {
+      try assertFixed(
+        store.replacingOccurrences(of: "BODY", with: broken), by: broken, fixed, rule: "neverStuck")
+    }
+  }
+
+  func testDeferRunsWhenAnAwaitThrows() throws {
+    try assertFixed(
+      """
+      struct Fault: Error {}
+      actor Store {
+        private var open = 0
+        private var running = 0
+        private var fails = false
+        func breakDown() { fails = true }
+        private func send() async throws { try await Task.sleep(nanoseconds: 1); if fails { throw Fault() } }
+        private func work() async throws { open += 1; try await send(); open -= 1 }
+        func run() async { running += 1; do { try await work() } catch {}; running -= 1 }
+        /// @always
+        func neverLeaks() -> Bool { running > 0 || open == 0 }
+      }
+      """, by: "open += 1; try await send(); open -= 1",
+      "open += 1; defer { open -= 1 }; try await send()", rule: "neverLeaks", calls: 1)
+  }
+
+  func testTasksThatThrow() throws {
+    for wait in [
+      "let t = Task { try await work() }; count = try await t.value",
+      "async let a = work(); count = try await a",
+    ] {
+      try assertFixed(
+        """
+        struct Fault: Error {}
+        var runs = 0
+        var count = 0
+        private func work() async throws -> Int { runs += 1; if runs == 2 { throw Fault() }; return 5 }
+        func run() async { do { \(wait) } catch { count = -1 } }
+        /// @always
+        func valid() -> Bool { count >= 0 }
+        """, by: "if runs == 2 { throw Fault() }; ", "", rule: "valid", calls: 1)
+    }
+  }
+
+  func testSleepLetsOtherCallsIn() throws {
+    for sleep in [
+      "try? await Task.sleep(nanoseconds: 100)", "try? await Task.sleep(for: .seconds(1))",
+    ] {
+      let source = """
+        actor Cache {
+          private var loads = 0
+          func load() async { if loads > 0 { return }; \(sleep); loads += 1 }
+          /// @always
+          func once() -> Bool { loads <= 1 }
+        }
+        """
+      try assertFixed(source, by: "loads += 1", "if loads == 0 { loads += 1 }", rule: "once")
+      XCTAssertTrue(
+        try compile(source).notes.contains {
+          $0.hasPrefix("NOT COVERED by this result: cancellation")
+        })
+    }
+  }
+
+  func testAwaitThroughAProtocolUsesTheFake() throws {
+    let source = """
+      import Foundation
+      protocol API: Sendable { func price(_ id: Int) async throws -> Int }
+      struct Offline: Error {}
+      struct Fake: API {
+        func price(_ id: Int) async throws -> Int { if id > 0 { throw Offline() }; return 5 }
+      }
+      @MainActor final class Cart {
+        private let api: any API = Fake()
+        private(set) var total = 0
+        private var added = 0
+        init() {}
+        func add(_ id: Int) async {
+          let before = total
+          do { let price = try await api.price(id); total = before + price; added += 1 } catch {}
+        }
+        /// @always
+        func countsAll() -> Bool { total == 5 * added }
+      }
+      """
+    try assertFixed(source, by: "total = before + price", "total += price", rule: "countsAll")
+    assertRefused(
+      """
+      import Foundation
+      var size = 0
+      func load() async throws {
+        size = try await URLSession.shared.data(from: URL(string: "a")!).0.count
+      }
+      /// @always
+      func valid() -> Bool { size >= 0 }
+      """, "is not translated yet")
+    assertRefused(
+      """
+      var size = 0
+      func run(_ clock: ContinuousClock) async throws { try await clock.sleep(for: .seconds(1)) }
+      /// @always
+      func valid() -> Bool { size >= 0 }
+      """, "not")
+  }
+
+  func testEachAsyncFunctionHasItsOwnSlots() throws {
+    let room = """
+      actor Room {
+        private var inside = 0
+        func enter() async { inside += 1; await Task.yield(); inside -= 1 }
+        func visit() async { inside += 1; await Task.yield(); inside -= 1 }
+        /// @always
+        func hasSpace() -> Bool { inside <= LIMIT }
+      }
+      """
+    let small = room.replacingOccurrences(of: "LIMIT", with: "2")
+    XCTAssertEqual(try check(small, calls: nil).violation?.name, "hasSpace")
+    let large = room.replacingOccurrences(of: "LIMIT", with: "4")
+    XCTAssertEqual(try check(large, calls: nil).status, .success)
+    XCTAssertEqual(try check(large, calls: 3).violation?.name, "hasSpace")
+    XCTAssertEqual(
+      try compile(large, calls: 3).notes.suffix(2),
+      [
+        "search: every order of up to 9 calls",
+        "up to 3 calls of each async function at once, interleaved where an await can let other code run",
+      ])
+  }
+
+  func testSynchronousCallRunsWhileAsyncCallsWait() throws {
+    let result = try check(
+      """
+      actor Gate {
+        private var waiting = 0
+        private var closed = false
+        func pass() async { waiting += 1; await Task.yield(); waiting -= 1 }
+        func close() { if waiting == 2 { closed = true } }
+        /// @always
+        func staysOpen() -> Bool { !closed }
+      }
+      """, calls: nil)
+    XCTAssertEqual(result.violation?.name, "staysOpen")
+  }
+
+  func testFinishedTasksLeaveNoState() throws {
+    // Three calls of one kind: the states are how many tasks have started and how many have ended.
+    let result = try check(
+      """
+      actor Work {
+        private var isUsed = false
+        func start() { Task { isUsed = false } }
+        /// @always
+        func valid() -> Bool { !isUsed }
+      }
+      """, calls: 1)
+    XCTAssertEqual(result.status, .success)
+    XCTAssertEqual(result.distinctStates, 10)
+  }
+
+  func testFailedPreconditionAfterAnAwaitIsReported() throws {
+    let source = """
+      actor Stock {
+        private var left = 1
+        func take() async { precondition(left > 0); await Task.yield(); precondition(left > 0); left -= 1 }
+        /// @always
+        func valid() -> Bool { left >= 0 }
+      }
+      """
+    XCTAssertEqual(try check(source).status, .error)
+    XCTAssertEqual(try check(source, calls: 1).status, .success)
   }
 
   func testReferenceStateSharesOneHeapAcrossCalls() throws {
@@ -114,6 +441,7 @@ final class SilAsyncTests: XCTestCase {
         return await a + first
       }
       func run(_ stop: Bool) async {
+        runs = 0
         let sum = await parent(stop)
         result = runs + sum
       }
@@ -209,7 +537,7 @@ final class SilAsyncTests: XCTestCase {
       ),
       ("func move(to other: Account) { Task { await other.deposit() } }", leftOut + "takes a"),
       ("func move<T>(_ value: T) async { balance -= 1 }", leftOut + "is generic"),
-      ("func move(to other: Account) { start(other) }", "a synchronous helper that starts tasks"),
+      ("func move(to other: Account) { start(other) }", leftOut + "takes a"),
       ("func move() { DispatchQueue.main.async { print(1) } }", "OS_dispatch_queue.main.getter"),
     ] {
       assertRefused(

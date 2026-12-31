@@ -44,7 +44,7 @@ struct SilOtherPaths {
   var actions: [SilAction] = []
   var makers: [SilFunction] = []
   /// Functions that can't be called, with the reason.
-  var leftOut: [String] = []
+  var leftOut: [(function: SilFunction, reason: String)] = []
   /// Other code that can change the state.
   var outside: [String] = []
   /// Functions of the state that change nothing.
@@ -77,6 +77,11 @@ func writesObjects(_ function: SilFunction, in module: SilModule) -> Bool {
       $0.contains("begin_access [modify]") || $0.contains("UnsafeMutablePointer")
     }
   }
+}
+
+/// Whether code outside can change what later calls see by calling a function.
+private func acts(_ function: SilFunction, in module: SilModule) -> Bool {
+  writesObjects(function, in: module) || module.canOverlap(function)
 }
 
 /// Getters that code outside can read a state from.
@@ -120,14 +125,14 @@ func findOtherPaths(
       let isOnState = types.last.map { $0.isInout && $0.type == "Self" } == true
       let owner = function.name.prefix { $0 != "." }
       if isOnState, module.dispatch.conformances[stateName]?.contains(String(owner)) == true {
-        paths.leftOut.append("\(function.name) is generic")
+        paths.leftOut.append((function, "is generic"))
       } else if function.name.hasPrefix(stateName + "."), types.last?.isInout == true {
         // The caller already named its own mutating methods.
         continue
       } else if types.contains(where: { $0.isInout && mentions($0.type, stateName) })
         || mentions(result, stateName)
       {
-        paths.leftOut.append("\(function.name) is generic")
+        paths.leftOut.append((function, "is generic"))
       }
       continue
     }
@@ -145,24 +150,24 @@ func findOtherPaths(
           SilAction(
             function: function, arguments: arguments(types, stateAt: place), change: .result))
       }
-    } else if !isChanging, holdsObjects, writesObjects(function, in: module) {
+    } else if !isChanging, holdsObjects, acts(function, in: module) {
       for place in places {
         paths.actions.append(
           SilAction(function: function, arguments: arguments(types, stateAt: place)))
       }
     }
-    let isAction = isChanging || isReturning || writesObjects(function, in: module)
+    let isAction = isChanging || isReturning || acts(function, in: module)
     if !isAction, !places.isEmpty, !function.name.hasSuffix(".getter") {
       paths.readers.append(function.name)
     }
     if !isReturning, mentions(result, stateName) {
-      paths.leftOut.append("\(function.name) returns a type that holds the state: \(result)")
+      paths.leftOut.append((function, "returns a type that holds the state: \(result)"))
     }
     if let inside = types.first(where: {
       ($0.isInout || isObject) && $0.type != stateType && !isSilMetatype($0.type)
         && mentions($0.type, stateName)
     }) {
-      paths.leftOut.append("\(function.name) takes a type that holds the state: \(inside.type)")
+      paths.leftOut.append((function, "takes a type that holds the state: \(inside.type)"))
     }
   }
   addHeldObjects(
@@ -204,7 +209,7 @@ private func addHeldObjects(
       for function in own where function.name.hasPrefix(field.type + ".") && isOffered(function) {
         let types = silParameters(function)
         guard let last = types.last, last.type == field.type,
-          !isInit(function, of: field.type, in: module), writesObjects(function, in: module)
+          !isInit(function, of: field.type, in: module), acts(function, in: module)
         else { continue }
         paths.actions.append(
           SilAction(
@@ -246,14 +251,13 @@ private func findObject(
 /// Methods of the objects in global variables that code outside can call but no called function does.
 func findUncalledMethods(
   _ own: [SilFunction], called: [SilFunction], in module: SilModule
-) -> [String] {
+) -> [SilFunction] {
   let reached = Set(findReachable(called.map(\.symbol), in: module).map(\.symbol))
   let held = Set(module.globals.map(\.type).compactMap { findObject(in: $0, module.nominals) })
   return own.filter { function in
     guard !reached.contains(function.symbol), !function.name.hasPrefix("static "),
       let owner = held.first(where: { function.name.hasPrefix($0 + ".") })
     else { return false }
-    return !isInit(function, of: owner, in: module)
-      && writesObjects(function, in: module)
-  }.map(\.name)
+    return !isInit(function, of: owner, in: module) && acts(function, in: module)
+  }
 }

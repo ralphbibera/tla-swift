@@ -30,7 +30,7 @@ struct SilDispatch {
       if instruction.text.hasPrefix("$@opened(") { return targets }
       let type = String(instruction.text.dropFirst().prefix { $0 != "," })
       return targets.filter { $0.tag == type }
-    case "apply", "try_apply":
+    case "apply", "try_apply", "await", "try_await":
       guard let start = instruction.text.range(of: ") : $@callee_guaranteed ") else { return [] }
       let type = silSplit(String(instruction.text[start.upperBound...])).first ?? ""
       if type.hasPrefix("@substituted "), let begin = type.range(of: "> ("),
