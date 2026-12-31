@@ -154,6 +154,13 @@ final class SilTranslator {
     case newArray(String)
     /// Has no translation, which matters only if something uses it.
     case unsupported(String)
+
+    var isClosure: Bool {
+      switch self {
+      case .function, .closure: return true
+      default: return false
+      }
+    }
   }
 
   /// A function is translated once for each set of closures, key paths and concrete types it is called with.
@@ -466,7 +473,7 @@ final class SilTranslator {
           return false
         case "apply", "try_apply":
           guard let symbol = instruction.operands.first.flatMap({ called[$0] }),
-            !SilCancellation.all.contains(symbol)
+            !isSilTaskCall(symbol)
           else { return false }
           if usesHeap(symbol) || usesGlobals(symbol) || usesTasks(symbol) { return false }
         default: break
@@ -1073,7 +1080,7 @@ final class SilTranslator {
       let known = Set(
         function.blocks.flatMap(\.instructions).filter { instruction in
           instruction.name == "function_ref"
-            && SilCancellation.all.contains(String(instruction.text.prefix { $0 != " " }))
+            && isSilTaskCall(String(instruction.text.prefix { $0 != " " }))
         }.flatMap(\.results))
       return blocks.flatMap(\.instructions).contains { instruction in
         guard instruction.operands.contains(handle),
@@ -1101,7 +1108,7 @@ final class SilTranslator {
     /// Leaves the function. With "go" it goes on in the same step if it can stay on its actor.
     private func leave(
       _ kind: String, to label: String, on place: String, callee: String? = nil,
-      failure: String? = nil, wait: String? = nil, isAsleep: Bool = false
+      failure: String? = nil, wait: String? = nil, isAsleep: Bool = false, waiting: String? = nil
     ) throws {
       func point(_ label: String) throws -> String {
         guard let block = blocks.first(where: { $0.label == label }) else { throw fail(label) }
@@ -1114,10 +1121,12 @@ final class SilTranslator {
       var frame = "\(try point(label)), on |-> \(place)"
       if let failure { frame += ", err |-> [\(try point(failure))]" }
       if let wait { frame += ", wait |-> \(wait)" }
+      if let waiting { frame += ", \(waiting)" }
       if isAsleep { frame += ", sleep |-> \"asleep\"" }
-      let stack = [callee, "[\(frame)]"].compactMap { $0 }.joined(separator: ", ")
+      // A callee runs first, with the frames that its return passes through.
+      let stack = (callee.map { "\($0) \\o " } ?? "") + "<<[\(frame)]>>"
       output += result(
-        kind, "<<\(stack)>>", keepingTasksOf: [label] + (failure.map { [$0] } ?? []))
+        kind, stack, keepingTasksOf: [label] + (failure.map { [$0] } ?? []))
     }
 
     private func resumption(_ instruction: SilInstruction) throws -> String {
@@ -1136,16 +1145,16 @@ final class SilTranslator {
 
     private func leave(
       _ kind: String, awaiting instruction: SilInstruction, callee: String? = nil,
-      isAsleep: Bool = false
+      isAsleep: Bool = false, waiting: String? = nil
     ) throws {
       if instruction.name == "await" {
         let label = try resumption(instruction)
-        try leave(kind, to: label, on: ownPlace([label]), callee: callee)
+        try leave(kind, to: label, on: ownPlace([label]), callee: callee, waiting: waiting)
       } else {
         let (normal, failure) = try outcomes(instruction)
         try leave(
           kind, to: normal, on: ownPlace([normal, failure]), callee: callee, failure: failure,
-          isAsleep: isAsleep)
+          isAsleep: isAsleep, waiting: waiting)
       }
     }
 
@@ -1269,14 +1278,97 @@ final class SilTranslator {
       return "[\(point), on |-> \(place)\(isApart ? ", apart |-> TRUE" : "")]"
     }
 
-    /// The frame of an async function, if a call can await it.
-    private func calleeFrame(_ target: SilFunction, _ values: [String]) throws -> String {
-      let isReturnedByAddress =
-        target.blocks.first?.parameters.count != SilTranslator.parameterTypes(target.type).count
-      guard target.isAsync, !isReturnedByAddress, !target.type.contains("@inout"),
-        !target.type.contains("@error_indirect")
+    /// The frame of an async function, if a call can await it. A function that returns by address gets
+    /// a place of its own, and its reply is what it leaves there.
+    private func calleeFrame(_ target: SilFunction, _ given: [String]) throws -> String {
+      let entry = target.blocks.first?.parameters ?? []
+      let results = entry.count - SilTranslator.parameterTypes(target.type).count
+      guard target.isAsync, results == 0 || results == 1, !target.type.contains("@error_indirect"),
+        !target.type.contains("@inout ") || target.type.contains("(@inout TaskGroup<")
+          || target.type.contains("(@inout ThrowingTaskGroup<")
       else { throw fail("awaiting \(target.name) with these parameters is not translated yet") }
-      return try makeFrame(target, values)
+      guard results == 1 else { return try makeFrame(target, given) }
+      let place = owner.initialValue(String(entry[0].type.dropFirst()))
+      let frame = try makeFrame(target, [place] + given.dropFirst())
+      owner.scheduler.childResults[owner.operatorName(target.symbol)] = "c\(entry[0].id)"
+      return frame
+    }
+
+    private func useGroup(
+      _ call: SilGroupCall, _ arguments: [Int], _ instruction: SilInstruction
+    ) throws {
+      owner.scheduler.hasGroups = true
+      guard let last = arguments.last else { throw fail(instruction.text) }
+      let kids = Place(root: "kids")
+      switch call {
+      case .with:
+        guard let symbolOfClosure = try arguments.map(self.symbol).last(where: { $0.isClosure })
+        else { throw fail("this use of a task group is not translated yet") }
+        let (name, captured) = try closureParts(symbolOfClosure)
+        guard let target = owner.module.functions[name] else { throw fail(name) }
+        versions += 1
+        let group = "group\(versions)"
+        output += "LET \(group) == SilFirstFree(DOMAIN \(currentTasks()).groups) IN\n  "
+        write(kids, "SilOpenGroup(\(currentTasks()))")
+        let values = try captured.map { capture -> String in
+          switch capture {
+          case .value(let text), .constant(let text): return text
+          case .nothing: return "0"
+          default: throw fail("a task group that captures a variable is not translated yet")
+          }
+        }
+        let frame = try calleeFrame(target, ["0", group] + values)
+        try leave("go", awaiting: instruction, callee: "<<\(frame)>> \\o SilGroupFrames(\(group))")
+      case .add, .addUnlessCancelled:
+        let group = try value(last)
+        let closure = try arguments.last { try self.symbol($0).isClosure }
+        guard let closure else { throw fail("this task closure is not translated yet") }
+        if case .add = call {
+          try spawn(closure, instruction, group: group)
+          symbols[instruction.results.first ?? -1] = .constant("0")
+          return
+        }
+        let before = currentTasks()
+        try spawn(closure, instruction, group: group)
+        let isCancelled = "(\(before).now \\/ \(before).groups[\(group)])"
+        write(kids, "IF \(isCancelled) THEN \(before) ELSE \(currentTasks())")
+        bind(instruction, "~\(isCancelled)")
+      case .next:
+        let group = try value(last)
+        let isTry = instruction.name == "try_await"
+        let label = try isTry ? outcomes(instruction).normal : resumption(instruction)
+        output +=
+          "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, ["[t |-> \"none\"]"])) ELSE\n  "
+        try leave("await", awaiting: instruction, waiting: "group |-> \(group)")
+      case .wait:
+        let group = try value(last)
+        let isTry = instruction.name == "try_await"
+        let label = try isTry ? outcomes(instruction).normal : resumption(instruction)
+        let takes = blocks.first { $0.label == label }?.parameters.isEmpty == false
+        output +=
+          "IF SilMembers(\(currentTasks()), \(group)) = {} THEN \(jump(label, takes ? ["0"] : [])) ELSE\n  "
+        try leave("await", awaiting: instruction, waiting: "all |-> \(group)")
+      case .cancelAll:
+        write(kids, "SilCancelGroup(\(currentTasks()), \(try value(last)))")
+        symbols[instruction.results.first ?? -1] = .constant("0")
+      case .isCancelled:
+        owner.readsCancellation = true
+        bind(
+          instruction, "(\(currentTasks()).now \\/ \(currentTasks()).groups[\(try value(last))])")
+      case .isEmpty:
+        bind(instruction, "(SilMembers(\(currentTasks()), \(try value(last))) = {})")
+      case .iterate:
+        write(try place(arguments[0]), try value(last))
+        symbols[instruction.results.first ?? -1] = .constant("0")
+      }
+    }
+
+    private func closureParts(_ symbol: Symbol) throws -> (name: String, captured: [Symbol]) {
+      switch symbol {
+      case .function(let name): return (name, [])
+      case .closure(let name, let captured): return (name, captured)
+      default: throw fail("this closure is not translated yet")
+      }
     }
 
     /// Awaits the implementation of a protocol requirement for the type that `tag` names.
@@ -1297,10 +1389,10 @@ final class SilTranslator {
       }
       try leave(
         "go", awaiting: instruction,
-        callee: "(\(frame)Assert(FALSE, \"tla-swift can't model this indirect call\"))")
+        callee: "<<\(frame)Assert(FALSE, \"tla-swift can't model this indirect call\")>>")
     }
 
-    func spawn(_ closure: Int, _ instruction: SilInstruction) throws {
+    func spawn(_ closure: Int, _ instruction: SilInstruction, group: String? = nil) throws {
       let symbol: String
       let captures: [Symbol]
       switch try self.symbol(closure) {
@@ -1334,9 +1426,11 @@ final class SilTranslator {
       owner.scheduler.childResults[owner.operatorName(symbol)] = "c\(buffer.id)"
       let kids = Place(root: "kids")
       let list = read(kids)
-      bind(instruction, "SilFreeId(\(list))")
-      let isStructured = instruction.name == "builtin"
-      write(kids, "SilSpawn(\(list), \(frame), \(isStructured ? "TRUE" : "FALSE"))")
+      if group == nil { bind(instruction, "SilFreeId(\(list))") }
+      let isStructured = instruction.name == "builtin" || group != nil
+      write(
+        kids, "SilSpawn(\(list), \(frame), \(isStructured ? "TRUE" : "FALSE"), \(group ?? "0"))")
+      if group != nil { return }
       if let id = instruction.results.first, !escapes(id) {
         symbols[id] = .task("v\(id)")
         tasks.insert(id)
@@ -1555,6 +1649,8 @@ final class SilTranslator {
         } else {
           symbols[id] = address
         }
+      case "unchecked_bitwise_cast" where text.hasSuffix(" to $Builtin.ImplicitActor"):
+        symbols[id] = try symbol(ids[0])
       case "unchecked_bitwise_cast", "unconditional_checked_cast":
         let type = text.components(separatedBy: " to ").last ?? ""
         guard owner.module.nominals[String(type.drop { $0 == "$" })]?.kind == .object else {
@@ -2095,6 +2191,10 @@ final class SilTranslator {
         symbols[instruction.results.first ?? -1] = .constant("0")
         return
       }
+      if let call = SilGroupCall(base) {
+        try useGroup(call, arguments, instruction)
+        return
+      }
       if isAwait {
         if base == silYieldSymbol || isSilSleep(base) {
           if isSilSleep(base) { owner.sleeps = true }
@@ -2111,16 +2211,11 @@ final class SilTranslator {
           )
         }
         let frame = try calleeFrame(target, arguments.map(value))
-        try leave("go", awaiting: instruction, callee: frame)
+        try leave("go", awaiting: instruction, callee: "<<\(frame)>>")
         return
       }
       if isSilTaskInit(base) {
-        let closure = try arguments.last {
-          switch try self.symbol($0) {
-          case .function, .closure: return true
-          default: return false
-          }
-        }
+        let closure = try arguments.last { try self.symbol($0).isClosure }
         guard let closure else { throw fail("this task closure is not translated yet") }
         try spawn(closure, instruction)
         return

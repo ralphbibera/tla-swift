@@ -493,7 +493,10 @@ final class SilAsyncTests: XCTestCase {
 
   func testUnsupportedConcurrencyIsNamedEvenWithOtherActions() throws {
     for (name, code) in [
-      ("TaskGroup", "await withTaskGroup(of: Int.self) { group in group.addTask { 1 } }"),
+      (
+        "DiscardingTaskGroup",
+        "await withDiscardingTaskGroup { group in group.addTask { await Task.yield() } }"
+      ),
       ("CheckedContinuation", "await withCheckedContinuation { $0.resume() }"),
       ("NSLock", "let lock = NSLock(); lock.withLock { value = 2 }; await Task.yield()"),
       ("AsyncStream", "let stream = AsyncStream<Int> { $0.finish() }; for await _ in stream {}"),
@@ -846,5 +849,106 @@ final class SilAsyncTests: XCTestCase {
       try compile(source).notes.contains { $0.hasPrefix(note) && $0.contains("work()") })
     let once = source.replacingOccurrences(of: "for _ in 0..<2 { if", with: "do { if")
     XCTAssertFalse(try compile(once).notes.contains { $0.hasPrefix(note) })
+  }
+
+  func testTaskGroupReturnsChildrenAsTheyFinish() throws {
+    try assertFixed(
+      """
+      actor Sum {
+        private var result = 0
+        private func part(_ n: Int) async -> Int { await Task.yield(); return n }
+        func run() async {
+          result = await withTaskGroup(of: Int.self) { group in
+            group.addTask { await self.part(1) }
+            group.addTask { await self.part(2) }
+            var sum = 0
+            for await n in group { sum = sum * 2 + n }
+            return sum
+          }
+        }
+        /// @always
+        func isTheSame() -> Bool { result == 0 || result == 4 || result == 3 }
+      }
+      """, by: "sum = sum * 2 + n", "sum += n", rule: "isTheSame", calls: 1)
+  }
+
+  func testThrowingTaskGroupCancelsAndWaits() throws {
+    let source = """
+      struct Fault: Error {}
+      actor Loads {
+        private var log = 0
+        private func work(_ n: Int) async {
+          do { try await Task.sleep(nanoseconds: 1); log += n } catch { log += 10 * n }
+        }
+        func run() async {
+          log = 0
+          do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+              group.addTask { await self.work(1) }
+              group.addTask { await self.work(2) }
+              BODY
+            }
+            log += 200
+          } catch { log += 100 }
+        }
+        /// @always
+        func rule() -> Bool { log != RESULT }
+      }
+      """
+    func status(_ body: String, _ result: Int) throws -> CheckStatus {
+      try check(
+        source.replacingOccurrences(of: "BODY", with: body)
+          .replacingOccurrences(of: "RESULT", with: "\(result)"), calls: 1
+      ).status
+    }
+    // Compiled Swift reaches each of these results, and none of those further down.
+    for (body, result) in [
+      ("", 203), ("throw Fault()", 130), ("throw Fault()", 103), ("group.cancelAll()", 230),
+      ("group.addTask { throw Fault() }", 203),
+      ("group.addTask { throw Fault() }; try await group.waitForAll()", 103),
+    ] {
+      XCTAssertEqual(try status(body, result), .invariantViolation, "\(body) \(result)")
+    }
+    for (body, result) in [
+      ("", 230), ("throw Fault()", 100), ("throw Fault()", 203),
+      ("group.addTask { throw Fault() }", 103),
+      ("group.addTask { throw Fault() }; try await group.waitForAll()", 203),
+    ] {
+      XCTAssertEqual(try status(body, result), .success, "\(body) \(result)")
+    }
+  }
+
+  func testCancelledGroupStartsNoMoreTasks() throws {
+    try assertFixed(
+      """
+      actor Race {
+        private var extra = 0
+        func run() async {
+          await withTaskGroup(of: Void.self) { group in
+            group.cancelAll()
+            group.addTask { await self.add() }
+            if !group.isCancelled { await self.add() }
+          }
+        }
+        private func add() { extra += 1 }
+        /// @always
+        func startsNone() -> Bool { extra == 0 }
+      }
+      """, by: "group.addTask {", "_ = group.addTaskUnlessCancelled {", rule: "startsNone", calls: 1
+    )
+  }
+
+  func testAsyncFunctionCanReturnByAddress() throws {
+    try assertFixed(
+      """
+      private protocol Source: Sendable { associatedtype Item; func get() async -> Item }
+      private struct One: Source { func get() async -> Int { 1 } }
+      private func fetch<S: Source>(_ source: S) async -> S.Item { await source.get() }
+      var total = 0
+      func load() async { let old = total; let one = await fetch(One()); total = old + one; calls += 1 }
+      private var calls = 0
+      /// @always
+      func countsAll() -> Bool { total == calls }
+      """, by: "total = old + one", "total += one", rule: "countsAll")
   }
 }

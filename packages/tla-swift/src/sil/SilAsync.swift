@@ -34,6 +34,35 @@ enum SilCancellation {
   static let all = [cancel, isCurrentCancelled, check]
 }
 
+/// Functions of task groups.
+enum SilGroupCall {
+  case with, add, addUnlessCancelled, next, wait, cancelAll, isCancelled, isEmpty, iterate
+
+  init?(_ symbol: String) {
+    guard !symbol.contains("FfA") else { return nil }
+    if ["@$ss13withTaskGroup2of", "@$ss21withThrowingTaskGroup2of"].contains(
+      where: symbol.hasPrefix)
+    {
+      self = .with
+      return
+    }
+    guard symbol.hasPrefix("@$sScG") || symbol.hasPrefix("@$sScg") else { return nil }
+    let name = symbol.dropFirst(6)
+    let known: [(String, SilGroupCall)] = [
+      ("7addTask", .add), ("22addTaskUnlessCancelled", .addUnlessCancelled), ("4next", .next),
+      ("8IteratorV4next", .next), ("10waitForAll", .wait), ("9cancelAll", .cancelAll),
+      ("11isCancelled", .isCancelled), ("7isEmpty", .isEmpty), ("17makeAsyncIterator", .iterate),
+    ]
+    guard let call = known.first(where: { name.hasPrefix($0.0) }) else { return nil }
+    self = call.1
+  }
+}
+
+/// Whether a call of a library function reads or changes the child tasks.
+func isSilTaskCall(_ symbol: String) -> Bool {
+  SilCancellation.all.contains(symbol) || SilGroupCall(symbol) != nil
+}
+
 private func isTaskValue(_ symbol: Substring) -> Bool {
   ["@$sScTss5NeverORs_rlE5valuexvg", "@$sScT5valuexvg", "@$sScT6_valuexvg"].contains {
     symbol.hasPrefix($0)
@@ -47,7 +76,7 @@ private func isMainActorRun(_ symbol: Substring) -> Bool {
 /// The parts of Swift's concurrency library that the scheduler does itself.
 func isSilConcurrency(_ symbol: String) -> Bool {
   isSilTaskInit(symbol) || isSilSleep(symbol) || isTaskValue(symbol[...])
-    || SilCancellation.all.contains(symbol) || isMainActorRun(symbol[...])
+    || isSilTaskCall(symbol) || isMainActorRun(symbol[...])
     || symbol == silMainActorSymbol
 }
 
@@ -55,7 +84,7 @@ func checkSilConcurrency(_ functions: [SilFunction]) throws {
   // Without await, a call runs from start to end, and then a lock changes nothing.
   let isConcurrent = functions.contains { $0.isAsync || $0.startsChildren }
   let tasks = [
-    "ThrowingTaskGroup", "DiscardingTaskGroup", "TaskGroup", "CheckedContinuation",
+    "DiscardingTaskGroup", "CheckedContinuation",
     "UnsafeContinuation", "CheckedThrowingContinuation", "UnsafeThrowingContinuation",
     "AsyncStream", "AsyncThrowingStream",
   ]
@@ -202,7 +231,7 @@ extension SilFunction {
       || blocks.flatMap(\.instructions).contains { instruction in
         guard instruction.name == "function_ref" else { return false }
         let symbol = instruction.text.prefix { $0 != " " }
-        return isTaskValue(symbol) || SilCancellation.all.contains(String(symbol))
+        return isTaskValue(symbol) || isSilTaskCall(String(symbol))
       }
   }
 
@@ -284,6 +313,7 @@ extension SilFunction {
     var finishes: Set<Int> = []
     var taskValues: Set<Int> = []
     var resumptions = 0
+    var answerBlocks: [SilBlock] = []
     for (index, block) in blocks.enumerated() {
       var part = SilBlock(label: block.label, parameters: block.parameters)
       /// The actor that the part starts on, if it is known here.
@@ -384,17 +414,54 @@ extension SilFunction {
           throw SilError(
             description: "\(name): awaiting an async function in a rule is not translated yet")
         }
-        if instruction.name == "try_apply" {
-          part.instructions.append(
+        let out = returnsByAddress(instruction) ? instruction.operands.dropFirst().first : nil
+        // What the function returned goes to the place that its caller chose, once it is back.
+        func deliver(_ out: Int, _ results: [Int]) -> [SilInstruction] {
+          [
             SilInstruction(
-              results: [], name: "try_await", text: instruction.text, isTupleResult: false))
+              results: [], name: "store", text: "%\(9_000_000 + resumptions) to %\(out)",
+              isTupleResult: false),
+            SilInstruction(results: results, name: "tuple", text: "()", isTupleResult: false),
+          ]
+        }
+        if instruction.name == "try_apply" {
+          var text = instruction.text
+          if let out, let normal = silBetween(text + ",", ", normal ", ",") {
+            resumptions += 1
+            let label = "answer\(resumptions)"
+            text = text.replacingOccurrences(of: ", normal \(normal)", with: ", normal \(label)")
+            let isTaken = blocks.first { $0.label == normal }?.parameters.isEmpty == false
+            let unit = 8_000_000 + resumptions
+            var answer = SilBlock(label: label, parameters: [(9_000_000 + resumptions, "")])
+            answer.instructions = deliver(out, [unit])
+            answer.instructions.append(
+              SilInstruction(
+                results: [], name: "br", text: isTaken ? "\(normal)(%\(unit))" : normal,
+                isTupleResult: false))
+            answerBlocks.append(answer)
+          }
+          part.instructions.append(
+            SilInstruction(results: [], name: "try_await", text: text, isTupleResult: false))
+          continue
+        }
+        if let out {
+          end("await", instruction.text, on: executor, reply: [9_000_001 + resumptions])
+          part.instructions += deliver(out, instruction.results)
           continue
         }
         end("await", instruction.text, on: executor, reply: instruction.results)
       }
       parts.append(part)
     }
-    return parts
+    return parts + answerBlocks
+  }
+
+  /// Whether the caller of an async function gives it the place for its result.
+  private func returnsByAddress(_ instruction: SilInstruction) -> Bool {
+    let result =
+      instruction.text.components(separatedBy: " : $").last?
+      .components(separatedBy: " -> ").last ?? ""
+    return result.hasPrefix("@out ") || result.hasPrefix("(@out ")
   }
 
   func isAsyncCall(_ instruction: SilInstruction) -> Bool {
@@ -445,21 +512,22 @@ enum SilPlace {
 /// then late: until it arrives, the task runs as before, but not on the actor in `avoid`, where the
 /// code that cancels it still runs.
 let silTaskModule = #"""
-  SilNoChildren == [held |-> <<>>, loose |-> <<>>]
+  SilNoChildren == [held |-> <<>>, loose |-> <<>>, groups |-> <<>>]
   SilActive(silKids, silMe, silNow, silOn, silAvoid) ==
-    [held |-> silKids.held, loose |-> silKids.loose, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
-  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose]
-  SilFreeId(silKids) == CHOOSE silId \in 1..(Cardinality(DOMAIN silKids.held) + 1) :
-    silId \notin DOMAIN silKids.held /\ \A silOther \in 1..(silId - 1) : silOther \in DOMAIN silKids.held
-  SilSpawn(silKids, silFrame, silIsStructured) ==
+    [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups, me |-> silMe, now |-> silNow, on |-> silOn, avoid |-> silAvoid, born |-> {}]
+  SilRest(silKids) == [held |-> silKids.held, loose |-> silKids.loose, groups |-> silKids.groups]
+  SilFirstFree(silUsed) == CHOOSE silId \in 1..(Cardinality(silUsed) + 1) :
+    silId \notin silUsed /\ \A silOther \in 1..(silId - 1) : silOther \in silUsed
+  SilFreeId(silKids) == SilFirstFree(DOMAIN silKids.held)
+  SilSpawn(silKids, silFrame, silIsStructured, silGroup) ==
     LET new == SilFreeId(silKids)
-        cancel == IF ~silIsStructured THEN "no" ELSE IF silKids.now THEN "yes" ELSE IF silKids.avoid # 0 THEN "late" ELSE "no"
+        cancel == IF ~silIsStructured THEN "no" ELSE IF silKids.now \/ (silGroup # 0 /\ silKids.groups[silGroup]) THEN "yes" ELSE IF silKids.avoid # 0 THEN "late" ELSE "no"
     IN
     [silKids EXCEPT !.born = @ \cup {new}, !.held = TLCEval([silId \in DOMAIN silKids.held \cup {new} |->
       IF silId = new
       THEN [stack |-> <<silFrame>>, reply |-> 0, didReturn |-> TRUE, cancel |-> cancel,
             avoid |-> IF cancel = "late" THEN silKids.avoid ELSE 0,
-            parent |-> IF silIsStructured THEN silKids.me ELSE 0]
+            parent |-> IF silIsStructured THEN silKids.me ELSE 0, group |-> silGroup]
       ELSE silKids.held[silId]])]
   SilLoose(silStack, silReply, silIsCancelled) ==
     <<TLCEval([silI \in 1..Len(silStack) |-> silStack[silI].pc]), silStack, silReply, silIsCancelled>>
@@ -492,6 +560,30 @@ let silTaskModule = #"""
       [silKids EXCEPT !.held = SilCancelled(@, ids), !.now = @ \/ silKids.me \in ids]
   SilArrive(silKids, silId) == [silKids EXCEPT !.held = SilCancelled(@, SilFamily(@, {silId}))]
   SilLate(silKids) == {silId \in DOMAIN silKids.held : silKids.held[silId].stack # <<>> /\ silKids.held[silId].cancel = "late"}
+  SilMembers(silKids, silGroup) == {silId \in DOMAIN silKids.held : silKids.held[silId].group = silGroup}
+  SilHasEnded(silKids, silGroup) == \A silId \in SilMembers(silKids, silGroup) : silKids.held[silId].stack = <<>>
+  SilOpenGroup(silKids) == [silKids EXCEPT !.groups = TLCEval(
+    [silId \in DOMAIN @ \cup {SilFirstFree(DOMAIN @)} |-> IF silId \in DOMAIN @ THEN @[silId] ELSE FALSE])]
+  SilDrop(silKids, silIds) == [silKids EXCEPT !.held = TLCEval([silId \in DOMAIN @ \ silIds |-> @[silId]])]
+  SilCloseGroup(silKids, silGroup) ==
+    [SilDrop(silKids, SilMembers(silKids, silGroup)) EXCEPT !.groups = TLCEval([silId \in DOMAIN @ \ {silGroup} |-> @[silId]])]
+  RECURSIVE SilCancelAll(_, _)
+  SilCancelAll(silKids, silIds) ==
+    IF silIds = {} THEN silKids
+    ELSE LET one == CHOOSE silId \in silIds : \A silOther \in silIds : silId <= silOther
+         IN SilCancelAll(SilCancel(silKids, one), silIds \ {one})
+  SilCancelGroup(silKids, silGroup) ==
+    [SilCancelAll(silKids, SilMembers(silKids, silGroup)) EXCEPT !.groups[silGroup] = TRUE]
+  SilGroupFrames(silGroup) == <<[pc |-> "SilGroupEnd", live |-> <<silGroup>>, on |-> -2, err |-> [pc |-> "SilGroupFail", live |-> <<silGroup>>]]>>
+  SilLeaveGroup(silKind, silGroup, silReply, silKids) ==
+    IF SilHasEnded(silKids, silGroup) THEN [k |-> silKind, r |-> silReply, kids |-> SilCloseGroup(silKids, silGroup)]
+    ELSE [k |-> "await", kids |-> silKids,
+          r |-> <<[pc |-> "SilGroupEnded", live |-> <<silKind, silGroup, silReply>>, on |-> -2, all |-> silGroup]>>]
+  SilResumeGroup(silFrame, silReply, silKids) ==
+    IF silFrame.pc = "SilGroupEnd" THEN SilLeaveGroup("ret", silFrame.live[1], silReply, silKids)
+    ELSE IF silFrame.pc = "SilGroupFail"
+    THEN SilLeaveGroup("throw", silFrame.live[1], silReply, SilCancelGroup(silKids, silFrame.live[1]))
+    ELSE [k |-> silFrame.live[1], r |-> silFrame.live[3], kids |-> SilCloseGroup(silKids, silFrame.live[2])]
   SilCancellationError == [t |-> "CancellationError", v |-> 0]
   """#
 
@@ -501,6 +593,7 @@ struct SilAsync {
   var childResults: [String: String] = [:]
   /// Whether some function starts, awaits or cancels a task, or asks whether one is cancelled.
   var hasChildren = false
+  var hasGroups = false
   var hasSuspensions: Bool { !continuations.isEmpty }
 
   mutating func recordCall(from caller: String, to target: String) throws {
@@ -553,12 +646,16 @@ struct SilAsync {
 
 
       """ : ""
+    let groups =
+      hasGroups
+      ? "IF silFrame.pc \\in {\"SilGroupEnd\", \"SilGroupFail\", \"SilGroupEnded\"} THEN SilResumeGroup(silFrame, silReply, silKids) ELSE\n  "
+      : ""
     let here = hasChildren ? "[silKids EXCEPT !.on = silOn]" : "silKids"
     // Code can't enter the actor on which the code that cancels it still runs.
     let isAvoided = hasChildren ? "~(on = kids.avoid /\\ on # 0) /\\ " : ""
     return asleep + """
       SilResume(silFrame, silReply, silKids, silG, silH) ==
-        \(dispatch)
+        \(groups)\(dispatch)
         Assert(FALSE, "tla-swift can't model an unknown suspension point")
 
       SilIdle == [stack |-> <<>>, reply |-> 0]
@@ -602,13 +699,30 @@ struct SilAsync {
           IF silAvoid # 0 /\\ first.on = silAvoid THEN {}
           ELSE IF "wait" \\in DOMAIN first THEN IF silKids.held[first.wait].stack = <<>> THEN {0} ELSE {}
           ELSE IF "sleep" \\in DOMAIN first
-          THEN IF first.sleep = "cancelled" THEN {1} ELSE IF silIsCancelled THEN {0, 1} ELSE {0}
-          ELSE {0}
+            THEN IF first.sleep = "cancelled" THEN {1} ELSE IF silIsCancelled THEN {0, 1} ELSE {0}
+            ELSE IF "group" \\in DOMAIN first
+            THEN {silId \\in SilMembers(silKids, first.group) : silKids.held[silId].stack = <<>>}
+            ELSE IF "all" \\in DOMAIN first
+            THEN IF ~SilHasEnded(silKids, first.all) THEN {}
+                 ELSE LET failed == {silId \\in SilMembers(silKids, first.all) : ~silKids.held[silId].didReturn}
+                      IN IF "err" \\notin DOMAIN first \\/ failed = {} THEN {0} ELSE failed
+            ELSE {0}
 
         SilGoOn(silWay, silStack, silReply, silKids, silG, silH) ==
-          LET first == Head(silStack) IN
-          IF silWay = 0 THEN SilRun(silStack, silReply, first.on, silKids, silG, silH)
-          ELSE SilRun(<<[pc |-> first.err.pc, live |-> first.err.live, on |-> first.on]>> \\o Tail(silStack), SilCancellationError, first.on, silKids, silG, silH)
+            LET first == Head(silStack)
+                failed == <<[pc |-> first.err.pc, live |-> first.err.live, on |-> first.on]>> \\o Tail(silStack)
+                child == silKids.held[silWay]
+            IN
+            IF "group" \\in DOMAIN first
+            THEN IF child.didReturn
+                 THEN SilRun(silStack, [t |-> "some", v |-> child.reply], first.on, SilDrop(silKids, {silWay}), silG, silH)
+                 ELSE SilRun(failed, child.reply, first.on, SilDrop(silKids, {silWay}), silG, silH)
+            ELSE IF "all" \\in DOMAIN first /\\ first.pc # "SilGroupEnded"
+            THEN LET kids == SilDrop(silKids, SilMembers(silKids, first.all)) IN
+                 IF silWay = 0 THEN SilRun(silStack, 0, first.on, kids, silG, silH)
+                 ELSE SilRun(failed, child.reply, first.on, kids, silG, silH)
+            ELSE IF silWay = 0 THEN SilRun(silStack, silReply, first.on, silKids, silG, silH)
+            ELSE SilRun(failed, SilCancellationError, first.on, silKids, silG, silH)
 
         SilRunHeld(silWay, silId, silKids, silG, silH) ==
           LET task == silKids.held[silId]
@@ -616,7 +730,7 @@ struct SilAsync {
           IN [next EXCEPT !.kids = SilRest([@ EXCEPT !.held[silId] =
                [stack |-> next.stack, reply |-> next.reply, didReturn |-> next.k # "throw",
                 cancel |-> IF next.stack = <<>> THEN "no" ELSE @.cancel,
-                avoid |-> IF next.stack = <<>> THEN 0 ELSE @.avoid, parent |-> IF next.stack = <<>> THEN 0 ELSE @.parent]])]
+                avoid |-> IF next.stack = <<>> THEN 0 ELSE @.avoid, parent |-> IF next.stack = <<>> THEN 0 ELSE @.parent, group |-> @.group]])]
 
         SilRunLoose(silWay, silTask, silKids, silG, silH) ==
           LET others == SilActive([silKids EXCEPT !.loose = SilLooseTake(@, silTask)], 0, silTask[4], 0, 0)
