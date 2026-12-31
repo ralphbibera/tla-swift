@@ -99,8 +99,12 @@ func validateTrace(_ options: CheckOptions, _ trace: [ObservedState]) throws -> 
       return try getActionSignature(action) == name
     }
     if !known && !environment.definitions.has(getRootKey(name, environment)) {
+      let names = actions.compactMap(getStepName)
+      let distinct = names.indices.filter { names.firstIndex(of: names[$0]) == $0 }.map {
+        names[$0]
+      }
       throw TlaTraceError(
-        "Step \(index) of the trace names the action \(toJsonText(name)), which the spec doesn't have. Its actions are \(actions.compactMap(getStepName).joined(separator:", "))."
+        "Step \(index) of the trace names the action \(toJsonText(name)), which the spec doesn't have. Its actions are \(distinct.joined(separator: ", "))."
       )
     }
   }

@@ -15,13 +15,16 @@ final class TraceValidationTests: XCTestCase {
     ====
     """#
 
-  private func follow(_ text: String, invariant: Bool = false) throws -> TraceValidation {
+  private func follow(
+    _ text: String, invariant: Bool = false, in source: String? = nil
+  ) throws -> TraceValidation {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try text.write(to: file, atomically: true, encoding: .utf8)
     defer { try? FileManager.default.removeItem(at: file) }
     let config = "INIT Init\nNEXT Next" + (invariant ? "\nINVARIANT Safe" : "")
     return try validateTrace(
-      CheckOptions(source: .text(source), config: .text(config)), readTraceFile(file.path))
+      CheckOptions(source: .text(source ?? self.source), config: .text(config)),
+      readTraceFile(file.path))
   }
 
   func testKeepsAllMatchingInitialStates() throws {
@@ -49,6 +52,16 @@ final class TraceValidationTests: XCTestCase {
     }
     guard case .mismatch(_, 1, _, _) = try follow(#"[{},{"action":"Go","state":{"x":0}}]"#).verdict
     else { return XCTFail("Expected mismatch") }
+  }
+
+  func testNamesEachActionOnce() throws {
+    let twice = source.replacingOccurrences(of: "Next == Go", with: #"Next == Go \/ Go"#)
+    XCTAssertThrowsError(try follow(#"[{},{"action":"Bogus"}]"#, in: twice)) { error in
+      XCTAssertEqual(
+        (error as? TlaTraceError)?.message,
+        "Step 1 of the trace names the action \"Bogus\", which the spec doesn't have. Its actions are Go."
+      )
+    }
   }
 
   func testRejectsIncompleteInput() {
