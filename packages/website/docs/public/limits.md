@@ -89,6 +89,36 @@ This command exits with status 14.
 
 A closure that sorts, compares, merges or groups elements, or that runs over a set or dictionary, can't throw or change anything outside it. The check stops if it does. `sort(by:)` also stops when the closure is not a strict order, such as `$0 >= $1` with equal elements.
 
+Swift also stops when a closure uses a variable that its caller has passed on as `inout`. The checker refuses such a function by name, and stops with `overlapping accesses` when two `inout` arguments are one property of the same object.
+
+## Arguments
+
+A caller can pass more than the checker tries. It makes closures, objects and types that conform to a protocol, as [Types and bounds](/types-and-bounds) describes, and leaves out a function when it can't make one of its arguments.
+
+Save this as `Refused.swift`.
+
+```swift
+var total = 0
+func add(_ x: Int) { if x > 0, total < 9 { total += x } }
+func order(_ isBefore: (Int, Int) -> Bool) { total = [2, 1].sorted(by: isBefore)[0] }
+func run(_ steps: [() -> Int]) { total = steps.count }
+/// @always
+func fits() -> Bool { total < 12 }
+```
+
+```shell
+tla Refused.swift
+```
+
+```text
+actions: add(_:)
+NOT COVERED by this result: order(_:): an order that code outside passes in is not translated yet
+NOT COVERED by this result: run(_:) takes a Array<() -> Int>, and tla-swift doesn't know which values to try: a closure inside Array is not translated yet
+tla-swift calls 1 of the 3 functions that can change the state: the lines above say why it calls none of the others
+```
+
+The run passes, but it says nothing about `order` and `run`. To check one, call it from a function that takes values the checker can make.
+
 ## Types and system versions
 
 - `type(of:)`, `T.self == U.self`, `ObjectIdentifier` and `String(describing: T.self)` compare and name types. The type of an `AnyObject` and of an object of a generic class are refused, and so is the name of a generic type.

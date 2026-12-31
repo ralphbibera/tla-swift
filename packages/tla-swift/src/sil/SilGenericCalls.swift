@@ -61,7 +61,8 @@ struct SilGenericCalls {
         let call = "tlaSwiftCall\(calls.count + 1)"
         let head = parts.isMutating ? "mutating func" : "func"
         let (async, wait) = parts.isAsync ? (" async", "await ") : ("", "")
-        let body = "\(parts.attempt)\(wait)\(isMethod ? "self." : "")\(parts.name)(\(parts.arguments))"
+        let body =
+          "\(parts.attempt)\(wait)\(isMethod ? "self." : "")\(parts.name)(\(parts.arguments))"
         let text =
           "@discardableResult \(head) \(call)\(parts.parameters)\(async)\(parts.effects)\(parts.result) { \(body) }"
         let shown = types.joined(separator: ", ")

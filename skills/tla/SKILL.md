@@ -76,7 +76,16 @@ Read every line above `Starting...` before you trust a pass:
 - `search:` gives the bound. A type is checked for every order of up to 6 calls. Change it with `-calls 8`. With async calls, `-calls 3` runs 3 calls of each async function at once and up to 9 in all.
 - `code between awaits is treated as one step` names async functions outside an actor. Two threads can run them at once, and the check doesn't find such races.
 
-Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` as `""`, `"a"` and the literals of the code, a floating-point number as -1, 0, 0.5 and 1, and an array with up to 3 elements. Structs take every combination of their fields. When that is too many, a `NOT COVERED` line says what was tried.
+Without a tag, an `Int` is tried from -3 to 3, a `UInt` from 0 to 3, a `String` as `""`, `"a"` and the literals of the code, a floating-point number as -1, 0, 0.5 and 1, and an array with up to 3 elements. `Int8`, `Int16`, `UInt8` and `UInt16` also take their limits. Structs take every combination of their fields, from each init. When that is too many, a `NOT COVERED` line says what was tried.
+
+Other arguments are made for the call:
+
+- A closure is a table of its first argument that changes nothing, and it also throws if it can. A trace shows it as `[constant |-> 3]` or `[callback |-> ...]`. The check doesn't try a closure that calls back into the code.
+- A final class is a new object from one of its inits, `[made |-> "Account.init()", of |-> <<>>]`, an object of an earlier call, `[known |-> 1]`, or the same object as another argument, `[argument |-> 1]`.
+- `any P`, `some P` and `T: P` take each conforming type of the program. The action is then named after the type, such as `add(_:) with Square`.
+- Setters with code of their own and subscript setters are called too.
+
+A function whose argument can't be made is named in a `NOT COVERED` line, such as one that takes an array of closures, an `async` closure or an actor.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -103,7 +112,7 @@ A check tries a few values. `tla tlapm Account.swift AccountRules.swift` proves 
 
 ## Limits
 
-- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, arguments of type `any P`, streams that drop values, and locks other than `NSLock` in a program with async calls.
+- These are refused or left out with a reason: loops over a `Set` or `Dictionary` that isn't sorted first, arguments of type `any P` when no type of the program conforms, streams that drop values, and locks other than `NSLock` in a program with async calls.
 - A `weak` reference never becomes `nil`, because objects aren't freed.
 - `deinit` doesn't run, and a `NOT COVERED` line names each one with code in it.
 - The state of an async check must be a class, an actor or global variables.

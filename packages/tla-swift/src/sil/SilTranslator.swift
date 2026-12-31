@@ -2444,8 +2444,9 @@ final class SilTranslator {
           let (name, object) = checkedStorage(place),
           let (otherName, otherObject) = checkedStorage(other.place), name == otherName
         else { continue }
-        guard object == otherObject || openedHere.contains(other.id)
-          || namesOutside.contains(otherObject)
+        guard
+          object == otherObject || openedHere.contains(other.id)
+            || namesOutside.contains(otherObject)
         else { throw fail("overlapping accesses to \(name) are not translated yet") }
         let isSame = object == otherObject ? "TRUE" : "\(object) = \(otherObject)"
         output += "IF \(isSame) THEN SilTrap(\"overlapping accesses to \(name)\") ELSE\n  "
