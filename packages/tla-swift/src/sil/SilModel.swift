@@ -1545,19 +1545,23 @@ func makeSilModel(
 
   try translator.translateReachable()
   let strings = translator.literals.union(["\"\"", "\"a\""]).filter { $0.count <= 40 }.sorted()
-  let text =
+  let constants =
+    abstractConstants.isEmpty
+    ? "" : "CONSTANTS \(abstractConstants.joined(separator: ", "))\n"
+  let trap =
+    areCrashesSkipped
+    ? "[k |-> \"skip\"]" : "Assert(FALSE, \"Swift traps: \" \\o message)"
+  var text =
     "---- MODULE Program ----\nEXTENDS \(silLibraryModuleName)\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
-    + symmetry
-    + (abstractConstants.isEmpty
-      ? "" : "CONSTANTS " + abstractConstants.joined(separator: ", ") + "\n")
-    + "SilTrap(message) == "
-    + (areCrashesSkipped
-      ? "[k |-> \"skip\"]\n" : "Assert(FALSE, \"Swift traps: \" \\o message)\n")
-    + "SilStrings == {\(strings.joined(separator: ", "))}\n\n"
-    + translator.declarations.joined(separator: "\n") + "\n\n"
-    + translator.definitions.joined(separator: "\n\n") + "\n\n"
-    + first + values.definitions.joined(separator: "\n\n") + "\n\n" + body.joined(separator: "\n\n")
-    + "\n\n====\n"
+  text += symmetry
+  text += constants
+  text += "SilTrap(message) == \(trap)\n"
+  text += "SilStrings == {\(strings.joined(separator: ", "))}\n\n"
+  text += translator.declarations.joined(separator: "\n") + "\n\n"
+  text += translator.definitions.joined(separator: "\n\n") + "\n\n"
+  text += first
+  text += values.definitions.joined(separator: "\n\n") + "\n\n"
+  text += body.joined(separator: "\n\n") + "\n\n====\n"
   let fields = module.globals.map { translator.globalField($0.symbol) }
     .filter { field in globals.contains { $0.field == field } }
   var notes = ["state: \(stateType ?? fields.joined(separator: ", "))"]
