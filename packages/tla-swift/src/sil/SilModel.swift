@@ -39,6 +39,8 @@ private struct SilDomain {
   var needs: Set<String> = []
   /// Collections and values made of parts. They shrink before numbers do.
   var isBuilt = true
+  /// Whether `all` has every value that a call can pass, or every value that a tag allows.
+  var isComplete = false
 }
 
 private let silValueModule = #"""
@@ -355,8 +357,10 @@ private final class SilValues {
     return SilDomain(all: kind.1, few: kind.1, size: 1)
   }
 
-  private func basic(_ all: String, few: String, size: Int) -> SilDomain {
-    SilDomain(all: all, few: few, size: size, isBuilt: false)
+  private func basic(
+    _ all: String, few: String, size: Int, isComplete: Bool = false
+  ) -> SilDomain {
+    SilDomain(all: all, few: few, size: size, isBuilt: false, isComplete: isComplete)
   }
 
   func bounded(_ type: String, _ bounds: [SilBound]) throws -> SilDomain {
@@ -364,11 +368,14 @@ private final class SilValues {
     let bound = bounds.first { $0.matches(type) }
     guard let bound else {
       if type.hasPrefix("Array<") || type.hasPrefix("Set<") || type.hasPrefix("Dictionary<") {
-        return try bounded(type, bounds + [.length(2)])
+        var made = try bounded(type, bounds + [.length(2)])
+        made.isComplete = false
+        return made
       }
       return try domain(type, isBeforeCalls: true)
     }
     let set: String
+    var isComplete = true
     switch bound {
     case .numbers(let numbers, let lower, let upper):
       guard let width = integerBitWidth(type),
@@ -386,7 +393,9 @@ private final class SilValues {
       set = strings
     case .length(let length):
       let elements = bounds.filter { $0.kind != .collection }
-      let arguments = try arguments.map { try bounded($0, elements).all }
+      let parts = try arguments.map { try bounded($0, elements) }
+      isComplete = parts.allSatisfy(\.isComplete)
+      let arguments = parts.map(\.all)
       if type.hasPrefix("Array<"), let element = arguments.first {
         set = "(UNION {[1..silN -> \(element)] : silN \\in 0..\(length)})"
       } else if type.hasPrefix("Set<"), let element = arguments.first {
@@ -398,7 +407,7 @@ private final class SilValues {
         throw SilError(description: "@maxLength requires a collection, got \(type)")
       }
     }
-    return basic(set, few: set, size: 1)
+    return basic(set, few: set, size: 1, isComplete: isComplete)
   }
 
   /// Before the first call there are no values from earlier calls.
@@ -446,7 +455,7 @@ private final class SilValues {
       let strings = #"{[t |-> "String", v |-> s] : s \in SilFew(SilStrings)}"#
       let set = "(\(numbers) \\cup \(strings))"
       return basic(set, few: "SilFew(\(set))", size: 4)
-    case "Bool": return basic("BOOLEAN", few: "BOOLEAN", size: 2)
+    case "Bool": return basic("BOOLEAN", few: "BOOLEAN", size: 2, isComplete: true)
     case "String": return basic("SilStrings", few: "SilFew(SilStrings)", size: 5)
     case "UUID": return basic("{\"uuid 1\", \"uuid 2\"}", few: "{\"uuid 1\", \"uuid 2\"}", size: 2)
     case _ where wholeNumberTypes.contains(type):
@@ -485,11 +494,13 @@ private final class SilValues {
       case "Optional 1":
         return SilDomain(
           all: "SilOptionals(\(parts[0].all))", few: "SilOptionals(SilPick(\(few), 2))",
-          size: parts[0].size + 1, isBuilt: parts[0].isBuilt)
+          size: parts[0].size + 1, isBuilt: parts[0].isBuilt, isComplete: parts[0].isComplete)
       case "Array 1", "ContiguousArray 1":
         return SilDomain(all: "SilArrays(\(few))", few: "SilFewArrays(\(few))", size: 7)
       case "Set 1" where module.nominals[arguments[0]]?.kind == .enumeration && parts[0].size <= 12:
-        return basic("(SUBSET \(parts[0].all))", few: "(SUBSET \(few))", size: 1 << parts[0].size)
+        return basic(
+          "(SUBSET \(parts[0].all))", few: "(SUBSET \(few))", size: 1 << parts[0].size,
+          isComplete: parts[0].isComplete)
       case "Set 1": return SilDomain(all: "(SUBSET \(few))", few: "{{}, \(few)}", size: 4)
       default:
         return SilDomain(
@@ -547,7 +558,7 @@ private final class SilValues {
     if made.size > 2 { definitions.append("\(name)Few == \(made.few)") }
     let sample = SilDomain(
       all: name, few: made.size > 2 ? "\(name)Few" : name, size: made.size, needs: made.needs,
-      isBuilt: made.isBuilt)
+      isBuilt: made.isBuilt, isComplete: made.isComplete)
     samples[key] = sample
     return sample
   }
@@ -558,7 +569,9 @@ private final class SilValues {
       return "[t |-> \(tag)]"
     }
     let plain = "{\(names.joined(separator: ", "))}"
-    var made = names.isEmpty ? [] : [basic(plain, few: "SilFew(\(plain))", size: names.count)]
+    var made =
+      names.isEmpty
+      ? [] : [basic(plain, few: "SilFew(\(plain))", size: names.count, isComplete: true)]
     for (name, payload) in nominal.cases {
       guard let payload else { continue }
       guard payload.filter({ $0 == "(" }).count == payload.filter({ $0 == ")" }).count else {
@@ -718,9 +731,15 @@ private func resultAddresses(_ function: SilFunction, _ translator: SilTranslato
 }
 
 /// `\E` for the parameters. Sets shrink to two values, largest first, until the number of
-/// combinations is small enough to try.
-private func quantify(_ names: [String], _ domains: [SilDomain]) -> String {
+/// combinations is small enough to try, unless every value has to be tried.
+private func quantify(
+  _ names: [String], _ domains: [SilDomain], isComplete: Bool = false
+) -> String {
   guard !names.isEmpty else { return "" }
+  if isComplete {
+    let choices = zip(names, domains).map { "\($0) \\in \($1.all)" }
+    return "\\E \(choices.joined(separator: ", ")) : "
+  }
   var sizes = domains.map(\.size)
   var sets = domains.map(\.all)
   func shrink(_ indices: [Int], to limit: Int) -> Bool {
@@ -741,6 +760,8 @@ private func quantify(_ names: [String], _ domains: [SilDomain]) -> String {
     + zip(names, domains).map { "\($0) \\in SilPick(\($1.few), silAt)" }.joined(separator: ", ")
     + " : "
 }
+
+private let silMemberwiseNote = "code in the module that calls "
 
 struct SilStart {
   let field: String
@@ -810,9 +831,76 @@ func stateType(_ module: SilModule, rules: [String]) -> String? {
   }.flatMap { SilTranslator.parameterTypes($0.type).first }.map { removeAttributes($0).type }
 }
 
+func abstractStates(_ module: SilModule, tags: SilTags) -> [String] {
+  var types: [String] = []
+  for name in tags.rules {
+    guard case .refines(let path)? = tags.properties[name], path.hasSuffix(".swift"),
+      let mapping = callableFunctions(module).first(where: {
+        !$0.name.contains(".") && SilTranslator.identifier($0.name) == name
+      })
+    else { continue }
+    let type = returnedType(mapping)
+    if module.nominals[type] != nil, !type.contains("<"), !types.contains(type) {
+      types.append(type)
+    }
+  }
+  return types
+}
+
+/// Translates `state` in the program that a rule refines. Its steps say what is allowed, so every
+/// value that is left out would report a correct program as wrong, and is refused.
+private func makeAbstractModel(
+  _ module: SilModule, _ program: SilAbstractProgram, state: String, name: String
+) throws -> SilModel {
+  func fail(_ reason: String) -> SilError {
+    SilError(description: "@refines \(program.file): \(reason)")
+  }
+  guard program.declares(state), let nominal = module.nominals[state], !nominal.isForeign else {
+    throw fail("the mapping returns \(state), which this file doesn't declare")
+  }
+  guard nominal.kind != .object, !state.contains("<") else {
+    throw fail("the abstract state \(state) must be a struct or an enum that isn't generic")
+  }
+  var tags = program.tags
+  tags.rules = []
+  tags.properties = [:]
+  do {
+    return try makeSilModel(module, tags: tags, calls: 0, abstract: (name, state))
+  } catch let error as SilError {
+    throw fail(error.description)
+  } catch is SilMissingInit {
+    throw fail("\(state) needs an init that sets its first value")
+  }
+}
+
+private func checkAbstract(
+  _ state: String, calls: [(SilFunction, [String], [SilDomain])], leftOut: [String]
+) throws {
+  if let reason = leftOut.first {
+    throw SilError(description: "every action and init of \(state) must be translated: \(reason)")
+  }
+  for (function, types, domains) in calls {
+    if function.isAsync {
+      throw SilError(description: "\(function.name) is async, which is not translated yet")
+    }
+    for (type, domain) in zip(types, domains) where !domain.isComplete {
+      let advice =
+        initializedType(function.name) == nil
+        ? "Bound it with @range, @values or @maxLength, or make the function private"
+        : "Give the first value in an init without this argument, and make this init private"
+      throw SilError(
+        description:
+          "\(function.name) takes a \(type), and trying only some values would report correct steps as wrong. \(advice)"
+      )
+    }
+  }
+}
+
 func makeSilModel(
   _ parsed: SilModule, tags: SilTags, driver: SilDriver? = nil, calls: Int,
-  isDeadlockChecked: Bool = false
+  isDeadlockChecked: Bool = false,
+  abstractPrograms: [String: SilAbstractProgram] = [:],
+  abstract: (module: String, state: String)? = nil
 ) throws -> SilModel {
   let ruleNames = tags.rules
   let isPublicOnly = tags.isPublicOnly
@@ -847,7 +935,7 @@ func makeSilModel(
     return rule
   }
   let checks = ruleNames.filter { tags.properties[$0] != .view }
-  guard !checks.isEmpty || !tags.initial.isEmpty else {
+  guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil else {
     throw SilError(
       description: "no rule to check: put /// @always above a function that returns Bool")
   }
@@ -891,7 +979,7 @@ func makeSilModel(
   }
   let stateType =
     tags.initial.isEmpty && !rules.contains(where: { parameters($0).isEmpty })
-    ? rules.first.flatMap { parameters($0).first?.type } : nil
+    ? abstract?.state ?? rules.first.flatMap { parameters($0).first?.type } : nil
   for rule in rules where stateType != nil && parameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
   }
@@ -1013,6 +1101,9 @@ func makeSilModel(
     }
   }
   if candidateActions.isEmpty, leftOut.isEmpty {
+    if let abstract {
+      throw SilError(description: "\(abstract.state) has no function that changes it")
+    }
     if stateType == nil { throw SilError(description: "found no function that changes the state") }
     if !settable.isEmpty {
       throw SilError(
@@ -1036,9 +1127,10 @@ func makeSilModel(
       throw SilMissingInit(type: stateType)
     }
     let written = starts.filter { !isMemberwise($0) }
+    guard abstract == nil || !written.isEmpty else { throw SilMissingInit(type: stateType) }
     if !written.isEmpty {
       uncoveredStarts = starts.filter(isMemberwise).map {
-        "code in the module that calls \($0.name)"
+        "\(silMemberwiseNote)\($0.name)"
       }
       starts = written
     }
@@ -1093,7 +1185,9 @@ func makeSilModel(
   while true {
     translator = SilTranslator(module)
     translator.symmetricCases = symmetricCases
-    let returned = Set(actions.map { returnedType($0.function) }).subtracting(unmade)
+    let returned =
+      abstract == nil
+      ? Set(actions.map { returnedType($0.function) }).subtracting(unmade) : []
     values = SilValues(
       module, translator, returned: returned, opened: opened, imported: imported)
     domains = []
@@ -1204,6 +1298,18 @@ func makeSilModel(
       description: "no init of the state can be called: \(uncoveredStarts.joined(separator: "; "))")
   }
 
+  if let abstract {
+    var calls: [(SilFunction, [String], [SilDomain])] = []
+    for (action, sets) in zip(actions, domains) {
+      calls.append((action.function, action.parameters, sets))
+    }
+    for (start, sets) in zip(usedStarts, startDomains) {
+      calls.append((start, parameters(start).dropLast().map(\.type), sets))
+    }
+    let missing = leftOut + uncoveredStarts.filter { !$0.hasPrefix(silMemberwiseNote) }
+    try checkAbstract(abstract.state, calls: calls, leftOut: missing)
+  }
+
   let called = actions.map(\.function) + predicates + usedStarts
   let globals = try findGlobalStarts(
     stateType == nil
@@ -1230,6 +1336,15 @@ func makeSilModel(
   if isScheduled, stateType != nil, !isObject {
     throw SilError(description: "await with a value type as state is not translated yet")
   }
+  if let abstract {
+    guard !isScheduled, !hasHeap else {
+      throw SilError(
+        description: "\(abstract.state) uses classes or async calls, which are not translated yet")
+    }
+    if usesVariables(findReachable(called.map(\.symbol), in: module)) {
+      throw SilError(description: "\(abstract.state) uses a global variable besides its own state")
+    }
+  }
   let pools = values.pools.sorted { $0.value < $1.value }
   let variables =
     (stateType == nil ? [] : ["state"]) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
@@ -1248,6 +1363,7 @@ func makeSilModel(
   var body: [String] = []
   var modules = [silLibraryModuleName: silLibraryModule]
   var abstractConstants: [String] = []
+  var refinementNotes: [String] = []
   var firstGlobals =
     globals.isEmpty
     ? "<<>>" : "[" + globals.map { "\($0.field) |-> 0" }.joined(separator: ", ") + "]"
@@ -1323,8 +1439,9 @@ func makeSilModel(
         "H = \(keepsObjects && translator.usesHeap(start.symbol) ? "made.h" : firstHeap)")
     }
     initial.append(
-      "(\(quantify(names, sets))LET made == \(made) IN \(updates.joined(separator: " /\\ ")))")
-    refused.append("~\(quantify(names, sets))\(made).k = \"ret\"")
+      "(\(quantify(names, sets, isComplete: abstract != nil))LET made == \(made) IN \(updates.joined(separator: " /\\ ")))"
+    )
+    refused.append("~\(quantify(names, sets, isComplete: abstract != nil))\(made).k = \"ret\"")
   }
   let canAllFail =
     translator.skipsMemoryPressure
@@ -1408,13 +1525,14 @@ func makeSilModel(
           description: "sampling results from asynchronous calls is not translated yet")
       }
       schedule.add(
-        name, arguments: arguments, quantify: quantify(names, sets), call: invocation,
+        name, arguments: arguments, quantify: quantify(names, sets, isComplete: abstract != nil),
+        call: invocation,
         calls: calls, updates: updates, canSuspend: function.isAsync)
     } else {
       body.append(
         "\(head) ==\n  LET done == \(invocation) IN\n  /\\ "
           + updates.joined(separator: "\n  /\\ "))
-      let prefix = quantify(names, sets)
+      let prefix = quantify(names, sets, isComplete: abstract != nil)
       steps.append(prefix + head)
       if let kind = tags.fairness[shortName(function)], hasLiveness {
         guard sets.allSatisfy({ $0.needs.isEmpty }), !prefix.contains("silAt") else {
@@ -1492,6 +1610,48 @@ func makeSilModel(
     }
     let names = sets.indices.map { "p\($0 + 1)" }
     let arguments = stateType == nil ? names : ["state"]
+    if case .refines(let path) = property, path.hasSuffix(".swift") {
+      guard let program = abstractPrograms[path] else {
+        throw SilError(description: "@refines can't read \(path)")
+      }
+      let state = returnedType(rule)
+      guard state != stateType else {
+        throw SilError(
+          description: "@refines \(program.file) needs a mapping to another type than \(state)")
+      }
+      guard tags.symmetric.isEmpty else {
+        throw SilError(
+          description: "@refines \(program.file) together with @symmetric is not translated yet")
+      }
+      let moduleName = "SilProgram\(name)"
+      let target = try makeAbstractModel(parsed, program, state: state, name: moduleName)
+      guard stateType != nil, !isScheduled, !hasHeap else {
+        throw SilError(
+          description:
+            "@refines \(program.file) needs a synchronous mapping from a struct or enum without classes or pointers"
+        )
+      }
+      modules[moduleName] = target.module
+      let map = "SilMapped\(name)"
+      let instance = "SilAbstract\(name)"
+      let projection = returnedValue(rule, "projected")
+      body.append(
+        "\(map) == LET projected == \(try call(rule, arguments)) IN IF projected.k = \"ret\" THEN \(projection) ELSE Assert(FALSE, \"@refines did not return a value\")"
+      )
+      body.append("\(instance) == INSTANCE \(moduleName) WITH state <- \(map)")
+      body.append("\(name)_init == TLCGet(\"level\") > 1 \\/ \(instance)!Init")
+      body.append("\(name) == [][\(instance)!Next]_\(map)")
+      config += "INVARIANT \(name)_init\nPROPERTY \(name)\n"
+      refinementNotes.append(
+        "\(name): each step must be a step of \(program.file) or change nothing there")
+      refinementNotes += target.notes
+      if !program.tags.rules.isEmpty {
+        // Deviation from tla-ts: an abstract program isn't searched, so it can have endless states.
+        refinementNotes.append(
+          "NOT COVERED by this result: the rules in \(program.file). Check that file on its own")
+      }
+      continue
+    }
     let predicate = try call(rule, arguments) + ".r"
     let prefix =
       names.isEmpty
@@ -1583,11 +1743,15 @@ func makeSilModel(
   let constants =
     abstractConstants.isEmpty
     ? "" : "CONSTANTS \(abstractConstants.joined(separator: ", "))\n"
+  let trapped = abstract.map { "Swift traps in \($0.state)" } ?? "Swift traps"
   let trap =
     areCrashesSkipped
-    ? "[k |-> \"skip\"]" : "Assert(FALSE, \"Swift traps: \" \\o message)"
-  var text =
-    "---- MODULE Program ----\nEXTENDS \(silLibraryModuleName)\n\nVARIABLES \(variables.joined(separator: ", "))\n\n"
+    ? "[k |-> \"skip\"]"
+    : "Assert(FALSE, \"\(trapped): \" \\o message)"
+  // Constants never change, so the program that refines this one doesn't have to map them.
+  let mapped = abstract == nil ? variables : ["state"]
+  var text = "---- MODULE \(abstract?.module ?? "Program") ----\n"
+  text += "EXTENDS \(silLibraryModuleName)\n\nVARIABLES \(mapped.joined(separator: ", "))\n\n"
   text += symmetry
   text += constants
   text += "SilTrap(message) == \(trap)\n"
@@ -1595,10 +1759,17 @@ func makeSilModel(
   text += translator.declarations.joined(separator: "\n") + "\n\n"
   text += translator.definitions.joined(separator: "\n\n") + "\n\n"
   text += first
+  if abstract != nil, hasGlobals { text += "G == \(firstGlobals)\n\n" }
   text += values.definitions.joined(separator: "\n\n") + "\n\n"
   text += body.joined(separator: "\n\n") + "\n\n====\n"
   let fields = module.globals.map { translator.globalField($0.symbol) }
     .filter { field in globals.contains { $0.field == field } }
+  if let abstract {
+    let names = actions.map(\.function.name).joined(separator: ", ")
+    return SilModel(
+      module: text, config: config, notes: ["actions of \(abstract.state): \(names)"],
+      modules: modules)
+  }
   var notes = ["state: \(stateType ?? fields.joined(separator: ", "))"]
   if actions.isEmpty {
     notes.append("actions: none, because nothing outside changes it after its init")
@@ -1631,6 +1802,7 @@ func makeSilModel(
     notes.append("only public functions are called, as the rule file asks with @public")
   }
   notes.append("rules: \(checks.joined(separator: ", "))")
+  notes += refinementNotes
   for type in tags.symmetric {
     notes.append(
       "@symmetric merges permutations of \(type). A rule or call that singles out a case can hide a violation."

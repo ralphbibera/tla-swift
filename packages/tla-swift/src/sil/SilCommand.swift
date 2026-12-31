@@ -48,11 +48,25 @@ func compileSil(
     (prepared.dependencies, prepared.cache) = (build.dependencies, build.cache)
     build = prepared
   }
+  let checkedFiles = paths.map { path -> String in
+    let url = URL(fileURLWithPath: path)
+    let original = sourceDirectory?.appendingPathComponent(url.lastPathComponent) ?? url
+    return original.standardizedFileURL.path
+  }
+  let abstractPrograms = try tags.readAbstractPrograms(checking: checkedFiles)
+  let abstractFiles = abstractPrograms.keys.filter { !build.sources.contains($0) }.sorted()
+  if !abstractFiles.isEmpty {
+    var extended = SilBuild(
+      module: build.module, sources: build.sources + abstractFiles, flags: build.flags)
+    (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
+    build = extended
+  }
   func makeModel(_ module: SilModule, driver: SilDriver? = nil) throws -> SilModel {
     try makeSilModel(
-      module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked)
+      module, tags: tags, driver: driver, calls: calls, isDeadlockChecked: isDeadlockChecked,
+      abstractPrograms: abstractPrograms)
   }
-  let program: SilModule
+  var program: SilModule
   do { program = try emitSil(build, in: directory) } catch let error as SilCompileError {
     throw error.asSilError
   }
@@ -65,13 +79,24 @@ func compileSil(
     (extended.dependencies, extended.cache) = (build.dependencies, build.cache)
     return try emitSil(extended, in: directory)
   }
+  // Without a call, the compiler can write only the memberwise init of an abstract state, and then
+  // every value would be a first one.
+  var abstractInits = ""
+  for (index, type) in abstractStates(program, tags: tags).enumerated() {
+    let source = abstractInits + "func tlaSwiftAbstractInit\(index)() { _ = \(type)() }\n"
+    do {
+      program = try emit(adding: source, name: "TlaSwiftInit.swift")
+      abstractInits = source
+    } catch is SilCompileError { continue }
+  }
   if tags.initial.isEmpty, let state = stateType(program, rules: tags.rules),
     var driver = SilDriver(state: state, module: program, isPublicOnly: tags.isPublicOnly)
   {
     let file = "TlaSwiftDriver.swift"
     while true {
       do {
-        return try makeModel(try emit(adding: driver.source, name: file), driver: driver)
+        return try makeModel(
+          try emit(adding: driver.source + abstractInits, name: file), driver: driver)
       } catch let error as SilCompileError {
         guard driver.remove(refusedIn: error.errors, file: file) else { throw error.asSilError }
       }
@@ -83,7 +108,8 @@ func compileSil(
     let module: SilModule
     do {
       module = try emit(
-        adding: "func tlaSwiftInit() { _ = \(missing.type)() }\n", name: "TlaSwiftInit.swift")
+        adding: abstractInits + "func tlaSwiftInit() { _ = \(missing.type)() }\n",
+        name: "TlaSwiftInit.swift")
     } catch is SilCompileError {
       throw SilError(description: "\(missing.type) has no init that takes no arguments")
     }
