@@ -6,6 +6,7 @@ Put `/// @always` above a top-level function that returns `Bool`. Write the rule
 - With two parameters of the same state type, compare the state before and after a call.
 - With no parameters, read global state.
 - With one parameter named `before`, compare [global variables before and after a call](#compare-global-variables).
+- Mark a rule `async` to read an actor from outside it: `func onceAtMost(_ shop: Shop) async -> Bool { await shop.sold <= 1 }`. It can await several actors. All reads see the same state, because a rule looks at one moment.
 - With parameters of other types, check [every combination of sample values](#rules-about-plain-values).
 
 To say what one call may change and return, write a [contract](#contracts).

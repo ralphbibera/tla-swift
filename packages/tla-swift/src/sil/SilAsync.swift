@@ -1,6 +1,6 @@
 import Foundation
 
-private func isAsyncType(_ type: String) -> Bool {
+func isAsyncType(_ type: String) -> Bool {
   var text = type[...]
   while text.hasPrefix("@") {
     if text.hasPrefix("@async ") { return true }
@@ -489,7 +489,7 @@ extension SilFunction {
   }
 
   /// Ends a block at each place where the function can stop, and starts another one after it.
-  func splitSuspensions(isRule: Bool) throws -> [SilBlock] {
+  func splitSuspensions() throws -> [SilBlock] {
     guard isAsync else { return blocks }
     let executors = findExecutors()
     let mainRuns = Set(
@@ -576,7 +576,7 @@ extension SilFunction {
               isTupleResult: false))
           continue
         }
-        if callee.map(mainRuns.contains) == true, !isRule {
+        if callee.map(mainRuns.contains) == true {
           let ids = instruction.operands
           // A copy for one type returns the value itself, without taking a place for it.
           guard ids.count == 2 || ids.count == 3, instruction.name == "try_apply",
@@ -620,7 +620,7 @@ extension SilFunction {
           continue
         }
         if instruction.name == "hop_to_executor" {
-          guard !isRule, let id = instruction.operands.first else { continue }
+          guard let id = instruction.operands.first else { continue }
           let next = executors[id] ?? .value(id)
           let isUntouched = !part.instructions.contains {
             ["apply", "try_apply", "begin_apply", "store", "load", "copy_addr", "builtin"]
@@ -633,10 +633,6 @@ extension SilFunction {
         guard isAsyncCall(instruction) else {
           part.instructions.append(instruction)
           continue
-        }
-        if isRule {
-          throw SilError(
-            description: "\(name): awaiting an async function in a rule is not translated yet")
         }
         let out = returnsByAddress(instruction) ? instruction.operands.dropFirst().first : nil
         // What the function returned goes to the place that its caller chose, once it is back.

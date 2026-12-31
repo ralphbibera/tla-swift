@@ -849,6 +849,114 @@ final class SilAsyncTests: XCTestCase {
       """, "@linearizable can't compare a Dictionary<Int, Item>")
   }
 
+  private let awaitedShop = """
+    actor Shop {
+      private(set) var left = 1
+      private(set) var sold = 0
+      func buy() async { if left == 0 { return }; await Task.yield(); left -= 1; sold += 1 }
+      private func half() async -> Int { sold }
+      func total() async -> Int { await half() }
+      func check() async throws -> Int { sold }
+      func same<T>(_ value: T) async -> T { value }
+      func add() -> Int { sold += 1; return sold }
+      func slow() async -> Int { await Task.yield(); return sold }
+      lazy var limit = 1
+    }
+
+    """
+
+  func testRuleAwaitsWhatAnActorAnswers() throws {
+    for answer in [
+      "await shop.sold", "await shop.total()", "(try? await shop.check()) ?? 0",
+      "await shop.same(0) + shop.total()",
+    ] {
+      let shop = awaitedShop.replacingOccurrences(of: "sold += 1; return sold", with: "sold")
+      try assertFixed(
+        shop + """
+          /// @always
+          func once(_ shop: Shop) async -> Bool { \(answer) <= 1 }
+          """, by: "left -= 1; sold += 1", "if left > 0 { left -= 1; sold += 1 }", rule: "once",
+        calls: 2)
+    }
+  }
+
+  func testRuleAwaitsTwoActorsFromTheMainActor() throws {
+    let market = """
+      actor Shop {
+        private var left = 1
+        private var sold = 0
+        func buy() async { if left == 0 { return }; await Task.yield(); left -= 1; sold += 1 }
+        func total() async -> Int { sold }
+      }
+      @MainActor final class Market {
+        private let first = Shop()
+        private let second = Shop()
+        init() {}
+        func buy() async { await first.buy() }
+        func sum() async -> Int { await first.total() + second.total() }
+        METHOD
+      }
+
+      """
+    let method = market.replacingOccurrences(
+      of: "METHOD", with: "/// @always\n  func ok() async -> Bool { await sum() <= 1 }")
+    let free =
+      market.replacingOccurrences(of: "METHOD", with: "")
+      + "/// @always\nfunc ok(_ market: Market) async -> Bool { await market.sum() <= 1 }"
+    for source in [method, free] {
+      try assertFixed(
+        source, by: "left -= 1; sold += 1", "if left > 0 { left -= 1; sold += 1 }", rule: "ok",
+        calls: 2)
+    }
+  }
+
+  func testRulesAboutTheFutureAndPlainValuesAwait() throws {
+    try assertFixed(
+      """
+      actor Shop {
+        private var asked = false
+        private var sold = false
+        func buy() async { asked = true; await Task.yield(); if !asked { sold = true } }
+        func hasAsked() async -> Bool { asked }
+        func hasSold() async -> Bool { sold }
+      }
+      /// @leadsTo isSold
+      func isAsked(_ shop: Shop) async -> Bool { await shop.hasAsked() }
+      func isSold(_ shop: Shop) async -> Bool { await shop.hasSold() }
+      """, by: "if !asked { sold = true }", "sold = true", rule: "isAsked")
+    try assertFixed(
+      """
+      func half(_ n: Int) async -> Int { n / 2 }
+      func cut(_ n: Int) -> Int { n / 1 }
+      /// @contract cut
+      func cuts(_ n: Int, _ result: Int) async -> Bool { await half(n) == result }
+      """, by: "n / 1", "n / 2", rule: "cuts")
+  }
+
+  func testRuleRefusesAnAwaitThatWaitsOrChangesState() {
+    for (body, reason) in [
+      ("await shop.slow() <= 1", "ok(_:) awaits Shop.slow(), which waits at static Task<>.yield()"),
+      ("await Task.yield(); return true", "ok(_:) waits at static Task<>.yield()"),
+      ("await MainActor.run { true }", "ok(_:) waits at static MainActor.run"),
+      ("let task = Task { true }; return await task.value", "ok(_:) starts a task"),
+      ("let f: @Sendable () async -> Bool = { true }; return await f()", "awaits a closure"),
+      ("await shop.add() <= 9", "ok(_:) awaits Shop.add(), which changes state"),
+      ("await shop.limit <= 9", "ok(_:) awaits Shop.limit.getter, which changes state"),
+    ] {
+      assertRefused(
+        awaitedShop + "/// @always\nfunc ok(_ shop: Shop) async -> Bool { \(body) }", reason)
+    }
+    assertRefused(
+      """
+      actor Shop {
+        private(set) var sold = 0
+        func buy() async { if await ok(self) { sold = 1 } }
+      }
+      /// @always
+      func ok(_ shop: Shop) async -> Bool { await shop.sold <= 1 }
+      """, "ok(_:) is an async rule that Shop.buy() calls")
+  }
+
   func testEveryKindOfActionTakesPartInTheSchedule() throws {
     try assertFixed(
       """
