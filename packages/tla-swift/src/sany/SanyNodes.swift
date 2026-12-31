@@ -65,6 +65,7 @@ struct SanyRequiredLeibnizArg {
   var constant: String
 }
 
+// Builtin nodes only read this empty map. Requirements are accumulated separately.
 nonisolated(unsafe) let sanyNoRequiredLeibnizArgs = OrderedMap<String, SanyRequiredLeibnizArg>()
 
 /// The level fields of one node; every node has its own object, which the level checker fills in.

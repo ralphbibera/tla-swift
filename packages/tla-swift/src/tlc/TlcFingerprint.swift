@@ -155,6 +155,7 @@ private let polynomialByte = 0x80
 private let fingerprintLock = NSLock()
 /// How each byte changes a fingerprint, for the byte itself and with one to three bytes after it.
 nonisolated(unsafe) private var slices: [[UInt64]] = createSlices(0)
+// fingerprintLock protects both the index and slices during worker searches.
 nonisolated(unsafe) private var activePolynomialIndex = 0
 
 private func currentFingerprintSlices() -> [[UInt64]] {

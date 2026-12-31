@@ -50,6 +50,7 @@ final class Builtin {
 typealias State = ValueArray
 
 /// The `undefined` in a state. No specification can make this object.
+// State access only compares this sentinel by identity.
 nonisolated(unsafe) private let unassigned = OperatorValue(
   name: "undefined", arity: 0, javaClass: .opLambdaValue
 ) { _ in throw TlaEvaluationError("undefined") }

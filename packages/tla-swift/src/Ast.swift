@@ -991,6 +991,7 @@ func getRecursiveNames(_ module: Module) -> [String] {
   getRecursiveDeclarations(module).map(\.name)
 }
 
+// apiCheckLock serializes checks. WeakMap locks worker access to the construction cache.
 nonisolated(unsafe) private let functionConstructions = WeakMap<Definition, Expression>()
 
 func getFunctionConstruction(_ definition: Definition) -> Expression {

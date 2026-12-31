@@ -35,6 +35,7 @@ private let notSignature = getBitwiseSignature("NotR", 1)
 
 private let shiftSignature = getBitwiseSignature("shiftR", 2)
 
+// All builtin tables below are read-only after initialization. Overrides modify copies.
 nonisolated(unsafe) private let bitwiseOperators: [Builtin] = [
   defineBitwisePair(
     "And",

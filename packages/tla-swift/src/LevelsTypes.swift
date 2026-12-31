@@ -369,9 +369,10 @@ func getNewSymbolLevel(_ level: SymbolLevel) -> Int {
 // CONSTANT_LEVEL and the other three are in sany/Nodes.swift.
 let levelSeparator: Character = "\u{0}"
 
-/// Never changed, as every set here that is shared.
+// Shared empty parameter sets are read-only. Merges allocate their own sets.
 nonisolated(unsafe) let emptyParams = OrderedSet<String>()
 
+// Level analysis allocates a separate map before adding requirements.
 nonisolated(unsafe) let noRequiredLeibnizArgs = OrderedMap<String, RequiredLeibnizArg>()
 
 func createData(_ level: Int = 0) -> LevelData {

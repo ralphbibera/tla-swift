@@ -249,6 +249,7 @@ private func foldFunctionOnSet(_ args: ValueArray, _ context: Context?) throws -
   )
 }
 
+// All builtin tables below are read-only after initialization. Overrides modify copies.
 nonisolated(unsafe) let functionsOperators: [Builtin] = [
   overrideWithJava(
     defineOperator("IsInjective", 1) { args in

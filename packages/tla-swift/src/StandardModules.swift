@@ -119,6 +119,7 @@ private func createDomainOperator() -> Builtin {
   }
 }
 
+// The operator table is fixed after initialization. Mutable set results are isolated for workers.
 nonisolated(unsafe) let coreOperators: [Builtin] =
   [
     defineConstant("TRUE", .boolean(true)),
@@ -256,6 +257,7 @@ private func createArithmeticOperators(_ module: String) -> [Builtin] {
   ]
 }
 
+// All builtin tables below are read-only after initialization. Overrides modify copies.
 nonisolated(unsafe) private let naturalsArithmetic = createArithmeticOperators("Naturals")
 
 nonisolated(unsafe) private let integersArithmetic = createArithmeticOperators("Integers")
@@ -291,6 +293,7 @@ private func createComparisonOperators(_ module: String) -> [Builtin] {
   ]
 }
 
+// Infinite sets carry no mutable enumeration or hash cache.
 nonisolated(unsafe) private let nat = InfiniteSetValue(.nat)
 
 nonisolated(unsafe) private let naturalsOperators: [Builtin] =

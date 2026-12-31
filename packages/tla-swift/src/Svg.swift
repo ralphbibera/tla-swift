@@ -126,6 +126,7 @@ private func pointOnLine(_ args: ValueArray) throws -> Value {
     Double(startY) + Double(endY - startY) / Double(segment))
 }
 
+// Builtin definitions are read-only after initialization. Overrides modify copies.
 nonisolated(unsafe) let svgOperators: [Builtin] = [
   overrideWithJava(
     defineOperator("SVGElemToString", 1) { args in try svgElemToString(args) },

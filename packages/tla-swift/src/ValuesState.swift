@@ -153,7 +153,7 @@ nonisolated(unsafe) let anySet = InfiniteSetValue(.any)
 
 // Synchronized by valuesRegistryLock.
 nonisolated(unsafe) var modelValuesStorage: [String: ModelValue] = [:]
-/// The insertion order of `modelValuesStorage`.
+// valuesRegistryLock guards insertion order together with modelValuesStorage.
 nonisolated(unsafe) var modelValueOrderStorage: [ModelValue] = []
 // Synchronized by valuesRegistryLock when engineMultiThreaded is true.
 nonisolated(unsafe) var isTypedModelValueCreatedStorage = false

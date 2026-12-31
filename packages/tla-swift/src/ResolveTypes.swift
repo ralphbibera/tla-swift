@@ -215,6 +215,7 @@ final class SubexpressionRecords {
   let declaredArities = WeakMap<Definition, Int>()
 }
 
+// The resolver tables below use WeakMap locks for workers and apiCheckLock for serial API checks.
 nonisolated(unsafe) let selections = WeakMap<Expression, Expression>()
 nonisolated(unsafe) let selectionErrors = WeakMap<Expression, SelectionError>()
 nonisolated(unsafe) let operatorSelectionErrors = WeakMap<Expression, SanyError>()
@@ -233,6 +234,7 @@ nonisolated(unsafe) let renamedSymbols = WeakMap<Expression, ModuleSymbol>()
 
 let keySeparator: Character = "@"
 
+// Resolution reads these builtins and adds bindings to module-local maps.
 nonisolated(unsafe) let coreSymbols: any Symbols = {
   let symbols = OrderedMap<String, ModuleSymbol>()
   for name in ["~>", "-+->", "\\cdot", "\\X"] {
@@ -255,6 +257,7 @@ let scopeMessage = "within the scope of a declaration\n from outside that declar
 /// The name that resolveAssumeProve binds inside an ordinary ASSUME.
 let inAssume = "$$InAssume"
 
+// This Point has immutable coordinates and no range referencing mutable token locations.
 nonisolated(unsafe) let moduleStart: SourceLocation = Point(line: 0, column: 0)
 
 /// `UseOrHide | Extract<Proof, { kind: "By" }>`

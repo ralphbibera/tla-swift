@@ -131,6 +131,7 @@ private struct CoverageResolved {
   let scope: Local?
 }
 
+// WeakMap locks worker access to LET bindings. apiCheckLock serializes API checks.
 nonisolated(unsafe) let letDefinitions = WeakMap<Scope, Definition>()
 
 func getLetDefinition(_ name: String?, _ scope: Scope?) -> Definition? {

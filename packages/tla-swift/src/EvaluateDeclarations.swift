@@ -139,6 +139,7 @@ enum SetCostInput {
   case value(Value)
 }
 
+// The caller sentinel supplies a fixed binding. Each evaluation links its own scope nodes.
 nonisolated(unsafe) let callerScope = Scope(
   name: "", binding: .value(ValueBinding(value: .boolean(false), argument: nil, isSelf: false)),
   parent: nil)
@@ -187,6 +188,7 @@ final class TailCallStep {
   }
 }
 
+// Tail-call compilation only reads these empty maps and writes to local maps.
 nonisolated(unsafe) let emptyTailOperators = OrderedMap<String, Definition>()
 nonisolated(unsafe) let emptyTailEntries = OrderedMap<ObjectIdentifier, TailStep?>()
 
@@ -198,6 +200,7 @@ struct ReevaluatedDefinitions {
 
 let noParams: [OperatorParam] = []
 
+// Primed evaluation tests this sentinel by identity and never assigns to it.
 nonisolated(unsafe) let nullState: State = .unassignedState(1)
 
 /// An Environment whose callStack is set.

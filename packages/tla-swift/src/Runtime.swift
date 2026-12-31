@@ -195,6 +195,7 @@ func createRuntime(_ shouldCheckDeadlock: Bool, _ seed: Int = 0) -> CheckerRunti
   CheckerRuntime(shouldCheckDeadlock, seed)
 }
 
+// Evaluation uses these empty states as read-only identity sentinels.
 nonisolated(unsafe) let emptyState = State()
 nonisolated(unsafe) let unrollState = State()
 
@@ -202,6 +203,7 @@ func isBeforeChecker(_ state: State?) -> Bool {
   state === emptyState || state === unrollState
 }
 
+// Periodic checks read this sentinel on the coordinator.
 nonisolated(unsafe) let periodicState = State()
 
 let namedRegisterPrefix = "s:"

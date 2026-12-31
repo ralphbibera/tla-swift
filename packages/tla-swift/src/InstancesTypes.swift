@@ -1,6 +1,7 @@
 /// tla-ts src/instances.ts, lines 39-59, 457-511 and 742: the types and tables
 import Foundation
 
+// These expression tables use WeakMap locks for workers and apiCheckLock for serial API checks.
 nonisolated(unsafe) let contextualApplications = WeakSet<Expression>()
 
 final class TrackedWeakMap<Key: AnyObject, Item> {
@@ -31,6 +32,7 @@ final class TrackedWeakMap<Key: AnyObject, Item> {
   }
 }
 
+// TrackedWeakMap locks the flag and entries for workers. apiCheckLock serializes API checks.
 nonisolated(unsafe) let substitutionFrames = TrackedWeakMap<Expression, [Expression]>()
 
 final class Substitution {
@@ -43,6 +45,7 @@ final class Substitution {
   }
 }
 
+// WeakMap locks worker access to these tables. apiCheckLock serializes API checks.
 nonisolated(unsafe) let frameSubstitutions = WeakMap<Expression, () -> [Substitution]>()
 
 nonisolated(unsafe) let substitutedExpressions = WeakMap<Expression, Substitution>()

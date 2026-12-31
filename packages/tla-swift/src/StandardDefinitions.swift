@@ -37,6 +37,7 @@ private let coreSignatureList: [(String, Int, [Int], [Int])] = [
   ("STRING", 0, [], []),
 ]
 
+// Level analysis reads the shared signatures and accumulates constraints in fresh LevelData.
 nonisolated(unsafe) let coreSignatures: OrderedMap<String, OperatorLevels> = {
   let map = OrderedMap<String, OperatorLevels>()
   for signature in coreSignatureList {
@@ -152,6 +153,7 @@ private let signatures: [Signature] = [
   Signature(name: "_PrintCounts", level: 0, arities: [], maxLevels: [], weights: []),
 ]
 
+// The standard signatures and their nested parameter tables are read-only after construction.
 nonisolated(unsafe) let standardLevels: OrderedMap<String, OperatorLevels> = {
   let map = OrderedMap<String, OperatorLevels>()
   for signature in signatures {
