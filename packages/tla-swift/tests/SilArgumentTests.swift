@@ -73,7 +73,7 @@ final class SilArgumentTests: XCTestCase {
     let result = try check(
       """
       func step() { n = 1 }
-      func wait(_ g: (Int) async -> Int) { n = 2 }
+      func wait(_ g: (inout Int) async -> Void) { n = 2 }
       func both(_ g: (inout Int) -> Bool) { if g(&n) { n = 2 } }
       func all(_ g: [(Int) -> Int]) { n = g.count }
       func sort(_ g: (Int, Int) -> Bool) { n = [2, 1].sorted(by: g)[0] }
@@ -82,9 +82,9 @@ final class SilArgumentTests: XCTestCase {
     XCTAssertEqual(
       result.notes,
       [
+        "wait(_:) takes a closure of type (inout Int) async -> (), and it is async and changes an argument",
         "both(_:) takes a closure of type (inout Int) -> Bool, and it changes an argument and takes or returns something else",
         "sort(_:): an order that code outside passes in is not translated yet",
-        "wait(_:) takes a @async (Int) -> Int, and tla-swift doesn't know which values to try",
         "all(_:) takes a Array<(Int) -> Int>, and tla-swift doesn't know which values to try: a closure inside Array is not translated yet",
       ])
   }
@@ -420,7 +420,7 @@ final class SilArgumentTests: XCTestCase {
         item + "func take(_ i: Item) async { await Task.yield(); n = i.n }",
         "take(_:) can overlap other calls, so it can't be left out, but it takes a Item"
       ),
-      ("func run(_ f: () async -> Void) async { await f() }", "run(_:)"),
+      ("func run(_ f: [() -> Void]) async { await Task.yield(); f[0]() }", "run(_:)"),
     ] {
       XCTAssertThrowsError(try check(body, rule: "true")) { error in
         XCTAssertTrue("\(error)".contains(reason), "\(error)")

@@ -11,9 +11,13 @@ struct SilCallback {
   /// The type as in Swift, such as `(Int, String) throws -> Bool`.
   var name: String {
     let taken = parameters.map { ($0.contains("@inout") ? "inout " : "") + canonicalType($0) }
-    let effect = error.map { $0 == "any Error" ? " throws" : " throws(\($0))" } ?? ""
+    let effect =
+      (isAsync ? " async" : "")
+      + (error.map { $0 == "any Error" ? " throws" : " throws(\($0))" } ?? "")
     return "(\(taken.joined(separator: ", ")))\(effect) -> \(result)"
   }
+  /// Waits once before it returns or throws, so that other calls can run.
+  let isAsync: Bool
   /// The name of the function that reads the table.
   var symbol: String { "callback \(type)" }
   /// Changes its only argument in place and returns nothing.
@@ -24,9 +28,8 @@ struct SilCallback {
   }
 
   init?(_ text: String) {
-    guard !removeAttributes(text).type.hasPrefix("@async "),
-      let signature = concreteFunctionType(text)
-    else { return nil }
+    guard let signature = concreteFunctionType(text) else { return nil }
+    isAsync = removeAttributes(text).type.hasPrefix("@async ")
     let arrow = " -> "
     let parameters = SilTranslator.parameterTypes(signature)
     let head = "(\(parameters.joined(separator: ", ")))\(arrow)"
@@ -34,12 +37,14 @@ struct SilCallback {
     let returned = String(signature.dropFirst(head.count))
     let isList = returned.hasPrefix("(") && !returned.contains(arrow)
     let parts = isList ? silSplit(String(returned.dropFirst().dropLast())) : [returned]
-    type = signature
+    type = (isAsync ? "@async " : "") + signature
     self.parameters = parameters
     results = parts.filter { !$0.hasPrefix("@error") }
     error = parts.first { $0.hasPrefix("@error") }.map { removeAttributes($0).type }
     let isInout = parameters.contains { $0.contains("@inout") }
-    if isInout, parameters.count > 1 || !results.isEmpty {
+    if isAsync, isInout {
+      refusal = "it is async and changes an argument"
+    } else if isInout, parameters.count > 1 || !results.isEmpty {
       refusal = "it changes an argument and takes or returns something else"
     } else if parts.contains(where: { $0.hasPrefix("@error_indirect") })
       || (results.contains { $0.hasPrefix("@out") } && results.count > 1)
@@ -74,10 +79,18 @@ struct SilCallback {
     }
     let function = SilFunction(
       symbol: symbol, name: "callback", isPrivate: true, isLibrary: false, isGlobalAccessor: false,
-      type: "@convention(thin) (\((parameters + ["Callback"]).joined(separator: ", ")))"
-        + type.dropFirst(parameters.joined(separator: ", ").count + 2))
+      type:
+        "@convention(thin) \(isAsync ? "@async " : "")(\((parameters + ["Callback"]).joined(separator: ", ")))"
+        + type.dropFirst((isAsync ? 7 : 0) + parameters.joined(separator: ", ").count + 2))
     var start = SilBlock(label: "bb0", parameters: entry)
-    start.instructions = [make("callback", count > 0 ? "%\(table), %0" : "%\(table)", [answer])]
+    if isAsync {
+      start.instructions = [
+        make("function_ref", silYieldSymbol + " ", [answer + 30]),
+        make(
+          "apply", "%\(answer + 30)() : $@convention(method) @async () -> ()", [answer + 31]),
+      ]
+    }
+    start.instructions += [make("callback", count > 0 ? "%\(table), %0" : "%\(table)", [answer])]
     guard let error else {
       start.instructions += finish(answer)
       function.blocks = [start]
@@ -98,7 +111,8 @@ struct SilCallback {
 
 /// `@substituted <A> (@in_guaranteed A) -> () for <Int>` as `(@in_guaranteed Int) -> ()`.
 private func concreteFunctionType(_ type: String) -> String? {
-  let text = removeAttributes(type).type
+  let plain = removeAttributes(type).type
+  let text = plain.hasPrefix("@async ") ? String(plain.dropFirst(7)) : plain
   guard text.hasPrefix("<") else {
     return text.hasPrefix("(") && text.contains(" -> ") ? text : nil
   }

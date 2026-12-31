@@ -42,8 +42,14 @@ struct SilDispatch {
       let type = String(instruction.text.dropFirst().prefix { $0 != "," })
       return targets.filter { $0.tag == type }
     case "apply", "try_apply", "await", "try_await":
-      guard let start = instruction.text.range(of: ") : $@callee_guaranteed ") else { return [] }
-      let type = silSplit(String(instruction.text[start.upperBound...])).first ?? ""
+      let start = instruction.text.range(of: ") : $@callee_guaranteed ")
+      let asyncStart =
+        start == nil && instruction.name.hasSuffix("await")
+        ? instruction.text.range(of: "@async @callee_guaranteed ") : nil
+      guard let end = (start ?? asyncStart)?.upperBound else { return [] }
+      let type =
+        (asyncStart == nil ? "" : "@async ")
+        + (silSplit(String(instruction.text[end...])).first ?? "")
       if type.hasPrefix("@substituted "), let begin = type.range(of: "> ("),
         let end = type.range(of: " for <", options: .backwards)
       {
@@ -87,7 +93,8 @@ extension SilModule {
           continue
         }
         let remaining = parameters.dropLast(captures).joined(separator: ", ")
-        let key = "(\(remaining)) -> \(target.type[end.upperBound...])"
+        let effect = target.isAsync ? "@async " : ""
+        let key = "\(effect)(\(remaining)) -> \(target.type[end.upperBound...])"
         let closure = SilTarget(tag: name, symbol: name, captures: captures)
         if dispatch.closures[key]?.contains(closure) != true {
           dispatch.closures[key, default: []].append(closure)

@@ -494,7 +494,7 @@ final class SilTranslator {
 
   private var taskUsers: [String: Bool] = [:]
   /// Functions whose callers keep the tasks that they start.
-  private var tasksKept: Set<String> = []
+  fileprivate var tasksKept: Set<String> = []
 
   /// Whether a call reads or changes the child tasks before it returns or first waits.
   func usesTasks(_ root: String) -> Bool {
@@ -1396,19 +1396,30 @@ final class SilTranslator {
       output += jump(normal, passed(normal, buffer == nil ? "\(child).reply" : "0"))
     }
 
-    func makeFrame(_ target: SilFunction, _ values: [String], isNewTask: Bool = false) throws
-      -> String
-    {
+    /// The frame that starts an async function. `returning` says which place its reply comes from.
+    func makeFrame(
+      _ target: SilFunction, _ values: [String], closures: [Int: PassedClosure] = [:],
+      isNewTask: Bool = false, returning place: String? = nil
+    ) throws -> String {
       guard let entry = target.blocks.first, entry.parameters.count == values.count else {
         throw fail("the parameters of \(target.name) are not translated yet")
       }
-      let name = owner.operatorName(target.symbol)
+      var version = Version()
+      for (index, passed) in closures {
+        version.closures[entry.parameters[index].id] = passed.closure
+      }
+      owner.tasksKept.insert(target.symbol)
+      let name = owner.operatorName(target.symbol, version)
+      if let place { owner.scheduler.childResults[name] = place }
       try owner.scheduler.recordCall(from: prefix, to: name)
-      var parameters = entry.parameters.map { "v\($0.id)" }
-      if owner.usesTasks(target.symbol) { parameters.append("kids") }
-      if owner.usesGlobals(target.symbol) { parameters.append("g") }
-      if owner.usesHeap(target.symbol) { parameters.append("h") }
-      let point = owner.scheduler.point(name, live: values, parameters: parameters)
+      // What a closure captured comes after the other arguments.
+      let captured = closures.sorted { $0.key < $1.key }.flatMap(\.value.values)
+      let live = values.indices.filter { closures[$0] == nil }.map { values[$0] } + captured
+      var parameters = live.indices.map { "v\($0)" }
+      if owner.usesTasks(target.symbol, version) { parameters.append("kids") }
+      if owner.usesGlobals(target.symbol, version) { parameters.append("g") }
+      if owner.usesHeap(target.symbol, version) { parameters.append("h") }
+      let point = owner.scheduler.point(name, live: live, parameters: parameters)
       let place = try owner.place(of: target, values, from: isNewTask ? nil : function)
       // The compiler leaves out the hop to an actor whose state isn't used, so such code runs there
       // only when its caller does.
@@ -1419,18 +1430,19 @@ final class SilTranslator {
 
     /// The frame of an async function, if a call can await it. A function that returns by address gets
     /// a place of its own, and its reply is what it leaves there.
-    private func calleeFrame(_ target: SilFunction, _ given: [String]) throws -> String {
+    private func calleeFrame(
+      _ target: SilFunction, _ given: [String], closures: [Int: PassedClosure] = [:]
+    ) throws -> String {
       let entry = target.blocks.first?.parameters ?? []
       let results = entry.count - SilTranslator.parameterTypes(target.type).count
       guard target.isAsync, results == 0 || results == 1, !target.type.contains("@error_indirect"),
         !target.type.contains("@inout ") || target.type.contains("(@inout TaskGroup<")
           || target.type.contains("(@inout ThrowingTaskGroup<")
       else { throw fail("awaiting \(target.name) with these parameters is not translated yet") }
-      guard results == 1 else { return try makeFrame(target, given) }
+      guard results == 1 else { return try makeFrame(target, given, closures: closures) }
       let place = owner.initialValue(String(entry[0].type.dropFirst()))
-      let frame = try makeFrame(target, [place] + given.dropFirst())
-      owner.scheduler.childResults[owner.operatorName(target.symbol)] = "c\(entry[0].id)"
-      return frame
+      return try makeFrame(
+        target, [place] + given.dropFirst(), closures: closures, returning: "c\(entry[0].id)")
     }
 
     private func useGroup(
@@ -1677,7 +1689,13 @@ final class SilTranslator {
         !target.blocks.flatMap(\.instructions).contains(where: { $0.name == "throw_addr" })
       else { throw fail("this task closure is not translated yet") }
       var values = [owner.initialValue(String(buffer.type.dropFirst()))]
+      var closures: [Int: PassedClosure] = [:]
       for (capture, parameter) in zip(captures, entry.parameters.dropFirst()) {
+        if capture.isClosure, let passed = valueClosure(capture) {
+          closures[values.count] = passed
+          values.append("0")
+          continue
+        }
         switch capture {
         case .value(let text), .constant(let text): values.append(text)
         case .nothing: values.append("0")
@@ -1695,8 +1713,8 @@ final class SilTranslator {
         default: throw fail("a task capturing mutable storage is not translated yet")
         }
       }
-      let frame = try makeFrame(target, values, isNewTask: true)
-      owner.scheduler.childResults[owner.operatorName(symbol)] = "c\(buffer.id)"
+      let frame = try makeFrame(
+        target, values, closures: closures, isNewTask: true, returning: "c\(buffer.id)")
       let kids = Place(root: "kids")
       let list = read(kids)
       if group == nil { bind(instruction, "SilFreeId(\(list))") }
@@ -2624,7 +2642,18 @@ final class SilTranslator {
             "awaiting \(name ?? symbol) is not translated yet, because it is library code. Call it through a protocol, and check the program with a fake that conforms to it"
           )
         }
-        let frame = try calleeFrame(target, arguments.map(value))
+        var closures: [Int: PassedClosure] = [:]
+        var values: [String] = []
+        for (index, argument) in arguments.enumerated() {
+          let item = try self.symbol(argument)
+          if item.isClosure, let passed = valueClosure(item) {
+            closures[index] = passed
+            values.append("0")
+          } else {
+            values.append(try value(argument))
+          }
+        }
+        let frame = try calleeFrame(target, values, closures: closures)
         try leave("go", awaiting: instruction, callee: "<<\(frame)>>")
         return
       }
@@ -3467,8 +3496,13 @@ final class SilTranslator {
       }
     }
 
+    struct PassedClosure {
+      let closure: Version.Closure
+      let values: [String]
+    }
+
     /// A closure that captured nothing but values, and the values.
-    private func valueClosure(_ item: Symbol) -> (closure: Version.Closure, values: [String])? {
+    private func valueClosure(_ item: Symbol) -> PassedClosure? {
       guard let (target, captured) = closureParts(item) else { return nil }
       var kinds: [Version.Capture] = []
       var values: [String] = []
@@ -3483,7 +3517,8 @@ final class SilTranslator {
           values += inside.values
         }
       }
-      return (Version.Closure(target: target, captured: kinds), values)
+      return PassedClosure(
+        closure: Version.Closure(target: target, captured: kinds), values: values)
     }
 
     /// A library function that calls a closure for each element becomes a recursive operator.
@@ -3676,9 +3711,9 @@ final class SilTranslator {
           called.keyPaths[parameter.id] = parts
           continue
         }
-        if let (closure, values) = valueClosure(item) {
-          called.closures[parameter.id] = closure
-          inside += values
+        if let passed = valueClosure(item) {
+          called.closures[parameter.id] = passed.closure
+          inside += passed.values
           continue
         }
         let name = "silGiven\(index)"
