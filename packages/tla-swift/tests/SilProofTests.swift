@@ -216,6 +216,58 @@ final class SilProofTests: XCTestCase {
     XCTAssertEqual(try makeTestProof("private(set) var balance = 0" + rule).notes.dropFirst(), [])
   }
 
+  func testRulesForTheCheckerAreLeftOut() async throws {
+    try requireSolver()
+    let source = """
+      private(set) var total = 0
+      private(set) var stage = 0
+      /// @range(0...3)
+      func add(_ n: Int) { if n > 0 { total += n } }
+      /// @fair
+      func advance() { if stage < 3 { stage += 1 } }
+      /// @symmetric
+      enum Seat { case left, right }
+      /// @values(1, 2)
+      func jump(_ n: Int) { if n > 0 { total += n } }
+      /// @constraint
+      func isSmall() -> Bool { total < 5 }
+      /// @view
+      func seen() -> Int { total }
+      /// @eventually
+      func finishes() -> Bool { stage == 3 }
+      /// @leadsTo finishes
+      func begins() -> Bool { stage == 0 }
+      /// @always
+      func positive() -> Bool { total >= 0 }
+      """
+    let left = try makeTestProof(source).notes.filter { $0.hasPrefix("not proved: ") }
+    XCTAssertEqual(
+      left,
+      [
+        "not proved: finishes, a property of behaviors, which tla checks",
+        "not proved: begins, a property of behaviors, which tla checks",
+      ])
+    try await assertProved(source)
+    // This holds only in the states that the constraint keeps.
+    try await assertNotProved(source.replacingOccurrences(of: "total >= 0", with: "total < 9"))
+    // This needs a value outside of the ones that the checker tries.
+    try await assertNotProved(
+      source.replacingOccurrences(of: "if n > 0 { total", with: "if n != 7 { total"))
+  }
+
+  func testRulesForTheCheckerAloneAreRefused() {
+    for tag in ["constraint", "eventually", "view"] {
+      assertRefused(
+        """
+        private(set) var total = 0
+        func add() { total += 1 }
+        /// @\(tag)
+        func isSmall() -> Bool { total < 5 }
+        func looksLikeARule() -> Bool { total >= 0 }
+        """, "needs an @always or @contract rule")
+    }
+  }
+
   func testRefusesOtherState() throws {
     assertRefused(
       "var item: Set<Character> = []\nfunc empty() -> Bool { item.isEmpty }", "Character")

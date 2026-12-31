@@ -180,13 +180,23 @@ func makeSilProof(_ paths: [String], name: String) throws -> SilProof {
           "\(word) does nothing in a release build: use preconditionFailure or fatalError")
     }
   }
-  for rule in tags.rules {
-    switch tags.properties[rule] {
-    case .always, .contract: continue
-    default:
-      throw SilError(
-        description: "only @always and @contract are translated for proofs yet (in \(rule))")
+  // The other rules only limit the search of the checker.
+  let temporal = tags.rules.filter { tags.properties[$0]?.isTemporal == true }
+  var unproved = temporal.map { "not proved: \($0), a property of behaviors, which tla checks" }
+  if let type = tags.linearizable {
+    unproved.append("not proved: @linearizable \(type), a property of behaviors, which tla checks")
+  }
+  let isProvable = tags.rules.contains {
+    switch tags.properties[$0] {
+    case .always, .contract: true
+    default: false
     }
+  }
+  guard isProvable || (tags.rules.isEmpty && unproved.isEmpty) else {
+    throw SilError(
+      description:
+        "a proof needs an @always or @contract rule\(unproved.isEmpty ? "" : ", and tla checks the others")"
+    )
   }
   var module = try readSilProgram(paths, prepare: { tags.prepare($0) })
   if let name = tags.initial.keys.min() {
@@ -194,6 +204,7 @@ func makeSilProof(_ paths: [String], name: String) throws -> SilProof {
   }
   addStaticStarts(to: &module)
   let maker = try SilProofMaker(module, tags)
+  maker.notes += unproved
   do { return try withLargeStack { try maker.makeProof(name) } } catch is EngineStackOverflow {
     throw SilError(description: "the code is nested too deeply for a proof")
   }

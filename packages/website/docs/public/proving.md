@@ -435,10 +435,10 @@ tla tlapm Later.swift
 TlaUnsupportedError: Later.swift: send() is async: other calls can run while it waits, which a proof doesn't cover. Check it with tla instead
 ```
 
-Rules other than `@always` and `@contract` are for the model checker, such as [temporal rules](/temporal-properties). Save this as `Fair.swift`.
+A proof leaves out `@constraint`, `@view`, `@symmetric` and bounds such as `@range`, which only limit the search of the checker. It covers the states past them too. It also leaves out [temporal rules](/temporal-properties) and names each one. Save this as `Fair.swift`.
 
 ```swift
-var stage = 0
+private(set) var stage = 0
 /// @fair
 func advance() { if stage < 3 { stage += 1 } }
 /// @eventually
@@ -452,8 +452,12 @@ tla tlapm Fair.swift
 ```
 
 ```text
-TlaUnsupportedError: Fair.swift: only @always and @contract are translated for proofs yet (in finishes)
+Note: Swift proofs cover completed calls. They do not prove that calls never trap.
+not proved: finishes, a property of behaviors, which tla checks
+[INFO]: All 4 obligations proved.
 ```
+
+A file with no `@always` or `@contract` rule is refused.
 
 ## Prover setup
 
