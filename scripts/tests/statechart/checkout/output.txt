@@ -1,0 +1,142 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 129 and seed 7520485043895064212 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 63296] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: Checkout
+actions: Checkout.pay(), Checkout.finish(), Checkout.fail(_:)
+rules: chargesOnce
+NOT COVERED by this result: code in the module that calls Checkout.init(step:charges:error:)
+search: every order of up to 6 calls
+Starting... (2026-12-31 15:36:13)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:36:13.
+Error: Invariant chargesOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+
+Error: Invariant chargesOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+
+State 6: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 2]
+
+Error: Invariant chargesOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+
+State 6: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 2]
+
+State 7: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 2]
+
+Error: Invariant chargesOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+
+State 6: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 2]
+
+State 7: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 3]
+
+Error: Invariant chargesOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+
+State 6: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 2]
+
+State 7: <fail("a") line 182, col 3 to line 183, col 21 of module Program>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "some", v |-> "a"], charges |-> 2]
+
+Error: Invariant chargesOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "none"], charges |-> 0]
+
+State 2: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 0]
+
+State 3: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 1]
+
+State 4: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 1]
+
+State 5: <finish line 177, col 3 to line 178, col 21 of module Program>
+state = [step |-> [t |-> "paid"], error |-> [t |-> "none"], charges |-> 2]
+
+State 6: <pay line 172, col 3 to line 173, col 21 of module Program>
+state = [step |-> [t |-> "paying"], error |-> [t |-> "none"], charges |-> 2]
+
+State 7: <fail("") line 182, col 3 to line 183, col 21 of module Program>
+state = [step |-> [t |-> "editing"], error |-> [t |-> "some", v |-> ""], charges |-> 2]
+
+41 states generated, 10 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+Finished in 00s at (2026-12-31 15:36:13)

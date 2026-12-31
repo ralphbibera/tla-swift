@@ -1,0 +1,51 @@
+TLC2 Version 0.0.28 (rev: tla-swift)
+Running breadth-first search Model-Checking with fp 78 and seed 1153226544708534392 with 1 worker on 10 cores with 16384MB heap and 64MB offheap memory [pid: 63302] (Darwin 27.0.0 arm64, Swift 64bit, MSBDiskFPSet, DiskStateQueue).
+state: n
+actions: up()
+rules: isSmall
+search: all reachable states, without a call bound
+Starting... (2026-12-31 15:36:10)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:36:10.
+Error: Invariant isSmall is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+G = [n |-> 0]
+
+State 2: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 1]
+
+State 3: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 2]
+
+State 4: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 3]
+
+State 5: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 4]
+
+State 6: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 5]
+
+State 7: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 6]
+
+State 8: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 7]
+
+State 9: <up line 42, col 3 to line 43, col 16 of module Program>
+G = [n |-> 8]
+
+Progress(1798) at 2026-12-31 15:36:13: 1,798 states generated (1,798 s/min), 1,798 distinct states found (1,798 ds/min), 0 states left on queue.
+search: global search exceeded 10000 distinct states, checking up to 6 calls
+Starting... (2026-12-31 15:36:29)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 15:36:29.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.3E-19
+7 states generated, 6 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 19s at (2026-12-31 15:36:29)

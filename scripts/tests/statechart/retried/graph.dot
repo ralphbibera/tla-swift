@@ -1,0 +1,23 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+-1385892655904520661 [label="G = [n |-> 0]",style = filled]
+-1385892655904520661 -> -6667919330303938678 [label="up",color="black",fontcolor="black"];
+-6667919330303938678 [label="G = [n |-> 1]",tooltip="G = [n |-> 1]"];
+-6667919330303938678 -> 8332054507094332777 [label="up",color="black",fontcolor="black"];
+8332054507094332777 [label="G = [n |-> 2]",tooltip="G = [n |-> 2]"];
+8332054507094332777 -> 4329080912428154056 [label="up",color="black",fontcolor="black"];
+4329080912428154056 [label="G = [n |-> 3]",tooltip="G = [n |-> 3]"];
+4329080912428154056 -> -5808812585879978260 [label="up",color="black",fontcolor="black"];
+-5808812585879978260 [label="G = [n |-> 4]",tooltip="G = [n |-> 4]"];
+-5808812585879978260 -> -2247180832471591091 [label="up",color="black",fontcolor="black"];
+-2247180832471591091 [label="G = [n |-> 5]",tooltip="G = [n |-> 5]"];
+{rank = same; -1385892655904520661;}
+{rank = same; -6667919330303938678;}
+{rank = same; 8332054507094332777;}
+{rank = same; 4329080912428154056;}
+{rank = same; -5808812585879978260;}
+}
+}

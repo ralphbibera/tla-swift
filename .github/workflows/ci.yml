@@ -43,8 +43,8 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: swift run scripts format --check
 
-  action:
-    name: Action comments
+  node-scripts:
+    name: Action and chart scripts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
