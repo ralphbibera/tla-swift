@@ -194,6 +194,37 @@ final class SilTraceTests: XCTestCase {
       "refused: Argument 1 of step 1 of the trace is 'c', which isn't a value of Client")
   }
 
+  func testCasesOfASymmetricEnum() throws {
+    let source = """
+      /// @symmetric
+      enum Client { case a, b }
+      struct Lock {
+        var holder: Client?
+        var count = 0
+        mutating func acquire(_ client: Client) {
+          guard holder == nil else { return }
+          holder = client
+          if client == .b { count += 1 }
+        }
+      }
+      /// @always
+      func isFree(_ lock: Lock) -> Bool { lock.holder == nil }
+      """
+    XCTAssertEqual(
+      try texts(check(compile(source))).last, #"acquire("a") /\ holder = "a" /\ count = 0 "#)
+    let watched = source.replacingOccurrences(of: "lock.holder == nil }", with: "lock.count < 9 }")
+    XCTAssertEqual(
+      try follow(
+        watched, #"{"count":0}"#,
+        #"{"action":"acquire","args":["b"],"state":{"holder":"b","count":1}}"#), "allowed 2")
+    XCTAssertTrue(
+      try follow(
+        watched, #"{"count":0}"#,
+        #"{"action":"acquire","args":["b"],"state":{"holder":"b","count":0}}"#
+      )
+      .hasPrefix("The action acquire doesn't lead"))
+  }
+
   func testArgumentsThatASearchWouldNotTry() throws {
     let source = """
       var total = 0

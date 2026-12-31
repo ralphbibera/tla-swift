@@ -200,11 +200,6 @@ struct SilView {
       }
       return .plain(value)
     case .boolean, .string: return .plain(value)
-    case .object(let object) where object.kind == .modelValue:
-      let name = object.asModelValue.name.text
-      return symmetricCases[name].map {
-        .choice(name: $0.name, raw: rawValues[$0.type]?[$0.name], payload: [])
-      } ?? .plain(value)
     default: break
     }
     if type.hasPrefix("Optional<"), let wrapped = silArguments(type).first {
@@ -416,9 +411,17 @@ struct SilView {
   private func readCase(_ value: Value) throws -> (name: String, payload: Value?)? {
     guard isFunctionValue(value) else { return nil }
     let count = try toFiniteFunction(value).domain.length
-    guard case .string(let name)? = try readField(value, "t") else { return nil }
+    let name: String
+    switch try readField(value, "t") {
+    case .string(let text)?: name = text.text
+    // The case of a symmetric enum is a constant.
+    case .object(let object)? where object.kind == .modelValue:
+      guard let member = symmetricCases[object.asModelValue.name.text] else { return nil }
+      name = member.name
+    default: return nil
+    }
     let payload = try readField(value, "v")
-    return count == (payload == nil ? 1 : 2) ? (name.text, payload) : nil
+    return count == (payload == nil ? 1 : 2) ? (name, payload) : nil
   }
 }
 

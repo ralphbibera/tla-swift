@@ -346,7 +346,7 @@ extension SilView {
   ) throws -> String {
     func tag(_ name: String) -> String {
       let constant = symmetricCases.first { $1.type == nominal.name && $1.name == name }?.key
-      return constant ?? "[t |-> \"\(name)\"]"
+      return "[t |-> \(constant ?? "\"\(name)\"")]"
     }
     let raws = rawValues[nominal.name] ?? [:]
     let plain = nominal.cases.filter { $0.payload == nil }.map(\.name)
