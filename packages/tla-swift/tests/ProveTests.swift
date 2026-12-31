@@ -77,6 +77,20 @@ final class ProveTests: XCTestCase {
     XCTAssertTrue(pragmaNames.contains("Zenon"), "\(pragmaNames)")
   }
 
+  func testLargeStackCanBeUsedManyTimes() throws {
+    for number in 0..<500 { XCTAssertEqual(try withLargeStack { number }, number) }
+  }
+
+  func testLongFormulaFitsOnATaskThread() async throws {
+    let parts = (0..<200).map { "(x = \($0))" }.joined(separator: " /\\ ")
+    let source = "---- MODULE Probe ----\nTHEOREM \\A x : \(parts)\n  OBVIOUS\n====\n"
+    let count = try await Task.detached {
+      try getObligations([ObligationSource(file: "Probe.tla", source: source)], { _ in nil })
+        .first?.obligations.count
+    }.value
+    XCTAssertEqual(count, 1)
+  }
+
   func testUnreadableSolverAnswerEndsFailed() async throws {
     let input = try obligation(prover: "smt", timeLimitMs: 1000)
     let reports = try await proveObligations(

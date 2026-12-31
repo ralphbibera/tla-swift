@@ -129,6 +129,39 @@ func withThreadStackLimit<T>(_ body: () throws -> T) rethrows -> T {
   return try body()
 }
 
+/// One call on another thread. It lets go of the closure before the caller goes on.
+private final class StackJob<Value>: @unchecked Sendable {
+  // The caller reads the result only after the thread has signaled.
+  private var body: (() throws -> Value)?
+  private(set) var result: Result<Value, any Error> = .failure(EngineStackOverflow())
+
+  init(_ body: @escaping () throws -> Value) { self.body = body }
+
+  func run() {
+    guard let body else { return }
+    result = Result(catching: body)
+    self.body = nil
+  }
+}
+
+/// Runs deeply recursive code from a thread of the Swift runtime, which has a small stack.
+func withLargeStack<Value>(_ body: () throws -> Value) throws -> Value {
+  let size = 512 * 1024 * 1024
+  return try withoutActuallyEscaping(body) { body in
+    let job = StackJob(body)
+    let done = DispatchSemaphore(value: 0)
+    let thread = Thread {
+      configureEngineStackLimit(stackSize: size, guardMargin: UInt(size) / 2)
+      job.run()
+      done.signal()
+    }
+    thread.stackSize = size
+    thread.start()
+    done.wait()
+    return try job.result.get()
+  }
+}
+
 @inline(__always)
 func checkEngineStack() throws {
   var marker: UInt8 = 0

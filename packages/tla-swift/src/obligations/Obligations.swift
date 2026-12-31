@@ -501,6 +501,13 @@ func getObligations(
   _ loadModule: (String) -> ObligationSource?,
   _ options: ObligationOptions = ObligationOptions()
 ) throws -> [ModuleObligations] {
+  try withLargeStack { try generateModules(mains, loadModule, options) }
+}
+
+private func generateModules(
+  _ mains: [ObligationSource], _ loadModule: (String) -> ObligationSource?,
+  _ options: ObligationOptions
+) throws -> [ModuleObligations] {
   try useModules(mains, loadModule, options) { inputFiles, module in
     let lines = options.lines ?? wholeModule
     let source = GeneratedModule(module: module, inputFiles: inputFiles)
