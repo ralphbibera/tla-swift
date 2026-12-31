@@ -93,6 +93,34 @@ State 2:
 lamp = "on"
 ```
 
+## Check a recorded execution
+
+Use `--trace` with a JSON array of steps or one JSON object per line. For example, `examples/app-code/Checkout.ndjson` records two attempts to charge a customer.
+
+```jsonl
+{}
+{"action":"pay"}
+{"action":"finish"}
+{"action":"pay"}
+{"action":"finish"}
+```
+
+The first object describes an initial state. Later objects can name an action, supply observed variables, or both. Omitted variables stay unconstrained. The checker keeps every matching path. A step without an action may leave the state unchanged.
+
+From the repository root, run the checkout with its rule and the recorded calls.
+
+```shell
+tla examples/app-code/Checkout.swift examples/app-code/CheckoutRules.swift --trace examples/app-code/Checkout.ndjson
+```
+
+The last call raises the charge count to two. The command exits with status 12 and reports this error.
+
+```text
+Error: Invariant chargesOnce is violated.
+```
+
+A successful replay establishes that the model allows the observations and that the checked states satisfied the invariants. It does not check all executions or establish liveness. For Swift, use the generated action names and model variables. The checker does not record calls automatically or decode arbitrary Swift objects. Numeric observations must be integers.
+
 ## Exit status
 
 | Status | Meaning | Example |
@@ -104,6 +132,7 @@ lamp = "on"
 | 12 | Invariant or safety property violated | A Swift `@always` function or a `.cfg` `INVARIANT` returns false |
 | 13 | Liveness (temporal) property violated | A Swift `@eventually` function or a `.cfg` `PROPERTY` fails |
 | 14 | Assertion violated | `Assert(FALSE, "msg")` in a spec |
+| 15 | No matching execution | A recorded step is impossible from every matching predecessor |
 | 75 | Spec evaluation failure | Missing next-state action |
 | 76 | Safety evaluation failure | Error evaluating an invariant or safety property |
 | 77 | Liveness evaluation failure | Error evaluating a temporal property |
