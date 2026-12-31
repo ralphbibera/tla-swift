@@ -5,7 +5,6 @@ encodings/isabelle/strings_choose.tla
 encodings/zenon/choose/unbounded.tla
 imported/fast/regression/setEuclid_test.tla
 imported/soundness_tests/new_bound_time_stest.tla
-imported/soundness_tests/prime_dist_bound_var_stest.tla
 imported/zenon/regression/misc/test1.tla
 obligations/time/new_bound_state_now.tla
 proofs/methods/very_slow_zenon.tla

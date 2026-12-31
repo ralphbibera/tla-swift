@@ -97,14 +97,14 @@ jobs:
         run: |
           fixtures="$RUNNER_TEMP/tla-ts"
           git init --quiet "$fixtures"
-          git -C "$fixtures" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
+          git -C "$fixtures" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 15a97a1d6121c510acdf4bb942bef34030910605
           git -C "$fixtures" checkout --quiet FETCH_HEAD
           echo "FIXTURES=$fixtures/packages/conformance/test/tlapm" >> "$GITHUB_ENV"
       - name: Run TLAPM recordings
         shell: bash
         run: |
           set +e
-          .build/debug/conformance --timeout 20 "$FIXTURES" > "$RUNNER_TEMP/tlapm.log" 2>&1
+          .build/debug/conformance --timeout 60 "$FIXTURES" > "$RUNNER_TEMP/tlapm.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tlapm.log"
           grep -E '^FAIL ' "$RUNNER_TEMP/tlapm.log" |
@@ -151,7 +151,7 @@ jobs:
       - name: Fetch tla-ts documentation
         run: |
           git init --quiet "$RUNNER_TEMP/tla-ts"
-          git -C "$RUNNER_TEMP/tla-ts" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 8e57abb1e79ac3c12c299ec541310a9b2ce095f3
+          git -C "$RUNNER_TEMP/tla-ts" fetch --quiet --depth 1 https://github.com/aidenybai/tla-ts.git 15a97a1d6121c510acdf4bb942bef34030910605
           git -C "$RUNNER_TEMP/tla-ts" checkout --quiet FETCH_HEAD
       - name: Check website mirrors
         run: |

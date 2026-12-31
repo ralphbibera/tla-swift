@@ -26,7 +26,7 @@ These are deliberate architectural limits rather than TLC mismatches:
 - The checker runs one process with an in-memory state set. Checkpointing, disk-backed state queues and JSON output are not implemented.
 - Module lookup reads sibling `.tla` files and the bundled standard modules; there is no module search path flag for `tla` (use `-I` with `tla tlapm`).
 - Swift source verification covers the documented subset and bounds listed in [Types and bounds](/types-and-bounds) and [Limits](/limits).
-- Proof parity is tracked against the tlapm recordings; the 11 known failures live in `packages/conformance/tlapm-baseline.txt`.
+- CI checks proof results against the tlapm recordings. The files in `packages/conformance/tlapm-baseline.txt` are allowed to differ.
 
 Any unintended difference from the reference tool is a bug to fix.
 
@@ -83,7 +83,7 @@ The repository holds a conformance tool that replays recorded TLC output from tl
 
 Across the full tla-ts TLC corpus (14 shards, no `--limit`), TLA-swift passes **72,885 / 72,885** recorded contexts with **0 failures**. The tool prints the first differing line or exit code for each failure.
 
-Proof parity is measured by the tlapm recordings; its 11 known failures are listed in `packages/conformance/tlapm-baseline.txt`.
+The proof job compares solver results and transcripts. A passing job can include differences listed in `packages/conformance/tlapm-baseline.txt`.
 
 ## Next step
 
