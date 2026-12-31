@@ -99,12 +99,20 @@ private func splitGenericClause(_ type: String) -> (names: [String], rest: Strin
   return (silSplit(clause.components(separatedBy: " where ")[0]), String(text[end.upperBound...]))
 }
 
-private func resultTypes(_ function: SilFunction) -> [String] {
+func resultTypes(_ function: SilFunction) -> [String] {
   let type = splitGenericClause(function.type).rest
   guard let arrow = findOutsideBrackets(" -> ", in: type) else { return [] }
   let text = String(type[arrow.upperBound...])
   let parts = text.hasPrefix("(") ? silSplit(String(text.dropFirst().dropLast())) : [text]
   return parts.filter { !$0.hasPrefix("@error") }
+}
+
+func errorType(_ function: SilFunction) -> String? {
+  let type = splitGenericClause(function.type).rest
+  guard let arrow = findOutsideBrackets(" -> ", in: type) else { return nil }
+  let text = String(type[arrow.upperBound...])
+  let parts = text.hasPrefix("(") ? silSplit(String(text.dropFirst().dropLast())) : [text]
+  return parts.first { $0.hasPrefix("@error") }.map { removeAttributes($0).type }
 }
 
 func returnedType(_ function: SilFunction) -> String {
@@ -113,7 +121,7 @@ func returnedType(_ function: SilFunction) -> String {
 }
 
 /// Where a finished call keeps what the function returned.
-private func returnedValue(_ function: SilFunction, _ call: String) -> String {
+func returnedValue(_ function: SilFunction, _ call: String) -> String {
   guard resultTypes(function).first?.hasPrefix("@out ") == true,
     let address = function.blocks.first?.parameters.first
   else { return "\(call).r" }
@@ -121,7 +129,7 @@ private func returnedValue(_ function: SilFunction, _ call: String) -> String {
 }
 
 /// Swift types as the compiler prints them in declarations, spelled as in SIL.
-private func canonicalType(_ type: String) -> String {
+func canonicalType(_ type: String) -> String {
   var text = removeAttributes(type).type
   if let value = findOutsideBrackets(" = ", in: text) { text = String(text[..<value.lowerBound]) }
   if findOutsideBrackets(" -> ", in: text) != nil { return text }
@@ -766,6 +774,14 @@ private func chooseSets(_ domains: [SilDomain]) -> (sets: [String], isPaired: Bo
   return (domains.map(\.few), true)
 }
 
+private struct SilContractCase {
+  let rule: SilFunction
+  let target: SilFunction
+  let modified: [String]?
+
+  var isMethod: Bool { target.name.contains(".") }
+}
+
 /// A rule about plain values, with the values to try for each parameter.
 private struct SilTrial {
   let rule: SilFunction
@@ -947,6 +963,8 @@ func makeSilModel(
   }
   func shortName(_ function: SilFunction) -> String { SilTranslator.identifier(function.name) }
   let candidates = callableFunctions(module)
+  let names = SilTranslator(module)
+  let globalFields = module.globals.map { (names.globalField($0.symbol), $0.type) }
   let tagged = try ruleNames.map { name -> SilFunction in
     let matches = candidates.filter { shortName($0) == name }
     let topLevel = matches.filter { !$0.name.contains(".") }
@@ -969,13 +987,25 @@ func makeSilModel(
       && takesPlainValues(rule, in: module)
       && !usesVariables(findReachable([rule.symbol], in: module))
   }
-  for law in laws {
+  let contracts = try tagged.compactMap { rule -> SilContractCase? in
+    guard case .contract(let contract) = tags.properties[shortName(rule)] else { return nil }
+    return SilContractCase(
+      rule: rule, target: try findContractTarget(contract, of: rule, in: candidates, tagged),
+      modified: contract.modified)
+  }
+  for law in laws + contracts.map(\.rule) {
     let copy = makeSpokenCopy(law)
     module.functions[copy.symbol] = copy
   }
-  let rules = tagged.filter { rule in !laws.contains { $0.symbol == rule.symbol } }
+  let apart = Set((laws + contracts.map(\.rule)).map(\.symbol))
+  let rules = tagged.filter { !apart.contains($0.symbol) }
   /// Whether the file has no state that a rule looks at.
-  let isStateless = rules.isEmpty && !laws.isEmpty && tags.initial.isEmpty
+  let isStateless =
+    rules.isEmpty && !apart.isEmpty && tags.initial.isEmpty
+    && contracts.allSatisfy {
+      !$0.isMethod
+        && !usesVariables(findReachable([$0.rule.symbol, $0.target.symbol], in: module))
+    }
   let checks = ruleNames.filter { tags.properties[$0] != .view }
   guard !checks.isEmpty || !tags.initial.isEmpty || abstract != nil else {
     throw SilError(
@@ -1003,7 +1033,7 @@ func makeSilModel(
     guard returnedType(rule) == "Bool" else {
       throw SilError(description: "\(rule.name) must return Bool")
     }
-    if laws.contains(where: { $0.symbol == rule.symbol }) {
+    if apart.contains(rule.symbol) {
       guard !rule.isAsync, !rule.type.contains("@error"), !rule.type.contains("@inout") else {
         throw SilError(
           description: "\(rule.name) must not be async, throw or take inout parameters")
@@ -1030,7 +1060,11 @@ func makeSilModel(
       && !rules.contains(where: {
         parameters($0).isEmpty || takesPlainValues($0, in: module)
       })
-    ? abstract?.state ?? rules.first.flatMap { parameters($0).first?.type } : nil
+    ? abstract?.state
+      ?? (rules.first ?? contracts.first { $0.isMethod }?.target).flatMap { function in
+        let types = parameters(function)
+        return (rules.isEmpty ? types.last : types.first)?.type
+      } : nil
   for rule in rules where stateType != nil && parameters(rule).first?.type != stateType {
     throw SilError(description: "every rule must take the same state, but \(rule.name) differs")
   }
@@ -1152,7 +1186,8 @@ func makeSilModel(
       }
     }
   }
-  if candidateActions.isEmpty, leftOut.isEmpty, !isStateless {
+  if candidateActions.isEmpty, leftOut.isEmpty, !isStateless, !contracts.contains(where: \.isMethod)
+  {
     if let abstract {
       throw SilError(description: "\(abstract.state) has no function that changes it")
     }
@@ -1195,7 +1230,8 @@ func makeSilModel(
       return nil
     } catch let error as SilError { return error.description } catch { return "\(error)" }
   }
-  let checked = candidateActions.map(\.function) + tagged + starts
+  let targeted = contracts.map(\.target)
+  let checked = candidateActions.map(\.function) + tagged + targeted + starts
   try checkSilConcurrency(findReachable(checked.map(\.symbol), in: module))
   try candidateActions.removeAll { action in
     guard let reason = untranslated(action.function) else { return false }
@@ -1207,7 +1243,7 @@ func makeSilModel(
     return true
   }
   let reachable = findReachable(
-    (candidateActions.map(\.function) + predicates + starts).map(\.symbol), in: module)
+    (candidateActions.map(\.function) + predicates + targeted + starts).map(\.symbol), in: module)
   let opened = openedTypes(reachable)
 
   var symmetricCases: [String: String] = [:]
@@ -1277,9 +1313,9 @@ func makeSilModel(
         "no function that changes the state can be called: \(leftOut.joined(separator: "; "))")
   }
 
-  let lawNames = laws.map(shortName)
+  let sampled = Set((laws + targeted).map(shortName))
   for name in Set(tags.fairness.keys).union(tags.bounds.keys).sorted()
-  where tags.fairness[name] != nil || !lawNames.contains(name) {
+  where tags.fairness[name] != nil || !sampled.contains(name) {
     guard actions.filter({ shortName($0.function) == name }).count == 1 else {
       throw SilError(
         description:
@@ -1336,6 +1372,46 @@ func makeSilModel(
     }
     return SilTrial(rule: law, names: names, sets: sets)
   }
+  let contractSets = try contracts.map { contract -> [SilDomain] in
+    let target = contract.target
+    let name = shortName(contract.rule)
+    if target.isAsync {
+      throw SilError(description: "the contract \(name) with async calls is not translated yet")
+    }
+    if contract.isMethod, isObject {
+      throw SilError(
+        description:
+          "the contract \(name) is for \(target.name), and the state before and after a method of a class is the same object"
+      )
+    }
+    if contract.isMethod, parameters(target).last?.type != stateType {
+      throw SilError(
+        description:
+          "the contract \(name) is for \(target.name), which is not a method of the struct or enum that the rules take"
+      )
+    }
+    if !contract.isMethod, stateType != nil,
+      usesVariables(findReachable([target.symbol], in: module))
+    {
+      throw SilError(
+        description:
+          "the contract \(name) is for \(target.name), which uses global variables, but the rules take a \(stateType ?? "")"
+      )
+    }
+    if let index = actions.firstIndex(where: { $0.function.symbol == contract.target.symbol }) {
+      return domains[index]
+    }
+    let types = parameters(contract.target)
+    let isAction =
+      contract.isMethod ? types.last?.isInout == true : !isStateless && stateType == nil
+    if isAction {
+      let reasons = leftOut.filter { $0.hasPrefix(contract.target.name) }.joined(separator: "; ")
+      throw SilError(
+        description: "\(contract.target.name) has a contract and can't be called: \(reasons)")
+    }
+    return try sample(
+      contract.target, (contract.isMethod ? types.dropLast() : types[...]).map(\.type))
+  }
   var startDomains: [[SilDomain]] = []
   var usedStarts: [SilFunction] = []
   for start in starts {
@@ -1386,7 +1462,7 @@ func makeSilModel(
     try checkAbstract(abstract.state, calls: calls, leftOut: missing)
   }
 
-  let called = actions.map(\.function) + predicates + usedStarts
+  let called = actions.map(\.function) + predicates + targeted + usedStarts
   let globals = try findGlobalStarts(
     stateType == nil && !isStateless
       ? nil
@@ -1423,10 +1499,11 @@ func makeSilModel(
     }
   }
   let pools = values.pools.sorted { $0.value < $1.value }
-  let variables =
+  var variables =
     (stateType == nil ? [] : ["state"]) + (hasGlobals ? ["G"] : []) + (hasHeap ? ["H"] : [])
     + pools.map(\.value) + (isScheduled ? ["SilStarted", "SilTasks"] : [])
-    + (hasChildren ? ["SilChildren"] : []) + (trials.isEmpty ? [] : [silTried])
+    + (hasChildren ? ["SilChildren"] : [])
+  if !apart.isEmpty { variables.append(silTried) }
   func call(
     _ function: SilFunction, _ arguments: [String], globals: String = "G", heap: String = "H"
   ) throws -> String {
@@ -1542,12 +1619,12 @@ func makeSilModel(
   }
   var schedule = SilSchedule(hasChildren: hasChildren)
   if isScheduled { body.append(translator.scheduler.definitions) }
+  let firstTried = apart.isEmpty ? "" : " /\\ \(silTried) = <<>>"
   body.append(
     "Init ==\n  (\(initial.joined(separator: " \\/ ")))"
-      + pools.map { " /\\ \($0.value) = {}" }.joined()
+      + pools.map { " /\\ \($0.value) = {}" }.joined() + firstTried
       + (isScheduled ? " /\\ SilStarted = 0 /\\ SilTasks = <<SilIdle, SilIdle>>" : "")
-      + (hasChildren ? " /\\ SilChildren = <<>>" : "")
-      + (trials.isEmpty ? "" : " /\\ \(silTried) = <<>>"))
+      + (hasChildren ? " /\\ SilChildren = <<>>" : ""))
 
   if isDeadlockChecked, isScheduled {
     throw SilError(description: "-checkDeadlock with async calls is not translated yet")
@@ -1557,26 +1634,15 @@ func makeSilModel(
   let hasLiveness = tags.properties.values.contains(where: \.isTemporal)
   var steps: [String] = []
   var usedNames = Set(tagged.map(shortName))
-  for (action, sets) in zip(actions, domains) {
-    let names = sets.indices.map { "p\($0 + 1)" }
-    let function = action.function
-    var name =
-      function.name.hasSuffix(".setter")
-      ? "set_" + SilTranslator.identifier(String(function.name.dropLast(7))) : shortName(function)
-    var copy = 1
-    while !usedNames.insert(name).inserted {
-      copy += 1
-      name = "\(shortName(function))_\(copy)"
-    }
-    let arguments = names.isEmpty ? "" : "(\(names.joined(separator: ", ")))"
-    let head = name + arguments
+  /// What is true in the state after a call.
+  func updates(_ function: SilFunction) -> [String] {
     var updates = [
       isScheduled ? #"done.k \in {"ret", "throw", "await"}"# : #"done.k \in {"ret", "throw"}"#
     ]
-    if isObject {
-      updates.append("state' = state")
-    } else if stateType != nil, let last = function.blocks.first?.parameters.last {
-      updates.append("state' = done.c\(last.id)")
+    if stateType != nil {
+      let next =
+        parameters(function).last?.isInout == true ? function.blocks.first?.parameters : nil
+      updates.append("state' = " + (next?.last.map { "done.c\($0.id)" } ?? "state"))
     }
     if isScheduled {
       if hasGlobals { updates.append(#"G' = IF "g" \in DOMAIN done THEN done.g ELSE G"#) }
@@ -1590,13 +1656,29 @@ func makeSilModel(
           keepsObjects && translator.usesHeap(function.symbol) ? "H' = done.h" : "H' = H")
       }
     }
+    return updates
+  }
+  for (action, sets) in zip(actions, domains) {
+    let names = sets.indices.map { "p\($0 + 1)" }
+    let function = action.function
+    var name =
+      function.name.hasSuffix(".setter")
+      ? "set_" + SilTranslator.identifier(String(function.name.dropLast(7))) : shortName(function)
+    var copy = 1
+    while !usedNames.insert(name).inserted {
+      copy += 1
+      name = "\(shortName(function))_\(copy)"
+    }
+    let arguments = names.isEmpty ? "" : "(\(names.joined(separator: ", ")))"
+    let head = name + arguments
+    var updates = updates(function)
     for (type, pool) in pools {
       updates.append(
         returnedType(function) == type
           ? "\(pool)' = IF done.k = \"ret\" THEN \(pool) \\cup {\(returnedValue(function, "done"))} ELSE \(pool)"
           : "\(pool)' = \(pool)")
     }
-    if !trials.isEmpty { updates.append("\(silTried)' = <<>>") }
+    if !apart.isEmpty { updates.append("\(silTried)' = <<>>") }
     if isDeadlockChecked { updates.append("\(tuple)' # \(tuple)") }
     let invocation = try call(function, names + (stateType == nil ? [] : ["state"]))
     if isScheduled {
@@ -1623,6 +1705,124 @@ func makeSilModel(
       }
     }
   }
+  var silentContracts: [(definition: String, config: String)] = []
+  var contractNames: [[String]] = []
+  for (contract, sets) in zip(contracts, contractSets) {
+    let (rule, target) = (contract.rule, contract.target)
+    let name = shortName(rule)
+    if isScheduled {
+      throw SilError(description: "the contract \(name) with async calls is not translated yet")
+    }
+    let types = parameters(target)
+    if translator.usesHeap(rule.symbol) {
+      throw SilError(
+        description:
+          "the contract \(name) reads objects of a class, and the state before a call keeps only values"
+      )
+    }
+    var declared = try declaredParameters(rule, in: module)
+    let previous =
+      contract.isMethod ? nil : try previousState(declared.last, globalFields, in: module)
+    if previous != nil { declared.removeLast() }
+    let arguments = (contract.isMethod ? types.dropLast() : types[...]).map(\.type)
+    let outcome = outcomeTypes(target)
+    let state = stateType.map { [$0, $0] } ?? []
+    let form = try SilContractForm(
+      rule, of: target, arguments: arguments, outcome: outcome,
+      states: contract.isMethod ? state : previous?.types ?? [])
+    guard
+      form.takesOutcome || form.takesStates
+        || usesVariables(findReachable([rule.symbol], in: module))
+    else {
+      throw SilError(
+        description:
+          "the contract \(name) takes neither the outcome of \(target.name) nor a state, so it says nothing"
+      )
+    }
+    let names = sets.indices.map { "p\($0 + 1)" }
+    let invocation = try call(
+      target, names + (contract.isMethod ? ["state"] : []),
+      globals: hasGlobals ? "G" : firstGlobals,
+      heap: hasHeap ? "H" : firstHeap)
+    let updates = updates(target)
+    let after = updates.first { $0.hasPrefix("state' = ") }.map { String($0.dropFirst(9)) }
+    let changesGlobals = hasGlobals && translator.usesGlobals(target.symbol)
+    var values = names
+    if form.takesOutcome { values += outcomeValues(target, "done") }
+    if form.takesStates { values += previous?.values ?? ["state", after ?? "state"] }
+    func ask(_ function: SilFunction) throws -> String {
+      let globals = changesGlobals ? "done.g" : hasGlobals ? "G" : firstGlobals
+      return
+        "(LET said == \(try call(function, values, globals: globals)) IN said.k = \"ret\" /\\ said.r)"
+    }
+    var broken = "~\(try ask(rule))"
+    var definitions = "done == \(invocation)"
+    var facts = ["call |-> \"\(shortName(target))\""]
+    let labels = Array(valueNames(declared).prefix(names.count))
+    contractNames.append(labels)
+    if !names.isEmpty {
+      let pairs = zip(labels, names).map { "\($0) |-> \($1)" }.joined(separator: ", ")
+      facts.append("arguments |-> [\(pairs)]")
+    }
+    if let modified = contract.modified {
+      var parts: [String] = []
+      var known: [String] = []
+      if contract.isMethod, let after, let nominal = stateType.flatMap({ module.nominals[$0] }),
+        nominal.kind == .structure, !nominal.fields.isEmpty
+      {
+        known += nominal.fields.map(\.name)
+        parts.append("{silName \\in DOMAIN state : \(after)[silName] # state[silName]}")
+      }
+      if hasGlobals {
+        known += globals.map(\.field)
+        if changesGlobals {
+          parts.append("{silName \\in DOMAIN G : done.g[silName] # G[silName]}")
+        }
+      }
+      if let unknown = modified.first(where: { !known.contains($0) }) {
+        throw SilError(
+          description:
+            "the contract \(name) says that \(shortName(target)) modifies \(unknown), which is not one of: \(known.joined(separator: ", "))"
+        )
+      }
+      guard !known.isEmpty, !hasHeap else {
+        throw SilError(
+          description:
+            "the contract \(name) says what \(shortName(target)) modifies, which needs a state of values without objects"
+        )
+      }
+      let allowed = modified.map { "\"\($0)\"" }.joined(separator: ", ")
+      let changed = parts.isEmpty ? "{}" : parts.joined(separator: " \\cup ")
+      definitions += "\n      others == (\(changed)) \\ {\(allowed)}"
+      broken = "(\(broken) \\/ others # {})"
+      facts.append("alsoModified |-> others")
+    }
+    let returned = resultTypes(target).isEmpty ? "\"nothing\"" : returnedValue(target, "done")
+    let shown = facts.joined(separator: ", ")
+    var record = "[\(shown), returned |-> \(returned)]"
+    if errorType(target) != nil {
+      record = "IF done.k = \"ret\" THEN \(record) ELSE [\(shown), threw |-> done.r]"
+    }
+    var head = "\(shortName(target))_breaks_\(name)"
+    while !usedNames.insert(head).inserted { head += "_" }
+    if !names.isEmpty { head += "(\(names.joined(separator: ", ")))" }
+    var parts = [updates[0], broken] + updates.dropFirst()
+    parts += pools.map { "\($0.value)' = \($0.value)" }
+    parts.append("\(silTried)' = [\(name) |-> \(record)]")
+    var guards = "DOMAIN \(silTried) = {}"
+    if !contract.isMethod, stateType != nil { guards += " /\\ TLCGet(\"level\") = 1" }
+    body.append(
+      "\(head) ==\n  /\\ \(guards)\n  /\\ LET \(definitions)\n     IN\n     /\\ \(parts.joined(separator: "\n     /\\ "))"
+    )
+    let prefix = quantify(names, sets)
+    steps.append(prefix + head)
+    let spoken = try ask(makeSpokenCopy(rule))
+    silentContracts.append(
+      silentInvariant(
+        name,
+        "DOMAIN \(silTried) = {} => ~(\(prefix)LET done == \(invocation) IN \(updates[0]) /\\ \(spoken))"
+      ))
+  }
   body += schedule.definitions
   steps += schedule.steps
   if isDeadlockChecked, !trials.isEmpty, !isStateless {
@@ -1637,12 +1837,10 @@ func makeSilModel(
     let names = trial.names.indices.map { "p\($0 + 1)" }
     let fields = zip(trial.names, names).map { "\($0) |-> \($1)" }.joined(separator: ", ")
     let head = "SilTry_\(name)(\(names.joined(separator: ", ")))"
-    let others = variables.filter { $0 != silTried }
-    body.append(
-      "\(head) ==\n  /\\ DOMAIN \(silTried) = {}"
-        + (isStateless ? "" : " /\\ TLCGet(\"level\") = 1")
-        + "\n  /\\ \(silTried)' = [\(name) |-> [\(fields)]]"
-        + (others.isEmpty ? "" : "\n  /\\ UNCHANGED <<\(others.joined(separator: ", "))>>"))
+    let others = variables.filter { $0 != silTried }.joined(separator: ", ")
+    var parts = ["DOMAIN \(silTried) = {}", "\(silTried)' = [\(name) |-> [\(fields)]]"]
+    if !isStateless { parts += ["TLCGet(\"level\") = 1", "UNCHANGED <<\(others)>>"] }
+    body.append("\(head) ==\n  /\\ \(parts.joined(separator: "\n  /\\ "))")
     steps.append(quantify(names, trial.sets) + head)
     schedule.labels["SilTry_\(name)"] = "\(name)"
     let arguments = trial.names.map { "\(silTried).\(name).\($0)" }
@@ -1677,6 +1875,12 @@ func makeSilModel(
       + "\nSYMMETRY SilPerms\n"
   }
   config += lawConfig
+  for (contract, silent) in zip(contracts, silentContracts) {
+    let name = shortName(contract.rule)
+    body.append("\(name) == \"\(name)\" \\notin DOMAIN \(silTried)")
+    body.append(silent.definition)
+    config += "INVARIANT \(name)\n" + silent.config
+  }
   if !trials.isEmpty, !isStateless {
     body.append("SilUntried == DOMAIN \(silTried) = {}")
     config += "CONSTRAINT SilUntried\n"
@@ -1826,7 +2030,7 @@ func makeSilModel(
       )
       config += "VIEW \(name)\n"
       continue
-    case .always, .constraint: expression = predicate
+    case .always, .constraint, .contract: expression = predicate
     case .eventually: expression = "<>(\(predicate))"
     case .alwaysEventually: expression = "[]<>(\(predicate))"
     case .eventuallyAlways: expression = "<>[](\(predicate))"
@@ -1927,15 +2131,31 @@ func makeSilModel(
   }
   notes.append("rules: \(checks.joined(separator: ", "))")
   notes += refinementNotes
-  let chosen = trials.map { chooseSets($0.sets) }
+  let pooled = pools.map(\.value)
+  /// Whether the values come from earlier calls, so that no list of them holds in every state.
+  func isGrown(_ set: String) -> Bool {
+    let words = Set(set.split { !($0.isLetter || $0.isNumber) }.map(String.init))
+    return pooled.contains(where: words.contains)
+      || values.definitions.contains { definition in
+        let name = String(definition.prefix { $0 != " " })
+        return words.contains(name) && isGrown(String(definition.dropFirst(name.count)))
+      }
+  }
+  let contractTrials = zip(contracts, zip(contractSets, contractNames)).map { contract, inputs in
+    SilTrial(rule: contract.rule, names: inputs.1, sets: inputs.0)
+  }
+  let allTrials = (trials + contractTrials).filter { !$0.names.isEmpty }
+  let chosen = allTrials.map { chooseSets($0.sets) }
   var listed =
     try chosen.isEmpty
     ? []
     : listValues(
-      chosen.flatMap(\.sets), module: text,
+      chosen.flatMap(\.sets).filter { !isGrown($0) }, module: text,
       constants: constantsForSymmetry.map { "CONSTANT \($0) = \($0)\n" }.joined())[...]
-  for (trial, choice) in zip(trials, chosen) {
-    let values = trial.names.map { "\($0): \(listed.removeFirst())" }.joined(separator: "; ")
+  for (trial, choice) in zip(allTrials, chosen) {
+    let values = zip(trial.names, choice.sets).map { name, set in
+      "\(name): \(isGrown(set) ? "values that earlier calls returned" : listed.removeFirst())"
+    }.joined(separator: "; ")
     notes.append(
       "tried: \(shortName(trial.rule)) with \(choice.isPaired ? "2 combinations of " : "")\(values)"
     )

@@ -89,7 +89,7 @@ func compileSil(
       abstractInits = source
     } catch is SilCompileError { continue }
   }
-  if tags.initial.isEmpty, let state = stateType(program, rules: tags.rules),
+  if tags.initial.isEmpty, let state = stateType(program, rules: tags.stateRules),
     var driver = SilDriver(state: state, module: program, isPublicOnly: tags.isPublicOnly)
   {
     let file = "TlaSwiftDriver.swift"

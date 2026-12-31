@@ -84,11 +84,11 @@ final class SilContractTests: XCTestCase {
   func testLawThatNeverSpeaksIsRefused() {
     let guarded = biggest.replacingOccurrences(
       of: "{ biggest(a, b)", with: "{ guard a > 100 else { return true }; return biggest(a, b)")
-    assertRefused(guarded, "right returns true early for everything it was tried with")
+    assertRefused(guarded, "right says nothing about the values it was tried with")
     assertRefused(
       biggest.replacingOccurrences(
         of: "{ biggest(a, b)", with: "{ a < 100 || b < 9 || biggest(a, b)"),
-      "right returns true early for everything it was tried with")
+      "right says nothing about the values it was tried with")
   }
 
   func testLawSpeaksWhenItCouldRefuse() throws {
@@ -170,5 +170,257 @@ final class SilContractTests: XCTestCase {
       /// @always
       func fine(_ change: (Int) -> Int, _ n: Int) -> Bool { change(n) < 9 }
       """, "fine(_:_:) takes a (Int) -> Int")
+  }
+
+  private let bank = """
+    enum BankError: Error { case low(Int) }
+    struct Bank {
+      private(set) var balance = 2
+      private(set) var log = 0
+      init() {}
+      mutating func withdraw(_ amount: Int) throws -> Int {
+        if amount > balance { throw BankError.low(amount) }
+        if amount > 0 { balance -= amount }
+        return balance
+      }
+    }
+    /// @contract withdraw modifies balance
+    func withdrawOk(
+      _ amount: Int, _ result: Result<Int, Error>, _ before: Bank, _ after: Bank
+    ) -> Bool {
+      guard amount > 0 else { return true }
+      switch result {
+      case .success(let left):
+        return left == after.balance && after.balance == before.balance - amount
+      case .failure(BankError.low(let wanted)):
+        return wanted > before.balance && after.balance == before.balance
+      case .failure: return false
+      }
+    }
+    """
+
+  func testContractOfAThrowingMethod() throws {
+    let model = try compile(bank)
+    XCTAssertTrue(model.notes.contains("tried: withdrawOk with amount: -3...3"), "\(model.notes)")
+    let right = try check(model)
+    XCTAssertEqual(right.status, .success)
+    XCTAssertEqual(right.distinctStates, 3)
+  }
+
+  func testBrokenContractShowsTheCall() throws {
+    let result = try check(
+      bank.replacingOccurrences(of: "balance -= amount", with: "balance -= 1"))
+    XCTAssertEqual(result.violation?.name, "withdrawOk")
+    XCTAssertEqual(result.violation?.trace.count, 2)
+    let state = try lastState(result)
+    XCTAssertTrue(state.contains("state = [balance |-> 1, log |-> 0]"), state)
+    XCTAssertTrue(state.contains(#"call |-> "withdraw""#), state)
+    XCTAssertTrue(state.contains("arguments |-> [amount |-> 2]"), state)
+    XCTAssertTrue(state.contains("returned |-> 1"), state)
+  }
+
+  func testContractSeesTheThrownError() throws {
+    let result = try check(bank.replacingOccurrences(of: "low(amount)", with: "low(0)"))
+    XCTAssertEqual(result.violation?.name, "withdrawOk")
+    let state = try lastState(result)
+    XCTAssertTrue(
+      state.contains(#"threw |-> [t |-> "BankError", v |-> [t |-> "low", v |-> 0]]"#), state)
+  }
+
+  func testContractSaysWhatTheCallModifies() throws {
+    let source = bank.replacingOccurrences(
+      of: "return balance\n", with: "log = 1; return balance\n")
+    let result = try check(source)
+    XCTAssertEqual(result.violation?.name, "withdrawOk")
+    XCTAssertTrue(try lastState(result).contains(#"alsoModified |-> {"log"}"#))
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "modifies balance", with: "modifies log, balance"))
+        .status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: " modifies balance", with: "")).status, .success)
+    assertRefused(
+      source.replacingOccurrences(of: "modifies balance", with: "modifies total"),
+      "modifies total, which is not one of: balance, log")
+  }
+
+  func testContractThatNoCallMeetsIsRefused() {
+    assertRefused(
+      bank.replacingOccurrences(of: "guard amount > 0", with: "guard amount > 9"),
+      "withdrawOk says nothing about the values it was tried with")
+    assertRefused(
+      """
+      func pick(_ index: Int) -> Int { [1][index + 9] }
+      /// @skipsCrashes
+      /// @contract pick
+      func positive(_ index: Int, _ result: Int) -> Bool { result > 0 }
+      """, "positive says nothing about the values it was tried with")
+  }
+
+  func testContractOfAFunctionWithoutState() throws {
+    let source = """
+      struct ByZero: Error {}
+      func divide(_ a: Int, _ b: Int) throws -> Int {
+        if b == 0 { throw ByZero() }
+        return a / b
+      }
+      /// @contract divide
+      func divided(_ a: Int, _ b: Int, _ result: Result<Int, Error>) -> Bool {
+        switch result {
+        case .success(let quotient): return b != 0 && abs(quotient) <= abs(a)
+        case .failure: return b == 0
+        }
+      }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    let result = try check(source.replacingOccurrences(of: "a / b", with: "a * b"))
+    XCTAssertEqual(result.violation?.name, "divided")
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "if b == 0", with: "if b == 9")).status, .error)
+  }
+
+  func testContractWithTuples() throws {
+    let source = """
+      func order(_ pair: (Int, Int)) -> (low: Int, high: Int) {
+        pair.0 < pair.1 ? pair : (pair.1, pair.0)
+      }
+      /// @contract order
+      func ordered(_ pair: (Int, Int), _ result: (low: Int, high: Int)) -> Bool {
+        result.low <= result.high
+      }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "(pair.1, pair.0)", with: "pair")).violation?.name,
+      "ordered")
+  }
+
+  func testContractOfAGlobalFunction() throws {
+    let source = """
+      var balance = 2
+      var log = 0
+      func withdraw(_ amount: Int) -> Bool {
+        guard amount > 0, amount <= balance else { return false }
+        balance -= amount
+        return true
+      }
+      /// @contract withdraw modifies balance
+      func withdrawOk(_ amount: Int, _ done: Bool, before: (balance: Int, log: Int)) -> Bool {
+        balance == (done ? before.balance - amount : before.balance)
+      }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "-= amount", with: "-= 1")).violation?.name,
+      "withdrawOk")
+    let logged = source.replacingOccurrences(of: "return true", with: "log = 1; return true")
+    XCTAssertTrue(try lastState(check(logged)).contains(#"alsoModified |-> {"log"}"#))
+    assertRefused(
+      source.replacingOccurrences(of: "log: Int)", with: "lag: Int)"),
+      "before.lag is not a global variable")
+    assertRefused(
+      source.replacingOccurrences(of: "log: Int)", with: "log: Bool)"),
+      "before.log is a Bool, but the global variable is a Int")
+  }
+
+  func testContractWithOneGlobalInAStruct() throws {
+    let source = """
+      struct Before { let count: Int }
+      var count = 0
+      func up() { if count < 4 { count += 1 } }
+      /// @contract up
+      func upOk(before: Before) -> Bool { count == before.count + 1 || before.count == 4 }
+      """
+    XCTAssertEqual(try check(source).distinctStates, 5)
+    let result = try check(source.replacingOccurrences(of: " || before.count == 4", with: ""))
+    XCTAssertEqual(result.violation?.trace.count, 6)
+  }
+
+  func testContractsBesideRulesAndPureMethods() throws {
+    let source = """
+      struct Stack {
+        private(set) var items: [Int] = []
+        init() {}
+        mutating func push(_ item: Int) { if items.count < 2 { items.append(item) } }
+        func top() -> Int? { items.last }
+      }
+      func double(_ n: Int) -> Int { n + n }
+      /// @always
+      func small(_ stack: Stack) -> Bool { stack.items.count <= 2 }
+      /// @contract top modifies nothing
+      func topOk(_ result: Int?, _ before: Stack, _ after: Stack) -> Bool {
+        result == before.items.last
+      }
+      /// @contract push
+      func pushOk(_ item: Int, _ before: Stack, _ after: Stack) -> Bool {
+        after.items.count >= before.items.count
+      }
+      /// @contract double
+      func doubled(_ n: Int, _ result: Int) -> Bool { result == 2 * n }
+      """
+    XCTAssertEqual(try check(source).status, .success)
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "{ items.last }", with: "{ items.first }"))
+        .violation?.name, "topOk")
+    XCTAssertEqual(
+      try check(source.replacingOccurrences(of: "n + n", with: "n + 2")).violation?.name, "doubled")
+  }
+
+  func testContractRefusals() {
+    let ok = "func ok(_ n: Int, _ r: Int) -> Bool { r > n }"
+    assertRefused(
+      "func up(_ n: Int) -> Int { n + 1 }\n/// @contract down\n\(ok)",
+      "needs one function named down")
+    assertRefused(
+      "private func up(_ n: Int) -> Int { n + 1 }\n/// @contract up\n\(ok)",
+      "needs one function named up")
+    assertRefused(
+      "func up(_ n: Int) -> Int { n + 1 }\n/// @contract\n\(ok)", "invalid @contract on ok")
+    assertRefused(
+      "func up(_ n: Int) -> Int { n + 1 }\n/// @contract up modifies\n\(ok)", "invalid @contract")
+    assertRefused(
+      "func up(_ n: Int) -> String { \"\" }\n/// @contract up\n\(ok)",
+      "must take in this order the arguments (Int), then the outcome (String)")
+    assertRefused("func up(_ n: Int) async -> Int { n }\n/// @contract up\n\(ok)", "is async")
+    assertRefused("func up<T>(_ n: T) -> T { n }\n/// @contract up\n\(ok)", "is generic")
+    assertRefused("func up(_ n: inout Int) {}\n/// @contract up\n\(ok)", "takes an inout parameter")
+    assertRefused(
+      "struct A { static func up(_ n: Int) -> Int { n } }\n/// @contract up\n\(ok)", "is static")
+    assertRefused(
+      "func up(_ n: Int) {}\n/// @contract up\nfunc ok(_ n: Int) -> Bool { n > 0 }",
+      "takes neither the outcome of up(_:) nor a state")
+    assertRefused(
+      """
+      final class Box { private(set) var n = 0; init() {}; func up() { n = 1 } }
+      /// @contract up
+      func ok(_ before: Box, _ after: Box) -> Bool { after.n > 0 }
+      """, "a method of a class is the same object")
+    assertRefused(
+      """
+      final class Box { var n = 0 }
+      var box = Box()
+      func up() { box.n = 1 }
+      /// @contract up
+      func ok() -> Bool { box.n > 0 }
+      """, "reads objects of a class")
+    assertRefused(
+      """
+      var n = 0
+      struct A { private(set) var m = 0; init() {}; mutating func up() { m = 1 } }
+      func set() { n = 1 }
+      /// @always
+      func fine() -> Bool { n < 2 }
+      /// @contract up
+      func ok(_ before: A, _ after: A) -> Bool { after.m == 1 }
+      """, "is not a method of the struct or enum that the rules take")
+    assertRefused(
+      """
+      var n = 0
+      struct A { private(set) var m = 0; init() {}; mutating func up() { m = 1 } }
+      func set() { n = 1 }
+      /// @always
+      func fine(_ a: A) -> Bool { a.m < 2 }
+      /// @contract set
+      func ok() -> Bool { n == 1 }
+      """, "uses global variables, but the rules take")
   }
 }

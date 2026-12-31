@@ -4,8 +4,14 @@ enum SilRule: Equatable {
   case always, eventually, alwaysEventually, eventuallyAlways, constraint, view
   case leadsTo(String)
   case refines(String)
+  case contract(SilContract)
 
-  var isTemporal: Bool { self != .always && self != .constraint && self != .view }
+  var isTemporal: Bool {
+    switch self {
+    case .always, .constraint, .view, .contract: return false
+    default: return true
+    }
+  }
 }
 
 enum SilBound {
@@ -67,6 +73,7 @@ enum SilBound {
 
 struct SilTags {
   var symmetric: [String] = []
+  /// Every tagged function, contracts included.
   var rules: [String] = []
   var properties: [String: SilRule] = [:]
   var fairness: [String: String] = [:]
@@ -82,9 +89,10 @@ struct SilTags {
       ["always", "eventually", "leadsTo", "constraint", "view"].contains {
         source.contains("@\($0)")
       }
-      || ["refines", "symmetric", "fair", "strongFair", "range", "values", "maxLength"].contains {
-        source.contains("/// @\($0)")
-      }
+      || ["contract", "refines", "symmetric", "fair", "strongFair", "range", "values", "maxLength"]
+        .contains {
+          source.contains("/// @\($0)")
+        }
     var pending: [String] = []
     for raw in source.split(whereSeparator: \.isNewline) {
       let line = raw.trimmingCharacters(in: .whitespaces)
@@ -116,7 +124,9 @@ struct SilTags {
         let tag = String(rawTag.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
         let rest = rawTag.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)
         let error = SilError(description: "invalid @\(rawTag) on \(name)")
-        guard rest.isEmpty || ["refines", "leadsTo", "range", "values", "maxLength"].contains(tag)
+        guard
+          rest.isEmpty
+            || ["contract", "refines", "leadsTo", "range", "values", "maxLength"].contains(tag)
         else {
           throw error
         }
@@ -157,6 +167,9 @@ struct SilTags {
           else { throw error }
           bounds[name, default: []].append((index, bound))
           continue
+        case "contract":
+          guard let contract = SilContract(rest) else { throw error }
+          rule = .contract(contract)
         case "refines":
           guard !rest.isEmpty else { throw error }
           rule = .refines(
@@ -220,6 +233,14 @@ private func checkReachesStates(
 }
 
 extension SilTags {
+  /// The rules that take the state, if they take anything.
+  var stateRules: [String] {
+    rules.filter { name in
+      if case .contract = properties[name] { return false }
+      return true
+    }
+  }
+
   mutating func prepare(_ source: String) -> String {
     var lines = source.components(separatedBy: "\n")
     let targets = Set(

@@ -4,6 +4,31 @@ import Foundation
 let silTried = "tried"
 private let silentPrefix = "SilSilent_"
 
+/// What `/// @contract withdraw modifies balance, log` says.
+struct SilContract: Equatable {
+  let target: String
+  /// The variables or properties that the call may change, or nil when the contract doesn't say.
+  let modified: [String]?
+
+  init?(_ text: String) {
+    let parts = text.components(separatedBy: " modifies ")
+    func isName(_ name: String) -> Bool {
+      !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+    guard parts.count <= 2, isName(parts[0]) else { return nil }
+    target = parts[0]
+    guard parts.count == 2 else {
+      modified = nil
+      return
+    }
+    let names = parts[1].split(separator: ",", omittingEmptySubsequences: false).map {
+      $0.trimmingCharacters(in: .whitespaces)
+    }
+    guard names.allSatisfy(isName) else { return nil }
+    modified = names == ["nothing"] ? [] : names
+  }
+}
+
 struct SilParameter {
   let label: String
   let name: String
@@ -204,7 +229,7 @@ func checkRulesSpeak(_ options: CheckOptions, _ check: (CheckOptions) throws -> 
     let result = try check(again)
     if result.violation?.name != String(line[start.lowerBound...]) {
       throw TlaError(
-        "tla-swift can't check this: \(line[start.upperBound...]) returns true early for everything it was tried with, so a check of it says nothing. Give it other values with @range or @values"
+        "tla-swift can't check this: \(line[start.upperBound...]) says nothing about the values it was tried with, because it returns true early or no call finishes. Give it other values with @range or @values"
       )
     }
   }
@@ -239,4 +264,135 @@ func listValues(_ sets: [String], module: String, constants: String) throws -> [
     let shown = values.prefix(8).joined(separator: ", ")
     return values.count > 8 ? "\(shown) and \(values.count - 8) more" : shown
   }
+}
+
+/// How a contract takes the call: the arguments, then what came out, then the states around it.
+struct SilContractForm {
+  let takesOutcome: Bool
+  let takesStates: Bool
+
+  /// `outcome` and `states` are the types that SIL gives them.
+  init(
+    _ rule: SilFunction, of target: SilFunction, arguments: [String], outcome: [String],
+    states: [String]
+  ) throws {
+    // Labels in a tuple make no difference to its value.
+    func plain(_ types: [String]) -> [String] {
+      types.map { $0.replacing(#/[A-Za-z_][A-Za-z_0-9]*: /#, with: "") }
+    }
+    let given = plain(
+      SilTranslator.parameterTypes(rule.type).map { removeAttributes($0).type })
+    let choices = [(true, true), (true, false), (false, true), (false, false)].filter {
+      if $0.0, outcome.isEmpty { return false }
+      if $0.1, states.isEmpty { return false }
+      var types = arguments
+      if $0.0 { types += outcome }
+      if $0.1 { types += states }
+      return given == plain(types)
+    }
+    guard choices.count == 1, let choice = choices.first else {
+      let parts = [
+        arguments.isEmpty ? nil : "the arguments (\(arguments.joined(separator: ", ")))",
+        outcome.isEmpty ? nil : "the outcome (\(outcome.joined(separator: ", ")))",
+        states.isEmpty ? nil : "the states before and after (\(states.joined(separator: ", ")))",
+      ].compactMap { $0 }
+      let expected =
+        parts.isEmpty ? "no parameters" : "in this order " + parts.joined(separator: ", then ")
+      throw SilError(
+        description:
+          "the contract \(rule.name) for \(target.name) must take \(expected); it can leave out the outcome or the states"
+      )
+    }
+    (takesOutcome, takesStates) = choice
+  }
+}
+
+/// The type of what a call leaves: its result, or a `Result` when it can throw.
+func outcomeTypes(_ function: SilFunction) -> [String] {
+  let results = resultTypes(function).map { removeAttributes($0).type }
+  guard let error = errorType(function) else { return results }
+  let value = results.count == 1 ? results[0] : "(\(results.joined(separator: ", ")))"
+  return ["Result<\(value), \(error)>"]
+}
+
+/// The value of `outcomeTypes` for a finished call.
+func outcomeValues(_ function: SilFunction, _ call: String) -> [String] {
+  let results = resultTypes(function)
+  let value = results.isEmpty ? "0" : returnedValue(function, call)
+  if errorType(function) != nil {
+    return [
+      "(IF \(call).k = \"ret\" THEN [t |-> \"success\", v |-> \(value)] ELSE [t |-> \"failure\", v |-> \(call).r])"
+    ]
+  }
+  return results.count > 1
+    ? results.indices.map { "\(value)[\($0 + 1)]" } : results.map { _ in value }
+}
+
+/// The one function that a contract names, if a contract can describe its calls.
+func findContractTarget(
+  _ contract: SilContract, of rule: SilFunction, in candidates: [SilFunction],
+  _ rules: [SilFunction]
+) throws -> SilFunction {
+  let name = SilTranslator.identifier(rule.name)
+  let found = candidates.filter { function in
+    SilTranslator.identifier(silWithoutArguments(function.name)) == contract.target
+      && !rules.contains { $0.symbol == function.symbol }
+  }
+  guard found.count == 1, let target = found.first else {
+    throw SilError(
+      description:
+        "the contract \(name) needs one function named \(contract.target) that code outside the file can call, and there are \(found.count)"
+    )
+  }
+  let types = SilTranslator.parameterTypes(target.type).map(removeAttributes)
+  let isMethod = target.name.contains(".")
+  let reason: String?
+  if target.isAsync || target.startsChildren {
+    reason = "is async"
+  } else if isGeneric(target) {
+    reason = "is generic"
+  } else if target.name.hasPrefix("static ") || types.last?.type.hasSuffix(".Type") == true {
+    reason = "is static"
+  } else if (isMethod ? types.dropLast() : types[...]).contains(where: \.isInout) {
+    reason = "takes an inout parameter"
+  } else {
+    reason = nil
+  }
+  if let reason {
+    throw SilError(description: "the contract \(name) is for \(target.name), which \(reason)")
+  }
+  return target
+}
+
+/// The global variables before a call, for a parameter named `before` whose labels name them.
+/// SIL passes each part of a tuple alone.
+func previousState(
+  _ parameter: SilParameter?, _ globals: [(name: String, type: String)], in module: SilModule
+) throws -> (types: [String], values: [String])? {
+  guard let parameter, parameter.label == "before" || parameter.name == "before" else { return nil }
+  func check(_ name: String?, _ type: String) throws -> String {
+    guard let name, let global = globals.first(where: { $0.name == name }) else {
+      throw SilError(description: "before.\(name ?? "0") is not a global variable of the file")
+    }
+    guard canonicalType(type) == global.type else {
+      throw SilError(
+        description: "before.\(name) is a \(type), but the global variable is a \(global.type)")
+    }
+    return "G.\(name)"
+  }
+  func open(_ type: String, _ value: String) -> [(type: String, value: String)] {
+    let parts = tupleParts(type)
+    if parts.isEmpty { return [(canonicalType(type), value)] }
+    return parts.enumerated().flatMap { open($1.type, "\(value)[\($0 + 1)]") }
+  }
+  let parts = tupleParts(parameter.type)
+  if !parts.isEmpty {
+    let opened = try parts.flatMap { open($0.type, try check($0.label, $0.type)) }
+    return (opened.map(\.type), opened.map(\.value))
+  }
+  guard let nominal = module.nominals[parameter.type], nominal.kind == .structure,
+    nominal.fields.contains(where: { field in globals.contains { $0.name == field.name } })
+  else { return nil }
+  let fields = try nominal.fields.map { "\($0.name) |-> \(try check($0.name, $0.type))" }
+  return ([parameter.type], ["[\(fields.joined(separator: ", "))]"])
 }
